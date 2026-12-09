@@ -612,3 +612,58 @@ func TestDisplayNameClaim(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveryErrorsUseFixedCategories(t *testing.T) {
+	const canary = "canary-secret-upstream-text"
+	var srv *httptest.Server
+	mode := "issuer_mismatch"
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch mode {
+		case "issuer_mismatch":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issuer":                           "https://evil.example/" + canary,
+				"authorization_endpoint":           srv.URL + "/a",
+				"token_endpoint":                   srv.URL + "/t",
+				"jwks_uri":                         srv.URL + "/j",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "bad_json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not-json-" + canary))
+		case "bad_endpoint":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issuer":                           srv.URL,
+				"authorization_endpoint":           "http://evil.example/" + canary,
+				"token_endpoint":                   srv.URL + "/t",
+				"jwks_uri":                         srv.URL + "/j",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		mode string
+		want string
+	}{
+		{"issuer_mismatch", "issuer mismatch"},
+		{"bad_json", "invalid metadata JSON"},
+		{"bad_endpoint", "invalid authorization_endpoint"},
+	} {
+		mode = tc.mode
+		c, err := NewClient(Config{Issuer: srv.URL, ClientID: "gw-ui", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.CheckCapabilities(context.Background())
+		if !errors.Is(err, ErrDiscoveryFailed) {
+			t.Fatalf("%s: expected ErrDiscoveryFailed, got %v", tc.mode, err)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: error %q missing %q", tc.mode, err.Error(), tc.want)
+		}
+		if strings.Contains(err.Error(), canary) {
+			t.Fatalf("%s: error leaked upstream text: %q", tc.mode, err.Error())
+		}
+	}
+}

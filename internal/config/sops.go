@@ -364,11 +364,11 @@ func loadNonInteractiveIdentities(opts LoadOptions) (ids []age.Identity, skipped
 // start locked and fall back to passphrase/UI unlock (§12a).
 func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
-		return nil, err
+		return nil, cfgval.Check("SOPS metadata failed YAML or key policy validation", err)
 	}
 	opts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
-		return nil, err
+		return nil, cfgval.Check("invalid age identity or SOPS unlock metadata", err)
 	}
 	cfg, ids, err := decryptForReloadValidated(encryptedYAML, opts)
 	ids.Close()
@@ -405,7 +405,7 @@ func wipeIdentities(ids []age.Identity) {
 // identities to the caller on success.
 func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, retained ReloadIdentities, err error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
-		return nil, retained, err
+		return nil, retained, cfgval.Check("SOPS metadata failed YAML or key policy validation", err)
 	}
 	return decryptForReloadValidated(encryptedYAML, opts)
 }
@@ -416,7 +416,7 @@ func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Con
 	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
 	identities, _, err := loadNonInteractiveIdentities(opts)
 	if err != nil {
-		return nil, retained, err
+		return nil, retained, cfgval.Check("SOPS decryption failed: a configured identity provider could not load its key", err)
 	}
 	var deferredInteractive bool
 	var interactiveErrs []error
@@ -446,23 +446,32 @@ func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Con
 	}
 
 	if len(interactiveErrs) > 0 && len(retained.identities) == 0 && len(identities) == 0 {
-		return nil, retained, errors.Join(interactiveErrs...)
+		return nil, retained, cfgval.Check("SOPS interactive unlock failed", errors.Join(interactiveErrs...))
 	}
 	plaintext, err := decryptForStartup(encryptedYAML, append(slices.Clone(retained.identities), identities...), deferredInteractive)
 	if err != nil {
-		if len(interactiveErrs) > 0 {
-			return nil, retained, fmt.Errorf("%w; %v", errors.Join(interactiveErrs...), err)
+		if errors.Is(err, ErrPassphraseRequired) {
+			if len(interactiveErrs) > 0 {
+				err = fmt.Errorf("%w; %v", errors.Join(interactiveErrs...), err)
+			}
+			return nil, retained, cfgval.Check("SOPS config requires interactive unlock", err)
 		}
-		return nil, retained, err
+		if len(interactiveErrs) > 0 {
+			err = fmt.Errorf("%w; %v", errors.Join(interactiveErrs...), err)
+		}
+		return nil, retained, cfgval.Check("SOPS decryption or integrity verification failed", err)
 	}
 	defer clear(plaintext)
 
 	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
-		return nil, retained, err
+		return nil, retained, cfgval.Check("SOPS decrypted config failed validation", err)
 	}
 
 	cfg, err = ParseStrict(plaintext)
-	return cfg, retained, err
+	if err != nil {
+		return nil, retained, cfgval.Check("strict YAML decoding failed", err)
+	}
+	return cfg, retained, nil
 }
 
 // decryptForStartup decides whether startup can decrypt or must offer unlock.

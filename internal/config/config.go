@@ -172,17 +172,19 @@ func ParseStrict(plaintext []byte) (*Config, error) {
 	var doc yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(plaintext))
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("parse config yaml: %w", err)
+		return nil, cfgval.Check("invalid config YAML", fmt.Errorf("parse config yaml: %w", err))
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return nil, errors.New("config yaml must contain a single document")
+			err := errors.New("config yaml must contain a single document")
+			return nil, cfgval.Check(err.Error(), err)
 		}
-		return nil, fmt.Errorf("parse config yaml trailing content: %w", err)
+		return nil, cfgval.Check("invalid trailing content in config YAML", fmt.Errorf("parse config yaml trailing content: %w", err))
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, errors.New("config yaml root must be a mapping")
+		err := errors.New("config yaml root must be a mapping")
+		return nil, cfgval.Check(err.Error(), err)
 	}
 	if err := validateNoYAMLReferences(&doc); err != nil {
 		return nil, err
@@ -198,7 +200,7 @@ func ParseStrict(plaintext []byte) (*Config, error) {
 	strictDec := yaml.NewDecoder(bytes.NewReader(plaintext))
 	strictDec.KnownFields(true)
 	if err := strictDec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("strict decode config yaml: %w", err)
+		return nil, cfgval.Check("strict YAML decoding failed", fmt.Errorf("strict decode config yaml: %w", err))
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -226,7 +228,8 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 				if path != "" {
 					loc = path + "." + keyName
 				}
-				return fmt.Errorf("duplicate key %q at line %d", loc, k.Line)
+				err := fmt.Errorf("duplicate key %q at line %d", loc, k.Line)
+				return cfgval.Check("config: duplicate key", err)
 			}
 			seen[keyName] = struct{}{}
 			childPath := keyName

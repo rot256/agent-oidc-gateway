@@ -65,10 +65,10 @@ func validateIssuerURL(raw string) (issuer string, discoveryURL string, err erro
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", "", fmt.Errorf("idp: invalid issuer URL: %w", err)
+		return "", "", errors.New("idp: invalid issuer URL")
 	}
 	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" {
-		return "", "", fmt.Errorf("idp: issuer must be https://host[/path] (got %q)", raw)
+		return "", "", errors.New("idp: issuer must be https://host[/path]")
 	}
 	discURL := strings.TrimRight(raw, "/") + discoveryWellKnownPath
 	return raw, discURL, nil
@@ -81,7 +81,7 @@ func (d *discoverer) validateEndpointURL(name, raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" {
-		return fmt.Errorf("%w: invalid %s %q", ErrDiscoveryFailed, name, raw)
+		return fmt.Errorf("%w: invalid %s", ErrDiscoveryFailed, name)
 	}
 	return nil
 }
@@ -98,7 +98,7 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.discoveryURL, nil)
 	if err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: %v", ErrDiscoveryFailed, err)
+		return DiscoveryMetadata{}, fmt.Errorf("%w: invalid request", ErrDiscoveryFailed)
 	}
 	req.Header.Set("Accept", "application/json")
 
@@ -107,13 +107,13 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 		if errors.Is(err, ErrRedirectBlocked) {
 			return DiscoveryMetadata{}, err
 		}
-		return DiscoveryMetadata{}, fmt.Errorf("%w: request error: %v", ErrDiscoveryFailed, err)
+		return DiscoveryMetadata{}, fmt.Errorf("%w: transport error", ErrDiscoveryFailed)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: read body: %v", ErrDiscoveryFailed, err)
+		return DiscoveryMetadata{}, fmt.Errorf("%w: read error", ErrDiscoveryFailed)
 	}
 	if len(body) > maxResponseBodyBytes {
 		return DiscoveryMetadata{}, fmt.Errorf("%w: response exceeded size limit", ErrDiscoveryFailed)
@@ -124,10 +124,10 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 
 	var meta DiscoveryMetadata
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: decode metadata: %v", ErrDiscoveryFailed, err)
+		return DiscoveryMetadata{}, fmt.Errorf("%w: invalid metadata JSON", ErrDiscoveryFailed)
 	}
 	if meta.Issuer != d.issuer {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: issuer mismatch (got %q)", ErrDiscoveryFailed, meta.Issuer)
+		return DiscoveryMetadata{}, fmt.Errorf("%w: issuer mismatch", ErrDiscoveryFailed)
 	}
 	if err := d.validateEndpointURL("authorization_endpoint", meta.AuthorizationEndpoint); err != nil {
 		return DiscoveryMetadata{}, err

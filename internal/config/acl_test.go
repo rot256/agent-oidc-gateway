@@ -174,8 +174,8 @@ func TestACLValidationErrors(t *testing.T) {
 				t.Fatalf("test fixture replacement %q did not match", tc.replace)
 			}
 			_, err := ParseStrict([]byte(raw))
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("ParseStrict error = %v, want substring %q", err, tc.wantErr)
+			if err == nil || !strings.Contains(errCauseText(err), tc.wantErr) {
+				t.Fatalf("ParseStrict error = %v (cause: %s), want substring %q", err, errCauseText(err), tc.wantErr)
 			}
 		})
 	}

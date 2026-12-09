@@ -289,7 +289,9 @@ func main() {
 		log:                      log,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
+		diag := cfgval.Diagnostic(err, "gateway startup failed")
+		log.Error("gateway_startup_failed", "reason", diag.Error())
+		fmt.Fprintf(os.Stderr, "gateway: %v\n", diag)
 		os.Exit(1)
 	}
 
@@ -339,7 +341,7 @@ func main() {
 
 func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if err := disableCoreDumps(); err != nil {
-		return nil, err
+		return nil, cfgval.Check("disable core dumps failed", err)
 	}
 	log := opts.log
 	if log == nil {
@@ -352,7 +354,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	statusBS, err := bootstrapOpts.parse(opts.rawYAML)
 	if err != nil {
-		return nil, err
+		return nil, cfgval.Check("bootstrap status_page validation failed", err)
 	}
 
 	var providers []config.IdentityProvider
@@ -409,12 +411,12 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	svc, err := credservice.NewManager(opts.rawYAML, loadOpts, log, mgrOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("initialize credential service: %w", err)
+		return nil, cfgval.Check("initialize credential service failed", fmt.Errorf("initialize credential service: %w", err))
 	}
 	statusBS, err = completeBootstrap(statusBS, svc.Config(), svc.IsLocked())
 	if err != nil {
 		_ = svc.Close()
-		return nil, err
+		return nil, cfgval.Check(err.Error(), err)
 	}
 
 	uiAuth := opts.uiAuthOverride
@@ -431,14 +433,14 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		})
 		if err != nil {
 			_ = svc.Close()
-			return nil, fmt.Errorf("initialize owner UI login client: %w", err)
+			return nil, cfgval.Check("initialize owner UI login client failed", fmt.Errorf("initialize owner UI login client: %w", err))
 		}
 		capCtx, cancelCap := context.WithTimeout(context.Background(), 15*time.Second)
 		capErr := idpClient.CheckCapabilities(capCtx)
 		cancelCap()
 		if capErr != nil {
 			_ = svc.Close()
-			return nil, fmt.Errorf("verify identity provider capabilities: %w", capErr)
+			return nil, cfgval.Check("verify identity provider capabilities: "+capErr.Error(), fmt.Errorf("verify identity provider capabilities: %w", capErr))
 		}
 		uiAuth = idpClient
 	}
@@ -447,7 +449,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	statusReloader, err := tlsutil.NewCertReloader(statusBS.Cert, statusBS.Key)
 	if err != nil {
 		_ = svc.Close()
-		return nil, fmt.Errorf("load status page TLS certificate: %w", err)
+		return nil, cfgval.Check("load status page TLS certificate failed", fmt.Errorf("load status page TLS certificate: %w", err))
 	}
 	maxStatusConns := opts.maxStatusConns
 	if maxStatusConns <= 0 {
@@ -456,7 +458,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	statusLn, err := tlsutil.ListenWithReloaderLimit(statusBS.Addr, statusReloader, maxStatusConns)
 	if err != nil {
 		_ = svc.Close()
-		return nil, fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err)
+		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
 	}
 
 	// Bind the agent HTTPS listener immediately when cert/key are available.
@@ -480,13 +482,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, fmt.Errorf("load agent listener inline TLS key pair: %w", err)
+			return nil, cfgval.Check("load agent listener inline TLS key pair failed", fmt.Errorf("load agent listener inline TLS key pair: %w", err))
 		}
 		agentLn, err = tlsutil.ListenAgent(statusBS.ListenAddr, cert, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err)
+			return nil, cfgval.Check("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
 		}
 	} else {
 		var err error
@@ -494,13 +496,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, fmt.Errorf("load agent listener TLS certificate: %w", err)
+			return nil, cfgval.Check("load agent listener TLS certificate failed", fmt.Errorf("load agent listener TLS certificate: %w", err))
 		}
 		agentLn, err = tlsutil.ListenAgentWithReloader(statusBS.ListenAddr, agentReloader, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err)
+			return nil, cfgval.Check("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
 		}
 	}
 
@@ -552,7 +554,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = agentLn.Close()
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, err
+			return nil, cfgval.Check("start SSH listener failed", err)
 		}
 	} else {
 		go func() {

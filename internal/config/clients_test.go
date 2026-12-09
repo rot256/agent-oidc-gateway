@@ -116,17 +116,17 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	if err != nil || withLimit.Clients["claude"].SessionLimit() != 3 {
 		t.Fatalf("validate client cap: %v", err)
 	}
-	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(err.Error(), "max_sessions must not be negative") {
+	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(errCauseText(err), "max_sessions must not be negative") {
 		t.Fatalf("accepted negative client cap: %v", err)
 	}
 
 	withUnknownPrefix := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha512:" + strings.Repeat("a", 64) + "\"\n"
-	if _, err := ParseStrict([]byte(withUnknownPrefix)); err == nil || !strings.Contains(err.Error(), "sha256:") {
+	if _, err := ParseStrict([]byte(withUnknownPrefix)); err == nil || !strings.Contains(errCauseText(err), "sha256:") {
 		t.Fatalf("expected unknown prefix error, got %v", err)
 	}
 
 	withMalformed := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha256:NOTHEX\"\n"
-	if _, err := ParseStrict([]byte(withMalformed)); err == nil || !strings.Contains(err.Error(), "64 lowercase hex") {
+	if _, err := ParseStrict([]byte(withMalformed)); err == nil || !strings.Contains(errCauseText(err), "64 lowercase hex") {
 		t.Fatalf("expected malformed digest error, got %v", err)
 	}
 }

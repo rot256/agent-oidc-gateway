@@ -339,8 +339,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseStrict(configWithSecretsYAML(t, tc.yaml))
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("ParseStrict error = %v, want substring %q", err, tc.wantErr)
+			if err == nil || !strings.Contains(errCauseText(err), tc.wantErr) {
+				t.Fatalf("ParseStrict error = %v (cause: %s), want substring %q", err, errCauseText(err), tc.wantErr)
 			}
 		})
 	}
@@ -353,8 +353,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 		t.Run("unenforced "+unknown.field+" field rejected", func(t *testing.T) {
 			y := "secrets:\n  example-api:\n    value: val\n    destinations: [https://api.example.com]\n    inject:\n      header: \"Authorization: Bearer {}\"\n    " + unknown.line + "\n"
 			_, err := ParseStrict(configWithSecretsYAML(t, y))
-			if err == nil || !strings.Contains(err.Error(), unknown.field) {
-				t.Fatalf("ParseStrict error = %v, want substring %q", err, unknown.field)
+			if err == nil || !strings.Contains(errCauseText(err), unknown.field) {
+				t.Fatalf("ParseStrict error = %v (cause: %s), want substring %q", err, errCauseText(err), unknown.field)
 			}
 		})
 	}

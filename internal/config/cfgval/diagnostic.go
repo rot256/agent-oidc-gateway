@@ -10,7 +10,7 @@ type checkError struct {
 	cause   error
 }
 
-func (e *checkError) Error() string { return e.cause.Error() }
+func (e *checkError) Error() string { return e.message }
 func (e *checkError) Unwrap() error { return e.cause }
 
 // Check attaches a public diagnostic made only from schema fields and checks.

@@ -381,8 +381,8 @@ func TestValidateSOPSMetadata_RejectsDisallowedRecipientAndBackend(t *testing.T)
 		AllowedKeyTypes:   []string{"age"},
 		AllowedRecipients: []string{allowedKey.recipient},
 	})
-	if err == nil || !strings.Contains(err.Error(), "disallowed recipient") {
-		t.Fatalf("expected disallowed recipient error, got: %v", err)
+	if err == nil || !strings.Contains(errCauseText(err), "disallowed recipient") {
+		t.Fatalf("expected disallowed recipient error, got: %v (cause: %s)", err, errCauseText(err))
 	}
 
 	// Inject a disallowed KMS backend into the sops metadata; must fail before decryption.
@@ -396,8 +396,8 @@ func TestValidateSOPSMetadata_RejectsDisallowedRecipientAndBackend(t *testing.T)
 		AllowedKeyTypes:   []string{"age"},
 		AllowedRecipients: []string{allowedKey.recipient, rogueKey.recipient},
 	})
-	if err == nil || !strings.Contains(err.Error(), "disallowed key backend") {
-		t.Fatalf("expected disallowed key backend error, got: %v", err)
+	if err == nil || !strings.Contains(errCauseText(err), "disallowed key backend") {
+		t.Fatalf("expected disallowed key backend error, got: %v (cause: %s)", err, errCauseText(err))
 	}
 
 	// Ensure unused keys package import check: verify MasterKey type identifier is "age".
@@ -832,8 +832,8 @@ func TestEmptyPassphraseUnlockAndRepoCaseDuplicates(t *testing.T) {
 		"    Acme/Infra:\n      allowed_bases: [main]\n    acme/infra:\n",
 		1,
 	)
-	if _, err := ParseStrict([]byte(dupCase)); err == nil || !strings.Contains(err.Error(), "duplicate github.repos") {
-		t.Fatalf("expected duplicate github.repos error for case-equivalent keys, got %v", err)
+	if _, err := ParseStrict([]byte(dupCase)); err == nil || !strings.Contains(errCauseText(err), "duplicate github.repos") {
+		t.Fatalf("expected duplicate github.repos error for case-equivalent keys, got %v (cause: %s)", err, errCauseText(err))
 	}
 
 	// 3. Empty passphrase ("") is a valid sym passphrase when HasPassphrase is true.
@@ -946,14 +946,14 @@ func TestSSHConfigAndBoxPortValidation(t *testing.T) {
 	}
 	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
 	badHostKey := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(ecdsaPEM) + "\n  ca_key: |\n" + indent(caKey) + "\n"
-	if _, err := ParseStrict([]byte(badHostKey)); err == nil || !strings.Contains(err.Error(), "Ed25519") {
-		t.Fatalf("expected Ed25519 host key error, got %v", err)
+	if _, err := ParseStrict([]byte(badHostKey)); err == nil || !strings.Contains(errCauseText(err), "Ed25519") {
+		t.Fatalf("expected Ed25519 host key error, got %v (cause: %s)", err, errCauseText(err))
 	}
 
 	// Partial ssh block missing ca_key must be rejected.
 	missingCA := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(hostKey) + "\n"
-	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(err.Error(), "ssh.ca_key") {
-		t.Fatalf("expected missing ssh.ca_key error, got %v", err)
+	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(errCauseText(err), "ssh.ca_key") {
+		t.Fatalf("expected missing ssh.ca_key error, got %v (cause: %s)", err, errCauseText(err))
 	}
 }
 
@@ -1332,5 +1332,60 @@ func TestConfigCredentialSummariesIncludesAWS(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("CredentialSummaries() missing aws_access_key: %+v", cfg.CredentialSummaries())
+	}
+}
+
+func errCauseText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if u := errors.Unwrap(err); u != nil {
+		return u.Error()
+	}
+	return err.Error()
+}
+
+func TestParseStrictErrorsNeverEchoDecryptedValues(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+	const secretCanary = "super-secret-value-never-echo-987654"
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "invalid_duration",
+			raw:  strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived_ttl: "+secretCanary+"\n", 1),
+		},
+		{
+			name: "invalid_agent_port",
+			raw:  base + "\nagent:\n  ssh_port: " + secretCanary + "\n",
+		},
+		{
+			name: "yaml_type_mismatch",
+			raw:  strings.Replace(base, "instance: gw1", "instance:\n  nested: "+secretCanary, 1),
+		},
+		{
+			name: "yaml_syntax_error",
+			raw:  "instance: [unterminated " + secretCanary,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseStrict([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("ParseStrict unexpectedly succeeded for %s", tc.name)
+			}
+			if strings.Contains(err.Error(), secretCanary) {
+				t.Fatalf("ParseStrict error leaked decrypted value: %q", err.Error())
+			}
+			diag := cfgval.Diagnostic(err, "fallback")
+			if strings.Contains(diag.Error(), secretCanary) {
+				t.Fatalf("cfgval.Diagnostic leaked decrypted value: %q", diag.Error())
+			}
+		})
 	}
 }

@@ -143,9 +143,9 @@ func TestRawSecretValueValidation(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "secrets.example-api.value") ||
-				!strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), canary) {
-				t.Fatal("invalid raw value was not rejected with a safe configuration error")
+			if err == nil || !strings.Contains(errCauseText(err), "secrets.example-api.value") ||
+				!strings.Contains(errCauseText(err), tc.wantError) || strings.Contains(err.Error(), canary) || strings.Contains(errCauseText(err), canary) {
+				t.Fatalf("invalid raw value was not rejected with a safe configuration error: %v (cause: %s)", err, errCauseText(err))
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -44,11 +46,13 @@ var decimalPort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (p *AgentPort) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode || value.Tag != "!!int" || !decimalPort.MatchString(value.Value) {
-		return fmt.Errorf("config: agent.ssh_port must be a decimal integer between 1 and 65535 (got %q)", value.Value)
+		msg := "config: agent.ssh_port must be a decimal integer between 1 and 65535"
+		return cfgval.Check(msg, errors.New(msg))
 	}
 	n, _ := strconv.Atoi(value.Value)
 	if n > 65535 {
-		return fmt.Errorf("config: agent.ssh_port must be between 1 and 65535 (got %d)", n)
+		msg := "config: agent.ssh_port must be between 1 and 65535"
+		return cfgval.Check(msg, errors.New(msg))
 	}
 	*p = AgentPort(n)
 	return nil
@@ -86,21 +90,21 @@ var dnsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$
 // brackets, user information or whitespace.
 func validateAgentHost(field, host string) error {
 	if host != strings.TrimSpace(host) || host == "" {
-		return fmt.Errorf("config: %s must be a host name or IP address without surrounding whitespace (got %q)", field, host)
+		return fmt.Errorf("config: %s must be a host name or IP address without surrounding whitespace", field)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if addr.Zone() != "" {
-			return fmt.Errorf("config: %s must not include an IPv6 zone (got %q)", field, host)
+			return fmt.Errorf("config: %s must not include an IPv6 zone", field)
 		}
 		return nil
 	}
 	name := strings.TrimSuffix(host, ".")
 	if len(name) == 0 || len(name) > 253 {
-		return fmt.Errorf("config: %s must be a valid host name or IP address (got %q)", field, host)
+		return fmt.Errorf("config: %s must be a valid host name or IP address", field)
 	}
 	for _, label := range strings.Split(name, ".") {
 		if !dnsLabel.MatchString(label) {
-			return fmt.Errorf("config: %s must be a valid host name or IP address without port or scheme (got %q)", field, host)
+			return fmt.Errorf("config: %s must be a valid host name or IP address without port or scheme", field)
 		}
 	}
 	return nil
@@ -113,7 +117,7 @@ func validateAgentHost(field, host string) error {
 // paths to it, so anything else would produce a broken URL.
 func validateAgentOrigin(field, raw string) error {
 	bad := func() error {
-		return fmt.Errorf("config: %s must be exactly https://host[:port] with a valid host and optional port 1-65535, and no user information, path, query, fragment or trailing slash (got %q)", field, raw)
+		return fmt.Errorf("config: %s must be exactly https://host[:port] with a valid host and optional port 1-65535, and no user information, path, query, fragment or trailing slash", field)
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || raw != "https://"+u.Host || strings.HasSuffix(u.Host, ":") {
@@ -150,10 +154,10 @@ func validateAgentPath(field, p string) error {
 		return nil
 	}
 	if !safeAgentPath.MatchString(p) {
-		return fmt.Errorf("config: %s may only contain letters, digits and the characters . _ / + @ - (got %q)", field, p)
+		return fmt.Errorf("config: %s may only contain letters, digits and the characters . _ / + @ -", field)
 	}
 	if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
-		return fmt.Errorf("config: %s must be a clean absolute path (got %q)", field, p)
+		return fmt.Errorf("config: %s must be a clean absolute path", field)
 	}
 	return nil
 }

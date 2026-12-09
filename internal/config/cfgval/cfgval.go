@@ -46,11 +46,11 @@ type Duration time.Duration
 
 func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode {
-		return fmt.Errorf("duration must be a string scalar")
+		return Check("duration must be a string scalar", errors.New("duration must be a string scalar"))
 	}
 	parsed, err := time.ParseDuration(strings.TrimSpace(value.Value))
 	if err != nil {
-		return fmt.Errorf("invalid duration %q: %w", value.Value, err)
+		return Check("invalid duration", err)
 	}
 	*d = Duration(parsed)
 	return nil
@@ -65,17 +65,17 @@ type ByteSize uint64
 
 func (b *ByteSize) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" {
-		return errors.New("byte size must be a scalar")
+		return Check("byte size must be a scalar", errors.New("byte size must be a scalar"))
 	}
 	parsed, err := parseByteSize(strings.TrimSpace(value.Value))
 	if err != nil {
 		return err
 	}
 	if parsed == 0 {
-		return errors.New("byte size must be positive")
+		return Check("byte size must be positive", errors.New("byte size must be positive"))
 	}
 	if parsed > math.MaxInt64 {
-		return fmt.Errorf("byte size overflow: %q", value.Value)
+		return Check("byte size overflow", errors.New("byte size overflow"))
 	}
 	*b = ByteSize(parsed)
 	return nil
@@ -83,7 +83,7 @@ func (b *ByteSize) UnmarshalYAML(value *yaml.Node) error {
 
 func parseByteSize(s string) (uint64, error) {
 	if s == "" {
-		return 0, errors.New("empty byte size")
+		return 0, Check("empty byte size", errors.New("empty byte size"))
 	}
 	suffixes := []struct {
 		suffix string
@@ -104,17 +104,17 @@ func parseByteSize(s string) (uint64, error) {
 			numStr := strings.TrimSpace(strings.TrimSuffix(s, entry.suffix))
 			n, err := strconv.ParseUint(numStr, 10, 64)
 			if err != nil {
-				return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
+				return 0, Check("invalid byte size", err)
 			}
 			if n > ^uint64(0)/entry.mult {
-				return 0, fmt.Errorf("byte size overflow: %q", s)
+				return 0, Check("byte size overflow", errors.New("byte size overflow"))
 			}
 			return n * entry.mult, nil
 		}
 	}
 	n, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
+		return 0, Check("invalid byte size", err)
 	}
 	return n, nil
 }
@@ -133,10 +133,10 @@ func ValidateCAPEM(raw string) error {
 			return errors.New("invalid PEM data in CA")
 		}
 		if block.Type != "CERTIFICATE" {
-			return fmt.Errorf("unexpected PEM block type %q in CA", block.Type)
+			return Check("unexpected PEM block type in CA", errors.New("unexpected PEM block type in CA"))
 		}
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return fmt.Errorf("invalid X.509 certificate in CA: %w", err)
+			return Check("invalid X.509 certificate in CA", err)
 		}
 		certCount++
 		rest = bytes.TrimSpace(rest)
@@ -150,11 +150,12 @@ func ValidateCAPEM(raw string) error {
 // ValidateHostPort requires value to be a non-empty host:port; field names it in errors.
 func ValidateHostPort(field, value string) error {
 	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("config: %s is required", field)
+		return Required(field)
 	}
 	host, port, err := net.SplitHostPort(value)
 	if err != nil || host == "" || port == "" {
-		return fmt.Errorf("config: %s must be host:port (got %q)", field, value)
+		msg := fmt.Sprintf("config: %s must be host:port", field)
+		return Check(msg, errors.New(msg))
 	}
 	return nil
 }
@@ -162,14 +163,16 @@ func ValidateHostPort(field, value string) error {
 // ValidateHTTPSOrigin requires raw to be an exact https://host[:port] origin.
 func ValidateHTTPSOrigin(field, raw string) error {
 	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("config: %s is required", field)
+		return Required(field)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("config: %s invalid URL: %w", field, err)
+		msg := fmt.Sprintf("config: %s must be an exact https://host[:port] origin", field)
+		return Check(msg, err)
 	}
 	if u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("config: %s must be an exact https://host[:port] origin (got %q)", field, raw)
+		msg := fmt.Sprintf("config: %s must be an exact https://host[:port] origin", field)
+		return Check(msg, errors.New(msg))
 	}
 	return nil
 }

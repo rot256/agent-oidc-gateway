@@ -39,11 +39,11 @@ func TestDuplicateClientTokenHashRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("ParseStrict accepted two clients sharing the same token_hash")
 	}
-	msg := err.Error()
+	msg := errCauseText(err)
 	if !strings.Contains(msg, "alpha") || !strings.Contains(msg, "beta") {
-		t.Fatalf("duplicate digest error must name both clients, got: %v", err)
+		t.Fatalf("duplicate digest error must name both clients, got: %v (cause: %s)", err, msg)
 	}
-	if strings.Contains(msg, dupToken) || strings.Contains(msg, dupHash) {
+	if strings.Contains(msg, dupToken) || strings.Contains(msg, dupHash) || strings.Contains(err.Error(), dupToken) || strings.Contains(err.Error(), dupHash) {
 		t.Fatalf("duplicate digest error leaked secret or hash: %v", err)
 	}
 

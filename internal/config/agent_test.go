@@ -137,8 +137,8 @@ func TestAgentConfigValidation(t *testing.T) {
 			if err == nil {
 				t.Fatalf("ParseStrict succeeded, want error containing %q", tc.wantErr)
 			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			if !strings.Contains(errCauseText(err), tc.wantErr) {
+				t.Fatalf("error = %v (cause: %s), want it to contain %q", err, errCauseText(err), tc.wantErr)
 			}
 		})
 	}
@@ -151,8 +151,8 @@ func TestAgentConfigRejectsUnsafePathCharacters(t *testing.T) {
 		"/etc/[x]", "/etc/ca!", "/etc/ca#", "/etc/ca%u", "/etc/ca=x", "/etc/ca,x", "/etc/ca:x", "/etc/\u00e9.crt",
 	} {
 		block := "agent:\n  known_hosts_path: '" + strings.ReplaceAll(bad, "'", "''") + "'\n"
-		if _, err := ParseStrict(agentConfigYAML(t, block, true)); err == nil || !strings.Contains(err.Error(), "agent.known_hosts_path may only contain") {
-			t.Errorf("known_hosts_path %q: error = %v, want allowlist rejection", bad, err)
+		if _, err := ParseStrict(agentConfigYAML(t, block, true)); err == nil || !strings.Contains(errCauseText(err), "agent.known_hosts_path may only contain") {
+			t.Errorf("known_hosts_path %q: error = %v (cause: %s), want allowlist rejection", bad, err, errCauseText(err))
 		}
 	}
 	good := "agent:\n  known_hosts_path: /opt/Gateway_CA-2/root.v1+x@host.pem\n"
