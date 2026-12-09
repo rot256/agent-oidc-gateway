@@ -1873,6 +1873,16 @@ func appendClientAttr(client string, args []any) []any {
 	return append(out, "client", client)
 }
 
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 func (h *Handler) logDecision(client, sessionID, grantID, project, method, route, resourceID, decision, reason string, status int) {
 	if h.log == nil {
 		return

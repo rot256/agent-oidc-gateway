@@ -934,6 +934,16 @@ func appendClientAttr(client string, args []any) []any {
 	return append(out, "client", client)
 }
 
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 func (h *Handler) logInfo(client, msg string, args ...any) {
 	if h.log != nil {
 		h.log.Info(msg, appendClientAttr(client, args)...)

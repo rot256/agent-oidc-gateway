@@ -324,10 +324,11 @@ func (h *teeHandler) tailAttr(a slog.Attr) Attr {
 	if h.group != "" {
 		key = h.group + "." + key
 	}
-	if values, ok := a.Value.Any().([]string); ok {
+	v := a.Value.Resolve()
+	if values, ok := v.Any().([]string); ok {
 		return Attr{Key: key, Value: "[" + strings.Join(values, " ") + "]"}
 	}
-	return Attr{Key: key, Value: a.Value.String()}
+	return Attr{Key: key, Value: v.String()}
 }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {

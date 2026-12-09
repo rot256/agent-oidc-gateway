@@ -27,6 +27,16 @@ func TestAuditLog_WritesJSONAndKeepsRollingTail(t *testing.T) {
 	if !strings.Contains(out, `"secret_name":"example-api"`) {
 		t.Errorf("expected secret_name=example-api in JSON log output: %s", out)
 	}
+	var last struct {
+		Pairs []string `json:"pairs"`
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(last.Pairs) != 1 || last.Pairs[0] != "github:read acme/other" {
+		t.Errorf("logged pairs = %v, want [github:read acme/other]", last.Pairs)
+	}
 
 	tail := log.Tail()
 	if len(tail) != 3 {
