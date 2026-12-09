@@ -1692,7 +1692,8 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 		t.Errorf("agent C differing approvers missing inline:\n%s", bodyC)
 	}
 
-	// Shared tag base in style.css enforces identical height across pills and right badges.
+	// Shared tag base in style.css enforces identical height across pills and right badges,
+	// and badge-revoke meets the 24x24px (1.5rem) minimum target size without growing the tag.
 	for _, cssWant := range []string{
 		".pill,\n.right-badge {",
 		"display: inline-flex;",
@@ -1700,10 +1701,19 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 		"box-sizing: border-box;",
 		"block-size: 1.5rem;",
 		"line-height: 1;",
+		".badge-revoke {",
+		"width: 1.5rem;",
+		"height: 1.5rem;",
+		"margin-block: -1px;",
+		"background-clip: padding-box;",
 	} {
 		if !strings.Contains(statusCSS, cssWant) {
-			t.Errorf("style.css missing shared tag rule %q", cssWant)
+			t.Errorf("style.css missing tag/target rule %q", cssWant)
 		}
+	}
+	if badgeBlock, _, ok := strings.Cut(statusCSS[strings.Index(statusCSS, ".badge-revoke {"):], "}"); !ok ||
+		!strings.Contains(badgeBlock, "width: 1.5rem;") || !strings.Contains(badgeBlock, "height: 1.5rem;") {
+		t.Errorf(".badge-revoke must have a 1.5rem x 1.5rem (24x24px) hit area:\n%s", badgeBlock)
 	}
 }
 
