@@ -197,14 +197,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err != nil {
 		return nil, nil, err
 	}
-	var minted *mintedBearers
-	closeSession := true
-	defer func() {
-		if closeSession {
-			minted.release(ctx)
-			_ = s.Close()
-		}
-	}()
+	defer func() { _ = s.Close() }()
 
 	var caps CapabilitiesResponse
 	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {
@@ -273,14 +266,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, nil, err
 	}
 
-	if useBearers {
-		minted = &mintedBearers{session: s}
-	}
 	issued := make(map[string]fixedBearer)
 	for _, ref := range refs {
 		b, ok := issued[ref.selector.audience]
 		if !ok {
-			b, err = minted.issue(ctx, ref.selector.bearerRequest())
+			b, err = s.acquireFixedBearer(ctx, ref.selector.bearerRequest())
 			if err != nil {
 				return nil, nil, err
 			}
@@ -289,7 +279,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env[ref.envIndex] = ref.name + "=" + b.Token.Reveal()
 	}
 	if wantHCloudBearer {
-		if err := hcloud.prepareBearer(ctx, minted, project); err != nil {
+		if err := hcloud.prepareBearer(ctx, s, project); err != nil {
 			return nil, nil, err
 		}
 		for i, entry := range env {
@@ -340,15 +330,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, nil, err
 		}
 	}
-	if !useBearers {
-		if len(cleanups) == 0 {
-			return env, nil, nil
-		}
-		return env, cleanupAll, nil
+	if len(cleanups) == 0 {
+		return env, nil, nil
 	}
-	closeSession = false
-	addCleanup(func() { _ = s.Close() })
-	addCleanup(func() { minted.release(ctx) })
 	return env, cleanupAll, nil
 }
 

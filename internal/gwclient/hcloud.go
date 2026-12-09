@@ -97,15 +97,12 @@ type HCloudWiring struct {
 	caFile          string
 	expiresAt       time.Time
 	caCleanup       func()
-	pending         *mintedBearers
-	ownedSession    *GatewaySession
 }
 
-// HasHandoff reports whether this wiring holds per-run resources (minted
-// bearer, temp CA file, or session) that must be cleaned up after the child
-// finishes.
+// HasHandoff reports whether this wiring holds per-run resources (temp CA file)
+// that must be cleaned up after the child finishes.
 func (w HCloudWiring) HasHandoff() bool {
-	return w.pending != nil || w.ownedSession != nil || w.caCleanup != nil
+	return w.caCleanup != nil
 }
 
 // PrepareHCloud acquires a project bearer and the matching environment. Call
@@ -135,12 +132,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 		}
 		return HCloudWiring{}, err
 	}
-	var wiring HCloudWiring
-	defer func() {
-		if wiring.ownedSession == nil {
-			_ = s.Close()
-		}
-	}()
+	defer func() { _ = s.Close() }()
 	caps, err := s.GetCapabilities(ctx)
 	if err != nil {
 		return HCloudWiring{}, err
@@ -157,18 +149,14 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	wiring = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
-	minted := &mintedBearers{session: s}
-	if err := wiring.prepareBearer(ctx, minted, project); err != nil {
-		minted.release(ctx)
+	wiring := newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
+	if err := wiring.prepareBearer(ctx, s, project); err != nil {
 		if caCleanup != nil {
 			caCleanup()
 		}
 		return HCloudWiring{}, err
 	}
 	wiring.caCleanup = caCleanup
-	wiring.pending = minted
-	wiring.ownedSession = s
 	return wiring, nil
 }
 
@@ -180,8 +168,8 @@ func newHCloudWiring(origin, project, caFile string) HCloudWiring {
 	}
 }
 
-func (w *HCloudWiring) prepareBearer(ctx context.Context, minted *mintedBearers, project string) error {
-	result, err := minted.issue(ctx, fixedBearerRequest{
+func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, project string) error {
+	result, err := s.acquireFixedBearer(ctx, fixedBearerRequest{
 		audience: "hetzner/" + project, prefix: bearer.HetznerPrefix,
 		missingGrant: hcloudGrantMissing(project),
 	})
@@ -193,17 +181,10 @@ func (w *HCloudWiring) prepareBearer(ctx context.Context, minted *mintedBearers,
 	return nil
 }
 
-// FinishHandoff releases newly minted bearers and per-run temp files if not
-// delivered (or after a child finishes) and closes the backing session.
-func (w *HCloudWiring) FinishHandoff(ctx context.Context, delivered bool) {
-	if !delivered {
-		w.pending.release(ctx)
-		if w.caCleanup != nil {
-			w.caCleanup()
-		}
+// FinishHandoff releases per-run temp files when publication or launch returns.
+func (w *HCloudWiring) FinishHandoff(_ context.Context, delivered bool) {
+	if !delivered && w.caCleanup != nil {
+		w.caCleanup()
 	}
-	w.pending = nil
 	w.caCleanup = nil
-	_ = w.ownedSession.Close()
-	w.ownedSession = nil
 }

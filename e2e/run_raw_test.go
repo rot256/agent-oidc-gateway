@@ -358,19 +358,19 @@ exit 42
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)
 	requireEvents()
 	fail(4, "raw grant is missing or exhausted", append(slices.Clone(mixed), "RAW_MISSING=gwref:raw/missing"), target...)
-	requireEvents("mint", "mint", "raw 2", "delete", "delete")
+	requireEvents("mint", "mint", "raw 2")
 	requireBudget(maxUses - 2)
 
 	delayReply.Store(true)
 	fail(1, "could not confirm raw redemption", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/" + forwardTarget}, target...)
-	requireEvents("mint", "raw 1", "delete")
+	requireEvents("mint", "raw 1")
 	requireBudget(maxUses - 3)
 
 	badProgram := filepath.Join(work, "not-an-executable-format")
 	writeHCloudOracleFile(t, badProgram, "no executable header\n", 0o700)
 	postDebit := append(slices.Clone(mixed), "RAW_SHORT=gwref:raw/short")
 	fail(126, "could not execute program", postDebit, badProgram)
-	requireEvents("mint", "mint", "raw 2", "delete", "delete")
+	requireEvents("mint", "mint", "raw 2")
 	requireBudget(maxUses - 4)
 
 	const mixedCommand = `
@@ -387,7 +387,7 @@ printf 'mixed launch\n'
 	got = run(append(slices.Clone(mixed), digest, "AWS_ACCESS_KEY_ID=ambient",
 		"FORWARD_HOST="+strings.TrimPrefix(f.upstream.URL, "https://")), "run", "/bin/sh", "-c", mixedCommand)
 	requireCommandResult(t, got, commandResult{out: "mixed launch\n"})
-	requireEvents("mint", "mint", "raw 1", "delete", "delete")
+	requireEvents("mint", "mint", "raw 1")
 
 	fail(4, "raw grant is missing or exhausted", []string{"RAW_PRIMARY=" + pinned}, target...)
 	requireEvents("raw 1")

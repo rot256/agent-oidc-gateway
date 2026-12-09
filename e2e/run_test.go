@@ -117,30 +117,33 @@ func TestIntegrationRunForwarding(t *testing.T) {
 
 	must(nil, "add", "token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
-	// An uncached bearer acquired before a later denial or exec failure is
-	// deleted. Reused bearers are exercised after successful handoff below.
+	// Count actual bearer mints via audit events; gw asks the gateway to reuse
+	// live bearers instead of deleting them after each run.
+	issuedBearers := func() int {
+		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
+	}
 	got := run([]string{envRef, "Z=gwref:token/fixture@https://other.example"}, "run", "/bin/sh", "-c", "echo launched")
-	if got.code != 4 || got.out != "" || mints.Load() != 3 || deletes.Load() != 1 {
-		t.Fatalf("later denial must delete the first bearer, got exit %d, %d mints, %d deletes", got.code, mints.Load(), deletes.Load())
+	if got.code != 4 || got.out != "" || issuedBearers() != 1 || deletes.Load() != 0 {
+		t.Fatalf("later denial: got exit %d, %d issued, %d deletes", got.code, issuedBearers(), deletes.Load())
 	}
 	badExec := filepath.Join(work, "without shebang")
 	writeHCloudOracleFile(t, badExec, "not a binary\n", 0o700)
 	got = run([]string{envRef}, "run", badExec)
-	if got.code != 126 || got.out != "" || mints.Load() != 4 || deletes.Load() != 2 {
-		t.Fatalf("exec failure must delete the unused bearer, got exit %d, %d mints, %d deletes", got.code, mints.Load(), deletes.Load())
+	if got.code != 126 || got.out != "" || issuedBearers() != 1 || deletes.Load() != 0 {
+		t.Fatalf("exec failure should reuse live bearer without deleting: exit %d, %d issued, %d deletes", got.code, issuedBearers(), deletes.Load())
 	}
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
 	oversize := run([]string{longName + "=" + ref}, "run", "/bin/sh", "-c", "echo launched")
-	if oversize.code != 2 || oversize.out != "" || !strings.Contains(oversize.err, "exec limits") || mints.Load() != 4 {
-		t.Fatalf("expanded environment must be checked before mint, got exit %d and %d mints", oversize.code, mints.Load())
+	if oversize.code != 2 || oversize.out != "" || !strings.Contains(oversize.err, "exec limits") || issuedBearers() != 1 {
+		t.Fatalf("expanded environment must be checked before mint, got exit %d and %d issued", oversize.code, issuedBearers())
 	}
 	must([]string{
 		envRef, "ALIAS=" + ref + "/", "CF=gwref:cloudflare/dns@example.com",
 		"GW_RUN_TEST_CHILD=reference", "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
 	}, "run", executable, childTest)
-	if mints.Load() != 6 || deletes.Load() != 4 || f.calls.Load() != 1 {
-		t.Fatalf("expected two exact audiences minted and deleted and one forwarded request, got %d mints, %d deletions, %d upstream calls",
-			mints.Load(), deletes.Load(), f.calls.Load())
+	if issuedBearers() != 2 || deletes.Load() != 0 || f.calls.Load() != 1 {
+		t.Fatalf("expected two exact audiences issued and one forwarded request, got %d issued, %d deletions, %d upstream calls",
+			issuedBearers(), deletes.Load(), f.calls.Load())
 	}
 
 	must([]string{envRef, "GW_CA_FILE=system"}, "run", "/bin/sh", "-c", `
@@ -170,50 +173,59 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
 		t.Fatal("gw hcloud did not hand off a project bearer")
 	}
-	// Each run deletes its per-run bearer on exit.
-	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusUnauthorized)
+	// Bearers are retained by the gateway until expiry (no client-side delete).
+	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
 
-	startMints := mints.Load()
-	startDeletes := deletes.Load()
+	startIssued := issuedBearers()
 	for range 65 {
 		must([]string{envRef, cloudRef}, "run", "/bin/true")
 	}
-	if mints.Load() != startMints+130 || deletes.Load() != startDeletes+130 {
-		t.Fatalf("65 runs minted %d and deleted %d bearers", mints.Load()-startMints, deletes.Load()-startDeletes)
+	if issuedBearers() != startIssued || deletes.Load() != 0 {
+		t.Fatalf("65 runs minted %d extra bearers and deleted %d", issuedBearers()-startIssued, deletes.Load())
 	}
-	t.Run("parallel runs", func(t *testing.T) {
-		for i := range 8 {
-			t.Run(fmt.Sprintf("parallel run %d", i), func(t *testing.T) {
-				t.Parallel()
+	t.Run("parallel runs reuse without exhausting cap", func(t *testing.T) {
+		const workers = 70
+		errs := make(chan error, workers)
+		start := make(chan struct{})
+		for i := range workers {
+			go func(idx int) {
+				<-start
 				result := runCommand(t, work, append(slices.Clone(env), envRef, cloudRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
-					t.Fatalf("parallel run failed: exit %d, stderr %q", result.code, result.err)
+					errs <- fmt.Errorf("parallel run %d failed: exit %d, stderr %q", idx, result.code, result.err)
+					return
 				}
-			})
+				errs <- nil
+			}(i)
+		}
+		close(start)
+		for range workers {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
+	if issuedBearers() != startIssued || deletes.Load() != 0 {
+		t.Fatalf("parallel runs minted %d extra bearers and deleted %d", issuedBearers()-startIssued, deletes.Load())
+	}
 	assertNoRunCredentialsOnDisk(t, work, append(slices.Clone(initial), project.out)...)
 	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
 		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
 	}
 
-	mintsBeforeBad := mints.Load()
-	deletesBeforeBad := deletes.Load()
 	got = run([]string{envRef}, "run", badExec)
-	if got.code != 126 || mints.Load() != mintsBeforeBad+1 || deletes.Load() != deletesBeforeBad+1 {
-		t.Fatalf("failed handoff must delete its minted bearer: exit %d, mints=%d, deletes=%d",
-			got.code, mints.Load()-mintsBeforeBad, deletes.Load()-deletesBeforeBad)
+	if got.code != 126 || issuedBearers() != startIssued || deletes.Load() != 0 {
+		t.Fatalf("failed handoff must not mint or delete a reused bearer: exit %d, issued=%d, deletes=%d",
+			got.code, issuedBearers()-startIssued, deletes.Load())
 	}
 	// Forwarding via GW_TOKEN (e.g. for a separate program or shell pipeline)
 	// uses gw run directly with zero credentials written to disk.
-	mintsBeforeGWToken := mints.Load()
-	deletesBeforeGWToken := deletes.Load()
 	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token"},
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
-	if consumer.code != 0 || f.calls.Load() != 2 || mints.Load() != mintsBeforeGWToken+1 || deletes.Load() != deletesBeforeGWToken+1 {
-		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d, deletes=%d)",
+	if consumer.code != 0 || f.calls.Load() != 3 || issuedBearers() != startIssued || deletes.Load() != 0 {
+		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, issued=%d, deletes=%d)",
 			consumer.code, consumer.out, consumer.err, f.calls.Load(),
-			mints.Load()-mintsBeforeGWToken, deletes.Load()-deletesBeforeGWToken)
+			issuedBearers()-startIssued, deletes.Load())
 	}
 	must(nil, "rm", "token:use="+selector)
 	denied := run([]string{envRef}, "run", "/bin/true")
@@ -222,7 +234,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	}
 	must(nil, "add", "token:use="+selector)
 	t.Run("parallel regrant runs", func(t *testing.T) {
-		for i := range 8 {
+		for i := range 24 {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {
 				t.Parallel()
 				result := runCommand(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
@@ -233,8 +245,8 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		}
 	})
 	replacement := getTokens()
-	if replacement[0] == initial[0] || replacement[1] == initial[1] {
-		t.Fatal("subsequent run did not mint fresh per-run bearers")
+	if replacement[0] == initial[0] || replacement[1] != initial[1] || issuedBearers() != startIssued+1 {
+		t.Fatalf("release and regrant did not replace only the dead audience: issued=%d", issuedBearers()-startIssued)
 	}
 	assertNoRunCredentialsOnDisk(t, work, append(initial, replacement...)...)
 

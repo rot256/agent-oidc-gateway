@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -255,6 +256,145 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 		grant("hcloud:read", "15m")
 		if _, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture"); !errors.Is(err, ErrInvalidToken) {
 			t.Fatalf("new grant revived an ended project bearer: %v", err)
+		}
+	})
+}
+
+func TestDerivedBearerReuse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.CredentialGroups["forwarding"] = []string{"token:use openai"}
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hetzner:storage:read fixture", "hcloud:read other"}
+		cfg.Access["forwarding"] = &config.AccessEntry{None: true}
+		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"fixture": {Token: secret.New("project-fixture")},
+			"other":   {Token: secret.New("project-other")},
+		}
+		ttl := config.Duration(time.Hour)
+		cfg.Lifetimes.DerivedTTL = &ttl
+		m, err := newTestManager(t, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		peer, identity := enrollTestPeer(t, m)
+		for _, pair := range []PairInput{
+			{Permission: "token:use", Target: "openai@https://api.openai.com", Lifetime: "never"},
+			{Permission: "hcloud:read", Target: "fixture", Lifetime: "never"},
+			{Permission: "hcloud:read", Target: "other", Lifetime: "never"},
+		} {
+			res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{pair}})
+			if err != nil || !res.GrantedImmediately {
+				t.Fatalf("grant %+v: %v", pair, err)
+			}
+		}
+
+		postBearer := func(addr, body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeBearers, bytes.NewBufferString(body))
+			r.TLS, r.RemoteAddr = peer.TLS, addr
+			w := httptest.NewRecorder()
+			m.AgentHandler().ServeHTTP(w, r)
+			return w
+		}
+
+		// Concurrent reuse requests under >maxBearers concurrency mint once and share the bearer.
+		const workers = 96
+		results := make([]bearerOutput, workers)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx] = controlResult[bearerOutput](t,
+					postBearer("192.0.2.1:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+					http.StatusOK)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		first := results[0]
+		for i := 1; i < workers; i++ {
+			if results[i].ID != first.ID || results[i].Token != first.Token || !results[i].ExpiresAt.Equal(first.ExpiresAt) {
+				t.Fatalf("worker %d got different bearer %q != %q", i, results[i].ID, first.ID)
+			}
+		}
+
+		// Different peer IP does not reuse the first peer's bearer.
+		otherPeer := controlResult[bearerOutput](t,
+			postBearer("192.0.2.2:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+			http.StatusOK)
+		if otherPeer.ID == first.ID || otherPeer.Token == first.Token {
+			t.Fatal("reuse returned a bearer bound to a different peer IP")
+		}
+
+		// Reuse works even when all 64 slots are occupied by other bearers.
+		for range maxBearers - 2 {
+			controlResult[bearerOutput](t,
+				postBearer("192.0.2.1:3456", `{"audience":"hetzner/other"}`),
+				http.StatusOK)
+		}
+		reusedAtCap := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+			http.StatusOK)
+		if reusedAtCap.ID != first.ID {
+			t.Fatal("reuse at 64-bearer cap did not return existing bearer")
+		}
+		// A new audience still hits the 64-bearer cap.
+		controlProblem(t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusTooManyRequests)
+
+		deleteBearer := func(id string) {
+			t.Helper()
+			w := control(m, t.Context(), peer, http.MethodDelete, routeBearers+"/"+id, "")
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("delete bearer %s: status %d: %s", id, w.Code, w.Body.String())
+			}
+		}
+
+		// Delete one other bearer so we can test Hetzner grant-set change and expiry margin.
+		deleteBearer(otherPeer.ID)
+		h1 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		h1Again := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if h1Again.ID != h1.ID {
+			t.Fatal("Hetzner project bearer was not reused with unchanged grant set")
+		}
+
+		// Free another slot and add a second grant to the Hetzner project: grant set changed -> mint new bearer.
+		deleteBearer(h1.ID)
+		h2 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		// Delete first to keep room for a new mint after grant set changes.
+		deleteBearer(first.ID)
+		res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+			{Permission: "hetzner:storage:read", Target: "fixture", Lifetime: "never"},
+		}})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("second hetzner grant: %v", err)
+		}
+		h3 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if h3.ID == h2.ID {
+			t.Fatal("Hetzner project bearer was reused after grant set changed")
+		}
+
+		// Advancing into the last 10% (6m of 1h TTL) stops reuse and mints a fresh bearer.
+		time.Sleep(55 * time.Minute)
+		deleteBearer(h2.ID)
+		h4 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if h4.ID == h3.ID {
+			t.Fatal("bearer within expiry margin was reused instead of refreshed")
 		}
 	})
 }

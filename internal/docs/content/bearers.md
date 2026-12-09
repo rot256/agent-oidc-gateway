@@ -24,10 +24,11 @@ GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/gateway/ca.crt gw run terraform plan
 For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
 `<NAME>`, `gw run` supplies the bearer in `<NAME>`, the forwarding base URL in
 `<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
-the generated CA bundle path in `<NAME>_GW_CA_FILE`. The workspace caches only
-non-secret bearer IDs and expiries and retrieves live values over mTLS on reuse.
-See [Run programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for
-complete `gw run` details.
+the generated CA bundle path in `<NAME>_GW_CA_FILE`. `gw` does not cache
+bearers on disk; it asks the gateway to reuse the caller's live bearer for that
+audience and grant set and mints one only if none is live. See [Run
+programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
+`gw run` details.
 
 ## HTTP API
 
@@ -38,7 +39,10 @@ workspace client certificate and JSON `audience` set to one of:
 - `cloudflare/dns@zone.example` — configured Cloudflare scope and zone (or `account` for an account-level scope).
 - `hetzner/example` — Hetzner project covering both Cloud and Storage Boxes. Each operation checks the identity's live grants for that project. Optional `"grant_id"` restricts a bearer to one grant (forwarding and Cloudflare always bind to one grant).
 
-The response contains `id`, `token`, and `expires_at`. Delete an unused bearer
+The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
+return an existing live bearer owned by the same identity and peer IP for that
+audience and grant set when it still has sufficient remaining lifetime, minting
+a new bearer only if none matches. Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
 delete an unused bearer.

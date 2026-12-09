@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ func parseBearerAudience(value string) (bearerAudience, bool) {
 type bearerInput struct {
 	Audience string `json:"audience"`
 	GrantID  string `json:"grant_id,omitempty"`
+	Reuse    bool   `json:"reuse,omitempty"`
 }
 
 type bearerOutput struct {
@@ -85,15 +87,22 @@ type derivedBearer struct {
 	token     secret.String // retained only in gateway memory for owner retrieval
 	slot      *sessionState
 	grant     *grantState // nil for a project-wide Hetzner bearer
+	grantSet  string      // sorted live Hetzner project grant IDs at issuance when grant == nil
 	cfUse     *cloudflareUse
 	audience  bearerAudience
 	origin    string
 	peer      netip.Addr
+	issuedAt  time.Time
 	expiresAt time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	timer  *time.Timer
+}
+
+func (b *derivedBearer) reusable(now time.Time) bool {
+	margin := min(10*time.Minute, b.expiresAt.Sub(b.issuedAt)/10)
+	return margin > 0 && !now.Before(b.issuedAt) && now.Before(b.expiresAt.Add(-margin))
 }
 
 // A bearer is held in two indexes, both protected by the core lock. Its
@@ -165,34 +174,64 @@ func (c *memoryCore) findBearerGrantLocked(s *sessionState, aud bearerAudience, 
 	return best
 }
 
-func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID, id, token string) (*derivedBearer, int, error) {
+func (c *memoryCore) hetznerProjectGrantSetLocked(s *sessionState, project string, now time.Time) string {
+	var ids []string
+	for _, g := range s.grants {
+		if matchesHetznerProject(g, project) && c.isGrantLiveLocked(g, now) {
+			ids = append(ids, g.id)
+		}
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\n")
+}
+
+func (c *memoryCore) findReusableBearerLocked(ctx context.Context, s *sessionState, aud bearerAudience, targetGrant *grantState, grantSet, origin string, peer netip.Addr, now time.Time) *derivedBearer {
+	var best *derivedBearer
+	for _, b := range s.bearers {
+		if b.audience != aud || b.grant != targetGrant || b.origin != origin || b.peer != peer {
+			continue
+		}
+		if targetGrant == nil && b.grantSet != grantSet {
+			continue
+		}
+		if !b.reusable(now) || !c.canUseBearerLocked(ctx, b, now) {
+			continue
+		}
+		if best == nil || b.expiresAt.After(best.expiresAt) || (b.expiresAt.Equal(best.expiresAt) && b.id < best.id) {
+			best = b
+		}
+	}
+	return best
+}
+
+func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID string, reuse bool, id, token string) (*derivedBearer, int, bool, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	s := c.active[identity.ID()]
 	if s == nil || !c.pruneSessionLocked(s, now) {
-		return nil, 0, ErrAccessDenied
+		return nil, 0, false, ErrAccessDenied
 	}
 	g := c.findBearerGrantLocked(s, aud, grantID, now)
 	if g == nil {
-		return nil, 0, ErrAccessDenied
+		return nil, 0, false, ErrAccessDenied
 	}
 	var origin string
 	switch {
 	case aud.project != "":
 		if _, ok := c.cfg.Hetzner.Projects[aud.project]; !ok {
-			return nil, 0, ErrAccessDenied
+			return nil, 0, false, ErrAccessDenied
 		}
 	case aud.pair.Target.Kind == grants.TargetCloudflare:
 		if c.cf == nil || g.cloudflareResource == "" {
-			return nil, 0, ErrAccessDenied
+			return nil, 0, false, ErrAccessDenied
 		}
 		origin = c.cf.Origin()
 	default:
 		origin = aud.pair.Target.Destination
 		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, origin); !ok {
-			return nil, 0, ErrAccessDenied
+			return nil, 0, false, ErrAccessDenied
 		}
 	}
 
@@ -204,39 +243,54 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			first = earliestDeadline(first, b.expiresAt)
 		}
 	}
-	if len(s.bearers) >= maxBearers {
-		return nil, max(1, int((first.Sub(now)+time.Second-1)/time.Second)), nil
-	}
-	hash := sha256.Sum256([]byte(token))
-	if c.bearers[hash] != nil || s.bearers[id] != nil {
-		return nil, 0, errors.New("bearer collision")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, 0, err
-	}
-	expires := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
-	expires = earliestDeadline(expires, s.deadline)
 	if aud.project != "" && grantID == "" {
 		g = nil
 	}
+	var grantSet string
+	if g == nil {
+		grantSet = c.hetznerProjectGrantSetLocked(s, aud.project, now)
+	}
+	if reuse {
+		if existing := c.findReusableBearerLocked(ctx, s, aud, g, grantSet, origin, bearer.PeerIP(ctx), now); existing != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, false, err
+			}
+			if err := gwcompat.Check(ctx); err != nil {
+				return nil, 0, false, err
+			}
+			return existing, 0, true, nil
+		}
+	}
+	if len(s.bearers) >= maxBearers {
+		return nil, max(1, int((first.Sub(now)+time.Second-1)/time.Second)), false, nil
+	}
+	hash := sha256.Sum256([]byte(token))
+	if c.bearers[hash] != nil || s.bearers[id] != nil {
+		return nil, 0, false, errors.New("bearer collision")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	expires := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
+	expires = earliestDeadline(expires, s.deadline)
 	if g != nil {
 		expires = earliestDeadline(expires, g.expiry())
 	}
 	if !now.Before(expires) {
-		return nil, 0, ErrAccessDenied
+		return nil, 0, false, ErrAccessDenied
 	}
 	if err := gwcompat.Check(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	b := &derivedBearer{id: id, hash: hash, token: secret.New(token), slot: s, grant: g, audience: aud, origin: origin,
-		peer: bearer.PeerIP(ctx), expiresAt: expires}
+	b := &derivedBearer{id: id, hash: hash, token: secret.New(token), slot: s, grant: g, grantSet: grantSet, audience: aud, origin: origin,
+		peer: bearer.PeerIP(ctx), issuedAt: now, expiresAt: expires}
 	b.ctx, b.cancel = context.WithCancel(s.ctx)
 	if s.bearers == nil {
 		s.bearers = make(map[string]*derivedBearer)
 	}
 	s.bearers[id], c.bearers[hash] = b, b
 	c.scheduleBearerExpiryLocked(b, now)
-	return b, 0, nil
+	return b, 0, false, nil
 }
 
 func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, identity Identity) int {
@@ -266,12 +320,12 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		return writeOperationError(w, err)
 	}
 	c.mu.Lock()
-	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, token)
+	b, retry, reused, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token)
 	switch {
 	case errors.Is(err, ErrAccessDenied):
 		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
-	case err == nil && retry == 0:
-		fields := []any{"bearer_id", id, "principal_id", identity.ID(), "client", identity.principal().Client()}
+	case err == nil && retry == 0 && !reused:
+		fields := []any{"bearer_id", b.id, "principal_id", identity.ID(), "client", identity.principal().Client()}
 		if b.grant != nil {
 			fields = append(fields, "grant", b.grant.id)
 		}
@@ -292,7 +346,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	}
 	// The operation committed under the authority lock. Revocation after
 	// commit cancels the credential even if its response is still in flight.
-	status := jsonResponse(w, http.StatusOK, bearerOutput{ID: id, Token: token, ExpiresAt: b.expiresAt})
+	status := jsonResponse(w, http.StatusOK, bearerOutput{ID: b.id, Token: b.token.Reveal(), ExpiresAt: b.expiresAt})
 	_ = http.NewResponseController(w).Flush()
 	return status
 }

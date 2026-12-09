@@ -557,6 +557,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		return ""
 	}}
+	issuedBearers := func() int {
+		return strings.Count(f.log.String(), `"msg":"bearer_issued"`)
+	}
 	t.Run("failed handoffs", func(t *testing.T) {
 		brokenBin := filepath.Join(root, "broken-bin")
 		if err := os.Mkdir(brokenBin, 0o700); err != nil {
@@ -575,16 +578,15 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		cancel()
 		wiring.FinishHandoff(ctx, false)
-		if mints.Load() != 2 || f.deletes.Load() != 2 {
-			t.Fatalf("failed handoffs issued %d bearers and deleted %d", mints.Load(), f.deletes.Load())
+		if issuedBearers() != 1 || f.deletes.Load() != 0 {
+			t.Fatalf("failed handoffs issued %d bearers and deleted %d", issuedBearers(), f.deletes.Load())
 		}
 		if files, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(files) != 0 {
 			t.Fatal("an unused bearer remained cached")
 		}
 	})
-	t.Run("parallel gw run mints and deletes per run", func(t *testing.T) {
-		mintsBefore := mints.Load()
-		deletesBefore := f.deletes.Load()
+	t.Run("parallel gw run shares one bearer", func(t *testing.T) {
+		issuedBefore := issuedBearers()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		var commands [2]*exec.Cmd
@@ -606,8 +608,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 				t.Errorf("parallel run %d failed: %v %q", i, err, stderr[i].String())
 			}
 		}
-		if mints.Load() != mintsBefore+2 || f.deletes.Load() != deletesBefore+2 {
-			t.Fatalf("parallel runs issued %d bearers and deleted %d", mints.Load()-mintsBefore, f.deletes.Load()-deletesBefore)
+		if issuedBearers() != issuedBefore || f.deletes.Load() != 0 {
+			t.Fatalf("parallel runs issued %d extra bearers and deleted %d", issuedBearers()-issuedBefore, f.deletes.Load())
 		}
 		if len(gateway.take()) != 2 || len(cloud.take()) != 2 {
 			t.Fatal("parallel runs did not both reach the Cloud recorder")
@@ -751,14 +753,13 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 
 	// 65 consecutive invocations succeed without hitting the 64-bearer cap
-	// because each invocation deletes its bearer on exit and writes no cache.
-	mintsBefore := mints.Load()
-	deletesBefore := f.deletes.Load()
+	// because the gateway reuses the caller's live bearer with no client cache.
+	issuedBefore := issuedBearers()
 	for range 65 {
 		checkOK(gwRun(wrapped, "hcloud", "server", "list"))
 	}
-	if mints.Load() != mintsBefore+65 || f.deletes.Load() != deletesBefore+65 {
-		t.Fatalf("65 invocations minted %d and deleted %d bearers", mints.Load()-mintsBefore, f.deletes.Load()-deletesBefore)
+	if issuedBearers() != issuedBefore || f.deletes.Load() != 0 {
+		t.Fatalf("65 invocations minted %d extra bearers and deleted %d", issuedBearers()-issuedBefore, f.deletes.Load())
 	}
 	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
 		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
@@ -768,11 +769,14 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	// Consume all 64 slots over the control API so new invocations report the
-	// live bearer limit and retry hint.
-	for range 64 {
-		f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "hetzner/other"}, http.StatusOK, nil)
+	// Consume the remaining 63 slots over the control API. The existing live
+	// bearer for fixture stays reusable via gw hcloud and gw run, while a new
+	// project without a live bearer reports the live bearer limit.
+	for range 63 {
+		f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "hetzner/fixture"}, http.StatusOK, nil)
 	}
+	checkOK(gwRun(wrapped, "hcloud", "server", "list"))
+	checkOK(gwRun(wrapped, "run", "/bin/true"))
 	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=other"), verb...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "live bearer limit reached; retry in ") {
@@ -783,11 +787,10 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	gateway.take()
 	cloud.take()
 	t.Run("Terraform", func(t *testing.T) {
-		issued := mints.Load()
-		deleted := f.deletes.Load()
+		issued := issuedBearers()
 		testHCloudTerraform(t, work, gw, terraform, provider, native, wrapped, f)
-		if mints.Load() != issued+7 || f.deletes.Load() != deleted+7 {
-			t.Fatalf("expected Terraform to mint and delete one bearer per gw run, got %d mints and %d deletes", mints.Load()-issued, f.deletes.Load()-deleted)
+		if issuedBearers() != issued || f.deletes.Load() != 0 {
+			t.Fatalf("expected Terraform to reuse the live bearer, got %d extra mints and %d deletes", issuedBearers()-issued, f.deletes.Load())
 		}
 	})
 	t.Run("revoked grants stop handoff", func(t *testing.T) {

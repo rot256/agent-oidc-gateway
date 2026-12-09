@@ -154,8 +154,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	gateway.Advance(25 * time.Hour)
 	gateway.renewalOffline.Store(true)
 	first := prepareToken()
-	if second := prepareToken(); first == second {
-		t.Fatal("PrepareHCloud reused a cached bearer instead of minting per use")
+	if second := prepareToken(); first != second {
+		t.Fatal("PrepareHCloud did not reuse the live gateway bearer")
 	}
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")
@@ -173,8 +173,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if err := os.WriteFile(legacyBearerCache, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if third := prepareToken(); third == "" || third == first {
-		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q", third)
+	if third := prepareToken(); third != first {
+		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q, want reused bearer", third)
 	}
 	// Verify per-run service CA temp file is written outside .gw and removed on FinishHandoff.
 	caGetenv := func(key string) string {
