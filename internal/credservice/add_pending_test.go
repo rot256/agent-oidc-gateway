@@ -1689,3 +1689,47 @@ func TestPendingRecordNotEvictedAndWaiterSurvivesLaterAdds(t *testing.T) {
 		}
 	})
 }
+
+func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t), WithSweeperInterval(time.Minute))
+		peer, _ := enrollTestPeer(t, m)
+		peerOther, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		if pend.Status != RequestPending {
+			t.Fatalf("pending add = %+v", pend)
+		}
+
+		auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+		if auto.Status != RequestApproved || auto.RequestID == "" {
+			t.Fatalf("auto add = %+v", auto)
+		}
+
+		// Advance past terminalGrace (5m01s) while the older manual add is still pending.
+		time.Sleep(defaultTerminalRequestGrace + time.Second)
+		synctest.Wait()
+
+		// limit=1 (used by gw wait) must still select the newest auto record, not the older pending add.
+		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
+		if len(page.Requests) != 1 || page.Requests[0].RequestID != auto.RequestID || page.Requests[0].Status != RequestApproved {
+			t.Fatalf("after grace: limit=1 = %+v, want newest approved %s (not older pending %s)", page, auto.RequestID, pend.RequestID)
+		}
+
+		// Capacity pressure on the same client/global lists must not evict peer's newest record either.
+		for range maxTerminalPerIdentity + 4 {
+			other := controlResult[submission](t, control(m, ctx, peerOther, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			if other.Status != RequestApproved {
+				t.Fatalf("other auto add = %+v", other)
+			}
+		}
+		page = controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
+		if len(page.Requests) != 1 || page.Requests[0].RequestID != auto.RequestID || page.Requests[0].Status != RequestApproved {
+			t.Fatalf("after capacity pressure: limit=1 = %+v, want newest approved %s", page, auto.RequestID)
+		}
+	})
+}

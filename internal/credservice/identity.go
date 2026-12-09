@@ -506,22 +506,33 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 	delete(c.pendingByID, pr.id)
 }
 
-func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
+func (c *memoryCore) recordProtectedLocked(rec *requestRecord) bool {
+	if rec.pending != nil && rec.pending.state == RequestPending {
+		return true
+	}
+	records := c.recordsByIdentity[rec.principalID]
+	return records != nil && records.Back() != nil && records.Back().Value.(*requestRecord) == rec
+}
+
+func (c *memoryCore) recordTimePastGraceLocked(rec *requestRecord, now time.Time) bool {
 	if rec.pending == nil {
 		return !now.Before(rec.createdAt.Add(c.terminalGrace))
 	}
 	return c.pendingPastGraceLocked(rec.pending, now)
 }
 
-func (c *memoryCore) recordPendingLocked(rec *requestRecord) bool {
-	return rec.pending != nil && rec.pending.state == RequestPending
+func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
+	if c.recordProtectedLocked(rec) {
+		return false
+	}
+	return c.recordTimePastGraceLocked(rec, now)
 }
 
 func (c *memoryCore) evictRecordsToCapLocked(l *list.List, limit int) {
 	for e := l.Front(); l.Len() > limit && e != nil; {
 		next := e.Next()
 		rec := e.Value.(*requestRecord)
-		if !c.recordPendingLocked(rec) {
+		if !c.recordProtectedLocked(rec) {
 			c.removeRecordLocked(rec)
 		}
 		e = next

@@ -808,7 +808,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if err := gwcompat.Check(ctx); err != nil {
 			return nil, err
 		}
-		recID, err := c.allocateRequestIDLocked(now)
+		recID, err := c.allocateRequestIDLocked(id, now)
 		if err != nil {
 			return nil, err
 		}
@@ -868,7 +868,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		grantIDs[i] = gid
 	}
-	recID, err := c.allocateRequestIDLocked(now)
+	recID, err := c.allocateRequestIDLocked(id, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1048,7 +1048,7 @@ func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingReq
 	})
 }
 
-func (c *memoryCore) allocateRequestIDLocked(now time.Time) (string, error) {
+func (c *memoryCore) allocateRequestIDLocked(owner string, now time.Time) (string, error) {
 	gen := c.newRequestID
 	if gen == nil {
 		gen = requestid.Generate
@@ -1061,8 +1061,14 @@ func (c *memoryCore) allocateRequestIDLocked(now time.Time) (string, error) {
 		if pr := c.pendingByID[id]; pr != nil && c.pendingPastGraceLocked(pr, now) {
 			c.removeTerminalLocked(pr)
 		}
-		if rec := c.recordsByID[id]; rec != nil && c.recordPastGraceLocked(rec, now) {
-			c.removeRecordLocked(rec)
+		if rec := c.recordsByID[id]; rec != nil {
+			evict := c.recordPastGraceLocked(rec, now)
+			if !evict && rec.principalID == owner && (rec.pending == nil || rec.pending.state != RequestPending) {
+				evict = c.recordTimePastGraceLocked(rec, now)
+			}
+			if evict {
+				c.removeRecordLocked(rec)
+			}
 		}
 		if _, exists := c.pendingByID[id]; exists {
 			continue
