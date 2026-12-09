@@ -34,10 +34,6 @@ const (
 	cloudPrefix          = "/hcloud/"
 	hetznerPrefix        = "/hetzner/"
 	defaultPreflightWait = 15 * time.Second
-	// defaultDispatchTimeout bounds the wait for upstream response headers
-	// while a mutation holds its project's lock (hetzner.dispatch_timeout).
-	// Reads do not acquire the project lock and have no gateway-added timeout.
-	defaultDispatchTimeout = 2 * time.Minute
 )
 
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
@@ -463,8 +459,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// dispatch. Writers outside the gateway are not covered; the post-dispatch
 	// check below detects those.
 	unlockProject := func() {}
-	holdsProjectLock := r.Method != http.MethodGet
-	if holdsProjectLock {
+	if r.Method != http.MethodGet {
 		unlock, lockErr := h.lockProject(upstreamCtx, project)
 		if lockErr != nil {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
@@ -523,28 +518,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(forwardBody) > 0 {
 		outBodyReader = bytes.NewReader(forwardBody)
 	}
-	// Only mutations that hold the per-project lock apply dispatch_timeout so a
-	// hung upstream releases the lock instead of stalling every other mutation
-	// on that project indefinitely. Reads do not hold the lock and wait under
-	// the request and grant context without an added gateway timeout.
-	dispatchCtx, cancelDispatch := context.WithCancel(upstreamCtx)
-	defer cancelDispatch()
-	var (
-		dispatchTimedOut atomic.Bool
-		dispatchTimer    *time.Timer
-	)
-	if holdsProjectLock {
-		dispatchTimeout := authRes.DispatchTimeout
-		if dispatchTimeout <= 0 {
-			dispatchTimeout = defaultDispatchTimeout
-		}
-		dispatchTimer = time.AfterFunc(dispatchTimeout, func() {
-			dispatchTimedOut.Store(true)
-			cancelDispatch()
-		})
-		defer dispatchTimer.Stop()
-	}
-	outReq, err := http.NewRequestWithContext(dispatchCtx, r.Method, outURL.String(), outBodyReader)
+	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBodyReader)
 	if err != nil {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
@@ -578,7 +552,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return ctx.Err() != nil
 		})
 	}
-	if ended() || dispatchCtx.Err() != nil {
+	if ended() || upstreamCtx.Err() != nil {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -589,7 +563,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
 		}
 		var end time.Time
-		selected, end, confirmed = authRes.ConfirmUse(dispatchCtx, used)
+		selected, end, confirmed = authRes.ConfirmUse(upstreamCtx, used)
 		if confirmed && applyOperationDeadline(end) {
 			for _, grantCtx := range selected {
 				if grantCtx.Err() != nil {
@@ -631,23 +605,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	// outReq stays on dispatchCtx (derived from upstreamCtx) rather than a
-	// fixed context.WithDeadline so FinishUse can extend operationDeadline for
-	// refreshable grants while watchGrant still cancels upstreamCtx promptly
-	// at the active deadline or on revocation.
+	// outReq stays on upstreamCtx rather than a fixed context.WithDeadline so
+	// FinishUse can extend operationDeadline for refreshable grants while
+	// watchGrant still cancels upstreamCtx promptly at the active deadline or
+	// on revocation.
 	// Never log request headers or credentials injected here.
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue.Reveal())
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
-	if dispatchTimer != nil {
-		dispatchTimer.Stop()
-	}
 	unlockProject()
-	if err != nil && dispatchTimedOut.Load() {
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "dispatch_timeout", http.StatusGatewayTimeout)
-		http.Error(w, "upstream did not respond in time", http.StatusGatewayTimeout)
-		return
-	}
 	if err != nil {
 		if errors.Is(err, tokenproxy.ErrPrivateAddress) {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "private_address", http.StatusForbidden)

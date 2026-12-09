@@ -491,51 +491,102 @@ func TestSelectorMatches(t *testing.T) {
 	}
 }
 
-// A hung upstream dispatch releases the project lock after the configured
-// dispatch timeout.
-func TestDispatchTimeoutReleasesProjectLock(t *testing.T) {
-	h := newTestHarnessWithConfig(t, nil, func(c *config.Config) {
-		c.Hetzner.DispatchTimeout = config.Duration(200 * time.Millisecond)
-	})
-	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
-	release := make(chan struct{})
-	defer close(release)
-	h.api.mu.Lock()
-	h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/poweroff") {
-			// Stay hung until the test finishes. Unblocking on request
-			// cancellation would let the fake send a 201 during teardown.
-			<-release
-		}
-	}
-	h.api.mu.Unlock()
-	rec := h.doCtx(t.Context(), http.MethodPost, cl+"/servers/10/actions/poweroff", tok, "")
-	if rec.Code != http.StatusGatewayTimeout {
-		t.Fatalf("hung dispatch: got %d, want 504: %s", rec.Code, rec.Body.String())
-	}
-	if rec := h.doCtx(t.Context(), http.MethodPost, cl+"/servers/10/actions/poweron", tok, ""); rec.Code != http.StatusCreated {
-		t.Fatalf("project still locked after timeout: %d %s", rec.Code, rec.Body.String())
-	}
-}
+// A hung upstream mutation holds its project's lock without a gateway-added
+// dispatch timeout and releases the lock promptly when the request ends via
+// client disconnect, grant revocation, or gateway shutdown.
+func TestMutationReleasesProjectLockOnEnd(t *testing.T) {
+	for _, endBy := range []string{"client_disconnect", "grant_revocation", "gateway_shutdown"} {
+		t.Run(endBy, func(t *testing.T) {
+			h := newTestHarness(t)
+			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
+			defer proxy.CloseIdleConnections()
 
-// Slow GET reads do not hold the per-project lock and are not cut off by
-// hetzner.dispatch_timeout.
-func TestSlowReadNotCutOffByDispatchTimeout(t *testing.T) {
-	h := newTestHarnessWithConfig(t, nil, func(c *config.Config) {
-		c.Hetzner.DispatchTimeout = config.Duration(80 * time.Millisecond)
-	})
-	tok, _, _ := h.grantToken(pi("hcloud:read", "staging"))
-	h.api.mu.Lock()
-	h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/10") {
-			time.Sleep(200 * time.Millisecond)
-		}
-	}
-	h.api.mu.Unlock()
+			tok, grants := issueRealProjectBearer(t, h.svc, "staging",
+				pi("hcloud:write", "staging[env=dev]"),
+				pi("hcloud:read", "staging"),
+			)
+			otherTok, _ := issueRealProjectBearer(t, h.svc, "staging", pi("hcloud:write", "staging"))
 
-	rec := h.doCtx(t.Context(), http.MethodGet, cl+"/servers/10", tok, "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("slow GET cut off: got %d, want 200: %s", rec.Code, rec.Body.String())
+			entered := make(chan struct{})
+			upstreamCanceled := make(chan struct{})
+			release := make(chan struct{})
+			var enteredOnce, canceledOnce sync.Once
+			h.api.mu.Lock()
+			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/poweroff") {
+					enteredOnce.Do(func() { close(entered) })
+					select {
+					case <-r.Context().Done():
+						canceledOnce.Do(func() { close(upstreamCanceled) })
+					case <-release:
+					}
+				}
+			}
+			h.api.mu.Unlock()
+			defer close(release)
+
+			reqCtx, cancelReq := context.WithCancel(t.Context())
+			defer cancelReq()
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(http.MethodPost, enrolled.Origin+cl+"/servers/10/actions/poweroff", nil).WithContext(reqCtx)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+			}()
+			awaitHetznerFence(t, entered, "mutation dispatch to reach upstream")
+
+			switch endBy {
+			case "client_disconnect":
+				cancelReq()
+			case "grant_revocation":
+				if err := h.svc.RevokeGrant(t.Context(), grants[0].SessionID, grants[0].GrantID, "approver", nil); err != nil {
+					t.Fatalf("RevokeGrant: %v", err)
+				}
+			case "gateway_shutdown":
+				if err := h.svc.Close(); err != nil {
+					t.Fatalf("svc.Close: %v", err)
+				}
+			}
+
+			awaitHetznerFence(t, upstreamCanceled, "upstream dispatch cancellation")
+			awaitHetznerFence(t, done, "mutation handler completion")
+
+			switch endBy {
+			case "client_disconnect":
+				if rec.Code == http.StatusGatewayTimeout {
+					t.Fatalf("unexpected gateway timeout 504 on client disconnect")
+				}
+			case "grant_revocation", "gateway_shutdown":
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("status = %d, want 403 (body=%q)", rec.Code, rec.Body.String())
+				}
+			}
+
+			// Verify the per-project lock was released.
+			if endBy == "gateway_shutdown" {
+				lockCtx, cancelLock := context.WithTimeout(t.Context(), time.Second)
+				defer cancelLock()
+				unlock, err := proxy.lockProject(lockCtx, "staging")
+				if err != nil {
+					t.Fatalf("project lock still held after gateway shutdown: %v", err)
+				}
+				unlock()
+				return
+			}
+
+			h.api.mu.Lock()
+			h.api.onRequest = nil
+			h.api.mu.Unlock()
+			rec2 := httptest.NewRecorder()
+			req2 := httptest.NewRequest(http.MethodPost, enrolled.Origin+cl+"/servers/10/actions/poweron", nil)
+			req2.Header.Set("Authorization", "Bearer "+otherTok)
+			enrolled.WithTLSPeer(proxy).ServeHTTP(rec2, req2)
+			if rec2.Code != http.StatusCreated {
+				t.Fatalf("project still locked after %s: status=%d body=%q", endBy, rec2.Code, rec2.Body.String())
+			}
+		})
 	}
 }
 
@@ -552,9 +603,9 @@ func (h *testHarness) doCtx(ctx context.Context, method, path, token, body strin
 }
 
 // One session whose dispatch hangs upstream blocks every other session's
-// mutation in the project (reads pass) until its client goes away or the
-// dispatch timeout fires. Other projects are unaffected, and a waiter leaves
-// when its own client cancels.
+// mutation in the project (reads pass) until its client disconnects, its grant
+// ends, or the gateway shuts down. Other projects are unaffected, and a waiter
+// leaves when its own client cancels.
 func TestProjectLockBlocksConcurrentMutations(t *testing.T) {
 	h := newTestHarness(t)
 	a, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))

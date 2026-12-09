@@ -529,3 +529,163 @@ func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
 		})
 	}
 }
+
+// pausedAfterFirstBodyFlushWriter lets the first body chunk flush to the wire
+// (committing the stream to the client), then holds the proxy before the next
+// upstream read until resume is closed.
+type pausedAfterFirstBodyFlushWriter struct {
+	http.ResponseWriter
+	wroteBody    bool
+	pausedOnce   sync.Once
+	firstFlushed chan struct{}
+	resume       <-chan struct{}
+}
+
+func (w *pausedAfterFirstBodyFlushWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *pausedAfterFirstBodyFlushWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		w.wroteBody = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *pausedAfterFirstBodyFlushWriter) FlushError() error {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return err
+	}
+	if w.wroteBody {
+		w.pausedOnce.Do(func() {
+			close(w.firstFlushed)
+			<-w.resume
+		})
+	}
+	return nil
+}
+
+// TestConcurrencyRevokeCommittedStreamWithReadyTailReadsZeroTailBytes verifies
+// that once a stream is committed and tail bytes are already written by
+// upstream before revocation, revoking the authorizing grant causes the client
+// to read zero tail bytes and observe a stream abort.
+func TestConcurrencyRevokeCommittedStreamWithReadyTailReadsZeroTailBytes(t *testing.T) {
+	for _, mode := range []string{"grant", "session", "selected_project_bearer"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newTestHarness(t)
+
+			sendTail := make(chan struct{})
+			tailWritten := make(chan struct{})
+			var tailOnce sync.Once
+			upSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, streamFirstChunk)
+				_ = http.NewResponseController(w).Flush()
+				select {
+				case <-sendTail:
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = io.WriteString(w, streamSecondChunk)
+				_ = http.NewResponseController(w).Flush()
+				tailOnce.Do(func() { close(tailWritten) })
+			}))
+			t.Cleanup(upSrv.Close)
+			caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upSrv.Certificate().Raw}))
+
+			var logBuf syncBuffer
+			auth := HetznerAuthorizer(h.auth)
+			if mode == "selected_project_bearer" {
+				auth = h.svc
+			}
+			proxy := NewHandler(auth, auditlog.New(&logBuf, 100),
+				WithCloudBaseURL(upSrv.URL+"/v1"),
+				WithUpstreamCA(caPEM),
+			)
+			t.Cleanup(proxy.CloseIdleConnections)
+
+			firstFlushed := make(chan struct{})
+			resume := make(chan struct{})
+			var resumeOnce sync.Once
+			releaseResume := func() { resumeOnce.Do(func() { close(resume) }) }
+			defer releaseResume()
+
+			front := httptest.NewServer(enrolled.WithTLSPeer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				pw := &pausedAfterFirstBodyFlushWriter{
+					ResponseWriter: w,
+					firstFlushed:   firstFlushed,
+					resume:         resume,
+				}
+				proxy.ServeHTTP(pw, r)
+			})))
+			t.Cleanup(front.Close)
+
+			var tok, sessID, grantID string
+			if mode == "selected_project_bearer" {
+				var gs []*credservice.RequestAccessResult
+				tok, gs = issueRealProjectBearerFrom(t, h.svc, "staging", front.Listener.Addr().String(),
+					credservice.PairInput{Permission: "hcloud:read", Target: "staging"},
+					credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
+				)
+				sessID, grantID = gs[0].SessionID, gs[0].GrantID
+			} else {
+				tok, sessID, grantID = h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/hcloud/staging/v1/servers", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := front.Client().Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			// Read the committed first chunk on the client while the proxy is
+			// paused right after flushing it.
+			first := make([]byte, len(streamFirstChunk))
+			if _, err := io.ReadFull(resp.Body, first); err != nil {
+				t.Fatalf("read committed first chunk: %v", err)
+			}
+			if string(first) != streamFirstChunk {
+				t.Fatalf("first chunk = %q, want %q", first, streamFirstChunk)
+			}
+			awaitHetznerFence(t, firstFlushed, "first chunk flush pause")
+
+			// Make tail bytes available from upstream BEFORE revoking.
+			close(sendTail)
+			awaitHetznerFence(t, tailWritten, "upstream tail flush")
+
+			switch mode {
+			case "session":
+				err = h.svc.RevokeSession(context.Background(), sessID, "approver", nil)
+			default:
+				err = h.svc.RevokeGrant(context.Background(), sessID, grantID, "approver", nil)
+			}
+			if err != nil {
+				t.Fatalf("revoke (%s): %v", mode, err)
+			}
+
+			releaseResume()
+
+			tail, tailErr := io.ReadAll(resp.Body)
+			if tailErr == nil {
+				t.Fatalf("revoked stream ended cleanly with tail=%q; want read error", tail)
+			}
+			if len(tail) != 0 {
+				t.Fatalf("client read %d tail bytes (%q) after revocation; want 0", len(tail), tail)
+			}
+			if !strings.Contains(logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+				t.Fatalf("expected hcloud_proxy_stream_aborted log:\n%s", logBuf.String())
+			}
+		})
+	}
+}

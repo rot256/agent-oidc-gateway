@@ -77,12 +77,9 @@ type HetznerAuthResult struct {
 	AgentLabelKeys []string
 	Pairs          []grantval.Pair
 	ScopeLabelKeys []string
-	// DispatchTimeout bounds the wait for upstream response headers while the
-	// project mutation lock is held; zero means the proxy default.
-	DispatchTimeout time.Duration
-	ExpiresAt       time.Time
-	Ctx             context.Context
-	Done            <-chan struct{}
+	ExpiresAt      time.Time
+	Ctx            context.Context
+	Done           <-chan struct{}
 	// PairContexts maps each authorized pair in Pairs to the contexts of the
 	// live grants backing that pair at authorization time.
 	PairContexts map[grantval.Pair][]context.Context
@@ -126,6 +123,5 @@ func AuthorizeProject(c HetznerConfig, project string, grantPairs []grantval.Pai
 	res.AgentLabelKeys = append([]string(nil), projCfg.AgentLabelKeys...)
 	res.ScopeLabelKeys = slices.Clone(projCfg.ScopeLabelKeys)
 	res.Pairs = pairs
-	res.DispatchTimeout = time.Duration(c.DispatchTimeout)
 	return true
 }

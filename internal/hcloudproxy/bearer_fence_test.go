@@ -469,6 +469,10 @@ func awaitHetznerFence(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
+	return issueRealProjectBearerFrom(t, svc, project, "", pairs...)
+}
+
+func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project, remoteAddr string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
 	t.Helper()
 	handler := svc.AgentHandler()
 	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hetzner")
@@ -489,6 +493,9 @@ func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project stri
 	}
 	issue := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/gw/v1/bearers", strings.NewReader(`{"audience":"hetzner/`+project+`"}`))
 	issue.TLS = peer.TLS
+	if remoteAddr != "" {
+		issue.RemoteAddr = remoteAddr
+	}
 	out := httptest.NewRecorder()
 	handler.ServeHTTP(out, issue)
 	var issued struct {
