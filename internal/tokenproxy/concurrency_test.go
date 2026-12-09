@@ -1688,6 +1688,326 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 	}
 }
 
+type failingIPResolver struct{ err error }
+
+func (r failingIPResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	return nil, r.err
+}
+
+// readFinalHTTP1Response reads an HTTP/1.1 response, skipping any interim 100
+// Continue status line sent before the final response.
+func readFinalHTTP1Response(br *bufio.Reader, method string) (*http.Response, bool, error) {
+	sawContinue := false
+	for {
+		resp, err := http.ReadResponse(br, &http.Request{Method: method})
+		if err != nil {
+			return nil, sawContinue, err
+		}
+		if resp.StatusCode == http.StatusContinue {
+			sawContinue = true
+			continue
+		}
+		return resp, sawContinue, nil
+	}
+}
+
+// TestUpstreamDialFailureWithStalledClientUpload verifies that an upstream DNS
+// or connect failure delivers HTTP 502 promptly even when an HTTP/1.1 client
+// has an unfinished, stalled upload body.
+func TestUpstreamDialFailureWithStalledClientUpload(t *testing.T) {
+	t.Parallel()
+	tok := concToken(1)
+
+	// Grab an unreachable local port for connect-refused testing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	// Create a valid self-signed CA so safeDialContext allows loopback for the
+	// connect-refused case (DNS failure rejects before dialing an IP).
+	_, _, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	for _, tc := range []struct {
+		name     string
+		hostPort string
+		resolver IPResolver
+		ca       string
+		headers  string
+	}{
+		{
+			name:     "dns_failure/content_length",
+			hostPort: "nonexistent.invalid",
+			resolver: failingIPResolver{err: errors.New("dns lookup failed")},
+			headers:  "Content-Length: 1024\r\n\r\n" + strings.Repeat("x", 16),
+		},
+		{
+			name:     "dns_failure/chunked",
+			hostPort: "nonexistent.invalid",
+			resolver: failingIPResolver{err: errors.New("dns lookup failed")},
+			headers:  "Transfer-Encoding: chunked\r\n\r\n4\r\npart\r\n",
+		},
+		{
+			name:     "connect_failure/content_length",
+			hostPort: closedAddr,
+			ca:       caPEM,
+			headers:  "Content-Length: 1024\r\n\r\n" + strings.Repeat("x", 16),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auth := newRevocableAuth()
+			auth.add(tok, credservice.TokenAuthResult{
+				SessionID:   "sess-dial-fail",
+				GrantID:     "grant-dial-fail",
+				SecretName:  "test-api",
+				Destination: "https://" + tc.hostPort,
+				SecretValue: secret.New("secret"),
+				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+				UpstreamCA:  tc.ca,
+			})
+			var opts []Option
+			if tc.resolver != nil {
+				opts = append(opts, WithResolver(tc.resolver))
+			}
+			proxy := NewHandler(auth, nil, opts...)
+			front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+			defer func() {
+				front.Close()
+				proxy.CloseIdleConnections()
+			}()
+
+			c, err := net.DialTimeout("tcp", strings.TrimPrefix(front.URL, "http://"), 5*time.Second)
+			if err != nil {
+				t.Fatalf("dial front: %v", err)
+			}
+			defer c.Close()
+
+			_, err = fmt.Fprintf(c,
+				"POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\n%s",
+				tc.hostPort, tok, tc.headers)
+			if err != nil {
+				t.Fatalf("write partial request: %v", err)
+			}
+
+			type result struct {
+				status int
+				eofErr error
+				err    error
+			}
+			resCh := make(chan result, 1)
+			go func() {
+				br := bufio.NewReader(c)
+				resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+				if err != nil {
+					resCh <- result{err: err}
+					return
+				}
+				_, rerr := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if rerr != nil {
+					resCh <- result{err: rerr}
+					return
+				}
+				_, eofErr := br.ReadByte()
+				resCh <- result{status: resp.StatusCode, eofErr: eofErr}
+			}()
+
+			select {
+			case res := <-resCh:
+				if res.err != nil {
+					t.Fatalf("read response: %v", res.err)
+				}
+				if res.status != http.StatusBadGateway {
+					t.Fatalf("status = %d, want 502", res.status)
+				}
+				if !errors.Is(res.eofErr, io.EOF) {
+					t.Fatalf("post-502 read err = %v, want io.EOF (connection closed promptly)", res.eofErr)
+				}
+			case <-time.After(promptBound + 2*time.Second):
+				t.Fatal("502 response stalled while HTTP/1.1 client upload was unfinished")
+			}
+		})
+	}
+}
+
+// TestUpstreamDialFailureWithExpectContinue verifies that an upstream DNS or
+// connect failure on an HTTP/1.1 Expect: 100-continue request delivers 502 and
+// closes the connection promptly without waiting for the unsent body.
+func TestUpstreamDialFailureWithExpectContinue(t *testing.T) {
+	t.Parallel()
+	tok := concToken(2)
+
+	for _, tc := range []struct {
+		name    string
+		headers string
+	}{
+		{name: "content_length", headers: "Expect: 100-continue\r\nContent-Length: 1024\r\n\r\n"},
+		{name: "chunked", headers: "Expect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auth := newRevocableAuth()
+			auth.add(tok, credservice.TokenAuthResult{
+				SessionID:   "sess-expect-dial",
+				GrantID:     "grant-expect-dial",
+				SecretName:  "test-api",
+				Destination: "https://nonexistent.invalid",
+				SecretValue: secret.New("secret"),
+				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+			})
+			proxy := NewHandler(auth, nil, WithResolver(failingIPResolver{err: errors.New("dns lookup failed")}))
+			front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+			defer func() {
+				front.Close()
+				proxy.CloseIdleConnections()
+			}()
+
+			c, err := net.DialTimeout("tcp", strings.TrimPrefix(front.URL, "http://"), 5*time.Second)
+			if err != nil {
+				t.Fatalf("dial front: %v", err)
+			}
+			defer c.Close()
+
+			_, err = fmt.Fprintf(c,
+				"POST /fwd/https/nonexistent.invalid/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\n%s",
+				tok, tc.headers)
+			if err != nil {
+				t.Fatalf("write request headers: %v", err)
+			}
+
+			type result struct {
+				status      int
+				sawContinue bool
+				eofErr      error
+				err         error
+			}
+			resCh := make(chan result, 1)
+			go func() {
+				br := bufio.NewReader(c)
+				resp, sawCont, err := readFinalHTTP1Response(br, http.MethodPost)
+				if err != nil {
+					resCh <- result{err: err}
+					return
+				}
+				_, rerr := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if rerr != nil {
+					resCh <- result{err: rerr}
+					return
+				}
+				// The server must finish the request and close the connection
+				// without blocking in finishRequest draining the unsent body.
+				_, eofErr := br.ReadByte()
+				resCh <- result{status: resp.StatusCode, sawContinue: sawCont, eofErr: eofErr}
+			}()
+
+			select {
+			case res := <-resCh:
+				if res.err != nil {
+					t.Fatalf("read response: %v", res.err)
+				}
+				if res.sawContinue {
+					t.Fatal("received unexpected 100 Continue on upstream dial failure")
+				}
+				if res.status != http.StatusBadGateway {
+					t.Fatalf("status = %d, want 502", res.status)
+				}
+				if !errors.Is(res.eofErr, io.EOF) {
+					t.Fatalf("post-502 read err = %v, want io.EOF (finishRequest stalled draining body)", res.eofErr)
+				}
+			case <-time.After(promptBound + 2*time.Second):
+				t.Fatal("502 response or connection close stalled on Expect: 100-continue dial failure")
+			}
+		})
+	}
+}
+
+// TestEarly4xxUpstreamWithExpectContinue verifies that when an HTTP/1.1 client
+// sends Expect: 100-continue and stalls on the upload while upstream returns
+// an early 4xx, flushing response headers does not deadlock on Go's server
+// request-body mutex.
+func TestEarly4xxUpstreamWithExpectContinue(t *testing.T) {
+	t.Parallel()
+	for _, h2Upstream := range []bool{false, true} {
+		for _, sendPartial := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2upstream=%v/partial=%v", h2Upstream, sendPartial), func(t *testing.T) {
+				t.Parallel()
+				const firstBytes = 16
+				tok := concToken(1)
+				f := newConcFixtureFront(t, h2Upstream, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_ = http.NewResponseController(w).EnableFullDuplex()
+					if sendPartial {
+						var buf [firstBytes]byte
+						if _, err := io.ReadFull(r.Body, buf[:]); err != nil {
+							return
+						}
+					}
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, "rejected early\n")
+				}))
+				f.grant(tok, "early-4xx-expect-secret")
+
+				c, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), 5*time.Second)
+				if err != nil {
+					t.Fatalf("dial front: %v", err)
+				}
+				defer c.Close()
+
+				_, err = fmt.Fprintf(c,
+					"POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
+					f.hostPort, tok, stalledDeclared)
+				if err != nil {
+					t.Fatalf("write headers: %v", err)
+				}
+
+				type result struct {
+					status int
+					body   string
+					err    error
+				}
+				resCh := make(chan result, 1)
+				go func() {
+					br := bufio.NewReader(c)
+					for {
+						resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
+						if err != nil {
+							resCh <- result{err: err}
+							return
+						}
+						if resp.StatusCode == http.StatusContinue {
+							if sendPartial {
+								if _, werr := io.WriteString(c, strings.Repeat("x", firstBytes)); werr != nil {
+									resCh <- result{err: werr}
+									return
+								}
+							}
+							// Stall without sending the rest of the declared body.
+							continue
+						}
+						defer resp.Body.Close()
+						body, rerr := io.ReadAll(resp.Body)
+						resCh <- result{status: resp.StatusCode, body: string(body), err: rerr}
+						return
+					}
+				}()
+
+				select {
+				case res := <-resCh:
+					if res.err != nil || res.status != http.StatusBadRequest || res.body != "rejected early\n" {
+						t.Fatalf("got status=%d body=%q err=%v, want 400 %q", res.status, res.body, res.err, "rejected early\n")
+					}
+				case <-time.After(promptBound + 2*time.Second):
+					t.Fatal("early 4xx response with Expect: 100-continue deadlocked while client upload was stalled")
+				}
+			})
+		}
+	}
+}
+
 // grantUntil is grant with a fixed expiry: the watcher ends streams and
 // upgrades at exp, and the authorizer refuses the token from then on.
 func (f *concFixture) grantUntil(tok, secret string, exp time.Time) {

@@ -31,26 +31,123 @@ const (
 	defaultRecheckInterval = 60 * time.Second
 )
 
-// trackedBody wraps a request body so the handler knows whether the client's
-// upload stream has finished (EOF/error/closed) before unblocking a stalled
-// upload on early response completion.
+// trackedBody wraps a request body so closing or detaching it immediately
+// unblocks any pending client read via the response controller's read deadline.
+// This prevents HTTP/1.1 error responses (such as upstream dial failures or
+// early upstream responses on Expect: 100-continue requests) from waiting on
+// a stalled upload before delivering the response.
 type trackedBody struct {
-	rc   io.ReadCloser
-	done atomic.Bool
+	rc      io.ReadCloser
+	unblock func()
+
+	done      atomic.Bool
+	closed    chan struct{}
+	closeOnce sync.Once
+
+	mu       sync.Mutex
+	isClosed bool
+	detached bool
+	inRead   bool
+	readLeft chan struct{}
+}
+
+func newTrackedBody(rc io.ReadCloser, unblock func()) *trackedBody {
+	return &trackedBody{
+		rc:      rc,
+		unblock: unblock,
+		closed:  make(chan struct{}),
+	}
 }
 
 func (b *trackedBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if b.isClosed {
+		b.mu.Unlock()
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if b.detached {
+		b.mu.Unlock()
+		<-b.closed
+		return 0, http.ErrBodyReadAfterClose
+	}
+	left := make(chan struct{})
+	b.inRead = true
+	b.readLeft = left
+	b.mu.Unlock()
+
 	n, err := b.rc.Read(p)
+	if err == io.EOF {
+		b.done.Store(true)
+	}
+
+	b.mu.Lock()
+	b.inRead = false
+	b.readLeft = nil
+	close(left)
+	detached := b.detached && !b.isClosed
+	b.mu.Unlock()
+
 	if err != nil {
+		if detached && err != io.EOF {
+			// Hold the transport's upload goroutine until Close so it does not
+			// tear down the upstream connection while the response body streams.
+			<-b.closed
+			return n, err
+		}
 		b.done.Store(true)
 	}
 	return n, err
 }
 
+// detach unblocks and waits for any in-flight Read on the underlying request
+// body to return so net/http's body mutex is free before flushing response
+// headers (notably Expect: 100-continue in Go's HTTP/1.1 server).
+func (b *trackedBody) detach() {
+	b.mu.Lock()
+	if b.isClosed || b.detached {
+		left := b.readLeft
+		b.mu.Unlock()
+		if left != nil {
+			<-left
+		}
+		return
+	}
+	b.detached = true
+	left := b.readLeft
+	b.mu.Unlock()
+
+	if !b.done.Load() && b.unblock != nil {
+		b.unblock()
+	}
+	if left != nil {
+		<-left
+	}
+}
+
 func (b *trackedBody) Close() error {
+	b.mu.Lock()
+	b.isClosed = true
+	b.mu.Unlock()
+
+	b.closeOnce.Do(func() { close(b.closed) })
+	if !b.done.Load() && b.unblock != nil {
+		b.unblock()
+	}
 	err := b.rc.Close()
 	b.done.Store(true)
 	return err
+}
+
+func expectsContinue(r *http.Request) bool {
+	if r.ProtoMajor != 1 || r.ProtoMinor < 1 || r.ContentLength == 0 {
+		return false
+	}
+	for tok := range strings.SplitSeq(r.Header.Get("Expect"), ",") {
+		if strings.EqualFold(strings.TrimSpace(tok), "100-continue") {
+			return true
+		}
+	}
+	return false
 }
 
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
@@ -168,12 +265,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 
+	rc := http.NewResponseController(w)
+	var (
+		outBody io.Reader = http.NoBody
+		reqBody *trackedBody
+	)
+	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
+	if hasBody {
+		// Install body tracking and read-deadline unblock up front so any close
+		// of the body (by an early denial, by the transport on dial/connect
+		// failure, or by the handler on exit/revocation) immediately unblocks
+		// a stalled client read.
+		reqBody = newTrackedBody(r.Body, func() {
+			_ = rc.SetReadDeadline(time.Now())
+		})
+		defer reqBody.Close()
+		outBody = reqBody
+	}
+	abandonUpload := func() {
+		if reqBody != nil {
+			_ = reqBody.Close()
+		}
+	}
+
 	if h.auth.IsLocked() {
+		abandonUpload()
 		writeLockedError(w)
 		return
 	}
 
 	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
+		abandonUpload()
 		h.logWarn("", "token_proxy_denied",
 			"reason", "method_not_allowed",
 			"method", logMethod,
@@ -185,6 +307,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	destOrigin, destHost, upstreamPath, rawUpstreamPath, err := parseForwardPath(r.URL)
 	if err != nil {
+		abandonUpload()
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_path",
 			"method", logMethod,
@@ -195,6 +318,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
+		abandonUpload()
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
@@ -205,6 +329,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		abandonUpload()
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
@@ -217,12 +342,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
+		abandonUpload()
 		h.logWarn("", "token_proxy_denied", "reason", "tls_peer_required", "method", logMethod, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
 	rawToken, reason := bearer.ExtractForwardHeader(r)
 	if reason != "" {
+		abandonUpload()
 		status := http.StatusForbidden
 		if reason == "missing_token" {
 			status = http.StatusUnauthorized
@@ -233,6 +360,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	authRes, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(r.Context()), rawToken, destOrigin, nil)
 	if err != nil {
+		abandonUpload()
 		switch {
 		case errors.Is(err, credservice.ErrLocked):
 			writeLockedError(w)
@@ -283,6 +411,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deny := func(reason string, status int, message string) {
+		abandonUpload()
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
 			"secret_name", authRes.SecretName, "destination", destOrigin, "method", logMethod, "status", status)
 		http.Error(w, message, status)
@@ -295,7 +424,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc := http.NewResponseController(w)
 	if !authRes.ExpiresAt.IsZero() {
 		_ = rc.SetReadDeadline(authRes.ExpiresAt)
 		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
@@ -347,23 +475,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	startWatch(authRes, false)
 	defer func() { stopWatch() }()
 
-	var (
-		outBody io.Reader = http.NoBody
-		reqBody *trackedBody
-	)
-	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
-	if hasBody {
-		reqBody = &trackedBody{rc: r.Body}
-		defer reqBody.Close()
-		// The transport reads the body while streaming it upstream. A blocked
-		// net/http body Read holds the body's lock, so closing the body (and
-		// writing the response) would otherwise wait for the client to send
-		// more bytes; the deadline breaks that.
+	if reqBody != nil {
 		setOnRevoke(func(string) {
-			_ = rc.SetReadDeadline(time.Now())
 			_ = reqBody.Close()
 		})
-		outBody = reqBody
 	}
 
 	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
@@ -388,6 +503,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if recheckErr != nil {
 		switch {
 		case errors.Is(recheckErr, credservice.ErrLocked):
+			abandonUpload()
 			writeLockedError(w)
 		case errors.Is(recheckErr, credservice.ErrInvalidToken):
 			deny("invalid_token", http.StatusUnauthorized, "invalid token")
@@ -401,6 +517,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isUpgrade && !recheckRes.Upgrade {
+		abandonUpload()
 		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "upgrade_not_allowed",
 			"session", authRes.SessionID,
@@ -532,19 +649,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	if reqBody != nil {
-		// Once the response is over the rest of the upload is moot, but the
-		// transport may still be waiting for it while holding the request
-		// body's lock; unblock that read before the deferred body Close,
-		// or the client would not see the end of the response until it
-		// sent more bytes.
-		defer func() {
-			if !reqBody.done.Load() {
-				_ = rc.SetReadDeadline(time.Now())
-			}
-		}()
-	}
-
 	if authRes.OnUpstreamStatus != nil {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
@@ -575,6 +679,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
 	w.Header().Set("Cache-Control", "no-store")
 	if grantRevoked.Load() || h.useEnded(authRes) {
+		abandonUpload()
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -587,12 +692,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetWriteDeadline(time.Now())
 		_ = resp.Body.Close()
 		if reqBody != nil {
-			_ = rc.SetReadDeadline(time.Now())
 			_ = reqBody.Close()
 		}
 	})
 	defer setOnRevoke(nil)
 	if grantRevoked.Load() || h.useEnded(authRes) {
+		abandonUpload()
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -605,6 +710,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("grant_ended", http.StatusForbidden, "access denied")
 			return
 		}
+	}
+	if reqBody != nil && expectsContinue(r) && !reqBody.done.Load() {
+		// Go's HTTP/1.1 server checks the request body under its read mutex
+		// when flushing response headers for Expect: 100-continue even in
+		// full-duplex mode. Release that read lock before flushing headers
+		// while parking the transport's upload goroutine until Close.
+		reqBody.detach()
 	}
 	w.WriteHeader(resp.StatusCode)
 	flush := func() bool {
