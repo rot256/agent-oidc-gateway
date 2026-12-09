@@ -234,7 +234,6 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 		RequestNonce:         pr.nonce,
 		ShortID:              shortID(pr.id),
 		State:                pr.state,
-		Reason:               pr.agentReason,
 		SessionID:            pr.sessionID,
 		SessionShort:         shortID(pr.sessionID),
 		Pairs:                append([]grants.Pair(nil), pr.pairs...),

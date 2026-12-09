@@ -152,7 +152,6 @@ func expectPage(t *testing.T, w *httptest.ResponseRecorder, status int, want, ab
 
 func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	const path = "/approve/deadbeef"
-	const reason = "<img src=x onerror=alert(1)>"
 	branch := "agent/workspace-2/" + strings.Repeat("long-branch-", 14)
 	repo := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "example", Repo: "changes", Branch: branch}}
 	danger := grants.Pair{Permission: "hcloud:dangerous", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}}
@@ -160,7 +159,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	identity := testReviewIdentity()
 	view := credservice.ApprovePageView{
 		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: time.Minute,
-		Identity: identity, Terms: "abcd", Reason: reason, ActiveGrants: 2,
+		Identity: identity, Terms: "abcd", ActiveGrants: 2,
 		Pairs: []grants.Pair{repo, danger},
 		PairViews: []credservice.ApprovePairView{
 			{Pair: repo, RepoFullName: "Example/Changes", RepoID: 1729, AccessDuration: 12 * time.Hour, Refresh: true, Extension: true},
@@ -178,7 +177,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
 	}, []string{
-		reason, "&lt;img", "Reason (agent-supplied)", "Agent-chosen prefix", "Key type", "Key Type", identity.KeyType,
+		"Reason (agent-supplied)", "Agent-chosen prefix", "Key type", "Key Type", identity.KeyType,
 		identity.Fingerprint, "2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC",
 		"Active grants", "Repository ID 1729", "Requested permissions (2)", "Approve 2 permissions",
 		"hcloud:dangerous", "github:contents:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway",

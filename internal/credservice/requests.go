@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
@@ -39,7 +37,6 @@ var (
 	errInvalidDefaultRedemptions = errors.New("invalid defaults.max_redemptions")
 	errInvalidDefaultIP          = errors.New("invalid defaults.source_ip")
 	errEmptyRequest              = errors.New("at least one pair is required")
-	errInvalidReason             = errors.New("invalid request reason")
 	errActiveLimit               = errors.New("client active identity limit reached")
 	errOperationFenced           = errors.New("access changed during the request")
 	errRequestIDCollision        = errors.New("request ID collision retry limit exceeded")
@@ -403,12 +400,6 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 	return bindings
 }
 
-func validReason(reason string) bool {
-	return len(reason) <= 500 && utf8.ValidString(reason) && !strings.ContainsFunc(reason, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-	})
-}
-
 func samePairTerms(a, b pairWithSpec) bool {
 	sameLifetime := (a.spec.lifetimeLabel == "default" && b.spec.lifetimeLabel == "default") ||
 		(a.spec.lifetimeLabel != "default" && b.spec.lifetimeLabel != "default" && a.spec.accessDur == b.spec.accessDur)
@@ -697,9 +688,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 	if len(req.Pairs) > maxPairsPerRequest {
 		return nil, ErrTooManyPairs
-	}
-	if !validReason(req.Reason) {
-		return nil, errInvalidReason
 	}
 	if req.Lifetime != "" {
 		if _, err := parseGrantSpec(req.Lifetime, req.Refresh, cfg.Lifetimes.Access.Std()); err != nil {
@@ -1042,7 +1030,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
 		scopePairs: mergeScopePairs(nil, specs),
-		lifetime:   specs[manual[0]].spec.lifetimeLabel, state: RequestPending, agentReason: req.Reason,
+		lifetime:   specs[manual[0]].spec.lifetimeLabel, state: RequestPending,
 		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
 		outcomes: slices.Clone(res.Outcomes),
 	}

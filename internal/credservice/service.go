@@ -305,10 +305,9 @@ type pendingRequest struct {
 	createdAt    time.Time
 	expiresAt    time.Time
 	terminalAt   time.Time
-	state        RequestState
-	reason       string // terminal reason
-	agentReason  string
-	outcomes     []RequestPairResult
+	state       RequestState
+	reason      string // terminal reason
+	outcomes    []RequestPairResult
 	done         chan struct{}
 	expiryTimer  *time.Timer
 }

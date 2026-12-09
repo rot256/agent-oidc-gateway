@@ -424,6 +424,8 @@ func TestRawReloadDoesNotExchangeAutomaticPathForHumanPath(t *testing.T) {
 
 func TestRawExplicitNullCannotInstallOrSpendGrant(t *testing.T) {
 	cfg := rawConfig()
+	cfg.Secrets["null-safe"] = secretpolicy.SecretConfig{Value: "null-safe-secret", Raw: true}
+	cfg.CredentialGroups["raw-auto"] = append(cfg.CredentialGroups["raw-auto"], "token:raw null-safe")
 	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
 	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 	m := newConcManager(t, cfg)
@@ -450,12 +452,12 @@ func TestRawExplicitNullCannotInstallOrSpendGrant(t *testing.T) {
 
 	// The word "null" in a string is not a JSON null token.
 	result := controlResult[submission](t, control(m, t.Context(), p, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}],"reason":"use null-safe mode"}`), http.StatusOK)
+		`{"pairs":[{"permission":"token:raw","target":"null-safe","max_redemptions":1}]}`), http.StatusOK)
 	if result.Status != RequestApproved {
 		t.Fatal("string containing null was not accepted")
 	}
-	item := `{"secret":"deploy","max_value_bytes":128}`
-	badPin := `{"secret":"deploy","grant":null,"max_value_bytes":128}`
+	item := `{"secret":"null-safe","max_value_bytes":128}`
+	badPin := `{"secret":"null-safe","grant":null,"max_value_bytes":128}`
 	for _, body := range []string{
 		`{"items":[` + item + `,` + badPin + `],"available_value_bytes":256}`,
 		`{"items":[` + item + `,` + badPin + `],"available_value_bytes":256,"allow_missing":true}`,

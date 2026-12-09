@@ -30,7 +30,6 @@ type requestView struct {
 	ExpiresAt      time.Time           `json:"expires_at"`
 	TerminalAt     *time.Time          `json:"terminal_at,omitzero"`
 	TerminalReason string              `json:"terminal_reason,omitempty"`
-	Reason         string              `json:"reason,omitempty"`
 	Pairs          []RequestPairResult `json:"pairs"`
 }
 
@@ -42,7 +41,7 @@ type requestPage struct {
 func (c *memoryCore) viewRequestLocked(pr *pendingRequest) requestView {
 	view := requestView{
 		RequestID: pr.id, Status: pr.state, CreatedAt: pr.createdAt, ExpiresAt: pr.expiresAt,
-		TerminalAt: deadlinePointer(pr.terminalAt), TerminalReason: pr.reason, Reason: pr.agentReason,
+		TerminalAt: deadlinePointer(pr.terminalAt), TerminalReason: pr.reason,
 		Pairs: slices.Clone(pr.outcomes),
 	}
 	if pr.state == RequestPending {

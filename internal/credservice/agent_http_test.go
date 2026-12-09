@@ -239,7 +239,8 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		`{"pairs":[{"permission":"sign:commit","permission":"github:read"}]}`,
 		`{"Pairs":[]}`,
 		`{"pairs":[]} {}`,
-		`{"pairs":[],"reason":"\ud800"}`,
+		`{"pairs":[],"reason":"not allowed"}`,
+		`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"reason":"review the change"}`,
 		`null`,
 	} {
 		if p := controlProblem(t, send(bad), http.StatusBadRequest); p.Code != "invalid_json" {
@@ -247,7 +248,6 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		}
 	}
 	controlProblem(t, send(strings.Repeat(" ", maxControlBody+1)), http.StatusRequestEntityTooLarge)
-	controlProblem(t, send(`{"reason":"contains\u202edirection","pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`), http.StatusBadRequest)
 
 	body := `{"pairs":[{"permission":"github:read","target":"example/auto-repo"},
 		{"permission":"gwc_never_print_this","target":"foo"},
@@ -309,7 +309,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		t.Fatalf("upstream failure committed grants: %+v", caps.LiveGrantTerms)
 	}
 
-	valid := controlResult[submission](t, send(`{"reason":"review the change","pairs":[
+	valid := controlResult[submission](t, send(`{"pairs":[
 		{"permission":"github:contents:read","target":"example/auto-repo"},
 		{"permission":"github:contents:write","target":"example/test-repo@feature"}]}`), http.StatusOK)
 	if valid.Status != RequestPending || valid.RequestID == "" || valid.ApprovalURL != cfg.StatusPage.EffectiveBaseURL()+"/approve/"+valid.RequestID ||
@@ -318,7 +318,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	view, err := m.ApprovePageView(t.Context(), valid.RequestID)
 	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].RepoID != 23 ||
-		view.Reason != "review the change" || view.ActiveGrants != 1 || view.Identity.Client != "test-agent" {
+		view.ActiveGrants != 1 || view.Identity.Client != "test-agent" {
 		t.Fatalf("mixed review = %+v, %v", view, err)
 	}
 
@@ -437,7 +437,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		ctx := t.Context()
 		makePending := func(target string) *RequestAccessResult {
 			t.Helper()
-			res, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Reason: "Read a deployment log", Pairs: []PairInput{
+			res, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Pairs: []PairInput{
 				{Permission: "github:contents:read", Target: target}, {Permission: "sign:commit"},
 			}})
 			if err != nil || res.Status != RequestPending {
@@ -482,7 +482,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		}
 		for range 2 {
 			v := controlResult[requestView](t, <-waiters, http.StatusOK)
-			if v.Status != RequestCanceled || v.Reason != "Read a deployment log" || len(v.Pairs) != 2 || v.TerminalAt == nil ||
+			if v.Status != RequestCanceled || len(v.Pairs) != 2 || v.TerminalAt == nil ||
 				v.TerminalReason != "cleared_by_identity" || v.ApprovalURL != "" {
 				t.Fatalf("poll did not return the full terminal batch: %+v", v)
 			}

@@ -699,9 +699,7 @@ func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm
 
 func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enrollproto.EnrollResponse) {
 	t.Helper()
-	const reason = "review a temporary deployment"
 	batch := map[string]any{
-		"reason": reason,
 		"pairs": []map[string]any{{
 			"permission": "token:use", "target": "review@https://review.example.com",
 			"lifetime": "1h", "refresh": false,
@@ -735,7 +733,18 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	checkPage(submitForm(t, ui, f.uiOrigin, decline, http.StatusOK), "Request Declined", "No grants were created")
 
 	path = start()
-	f.expect(t, agent, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
+	delReq, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, f.agentOrigin+"/gw/v1/requests", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp, err := agent.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /gw/v1/requests returned %d", delResp.StatusCode)
+	}
 	resp, err := ui.Get(f.uiOrigin + path)
 	if err != nil {
 		t.Fatal(err)

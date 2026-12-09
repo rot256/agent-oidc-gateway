@@ -98,9 +98,6 @@ func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
 	if view.TerminalReason != "" {
 		fmt.Fprintf(w, "terminal_reason: %s\n", gwclient.SanitizeDisplayText(view.TerminalReason))
 	}
-	if view.Reason != "" {
-		fmt.Fprintf(w, "reason: %s\n", gwclient.SanitizeDisplayText(view.Reason))
-	}
 	for _, p := range view.Pairs {
 		fmt.Fprintln(w, formatPairOutcomeLine(p, view.Status))
 	}

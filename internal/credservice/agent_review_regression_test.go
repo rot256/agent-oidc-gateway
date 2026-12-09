@@ -270,8 +270,8 @@ func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 	peer, owner := enrollTestPeer(t, m)
 	ctx := t.Context()
 	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"private/ordinary-target"}],"reason":"ordinary-review-note","defaults":{"lifetime":"37m12s"}}`), http.StatusOK)
-	r, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Reason: "ordinary-review-note", Lifetime: "42m13s", Pairs: []PairInput{
+		`{"pairs":[{"permission":"github:contents:read","target":"private/ordinary-target"}],"defaults":{"lifetime":"37m12s"}}`), http.StatusOK)
+	r, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Lifetime: "42m13s", Pairs: []PairInput{
 		{Permission: "github:contents:write", Target: "private/ordinary-target@ordinary-branch"},
 	}})
 	if err != nil {
@@ -295,7 +295,7 @@ func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 		if n := bytes.Count(data, []byte("grant_revoked_policy_change")); n != 2 {
 			t.Fatalf("expected two policy revocations in audit, got %d", n)
 		}
-		for _, marker := range []string{"ordinary-target", "ordinary-branch", "ordinary-review-note", "37m12s", "42m13s"} {
+		for _, marker := range []string{"ordinary-target", "ordinary-branch", "37m12s", "42m13s"} {
 			if bytes.Contains(data, []byte(marker)) {
 				t.Fatalf("audit exposed private metadata %q", marker)
 			}

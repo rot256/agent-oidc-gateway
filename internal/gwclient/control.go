@@ -126,7 +126,6 @@ type RequestView struct {
 	ExpiresAt      time.Time           `json:"expires_at"`
 	TerminalAt     *time.Time          `json:"terminal_at,omitzero"`
 	TerminalReason string              `json:"terminal_reason,omitempty"`
-	Reason         string              `json:"reason,omitempty"`
 	Pairs          []RequestPairResult `json:"pairs"`
 }
 

@@ -380,7 +380,6 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				// up to re-acquire core.mu, directly exercising the pr != orig re-check.
 				reqY, err := m.RequestAccess(ctx, RequestAccessInput{
 					Identity: idB,
-					Reason:   "replacement request Y",
 					Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
 				})
 				if err != nil || reqY.RequestID != "bbbbbbbb" {
@@ -416,7 +415,7 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				if sameIdentity {
 					// Confirm a fresh poll sees Y, proving the 404 came from pr != orig rather than a missing ID.
 					got := controlResult[requestView](t, control(m, ctx, peerA, http.MethodGet, routeRequests+"/"+reusedID, ""), http.StatusOK)
-					if got.Status != RequestPending || got.Reason != "replacement request Y" {
+					if got.Status != RequestPending || len(got.Pairs) != 1 || got.Pairs[0].Permission != "github:read" {
 						t.Fatalf("fresh poll for reused ID = %+v, want pending replacement request Y", got)
 					}
 				}

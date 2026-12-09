@@ -357,25 +357,25 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 
 	items := []RequestView{
 		{
-			RequestID: "aaaaaaaa",
-			Status:    RequestStatePending,
-			CreatedAt: baseNow,
-			ExpiresAt: baseNow.Add(time.Hour),
-			Reason:    strings.Repeat("x", 300),
+			RequestID:      "aaaaaaaa",
+			Status:         RequestStatePending,
+			CreatedAt:      baseNow,
+			ExpiresAt:      baseNow.Add(time.Hour),
+			TerminalReason: strings.Repeat("x", 300),
 		},
 		{
-			RequestID: "bbbbbbbb",
-			Status:    RequestStateApproved,
-			CreatedAt: baseNow,
-			ExpiresAt: baseNow.Add(time.Hour),
-			Reason:    strings.Repeat("y", 300),
+			RequestID:      "bbbbbbbb",
+			Status:         RequestStateApproved,
+			CreatedAt:      baseNow,
+			ExpiresAt:      baseNow.Add(time.Hour),
+			TerminalReason: strings.Repeat("y", 300),
 		},
 		{
-			RequestID: "cccccccc",
-			Status:    RequestStateDeclined,
-			CreatedAt: baseNow,
-			ExpiresAt: baseNow.Add(time.Hour),
-			Reason:    strings.Repeat("z", 300),
+			RequestID:      "cccccccc",
+			Status:         RequestStateDeclined,
+			CreatedAt:      baseNow,
+			ExpiresAt:      baseNow.Add(time.Hour),
+			TerminalReason: strings.Repeat("z", 300),
 		},
 	}
 

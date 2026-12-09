@@ -51,7 +51,6 @@ type requestOptions struct {
 type requestBody struct {
 	Pairs    []PairInput    `json:"pairs"`
 	Defaults requestOptions `json:"defaults,omitzero"`
-	Reason   string         `json:"reason,omitzero"`
 }
 
 type submission struct {
@@ -275,7 +274,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			defer cancel()
 			res, err := c.requestAccess(ctx, RequestAccessInput{
 				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
-				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, Reason: in.Reason, public: true,
+				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, public: true,
 			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
@@ -468,8 +467,6 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This client has too many active identities. Release unused access and try again.", nil)
 	case errors.Is(err, errEmptyRequest):
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at least one pair.", nil)
-	case errors.Is(err, errInvalidReason):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use at most 500 UTF-8 bytes in reason, without control or format characters.", nil)
 	case errors.Is(err, errCursor):
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use the next_cursor returned by the previous page.", nil)
 	case errors.Is(err, errSelector):

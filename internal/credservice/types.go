@@ -204,7 +204,6 @@ type RequestAccessInput struct {
 	Refresh        *bool  // nil defaults to true (§5.3)
 	SourceIP       string
 	MaxRedemptions *int
-	Reason         string
 	public         bool // applies the public agent API permission restrictions
 }
 
@@ -315,7 +314,6 @@ type ApprovePageView struct {
 	RequestNonce         string // Per-request random nonce distinguishing reused short IDs.
 	ShortID              string
 	State                RequestState
-	Reason               string
 	SessionID            string
 	SessionShort         string
 	Pairs                []grants.Pair
