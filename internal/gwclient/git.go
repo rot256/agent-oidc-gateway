@@ -117,9 +117,12 @@ func resolveGitSSHCommand() (string, error) {
 	return shellQuote(exe) + " " + GitSSHInternalFlag, nil
 }
 
-// PrepareGitExec builds the transient routing (and, whenever the active session
-// holds sign:commit, transient commit-signing) environment for `gw git <args>`
+// PrepareGitExec builds the transient routing (and, whenever an enrolled
+// workspace is present, transient commit-signing routing from cached local
+// state without contacting the gateway) environment for `gw git <args>`
 // without parsing Git arguments or writing into repository config.
+// Whether to sign is left to Git's own configuration (commit.gpgSign,
+// tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
 // When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
 // value, including empty), it passes through to native git unchanged (bootstrap
 // credentials still scrubbed); a child that unsets the marker while keeping

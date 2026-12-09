@@ -25,10 +25,185 @@ const (
 	// into `gw -Y sign ...` so a retired generation is never silently adopted.
 	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
 
+	// uncachedSigningKeySentinel is placed in transient `user.signingKey`
+	// (`key::<sentinel>`) when an enrolled workspace has no cached capabilities
+	// signing snapshot yet, so Git still invokes `gw -Y sign` on a signing
+	// attempt instead of aborting before reaching `gw` or falling back to a
+	// local key. `RunSignHelper` recognizes it, refreshes capabilities, and
+	// returns ErrSigningCacheStale (or ErrMissingSignCommitGrant /
+	// ErrSigningNotConfigured).
+	uncachedSigningKeySentinel = "gw-signing-cache-missing"
+
 	maxSignKeyFileBytes  = 64 << 10
 	maxSignStderrBytes   = 16 << 10
 	signPreflightTimeout = 10 * time.Second
 )
+
+var (
+	// ErrMissingSignCommitGrant indicates Git asked to sign a commit but the
+	// active workspace does not hold a live sign:commit grant.
+	ErrMissingSignCommitGrant = errors.New("missing sign:commit grant")
+
+	// ErrPushCertUnsupported indicates Git asked to sign a push certificate
+	// (push.gpgSign / git push --signed), which the gateway does not support.
+	ErrPushCertUnsupported = errors.New("push certificate signing is not supported")
+
+	// ErrTagSigningUnsupported indicates Git asked to sign a tag
+	// (tag.gpgSign / git tag -s), which the gateway does not support.
+	ErrTagSigningUnsupported = errors.New("tag signing is not supported")
+
+	// ErrSigningCacheStale indicates locally cached signing settings were
+	// missing or out of date relative to live gateway capabilities.
+	ErrSigningCacheStale = errors.New("cached gateway signing configuration is stale")
+
+	// ErrSigningKeyMismatch indicates the requested signing public key does
+	// not match the gateway's active signing public key.
+	ErrSigningKeyMismatch = errors.New("requested signing key does not match gateway signing key")
+
+	// ErrSignatureFileExists indicates the target .sig file already exists.
+	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
+)
+
+// SignPayloadKind classifies a rejected Git signing payload.
+type SignPayloadKind int
+
+const (
+	// SignPayloadInvalid is any non-commit payload not classified below
+	// (such as mergetags, preexisting signatures, or malformed objects).
+	SignPayloadInvalid SignPayloadKind = iota
+	// SignPayloadPushCert is a Git signed push certificate (push.gpgSign).
+	SignPayloadPushCert
+	// SignPayloadTag is a Git tag object (tag.gpgSign / git tag -s).
+	SignPayloadTag
+)
+
+// UnsupportedSignPayloadError is returned when Git invokes the signing helper
+// with a payload type the gateway does not sign (push certificates, tags,
+// mergetags, or preexisting signatures).
+type UnsupportedSignPayloadError struct {
+	Kind SignPayloadKind
+}
+
+func (e *UnsupportedSignPayloadError) Error() string {
+	switch e.Kind {
+	case SignPayloadPushCert:
+		return "push certificate signing (push.gpgSign) is not supported by the gateway (only commits can be signed); push without signing with \"git push --no-signed\" or set push.gpgSign=false"
+	case SignPayloadTag:
+		return "tag signing is not supported by the gateway (only commits can be signed); create an unsigned tag with \"git tag --no-sign\" or set tag.gpgSign=false"
+	default:
+		return "commit signing refused: payload is not an unsigned git commit (mergetags and preexisting signatures are not supported)"
+	}
+}
+
+func (e *UnsupportedSignPayloadError) Unwrap() []error {
+	switch e.Kind {
+	case SignPayloadPushCert:
+		return []error{ErrPushCertUnsupported, sshpolicy.ErrInvalidCommit}
+	case SignPayloadTag:
+		return []error{ErrTagSigningUnsupported, sshpolicy.ErrInvalidCommit}
+	default:
+		return []error{sshpolicy.ErrInvalidCommit}
+	}
+}
+
+func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
+	return e.Kind == SignPayloadPushCert || e.Kind == SignPayloadTag
+}
+
+// MissingSignCommitGrantError is returned when Git requests commit signing and
+// the workspace does not hold a live sign:commit grant.
+type MissingSignCommitGrantError struct {
+	Operation string
+}
+
+func (e *MissingSignCommitGrantError) Error() string {
+	op := e.Operation
+	if op == "" {
+		op = "commit signing"
+	}
+	return fmt.Sprintf("%s failed: missing %s grant; run \"gw request %s\" to request it, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
+		op, sshpolicy.PermSignCommit, sshpolicy.PermSignCommit)
+}
+
+func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMissingSignCommitGrant }
+func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
+
+// SigningCacheStaleReason describes why the local signing cache was rejected.
+type SigningCacheStaleReason int
+
+const (
+	// SigningCacheMissing means no cached signing snapshot existed locally.
+	SigningCacheMissing SigningCacheStaleReason = iota
+	// SigningCacheKeyRotated means the gateway's active signing public key
+	// changed since the cache was written.
+	SigningCacheKeyRotated
+	// SigningCacheIdentityChanged means the gateway's active commit identity
+	// changed since the cache was written.
+	SigningCacheIdentityChanged
+)
+
+// SigningCacheStaleError is returned after refreshing the local signing cache
+// when the signing invocation used missing or outdated cached values.
+type SigningCacheStaleError struct {
+	Reason    SigningCacheStaleReason
+	WantName  string
+	WantEmail string
+}
+
+func (e *SigningCacheStaleError) Error() string {
+	switch e.Reason {
+	case SigningCacheMissing:
+		return "gateway signing configuration was not cached locally; cache has been refreshed, retry the git command"
+	case SigningCacheKeyRotated:
+		return "cached gateway signing key is stale (gateway signing key changed); cache has been refreshed, retry the git command"
+	case SigningCacheIdentityChanged:
+		return fmt.Sprintf("cached gateway commit identity is stale (gateway now uses %s <%s>); cache has been refreshed, retry the git command",
+			SanitizeDisplayText(e.WantName),
+			SanitizeDisplayText(e.WantEmail))
+	default:
+		return "cached gateway signing configuration is stale; cache has been refreshed, retry the git command"
+	}
+}
+
+func (e *SigningCacheStaleError) Unwrap() error            { return ErrSigningCacheStale }
+func (e *SigningCacheStaleError) hasRemediationHint() bool { return true }
+
+// SigningKeyMismatchError is returned when the requested signing public key
+// differs from the gateway's active signing key and did not come from a stale
+// local cache.
+type SigningKeyMismatchError struct{}
+
+func (e *SigningKeyMismatchError) Error() string {
+	return "requested signing key does not match gateway signing key; retry under gw git or ask the gateway operator about signing key rotation"
+}
+
+func (e *SigningKeyMismatchError) Unwrap() error            { return ErrSigningKeyMismatch }
+func (e *SigningKeyMismatchError) hasRemediationHint() bool { return true }
+
+// CommitIdentityMismatchError is returned when a commit's author or committer
+// differs from the gateway's configured commit identity.
+type CommitIdentityMismatchError struct {
+	WantName  string
+	WantEmail string
+}
+
+func (e *CommitIdentityMismatchError) Error() string {
+	return fmt.Sprintf("commit author/committer does not match gateway commit identity (%s <%s>); check GIT_AUTHOR_*/GIT_COMMITTER_* or pass --no-gpg-sign",
+		SanitizeDisplayText(e.WantName),
+		SanitizeDisplayText(e.WantEmail))
+}
+
+func (e *CommitIdentityMismatchError) Unwrap() error            { return sshpolicy.ErrCommitIdentityMismatch }
+func (e *CommitIdentityMismatchError) hasRemediationHint() bool { return true }
+
+type signingNotConfiguredError struct{}
+
+func (e *signingNotConfiguredError) Error() string {
+	return "commit signing is not configured on this gateway; ask the gateway operator to configure signing.key"
+}
+
+func (e *signingNotConfiguredError) Unwrap() error            { return sshpolicy.ErrSigningNotConfigured }
+func (e *signingNotConfiguredError) hasRemediationHint() bool { return true }
 
 // SignHelperAction describes the outcome of ClassifySignHelperArgs / RunSignHelper.
 type SignHelperAction int
@@ -199,23 +374,25 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 	return "", false
 }
 
-// resolveTransientSigningConfig checks whether the active workspace holds a
-// live sign:commit grant and, if so, returns the transient Git signing config
-// entries (with gpg.ssh.program set to the absolute path of gw) and active
-// generation ID.
+// resolveTransientSigningConfig loads local workspace state and cached
+// signing configuration (without contacting the gateway) and returns the
+// transient Git signing routing entries (with gpg.ssh.program set to the
+// absolute path of gw) and active generation ID.
 //
-// `gw git` runs as plain git (nothing signing-related added) ONLY when:
+// `gw git` never forces commit.gpgSign, tag.gpgSign, or push.gpgSign on or
+// off; Git's own configuration and flags decide whether to sign.
+//
+// `gw git` runs without signing entries when:
 //
 //	(a) GW_DIR is unset (not present in the environment) and upward discovery
 //	    finds no .gw anywhere up to the ceiling/root; or
-//	(c) an authenticated capabilities response with a well-formed live_grants
-//	    array confirms sign:commit is not held.
+//	(b) a valid local capabilities cache explicitly records that commit
+//	    signing is not configured on the gateway.
 //
-// Every other state (empty/missing/invalid explicit GW_DIR, a discovered .gw
-// that disappears or cannot be opened/validated, an existing .gw with no
-// active enrollment or damaged state, expired or unrenewable leaf, missing or
-// invalid GW_ORIGIN or GW_SERVER_CERT, or any capabilities failure) stops
-// before git starts.
+// Local workspace errors (empty/missing/invalid explicit GW_DIR, a discovered
+// .gw that disappears or cannot be opened/validated, an existing .gw with no
+// active enrollment or damaged state) still stop before git starts, with zero
+// network calls.
 func resolveTransientSigningConfig(
 	ctx context.Context,
 	opts GitExecOptions,
@@ -233,20 +410,16 @@ func resolveTransientSigningConfig(
 		return nil, "", fmt.Errorf("%s is empty; unset it or set it to the workspace path", EnvDir)
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, signPreflightTimeout)
+	localCtx, cancel := context.WithTimeout(ctx, signPreflightTimeout)
 	defer cancel()
 
-	ws, err := DiscoverExisting(probeCtx, opts.Cwd, getenv)
+	ws, err := DiscoverExisting(localCtx, opts.Cwd, getenv)
 	if err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
 			if dirPresent {
 				return nil, "", fmt.Errorf("%s path %q does not exist; unset %s or run \"gw init\" to enroll", EnvDir, envDir, EnvDir)
 			}
 			// (a) GW_DIR is unset and upward discovery found no .gw -> plain git.
-			// A concurrent `gw init` creating a brand-new identity cannot drop a
-			// held sign:commit grant here because a freshly enrolled identity
-			// starts with zero grants until a separate request is approved after
-			// enrollment completes.
 			return nil, "", nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -263,14 +436,10 @@ func resolveTransientSigningConfig(
 		}
 		return nil, "", err
 	}
+	defer ws.Close()
 
-	// Verify active enrollment before checking GW_ORIGIN/GW_SERVER_CERT so an
-	// existing but unenrolled or damaged .gw stops with a clear gw init remedy.
-	if _, err := ws.LoadCurrentGenerationContext(probeCtx); err != nil {
-		_ = ws.Close()
-		if errors.Is(err, ErrNotEnrolled) {
-			return nil, "", err
-		}
+	lock, err := ws.LockSharedContext(localCtx)
+	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, "", fmt.Errorf("timed out loading workspace state (%w); wait for any concurrent gw command to finish and retry", err)
 		}
@@ -279,59 +448,32 @@ func resolveTransientSigningConfig(
 		}
 		return nil, "", fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", err)
 	}
-
-	if getenv(EnvOrigin) == "" {
-		_ = ws.Close()
-		return nil, "", fmt.Errorf("%s is not set; set %s to the gateway HTTPS origin", EnvOrigin, EnvOrigin)
+	gen, loadErr := ws.loadCurrentGenerationLocked()
+	var cachedSigning CachedSigningConfig
+	var hasSigningCache bool
+	if loadErr == nil {
+		cachedSigning, hasSigningCache = ws.loadCachedSigningConfigLocked(gen.ID)
 	}
-	if getenv(EnvServerCert) == "" {
-		_ = ws.Close()
-		return nil, "", fmt.Errorf("%s is not set; set %s to the pinned server certificate path", EnvServerCert, EnvServerCert)
-	}
+	_ = lock.Unlock()
 
-	// openGatewaySession takes ownership of ws, validates GW_ORIGIN and
-	// GW_SERVER_CERT, attempts normal renewal when eligible, and rejects an
-	// expired or unrenewable leaf with a clear re-enrollment error.
-	sess, err := openGatewaySession(probeCtx, SessionOptions{
-		Cwd:    opts.Cwd,
-		Getenv: getenv,
-		Now:    opts.Now,
-		Mode:   CallModeWrapper,
-	}, ws)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, "", fmt.Errorf("timed out opening gateway session (%w); wait for any concurrent gw command to finish or check gateway connectivity", err)
+	if loadErr != nil {
+		if errors.Is(loadErr, ErrNotEnrolled) || hasRemediationHint(loadErr) {
+			return nil, "", loadErr
 		}
-		if !errors.Is(err, context.Canceled) && !hasRemediationHint(err) {
-			return nil, "", fmt.Errorf("%w; check %s, %s, or run \"gw status\"", err, EnvOrigin, EnvServerCert)
+		if errors.Is(loadErr, context.DeadlineExceeded) {
+			return nil, "", fmt.Errorf("timed out loading workspace state (%w); wait for any concurrent gw command to finish and retry", loadErr)
 		}
-		return nil, "", err
+		if errors.Is(loadErr, context.Canceled) {
+			return nil, "", loadErr
+		}
+		return nil, "", fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", loadErr)
 	}
-	defer sess.Close()
 
-	caps, err := sess.GetCapabilities(probeCtx)
-	if err != nil {
-		return nil, "", fmt.Errorf("could not fetch gateway signing capabilities: %w; check gateway connectivity or run \"gw status\"", err)
-	}
-	hasSignCommit, err := inspectSignCommitGrant(caps.LiveGrants)
-	if err != nil {
-		return nil, "", err
-	}
-	if !hasSignCommit {
-		// (c) Authenticated capabilities confirmed sign:commit is not held -> plain git.
+	if hasSigningCache && !cachedSigning.Configured {
+		// (b) Gateway explicitly advertised no commit signing; leave user's
+		// local signing configuration untouched.
 		return nil, "", nil
 	}
-	if caps.SigningPublicKey == "" {
-		return nil, "", errors.New("sign:commit grant is held but gateway has no signing public key configured; ask the gateway operator to configure signing.key")
-	}
-	if caps.CommitIdentity == nil || gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) != nil {
-		return nil, "", errors.New("sign:commit grant is held but gateway did not advertise a valid commit identity; ask the gateway operator to configure github.identity")
-	}
-	pub, err := parseValidatedSigningPublicKey([]byte(caps.SigningPublicKey))
-	if err != nil {
-		return nil, "", errors.New("gateway advertised an unsupported signing public key; ask the gateway operator to configure a supported signing.key")
-	}
-	normalizedPub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
 
 	exe, err := installedExecutable()
 	if err != nil {
@@ -341,21 +483,27 @@ func resolveTransientSigningConfig(
 		return nil, "", fmt.Errorf("invalid gw executable path for commit signing: %w; move gw to a clean path without control characters", err)
 	}
 
+	if hasSigningCache && cachedSigning.Configured {
+		entries := []GitConfigEntry{
+			{Key: "gpg.format", Value: "ssh"},
+			{Key: "gpg.ssh.program", Value: exe},
+			{Key: "user.signingKey", Value: "key::" + cachedSigning.PublicKey},
+			{Key: "user.name", Value: cachedSigning.CommitIdentity.Name},
+			{Key: "user.email", Value: cachedSigning.CommitIdentity.Email},
+		}
+		return entries, gen.ID, nil
+	}
+
+	// Enrolled workspace without a cached signing snapshot yet (e.g. cache
+	// missing or from an older gw version). Route signing through gw using the
+	// uncached sentinel so non-signing commands stay offline while any signing
+	// attempt reaches RunSignHelper, refreshes the cache, and fails cleanly.
 	entries := []GitConfigEntry{
 		{Key: "gpg.format", Value: "ssh"},
 		{Key: "gpg.ssh.program", Value: exe},
-		{Key: "user.signingKey", Value: "key::" + normalizedPub},
-		{Key: "user.name", Value: caps.CommitIdentity.Name},
-		{Key: "user.email", Value: caps.CommitIdentity.Email},
-		{Key: "commit.gpgSign", Value: "true"},
-		{Key: "tag.gpgSign", Value: "false"},
-		{Key: "push.gpgSign", Value: "false"},
+		{Key: "user.signingKey", Value: "key::" + uncachedSigningKeySentinel},
 	}
-	genID := ""
-	if g := sess.generation(); g != nil {
-		genID = g.ID
-	}
-	return entries, genID, nil
+	return entries, gen.ID, nil
 }
 
 // ClassifySignHelperArgs routes to the gateway ONLY when args exactly match one
@@ -400,6 +548,49 @@ func ClassifySignHelperArgs(args []string) SignHelperInvocation {
 	return SignHelperInvocation{Action: SignHelperActionNative}
 }
 
+func classifyRejectedSignPayload(payload []byte) SignPayloadKind {
+	headers, _, hasBodySep := bytes.Cut(payload, []byte("\n\n"))
+	if !hasBodySep {
+		headers = payload
+	}
+	line1, rest, hasLine2 := bytes.Cut(headers, []byte("\n"))
+	if bytes.HasPrefix(line1, []byte("certificate version ")) && len(line1) > len("certificate version ") {
+		if hasLine2 && (bytes.HasPrefix(rest, []byte("pusher ")) || bytes.Contains(rest, []byte("\npusher ")) ||
+			bytes.HasPrefix(rest, []byte("pushee ")) || bytes.Contains(rest, []byte("\npushee "))) {
+			return SignPayloadPushCert
+		}
+	}
+	if oid, ok := bytes.CutPrefix(line1, []byte("object ")); ok && isLowerHexOID(oid) && hasLine2 {
+		line2, rest2, hasLine3 := bytes.Cut(rest, []byte("\n"))
+		if objType, ok := bytes.CutPrefix(line2, []byte("type ")); ok && isGitObjectType(objType) && hasLine3 {
+			line3, _, _ := bytes.Cut(rest2, []byte("\n"))
+			if tagName, ok := bytes.CutPrefix(line3, []byte("tag ")); ok && len(tagName) > 0 {
+				return SignPayloadTag
+			}
+		}
+	}
+	return SignPayloadInvalid
+}
+
+func isLowerHexOID(b []byte) bool {
+	if len(b) != 40 && len(b) != 64 {
+		return false
+	}
+	for _, c := range b {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isGitObjectType(b []byte) bool {
+	return bytes.Equal(b, []byte("commit")) ||
+		bytes.Equal(b, []byte("tree")) ||
+		bytes.Equal(b, []byte("blob")) ||
+		bytes.Equal(b, []byte("tag"))
+}
+
 // RunSignHelper implements the `gw -Y ...` entry point invoked by Git via
 // `gpg.ssh.program`.
 func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (SignHelperResult, error) {
@@ -413,8 +604,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 
 	sigPath := inv.DataFile + ".sig"
 	if _, err := os.Lstat(sigPath); err == nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("signature file already exists (refusing to overwrite)")
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, ErrSignatureFileExists
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("inspect signature path: %w", err)
@@ -425,10 +615,14 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("read signing key file: %w", err)
 	}
-	requestedPub, err := parseValidatedSigningPublicKey(keyBytes)
-	if err != nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			fmt.Errorf("invalid signing public key: %w", err)
+	isUncachedSentinel := bytes.Equal(bytes.TrimSpace(keyBytes), []byte(uncachedSigningKeySentinel))
+	var requestedPub ssh.PublicKey
+	if !isUncachedSentinel {
+		requestedPub, err = parseValidatedSigningPublicKey(keyBytes)
+		if err != nil {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				fmt.Errorf("invalid signing public key: %w", err)
+		}
 	}
 
 	payload, err := readRegularBoundedFile(inv.DataFile, sshpolicy.MaxSignPayloadBytes)
@@ -446,48 +640,108 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if err != nil {
 		if errors.Is(err, sshpolicy.ErrInvalidCommit) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				errors.New("commit signing refused: payload is not an unsigned git commit (tags, signed pushes, mergetags, and preexisting signatures are not supported)")
+				&UnsupportedSignPayloadError{Kind: classifyRejectedSignPayload(payload)}
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 
 	sessOpts := resolveSignSessionOptions(opts)
+	if sessOpts.Getenv(EnvOrigin) == "" {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+			withHint(fmt.Errorf("%s is not set; set %s to the gateway HTTPS origin", EnvOrigin, EnvOrigin))
+	}
+	if sessOpts.Getenv(EnvServerCert) == "" {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+			withHint(fmt.Errorf("%s is not set; set %s to the pinned server certificate path", EnvServerCert, EnvServerCert))
+	}
+
 	sess, err := OpenGatewaySession(ctx, sessOpts)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				fmt.Errorf("timed out opening gateway session (%w); wait for any concurrent gw command to finish or check gateway connectivity", err)
+		}
+		if !errors.Is(err, context.Canceled) && !hasRemediationHint(err) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				fmt.Errorf("%w; check %s, %s, or run \"gw status\"", err, EnvOrigin, EnvServerCert)
+		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 	defer sess.Close()
 
+	// Snapshot the previously cached signing settings before GetCapabilities
+	// refreshes capabilities.json so stale-cache mismatches can be distinguished
+	// from explicit caller overrides.
+	var prevCached CachedSigningConfig
+	var hasPrevCache bool
+	if gen := sess.generation(); gen != nil {
+		if shLock, lErr := sess.Workspace.LockSharedContext(ctx); lErr == nil {
+			prevCached, hasPrevCache = sess.Workspace.loadCachedSigningConfigLocked(gen.ID)
+			_ = shLock.Unlock()
+		}
+	}
+
 	caps, err := sess.GetCapabilities(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || hasRemediationHint(err) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("could not fetch gateway signing capabilities: %w; check gateway connectivity or run \"gw status\"", err)
 	}
 	if caps.SigningPublicKey == "" {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("commit signing is not configured on this gateway; ask the gateway operator to configure signing.key")
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &signingNotConfiguredError{}
 	}
 	if caps.CommitIdentity == nil || gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("gateway did not advertise a valid commit identity; ask the gateway operator to configure github.identity")
+			withHint(errors.New("gateway did not advertise a valid commit identity; ask the gateway operator to configure github.identity"))
 	}
 	gatewayPub, err := parseValidatedSigningPublicKey([]byte(caps.SigningPublicKey))
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("gateway advertised an unsupported signing public key; ask the gateway operator to configure a supported signing.key")
+			withHint(errors.New("gateway advertised an unsupported signing public key; ask the gateway operator to configure a supported signing.key"))
 	}
-	if requestedPub.Type() != gatewayPub.Type() || !bytes.Equal(requestedPub.Marshal(), gatewayPub.Marshal()) {
+
+	hasSignCommit, err := inspectSignCommitGrant(caps.LiveGrants)
+	if err != nil {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+	}
+	if !hasSignCommit {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("requested signing key does not match gateway signing key; retry under gw git or ask the gateway operator about signing key rotation")
+			&MissingSignCommitGrantError{Operation: "commit signing"}
+	}
+
+	if isUncachedSentinel {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+			&SigningCacheStaleError{Reason: SigningCacheMissing}
+	}
+
+	if requestedPub.Type() != gatewayPub.Type() || !bytes.Equal(requestedPub.Marshal(), gatewayPub.Marshal()) {
+		if hasPrevCache && prevCached.Configured && prevCached.PublicKey != "" {
+			if prevPub, pErr := parseValidatedSigningPublicKey([]byte(prevCached.PublicKey)); pErr == nil &&
+				requestedPub.Type() == prevPub.Type() && bytes.Equal(requestedPub.Marshal(), prevPub.Marshal()) {
+				return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+					&SigningCacheStaleError{Reason: SigningCacheKeyRotated}
+			}
+		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningKeyMismatchError{}
 	}
 
 	wantName := caps.CommitIdentity.Name
 	wantEmail := caps.CommitIdentity.Email
 	if authorName != wantName || authorEmail != wantEmail || committerName != wantName || committerEmail != wantEmail {
+		if hasPrevCache && prevCached.Configured && prevCached.CommitIdentity != nil &&
+			authorName == prevCached.CommitIdentity.Name && authorEmail == prevCached.CommitIdentity.Email &&
+			committerName == prevCached.CommitIdentity.Name && committerEmail == prevCached.CommitIdentity.Email {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				&SigningCacheStaleError{
+					Reason:    SigningCacheIdentityChanged,
+					WantName:  wantName,
+					WantEmail: wantEmail,
+				}
+		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			fmt.Errorf("commit author/committer does not match gateway commit identity (%s <%s>); check GIT_AUTHOR_*/GIT_COMMITTER_* or pass --no-gpg-sign",
-				SanitizeDisplayText(wantName),
-				SanitizeDisplayText(wantEmail))
+			&CommitIdentityMismatchError{WantName: wantName, WantEmail: wantEmail}
 	}
 
 	ep, err := ResolveSSHEndpoint(caps, "", 0, sessOpts.Getenv)
@@ -630,7 +884,7 @@ func writeSignatureFileAtomicNoClobber(sigPath string, data []byte) error {
 	if err := renameNoReplaceAt(dirFD, tmpName, dirFD, base); err != nil {
 		_ = syscall.Unlinkat(dirFD, tmpName)
 		if errors.Is(err, syscall.EEXIST) {
-			return errors.New("signature file already exists (refusing to overwrite)")
+			return ErrSignatureFileExists
 		}
 		return fmt.Errorf("publish signature file: %w", err)
 	}

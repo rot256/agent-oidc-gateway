@@ -327,10 +327,21 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "commit.gpgSign", "true")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "file.txt")
+
+	// Status via the `git` symlink must not contact the gateway at all.
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gitLink, "status"); code != 0 {
+		t.Fatalf("git symlink status failed: code=%d err=%q", code, errOut)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("git symlink status contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
 
 	// Commit via the `git` symlink: gpg.ssh.program must resolve to gw (not the
 	// git symlink) so Git's `-Y sign` callback runs gw's signing helper.
@@ -393,8 +404,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if string(nestedList) != string(outerList) {
 		t.Fatalf("alias re-entry config differed from outer call:\n  nested:\n%s\n  outer:\n%s", nestedList, outerList)
 	}
-	if sg.capsHits.Load() != 1 {
-		t.Fatalf("alias re-entry made %d capabilities calls, want 1 (outer call only)", sg.capsHits.Load())
+	if sg.capsHits.Load() != 0 {
+		t.Fatalf("alias re-entry made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())
 	}
 
 	code, out, errOut = runSubprocess(t, repo, envWithCallerCfg, nil, gitLink, "reenter-keys")
@@ -426,6 +437,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	// outer invocation's transient config and signs cleanly.
 	outsideRepo := filepath.Join(root, "outside-repo")
 	mustRunGitBin(t, gitBin, root, baseEnv, "init", "-b", "main", outsideRepo)
+	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "commit.gpgSign", "true")
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "alias.reenter-commit", "!PATH="+strconv.Quote(fullPATH)+" git commit -m 'outside signed'")
 	if err := os.WriteFile(filepath.Join(outsideRepo, "o.txt"), []byte("outside\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -451,11 +463,11 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if len(keyLines) != 1 || keyLines[0] != "key::"+sg.signPub {
 		t.Fatalf("alias reenter-emptymarker got %q, want single key %q", keyLines, "key::"+sg.signPub)
 	}
-	if sg.capsHits.Load() != 1 {
-		t.Fatalf("empty-marker re-entry made %d capabilities calls, want 1 (passthrough)", sg.capsHits.Load())
+	if sg.capsHits.Load() != 0 {
+		t.Fatalf("empty-marker re-entry made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())
 	}
 
-	// Marker absent (unset) -> fresh outer invocation.
+	// Marker absent (unset) -> fresh outer invocation, still offline (0 caps calls).
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.fresh-keys", "!unset GW_INTERNAL_GIT_ROUTED GIT_CONFIG_COUNT; PATH="+strconv.Quote(fullPATH)+" git config --get-all user.signingKey")
 	sg.resetCounts()
 	code, out, errOut = runSubprocess(t, repo, baseEnv, nil, gitLink, "fresh-keys")
@@ -466,8 +478,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if len(keyLines) != 1 || keyLines[0] != "key::"+sg.signPub {
 		t.Fatalf("alias fresh-keys got %q, want single key %q", keyLines, "key::"+sg.signPub)
 	}
-	if sg.capsHits.Load() != 2 {
-		t.Fatalf("fresh invocation with marker absent made %d capabilities calls, want 2 (outer + fresh inner)", sg.capsHits.Load())
+	if sg.capsHits.Load() != 0 {
+		t.Fatalf("fresh invocation with marker absent made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())
 	}
 }
 

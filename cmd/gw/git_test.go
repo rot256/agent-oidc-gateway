@@ -558,23 +558,25 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		}
 	}
 
-	// An expired enrollment fails closed before starting Git (never silently drops signing)
-	// with zero network requests and a clear re-enrollment error.
-	t.Run("expired/fail-closed", func(t *testing.T) {
+	// An expired enrollment still allows local non-signing commands (status)
+	// with zero network requests, and fails closed on signing commands with a
+	// clear re-enrollment error and zero network requests.
+	t.Run("expired/lazy-fail-closed", func(t *testing.T) {
 		resetTwin()
 		expiredEnv := gitTestBaseEnv(homeDir, fullPATH, globalCfg,
 			"GW_DIR="+filepath.Join(expiredWS, ".gw"),
 			"GW_ORIGIN="+expiredGW.origin,
 			"GW_SERVER_CERT="+expiredGW.pinFile,
 		)
-		for _, args := range [][]string{{"status", "--short"}, {"commit", "--allow-empty", "-m", "expired"}} {
-			code, out, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, append([]string{"git"}, args...)...)
-			if code == 0 || len(out) != 0 {
-				t.Fatalf("expired gw git %v unexpectedly succeeded: code=%d out=%q err=%q", args, code, out, errOut)
-			}
-			if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "gw init") {
-				t.Fatalf("expired gw git %v missing re-enrollment diagnostic: %q", args, errOut)
-			}
+		if code, _, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
+			t.Fatalf("expired gw git status failed: code=%d err=%q", code, errOut)
+		}
+		code, _, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "expired")
+		if code == 0 {
+			t.Fatal("expired gw git commit -S unexpectedly succeeded")
+		}
+		if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "gw init") {
+			t.Fatalf("expired gw git commit -S missing re-enrollment diagnostic: %q", errOut)
 		}
 		if expiredGW.capsHits.Load() != 0 || expiredGW.mintHits.Load() != 0 {
 			t.Fatalf("expired enrollment contacted gateway: caps=%d mints=%d", expiredGW.capsHits.Load(), expiredGW.mintHits.Load())

@@ -623,7 +623,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("gw git clone failed: %s", errOut)
 	}
 
-	// 4. Commit on agent/<name>/... and verify signature with git verify-commit
+	// 4. Commit on agent/<name>/... with commit.gpgSign=true and verify signature with git verify-commit
+	mustRunGitBin(t, gitBin, cloneDir, env, "config", "commit.gpgSign", "true")
 	ownBranch := "agent/" + agentName + "/feature"
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", "-b", ownBranch)
 	if err := os.WriteFile(filepath.Join(cloneDir, "feature.txt"), []byte("signed feature\n"), 0o600); err != nil {
@@ -805,26 +806,23 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "add", "post-revoke.txt")
 
-	// Next signing through gw as gpg.ssh.program fails with `gw request sign:commit` hint.
+	// Next signing through gw as gpg.ssh.program fails with `gw request sign:commit`
+	// and unsigned-commit remedies (respecting commit.gpgSign=true without -c overrides).
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git",
-		"-c", "gpg.format=ssh",
-		"-c", "gpg.ssh.program="+gwBin,
-		"-c", "user.signingKey=key::"+caps.SigningPublicKey,
-		"-c", "user.name="+caps.CommitIdentity.Name,
-		"-c", "user.email="+caps.CommitIdentity.Email,
-		"commit", "-S", "-m", "signed after revoke"); code == 0 {
+		"commit", "-m", "signed after revoke"); code == 0 {
 		t.Fatal("signing after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request sign:commit") {
-		t.Fatalf("signing after revoke missing gw request hint:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "gw request sign:commit") ||
+		!strings.Contains(string(errOut), "git commit --no-gpg-sign") {
+		t.Fatalf("signing after revoke missing gw request and --no-gpg-sign hints:\n%s", errOut)
 	}
 
-	// Plain `gw git commit` after revoke adds nothing signing-related and behaves like plain git.
+	// Explicit --no-gpg-sign creates an unsigned commit after revoke without contacting the gateway.
 	plainPostEnv := append(slices.Clone(env),
 		"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
 		"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
 	)
-	if code, _, errOut := runSubprocess(t, cloneDir, plainPostEnv, nil, gwBin, "git", "commit", "-m", "plain after revoke"); code != 0 || len(errOut) != 0 {
-		t.Fatalf("plain gw git commit after revoke: code=%d err=%q", code, errOut)
+	if code, _, errOut := runSubprocess(t, cloneDir, plainPostEnv, nil, gwBin, "git", "commit", "--no-gpg-sign", "-m", "plain after revoke"); code != 0 || len(errOut) != 0 {
+		t.Fatalf("unsigned gw git commit after revoke: code=%d err=%q", code, errOut)
 	}
 
 	// Next push fails with `gw request github:write=octo/widgets` hint.

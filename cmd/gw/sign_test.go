@@ -115,6 +115,7 @@ type signTestGateway struct {
 	sshSrv       *sshgw.Server
 	cfg          *config.Config
 	failCaps503  atomic.Bool
+	failLocked   atomic.Bool
 	capsOverride atomic.Value // string; non-empty overrides /gw/v1/capabilities JSON body
 	capsHits     atomic.Int64
 	mintHits     atomic.Int64
@@ -254,6 +255,13 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		switch r.URL.Path {
 		case gwclient.RouteCapabilities:
 			sg.capsHits.Add(1)
+			if sg.failLocked.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"gateway is locked"}}`)
+				return
+			}
 			if sg.failCaps503.Load() {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
@@ -301,9 +309,8 @@ func (sg *signTestGateway) resetCounts() {
 	sg.sshAccepts.Store(0)
 }
 
-func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
+func (sg *signTestGateway) restartWithConfig(t *testing.T, mutate func(*config.Config)) {
 	t.Helper()
-	_, newPEM, newPub := sshTestKeyPair(t)
 	rawSSHLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +333,7 @@ func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
 	nextCfg := *sg.cfg
 	nextCfg.Agent.SSHPort = config.AgentPort(newPort)
 	nextCfg.SSH.Addr = rawSSHLn.Addr().String()
-	nextCfg.Signing = sshpolicy.SigningConfig{Key: newPEM}
+	mutate(&nextCfg)
 	sg.mgrMu.Unlock()
 
 	if oldSSH != nil {
@@ -341,7 +348,7 @@ func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
 	)
 	if err != nil {
-		t.Fatalf("NewUnlocked after key rotation: %v", err)
+		t.Fatalf("NewUnlocked after restart: %v", err)
 	}
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
 		HostKeyPEM: sg.gwHostPEM,
@@ -349,18 +356,37 @@ func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
 		Now:        func() time.Time { return sg.now },
 	}, unlocked, sg.log)
 	if err != nil {
-		t.Fatalf("sshgw.NewServer after key rotation: %v", err)
+		t.Fatalf("sshgw.NewServer after restart: %v", err)
 	}
 
 	sg.mgrMu.Lock()
 	sg.cfg = &nextCfg
 	sg.mgr = unlocked
 	sg.sshSrv = sshSrv
-	sg.signPub = newPub
+	sg.signName = nextCfg.GitHub.Identity.Name
+	sg.signEmail = nextCfg.GitHub.Identity.Email
 	sg.mgrMu.Unlock()
 
 	go func() { _ = sshSrv.Serve(sshLn) }()
+}
+
+func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
+	t.Helper()
+	_, newPEM, newPub := sshTestKeyPair(t)
+	sg.restartWithConfig(t, func(cfg *config.Config) {
+		cfg.Signing = sshpolicy.SigningConfig{Key: newPEM}
+	})
+	sg.mgrMu.Lock()
+	sg.signPub = newPub
+	sg.mgrMu.Unlock()
 	return newPub
+}
+
+func (sg *signTestGateway) setCommitIdentity(t *testing.T, name, email string) {
+	t.Helper()
+	sg.restartWithConfig(t, func(cfg *config.Config) {
+		cfg.GitHub.Identity = githubpolicy.GitIdentity{Name: name, Email: email}
+	})
 }
 
 // signBaseEnv creates a clean Git environment without GIT_AUTHOR_*/GIT_COMMITTER_*
@@ -413,9 +439,14 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
 
-	// 1. Without sign:commit grant: `gw git` adds NOTHING signing-related at all,
-	// behaving identically to plain git — including when the caller has their own
-	// personal SSH signer configured.
+	// 1. Lazy gateway contact & missing sign:commit behavior:
+	// - Read-only commands (status/diff/log) and unsigned commits (when
+	//   commit.gpgSign is unset/false) never contact the gateway, even when the
+	//   gateway is locked or unreachable.
+	// - When git asks to sign (commit.gpgSign=true or -S) without sign:commit,
+	//   signing fails with a descriptive message naming commit signing,
+	//   `gw request sign:commit`, and `--no-gpg-sign` / `commit.gpgSign=false`.
+	// - Not enrolled and GW_DIR unset remains plain git (personal signer untouched).
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +456,22 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
 	)
 	sg.resetCounts()
+	sg.failLocked.Store(true)
+	for _, roArgs := range [][]string{{"status", "--short"}, {"diff", "--cached"}} {
+		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, append([]string{"git"}, roArgs...)...); code != 0 {
+			t.Fatalf("gw git %v failed while gateway locked: code=%d err=%q", roArgs, code, errOut)
+		}
+	}
+	unreachableEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
+		"GW_ORIGIN=https://127.0.0.1:1",
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+	if code, _, errOut := runSubprocess(t, repo, unreachableEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
+		t.Fatalf("gw git status failed with unreachable gateway: code=%d err=%q", code, errOut)
+	}
+
 	code, out, errOut := runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "-m", "unsigned without grant")
+	sg.failLocked.Store(false)
 	if code != 0 {
 		t.Fatalf("gw git commit without grant failed: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -435,17 +481,56 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit was unexpectedly signed without sign:commit:\n%s", raw)
 	}
+	if code, _, errOut := runSubprocess(t, repo, unreachableEnv, nil, gwBin, "git", "log", "-n", "1", "--oneline"); code != 0 {
+		t.Fatalf("gw git log failed with unreachable gateway: code=%d err=%q", code, errOut)
+	}
 	if _, err := os.Lstat(filepath.Join(wsDir, ".gw", "bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".gw/bin should not be created without sign:commit (err=%v)", err)
 	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("offline git commands and unsigned commit contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// Signing requested without sign:commit (via commit.gpgSign=true or -S)
+	// fails with both remedies and leaves HEAD unchanged (no silent fallback).
+	headNoGrant := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
+	signGlobalCfg := filepath.Join(homeDir, "sign.gitconfig")
+	if err := os.WriteFile(signGlobalCfg, []byte("[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signEnabledEnv := signBaseEnv(homeDir, fullPATH, signGlobalCfg,
+		"GW_ORIGIN="+sg.origin,
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+	sg.resetCounts()
+	for _, tc := range []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{"commit.gpgSign=true", signEnabledEnv, []string{"git", "commit", "--allow-empty", "-m", "no grant cfg"}},
+		{"explicit -S", baseEnv, []string{"git", "commit", "-S", "--allow-empty", "-m", "no grant -S"}},
+	} {
+		code, _, errOut := runSubprocess(t, repo, tc.env, nil, gwBin, tc.args...)
+		if code == 0 {
+			t.Fatalf("%s without sign:commit unexpectedly succeeded", tc.name)
+		}
+		for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+			if !strings.Contains(string(errOut), want) {
+				t.Fatalf("%s without sign:commit missing %q in stderr:\n%s", tc.name, want, errOut)
+			}
+		}
+	}
+	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headNoGrant {
+		t.Fatalf("HEAD moved on missing sign:commit failure: got %s, want %s", got, headNoGrant)
+	}
 	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("unsigned commit without grant minted cert or dialed SSH: mints=%d dials=%d",
+		t.Fatalf("missing sign:commit minted cert or dialed SSH: mints=%d dials=%d",
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// Configure a personal SSH signing key in global config while sign:commit is
-	// NOT held: both `gw git commit` and `gw git commit -S` must use the personal
-	// signer unchanged (never hijacked by gw).
+	// Not enrolled and GW_DIR unset: plain git unchanged, including personal SSH signer.
 	_, personalPEM, personalPub := sshTestKeyPair(t)
 	personalKeyPath := filepath.Join(root, "personal_ed25519")
 	if err := os.WriteFile(personalKeyPath, []byte(personalPEM), 0o600); err != nil {
@@ -462,47 +547,54 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if err := os.WriteFile(personalGlobalCfg, []byte(personalCfgText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	personalEnv := signBaseEnv(homeDir, fullPATH, personalGlobalCfg,
-		"GW_ORIGIN="+sg.origin,
-		"GW_SERVER_CERT="+sg.pinFile,
+	unenrolledRepo := filepath.Join(root, "unenrolled-personal-repo")
+	unenrolledPersonalEnv := signBaseEnv(homeDir, fullPATH, personalGlobalCfg,
+		"GW_CEILING_DIRECTORIES="+root,
 	)
+	mustRunGitBin(t, gitBin, root, unenrolledPersonalEnv, "init", "-b", "main", unenrolledRepo)
 	sg.resetCounts()
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("personal-1\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if code, _, errOut := runSubprocess(t, unenrolledRepo, unenrolledPersonalEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "personal auto"); code != 0 {
+		t.Fatalf("unenrolled gw git commit with personal signer failed: %s", errOut)
 	}
-	mustRunGitBin(t, gitBin, repo, personalEnv, "add", "a.txt")
-	if code, _, errOut := runSubprocess(t, repo, personalEnv, nil, gwBin, "git", "commit", "-m", "personal auto"); code != 0 {
-		t.Fatalf("gw git commit with personal signer failed: %s", errOut)
-	}
-	mustRunGitBin(t, gitBin, repo, personalEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
-
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("personal-2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mustRunGitBin(t, gitBin, repo, personalEnv, "add", "a.txt")
-	if code, _, errOut := runSubprocess(t, repo, personalEnv, nil, gwBin, "git", "commit", "-S", "-m", "personal explicit -S"); code != 0 {
-		t.Fatalf("gw git commit -S with personal signer failed: %s", errOut)
-	}
-	mustRunGitBin(t, gitBin, repo, personalEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("personal signer commits without sign:commit dialed gateway: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	mustRunGitBin(t, gitBin, unenrolledRepo, unenrolledPersonalEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("unenrolled personal signer contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 2. Request sign:commit grant (auto-approved) -> `gw git` always adds
-	// transient signing config with zero repo-local config writes.
+	// 2. Request sign:commit grant (auto-approved) -> signing follows user's git
+	// config (commit.gpgSign true/false, -S, --no-gpg-sign) with zero .git/config writes.
 	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit")
 	if code != 0 {
 		t.Fatalf("gw request sign:commit failed: %s", errOut)
 	}
 
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two\n"), 0o600); err != nil {
+	// With commit.gpgSign unset (default false), even with sign:commit held,
+	// `gw git commit` creates an unsigned commit with 0 gateway hits.
+	sg.resetCounts()
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two-unsigned\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
-	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-m", "signed commit 1")
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-m", "unsigned when commit.gpgSign unset"); code != 0 {
+		t.Fatalf("gw git commit unsigned failed: code=%d err=%s", code, errOut)
+	}
+	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
+		t.Fatalf("commit was unexpectedly signed when commit.gpgSign was unset:\n%s", raw)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("unsigned commit with sign:commit held contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// With commit.gpgSign=true, `gw git commit` signs via the gateway.
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGitBin(t, gitBin, repo, signEnabledEnv, "add", "a.txt")
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "signed commit 1")
 	if code != 0 {
-		t.Fatalf("gw git commit with sign:commit failed: code=%d err=%s", code, errOut)
+		t.Fatalf("gw git commit with commit.gpgSign=true failed: code=%d err=%s", code, errOut)
 	}
 	commit1OID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	commit1Raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD")
@@ -517,6 +609,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 
+	// Explicit -S also signs when commit.gpgSign=false.
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S"); code != 0 {
+		t.Fatalf("gw git commit -S failed: code=%d err=%s", code, errOut)
+	}
+	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "gpgsig -----BEGIN SSH SIGNATURE-----") {
+		t.Fatalf("commit -S was not signed:\n%s", raw)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit1OID)
+
 	if _, err := os.Lstat(filepath.Join(wsDir, ".gw", "bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".gw/bin unexpectedly exists after signed gw git commit (err=%v)", err)
 	}
@@ -528,9 +629,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// Under `gw git` with sign:commit held, gpg.ssh.program points to gw itself;
-	// verify-commit and log --show-signature must still work via `gw -Y` native
-	// ssh-keygen pass-through without minting an SSH cert or dialing sign@.
+	// Under `gw git`, gpg.ssh.program points to gw itself; verify-commit and
+	// log --show-signature must work via `gw -Y` native ssh-keygen pass-through
+	// with ZERO gateway contact (0 caps, 0 mints, 0 dials).
 	sg.resetCounts()
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git",
 		"-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD"); code != 0 {
@@ -540,14 +641,14 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "log", "-n", "1", "--show-signature"); code != 0 || !strings.Contains(string(logOut), `Good "git" signature`) {
 		t.Fatalf("gw git log --show-signature failed: code=%d out=%q err=%q", code, logOut, errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("gw git verify-commit / log --show-signature minted cert or dialed SSH: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("gw git verify-commit / log --show-signature contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 3. Git alias (`[alias] ci = commit`) signs and uses commit_identity without argv parsing.
+	// 3. Git alias (`[alias] ci = commit`) signs when commit.gpgSign=true without argv parsing.
 	aliasCfg := filepath.Join(homeDir, "alias.gitconfig")
-	if err := os.WriteFile(aliasCfg, []byte("[alias]\n\tci = commit\n"), 0o600); err != nil {
+	if err := os.WriteFile(aliasCfg, []byte("[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	aliasEnv := signBaseEnv(homeDir, fullPATH, aliasCfg,
@@ -563,8 +664,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// 4. `stash`, `notes`, and `tag -a` under `gw git` with sign:commit held
-	// succeed in a clean workspace using commit_identity and never call sign@.
+	// 4. `stash`, `notes`, and `tag -a` (with tag.gpgSign unset) succeed locally
+	// with ZERO gateway contact. `tag.gpgSign=true` and `push.gpgSign=true` are
+	// never silently disabled; they fail locally with clear errors and 0 gateway contact.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "alias.txt"), []byte("dirty for stash\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -582,22 +684,66 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-a", "v1.0", "-m", "annotated release"); code != 0 {
 		t.Fatalf("gw git tag -a failed: code=%d err=%s", code, errOut)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("stash/notes/tag -a unexpectedly called sign@: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	// tag.gpgSign=true must fail locally with tag-signing message (not silently forced false).
+	tagSignCfg := filepath.Join(homeDir, "tagsign.gitconfig")
+	if err := os.WriteFile(tagSignCfg, []byte("[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tagSignEnv := signBaseEnv(homeDir, fullPATH, tagSignCfg,
+		"GW_ORIGIN="+sg.origin,
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "v1.1", "-m", "signed tag"); code == 0 {
+		t.Fatal("gw git tag -a with tag.gpgSign=true unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "tag signing") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
+		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
+	}
+	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "--no-sign", "v1.1", "-m", "unsigned tag opt-out"); code != 0 {
+		t.Fatalf("gw git tag -a --no-sign with tag.gpgSign=true failed: code=%d err=%s", code, errOut)
+	}
+	// push.gpgSign=true must fail with push-certificate error (not silently forced false).
+	pushBare := filepath.Join(root, "push-cert-bare.git")
+	mustRunGitBin(t, gitBin, root, baseEnv, "init", "--bare", "-b", "main", pushBare)
+	mustRunGitBin(t, gitBin, pushBare, baseEnv, "config", "receive.certNonceSeed", "test-nonce-seed")
+	pushSignCfg := filepath.Join(homeDir, "pushsign.gitconfig")
+	if err := os.WriteFile(pushSignCfg, []byte("[push]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pushSignEnv := signBaseEnv(homeDir, fullPATH, pushSignCfg,
+		"GW_ORIGIN="+sg.origin,
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+	if code, _, errOut := runSubprocess(t, repo, pushSignEnv, nil, gwBin, "git", "push", pushBare, "HEAD:refs/heads/main"); code == 0 {
+		t.Fatal("gw git push with push.gpgSign=true unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "push certificate") || !strings.Contains(string(errOut), "push.gpgSign=false") {
+		t.Fatalf("push.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("local ops / tag / push-cert rejection contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 5. Fail closed on capabilities 503 and on missing GW_ORIGIN / GW_SERVER_CERT:
-	// with an active enrollment and a configured local Git identity, any inability
-	// to verify signing state MUST stop before exec rather than writing an unsigned
-	// commit under the local identity.
+	// 5. Fail closed on locked gateway, capabilities 503, and missing GW_ORIGIN /
+	// GW_SERVER_CERT when signing is requested; non-signing commands stay offline.
 	headBefore503 := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "fail503.txt"), []byte("must not commit\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "fail503.txt")
+
+	// Locked gateway fails closed on signed commit while status still works offline.
+	sg.failLocked.Store(true)
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "locked sign")
+	sg.failLocked.Store(false)
+	if code == 0 || !strings.Contains(string(errOut), "locked") {
+		t.Fatalf("locked signed commit: code=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headBefore503 {
+		t.Fatalf("HEAD moved on locked failure: got %s, want %s", got, headBefore503)
+	}
+
 	sg.failCaps503.Store(true)
-	code, _, errOut = runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "-m", "should fail closed")
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "should fail closed")
 	sg.failCaps503.Store(false)
 	if code == 0 {
 		t.Fatal("gw git commit unexpectedly succeeded when capabilities returned 503")
@@ -609,12 +755,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved on 503 failure: got %s, want %s", headAfter503, headBefore503)
 	}
 
-	// Missing GW_ORIGIN on an active enrollment must fail closed naming GW_ORIGIN and remedy.
-	noOriginEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
+	// Missing GW_ORIGIN on an active enrollment allows status offline and fails closed on signing.
+	noOriginEnv := signBaseEnv(homeDir, fullPATH, signGlobalCfg,
 		"GW_SERVER_CERT="+sg.pinFile,
-		"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
-		"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
 	)
+	if code, _, errOut := runSubprocess(t, repo, noOriginEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
+		t.Fatalf("gw git status failed with GW_ORIGIN unset: code=%d err=%s", code, errOut)
+	}
 	if code, _, errOut := runSubprocess(t, repo, noOriginEnv, nil, gwBin, "git", "commit", "-m", "missing origin"); code == 0 {
 		t.Fatal("gw git commit unexpectedly succeeded with GW_ORIGIN unset on an active enrollment")
 	} else if !strings.Contains(string(errOut), gwclient.EnvOrigin) || !strings.Contains(string(errOut), "set "+gwclient.EnvOrigin) {
@@ -624,12 +771,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved when GW_ORIGIN was unset: got %s, want %s", got, headBefore503)
 	}
 
-	// Missing GW_SERVER_CERT on an active enrollment must fail closed naming GW_SERVER_CERT and remedy.
-	noCertEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
+	// Missing GW_SERVER_CERT on an active enrollment allows status offline and fails closed on signing.
+	noCertEnv := signBaseEnv(homeDir, fullPATH, signGlobalCfg,
 		"GW_ORIGIN="+sg.origin,
-		"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
-		"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
 	)
+	if code, _, errOut := runSubprocess(t, repo, noCertEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
+		t.Fatalf("gw git status failed with GW_SERVER_CERT unset: code=%d err=%s", code, errOut)
+	}
 	if code, _, errOut := runSubprocess(t, repo, noCertEnv, nil, gwBin, "git", "commit", "-m", "missing server cert"); code == 0 {
 		t.Fatal("gw git commit unexpectedly succeeded with GW_SERVER_CERT unset on an active enrollment")
 	} else if !strings.Contains(string(errOut), gwclient.EnvServerCert) || !strings.Contains(string(errOut), "set "+gwclient.EnvServerCert) {
@@ -640,8 +788,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 
 	// Omitted/null/malformed live_grants and missing signing_public_key or
-	// commit_identity when sign:commit is held must fail closed with both
-	// reason and remedy and leave HEAD unchanged.
+	// commit_identity on signing attempts must fail closed with both reason and
+	// remedy and leave HEAD unchanged.
 	for _, tc := range []struct {
 		name      string
 		body      string
@@ -650,38 +798,38 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}{
 		{
 			name:      "omitted-live-grants",
-			body:      `{"principal_id":"p","name":"n","client":"dev"}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Gateway Signer","email":"signer@example.com"}}`,
 			wantErr:   "omitted live_grants",
 			wantRemed: "gateway operator",
 		},
 		{
 			name:      "malformed-null-member",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[null]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Gateway Signer","email":"signer@example.com"},"live_grants":[null]}`,
 			wantErr:   "malformed live_grants",
 			wantRemed: "gateway operator",
 		},
 		{
 			name:      "malformed-empty-object-member",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Gateway Signer","email":"signer@example.com"},"live_grants":[{}]}`,
 			wantErr:   "malformed live_grants",
 			wantRemed: "gateway operator",
 		},
 		{
 			name:      "malformed-targeted-sign-commit",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Gateway Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
 			wantRemed: "gateway operator",
 		},
 		{
 			name:      "malformed-targeted-sign-commit-with-valid",
-			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			body:      `{"principal_id":"p","name":"n","client":"dev","signing_public_key":"` + key1Pub + `","commit_identity":{"name":"Gateway Signer","email":"signer@example.com"},"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
 			wantErr:   "malformed sign:commit",
 			wantRemed: "gateway operator",
 		},
 		{
 			name:      "missing-signing-key",
 			body:      `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"sign:commit"}],"commit_identity":{"name":"Gateway Signer","email":"signer@example.com"}}`,
-			wantErr:   "no signing public key",
+			wantErr:   "not configured",
 			wantRemed: "signing.key",
 		},
 		{
@@ -691,8 +839,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			wantRemed: "github.identity",
 		},
 	} {
+		// Restore valid cache before each override since capsOverride may have
+		// flipped capabilities.json to configured=false on the previous iteration.
+		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps"); code != 0 {
+			t.Fatalf("refresh caps before %s: %s", tc.name, errOut)
+		}
 		sg.capsOverride.Store(tc.body)
-		code, _, errOut = runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", tc.name)
+		code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", tc.name)
 		sg.capsOverride.Store("")
 		if code == 0 || !strings.Contains(string(errOut), tc.wantErr) || !strings.Contains(string(errOut), tc.wantRemed) {
 			t.Fatalf("%s: code=%d err=%q (want %q and %q)", tc.name, code, errOut, tc.wantErr, tc.wantRemed)
@@ -701,25 +854,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			t.Fatalf("HEAD moved on %s: got %s, want %s", tc.name, got, headBefore503)
 		}
 	}
-
-	// Genuine empty live_grants ([]) and well-formed unfamiliar permissions
-	// confirm sign:commit is absent (case c) and run as plain git with empty stderr.
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{"empty-live-grants", `{"principal_id":"p","name":"n","client":"dev","live_grants":[]}`},
-		{"unknown-well-formed-perm", `{"principal_id":"p","name":"n","client":"dev","live_grants":[{"permission":"future:perm","target":"x"}]}`},
-	} {
-		sg.capsOverride.Store(tc.body)
-		code, _, errOut = runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", tc.name)
-		sg.capsOverride.Store("")
-		if code != 0 || len(errOut) != 0 {
-			t.Fatalf("%s plain git failed: code=%d err=%q", tc.name, code, errOut)
-		}
-		if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
-			t.Fatalf("%s commit was unexpectedly signed:\n%s", tc.name, raw)
-		}
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps"); code != 0 {
+		t.Fatalf("restore caps after override checks: %s", errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", headBefore503)
 
@@ -839,8 +975,11 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GW_ORIGIN="+expiredGW.origin,
 		"GW_SERVER_CERT="+expiredGW.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "expired commit"); code == 0 {
-		t.Fatal("gw git commit unexpectedly succeeded with an expired client certificate")
+	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
+		t.Fatalf("gw git status with expired cert unexpectedly failed: code=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "expired commit"); code == 0 {
+		t.Fatal("gw git commit -S unexpectedly succeeded with an expired client certificate")
 	} else if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "gw init") {
 		t.Fatalf("expired cert error missing re-enroll diagnostic:\n%s", errOut)
 	}
@@ -967,13 +1106,14 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 7. Opt-out flags (`--no-gpg-sign` and `-c commit.gpgSign=false`) create unsigned commits with 0 sign dials.
+	// 7. Opt-out flags (`--no-gpg-sign` and `-c commit.gpgSign=false`) with
+	// commit.gpgSign=true create unsigned commits with 0 gateway hits.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("three\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "--no-gpg-sign", "-m", "unsigned opt-out"); code != 0 {
+	mustRunGitBin(t, gitBin, repo, signEnabledEnv, "add", "a.txt")
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--no-gpg-sign", "-m", "unsigned opt-out"); code != 0 {
 		t.Fatalf("gw git commit --no-gpg-sign failed: %s", errOut)
 	}
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
@@ -982,16 +1122,16 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("four\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-m", "config opt-out"); code != 0 {
+	mustRunGitBin(t, gitBin, repo, signEnabledEnv, "add", "a.txt")
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-m", "config opt-out"); code != 0 {
 		t.Fatalf("gw git -c commit.gpgSign=false commit failed: %s", errOut)
 	}
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("-c commit.gpgSign=false commit was unexpectedly signed:\n%s", raw)
 	}
-	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("opt-out commits minted cert or dialed SSH: mints=%d dials=%d",
-			sg.mintHits.Load(), sg.sshAccepts.Load())
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("opt-out commits contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
 	// 8. Structurally invalid payloads and preexisting .sig must fail locally with
@@ -1006,8 +1146,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		payload []byte
 		wantErr string
 	}{
-		{"tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Gateway Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n"), "not an unsigned git commit"},
-		{"signed-push", []byte("certificate version 0.1\npusher Gateway Signer <signer@example.com> 1700000000 +0000\npushee ssh://git@github.com/octo/widgets.git\nnonce 123\n\n"), "not an unsigned git commit"},
+		{"tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Gateway Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n"), "tag signing is not supported"},
+		{"signed-push", []byte("certificate version 0.1\npusher Gateway Signer <signer@example.com> 1700000000 +0000\npushee ssh://git@github.com/octo/widgets.git\nnonce 123\n\n"), "push certificate signing (push.gpgSign) is not supported"},
 		{"mergetag", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\nmergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"), "not an unsigned git commit"},
 		{"existing-gpgsig", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n\nmsg\n"), "not an unsigned git commit"},
 		{"oversized", bytes.Repeat([]byte("x"), sshpolicy.MaxSignPayloadBytes+1), "maximum size"},
@@ -1054,17 +1194,17 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
 
-	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "user.signingKey=key::"+altPub, "commit", "-m", "alt key")
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "-c", "user.signingKey=key::"+altPub, "commit", "-m", "alt key")
 	if code == 0 || !strings.Contains(string(errOut), "does not match gateway signing key") {
 		t.Fatalf("alternate key: code=%d err=%q", code, errOut)
 	}
 
-	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "--author=Wrong Author <wrong@example.com>", "-m", "wrong author flag")
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--author=Wrong Author <wrong@example.com>", "-m", "wrong author flag")
 	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") {
 		t.Fatalf("wrong --author: code=%d err=%q", code, errOut)
 	}
 
-	inheritedBadEnv := append(slices.Clone(baseEnv),
+	inheritedBadEnv := append(slices.Clone(signEnabledEnv),
 		"GIT_AUTHOR_NAME=Inherited Wrong",
 		"GIT_AUTHOR_EMAIL=wrong@example.com",
 	)
@@ -1077,14 +1217,14 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 10. Merge and revert under `gw git` also create signed commits.
+	// 10. Merge and revert under `gw git` with commit.gpgSign=true also create signed commits.
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit1OID)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "checkout", "-b", "side")
 	if err := os.WriteFile(filepath.Join(repo, "side.txt"), []byte("side\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "side.txt")
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-m", "side commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "side commit"); code != 0 {
 		t.Fatalf("side commit failed: %s", errOut)
 	}
 	sideOID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
@@ -1093,15 +1233,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "main.txt")
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-m", "main commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "main commit"); code != 0 {
 		t.Fatalf("main commit failed: %s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "merge", "--no-ff", "side", "-m", "merge side"); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "merge", "--no-ff", "side", "-m", "merge side"); code != 0 {
 		t.Fatalf("gw git merge failed: %s", errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "revert", "--no-edit", sideOID); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "revert", "--no-edit", sideOID); code != 0 {
 		t.Fatalf("gw git revert failed: %s", errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
@@ -1148,7 +1288,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 12. Key rotation + verification history + revocation file:
+	// 12. Key rotation + stale cache refresh + verification history + revocation file:
 	key2Pub := sg.rotateSigningKey(t)
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
 		t.Fatalf("gw request sign:commit after key rotation failed: %s", errOut)
@@ -1157,10 +1297,50 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "rotated.txt")
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-m", "signed with key2"); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "signed with key2"); code != 0 {
 		t.Fatalf("commit after key rotation failed: %s", errOut)
 	}
 	commit2OID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
+
+	// Stale cached commit_identity: gateway changes identity while local cache
+	// still holds the old identity -> first signed commit refuses with
+	// stale-cache diagnostic AND refreshes capabilities.json; retry succeeds
+	// immediately with the new identity.
+	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
+	staleCacheSnapshot, err := os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+		t.Fatalf("gw request sign:commit after identity change failed: %s", errOut)
+	}
+	// Restore pre-change cache snapshot to simulate a live gateway identity
+	// reload while sign:commit remains held.
+	if err := os.WriteFile(cacheFile, staleCacheSnapshot, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "stale identity first try"); code == 0 {
+		t.Fatal("commit with stale cached commit_identity unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "stale") || !strings.Contains(string(errOut), "refreshed") {
+		t.Fatalf("stale cached identity missing stale/refreshed diagnostic:\n%s", errOut)
+	}
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "signed after identity refresh"); code != 0 {
+		t.Fatalf("retry after stale identity refresh failed: %s", errOut)
+	}
+	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "author Rotated Identity <rotated@example.com>") {
+		t.Fatalf("retried commit missing refreshed identity:\n%s", raw)
+	}
+	// Restore original identity for allowed_signers verification below.
+	sg.setCommitIdentity(t, "Gateway Signer", "signer@example.com")
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+		t.Fatalf("re-request sign:commit after restoring identity: %s", errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit2OID)
 
 	bothSigners := filepath.Join(root, "allowed_signers_both")
 	if err := os.WriteFile(bothSigners, []byte(sg.signEmail+" "+key1Pub+"\n"+sg.signEmail+" "+key2Pub+"\n"), 0o600); err != nil {

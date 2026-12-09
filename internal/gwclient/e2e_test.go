@@ -56,10 +56,12 @@ type testGateway struct {
 	capsHits    atomic.Int64
 	awsHits     atomic.Int64
 
-	liveGrants   []RequestPairResult
-	renewHandler http.HandlerFunc
-	awsHandler   http.HandlerFunc
-	rawHandler   http.HandlerFunc
+	liveGrants       []RequestPairResult
+	signingPublicKey string
+	commitIdentity   *CommitIdentityCapability
+	renewHandler     http.HandlerFunc
+	awsHandler       http.HandlerFunc
+	rawHandler       http.HandlerFunc
 
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
@@ -206,7 +208,14 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		if gw.ca != nil && gw.ca.Cert != nil && gw.ca.Cert.NotAfter.Before(exp) {
 			exp = gw.ca.Cert.NotAfter
 		}
-		grants := append([]RequestPairResult(nil), gw.liveGrants...)
+		grants := make([]RequestPairResult, len(gw.liveGrants))
+		copy(grants, gw.liveGrants)
+		signPub := gw.signingPublicKey
+		var commitIdent *CommitIdentityCapability
+		if gw.commitIdentity != nil {
+			cp := *gw.commitIdentity
+			commitIdent = &cp
+		}
 		gw.mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -223,6 +232,8 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			RepoPolicies:        []RepoPolicyCapability{},
 			Boxes:               []BoxCapability{},
 			Secrets:             []SecretCapability{},
+			SigningPublicKey:    signPub,
+			CommitIdentity:      commitIdent,
 			Lifetimes: LifetimesCapability{
 				Default: "1h",
 				Maximum: "365d",
