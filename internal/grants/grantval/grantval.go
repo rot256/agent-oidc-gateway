@@ -47,6 +47,7 @@ const (
 	TargetNone TargetKind = iota
 	TargetRepo
 	TargetRepoBranch
+	TargetRepoTag
 	TargetRepoPR
 	TargetBox
 	TargetDestination
@@ -63,11 +64,14 @@ const (
 type Target struct {
 	Kind TargetKind
 
-	// Repo target fields (owner/name, owner/name@branch, owner/name#123).
-	Owner  string
-	Repo   string
-	Branch string
-	PR     int
+	// Repo target fields (owner/name, owner/name@branch[ delete], owner/name@tag:pattern[ delete][ update]).
+	Owner       string
+	Repo        string
+	Branch      string
+	Tag         string
+	AllowDelete bool
+	AllowUpdate bool
+	PR          int
 
 	// Box target field (boxes.<name>).
 	Box string
@@ -99,7 +103,20 @@ func (t Target) String() string {
 	case TargetRepo:
 		return t.Owner + "/" + t.Repo
 	case TargetRepoBranch:
-		return t.Owner + "/" + t.Repo + "@" + t.Branch
+		s := t.Owner + "/" + t.Repo + "@" + t.Branch
+		if t.AllowDelete {
+			s += " delete"
+		}
+		return s
+	case TargetRepoTag:
+		s := t.Owner + "/" + t.Repo + "@tag:" + t.Tag
+		if t.AllowDelete {
+			s += " delete"
+		}
+		if t.AllowUpdate {
+			s += " update"
+		}
+		return s
 	case TargetRepoPR:
 		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
 	case TargetBox:
@@ -149,6 +166,9 @@ func (p Pair) RequestHint() string {
 	t := p.Target.String()
 	if t == "" {
 		return "gw request " + p.Permission
+	}
+	if strings.ContainsAny(t, " \t") {
+		return "gw request '" + p.Permission + "=" + t + "'"
 	}
 	return "gw request " + p.Permission + "=" + t
 }

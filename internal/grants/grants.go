@@ -31,6 +31,7 @@ const (
 	TargetNone           = grantval.TargetNone
 	TargetRepo           = grantval.TargetRepo
 	TargetRepoBranch     = grantval.TargetRepoBranch
+	TargetRepoTag        = grantval.TargetRepoTag
 	TargetRepoPR         = grantval.TargetRepoPR
 	TargetBox            = grantval.TargetBox
 	TargetRawSecret      = grantval.TargetRawSecret
