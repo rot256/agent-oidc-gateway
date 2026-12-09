@@ -1064,11 +1064,13 @@ clients:
 	}
 
 	// Missing/v1 capabilities cache:
-	// - `gw git -c push.gpgSign=true push` fetches capabilities once, writes the
-	//   v3 cache, and reports push certificate unsupported (no raw fingerprint error).
-	// - Subsequent `gw git status` makes zero gateway calls (steady state).
-	// - First signed commit on a v1/missing cache succeeds immediately without a
-	//   stale-cache retry error.
+	// - `gw git status` and `gw git diff` make ZERO gateway calls even with no
+	//   capabilities cache (and leave capabilities.json absent).
+	// - `gw git -c push.gpgSign=true push` with no cache reaches gw via the
+	//   placeholder key, gives the typed push-certificate error (not raw
+	//   ssh-keygen fingerprint errors), and makes ZERO gateway calls.
+	// - First signed commit on a missing or v1 cache succeeds on the first
+	//   attempt (no stale-cache retry) and writes the v3 capabilities cache.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
 	if err != nil {
 		t.Fatal(err)
@@ -1077,12 +1079,37 @@ clients:
 	if err := os.Remove(cacheFile); err != nil {
 		t.Fatal(err)
 	}
+	logsBeforeNoCache := proc2.logs.String()
+	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
+		res := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
+		if res.code != 0 {
+			t.Fatalf("no-cache gw git %v failed: code=%d err=%q", gitArgs, res.code, res.err)
+		}
+	}
 	pushMissingRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "push.gpgSign=true", "push", pushBare, "HEAD:refs/heads/main")
 	if pushMissingRes.code == 0 || !strings.Contains(pushMissingRes.err, "push certificate") || strings.Contains(pushMissingRes.err, "failed to get the ssh fingerprint") {
 		t.Fatalf("push.gpgSign=true with deleted cache: code=%d err=%q", pushMissingRes.code, pushMissingRes.err)
 	}
-	if _, err := os.Stat(cacheFile); err != nil {
-		t.Fatalf("capabilities.json was not repopulated after missing-cache gw git: %v", err)
+	if delta := proc2.logs.String()[len(logsBeforeNoCache):]; strings.Contains(delta, "/gw/v1/") {
+		t.Fatalf("no-cache gw git status/diff/push-cert contacted gateway:\n%s", delta)
+	}
+	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("no-cache gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
+	}
+
+	// First signed commit with no cache signs on the first attempt and writes
+	// the v3 capabilities cache.
+	firstMissingCommit := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "missing cache first try")
+	if firstMissingCommit.code != 0 {
+		t.Fatalf("first signed commit with missing cache failed: code=%d out=%q err=%q", firstMissingCommit.code, firstMissingCommit.out, firstMissingCommit.err)
+	}
+	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+	cacheBytes, err := os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatalf("capabilities.json was not written after first signed commit: %v", err)
+	}
+	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), signKey.pubAuth) {
+		t.Fatalf("capabilities.json after first signed commit = %q, want v3 with %q", cacheBytes, signKey.pubAuth)
 	}
 	logsBeforeSteady := proc2.logs.String()
 	if st := runCommand(t, repoDir, baseEnv, gwBin, "git", "status", "--short"); st.code != 0 {
@@ -1100,6 +1127,13 @@ clients:
 		t.Fatalf("first signed commit on v1 cache failed: code=%d out=%q err=%q", firstV1Commit.code, firstV1Commit.out, firstV1Commit.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+	cacheBytes, err = os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatalf("capabilities.json missing after v1 signed commit: %v", err)
+	}
+	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), signKey.pubAuth) {
+		t.Fatalf("capabilities.json after v1 signed commit = %q, want v3 with %q", cacheBytes, signKey.pubAuth)
+	}
 
 	// Tampered/unconfigured v3 cache (`signing:{}`) in an enrolled workspace
 	// still routes signing to gw (never falls back to user's personal key),
@@ -1128,8 +1162,8 @@ clients:
 		t.Fatal("commit unexpectedly signed with personal key instead of gateway key")
 	}
 
-	// Missing cache while gateway is locked fails with a typed fetch error
-	// naming locked instead of falling back to a sentinel key.
+	// Missing cache while gateway is locked or completely stopped/unreachable:
+	// `gw git status` and `gw git diff` still succeed with ZERO gateway requests.
 	proc2.stop()
 	proc3 := startProc("locked-missing-cache")
 	defer proc3.stop()
@@ -1137,12 +1171,24 @@ clients:
 	if err := os.Remove(cacheFile); err != nil {
 		t.Fatal(err)
 	}
-	lockedMissing := runCommand(t, repoDir, baseEnv, gwBin, "git", "status", "--short")
-	if lockedMissing.code == 0 || !strings.Contains(lockedMissing.err, "locked") {
-		t.Fatalf("missing cache while locked: code=%d err=%q", lockedMissing.code, lockedMissing.err)
+	logsBeforeLocked := proc3.logs.String()
+	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
+		lockedMissing := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
+		if lockedMissing.code != 0 {
+			t.Fatalf("missing cache while locked `gw git %v` failed: code=%d err=%q", gitArgs, lockedMissing.code, lockedMissing.err)
+		}
+	}
+	if delta := proc3.logs.String()[len(logsBeforeLocked):]; strings.Contains(delta, "/gw/v1/") {
+		t.Fatalf("missing cache while locked contacted gateway:\n%s", delta)
 	}
 
 	proc3.stop()
+	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
+		unreachableMissing := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
+		if unreachableMissing.code != 0 {
+			t.Fatalf("missing cache with unreachable gateway `gw git %v` failed: code=%d err=%q", gitArgs, unreachableMissing.code, unreachableMissing.err)
+		}
+	}
 	for _, secret := range secrets {
 		if strings.Contains(proc1.logs.String(), secret) || strings.Contains(proc2.logs.String(), secret) || strings.Contains(proc3.logs.String(), secret) {
 			t.Fatal("gateway logs leaked a secret")

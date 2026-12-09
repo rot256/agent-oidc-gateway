@@ -1392,12 +1392,15 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("caps signing_public_key = %q, want %q", caps.SigningPublicKey, key2Pub)
 	}
 
-	// 13. Missing/v1 cache priming and always-route behavior when signing is unconfigured:
-	// - Deleting capabilities.json (or writing v1) + `gw git -c push.gpgSign=true push`
-	//   primes the v3 cache once and reports push certificate unsupported (no raw
-	//   ssh-keygen fingerprint error).
-	// - First signed commit on a missing/v1 cache succeeds immediately without a
-	//   stale-cache retry error.
+	// 13. Offline no-cache routing and always-route behavior when signing is unconfigured:
+	// - With no valid cache (deleted, v1, or corrupt), `gw git status` and
+	//   `gw git diff` succeed even when the gateway is locked or unreachable
+	//   and make ZERO gateway requests.
+	// - Deleting capabilities.json + `gw git -c push.gpgSign=true push` reaches
+	//   gw via the NUMS placeholder key and reports push certificate unsupported
+	//   (no raw ssh-keygen fingerprint error) with ZERO gateway requests.
+	// - First signed commit on a missing/v1/corrupt cache succeeds on the first
+	//   attempt (no stale-cache retry) and populates the v3 capabilities cache.
 	// - Tampered or unconfigured v3 cache (`signing:{}`) in an enrolled workspace
 	//   never falls back to the user's personal signing key, returns a typed error
 	//   suggesting --no-gpg-sign when gateway has no signing key, and automatically
@@ -1408,21 +1411,66 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
 
-	// Missing cache -> push.gpgSign=true primes cache once and reports push certificate unsupported.
+	// Missing cache + locked gateway: `gw git status` and `gw git diff` succeed with zero gateway requests.
 	if err := os.Remove(cacheFile); err != nil {
 		t.Fatal(err)
 	}
 	sg.resetCounts()
-	if code, _, errOut := runSubprocess(t, repo, pushSignEnv, nil, gwBin, "git", "push", pushBare, "HEAD:refs/heads/main"); code == 0 {
-		t.Fatal("gw git push with push.gpgSign=true on missing cache unexpectedly succeeded")
+	sg.failLocked.Store(true)
+	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
+		code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, append([]string{"git"}, gitArgs...)...)
+		if code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("missing cache while locked `gw git %v` failed: code=%d err=%q", gitArgs, code, errOut)
+		}
+	}
+	sg.failLocked.Store(false)
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("missing cache while locked contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// Missing cache + unreachable gateway: `gw git status` and `gw git diff` succeed with zero gateway requests.
+	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
+		code, _, errOut = runSubprocess(t, repo, unreachableEnv, nil, gwBin, append([]string{"git"}, gitArgs...)...)
+		if code != 0 {
+			t.Fatalf("missing cache unreachable `gw git %v` failed: code=%d err=%q", gitArgs, code, errOut)
+		}
+	}
+	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("offline gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
+	}
+
+	// Missing cache -> push.gpgSign=true reaches gw via placeholder key, reports
+	// typed push certificate error (no raw ssh-keygen fingerprint error), and
+	// makes zero gateway requests.
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "push.gpgSign=true", "push", pushBare, "HEAD:refs/heads/main"); code == 0 {
+		t.Fatal("gw git -c push.gpgSign=true push on missing cache unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "push certificate") || strings.Contains(string(errOut), "failed to get the ssh fingerprint") {
 		t.Fatalf("push.gpgSign=true on missing cache: code=%d err=%q", code, errOut)
 	}
-	if sg.capsHits.Load() != 1 {
-		t.Fatalf("push.gpgSign=true on missing cache capsHits = %d, want 1", sg.capsHits.Load())
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("push.gpgSign=true on missing cache contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// v1 cache -> first signed commit succeeds immediately without stale-cache retry.
+	// Missing cache -> first signed commit succeeds on the first attempt
+	// (no stale-cache retry) and writes the v3 capabilities cache.
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "missing cache first try"); code != 0 {
+		t.Fatalf("first signed commit on missing cache failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+bothSigners, "verify-commit", "HEAD")
+	cacheBytes, err := os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatalf("first signed commit did not write capabilities.json: %v", err)
+	}
+	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), key2Pub) {
+		t.Fatalf("capabilities.json after first signed commit = %q, want v3 with %q", cacheBytes, key2Pub)
+	}
+
+	// v1 cache -> first signed commit succeeds on the first attempt and writes v3 cache.
 	if err := os.WriteFile(cacheFile, []byte(`{"version":1,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1430,16 +1478,12 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("first signed commit on v1 cache failed: code=%d err=%s", code, errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+bothSigners, "verify-commit", "HEAD")
-
-	// Missing cache while gateway locked fails with typed fetch error naming locked.
-	if err := os.Remove(cacheFile); err != nil {
-		t.Fatal(err)
+	cacheBytes, err = os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatalf("v1 cache signed commit did not keep capabilities.json: %v", err)
 	}
-	sg.failLocked.Store(true)
-	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "status", "--short")
-	sg.failLocked.Store(false)
-	if code == 0 || !strings.Contains(string(errOut), "locked") {
-		t.Fatalf("missing cache while locked: code=%d err=%q", code, errOut)
+	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), key2Pub) {
+		t.Fatalf("capabilities.json after v1 signed commit = %q, want v3 with %q", cacheBytes, key2Pub)
 	}
 
 	// Unconfigured v3 cache (`signing:{}`) in enrolled workspace with personal

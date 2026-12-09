@@ -589,8 +589,6 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "SigningKeyMismatchError", err: &SigningKeyMismatchError{}, want: true},
 		{name: "CommitIdentityMismatchError", err: &CommitIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
 		{name: "SigningNotConfiguredError", err: &SigningNotConfiguredError{}, want: true},
-		{name: "SigningCacheFetchError nil cause", err: &SigningCacheFetchError{}, want: true},
-		{name: "SigningCacheFetchError with cause", err: &SigningCacheFetchError{Cause: ErrGatewayLocked}, want: true},
 		{name: "InvalidGatewaySigningKeyError", err: &InvalidGatewaySigningKeyError{Cause: errors.New("bad key")}, want: true},
 	}
 	for _, tc := range cases {
@@ -1186,10 +1184,11 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 		t.Fatalf("cache was not updated to key2 after operator enabled signing: %+v", entries)
 	}
 
-	// 7. Missing / v1 / v2 capabilities cache:
-	//    resolveTransientSigningConfig fetches capabilities ONCE, writes v3 cache,
-	//    and returns the live signing key (never a sentinel). Steady-state calls
-	//    afterwards make zero gateway calls.
+	// 7. Missing / v1 / v2 / corrupt capabilities cache:
+	//    resolveTransientSigningConfig makes ZERO network calls and routes
+	//    signing with the placeholder public key. The first signing attempt
+	//    via RunSignHelper fetches capabilities live, writes the v3 cache,
+	//    and proceeds without a stale-cache retry error.
 	ws, err := DiscoverExisting(context.Background(), workDir, getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -1231,8 +1230,16 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "corrupt-cache",
+			setup: func() {
+				if err := os.WriteFile(cachePath, []byte(`{not-json`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 	} {
-		t.Run("prime-cache/"+tc.name, func(t *testing.T) {
+		t.Run("offline-no-valid-cache/"+tc.name, func(t *testing.T) {
 			tc.setup()
 			gw.capsHits.Store(0)
 			entries, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
@@ -1244,39 +1251,68 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveTransientSigningConfig(%s): %v", tc.name, err)
 			}
-			if gw.capsHits.Load() != 1 {
-				t.Fatalf("prime %s capsHits = %d, want 1", tc.name, gw.capsHits.Load())
+			if gw.capsHits.Load() != 0 {
+				t.Fatalf("resolveTransientSigningConfig(%s) capsHits = %d, want 0", tc.name, gw.capsHits.Load())
 			}
 			got := map[string]string{}
 			for _, e := range entries {
 				got[e.Key] = e.Value
 			}
-			if got["user.signingKey"] != "key::"+key2 {
-				t.Fatalf("primed %s signingKey = %q, want key::%s", tc.name, got["user.signingKey"], key2)
+			if got["gpg.format"] != "ssh" || got["gpg.ssh.program"] == "" ||
+				got["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
+				t.Fatalf("%s entries = %+v, want placeholder signing routing", tc.name, got)
 			}
-			// Steady-state second call makes zero gateway calls.
-			gw.capsHits.Store(0)
-			if _, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+
+			// First signing attempt with placeholder key fetches capabilities
+			// live, populates the v3 cache, and proceeds without stale retry.
+			kFile, dFile := writePair("first-sign-"+tc.name, unconfiguredSigningPublicKey, testUnsignedCommitPayload("Signer Two", "two@example.com"))
+			_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
 				Cwd:     workDir,
 				Getenv:  getenv,
 				Environ: env,
 				Now:     gw.Now,
-			}); err != nil {
-				t.Fatalf("steady-state resolveTransientSigningConfig(%s): %v", tc.name, err)
+			})
+			if errors.Is(err, ErrSigningCacheStale) || errors.Is(err, ErrSigningKeyMismatch) || errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
+				t.Fatalf("first sign (%s) unexpectedly refused before SSH dial: %v", tc.name, err)
+			}
+			if gw.capsHits.Load() != 1 {
+				t.Fatalf("first sign (%s) capsHits = %d, want 1", tc.name, gw.capsHits.Load())
+			}
+
+			// Subsequent resolveTransientSigningConfig uses the newly written v3
+			// cache with zero gateway calls.
+			gw.capsHits.Store(0)
+			entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
+				Cwd:     workDir,
+				Getenv:  getenv,
+				Environ: env,
+				Now:     gw.Now,
+			})
+			if err != nil {
+				t.Fatalf("post-sign resolveTransientSigningConfig(%s): %v", tc.name, err)
 			}
 			if gw.capsHits.Load() != 0 {
-				t.Fatalf("steady-state %s contacted gateway: %d", tc.name, gw.capsHits.Load())
+				t.Fatalf("post-sign %s contacted gateway: %d", tc.name, gw.capsHits.Load())
+			}
+			got = map[string]string{}
+			for _, e := range entries {
+				got[e.Key] = e.Value
+			}
+			if got["user.signingKey"] != "key::"+key2 {
+				t.Fatalf("post-sign %s signingKey = %q, want key::%s", tc.name, got["user.signingKey"], key2)
 			}
 		})
 	}
 
-	// 8. Missing cache + fetch failure (gateway locked) returns typed
-	//    SigningCacheFetchError wrapping ErrGatewayLocked (never a sentinel).
+	// 8. Missing cache while gateway is locked or unreachable:
+	//    resolveTransientSigningConfig still succeeds with ZERO network calls
+	//    and routes signing with the placeholder key.
 	if err := os.Remove(cachePath); err != nil {
 		t.Fatal(err)
 	}
+	gw.capsHits.Store(0)
 	gw.svc.Lock()
-	_, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
+	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
 		Cwd:     workDir,
 		Getenv:  getenv,
 		Environ: env,
@@ -1285,28 +1321,67 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	if uErr := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); uErr != nil {
 		t.Fatalf("gw.svc.Unlock: %v", uErr)
 	}
-	var fetchErr *SigningCacheFetchError
-	if !errors.As(err, &fetchErr) || !errors.Is(err, ErrSigningCacheFetch) || !errors.Is(err, ErrGatewayLocked) {
-		t.Fatalf("locked prime err = %v, want *SigningCacheFetchError wrapping ErrGatewayLocked", err)
+	if err != nil {
+		t.Fatalf("resolveTransientSigningConfig with missing cache while locked: %v", err)
+	}
+	if gw.capsHits.Load() != 0 {
+		t.Fatalf("missing cache while locked contacted gateway: %d", gw.capsHits.Load())
+	}
+	gotLocked := map[string]string{}
+	for _, e := range entries {
+		gotLocked[e.Key] = e.Value
+	}
+	if gotLocked["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
+		t.Fatalf("missing cache while locked signingKey = %q, want placeholder", gotLocked["user.signingKey"])
 	}
 
-	// 9. Unparseable gateway signing key returns typed InvalidGatewaySigningKeyError
-	//    and NEVER writes an empty/unconfigured capabilities cache.
+	unreachableEnv := []string{
+		EnvDir + "=" + gwDir,
+		EnvOrigin + "=https://127.0.0.1:1",
+		EnvServerCert + "=" + gw.pinFile,
+	}
+	unreachableGetenv := func(k string) string {
+		v, _ := lookupEnvSlice(unreachableEnv, k)
+		return v
+	}
+	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
+		Cwd:     workDir,
+		Getenv:  unreachableGetenv,
+		Environ: unreachableEnv,
+		Now:     gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("resolveTransientSigningConfig with missing cache and unreachable gateway: %v", err)
+	}
+	gotUnreachable := map[string]string{}
+	for _, e := range entries {
+		gotUnreachable[e.Key] = e.Value
+	}
+	if gotUnreachable["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
+		t.Fatalf("missing cache unreachable signingKey = %q, want placeholder", gotUnreachable["user.signingKey"])
+	}
+
+	// 9. Unparseable gateway signing key: resolveTransientSigningConfig still
+	//    succeeds offline without contacting the gateway or writing a cache,
+	//    while SigningConfigFromCapabilities and RunSignHelper return typed
+	//    InvalidGatewaySigningKeyError and NEVER write an empty/unconfigured cache.
 	gw.mu.Lock()
 	gw.signingPublicKey = "not-a-valid-ssh-key"
 	gw.mu.Unlock()
 	if _, err := SigningConfigFromCapabilities(CapabilitiesResponse{SigningPublicKey: "not-a-valid-ssh-key"}); !errors.Is(err, ErrInvalidGatewaySigningKey) {
 		t.Fatalf("SigningConfigFromCapabilities(bad key) err = %v, want ErrInvalidGatewaySigningKey", err)
 	}
-	_, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
+	gw.capsHits.Store(0)
+	if _, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
 		Cwd:     workDir,
 		Getenv:  getenv,
 		Environ: env,
 		Now:     gw.Now,
-	})
-	var badKeyErr *InvalidGatewaySigningKeyError
-	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
-		t.Fatalf("bad gateway key prime err = %v, want *InvalidGatewaySigningKeyError", err)
+	}); err != nil {
+		t.Fatalf("resolveTransientSigningConfig with bad gateway key unexpectedly failed: %v", err)
+	}
+	if gw.capsHits.Load() != 0 {
+		t.Fatalf("resolveTransientSigningConfig with bad gateway key contacted gateway: %d", gw.capsHits.Load())
 	}
 	if _, statErr := os.Stat(cachePath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("bad gateway key unexpectedly wrote capabilities cache (statErr=%v)", statErr)
@@ -1318,7 +1393,7 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 		Environ: env,
 		Now:     gw.Now,
 	})
-	badKeyErr = nil
+	var badKeyErr *InvalidGatewaySigningKeyError
 	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
 		t.Fatalf("bad gateway key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
 	}

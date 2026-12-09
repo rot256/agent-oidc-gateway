@@ -76,10 +76,6 @@ var (
 	// differs from the gateway's live signing public key.
 	ErrSigningCacheStale = errors.New("cached gateway signing configuration is stale")
 
-	// ErrSigningCacheFetch indicates gw git had no valid local capabilities
-	// cache and could not fetch gateway capabilities to populate it.
-	ErrSigningCacheFetch = errors.New("could not fetch gateway capabilities to populate signing cache")
-
 	// ErrInvalidGatewaySigningKey indicates the gateway advertised a signing
 	// public key that failed to parse or uses an unsupported algorithm.
 	ErrInvalidGatewaySigningKey = errors.New("gateway advertised an invalid signing public key")
@@ -211,32 +207,6 @@ func (e *SigningNotConfiguredError) Error() string {
 
 func (e *SigningNotConfiguredError) Unwrap() error            { return sshpolicy.ErrSigningNotConfigured }
 func (e *SigningNotConfiguredError) hasRemediationHint() bool { return true }
-
-// SigningCacheFetchError is returned when an enrolled workspace has no valid
-// local capabilities cache and fetching capabilities from the gateway fails.
-type SigningCacheFetchError struct {
-	Cause error
-}
-
-func (e *SigningCacheFetchError) Error() string {
-	if e.Cause == nil {
-		return "could not fetch gateway capabilities to populate signing cache; check gateway connectivity or run \"gw status\""
-	}
-	if hasRemediationHint(e.Cause) {
-		return fmt.Sprintf("could not populate gateway signing cache: %s", e.Cause.Error())
-	}
-	return fmt.Sprintf("could not populate gateway signing cache (%s); check %s, %s, gateway connectivity, or run \"gw status\"",
-		e.Cause.Error(), EnvOrigin, EnvServerCert)
-}
-
-func (e *SigningCacheFetchError) Unwrap() []error {
-	if e.Cause != nil {
-		return []error{ErrSigningCacheFetch, e.Cause}
-	}
-	return []error{ErrSigningCacheFetch}
-}
-
-func (e *SigningCacheFetchError) hasRemediationHint() bool { return true }
 
 // InvalidGatewaySigningKeyError is returned when the gateway advertises a
 // signing public key that fails to parse or uses an unsupported algorithm.
@@ -429,10 +399,10 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 	return "", false
 }
 
-// resolveTransientSigningConfig loads local workspace state and cached
-// signing configuration (without contacting the gateway once a valid cache
-// exists) and returns the transient Git signing routing entries (with
-// gpg.ssh.program set to the absolute path of gw) and active generation ID.
+// resolveTransientSigningConfig loads local workspace state and any cached
+// signing configuration without ever contacting the gateway, and returns the
+// transient Git signing routing entries (with gpg.ssh.program set to the
+// absolute path of gw) and active generation ID.
 //
 // `gw git` never forces commit.gpgSign, tag.gpgSign, or push.gpgSign on or
 // off; Git's own configuration and flags decide whether to sign.
@@ -440,18 +410,19 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 // `gw git` runs without signing entries only when GW_DIR is unset (not present
 // in the environment) and upward discovery finds no .gw anywhere up to the
 // ceiling/root. In every enrolled workspace, `gw git` always routes signing
-// to `gw` (even when the gateway currently has no signing key configured) so
-// signing never silently falls back to a personal key and later operator
-// enablement is picked up automatically.
+// to `gw` (even when no valid capabilities cache exists yet or when the
+// gateway currently has no signing key configured) so signing never silently
+// falls back to a personal key and later operator enablement is picked up
+// automatically.
 //
-// When an enrolled workspace has no valid current-version capabilities cache,
-// `gw git` fetches capabilities once and writes the cache before running git.
-// If that fetch fails, it returns a typed SigningCacheFetchError (or
-// InvalidGatewaySigningKeyError if the gateway's advertised key fails to parse).
-// Local workspace errors (empty/missing/invalid explicit GW_DIR, a discovered
-// .gw that disappears or cannot be opened/validated, an existing .gw with no
-// active enrollment or damaged state) still stop before git starts, with zero
-// network calls.
+// When an enrolled workspace has no valid current-version capabilities cache
+// (missing, old schema, or corrupt), `gw git` makes zero network calls and
+// routes signing with `unconfiguredSigningPublicKey`. The cache is an
+// optimization populated by `gw init`, `gw caps`, `gw status`, or by
+// `RunSignHelper` on the first actual signing attempt. Local workspace errors
+// (empty/missing/invalid explicit GW_DIR, a discovered .gw that disappears or
+// cannot be opened/validated, an existing .gw with no active enrollment or
+// damaged state) still stop before git starts, with zero network calls.
 func resolveTransientSigningConfig(
 	ctx context.Context,
 	opts GitExecOptions,
@@ -495,11 +466,7 @@ func resolveTransientSigningConfig(
 		}
 		return nil, "", err
 	}
-	defer func() {
-		if ws != nil {
-			_ = ws.Close()
-		}
-	}()
+	defer ws.Close()
 
 	lock, err := ws.LockSharedContext(localCtx)
 	if err != nil {
@@ -513,9 +480,8 @@ func resolveTransientSigningConfig(
 	}
 	gen, loadErr := ws.loadCurrentGenerationLocked()
 	var cachedSigning CachedSigningConfig
-	var hasSigningCache bool
 	if loadErr == nil {
-		cachedSigning, hasSigningCache = ws.loadCachedSigningConfigLocked(gen.ID)
+		cachedSigning, _ = ws.loadCachedSigningConfigLocked(gen.ID)
 	}
 	_ = lock.Unlock()
 
@@ -530,44 +496,6 @@ func resolveTransientSigningConfig(
 			return nil, "", loadErr
 		}
 		return nil, "", fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", loadErr)
-	}
-
-	if !hasSigningCache {
-		// Prime the capabilities cache once when an enrolled workspace has no
-		// valid current-version cache yet.
-		fetchCtx, fetchCancel := context.WithTimeout(ctx, signPreflightTimeout)
-		defer fetchCancel()
-
-		sess, sessErr := openGatewaySession(fetchCtx, SessionOptions{
-			Cwd:    opts.Cwd,
-			Getenv: getenv,
-			Now:    opts.Now,
-			Mode:   CallModeWrapper,
-		}, ws)
-		ws = nil // openGatewaySession takes ownership of ws.
-		if sessErr != nil {
-			if errors.Is(sessErr, context.Canceled) {
-				return nil, "", sessErr
-			}
-			return nil, "", &SigningCacheFetchError{Cause: sessErr}
-		}
-		defer sess.Close()
-
-		caps, capsErr := sess.GetCapabilities(fetchCtx)
-		if capsErr != nil {
-			if errors.Is(capsErr, context.Canceled) {
-				return nil, "", capsErr
-			}
-			return nil, "", &SigningCacheFetchError{Cause: capsErr}
-		}
-		signingCfg, signingErr := SigningConfigFromCapabilities(caps)
-		if signingErr != nil {
-			return nil, "", signingErr
-		}
-		cachedSigning = signingCfg
-		if liveGen := sess.generation(); liveGen != nil {
-			gen = liveGen
-		}
 	}
 
 	exe, err := installedExecutable()
