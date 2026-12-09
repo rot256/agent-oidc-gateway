@@ -1265,3 +1265,75 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 		}
 	})
 }
+
+func TestPRCreateWrapsTypedRefErrors(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, srv, nil, [2]string{"github:pull-requests:write", "acme/widgets"})
+	for _, tc := range []struct {
+		name         string
+		head         string
+		base         string
+		wantReason   githubpolicy.RefNameReason
+		wantValue    string
+		wantReserved bool
+	}{
+		{
+			name:         "reserved_head_HEAD",
+			head:         "HEAD",
+			wantReason:   githubpolicy.RefNameReserved,
+			wantValue:    "HEAD",
+			wantReserved: true,
+		},
+		{
+			name:         "reserved_base_leading_dash",
+			head:         "feature/ok",
+			base:         "-main",
+			wantReason:   githubpolicy.RefNameReserved,
+			wantValue:    "-main",
+			wantReserved: true,
+		},
+		{
+			name:       "invalid_head_double_dot",
+			head:       "foo..bar",
+			wantReason: githubpolicy.RefNameDoubleDot,
+			wantValue:  "foo..bar",
+		},
+		{
+			name:       "invalid_base_lock_suffix",
+			head:       "feature/ok",
+			base:       "release.lock",
+			wantReason: githubpolicy.RefNameLockSuffix,
+			wantValue:  "release.lock",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.PRCreate(context.Background(), PRCreateInput{
+				Repo:  "acme/widgets",
+				Title: "Test PR",
+				Head:  tc.head,
+				Base:  tc.base,
+			})
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("PRCreate err = %v, want errors.Is(ErrInvalidInput)", err)
+			}
+			if !errors.Is(err, githubpolicy.ErrInvalidRefName) {
+				t.Fatalf("PRCreate err = %v, want errors.Is(ErrInvalidRefName)", err)
+			}
+			if got := errors.Is(err, githubpolicy.ErrReservedBranchName); got != tc.wantReserved {
+				t.Fatalf("PRCreate err = %v, errors.Is(ErrReservedBranchName) = %v, want %v", err, got, tc.wantReserved)
+			}
+			var refErr *githubpolicy.RefNameError
+			if !errors.As(err, &refErr) {
+				t.Fatalf("PRCreate err = %v, want errors.As(*githubpolicy.RefNameError)", err)
+			}
+			if refErr.Kind != githubpolicy.RefKindBranch || refErr.Reason != tc.wantReason || refErr.Value != tc.wantValue {
+				t.Fatalf("RefNameError = %+v, want {Kind:branch Reason:%s Value:%q}", refErr, tc.wantReason, tc.wantValue)
+			}
+		})
+	}
+}

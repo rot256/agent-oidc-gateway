@@ -480,11 +480,11 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		return nil, fmt.Errorf("%w: pull request title is required", ErrInvalidInput)
 	}
 	if err := ValidateBranch(in.Head); err != nil {
-		return nil, fmt.Errorf("%w: invalid head branch", ErrInvalidInput)
+		return nil, fmt.Errorf("invalid head branch: %w", err)
 	}
 	if in.Base != "" {
 		if err := ValidateBranch(in.Base); err != nil {
-			return nil, fmt.Errorf("%w: invalid base branch", ErrInvalidInput)
+			return nil, fmt.Errorf("invalid base branch: %w", err)
 		}
 	}
 
