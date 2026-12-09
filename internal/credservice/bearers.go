@@ -120,11 +120,27 @@ func (c *memoryCore) removeGrantBearersLocked(s *sessionState, g *grantState) {
 	if len(s.bearers) == 0 {
 		return
 	}
+	now := c.now().UTC()
 	project := g.pairs[0].Target.Project
-	projectEnded := project != "" && c.findBearerGrantLocked(s, bearerAudience{project: project}, "", c.now().UTC()) == nil
+	var bestProject *grantState
+	if project != "" {
+		bestProject = c.findBearerGrantLocked(s, bearerAudience{project: project}, "", now)
+	}
 	for _, b := range s.bearers {
-		if b.grant == g || (projectEnded && b.grant == nil && b.audience.project == project) {
+		if b.grant == g {
 			c.removeBearerLocked(b)
+			continue
+		}
+		if project == "" || b.grant != nil || b.audience.project != project {
+			continue
+		}
+		if bestProject == nil {
+			c.removeBearerLocked(b)
+			continue
+		}
+		if end := bestProject.expiry(); !end.IsZero() && b.expiresAt.After(end) {
+			b.expiresAt = end
+			c.scheduleBearerExpiryLocked(b, now)
 		}
 	}
 }
@@ -224,14 +240,13 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			first = earliestDeadline(first, b.expiresAt)
 		}
 	}
+	grantEnd := g.expiry()
 	if aud.project != "" && grantID == "" {
 		g = nil
 	}
 	expires := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
 	expires = earliestDeadline(expires, s.deadline)
-	if g != nil {
-		expires = earliestDeadline(expires, g.expiry())
-	}
+	expires = earliestDeadline(expires, grantEnd)
 	if !now.Before(expires) {
 		return nil, 0, false, ErrAccessDenied
 	}

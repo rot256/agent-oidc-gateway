@@ -515,3 +515,83 @@ func TestDerivedBearerReuse(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectWideHetznerBearerCappedByLatestGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hetzner:storage:read fixture"}
+		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"fixture": {Token: secret.New("project-fixture")},
+		}
+		ttl := config.Duration(time.Hour)
+		cfg.Lifetimes.DerivedTTL = &ttl
+		m, err := newTestManager(t, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		peer, identity := enrollTestPeer(t, m)
+
+		postBearer := func(body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, enrolled.Origin+routeBearers, bytes.NewBufferString(body))
+			r.TLS, r.RemoteAddr = peer.TLS, "192.0.2.1:3456"
+			w := httptest.NewRecorder()
+			m.AgentHandler().ServeHTTP(w, r)
+			return w
+		}
+
+		start := time.Now()
+		res1, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+			{Permission: "hcloud:read", Target: "fixture", Lifetime: "20m"},
+		}})
+		if err != nil || !res1.GrantedImmediately {
+			t.Fatalf("first hetzner grant: %+v, %v", res1, err)
+		}
+
+		// Initial project-wide bearer must be capped at the 20m grant end, not 1h derived_ttl.
+		b1 := controlResult[bearerOutput](t,
+			postBearer(`{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		wantFirstEnd := start.Add(20 * time.Minute)
+		if !b1.ExpiresAt.Equal(wantFirstEnd) {
+			t.Fatalf("initial project-wide expiry = %v, want %v", b1.ExpiresAt, wantFirstEnd)
+		}
+
+		// Reuse at +10m must stay capped at T+20m rather than extending beyond the only live grant.
+		time.Sleep(10 * time.Minute)
+		b2 := controlResult[bearerOutput](t,
+			postBearer(`{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if b2.ID != b1.ID || !b2.ExpiresAt.Equal(wantFirstEnd) {
+			t.Fatalf("reused project-wide expiry = (%q, %v), want (%q, %v)", b2.ID, b2.ExpiresAt, b1.ID, wantFirstEnd)
+		}
+
+		// Adding a longer 45m grant (ending at T+55m) allows reuse to extend to T+55m (still < T+70m).
+		res2, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+			{Permission: "hetzner:storage:read", Target: "fixture", Lifetime: "45m"},
+		}})
+		if err != nil || !res2.GrantedImmediately {
+			t.Fatalf("second hetzner grant: %+v, %v", res2, err)
+		}
+		wantSecondEnd := start.Add(55 * time.Minute)
+		b3 := controlResult[bearerOutput](t,
+			postBearer(`{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if b3.ID != b1.ID || !b3.ExpiresAt.Equal(wantSecondEnd) {
+			t.Fatalf("extended project-wide expiry = (%q, %v), want (%q, %v)", b3.ID, b3.ExpiresAt, b1.ID, wantSecondEnd)
+		}
+
+		// Releasing the longer grant tightens the bearer's advertised expiry back to the remaining live grant (T+20m).
+		controlResult[releaseResult](t,
+			control(m, t.Context(), peer, http.MethodPost, routeRelease,
+				`{"grant_ids":["`+res2.Outcomes[0].GrantID+`"]}`),
+			http.StatusOK)
+		b4 := controlResult[bearerOutput](t,
+			postBearer(`{"audience":"hetzner/fixture","reuse":true}`),
+			http.StatusOK)
+		if b4.ID != b1.ID || !b4.ExpiresAt.Equal(wantFirstEnd) {
+			t.Fatalf("tightened project-wide expiry = (%q, %v), want (%q, %v)", b4.ID, b4.ExpiresAt, b1.ID, wantFirstEnd)
+		}
+	})
+}

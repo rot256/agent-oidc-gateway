@@ -43,8 +43,8 @@ The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
 audience, extending its expiry up to `now + derived_ttl` (any extension is
 capped by the enrollment and presenting client certificate deadlines, plus the
-grant deadline for grant-bound bearers — a project-wide Hetzner bearer requested
-without `grant_id` has none; an already-later expiry is kept), minting a new
+grant deadline for grant-bound bearers or the latest live grant deadline for
+project-wide Hetzner bearers; an already-later expiry is kept), minting a new
 bearer only if none matches.
 Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
@@ -67,10 +67,11 @@ consuming HTTP client to trust the gateway service TLS CA:
 `derived_ttl` (default and maximum 2 hours) is an idle timeout, not a maximum
 bearer lifetime: a bearer initially expires at the earliest of
 `now + derived_ttl`, the issuing client certificate's expiry, the enrollment
-deadline, and (when restricted to one grant) that grant's current deadline.
+deadline, and its backing grant deadline (the bound grant, or the latest live
+grant for the project on a project-wide Hetzner bearer).
 Each `"reuse": true` call extends that expiry forward up to `now + derived_ttl`,
 with any extension capped by the presenting client certificate's expiry, the
-enrollment deadline, and (for grant-bound bearers) the grant; reuse never
+enrollment deadline, and that backing grant deadline; reuse never
 shortens a bearer, so an already-later expiry is kept (proxy use does not extend
 it). Deleting the
 bearer, releasing or revoking its backing grants, or ending the identity's
