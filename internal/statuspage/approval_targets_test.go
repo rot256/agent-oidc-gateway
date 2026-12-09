@@ -518,13 +518,22 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 		target     grants.Target
 		limit      int
 		want       []string
+		absent     []string
 	}{
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
-			[]string{"Raw Secret", `<span class="pill danger">Unsafe</span>`, "Redemption Limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
+			[]string{
+				"Raw Secret",
+				`<span class="pill danger" tabindex="0" aria-describedby="unsafe-tip-1">Unsafe</span>`,
+				`<span class="tip-body" role="tooltip" id="unsafe-tip-1">When the agent redeems this grant, its process receives the secret value.`,
+				"Revoking access cannot recall copies.",
+				"Redemption Limit 3",
+			},
+			[]string{`<span class="term danger-text">When the agent redeems this grant`},
+		},
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 0,
-			[]string{`Redemption Limit <strong class="warning-text">Unlimited</strong>`}},
+			[]string{`Redemption Limit <strong class="warning-text">Unlimited</strong>`}, nil},
 		{"token:use", grants.Target{Kind: grants.TargetDestination, Secret: "deploy-key", Destination: "https://api.example.com"}, 0,
-			[]string{"This secret can also be shared through a separate raw grant. This permission only forwards requests."}},
+			[]string{"This secret can also be shared through a separate raw grant. This permission only forwards requests."}, nil},
 	} {
 		svc := &approvalTargetService{
 			pair: grants.Pair{Permission: tc.permission, Target: tc.target}, rawLimit: tc.limit, rawDeliverable: true,
@@ -535,6 +544,11 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 		for _, want := range tc.want {
 			if got.Code != http.StatusOK || !strings.Contains(body, want) {
 				t.Fatalf("raw terms missing %q in HTTP %d: %s", want, got.Code, body)
+			}
+		}
+		for _, absent := range tc.absent {
+			if strings.Contains(body, absent) {
+				t.Fatalf("raw terms unexpectedly contained %q in HTTP %d: %s", absent, got.Code, body)
 			}
 		}
 	}

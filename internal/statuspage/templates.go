@@ -195,7 +195,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{end}}
 {{- define "permission" -}}
-<strong>{{.Action}}</strong>{{if .Raw}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
@@ -215,7 +215,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
-<span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>
+{{if not .UnsafeTipID}}<span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>{{end}}
 <span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>

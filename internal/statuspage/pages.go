@@ -171,6 +171,7 @@ type permissionRow struct {
 	EvidenceKind         string
 	CloudflareResource   string
 	HideVerifiedID       bool
+	UnsafeTipID          string
 	Action               string
 	Target               string
 	EscapedTarget        string
@@ -343,12 +344,15 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
 		return data, approvalDetailsMissing
 	}
-	for _, pv := range view.PairViews {
+	for i, pv := range view.PairViews {
 		row, ok := reviewPermission(pv)
 		if !ok {
 			return data, approvalTargetError
 		}
 		row.HideVerifiedID = true
+		if row.Raw {
+			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
+		}
 		row.Lifetime = grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)
 		row.Extension = pv.Extension
 		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
