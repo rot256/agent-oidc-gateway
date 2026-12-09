@@ -230,7 +230,7 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 					loc = path + "." + keyName
 				}
 				err := fmt.Errorf("duplicate key %q at line %d", loc, k.Line)
-				return cfgval.Check("config: duplicate key", err)
+				return cfgval.Check(fmt.Sprintf("config: duplicate key at line %d", k.Line), err)
 			}
 			seen[keyName] = struct{}{}
 			childPath := keyName

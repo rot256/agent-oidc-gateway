@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -464,9 +465,15 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 		t.Fatalf("removed refresh_window: %v", err)
 	}
 
-	// Duplicate key.
-	if _, err := ParseStrict([]byte(valid + "\ninstance: gw2\n")); err == nil || !strings.Contains(err.Error(), "duplicate key") {
-		t.Fatalf("expected duplicate key error, got: %v", err)
+	// Duplicate key keeps line number in safe diagnostic without echoing key name.
+	dupYAML := valid + "\ninstance: gw2\n"
+	wantLine := strings.Count(valid, "\n") + 2
+	_, dupErr := ParseStrict([]byte(dupYAML))
+	if dupErr == nil || !strings.Contains(dupErr.Error(), fmt.Sprintf("duplicate key at line %d", wantLine)) {
+		t.Fatalf("expected duplicate key with line %d, got: %v", wantLine, dupErr)
+	}
+	if strings.Contains(dupErr.Error(), "instance") {
+		t.Fatalf("duplicate key safe diagnostic should not echo key name: %v", dupErr)
 	}
 
 	// Missing required field (idp.client_id).

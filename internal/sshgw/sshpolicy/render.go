@@ -16,6 +16,6 @@ var UILogFields = map[string][]string{
 	"ssh_sign_denied":               {"session", "reason"},
 	"ssh_sign_failed":               {"session", "reason"},
 	"ssh_sign_rejected":             {"session", "reason"},
-	"ssh_upstream_failed":           {"session", "grant", "operation"},
+	"ssh_upstream_failed":           {"session", "grant", "operation", "stage"},
 	"ssh_upstream_request_rejected": {"session", "grant", "operation"},
 }

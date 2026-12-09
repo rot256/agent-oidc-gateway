@@ -2,17 +2,91 @@ package idp
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// DiscoveryFailureClass classifies OIDC discovery failures using fixed
+// gateway-side categories without echoing raw network or upstream text.
+type DiscoveryFailureClass string
+
+const (
+	DiscoveryFailureDNS             DiscoveryFailureClass = "dns"
+	DiscoveryFailureRefused         DiscoveryFailureClass = "refused"
+	DiscoveryFailureTimeout         DiscoveryFailureClass = "timeout"
+	DiscoveryFailureTLS             DiscoveryFailureClass = "tls"
+	DiscoveryFailureHTTPStatus      DiscoveryFailureClass = "http_status"
+	DiscoveryFailureIssuerMismatch  DiscoveryFailureClass = "issuer_mismatch"
+	DiscoveryFailureInvalidDocument DiscoveryFailureClass = "invalid_document"
+	DiscoveryFailureOther           DiscoveryFailureClass = "other"
+)
+
+// DiscoveryError reports a classified OIDC discovery failure.
+type DiscoveryError struct {
+	Class  DiscoveryFailureClass
+	Detail string
+	Status int // non-zero when Class == DiscoveryFailureHTTPStatus
+}
+
+func (e *DiscoveryError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("%s (%s): %s", ErrDiscoveryFailed.Error(), e.Class, e.Detail)
+	}
+	return fmt.Sprintf("%s (%s)", ErrDiscoveryFailed.Error(), e.Class)
+}
+
+func (e *DiscoveryError) Unwrap() error { return ErrDiscoveryFailed }
+
+func classifyDiscoveryTransportError(err error) (DiscoveryFailureClass, string) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return DiscoveryFailureTimeout, "request timed out"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.Timeout() {
+			return DiscoveryFailureTimeout, "DNS lookup timed out"
+		}
+		return DiscoveryFailureDNS, "DNS lookup failed"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return DiscoveryFailureTimeout, "request timed out"
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return DiscoveryFailureRefused, "connection refused"
+	}
+	var (
+		certVerifyErr *tls.CertificateVerificationError
+		recordHdrErr  tls.RecordHeaderError
+		alertErr      tls.AlertError
+		unknownAuth   x509.UnknownAuthorityError
+		certInvalid   x509.CertificateInvalidError
+		hostErr       x509.HostnameError
+		sysRootsErr   x509.SystemRootsError
+	)
+	if errors.As(err, &certVerifyErr) ||
+		errors.As(err, &recordHdrErr) ||
+		errors.As(err, &alertErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRootsErr) {
+		return DiscoveryFailureTLS, "TLS handshake failed"
+	}
+	return DiscoveryFailureOther, "transport error"
+}
 
 const (
 	discoveryWellKnownPath = "/.well-known/openid-configuration"
@@ -77,11 +151,11 @@ func validateIssuerURL(raw string) (issuer string, discoveryURL string, err erro
 func (d *discoverer) validateEndpointURL(name, raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return fmt.Errorf("%w: missing %s", ErrDiscoveryFailed, name)
+		return &DiscoveryError{Class: DiscoveryFailureInvalidDocument, Detail: "missing " + name}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" {
-		return fmt.Errorf("%w: invalid %s", ErrDiscoveryFailed, name)
+		return &DiscoveryError{Class: DiscoveryFailureInvalidDocument, Detail: "invalid " + name}
 	}
 	return nil
 }
@@ -98,7 +172,7 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.discoveryURL, nil)
 	if err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: invalid request", ErrDiscoveryFailed)
+		return DiscoveryMetadata{}, &DiscoveryError{Class: DiscoveryFailureOther, Detail: "invalid request"}
 	}
 	req.Header.Set("Accept", "application/json")
 
@@ -107,27 +181,36 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 		if errors.Is(err, ErrRedirectBlocked) {
 			return DiscoveryMetadata{}, err
 		}
-		return DiscoveryMetadata{}, fmt.Errorf("%w: transport error", ErrDiscoveryFailed)
+		class, detail := classifyDiscoveryTransportError(err)
+		return DiscoveryMetadata{}, &DiscoveryError{Class: class, Detail: detail}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: read error", ErrDiscoveryFailed)
+		class, detail := classifyDiscoveryTransportError(err)
+		if class == DiscoveryFailureOther {
+			detail = "read error"
+		}
+		return DiscoveryMetadata{}, &DiscoveryError{Class: class, Detail: detail}
 	}
 	if len(body) > maxResponseBodyBytes {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: response exceeded size limit", ErrDiscoveryFailed)
+		return DiscoveryMetadata{}, &DiscoveryError{Class: DiscoveryFailureInvalidDocument, Detail: "response exceeded size limit"}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: status %d", ErrDiscoveryFailed, resp.StatusCode)
+		return DiscoveryMetadata{}, &DiscoveryError{
+			Class:  DiscoveryFailureHTTPStatus,
+			Status: resp.StatusCode,
+			Detail: fmt.Sprintf("status %d", resp.StatusCode),
+		}
 	}
 
 	var meta DiscoveryMetadata
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: invalid metadata JSON", ErrDiscoveryFailed)
+		return DiscoveryMetadata{}, &DiscoveryError{Class: DiscoveryFailureInvalidDocument, Detail: "invalid metadata JSON"}
 	}
 	if meta.Issuer != d.issuer {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: issuer mismatch", ErrDiscoveryFailed)
+		return DiscoveryMetadata{}, &DiscoveryError{Class: DiscoveryFailureIssuerMismatch, Detail: "issuer mismatch"}
 	}
 	if err := d.validateEndpointURL("authorization_endpoint", meta.AuthorizationEndpoint); err != nil {
 		return DiscoveryMetadata{}, err
@@ -139,7 +222,10 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 		return DiscoveryMetadata{}, err
 	}
 	if !slices.Contains(meta.CodeChallengeMethodsSupported, "S256") {
-		return DiscoveryMetadata{}, fmt.Errorf("%w: provider does not advertise PKCE S256 in code_challenge_methods_supported", ErrDiscoveryFailed)
+		return DiscoveryMetadata{}, &DiscoveryError{
+			Class:  DiscoveryFailureInvalidDocument,
+			Detail: "provider does not advertise PKCE S256 in code_challenge_methods_supported",
+		}
 	}
 
 	d.mu.Lock()

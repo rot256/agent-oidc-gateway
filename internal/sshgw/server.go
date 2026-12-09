@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -989,15 +990,64 @@ func (bc *bastionConn) resetUpstream(failed *ssh.Client) {
 	}
 }
 
+// UpstreamConnectStage classifies which phase of connecting to an upstream SSH
+// server failed so audit logs record a fixed enum instead of raw x/crypto/ssh
+// error text. Shared by bastion sessions and the stateless git relay.
+type UpstreamConnectStage string
+
+const (
+	ConnectStageDial            UpstreamConnectStage = "dial"
+	ConnectStageHandshake       UpstreamConnectStage = "handshake"
+	ConnectStageHostKeyMismatch UpstreamConnectStage = "hostkey_mismatch"
+	ConnectStageAuth            UpstreamConnectStage = "auth"
+	ConnectStageOpenChannel     UpstreamConnectStage = "open_channel"
+	ConnectStageEnv             UpstreamConnectStage = "env"
+	ConnectStageExecRejected    UpstreamConnectStage = "exec_rejected"
+	ConnectStageOther           UpstreamConnectStage = "other"
+)
+
+// AuditValue returns s if it is a known stage constant, else ConnectStageOther.
+func (s UpstreamConnectStage) AuditValue() string {
+	switch s {
+	case ConnectStageDial,
+		ConnectStageHandshake,
+		ConnectStageHostKeyMismatch,
+		ConnectStageAuth,
+		ConnectStageOpenChannel,
+		ConnectStageEnv,
+		ConnectStageExecRejected,
+		ConnectStageOther:
+		return string(s)
+	default:
+		return string(ConnectStageOther)
+	}
+}
+
+type upstreamConnectError struct {
+	stage UpstreamConnectStage
+	err   error
+}
+
+func (e *upstreamConnectError) Error() string { return e.err.Error() }
+func (e *upstreamConnectError) Unwrap() error { return e.err }
+
+func upstreamConnectStage(err error) UpstreamConnectStage {
+	var ce *upstreamConnectError
+	if errors.As(err, &ce) {
+		return ce.stage
+	}
+	return ConnectStageOther
+}
+
 func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Client, error) {
 	pinnedKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(creds.HostKey)))
 	if err != nil {
-		return nil, errors.New("invalid pinned upstream host key")
+		return nil, &upstreamConnectError{stage: ConnectStageOther, err: errors.New("invalid pinned upstream host key")}
 	}
 
 	acctSigner, err := ssh.ParsePrivateKey([]byte(creds.PrivateKey.Reveal()))
 	if err != nil {
-		return nil, errors.New("invalid upstream account private key")
+		return nil, &upstreamConnectError{stage: ConnectStageOther, err: errors.New("invalid upstream account private key")}
 	}
 
 	var tcpConn net.Conn
@@ -1008,16 +1058,31 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 		tcpConn, err = dialer.DialContext(bc.ctx, "tcp", creds.Addr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("dial upstream tcp: %w", err)
+		return nil, &upstreamConnectError{stage: ConnectStageDial, err: fmt.Errorf("dial upstream tcp: %w", err)}
 	}
 
+	var (
+		hostKeyMismatch atomic.Bool
+		authAttempted   atomic.Bool
+	)
+	fixedHostKey := ssh.FixedHostKey(pinnedKey)
 	clientCfg := &ssh.ClientConfig{
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
 		},
-		User:              creds.Account,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(acctSigner)},
-		HostKeyCallback:   ssh.FixedHostKey(pinnedKey),
+		User: creds.Account,
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(acctSigner)},
+		AuthCallback: func(_ *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			authAttempted.Store(true)
+			return nil, nil
+		},
+		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			err := fixedHostKey(hostname, remote, key)
+			if err != nil {
+				hostKeyMismatch.Store(true)
+			}
+			return err
+		},
 		HostKeyAlgorithms: hostKeyAlgosFor(pinnedKey),
 		Timeout:           bc.srv.dialTimeout,
 	}
@@ -1028,7 +1093,13 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 	stopDialCancel()
 	if err != nil {
 		_ = tcpConn.Close()
-		return nil, fmt.Errorf("upstream ssh handshake: %w", err)
+		stage := ConnectStageHandshake
+		if hostKeyMismatch.Load() {
+			stage = ConnectStageHostKeyMismatch
+		} else if authAttempted.Load() {
+			stage = ConnectStageAuth
+		}
+		return nil, &upstreamConnectError{stage: stage, err: fmt.Errorf("upstream ssh handshake: %w", err)}
 	}
 	_ = tcpConn.SetDeadline(time.Time{})
 
@@ -1061,7 +1132,10 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 		}
 		upCh, upReqs, err = up.OpenChannel("session", nil)
 	}
-	return upCh, upReqs, err
+	if err != nil {
+		return nil, nil, &upstreamConnectError{stage: ConnectStageOpenChannel, err: err}
+	}
+	return upCh, upReqs, nil
 }
 
 // channelAuditFields records only the byte count of the original SSH exec
@@ -1080,7 +1154,8 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
-		bc.srv.log.Warn("ssh_upstream_failed", bc.channelAuditFields(grantID, mode, command)...)
+		fields := append(bc.channelAuditFields(grantID, mode, command), "stage", upstreamConnectStage(err).AuditValue())
+		bc.srv.log.Warn("ssh_upstream_failed", fields...)
 		replyRequest(req, false)
 		return
 	}

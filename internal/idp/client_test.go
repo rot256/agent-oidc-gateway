@@ -8,16 +8,19 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -644,12 +647,13 @@ func TestDiscoveryErrorsUseFixedCategories(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	for _, tc := range []struct {
-		mode string
-		want string
+		mode      string
+		wantClass DiscoveryFailureClass
+		want      string
 	}{
-		{"issuer_mismatch", "issuer mismatch"},
-		{"bad_json", "invalid metadata JSON"},
-		{"bad_endpoint", "invalid authorization_endpoint"},
+		{"issuer_mismatch", DiscoveryFailureIssuerMismatch, "issuer mismatch"},
+		{"bad_json", DiscoveryFailureInvalidDocument, "invalid metadata JSON"},
+		{"bad_endpoint", DiscoveryFailureInvalidDocument, "invalid authorization_endpoint"},
 	} {
 		mode = tc.mode
 		c, err := NewClient(Config{Issuer: srv.URL, ClientID: "gw-ui", HTTPClient: srv.Client()})
@@ -660,11 +664,95 @@ func TestDiscoveryErrorsUseFixedCategories(t *testing.T) {
 		if !errors.Is(err, ErrDiscoveryFailed) {
 			t.Fatalf("%s: expected ErrDiscoveryFailed, got %v", tc.mode, err)
 		}
+		var discErr *DiscoveryError
+		if !errors.As(err, &discErr) || discErr.Class != tc.wantClass {
+			t.Fatalf("%s: class = %+v, want %s", tc.mode, discErr, tc.wantClass)
+		}
 		if !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: error %q missing %q", tc.mode, err.Error(), tc.want)
 		}
 		if strings.Contains(err.Error(), canary) {
 			t.Fatalf("%s: error leaked upstream text: %q", tc.mode, err.Error())
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiscoveryFailureTransportAndStatusClasses(t *testing.T) {
+	const canary = "raw-network-secret-canary"
+
+	cases := []struct {
+		name      string
+		rt        roundTripFunc
+		wantClass DiscoveryFailureClass
+	}{
+		{
+			name: "dns",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, &net.DNSError{Err: canary, Name: "idp.example"}
+			},
+			wantClass: DiscoveryFailureDNS,
+		},
+		{
+			name: "refused",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+			},
+			wantClass: DiscoveryFailureRefused,
+		},
+		{
+			name: "timeout",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, context.DeadlineExceeded
+			},
+			wantClass: DiscoveryFailureTimeout,
+		},
+		{
+			name: "tls_unknown_authority",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+			},
+			wantClass: DiscoveryFailureTLS,
+		},
+		{
+			name: "http_status",
+			rt: func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Body:       http.NoBody,
+				}, nil
+			},
+			wantClass: DiscoveryFailureHTTPStatus,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewClient(Config{
+				Issuer:     "https://idp.example.com",
+				ClientID:   "gw-ui",
+				HTTPClient: &http.Client{Transport: tc.rt},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.CheckCapabilities(context.Background())
+			if !errors.Is(err, ErrDiscoveryFailed) {
+				t.Fatalf("expected ErrDiscoveryFailed, got %v", err)
+			}
+			var discErr *DiscoveryError
+			if !errors.As(err, &discErr) || discErr.Class != tc.wantClass {
+				t.Fatalf("DiscoveryError = %+v, want class %s (err=%v)", discErr, tc.wantClass, err)
+			}
+			if !strings.Contains(err.Error(), "("+string(tc.wantClass)+")") {
+				t.Fatalf("error %q missing class (%s)", err.Error(), tc.wantClass)
+			}
+			if strings.Contains(err.Error(), canary) {
+				t.Fatalf("error leaked raw transport detail: %q", err.Error())
+			}
+		})
 	}
 }

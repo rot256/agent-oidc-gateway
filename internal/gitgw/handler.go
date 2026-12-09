@@ -555,7 +555,7 @@ func (h *Handler) handleUpstreamConnectFailure(req sshgw.GitExecRequest, parsed 
 		"direction", parsed.Direction,
 		"result", "upstream_error",
 		"reason", "upstream_connect_failed",
-		"stage", connectErr.Stage.auditValue(),
+		"stage", connectErr.Stage.AuditValue(),
 		"log_id", connectErr.LogID,
 	)
 	failExec(req, connectErr.Error()+"\n")

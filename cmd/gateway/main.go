@@ -315,7 +315,12 @@ func main() {
 	})
 	if err != nil {
 		diag := cfgval.Diagnostic(err, "gateway startup failed")
-		log.Error("gateway_startup_failed", "reason", diag.Error())
+		var discErr *idp.DiscoveryError
+		if errors.As(err, &discErr) {
+			log.Error("gateway_startup_failed", "reason", diag.Error(), "class", string(discErr.Class))
+		} else {
+			log.Error("gateway_startup_failed", "reason", diag.Error())
+		}
 		fmt.Fprintf(os.Stderr, "gateway: %v\n", diag)
 		os.Exit(1)
 	}

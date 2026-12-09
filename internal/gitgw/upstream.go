@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
 const (
@@ -34,34 +36,18 @@ var DefaultGitHubHostKeys = []string{
 
 // UpstreamConnectStage classifies which phase of connecting to upstream Git SSH
 // failed so audit logs record a fixed enum instead of raw x/crypto/ssh text.
-type UpstreamConnectStage string
+type UpstreamConnectStage = sshgw.UpstreamConnectStage
 
 const (
-	ConnectStageDial            UpstreamConnectStage = "dial"
-	ConnectStageHandshake       UpstreamConnectStage = "handshake"
-	ConnectStageHostKeyMismatch UpstreamConnectStage = "hostkey_mismatch"
-	ConnectStageAuth            UpstreamConnectStage = "auth"
-	ConnectStageOpenChannel     UpstreamConnectStage = "open_channel"
-	ConnectStageEnv             UpstreamConnectStage = "env"
-	ConnectStageExecRejected    UpstreamConnectStage = "exec_rejected"
-	ConnectStageOther           UpstreamConnectStage = "other"
+	ConnectStageDial            = sshgw.ConnectStageDial
+	ConnectStageHandshake       = sshgw.ConnectStageHandshake
+	ConnectStageHostKeyMismatch = sshgw.ConnectStageHostKeyMismatch
+	ConnectStageAuth            = sshgw.ConnectStageAuth
+	ConnectStageOpenChannel     = sshgw.ConnectStageOpenChannel
+	ConnectStageEnv             = sshgw.ConnectStageEnv
+	ConnectStageExecRejected    = sshgw.ConnectStageExecRejected
+	ConnectStageOther           = sshgw.ConnectStageOther
 )
-
-func (s UpstreamConnectStage) auditValue() string {
-	switch s {
-	case ConnectStageDial,
-		ConnectStageHandshake,
-		ConnectStageHostKeyMismatch,
-		ConnectStageAuth,
-		ConnectStageOpenChannel,
-		ConnectStageEnv,
-		ConnectStageExecRejected,
-		ConnectStageOther:
-		return string(s)
-	default:
-		return string(ConnectStageOther)
-	}
-}
 
 var errUpstreamHostKeyMismatch = errors.New("upstream ssh host key mismatch")
 
