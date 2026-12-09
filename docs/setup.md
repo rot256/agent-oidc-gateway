@@ -16,6 +16,7 @@ From the gateway operator:
 | Agent HTTPS origin | `GW_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
 | Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for the gateway. |
 | Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only by `gw init`. See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
+| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for `gw git` remote transport (clone/fetch/push), gateway commit signing, and `gw ssh` to configured boxes; `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those operations fail before connecting. |
 | Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
 And the `gw` binary. It builds and runs on Linux only (`amd64`, `arm64`):
@@ -31,8 +32,10 @@ Release binaries are named `gw_<tag>_linux_<arch>`; see
 
 ## 2. Environment variables
 
-`gw` reads its configuration only from the environment, on every invocation.
-Nothing here is persisted and there are no equivalent flags.
+`gw` reads its configuration from the environment on every invocation; there
+are no equivalent flags. Only the canonical gateway origin is persisted in the
+workspace enrollment record on `gw init` (and checked against `GW_ORIGIN` on
+later commands).
 
 ### Connection and enrollment
 
@@ -62,14 +65,14 @@ from every child process it starts.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GW_SSH_HOST` | host of `GW_ORIGIN` | Gateway SSH hostname, when it differs from the origin host. |
-| `GW_KNOWN_HOSTS_FILE` | path advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file. |
+| `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file (needed for `gw git` remote transport, gateway signing, and `gw ssh`). |
 | `GW_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `GW_AWS_SOURCE_IP` | — | Source IP bound to the AWS grant (requires `GW_AWS_TARGET`). |
 | `GW_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
 | `GW_ALLOW_MISSING` | unset | `1`: `gw run` omits variables whose raw grants or stored secrets are unavailable. |
-| `GW_WRAP_DEPTH` | managed by `gw` | Wrapper nesting counter (max 16). Do not set it yourself. |
+| `GW_WRAP_DEPTH` | internal, managed by `gw` | Internal wrapper nesting counter (max 16). Do not set it yourself; omitted from `gw --help`. |
 
-`gw --help` prints the same list.
+`gw --help` prints the same list (excluding internal `GW_WRAP_DEPTH`).
 
 Typical shell profile for an agent:
 
@@ -78,6 +81,7 @@ export GW_ORIGIN=https://gateway.internal:8443
 export GW_SERVER_CERT=/etc/gateway/gateway.crt
 export GW_DIR=/var/lib/agents/$USER/gw      # private, outside the workspace
 export PATH=/usr/local/lib/gw/bin:$PATH     # wrapper symlinks, see below
+# export GW_KNOWN_HOSTS_FILE=/etc/gateway/known_hosts  # if not at the gateway-advertised path
 # export GW_CA_FILE=/etc/gateway/ca.crt     # only for hcloud / bearer tools
 ```
 
@@ -115,40 +119,66 @@ Install only the links you want; `gw <tool> ...` works without any links.
 ## 4. Enroll a workspace
 
 ```sh
-GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init [--name my-app]
+GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init --name my-app
 gw caps     # identity, permission catalog, live grants
 gw status   # grants and requests
 ```
 
-- `--name` sets the workspace name prefix (1–40 lowercase letters, digits,
-  hyphens); the gateway appends an eight-digit suffix. Default: the current
-  directory's name with `GW_DIR`, or the directory holding `.gw`.
-- `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key and
-  a short-lived client certificate in the state directory. Later commands use
-  mutual TLS and renew the certificate automatically until
-  `enrollment_expires_at` (shown by `gw caps` and `gw status`).
-- **State location.** With `GW_DIR` set, exactly that path (created `0700`).
-  Otherwise `gw` searches upward from the working directory for `.gw`
-  (stopping at `GW_CEILING_DIRECTORIES`), and `gw init` creates `.gw` in the
-  current directory.
+- `--name` (optional) sets the workspace name prefix (1–40 lowercase letters,
+  digits, hyphens); the gateway appends an eight-digit suffix. Default: the
+  current directory's name with `GW_DIR`, or the directory holding `.gw`.
+- `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
+  recorded origin, and a short-lived client certificate in the state directory.
+  Later commands use mutual TLS and renew the certificate on demand until
+  `enrollment_expires_at` (shown by `gw caps` and `gw status`). Renewal only
+  runs when `gw` contacts the gateway, so an idle workspace whose certificate
+  passes `not_after` without being renewed cannot authenticate and must re-run
+  `gw init` even before `enrollment_expires_at`.
+- **State location.** With `GW_DIR` set, `gw` uses that exact path and creates
+  it `0700` on `gw init`; the parent directory of `GW_DIR` must already exist,
+  pass ownership and permission checks, and be writable by the agent. Otherwise
+  `gw` searches upward from the working directory for `.gw` (stopping at
+  `GW_CEILING_DIRECTORIES`), and `gw init` creates `.gw` in the current
+  directory.
 - **Do not commit `.gw`.** `gw` does not write `.gitignore` files or check Git
   tracking. Prefer `GW_DIR` outside the workspace; otherwise add `.gw/` to
   your ignore file. Sandboxed or shared setups should always use `GW_DIR`
   (see [deploy.md](deploy.md#sandboxed-agents)).
-- Re-run `gw init` when the enrollment expires, is disabled, or the origin or
-  client CA changes.
+- Re-run `gw init` when the client certificate expires while idle, the
+  enrollment expires or is disabled, or the origin or client CA changes.
 
 ## 5. Git
 
-Use `gw git` (or the `git` symlink) for GitHub remotes:
+**Gateway signing and commit identity (opt-in, once).** To sign commits with
+the gateway key, configure SSH signing and set `user.name` and `user.email` to
+match the `commit_identity` printed by `gw caps`:
+
+```sh
+git config --global gpg.format ssh
+git config --global user.signingKey gw:gateway
+git config --global user.name "Gateway Bot"      # match commit_identity in gw caps
+git config --global user.email "bot@example.com" # match commit_identity in gw caps
+git config --global commit.gpgSign true          # optional: sign every commit
+```
+
+This needs a `sign:commit` grant and the gateway SSH host-key pin file
+(`known_hosts`). With `user.signingKey gw:gateway`, plain `git` fails to sign
+rather than signing locally. Tag signing and signed pushes are not supported.
+
+**Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
+Replace `OWNER/REPO` and `my-app-00000001` with your repository and
+`branch_prefix` from `gw caps`:
 
 ```sh
 gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
-gw git -C REPO checkout -b agent/<your-name>/change
-gw git -C REPO commit -S -m "fix: handle empty response"
+gw git -C REPO checkout -b agent/my-app-00000001/change
+gw git -C REPO commit --allow-empty -S -m "fix: handle empty response"
 gw git -C REPO push -u origin HEAD
 ```
+
+(In real work, stage files with `gw git -C REPO add ...` instead of passing
+`--allow-empty`.)
 
 **What `gw git` changes.** Nothing on disk. For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
@@ -159,21 +189,9 @@ to `gw`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 remote never contact the gateway. Plain `git` never uses gateway credentials.
 
 **Pushing.** A repo-wide `github:write=OWNER/REPO` grant covers only branches
-under your `branch_prefix` (`agent/<name>/`). Other branches need
-`github:write=OWNER/REPO@BRANCH`.
-
-**Signing with the gateway key (opt-in, once):**
-
-```sh
-git config --global gpg.format ssh
-git config --global user.signingKey gw:gateway
-git config --global commit.gpgSign true     # optional: sign every commit
-```
-
-This needs a `sign:commit` grant, and the commit author and committer must
-match the gateway's `commit_identity` (shown by `gw caps`). With
-`user.signingKey gw:gateway`, plain `git` fails to sign rather than signing
-locally. Tag signing and signed pushes are not supported.
+under your `branch_prefix` (`agent/<name>/`). Non-agent branches require an
+exact `github:write=OWNER/REPO@BRANCH` grant; exact grants cannot authorize
+another agent's branch prefix.
 
 **Registering the key on GitHub.** `gw caps` prints `signing_public_key` and a
 ready-made `git_signing_config` line. Add `signing_public_key` to GitHub as an
@@ -191,7 +209,8 @@ Details: `gw docs git`, `gw docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `gw caps [--json]` | Permission catalog, `approval_free` rules, live grants. |
-| `gw request <perm>[=<target>]... [--wait]` | Request access. Options: `--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`, `--json <file\|->`. |
+| `gw request <perm>[=<target>]... [--wait]` | Request access. Options: `--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`. |
+| `gw request --json <file\|-> [--wait]` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`). |
 | `gw status [<request_id>] [--wait]` | List grants and requests, or check/wait on one request. |
 | `gw release <perm>[=<target>]... \| --grant <id>... \| --all` | Release grants or cancel pending requests. |
 
@@ -216,13 +235,13 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll` | `gw init` needs exactly one of them. |
 | `bootstrap token must be 47 characters with prefix "gwc_" ...` | Wrong or truncated token; get a fresh one from the operator. |
 | `GW_DIR is set but empty; ...` | Unset `GW_DIR` or give it an absolute path. |
-| `workspace not found; run "gw init" to enroll` | No `.gw` above the working directory and no `GW_DIR`. Run `gw init`, or set `GW_DIR` to the existing state directory. |
-| `enrollment has expired; run "gw init"` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Re-enroll with `gw init` (needs the bootstrap token again). |
+| `workspace not found; run "gw init" to enroll` | The explicitly set `GW_DIR` does not exist yet, or (when `GW_DIR` is unset) no `.gw` exists above the working directory. Run `gw init`, or point `GW_DIR` at the existing state directory. |
+| `client certificate expired; ...` / `enrollment has expired; run "gw init"` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Re-enroll with `gw init` (needs the bootstrap token again). An idle workspace whose certificate expired without renewal needs this even before `enrollment_expires_at`. |
 | `the gateway is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock the gateway. Offline `gw git` commands still work. |
 | `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (gateway returned HTTP 426). |
 | `missing sign:commit grant` | `gw request sign:commit --wait`, or commit with `--no-gpg-sign`. |
 | `gw <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate gw binaries` | Remove duplicate `gw` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts`. |
+| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for `gw git` remote transport, gateway signing, and `gw ssh`). |
 | `SSH destination host does not match gateway SSH host; ...` | Use the gateway SSH hostname in the destination and in `GW_SSH_HOST`. |
 | `invalid gateway service CA: set GW_CA_FILE ...` | Set `GW_CA_FILE` to the service CA PEM or `system`. |
