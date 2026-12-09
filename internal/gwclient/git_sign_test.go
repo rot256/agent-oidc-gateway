@@ -584,7 +584,6 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
 		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
 		{name: "MissingSignCommitGrantError", err: &MissingSignCommitGrantError{Operation: "commit signing"}, want: true},
-		{name: "UnsupportedSignPayloadError push cert", err: &UnsupportedSignPayloadError{Kind: SignPayloadPushCert}, want: true},
 		{name: "UnsupportedSignPayloadError tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadTag}, want: true},
 		{name: "UnsupportedSignPayloadError invalid", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}, want: false},
 		{name: "CommitIdentityMismatchError", err: &CommitIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
@@ -832,16 +831,6 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 		wantTarget  error
 		wantSubstrs []string
 	}{
-		{
-			name: "push-certificate",
-			payload: []byte("certificate version 0.1\n" +
-				"pusher SHA256:abc 1700000000 +0000\n" +
-				"pushee ssh://git@github.com/octo/widgets.git\n" +
-				"nonce 1700000000-deadbeef\n\n" +
-				"0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/main\n"),
-			wantTarget:  ErrPushCertUnsupported,
-			wantSubstrs: []string{"push certificate", "push.gpgSign", "--no-signed", "push.gpgSign=false"},
-		},
 		{
 			name: "signed-tag",
 			payload: []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +

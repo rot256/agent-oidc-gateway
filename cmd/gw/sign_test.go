@@ -1148,7 +1148,6 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		wantErr string
 	}{
 		{"tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Gateway Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n"), "tag signing is not supported"},
-		{"signed-push", []byte("certificate version 0.1\npusher Gateway Signer <signer@example.com> 1700000000 +0000\npushee ssh://git@github.com/octo/widgets.git\nnonce 123\n\n"), "push certificate signing (push.gpgSign) is not supported"},
 		{"mergetag", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\nmergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"), "not an unsigned git commit"},
 		{"existing-gpgsig", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n\nmsg\n"), "not an unsigned git commit"},
 		{"oversized", bytes.Repeat([]byte("x"), sshpolicy.MaxSignPayloadBytes+1), "maximum size"},

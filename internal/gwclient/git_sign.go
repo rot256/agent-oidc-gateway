@@ -50,10 +50,6 @@ var (
 	// active workspace does not hold a live sign:commit grant.
 	ErrMissingSignCommitGrant = errors.New("missing sign:commit grant")
 
-	// ErrPushCertUnsupported indicates Git asked to sign a push certificate
-	// (push.gpgSign / git push --signed), which the gateway does not support.
-	ErrPushCertUnsupported = errors.New("push certificate signing is not supported")
-
 	// ErrTagSigningUnsupported indicates Git asked to sign a tag
 	// (tag.gpgSign / git tag -s), which the gateway does not support.
 	ErrTagSigningUnsupported = errors.New("tag signing is not supported")
@@ -73,23 +69,19 @@ const (
 	// SignPayloadInvalid is any non-commit payload not classified below
 	// (such as mergetags, preexisting signatures, or malformed objects).
 	SignPayloadInvalid SignPayloadKind = iota
-	// SignPayloadPushCert is a Git signed push certificate (push.gpgSign).
-	SignPayloadPushCert
 	// SignPayloadTag is a Git tag object (tag.gpgSign / git tag -s).
 	SignPayloadTag
 )
 
 // UnsupportedSignPayloadError is returned when Git invokes the signing helper
-// with a payload type the gateway does not sign (push certificates, tags,
-// mergetags, or preexisting signatures).
+// with a payload type the gateway does not sign (tags, mergetags, or
+// preexisting signatures).
 type UnsupportedSignPayloadError struct {
 	Kind SignPayloadKind
 }
 
 func (e *UnsupportedSignPayloadError) Error() string {
 	switch e.Kind {
-	case SignPayloadPushCert:
-		return "push certificate signing (push.gpgSign) is not supported by the gateway (only commits can be signed); push without signing with \"git push --no-signed\" or set push.gpgSign=false"
 	case SignPayloadTag:
 		return "tag signing is not supported by the gateway (only commits can be signed); create an unsigned tag with \"git tag --no-sign\" or set tag.gpgSign=false"
 	default:
@@ -99,8 +91,6 @@ func (e *UnsupportedSignPayloadError) Error() string {
 
 func (e *UnsupportedSignPayloadError) Unwrap() []error {
 	switch e.Kind {
-	case SignPayloadPushCert:
-		return []error{ErrPushCertUnsupported, sshpolicy.ErrInvalidCommit}
 	case SignPayloadTag:
 		return []error{ErrTagSigningUnsupported, sshpolicy.ErrInvalidCommit}
 	default:
@@ -109,7 +99,7 @@ func (e *UnsupportedSignPayloadError) Unwrap() []error {
 }
 
 func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
-	return e.Kind == SignPayloadPushCert || e.Kind == SignPayloadTag
+	return e.Kind == SignPayloadTag
 }
 
 // MissingSignCommitGrantError is returned when Git requests commit signing and
@@ -775,12 +765,6 @@ func classifyRejectedSignPayload(payload []byte) SignPayloadKind {
 		headers = payload
 	}
 	line1, rest, hasLine2 := bytes.Cut(headers, []byte("\n"))
-	if bytes.HasPrefix(line1, []byte("certificate version ")) && len(line1) > len("certificate version ") {
-		if hasLine2 && (bytes.HasPrefix(rest, []byte("pusher ")) || bytes.Contains(rest, []byte("\npusher ")) ||
-			bytes.HasPrefix(rest, []byte("pushee ")) || bytes.Contains(rest, []byte("\npushee "))) {
-			return SignPayloadPushCert
-		}
-	}
 	if oid, ok := bytes.CutPrefix(line1, []byte("object ")); ok && isLowerHexOID(oid) && hasLine2 {
 		line2, rest2, hasLine3 := bytes.Cut(rest, []byte("\n"))
 		if objType, ok := bytes.CutPrefix(line2, []byte("type ")); ok && isGitObjectType(objType) && hasLine3 {
