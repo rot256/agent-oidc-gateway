@@ -78,8 +78,8 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 	if raw == "" || len(raw) > grantval.MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return grantval.Target{}, fmt.Errorf("invalid repo target %q", raw)
 	}
-	if strings.ContainsAny(raw, "@#") {
-		return grantval.Target{}, fmt.Errorf("repo target %q must be owner/name without branch, tag, or PR suffix", raw)
+	if strings.Contains(raw, "@") {
+		return grantval.Target{}, fmt.Errorf("repo target %q must be owner/name without branch or tag suffix", raw)
 	}
 	owner, name, ok := strings.Cut(raw, "/")
 	if !ok || strings.Contains(name, "/") {

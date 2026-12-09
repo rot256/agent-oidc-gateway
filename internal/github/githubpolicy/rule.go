@@ -3,10 +3,40 @@ package githubpolicy
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
+
+var (
+	reOwnerPattern = regexp.MustCompile(`^[A-Za-z0-9*-]+$`)
+	reRepoPattern  = regexp.MustCompile(`^[A-Za-z0-9._*-]+$`)
+)
+
+// validateRuleRepoPattern validates and lowercases a GitHub repository pattern
+// before any '@': either "*" or "<owner-pattern>/<repo-pattern>" using valid
+// GitHub owner/repo characters plus '*' wildcards.
+func validateRuleRepoPattern(raw string) (string, error) {
+	if raw == "*" {
+		return "*", nil
+	}
+	if raw == "" || len(raw) > grantval.MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
+		return "", fmt.Errorf("invalid repository pattern %q", raw)
+	}
+	owner, repo, ok := strings.Cut(raw, "/")
+	if !ok || strings.Contains(repo, "/") {
+		return "", fmt.Errorf("invalid repository pattern %q: expected * or owner/repo", raw)
+	}
+	if !reOwnerPattern.MatchString(owner) || (!strings.Contains(owner, "*") && !reOwner.MatchString(owner)) {
+		return "", fmt.Errorf("invalid repository owner pattern %q", owner)
+	}
+	if !reRepoPattern.MatchString(repo) ||
+		(!strings.Contains(repo, "*") && (!reRepo.MatchString(repo) || repo == "." || repo == ".." || strings.HasSuffix(strings.ToLower(repo), ".git"))) {
+		return "", fmt.Errorf("invalid repository name pattern %q", repo)
+	}
+	return strings.ToLower(owner) + "/" + strings.ToLower(repo), nil
+}
 
 // PermissionPrefix starts every GitHub permission name, including the
 // credential group rule wildcard github:*.
@@ -39,9 +69,6 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 		if len(opts) > 0 {
 			return "", RepoRule{}, fmt.Errorf("permission %q does not support rule options", perm)
 		}
-		if strings.Contains(target, "#") {
-			return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
-		}
 		if strings.Contains(target, "@") {
 			return "", RepoRule{}, fmt.Errorf("permission %q is repository-scoped and does not accept @branch or @tag patterns", perm)
 		}
@@ -51,7 +78,10 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 		if target == "" || target == "*" {
 			return target, RepoRule{RepoPattern: "*"}, nil
 		}
-		repoPat := strings.ToLower(target)
+		repoPat, err := validateRuleRepoPattern(target)
+		if err != nil {
+			return "", RepoRule{}, err
+		}
 		return repoPat, RepoRule{RepoPattern: repoPat}, nil
 	}
 
@@ -71,15 +101,15 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 	}
 
 	if repoRaw, refPart, hasAt := strings.Cut(target, "@"); hasAt {
-		repoPat := strings.ToLower(repoRaw)
-		if repoPat == "" || refPart == "" {
+		if repoRaw == "" || refPart == "" {
 			return "", RepoRule{}, errors.New("empty repo or ref pattern")
 		}
-		if strings.Contains(repoPat, "#") {
-			return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
-		}
-		if strings.ContainsAny(repoPat, "{}") {
+		if strings.ContainsAny(repoRaw, "{}") {
 			return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
+		}
+		repoPat, err := validateRuleRepoPattern(repoRaw)
+		if err != nil {
+			return "", RepoRule{}, err
 		}
 		if tagPat, isTag := strings.CutPrefix(refPart, "tag:"); isTag {
 			if err := ValidateRuleRefPattern(tagPat); err != nil {
@@ -116,17 +146,17 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 
 	// Bare repo pattern on github:contents:write (e.g. "acme/*") covers all
 	// branches (never tags) in matching repos.
-	if strings.Contains(target, "#") {
-		return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
-	}
 	if strings.ContainsAny(target, "{}") {
 		return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
+	}
+	repoPat, err := validateRuleRepoPattern(target)
+	if err != nil {
+		return "", RepoRule{}, err
 	}
 	allowDelete, _, err := parseWriteOptions(opts, false)
 	if err != nil {
 		return "", RepoRule{}, err
 	}
-	repoPat := strings.ToLower(target)
 	rr := RepoRule{
 		RepoPattern:   repoPat,
 		BranchPattern: "*",
