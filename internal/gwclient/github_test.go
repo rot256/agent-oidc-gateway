@@ -491,7 +491,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 		t.Fatalf("worktree + include config resolution = (%q, %v), want Acme/widgets", got, err)
 	}
 
-	// 7. Cancellation is preserved across git probes, and GitUncommittedChangeCount never invokes repo filters.
+	// 7. Cancellation is preserved across git probes.
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := ResolveGitHubRepo(canceledCtx, steerDir, "", false, pathOnlyEnv); !errors.Is(err, context.Canceled) {
@@ -499,44 +499,6 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	}
 	if _, err := CurrentGitBranch(canceledCtx, steerDir, pathOnlyEnv); !errors.Is(err, context.Canceled) {
 		t.Fatalf("CurrentGitBranch canceled err = %v, want context.Canceled", err)
-	}
-	if _, err := GitUncommittedChangeCount(canceledCtx, steerDir, pathOnlyEnv); !errors.Is(err, context.Canceled) {
-		t.Fatalf("GitUncommittedChangeCount canceled err = %v, want context.Canceled", err)
-	}
-
-	filterRepo := filepath.Join(root, "filter-repo")
-	if err := os.Mkdir(filterRepo, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	filterMarker := filepath.Join(root, "FILTER_EXECUTED")
-	runGit(filterRepo, "init", "-b", "main")
-	runGit(filterRepo, "config", "user.name", "Test")
-	runGit(filterRepo, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(filterRepo, ".gitattributes"), []byte("* filter=evil diff=evil\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tracked := filepath.Join(filterRepo, "tracked.txt")
-	if err := os.WriteFile(tracked, []byte("v1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGit(filterRepo, "add", ".gitattributes", "tracked.txt")
-	runGit(filterRepo, "commit", "-m", "init")
-	runGit(filterRepo, "config", "filter.evil.clean", "touch "+filterMarker+" && cat")
-	runGit(filterRepo, "config", "filter.evil.process", "touch "+filterMarker)
-	runGit(filterRepo, "config", "diff.evil.textconv", "touch "+filterMarker)
-	// Dirty tracked.txt stat + content and add an untracked file.
-	if err := os.WriteFile(tracked, []byte("v2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filterRepo, "untracked.txt"), []byte("u\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ucc, uccErr := GitUncommittedChangeCount(t.Context(), filterRepo, pathOnlyEnv)
-	if uccErr != nil || ucc != 0 {
-		t.Fatalf("filter-configured repo GitUncommittedChangeCount = (%d, %v), want (0, nil)", ucc, uccErr)
-	}
-	if _, statErr := os.Stat(filterMarker); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatal("GitUncommittedChangeCount executed repository-configured filter command")
 	}
 }
 

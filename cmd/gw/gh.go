@@ -1565,15 +1565,6 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		return bCode
 	}
 
-	// Probe dirty worktree status locally (without running repository filters)
-	// before calling the gateway so the post-commit path never spawns git or
-	// blocks publishing the created PR URL.
-	ucc, uccErr := gwclient.GitUncommittedChangeCount(ctx, opts.cwd, opts.getenv)
-	if errors.Is(uccErr, context.Canceled) {
-		fmt.Fprintln(opts.stderr, "gw gh: canceled")
-		return exitGHCancel
-	}
-
 	var res githubapi.PRMutationResult
 	code := callGHGateway(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
 		Repo:  repo,
@@ -1585,12 +1576,6 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	}, &res)
 	if code != exitOK {
 		return code
-	}
-
-	if ucc == 1 {
-		fmt.Fprintln(opts.stderr, "Warning: 1 uncommitted change")
-	} else if ucc > 1 {
-		fmt.Fprintf(opts.stderr, "Warning: %d uncommitted changes\n", ucc)
 	}
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"

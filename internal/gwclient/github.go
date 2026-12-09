@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -720,97 +717,4 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 		return "", errors.New("invalid current branch name; pass --head <branch>")
 	}
 	return branch, nil
-}
-
-const uncommittedProbeTimeout = 3 * time.Second
-
-// GitUncommittedChangeCount returns the number of porcelain working-tree change
-// lines in cwd using a bounded, filter-safe local git probe, or 0 if cwd is not
-// in a Git working tree or configures repository filter/diff programs that
-// status could invoke. If ctx is canceled, ctx.Err() is returned.
-func GitUncommittedChangeCount(ctx context.Context, cwd string, getenv GetenvFunc) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	dir, err := resolveWorkingDir(cwd)
-	if err != nil {
-		return 0, nil
-	}
-	gitBin, err := lookPathExcludingSelf("git", getenv)
-	if err != nil {
-		return 0, nil
-	}
-
-	// Refuse to run `git status` if repository/worktree/included config defines
-	// any clean/smudge/process filter or external diff/textconv command that
-	// index refresh could spawn outside the typed gateway path.
-	filterCfg, _, _ := runSanitizedGit(ctx, gitBin, dir, "config", "--includes", "--null", "--get-regexp", `^(filter\.|diff\..*\.(command|textconv)$|diff\.external$)`)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, ctxErr
-	}
-	if len(filterCfg) > 0 {
-		return 0, nil
-	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, uncommittedProbeTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(probeCtx, gitBin,
-		"--no-lazy-fetch",
-		"-C", dir,
-		"-c", "core.fsmonitor=false",
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.untrackedCache=false",
-		"-c", "core.quotePath=false",
-		"-c", "diff.external=",
-		"status",
-		"--porcelain",
-		"--no-ahead-behind",
-		"--no-renames",
-		"--ignore-submodules=all",
-	)
-	cmd.Env = minimalSanitizedGitEnv()
-	cmd.Stderr = io.Discard
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return 0, nil
-	}
-	if err := cmd.Start(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, ctxErr
-		}
-		return 0, nil
-	}
-
-	// Stream stdout in fixed-size chunks so memory stays O(1) regardless of worktree size.
-	var buf [4096]byte
-	count := 0
-	lineNonEmpty := false
-	for {
-		n, readErr := stdout.Read(buf[:])
-		for _, b := range buf[:n] {
-			if b == '\n' {
-				if lineNonEmpty {
-					count++
-					lineNonEmpty = false
-				}
-			} else {
-				lineNonEmpty = true
-			}
-		}
-		if readErr != nil {
-			if readErr == io.EOF && lineNonEmpty {
-				count++
-			}
-			break
-		}
-	}
-	waitErr := cmd.Wait()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return 0, ctxErr
-	}
-	if waitErr != nil {
-		return 0, nil
-	}
-	return count, nil
 }

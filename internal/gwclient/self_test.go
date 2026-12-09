@@ -155,9 +155,6 @@ func TestGitHubHelpersSkipSelfSymlink(t *testing.T) {
 	if _, err := CurrentGitBranch(t.Context(), repoDir, selfOnlyEnv); err == nil || !strings.Contains(err.Error(), "git not found in PATH") {
 		t.Fatalf("CurrentGitBranch(self only) err = %v, want error containing %q", err, "git not found in PATH")
 	}
-	if ucc, err := GitUncommittedChangeCount(t.Context(), repoDir, selfOnlyEnv); err != nil || ucc != 0 {
-		t.Fatalf("GitUncommittedChangeCount(self only) = (%d, %v), want (0, nil)", ucc, err)
-	}
 
 	// Self symlink ahead of real git -> skips self and uses real git.
 	mixedEnv := func(k string) string {

@@ -3839,7 +3839,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	}
 	poisonMarker := installPoisonGH(t, poisonDir)
 
-	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree, singleDirty bool, extraGit [][]string) {
+	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree bool, extraGit [][]string) {
 		t.Helper()
 		if err := os.RemoveAll(twinPath); err != nil {
 			t.Fatal(err)
@@ -3860,9 +3860,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		}
 		if err := os.WriteFile(filepath.Join(twinPath, "body.md"), []byte("Body from file\nsecond line"), 0o600); err != nil {
 			t.Fatal(err)
-		}
-		if singleDirty {
-			return
 		}
 		if err := os.WriteFile(filepath.Join(twinPath, "empty.md"), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -3913,7 +3910,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		repoMode        string
 		multiPage       bool
 		cleanTree       bool
-		singleDirty     bool
 		remoteName      string
 		remoteURL       string
 		gitSetup        [][]string
@@ -4028,10 +4024,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_json_all_17_empty", issueMode: "empty", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
 
 		// Pull request mutations (`list_empty` so `gh pr create`'s preflight branch query sees no existing open PR).
-		{name: "pr_create_clean_tree_silent_stderr", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent-00000000/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_create_1_uncommitted_change", prMode: "list_empty", singleDirty: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "b", "--head", "agent/agent-00000000/fix"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_create_inline_empty_body", prMode: "list_empty", args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent-00000000/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_new_alias_stdin_body", prMode: "list_empty", stdin: []byte("PR stdin body\n"), args: []string{"-RAcme/widgets", "pr", "new", "-t", "From stdin", "-F", "-", "-H", "agent/agent-00000000/fix"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent-00000000/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_new_alias_stdin_body", prMode: "list_empty", cleanTree: true, stdin: []byte("PR stdin body\n"), args: []string{"-RAcme/widgets", "pr", "new", "-t", "From stdin", "-F", "-", "-H", "agent/agent-00000000/fix"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_edit_file_body", prMode: "populated", args: []string{"pr", "edit", "42", "-t", "Updated", "-F", "body.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_edit_clear_body", prMode: "populated", args: []string{"pr", "edit", "42", "--body="}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_comment_stdin", prMode: "populated", stdin: []byte("Looks good!"), args: []string{"pr", "comment", "42", "-F", "-"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4248,7 +4242,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 
 			// 1. Run pinned `gh 2.46.0` oracle at `twinPath`.
-			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty, tc.gitSetup)
+			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.gitSetup)
 			configureState()
 			oracleRes := runCapturedSubprocess(t, twinPath, oracleEnv(tc.extraEnv...), tc.stdin, ghOracle, tc.args...)
 			oracleRes.writes = st.writes.Load()
@@ -4259,7 +4253,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			st.mu.Unlock()
 
 			// 2. Reset `twinPath` at the exact same visible directory path and run `gw gh`.
-			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty, tc.gitSetup)
+			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.gitSetup)
 			configureState()
 			gwHitsBefore := h.gatewayHits.Load()
 			gwRes := runCapturedSubprocess(t, twinPath, gwEnv(tc.extraEnv...), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
@@ -4320,7 +4314,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	// GH_PROMPT_DISABLED does not change behaviour, so it stays gateway-routed
 	// without invoking PATH/gh.
 	t.Run("controlling_pty_prompt_disabled_non_prompting", func(t *testing.T) {
-		resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", false, false, nil)
+		resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", false, nil)
 		st.mu.Lock()
 		st.prMode = "populated"
 		st.runsMode = "populated"
@@ -4475,11 +4469,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.resetCounters()
 				}
 
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
 				oCode, oOut, oErr := runOnPTY(twinPath, oracleEnv(tc.extraEnv...), ghOracle, tc.args...)
 
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
 				gCode, gOut, gErr := runOnPTY(twinPath, gwEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 
@@ -4554,9 +4548,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.mu.Unlock()
 
 				extra := []string{"TERM=xterm-256color", "GLAMOUR_STYLE=dark"}
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				oCode, oOut, oErr := runOnPTY(twinPath, oracleEnv(extra...), ghOracle, tc.args...)
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				gCode, gOut, gErr := runOnPTY(twinPath, gwWithOracleEnv(extra...), gwBin, append([]string{"gh"}, tc.args...)...)
 				if oCode != 0 || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
 					t.Fatalf("color PTY passthrough mismatch (%s): gw=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
@@ -4756,7 +4750,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					if tc.remoteURL != "" {
 						remURL = tc.remoteURL
 					}
-					resetTwinWorkspace(remName, remURL, true, false, tc.gitSetup)
+					resetTwinWorkspace(remName, remURL, true, tc.gitSetup)
 					st.mu.Lock()
 					st.prMode = "populated"
 					st.issueMode = "populated"
@@ -4809,7 +4803,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					if tc.remoteURL != "" {
 						remURL = tc.remoteURL
 					}
-					resetTwinWorkspace("origin", remURL, true, false, nil)
+					resetTwinWorkspace("origin", remURL, true, nil)
 					st.resetCounters()
 					hitsBefore := h.gatewayHits.Load()
 					gRes := runCapturedSubprocess(t, twinPath, gwWithOracleEnv(tc.extraEnv...), nil, gwBin, append([]string{"gh"}, tc.args...)...)
@@ -4922,7 +4916,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			for _, tc := range nativePipeCases {
 				t.Run(tc.name, func(t *testing.T) {
-					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 					st.mu.Lock()
 					st.prMode = "populated"
 					st.issueMode = "populated"
@@ -4989,7 +4983,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "prompt_disabled_pty_run_view", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"run", "view"}, wantCode: 1},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 					st.mu.Lock()
 					st.prMode = "populated"
 					if tc.prMode != "" {
@@ -5017,7 +5011,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			// Independently attached descriptors: terminal stdin + piped stdout,
 			// with and without GH_FORCE_TTY=80, on `run view` (omitted ID).
 			t.Run("independent_tty_stdin_piped_stdout_run_view", func(t *testing.T) {
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
+				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				st.mu.Lock()
 				st.runsMode = "empty" // empty runs list makes gh's picker return immediately without waiting for keypress
 				st.mu.Unlock()

@@ -27,9 +27,8 @@ When `GW_DIR` is unset, `gw` walks upward from the working directory to find
 `.gw` (stopping at `GW_CEILING_DIRECTORIES`) and creates `.gw` in the current
 directory on `gw init`. `gw` does not write `.gitignore` files or check Git
 tracking, so state stored in a workspace `.gw` is not protected from being
-committed, and it shows up as untracked in `git status` and in the uncommitted
-changes warning of `gw gh pr create`. Sandboxed or shared setups should set
-`GW_DIR` to a private directory outside the workspace.
+committed, and it shows up as untracked in `git status`. Sandboxed or shared
+setups should set `GW_DIR` to a private directory outside the workspace.
 
 On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by
