@@ -44,11 +44,11 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 	}
 	if in.NameOnly {
 		type diffFiles struct {
-			ID           string
-			Number       int
-			HeadRefOID   string
-			BaseRefOID   string
-			ChangedFiles *int
+			ID           string                      `json:"id"`
+			Number       int                         `json:"number"`
+			HeadRefOID   string                      `json:"headRefOid"`
+			BaseRefOID   string                      `json:"baseRefOid"`
+			ChangedFiles *int                        `json:"changedFiles"`
 			Files        graphConnection[api.PRFile] `json:"filesPage"`
 		}
 		first, err := viewGraph[diffFiles](r, "id number headRefOid baseRefOid changedFiles "+connectionSelection("filesPage", fileSelection, ""), "")
@@ -139,7 +139,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 			Empty      *bool       `json:"isEmpty"`
 			Stars      *int        `json:"stargazerCount"`
 			Forks      *int        `json:"forkCount"`
-		}
+		} `json:"repository"`
 	}
 	vars := map[string]any{"owner": r.owner, "repo": r.repo}
 	if err := s.graphQL(ctx, r.auth, r.tool, r.owner, r.repo, query, vars, &response); err != nil {

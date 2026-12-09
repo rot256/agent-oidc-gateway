@@ -1,6 +1,10 @@
 package githubapi
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+)
 
 type PRListInput struct {
 	Repo     string   `json:"repo"`
@@ -40,7 +44,7 @@ func (r PRListResult) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(struct {
+	return strictjson.Marshal(struct {
 		PullRequests []map[string]json.RawMessage `json:"pull_requests"`
 		TotalCount   int                          `json:"total_count,omitempty"`
 	}{rows, r.TotalCount})
@@ -57,7 +61,7 @@ func (r IssueListResult) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(struct {
+	return strictjson.Marshal(struct {
 		Issues     []map[string]json.RawMessage `json:"issues"`
 		TotalCount int                          `json:"total_count,omitempty"`
 	}{rows, r.TotalCount})
@@ -67,12 +71,12 @@ func (r IssueListResult) MarshalJSON() ([]byte, error) {
 func projectListRows[T any](items []T, fields []string) ([]map[string]json.RawMessage, error) {
 	out := make([]map[string]json.RawMessage, 0, len(items))
 	for _, item := range items {
-		body, err := json.Marshal(item)
+		body, err := strictjson.Marshal(item)
 		if err != nil {
 			return nil, err
 		}
 		var values map[string]json.RawMessage
-		if err := json.Unmarshal(body, &values); err != nil {
+		if err := strictjson.Unmarshal(body, &values); err != nil {
 			return nil, err
 		}
 		if len(fields) != 0 {

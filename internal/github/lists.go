@@ -13,6 +13,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 var (
@@ -84,11 +85,11 @@ func (r *repoIdentity) matches(id int64, slug string) bool {
 
 type listItem struct {
 	viewQuery
-	Repository *repoIdentity
+	Repository *repoIdentity `json:"repository"`
 
-	FilePage   graphConnection[api.PRFile]
-	CommitPage graphConnection[listCommit]
-	LatestPage graphConnection[api.Review]
+	FilePage   graphConnection[api.PRFile] `json:"filePage"`
+	CommitPage graphConnection[listCommit] `json:"commitPage"`
+	LatestPage graphConnection[api.Review] `json:"latestPage"`
 
 	files         []api.PRFile
 	commits       []api.PRCommit
@@ -99,7 +100,7 @@ type listCommit struct {
 	Commit struct {
 		api.PRCommit
 		Authors graphConnection[api.CommitAuthor] `json:"authors"`
-	}
+	} `json:"commit"`
 }
 
 func (f listFilters) policyFilters() githubpolicy.ListFilters {
@@ -178,8 +179,8 @@ func (r *viewReader) milestoneTitle(number int) (string, error) {
 	var out struct {
 		Repository *struct {
 			repoIdentity
-			Milestone *api.Milestone
-		}
+			Milestone *api.Milestone `json:"milestone"`
+		} `json:"repository"`
 	}
 	vars := map[string]any{"owner": r.owner, "repo": r.repo, "number": number}
 	if err := r.graph(query, vars, &out); err != nil {
@@ -287,10 +288,10 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 		var response struct {
 			Repository *struct {
 				repoIdentity
-				HasIssuesEnabled *bool
-				List             graphConnection[listItem]
-			}
-			Search graphConnection[listItem]
+				HasIssuesEnabled *bool                     `json:"hasIssuesEnabled"`
+				List             graphConnection[listItem] `json:"list"`
+			} `json:"repository"`
+			Search graphConnection[listItem] `json:"search"`
 		}
 		if err := r.graph(query, vars, &response); err != nil {
 			return nil, 0, err
@@ -516,7 +517,7 @@ func (row *listItem) finishProjection(fields map[string]bool) error {
 		out.Body = *row.Body
 	}
 	if fields["reactionGroups"] {
-		if err := json.Unmarshal(row.Reactions, &out.ReactionGroups); err != nil {
+		if err := strictjson.Unmarshal(row.Reactions, &out.ReactionGroups); err != nil {
 			return ErrUpstream
 		}
 	}

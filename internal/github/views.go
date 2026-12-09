@@ -14,6 +14,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const (
@@ -175,7 +176,7 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 }
 
 func (r *viewReader) countBytes(items any) error {
-	body, err := json.Marshal(items)
+	body, err := strictjson.Marshal(items)
 	if err != nil {
 		return err
 	}
@@ -250,10 +251,10 @@ func itemPages[T any](r *viewReader, page graphConnection[T], selection string, 
 
 func itemRevisionPages[T any](r *viewReader, page graphConnection[T], selection string, key func(T) string, head, base string) ([]T, error) {
 	type response struct {
-		ID         string
-		HeadRefOID string
-		BaseRefOID string
-		Page       graphConnection[T]
+		ID         string             `json:"id"`
+		HeadRefOID string             `json:"headRefOid"`
+		BaseRefOID string             `json:"baseRefOid"`
+		Page       graphConnection[T] `json:"page"`
 	}
 	fields := "id " + connectionSelection("page", selection, "cursor")
 	if head != "" {
@@ -444,7 +445,7 @@ func (out *viewQuery) finishItem(number int, pr bool) error {
 		len(out.Reactions) == 0 || out.CommentPage.Total == nil || *out.CommentPage.Total < 0 {
 		return ErrUpstream
 	}
-	if err := json.Unmarshal(out.Reactions, &out.ReactionGroups); err != nil {
+	if err := strictjson.Unmarshal(out.Reactions, &out.ReactionGroups); err != nil {
 		return ErrUpstream
 	}
 	for _, reaction := range out.ReactionGroups {

@@ -2,7 +2,6 @@ package githubpolicy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,11 +13,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 // ErrRepoNotFound marks a repository that does not match the requested name.
 var ErrRepoNotFound = errors.New("repository does not match the requested name")
+
+// ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
+var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
 
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
@@ -113,8 +116,11 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 			FullName      string `json:"full_name"`
 			DefaultBranch string `json:"default_branch"`
 		}
-		if err := json.Unmarshal(raw, &result); err != nil || result.ID <= 0 {
-			return RepoIdentity{}, errors.New("GitHub response lacks a repository ID")
+		if err := strictjson.Unmarshal(raw, &result); err != nil {
+			return RepoIdentity{}, fmt.Errorf("%w: %w", ErrInvalidRepoResponse, err)
+		}
+		if result.ID <= 0 {
+			return RepoIdentity{}, fmt.Errorf("%w: GitHub response lacks a repository ID", ErrInvalidRepoResponse)
 		}
 		if result.FullName != slug {
 			return RepoIdentity{}, ErrRepoNotFound

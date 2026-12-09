@@ -2,6 +2,7 @@ package githubpolicy
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -80,6 +81,33 @@ func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
 			logged := strings.Contains(logBuf.String(), "github_invalid_default_branch")
 			if logged != tc.wantWarn {
 				t.Fatalf("github_invalid_default_branch logged = %v, want %v (%s)", logged, tc.wantWarn, logBuf.String())
+			}
+		})
+	}
+}
+
+func TestRepoIdentityResolverRejectsMalformedUTF8AndSurrogates(t *testing.T) {
+	const token = "fixture-token"
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "raw_invalid_utf8", body: "{\"id\":123,\"full_name\":\"Acme/Widgets\",\"default_branch\":\"main\xff\"}"},
+		{name: "unpaired_surrogate", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"\ud800"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer fake.Close()
+			resolve := newRepoIdentityResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, nil)
+			_, err := resolve(t.Context(), "Acme/Widgets")
+			if !errors.Is(err, ErrInvalidRepoResponse) {
+				t.Fatalf("resolve(%s) = %v, want ErrInvalidRepoResponse", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("resolve(%s) = %v, want *jsontext.SyntacticError", tc.name, err)
 			}
 		})
 	}

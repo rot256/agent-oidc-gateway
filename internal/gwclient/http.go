@@ -3,8 +3,9 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 func postEnroll(ctx context.Context, client *http.Client, origin, bearerToken string, reqBody enrollproto.EnrollRequest) (enrollproto.EnrollResponse, error) {
@@ -45,6 +47,9 @@ func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken st
 }
 
 const maxParsedRetryAfterSeconds = 365 * 24 * 3600
+
+// ErrInvalidResponse indicates a malformed or non-UTF-8 gateway JSON response.
+var ErrInvalidResponse = errors.New("malformed gateway JSON response")
 
 var errResponseTooLarge = errors.New("gateway response exceeds maximum size")
 
@@ -101,8 +106,12 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		case rawJSONBody:
 			bodyReader = bytes.NewReader(v)
 		default:
-			payload, err := json.Marshal(reqBody)
+			payload, err := strictjson.Marshal(reqBody)
 			if err != nil {
+				var synErr *jsontext.SyntacticError
+				if errors.As(err, &synErr) {
+					return fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
+				}
 				return wrapTransportError("could not encode gateway request", err)
 			}
 			bodyReader = bytes.NewReader(payload)
@@ -134,18 +143,13 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("malformed gateway JSON response")
+		return ErrInvalidResponse
 	}
-	// Do not call dec.DisallowUnknownFields() on server responses so additive
-	// fields in newer gateway releases remain forward-compatible with installed
-	// gw binaries.
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	if err := dec.Decode(dst); err != nil {
-		return errors.New("malformed gateway JSON response")
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return errors.New("gateway response contains unexpected trailing data")
+	// Do not pass RejectUnknownMembers on server responses so additive fields
+	// in newer gateway releases remain forward-compatible with installed gw
+	// binaries.
+	if err := strictjson.Unmarshal(trimmed, dst); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidResponse, err)
 	}
 	return nil
 }
@@ -201,7 +205,7 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		}
 	}
 	var env apiErrorEnvelope
-	if json.Unmarshal(body, &env) == nil {
+	if strictjson.Unmarshal(body, &env) == nil {
 		if env.Error.Code != "" {
 			apiErr.Code = env.Error.Code
 		}
@@ -212,7 +216,7 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
 		if apiErr.Code == "aws_target_required" || apiErr.Code == "aws_policy_too_large" {
-			_ = json.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
+			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}
 	}

@@ -2,12 +2,12 @@ package credservice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 // AgentOperation runs a registered typed POST after mTLS identity admission.
@@ -70,7 +70,7 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 		if err != nil {
 			return respondError(err)
 		}
-		body, err := json.Marshal(out)
+		body, err := strictjson.Marshal(out)
 		if err != nil {
 			return respondError(err)
 		}

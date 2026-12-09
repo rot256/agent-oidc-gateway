@@ -39,16 +39,21 @@ func (s *Service) createLabeledIssue(ctx context.Context, auth *credservice.Auth
 	var result struct {
 		CreateIssue struct {
 			Issue *struct {
-				Number                         int
-				Title, State, StateReason, URL string
-				Repository                     struct {
+				Number      int    `json:"number"`
+				Title       string `json:"title"`
+				State       string `json:"state"`
+				StateReason string `json:"stateReason"`
+				URL         string `json:"url"`
+				Repository  struct {
 					ID json.Number `json:"databaseId"`
-				}
+				} `json:"repository"`
 				Labels struct {
-					Nodes []struct{ ID string }
-				}
-			}
-		}
+					Nodes []struct {
+						ID string `json:"id"`
+					} `json:"nodes"`
+				} `json:"labels"`
+			} `json:"issue"`
+		} `json:"createIssue"`
 	}
 	vars := map[string]any{"input": map[string]any{"repositoryId": id, "title": in.Title, "body": in.Body, "labelIds": ids}}
 	if err := s.graphQL(ctx, auth, tool, owner, repo, mutation, vars, &result); err != nil {
@@ -84,10 +89,15 @@ func (s *Service) issueLabelIDs(ctx context.Context, auth *credservice.Authoriza
 	for page := 1; page <= maxCollectionPages; page++ {
 		var out struct {
 			Repository *struct {
-				ID, NameWithOwner, ViewerPermission string
-				DatabaseID                          json.Number
-				Labels                              graphConnection[struct{ ID, Name string }]
-			}
+				ID               string      `json:"id"`
+				NameWithOwner    string      `json:"nameWithOwner"`
+				ViewerPermission string      `json:"viewerPermission"`
+				DatabaseID       json.Number `json:"databaseId"`
+				Labels           graphConnection[struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				}] `json:"labels"`
+			} `json:"repository"`
 		}
 		vars := map[string]any{"owner": owner, "repo": repo, "cursor": cursor}
 		if err := s.graphQL(ctx, auth, "issue_create", owner, repo, query, vars, &out); err != nil {

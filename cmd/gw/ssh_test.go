@@ -561,7 +561,11 @@ func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort in
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res)
+			_ = json.NewEncoder(w).Encode(gwclient.SSHCertificate{
+				Certificate: res.Certificate,
+				ValidAfter:  res.ValidAfter,
+				ValidBefore: res.ValidBefore,
+			})
 		default:
 			http.NotFound(w, r)
 		}

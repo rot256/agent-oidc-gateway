@@ -3,9 +3,7 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 var (
@@ -173,9 +172,10 @@ func FormatGitHubAPIError(err error) string {
 // that the exact encoded wire payload (including JSON escaping such as \u003c)
 // fits within githubapi.MaxRequestBytes (256 KiB).
 func EncodeGitHubRequest(in any) ([]byte, error) {
-	payload, err := jsonv2.Marshal(in, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
+	payload, err := strictjson.Marshal(in)
 	if err != nil {
-		if _, okErr := jsonv2.Marshal(in, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(true)); okErr == nil {
+		var synErr *jsontext.SyntacticError
+		if errors.As(err, &synErr) {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
 		}
 		return nil, fmt.Errorf("encode GitHub request: %w", err)

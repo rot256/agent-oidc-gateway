@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const checkContexts = `contexts { nodes { __typename
@@ -50,7 +51,7 @@ func (c headChecks) page(head string) (*graphConnection[viewCheck], error) {
 	var rollup *struct {
 		Page graphConnection[viewCheck] `json:"page"`
 	}
-	if err := json.Unmarshal(c.Nodes[0].Commit.Rollup, &rollup); err != nil {
+	if err := strictjson.Unmarshal(c.Nodes[0].Commit.Rollup, &rollup); err != nil {
 		return nil, ErrUpstream
 	}
 	if rollup == nil {

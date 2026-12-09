@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -1628,4 +1629,138 @@ func TestBranchNamesPreservedByteForByte(t *testing.T) {
 			t.Fatalf("expected 0 merges, got %d", merges.Load())
 		}
 	})
+}
+
+func TestGitHubResponsesRejectInvalidUTF8AndUnpairedSurrogates(t *testing.T) {
+	const sha1 = "1111111111111111111111111111111111111111"
+
+	cases := []struct {
+		name      string
+		rawBranch string
+	}{
+		{name: "raw_invalid_utf8", rawBranch: "main\xff"},
+		{name: "unpaired_surrogate", rawBranch: `\ud800`},
+	}
+
+	for _, tc := range cases {
+		t.Run("pr_create_default_branch_"+tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Instance:  "test-gw",
+				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				CredentialGroups: map[string][]string{
+					"all-github": {"github:* *", "github:contents:write *@*"},
+				},
+				Access: map[string]*config.AccessEntry{
+					"all-github": {Principals: []string{"user:alice"}},
+				},
+				GitHub: githubpolicy.GitHubConfig{
+					Token: secret.New(liveGitHubToken),
+				},
+			}
+			mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				return 1001, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			id := enrollGitHub(t, mgr)
+			grantLive(t, mgr, id, [2]string{"github:pull-requests:write", "acme/widgets"})
+
+			var writes atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repositories/1001":
+					_, _ = w.Write([]byte(`{"id":1001,"full_name":"acme/widgets","default_branch":"` + tc.rawBranch + `"}`))
+				case "POST /repositories/1001/pulls":
+					writes.Add(1)
+					http.Error(w, "unexpected write", http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+			_, err = svc.PRCreate(context.Background(), PRCreateInput{
+				Identity: id,
+				Repo:     "acme/widgets",
+				Title:    "Strict JSON PR",
+				Head:     "feature/work",
+			})
+			if !errors.Is(err, ErrUpstream) {
+				t.Fatalf("PRCreate(%s) = %v, want ErrUpstream", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("PRCreate(%s) = %v, want *jsontext.SyntacticError", tc.name, err)
+			}
+			if writes.Load() != 0 {
+				t.Fatalf("expected 0 API writes, got %d", writes.Load())
+			}
+		})
+
+		t.Run("pr_merge_baseRefName_"+tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Instance:  "test-gw",
+				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				CredentialGroups: map[string][]string{
+					"all-github": {"github:* *", "github:contents:write *@*"},
+				},
+				Access: map[string]*config.AccessEntry{
+					"all-github": {Principals: []string{"user:alice"}},
+				},
+				GitHub: githubpolicy.GitHubConfig{
+					Token: secret.New(liveGitHubToken),
+				},
+			}
+			mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				return 1001, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			id := enrollGitHub(t, mgr)
+			grantLive(t, mgr, id,
+				[2]string{"github:pull-requests:write", "acme/widgets"},
+				[2]string{"github:contents:write", "acme/widgets@*"},
+			)
+
+			var writes atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "POST /graphql":
+					_, _ = w.Write([]byte(`{"data":{"repository":{"databaseId":"1001","nameWithOwner":"acme/widgets","item":{"number":42,"baseRefName":"` + tc.rawBranch + `","headRefName":"feature/work","headRefOid":"` + sha1 + `","isInMergeQueue":false,"isMergeQueueEnabled":false,"baseRepository":{"databaseId":"1001"},"headRepository":{"databaseId":"1001"}}}}}`))
+				case "PUT /repositories/1001/pulls/42/merge":
+					writes.Add(1)
+					http.Error(w, "unexpected write", http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+			_, err = svc.PRMerge(context.Background(), PRMergeInput{
+				Identity:        id,
+				Repo:            "acme/widgets",
+				Number:          42,
+				Method:          "squash",
+				ExpectedHeadSHA: sha1,
+			})
+			if !errors.Is(err, ErrUpstream) {
+				t.Fatalf("PRMerge(%s) = %v, want ErrUpstream", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("PRMerge(%s) = %v, want *jsontext.SyntacticError", tc.name, err)
+			}
+			if writes.Load() != 0 {
+				t.Fatalf("expected 0 API writes, got %d", writes.Load())
+			}
+		})
+	}
 }

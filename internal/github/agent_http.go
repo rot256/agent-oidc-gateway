@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 // AgentOperations is the gateway's exact GitHub route allowlist. Identity is
@@ -165,7 +166,7 @@ func agentOperation[I, O any](permission, invalid string, target func(I) string,
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(out)
+		raw, err := strictjson.Marshal(out)
 		if err != nil {
 			return nil, err
 		}

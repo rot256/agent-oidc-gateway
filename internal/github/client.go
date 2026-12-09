@@ -3,9 +3,7 @@ package github
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -418,9 +417,10 @@ func (s *Service) doAPI(
 
 	var bodyReader io.Reader
 	if reqBody != nil {
-		b, err := jsonv2.Marshal(reqBody, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
+		b, err := strictjson.Marshal(reqBody)
 		if err != nil {
-			if _, okErr := jsonv2.Marshal(reqBody, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(true)); okErr == nil {
+			var synErr *jsontext.SyntacticError
+			if errors.As(err, &synErr) {
 				return 0, fmt.Errorf("%w: request contains invalid UTF-8: %w", ErrInvalidInput, err)
 			}
 			return 0, fmt.Errorf("marshal request: %w", err)
@@ -535,8 +535,8 @@ func (s *Service) doAPI(
 	if raw, ok := respOut.(*rawAPIResponse); ok {
 		*raw = rawBody
 	} else if respOut != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(rawBody)) > 0 {
-		if err := json.Unmarshal(rawBody, respOut); err != nil {
-			return resp.StatusCode, fmt.Errorf("%w: decode response", ErrUpstream)
+		if err := strictjson.Unmarshal(rawBody, respOut); err != nil {
+			return resp.StatusCode, fmt.Errorf("%w: decode response: %w", ErrUpstream, err)
 		}
 	}
 	if more != nil {
@@ -557,7 +557,7 @@ func parseGitHubAPIError(statusCode int, body []byte) error {
 		Message string `json:"message"`
 	}
 	msg := ""
-	if err := json.Unmarshal(body, &parsed); err == nil {
+	if err := strictjson.Unmarshal(body, &parsed); err == nil {
 		msg = strings.TrimSpace(parsed.Message)
 	}
 	if len(msg) > 256 {

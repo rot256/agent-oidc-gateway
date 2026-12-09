@@ -26,7 +26,7 @@ func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.
 		seenArtifacts := make(map[int64]bool)
 		for page := 1; ; page++ {
 			var payload struct {
-				Artifacts []api.CIArtifact
+				Artifacts []api.CIArtifact `json:"artifacts"`
 			}
 			more, err := r.runDetailPage(artifactPath, page, &budget, &payload)
 			if err != nil {

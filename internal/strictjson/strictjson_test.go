@@ -1,0 +1,93 @@
+package strictjson
+
+import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"testing"
+)
+
+func TestMarshalRejectsInvalidUTF8WithSyntacticError(t *testing.T) {
+	cases := []struct {
+		name string
+		in   any
+	}{
+		{name: "struct_string", in: struct {
+			Branch string `json:"branch"`
+		}{Branch: "main\xff"}},
+		{name: "slice_string", in: []string{"ok", "bad\xfe"}},
+		{name: "map_key", in: map[string]string{"bad\xff": "val"}},
+		{name: "map_value", in: map[string]string{"k": "bad\xff"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Marshal(tc.in)
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("Marshal(%s) err = %T (%v), want *jsontext.SyntacticError", tc.name, err, err)
+			}
+		})
+	}
+}
+
+func TestMarshalSemanticErrorIsNotSyntacticError(t *testing.T) {
+	_, err := Marshal(struct {
+		Ch chan int `json:"ch"`
+	}{Ch: make(chan int)})
+	var semErr *jsonv2.SemanticError
+	if !errors.As(err, &semErr) {
+		t.Fatalf("Marshal(chan) err = %T (%v), want *jsonv2.SemanticError", err, err)
+	}
+	var synErr *jsontext.SyntacticError
+	if errors.As(err, &synErr) {
+		t.Fatalf("Marshal(chan) unexpectedly matched *jsontext.SyntacticError: %v", err)
+	}
+}
+
+func TestUnmarshalRejectsInvalidUTF8AndUnpairedSurrogates(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "raw_invalid_utf8", raw: []byte("{\"branch\":\"main\xff\"}")},
+		{name: "unpaired_high_surrogate", raw: []byte(`{"branch":"\ud800"}`)},
+		{name: "unpaired_low_surrogate", raw: []byte(`{"branch":"\udc00"}`)},
+		{name: "surrogate_followed_by_ascii", raw: []byte(`{"branch":"\ud800a"}`)},
+		{name: "duplicate_key", raw: []byte(`{"branch":"a","branch":"b"}`)},
+		{name: "trailing_tokens", raw: []byte(`{"branch":"a"}{"branch":"b"}`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out struct {
+				Branch string `json:"branch"`
+			}
+			err := Unmarshal(tc.raw, &out)
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("Unmarshal(%s) err = %T (%v), want *jsontext.SyntacticError", tc.name, err, err)
+			}
+		})
+	}
+
+	// Valid surrogate pair still decodes cleanly.
+	var valid struct {
+		Branch string `json:"branch"`
+	}
+	if err := Unmarshal([]byte(`{"branch":"feat-\ud83d\ude80"}`), &valid); err != nil {
+		t.Fatalf("Unmarshal(valid surrogate pair) = %v", err)
+	}
+	if valid.Branch != "feat-🚀" {
+		t.Fatalf("Branch = %q, want %q", valid.Branch, "feat-🚀")
+	}
+}
+
+func TestUnmarshalAlwaysEnforcesStrictUTF8EvenIfCallerOverrides(t *testing.T) {
+	var out struct {
+		Branch string `json:"branch"`
+	}
+	err := Unmarshal([]byte("{\"branch\":\"main\xff\"}"), &out, jsontext.AllowInvalidUTF8(true))
+	var synErr *jsontext.SyntacticError
+	if !errors.As(err, &synErr) {
+		t.Fatalf("Unmarshal with caller AllowInvalidUTF8(true) err = %v, want *jsontext.SyntacticError", err)
+	}
+}

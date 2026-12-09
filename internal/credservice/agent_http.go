@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -21,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const (
@@ -350,7 +350,7 @@ func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, max
 	}
 	trimmed := bytes.Trim(raw, " \t\n\r")
 	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
-		jsonv2.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
+		strictjson.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
 		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Send one JSON object with the fields documented for this route.", nil)
 	}
 	if rejectNull && hasExplicitJSONNull(trimmed) {
@@ -378,9 +378,17 @@ func hasExplicitJSONNull(raw []byte) bool {
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) int {
+	body, err := strictjson.Marshal(value)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"The gateway could not encode this response."}}` + "\n"))
+		return http.StatusInternalServerError
+	}
+	body = append(body, '\n')
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_, _ = w.Write(body)
 	return status
 }
 

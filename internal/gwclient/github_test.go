@@ -2,6 +2,8 @@ package gwclient
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -666,9 +668,24 @@ func TestEncodeGitHubRequestRejectsInvalidUTF8(t *testing.T) {
 		{"repo_view_branch", githubapi.RepoViewInput{Repo: "Acme/widgets", IncludeReadme: true, Branch: raw}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if payload, err := EncodeGitHubRequest(tc.in); !errors.Is(err, ErrInvalidUTF8) {
+			payload, err := EncodeGitHubRequest(tc.in)
+			if !errors.Is(err, ErrInvalidUTF8) {
 				t.Fatalf("EncodeGitHubRequest(%s) = (%q, %v), want ErrInvalidUTF8", tc.name, string(payload), err)
 			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("EncodeGitHubRequest(%s) = %v, want *jsontext.SyntacticError", tc.name, err)
+			}
 		})
+	}
+
+	// Non-UTF-8 encoding failures (e.g. unmarshalable channel) must not be classified as ErrInvalidUTF8.
+	_, err := EncodeGitHubRequest(struct{ Ch chan int }{Ch: make(chan int)})
+	if errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("EncodeGitHubRequest(chan) unexpectedly matched ErrInvalidUTF8: %v", err)
+	}
+	var semErr *jsonv2.SemanticError
+	if !errors.As(err, &semErr) {
+		t.Fatalf("EncodeGitHubRequest(chan) = %v, want *jsonv2.SemanticError", err)
 	}
 }

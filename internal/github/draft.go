@@ -39,18 +39,20 @@ func (s *Service) setPRDraft(ctx context.Context, auth *credservice.Authorizatio
 	var response struct {
 		Change struct {
 			PullRequest *struct {
-				ID          string
-				Number      int
-				Title       string
-				URL         string
-				State       string
-				IsDraft     *bool
-				HeadRefName string
-				HeadRefOID  string
-				BaseRefName string
-				BaseRepo    *struct{ DatabaseID json.Number } `json:"baseRepository"`
-			}
-		}
+				ID          string `json:"id"`
+				Number      int    `json:"number"`
+				Title       string `json:"title"`
+				URL         string `json:"url"`
+				State       string `json:"state"`
+				IsDraft     *bool  `json:"isDraft"`
+				HeadRefName string `json:"headRefName"`
+				HeadRefOID  string `json:"headRefOid"`
+				BaseRefName string `json:"baseRefName"`
+				BaseRepo    *struct {
+					DatabaseID json.Number `json:"databaseId"`
+				} `json:"baseRepository"`
+			} `json:"pullRequest"`
+		} `json:"change"`
 	}
 	vars := map[string]any{"input": map[string]string{"pullRequestId": pr.NodeID}}
 	if err := s.graphQL(ctx, auth, "pr_edit", owner, repo, query, vars, &response); err != nil {
