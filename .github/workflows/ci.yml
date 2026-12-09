@@ -1,10 +1,10 @@
 name: CI
 
-# CI runs once per merge candidate: the stacked batch is pushed to a
-# land/* branch, and main is fast-forwarded to the tested commit.
+# CI runs on every merge to main and once per merge candidate (a stacked
+# batch pushed to a land/* branch). It does not run on PRs or dev branches.
 on:
   push:
-    branches: ['land/**']
+    branches: ['main', 'land/**']
   workflow_dispatch:
 
 permissions:
