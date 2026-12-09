@@ -112,7 +112,7 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 			return "", RepoRule{}, err
 		}
 		if tagPat, isTag := strings.CutPrefix(refPart, "tag:"); isTag {
-			if err := ValidateRuleRefPattern(tagPat); err != nil {
+			if err := ValidateRuleTagPattern(tagPat); err != nil {
 				return "", RepoRule{}, err
 			}
 			allowDelete, allowUpdate, err := parseWriteOptions(opts, true)
@@ -128,7 +128,7 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 			}
 			return formatRuleTarget(repoPat+"@tag:"+tagPat, rr), rr, nil
 		}
-		if err := ValidateRuleRefPattern(refPart); err != nil {
+		if err := ValidateRuleBranchPattern(refPart); err != nil {
 			return "", RepoRule{}, err
 		}
 		allowDelete, _, err := parseWriteOptions(opts, false)

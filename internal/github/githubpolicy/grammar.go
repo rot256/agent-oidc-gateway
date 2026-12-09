@@ -160,7 +160,11 @@ func ParseContentsWriteTarget(raw string) (grantval.Target, error) {
 			isTag = true
 			pattern = tagPat
 		}
-		if err := ValidateRefPattern(pattern); err != nil {
+		if isTag {
+			if err := ValidateTagPattern(pattern); err != nil {
+				return grantval.Target{}, err
+			}
+		} else if err := ValidateBranchPattern(pattern); err != nil {
 			return grantval.Target{}, err
 		}
 	}
@@ -211,36 +215,130 @@ func parseWriteOptions(opts []string, isTag bool) (allowDelete, allowUpdate bool
 	return allowDelete, allowUpdate, nil
 }
 
-// ValidateBranchName enforces git-check-ref-format --branch rules for an exact
-// Git branch or tag name (without a refs/heads/ or refs/tags/ prefix).
-func ValidateBranchName(b string) error {
-	if b == "" || len(b) > 255 || !utf8.ValidString(b) {
-		return fmt.Errorf("invalid branch name %q", b)
+// RefKind identifies whether a Git ref name or pattern refers to a branch or tag.
+type RefKind string
+
+const (
+	RefKindBranch RefKind = "branch"
+	RefKindTag    RefKind = "tag"
+)
+
+// RefNameReason classifies why a Git branch name, tag name, or ref pattern
+// failed validation.
+type RefNameReason string
+
+const (
+	RefNameEmpty              RefNameReason = "empty"
+	RefNameReserved           RefNameReason = "reserved"
+	RefNameLeadingSlash       RefNameReason = "leading_slash"
+	RefNameTrailingSlash      RefNameReason = "trailing_slash"
+	RefNameTrailingDot        RefNameReason = "trailing_dot"
+	RefNameDoubleSlash        RefNameReason = "double_slash"
+	RefNameDoubleDot          RefNameReason = "double_dot"
+	RefNameReflogSyntax       RefNameReason = "reflog_syntax"
+	RefNameControlByte        RefNameReason = "control_byte"
+	RefNameForbiddenChar      RefNameReason = "forbidden_char"
+	RefNameLeadingDotSegment  RefNameReason = "leading_dot_segment"
+	RefNameLockSuffix         RefNameReason = "lock_suffix"
+	RefNameInvalidWildcard    RefNameReason = "invalid_wildcard"
+	RefNameInvalidPlaceholder RefNameReason = "invalid_placeholder"
+)
+
+var (
+	// ErrInvalidRefName is unwrapped by all *RefNameError validation failures.
+	ErrInvalidRefName = errors.New("invalid ref name")
+	// ErrReservedBranchName is unwrapped by *RefNameError when a branch name is
+	// reserved by Git ("HEAD" or starting with "-").
+	ErrReservedBranchName = errors.New("reserved branch name")
+)
+
+// RefNameError describes a typed Git ref name or pattern validation failure.
+type RefNameError struct {
+	Kind   RefKind
+	Reason RefNameReason
+	Value  string
+}
+
+func (e *RefNameError) Error() string {
+	kind := e.Kind
+	if kind == "" {
+		kind = RefKindBranch
 	}
-	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {
-		return fmt.Errorf("reserved branch name %q", b)
+	if e.Reason == RefNameReserved {
+		return fmt.Sprintf("reserved %s name %q", kind, e.Value)
 	}
-	if strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
-		strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".") ||
-		strings.Contains(b, "//") || strings.Contains(b, "..") ||
-		strings.Contains(b, "@{") || b == "@" {
-		return fmt.Errorf("invalid branch name %q", b)
+	return fmt.Sprintf("invalid %s name %q (%s)", kind, e.Value, e.Reason)
+}
+
+func (e *RefNameError) Unwrap() []error {
+	if e.Reason == RefNameReserved {
+		return []error{ErrInvalidRefName, ErrReservedBranchName}
 	}
-	for _, r := range b {
-		if r <= 0x20 || r == 0x7f || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.IsSpace(r) {
-			return fmt.Errorf("invalid control/format character in branch %q", b)
+	return []error{ErrInvalidRefName}
+}
+
+func validateRefComponents(kind RefKind, name string) error {
+	if name == "" {
+		return &RefNameError{Kind: kind, Reason: RefNameEmpty, Value: name}
+	}
+	if name[0] == '/' {
+		return &RefNameError{Kind: kind, Reason: RefNameLeadingSlash, Value: name}
+	}
+	if name[len(name)-1] == '/' {
+		return &RefNameError{Kind: kind, Reason: RefNameTrailingSlash, Value: name}
+	}
+	if name[len(name)-1] == '.' {
+		return &RefNameError{Kind: kind, Reason: RefNameTrailingDot, Value: name}
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c == 0x7f {
+			return &RefNameError{Kind: kind, Reason: RefNameControlByte, Value: name}
 		}
-		if strings.ContainsRune("~^:?*[\\", r) {
-			return fmt.Errorf("invalid character %q in branch %q", r, b)
+		switch c {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return &RefNameError{Kind: kind, Reason: RefNameForbiddenChar, Value: name}
+		case '/':
+			if i+1 < len(name) && name[i+1] == '/' {
+				return &RefNameError{Kind: kind, Reason: RefNameDoubleSlash, Value: name}
+			}
+		case '.':
+			if i+1 < len(name) && name[i+1] == '.' {
+				return &RefNameError{Kind: kind, Reason: RefNameDoubleDot, Value: name}
+			}
+		case '@':
+			if i+1 < len(name) && name[i+1] == '{' {
+				return &RefNameError{Kind: kind, Reason: RefNameReflogSyntax, Value: name}
+			}
 		}
 	}
-	for seg := range strings.SplitSeq(b, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
-			return fmt.Errorf("invalid branch segment %q in %q", seg, b)
+	for seg := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return &RefNameError{Kind: kind, Reason: RefNameLeadingDotSegment, Value: name}
+		}
+		if strings.HasSuffix(seg, ".lock") {
+			return &RefNameError{Kind: kind, Reason: RefNameLockSuffix, Value: name}
 		}
 	}
 	return nil
+}
+
+// ValidateTagName enforces `git check-ref-format refs/tags/<tag>` rules for an
+// exact Git tag name (without the refs/tags/ prefix).
+func ValidateTagName(tag string) error {
+	return validateRefComponents(RefKindTag, tag)
+}
+
+// ValidateBranchName enforces `git check-ref-format --branch <branch>` rules
+// for an exact Git branch name (without the refs/heads/ prefix).
+func ValidateBranchName(b string) error {
+	if b == "" {
+		return &RefNameError{Kind: RefKindBranch, Reason: RefNameEmpty, Value: b}
+	}
+	if b == "HEAD" || b[0] == '-' {
+		return &RefNameError{Kind: RefKindBranch, Reason: RefNameReserved, Value: b}
+	}
+	return validateRefComponents(RefKindBranch, b)
 }
 
 // Covers reports whether a held GitHub grant pair covers req, including:

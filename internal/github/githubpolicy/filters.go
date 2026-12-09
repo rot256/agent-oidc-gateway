@@ -76,10 +76,10 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 	if len(states) == 0 || limit < 1 || limit > MaxListPageSize {
 		return nil, "", 0, false, errors.New("invalid list state or limit")
 	}
-	if f.Head != "" && ValidateBranchName(f.Head) != nil {
+	if f.Head != "" && (len(f.Head) > 256 || ValidateBranchName(f.Head) != nil) {
 		return nil, "", 0, false, errors.New("invalid head branch filter")
 	}
-	if f.Base != "" && ValidateBranchName(f.Base) != nil {
+	if f.Base != "" && (len(f.Base) > 256 || ValidateBranchName(f.Base) != nil) {
 		return nil, "", 0, false, errors.New("invalid base branch filter")
 	}
 	search, err = ScopedListSearch(slug, f, pr)

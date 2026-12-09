@@ -139,8 +139,6 @@ func TestValidateAgentBranchRef(t *testing.T) {
 		"refs/heads/agent/" + name + "/@{0}",
 		"refs/heads/agent/" + name + "/HEAD",
 		"refs/heads/agent/" + name + "/-foo",
-		"refs/heads/agent/" + name + "/refs/heads/main",
-		"refs/heads/agent/" + name + "/@",
 	}
 	for _, ref := range invalid {
 		if err := ValidateAgentBranchRef(prefix, ref); err == nil {
@@ -160,6 +158,8 @@ func TestValidateBranchRef(t *testing.T) {
 		{"refs/heads/main", "main"},
 		{"refs/heads/fix#42", "fix#42"},
 		{"refs/heads/release/a@b", "release/a@b"},
+		{"refs/heads/@", "@"},
+		{"refs/heads/refs/topic", "refs/topic"},
 		{"refs/heads/release/v1.0", "release/v1.0"},
 		{"refs/heads/agent/workspace/work", "agent/workspace/work"},
 	} {
@@ -196,6 +196,9 @@ func TestValidateTagRef(t *testing.T) {
 	}{
 		{"refs/tags/v1.0.0", "v1.0.0"},
 		{"refs/tags/v1#rc1", "v1#rc1"},
+		{"refs/tags/HEAD", "HEAD"},
+		{"refs/tags/-v1", "-v1"},
+		{"refs/tags/@", "@"},
 		{"refs/tags/release/2026-12", "release/2026-12"},
 	} {
 		got, err := ValidateTagRef(tc.ref)
@@ -206,7 +209,6 @@ func TestValidateTagRef(t *testing.T) {
 	for _, bad := range []string{
 		"refs/heads/main",
 		"refs/tags/",
-		"refs/tags/HEAD",
 		"refs/tags/a..b",
 		"refs/tags/.hidden",
 		"refs/tags/v1.lock",

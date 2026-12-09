@@ -92,7 +92,6 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"github:contents:write", "acme/infra@-x"},
 		{"github:contents:write", "acme/infra@--force"},
 		{"github:contents:write", "acme/infra@HEAD"},
-		{"github:contents:write", "acme/infra@refs/heads/main"},
 		{"github:contents:write", "acme/infra@*a"},
 		{"github:contents:write", "acme/infra@a*b"},
 		{"github:contents:write", "acme/infra@"},

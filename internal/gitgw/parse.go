@@ -187,13 +187,17 @@ func ValidateAgentBranchRef(branchPrefix agentpki.BranchPrefix, ref string) erro
 	return nil
 }
 
+// ErrDisallowedRefNamespace is returned when a pushed ref is outside the
+// allowed refs/heads/ and refs/tags/ namespaces.
+var ErrDisallowedRefNamespace = errors.New("ref is not under refs/heads/ or refs/tags/")
+
 // ValidateBranchRef enforces that ref is a valid `refs/heads/<branch>` ref name
 // and returns the branch name without the `refs/heads/` prefix. It rejects
 // tags, notes, HEAD, and malformed branch names.
 func ValidateBranchRef(ref string) (string, error) {
 	branch, ok := strings.CutPrefix(ref, "refs/heads/")
 	if !ok {
-		return "", fmt.Errorf("ref %q is not a branch under refs/heads/", ref)
+		return "", fmt.Errorf("%w: %q is not under refs/heads/", ErrDisallowedRefNamespace, ref)
 	}
 	if err := githubpolicy.ValidateBranchName(branch); err != nil {
 		return "", fmt.Errorf("invalid branch name in %q: %w", ref, err)

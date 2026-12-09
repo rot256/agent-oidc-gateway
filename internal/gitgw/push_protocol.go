@@ -522,9 +522,9 @@ func parsePushCapabilities(raw string) (pushCapabilities, error) {
 func ValidateTagRef(ref string) (string, error) {
 	tag, ok := strings.CutPrefix(ref, "refs/tags/")
 	if !ok {
-		return "", fmt.Errorf("ref %q is not a tag under refs/tags/", ref)
+		return "", fmt.Errorf("%w: %q is not under refs/tags/", ErrDisallowedRefNamespace, ref)
 	}
-	if err := githubpolicy.ValidateBranchName(tag); err != nil {
+	if err := githubpolicy.ValidateTagName(tag); err != nil {
 		return "", fmt.Errorf("invalid tag name in %q: %w", ref, err)
 	}
 	return tag, nil
@@ -535,6 +535,7 @@ type pushRefDecision struct {
 	Allowed bool
 	Reason  string
 	Message string
+	Err     error
 }
 
 // evaluatePushCommandList checks each ref update lazily from cmds.RawBytes
@@ -618,12 +619,13 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 	decisions = make([]pushRefDecision, len(updates))
 	allAllowed = true
 
-	deny := func(i int, ref, reason, msg string) {
+	deny := func(i int, ref, reason, msg string, err error) {
 		decisions[i] = pushRefDecision{
 			Ref:     ref,
 			Allowed: false,
 			Reason:  reason,
 			Message: msg,
+			Err:     err,
 		}
 		if allAllowed {
 			firstReason = reason
@@ -636,7 +638,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/heads/"):
 			branch, err := ValidateBranchRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
+				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -649,7 +651,7 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 		case strings.HasPrefix(u.Ref, "refs/tags/"):
 			tag, err := ValidateTagRef(u.Ref)
 			if err != nil {
-				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
+				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error(), err)
 				continue
 			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
@@ -661,7 +663,8 @@ func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decision
 			})
 
 		default:
-			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", u.Ref))
+			err := fmt.Errorf("ref %q is not under refs/heads/ or refs/tags/: %w", u.Ref, ErrDisallowedRefNamespace)
+			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", u.Ref), err)
 		}
 	}
 

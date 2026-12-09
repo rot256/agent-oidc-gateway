@@ -1,6 +1,7 @@
 package gitgw
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -320,17 +322,17 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	}
 	beforeLog := len(e.upstreamPushLog())
 
-	badBranches := []string{"HEAD", "-foo", "refs/heads/main", "@"}
+	badBranches := []string{"HEAD", "-foo", "a..b", "foo.lock"}
 	for _, bad := range badBranches {
 		badRef := "refs/heads/" + bad
 		if out, err := e.push(req.SessionID, oid, badRef); err == nil {
 			t.Fatalf("push to %q unexpectedly succeeded:\n%s", badRef, out)
 		}
-		_, _, reason, ok := evaluatePushUpdates(
+		_, decisions, reason, ok := evaluatePushUpdates(
 			[]RefUpdate{{OldOID: zeroOID, NewOID: oid, Ref: badRef}},
 		)
-		if ok || reason != "disallowed_ref" {
-			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q), want false/disallowed_ref", badRef, ok, reason)
+		if ok || reason != "disallowed_ref" || len(decisions) != 1 || !errors.Is(decisions[0].Err, githubpolicy.ErrInvalidRefName) {
+			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q, decisions=%+v), want false/disallowed_ref with ErrInvalidRefName", badRef, ok, reason, decisions)
 		}
 	}
 	if got := len(e.upstreamPushLog()); got != beforeLog {

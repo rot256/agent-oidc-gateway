@@ -1,76 +1,89 @@
 package githubpolicy
 
 import (
-	"fmt"
+	"errors"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // AgentPlaceholder is the template token in GitHub credential group rules that
 // expands to the requesting agent's bare allocated name.
 const AgentPlaceholder = "{agent}"
 
-// ValidateRefPattern validates an exact Git branch or tag name, or a prefix
-// pattern ending in a single trailing '*'.
-func ValidateRefPattern(pattern string) error {
-	if pattern == "" || len(pattern) > 255 || !utf8.ValidString(pattern) {
-		return fmt.Errorf("invalid ref pattern %q", pattern)
+func validateRefName(kind RefKind, name string) error {
+	if kind == RefKindTag {
+		return ValidateTagName(name)
+	}
+	return ValidateBranchName(name)
+}
+
+func validateRefPattern(kind RefKind, pattern string) error {
+	if pattern == "" {
+		return &RefNameError{Kind: kind, Reason: RefNameEmpty, Value: pattern}
 	}
 	if pattern == "*" {
 		return nil
 	}
 	prefix, hasStar := strings.CutSuffix(pattern, "*")
 	if !hasStar {
-		return ValidateBranchName(pattern)
+		return validateRefName(kind, pattern)
 	}
 	if strings.Contains(prefix, "*") {
-		return fmt.Errorf("invalid ref pattern %q: wildcard '*' is only allowed at the end", pattern)
+		return &RefNameError{Kind: kind, Reason: RefNameInvalidWildcard, Value: pattern}
 	}
-	if strings.HasPrefix(prefix, "-") || strings.HasPrefix(prefix, "refs/") ||
-		strings.HasPrefix(prefix, "/") || strings.HasPrefix(prefix, ".") ||
-		strings.Contains(prefix, "//") || strings.Contains(prefix, "..") ||
-		strings.Contains(prefix, "@{") || prefix == "@" {
-		return fmt.Errorf("invalid ref pattern %q", pattern)
-	}
-	for _, r := range prefix {
-		if r <= 0x20 || r == 0x7f || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.IsSpace(r) {
-			return fmt.Errorf("invalid control/format character in ref pattern %q", pattern)
+	// A prefix pattern ending in '*' can match a valid Git ref name iff
+	// prefix + "x" is a valid ref name of the same kind.
+	if err := validateRefName(kind, prefix+"x"); err != nil {
+		var refErr *RefNameError
+		if errors.As(err, &refErr) {
+			return &RefNameError{Kind: kind, Reason: refErr.Reason, Value: pattern}
 		}
-		if strings.ContainsRune("~^:?*[\\", r) {
-			return fmt.Errorf("invalid character %q in ref pattern %q", r, pattern)
-		}
-	}
-	// Check completed path segments (everything before the last '/').
-	if slash := strings.LastIndexByte(prefix, '/'); slash >= 0 {
-		for seg := range strings.SplitSeq(prefix[:slash], "/") {
-			if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
-				return fmt.Errorf("invalid ref pattern segment %q in %q", seg, pattern)
-			}
-		}
-		// Partial trailing segment after the last '/' cannot start with '.'.
-		tail := prefix[slash+1:]
-		if strings.HasPrefix(tail, ".") {
-			return fmt.Errorf("invalid ref pattern segment %q in %q", tail, pattern)
-		}
+		return err
 	}
 	return nil
 }
 
-// ValidateRuleRefPattern validates a credential-group rule branch or tag
-// pattern, allowing the {agent} placeholder and an optional trailing '*'.
-func ValidateRuleRefPattern(pattern string) error {
-	if pattern == "" || len(pattern) > 255 {
-		return fmt.Errorf("invalid ref pattern %q", pattern)
+// ValidateBranchPattern validates an exact Git branch name or a prefix pattern
+// ending in a single trailing '*'.
+func ValidateBranchPattern(pattern string) error {
+	return validateRefPattern(RefKindBranch, pattern)
+}
+
+// ValidateTagPattern validates an exact Git tag name or a prefix pattern ending
+// in a single trailing '*'.
+func ValidateTagPattern(pattern string) error {
+	return validateRefPattern(RefKindTag, pattern)
+}
+
+func validateRuleRefPattern(kind RefKind, pattern string) error {
+	if pattern == "" {
+		return &RefNameError{Kind: kind, Reason: RefNameEmpty, Value: pattern}
 	}
 	// Substitute valid placeholder occurrences with a valid agent name, then
 	// reject any leftover '{' or '}' so typos like {agents} fail validation.
 	expanded := strings.ReplaceAll(pattern, AgentPlaceholder, "agent")
 	if strings.ContainsAny(expanded, "{}") {
-		return fmt.Errorf("invalid placeholder in ref pattern %q (only %s is supported)", pattern, AgentPlaceholder)
+		return &RefNameError{Kind: kind, Reason: RefNameInvalidPlaceholder, Value: pattern}
 	}
-	return ValidateRefPattern(expanded)
+	if err := validateRefPattern(kind, expanded); err != nil {
+		var refErr *RefNameError
+		if errors.As(err, &refErr) {
+			return &RefNameError{Kind: kind, Reason: refErr.Reason, Value: pattern}
+		}
+		return err
+	}
+	return nil
+}
+
+// ValidateRuleBranchPattern validates a credential-group rule branch pattern,
+// allowing the {agent} placeholder and an optional trailing '*'.
+func ValidateRuleBranchPattern(pattern string) error {
+	return validateRuleRefPattern(RefKindBranch, pattern)
+}
+
+// ValidateRuleTagPattern validates a credential-group rule tag pattern,
+// allowing the {agent} placeholder and an optional trailing '*'.
+func ValidateRuleTagPattern(pattern string) error {
+	return validateRuleRefPattern(RefKindTag, pattern)
 }
 
 // ExpandAgentPattern substitutes {agent} with agentName in pattern.

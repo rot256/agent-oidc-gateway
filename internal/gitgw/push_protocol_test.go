@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -378,12 +379,13 @@ func TestEvaluatePushUpdates(t *testing.T) {
 	newOID := strings.Repeat("2", 40)
 
 	cases := []struct {
-		name       string
-		updates    []RefUpdate
-		wantOK     bool
-		wantRefs   []grants.Target
-		wantReason string
-		wantSubstr string
+		name          string
+		updates       []RefUpdate
+		wantOK        bool
+		wantRefs      []grants.Target
+		wantReason    string
+		wantErr       error
+		wantRefReason githubpolicy.RefNameReason
 	}{
 		{
 			name:     "own_prefix_create_allowed",
@@ -410,11 +412,20 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "agent/bob/feat"}},
 		},
 		{
-			name:       "reserved_branch_head_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/HEAD"}},
-			wantOK:     false,
-			wantReason: "disallowed_ref",
-			wantSubstr: "reserved branch name",
+			name:          "reserved_branch_head_refused",
+			updates:       []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/HEAD"}},
+			wantOK:        false,
+			wantReason:    "disallowed_ref",
+			wantErr:       githubpolicy.ErrReservedBranchName,
+			wantRefReason: githubpolicy.RefNameReserved,
+		},
+		{
+			name:          "reserved_branch_leading_dash_refused",
+			updates:       []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/-bad"}},
+			wantOK:        false,
+			wantReason:    "disallowed_ref",
+			wantErr:       githubpolicy.ErrReservedBranchName,
+			wantRefReason: githubpolicy.RefNameReserved,
 		},
 		{
 			name:     "branch_delete_produces_delete_target",
@@ -427,6 +438,18 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
 			wantOK:   true,
 			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "v1.0.0"}},
+		},
+		{
+			name:     "tag_head_allowed",
+			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/HEAD"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "HEAD"}},
+		},
+		{
+			name:     "tag_leading_dash_allowed",
+			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/-v1"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "-v1"}},
 		},
 		{
 			name:     "tag_update_produces_update_tag_target",
@@ -445,14 +468,14 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/notes/commits"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
-			wantSubstr: "not under refs/heads/ or refs/tags/",
+			wantErr:    ErrDisallowedRefNamespace,
 		},
 		{
 			name:       "bare_head_refused",
 			updates:    []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "HEAD"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
-			wantSubstr: "not under refs/heads/ or refs/tags/",
+			wantErr:    ErrDisallowedRefNamespace,
 		},
 		{
 			name: "multi_ref_fails_when_second_ref_invalid",
@@ -462,7 +485,7 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
-			wantSubstr: "not under refs/heads/ or refs/tags/",
+			wantErr:    ErrDisallowedRefNamespace,
 		},
 	}
 
@@ -488,12 +511,22 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			}
 			found := false
 			for _, d := range decisions {
-				if !d.Allowed && strings.Contains(d.Message, tc.wantSubstr) {
-					found = true
+				if d.Allowed {
+					continue
 				}
+				if tc.wantErr != nil && !errors.Is(d.Err, tc.wantErr) {
+					continue
+				}
+				if tc.wantRefReason != "" {
+					var refErr *githubpolicy.RefNameError
+					if !errors.As(d.Err, &refErr) || refErr.Reason != tc.wantRefReason {
+						continue
+					}
+				}
+				found = true
 			}
 			if !found {
-				t.Fatalf("decisions %+v missing message %q", decisions, tc.wantSubstr)
+				t.Fatalf("decisions %+v missing typed error %v (reason %q)", decisions, tc.wantErr, tc.wantRefReason)
 			}
 		})
 	}

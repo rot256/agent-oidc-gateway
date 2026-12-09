@@ -1373,9 +1373,9 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			case 1:
 				ref = fmt.Sprintf("refs/heads/%s-quote-%02d", strings.Repeat(`"\`, 250), i)
 			case 2:
-				ref = fmt.Sprintf("refs/heads/%s-badutf8-%02d", strings.Repeat("\xff\xfe", 200), i)
+				ref = fmt.Sprintf("refs/heads/..%s-badutf8-%02d", strings.Repeat("\xff\xfe", 200), i)
 			default:
-				ref = fmt.Sprintf("refs/heads/%s-sep-%02d", strings.Repeat("\u2028\u2029", 150), i)
+				ref = fmt.Sprintf("refs/heads/..%s-sep-%02d", strings.Repeat("\u2028\u2029", 150), i)
 			}
 			wantRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
 			wantRefused[i] = formatLoggedRef(ref) + ": disallowed_ref"

@@ -62,7 +62,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		{Head: "foo..bar"},
 		{Base: "foo..bar"},
 		{Head: "fork:feat"},
-		{Head: strings.Repeat("a", 256)},
+		{Head: strings.Repeat("a", 257)},
 		{Limit: 101},
 		{Search: "is:open"},
 		{Author: "@me"},
