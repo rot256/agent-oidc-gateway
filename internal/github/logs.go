@@ -102,10 +102,16 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*api.CILogResult, e
 		if err != nil {
 			return nil, err
 		}
-		if current.GrantID != auth.GrantID || current.Ctx != auth.Ctx || current.SessionID != auth.SessionID {
+		if current.SessionID != auth.SessionID || isAuthEnded(auth) {
 			return nil, credservice.ErrAccessDenied
 		}
-		return current, nil
+		if err := credservice.CheckAgentOperation(ctx, auth); err != nil {
+			return nil, err
+		}
+		if current.GrantID == auth.GrantID && current.Ctx == auth.Ctx {
+			return current, nil
+		}
+		return auth, nil
 	}
 	compressed, expanded := s.maxCompressedLogBytes, s.maxExpandedLogBytes
 	for _, job := range jobs {
@@ -400,10 +406,16 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		if err != nil {
 			return nil, err
 		}
-		if current.GrantID != r.auth.GrantID || current.Ctx != r.auth.Ctx || current.SessionID != r.auth.SessionID {
+		if current.SessionID != r.auth.SessionID || isAuthEnded(r.auth) {
 			return nil, credservice.ErrAccessDenied
 		}
-		return current, nil
+		if err := credservice.CheckAgentOperation(ctx, r.auth); err != nil {
+			return nil, err
+		}
+		if current.GrantID == r.auth.GrantID && current.Ctx == r.auth.Ctx {
+			return current, nil
+		}
+		return r.auth, nil
 	}
 
 	// Always fetch the immutable archive for rawRun.Attempt so a concurrent
