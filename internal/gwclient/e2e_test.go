@@ -1644,13 +1644,17 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 	}
 }
 
-func TestRemoteAPIErrorUnknownCodeNotEchoed(t *testing.T) {
-	err := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_untrusted_code"}).Error()
-	if strings.Contains(err, "custom_untrusted_code") {
-		t.Fatalf("unknown remote error code leaked in diagnostic: %q", err)
+func TestRemoteAPIErrorUnknownCodeShown(t *testing.T) {
+	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_future_code"}).Error(); got != "gateway error (418 custom_future_code)" {
+		t.Fatalf("unknown code diagnostic = %q, want %q", got, "gateway error (418 custom_future_code)")
 	}
-	if err != "gateway error (HTTP 418)" {
-		t.Fatalf("unexpected diagnostic: %q", err)
+	if got := (&RemoteAPIError{Status: http.StatusTeapot, Code: ""}).Error(); got != "gateway error (HTTP 418)" {
+		t.Fatalf("empty code diagnostic = %q, want %q", got, "gateway error (HTTP 418)")
+	}
+	longCode := strings.Repeat("a", 80) + "\x1b[31m"
+	got := (&RemoteAPIError{Status: http.StatusBadRequest, Code: longCode}).Error()
+	if strings.Contains(got, "\x1b") || len(got) > len("gateway error (400 )")+64 {
+		t.Fatalf("unknown code was not sanitized and bounded: %q", got)
 	}
 }
 

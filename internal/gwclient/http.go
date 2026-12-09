@@ -71,6 +71,9 @@ func wrapTransportError(fallback string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &TransportError{message: "gateway request timed out", cause: err}
 	}
+	if isServerCertError(err) {
+		return &TransportError{message: "gateway server certificate verification failed", cause: err}
+	}
 	return &TransportError{message: fallback, cause: err}
 }
 

@@ -69,7 +69,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 			if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 				return exitSSHError
 			}
-			fmt.Fprintf(opts.stderr, "gw ssh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+			fmt.Fprintf(opts.stderr, "gw ssh: %s\n", gwclient.FormatClientError(err))
 			return exitSSHError
 		}
 		return code

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -142,8 +143,9 @@ func (e *RemoteAPIError) isShuttingDown() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "shutting_down"
 }
 
-// Error formats a fixed local safe diagnostic mapped from Status and Code
-// without echoing untrusted remote message bodies or unknown codes.
+// Error formats a safe diagnostic mapped from Status and Code without echoing
+// untrusted remote message bodies. Unknown gateway codes are still shown
+// (sanitized and bounded) so operators and agents can identify them.
 func (e *RemoteAPIError) Error() string {
 	if e == nil {
 		return ""
@@ -159,6 +161,12 @@ func (e *RemoteAPIError) Error() string {
 	}
 	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
 		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
+	}
+	if code := SanitizeDisplayText(strings.TrimSpace(e.Code)); code != "" {
+		if len(code) > 64 {
+			code = code[:64]
+		}
+		return fmt.Sprintf("gateway error (%d %s)", e.Status, code)
 	}
 	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
 }
@@ -669,7 +677,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	// Leave room for only one new stage. Refuse before contacting the
 	// gateway if prior cleanup still cannot remove retired generations.
 	if err := ws.pruneGenerationsLocked(); err != nil {
-		return InitResult{}, fmt.Errorf("cannot enroll until old workspace identities are cleaned up: %s. Unmount anything mounted there and remove leftover generations manually", SanitizeDisplayText(err.Error()))
+		return InitResult{}, safeWrap(fmt.Sprintf("cannot enroll until old workspace identities are cleaned up: %s. Unmount anything mounted there and remove leftover generations manually", SanitizeDisplayText(err.Error())), err)
 	}
 
 	var expectedIssuerSPKI string
@@ -730,7 +738,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 
 	if err := ws.pruneGenerationsLocked(); err != nil && opts.Warnings != nil {
-		fmt.Fprintf(opts.Warnings, "gw: warning: could not remove old workspace identities (%s)\n", SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.Warnings, "gw: warning: could not remove old workspace identities (%s)\n", FormatClientError(err))
 	}
 
 	return InitResult{

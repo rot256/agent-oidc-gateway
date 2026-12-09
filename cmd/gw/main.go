@@ -460,7 +460,7 @@ func runInit(
 			fmt.Fprintln(stderr, "gw init: interrupted")
 			return exitError
 		}
-		fmt.Fprintf(stderr, "gw init: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(stderr, "gw init: %s\n", gwclient.FormatClientError(err))
 		return exitError
 	}
 	gwclient.CacheCapabilitiesBestEffort(ctx, cwd, getenv, nowFn)
@@ -483,9 +483,9 @@ func writeCheckedOutput(stdout, stderr io.Writer, prefix string, data []byte, co
 	if _, err := stdout.Write(data); err != nil {
 		if committedNote != "" {
 			fmt.Fprintf(stderr, "%s: write output: %s (%s; run \"gw status\" to inspect)\n",
-				prefix, gwclient.SanitizeDisplayText(err.Error()), committedNote)
+				prefix, gwclient.FormatClientError(err), committedNote)
 		} else {
-			fmt.Fprintf(stderr, "%s: write output: %s\n", prefix, gwclient.SanitizeDisplayText(err.Error()))
+			fmt.Fprintf(stderr, "%s: write output: %s\n", prefix, gwclient.FormatClientError(err))
 		}
 		return false
 	}

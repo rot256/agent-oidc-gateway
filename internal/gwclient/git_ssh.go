@@ -370,7 +370,7 @@ func resolveForeignGitSSH(
 
 		if !IsCompatibleSSHVariant(origVariant) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				fmt.Errorf("non-OpenSSH GIT_SSH_VARIANT=%q is not supported with gw git; use plain git for non-OpenSSH SSH transports", origVariant)
+				safeError(fmt.Sprintf("non-OpenSSH GIT_SSH_VARIANT=%q is not supported with gw git; use plain git for non-OpenSSH SSH transports", origVariant))
 		}
 
 		// Resolve foreign launcher in exact Git precedence order:

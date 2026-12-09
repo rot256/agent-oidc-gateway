@@ -24,7 +24,7 @@ func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
 		if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 			return exitError
 		}
-		fmt.Fprintf(stderr, "gw: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(stderr, "gw: %s\n", gwclient.FormatClientError(err))
 		return exitError
 	}
 	if res.Action == gwclient.SignHelperActionNative {

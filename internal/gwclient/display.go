@@ -2,6 +2,8 @@ package gwclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 func filterDisplayRunes(s string, multiline bool) string {
@@ -94,6 +97,9 @@ func FormatClientError(err error) string {
 	if errors.As(err, &transportErr) {
 		return transportErr.message
 	}
+	if isServerCertError(err) {
+		return "gateway server certificate verification failed"
+	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		if urlErr.Timeout() {
@@ -127,8 +133,8 @@ func FormatClientError(err error) string {
 	if errors.As(err, &exitErr) {
 		return "command exited with error"
 	}
-	if isGatewayAuthoredError(err) {
-		return SanitizeDisplayText(err.Error())
+	if msg, ok := safeGatewayAuthoredMessage(err); ok {
+		return SanitizeDisplayText(msg)
 	}
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
@@ -145,49 +151,82 @@ func FormatClientError(err error) string {
 	return "gateway operation failed"
 }
 
-func isGatewayAuthoredError(err error) bool {
-	if hasRemediationHint(err) {
+func isServerCertError(err error) bool {
+	if errors.Is(err, tlsutil.ErrServerCertVerification) {
 		return true
+	}
+	var (
+		certVerifyErr *tls.CertificateVerificationError
+		unknownAuth   x509.UnknownAuthorityError
+		certInvalid   x509.CertificateInvalidError
+		hostErr       x509.HostnameError
+	)
+	return errors.As(err, &certVerifyErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr)
+}
+
+var safeClientSentinels = []error{
+	ErrNotEnrolled,
+	ErrGenerationRetired,
+	ErrWorkspaceRelocated,
+	ErrWorkspaceNotFound,
+	ErrWorkspaceDisappeared,
+	ErrCertificateExpired,
+	ErrCertificateNotYetValid,
+	ErrActiveEnrollment,
+	ErrGatewayLocked,
+	ErrGatewayShuttingDown,
+	ErrOriginMismatch,
+	ErrPathRejected,
+	ErrConfigCapacityExceeded,
+	ErrRunUsage,
+	ErrAWSUsage,
+	ErrAWSGrant,
+	ErrHCloudUsage,
+	ErrHCloudGrant,
+	ErrHCloudOffline,
+	ErrForwardGrant,
+	ErrRawGrant,
+	ErrOwnMissing,
+	ErrServiceCAUsage,
+	ErrGitHubRequestTooLarge,
+	ErrRepoSelection,
+	ErrSSHExecRejected,
+	errResponseTooLarge,
+	errRawReply,
+	errOwnReply,
+	errAWSRewire,
+	errForwardUsage,
+}
+
+// safeGatewayAuthoredMessage returns the safe diagnostic message for known
+// structured error types or sentinel errors without printing arbitrary wrapped
+// error chains.
+func safeGatewayAuthoredMessage(err error) (string, bool) {
+	var originErr *originMismatchError
+	if errors.As(err, &originErr) {
+		return originErr.Error(), true
+	}
+	var disErr *workspaceDisappearedError
+	if errors.As(err, &disErr) {
+		return disErr.Error(), true
+	}
+	var relErr *workspaceRelocatedError
+	if errors.As(err, &relErr) {
+		return relErr.Error(), true
 	}
 	var awsPathErr awsConfigPathError
 	if errors.As(err, &awsPathErr) {
-		return true
+		return awsPathErr.Error(), true
 	}
-	switch {
-	case errors.Is(err, ErrNotEnrolled),
-		errors.Is(err, ErrGenerationRetired),
-		errors.Is(err, ErrWorkspaceRelocated),
-		errors.Is(err, ErrWorkspaceNotFound),
-		errors.Is(err, ErrWorkspaceDisappeared),
-		errors.Is(err, ErrCertificateExpired),
-		errors.Is(err, ErrCertificateNotYetValid),
-		errors.Is(err, ErrActiveEnrollment),
-		errors.Is(err, ErrGatewayLocked),
-		errors.Is(err, ErrGatewayShuttingDown),
-		errors.Is(err, ErrOriginMismatch),
-		errors.Is(err, ErrPathRejected),
-		errors.Is(err, ErrConfigCapacityExceeded),
-		errors.Is(err, ErrRunUsage),
-		errors.Is(err, ErrAWSUsage),
-		errors.Is(err, ErrAWSGrant),
-		errors.Is(err, ErrHCloudUsage),
-		errors.Is(err, ErrHCloudGrant),
-		errors.Is(err, ErrHCloudOffline),
-		errors.Is(err, ErrForwardGrant),
-		errors.Is(err, ErrRawGrant),
-		errors.Is(err, ErrOwnMissing),
-		errors.Is(err, ErrServiceCAUsage),
-		errors.Is(err, ErrGitHubRequestTooLarge),
-		errors.Is(err, ErrRepoSelection),
-		errors.Is(err, ErrSSHExecRejected),
-		errors.Is(err, errResponseTooLarge),
-		errors.Is(err, errRawReply),
-		errors.Is(err, errOwnReply),
-		errors.Is(err, errAWSRewire),
-		errors.Is(err, errForwardUsage):
-		return true
+	for _, sentinel := range safeClientSentinels {
+		if errors.Is(err, sentinel) {
+			return sentinel.Error(), true
+		}
 	}
-	return false
+	return "", false
 }
 
 // SanitizeDisplayText removes ANSI/C1 terminal escape sequences, normalizes

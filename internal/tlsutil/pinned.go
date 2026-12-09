@@ -26,6 +26,10 @@ const (
 
 var oidExtensionExtKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
 
+// ErrServerCertVerification indicates the gateway's TLS certificate failed
+// pin, validity, hostname, or key-usage verification.
+var ErrServerCertVerification = errors.New("gateway server certificate verification failed")
+
 // PinnedSPKI represents one pinned gateway server leaf SubjectPublicKeyInfo.
 type PinnedSPKI struct {
 	Raw    []byte
@@ -131,14 +135,14 @@ func PinnedGatewayTLSConfig(origin CanonicalOrigin, pins []PinnedSPKI, opts Pinn
 
 func verifyPinnedGatewayConnection(cs tls.ConnectionState, expectedHost string, pins []PinnedSPKI, now time.Time) error {
 	if cs.Version != tls.VersionTLS13 {
-		return fmt.Errorf("tlsutil: expected TLS 1.3 (got 0x%x)", cs.Version)
+		return fmt.Errorf("%w: expected TLS 1.3 (got 0x%x)", ErrServerCertVerification, cs.Version)
 	}
 	if len(cs.PeerCertificates) == 0 {
-		return errors.New("tlsutil: server presented no certificate")
+		return fmt.Errorf("%w: server presented no certificate", ErrServerCertVerification)
 	}
 	leaf := cs.PeerCertificates[0]
 	if leaf.IsCA || leaf.KeyUsage&x509.KeyUsageCertSign != 0 {
-		return errors.New("tlsutil: server presented a CA certificate")
+		return fmt.Errorf("%w: server presented a CA certificate", ErrServerCertVerification)
 	}
 
 	gotSum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
@@ -149,23 +153,23 @@ func verifyPinnedGatewayConnection(cs tls.ConnectionState, expectedHost string, 
 		}
 	}
 	if matched != 1 {
-		return errors.New("tlsutil: server leaf SPKI does not match pinned server certificate")
+		return fmt.Errorf("%w: server leaf SPKI does not match pinned server certificate", ErrServerCertVerification)
 	}
 
 	if now.Before(leaf.NotBefore) {
-		return errors.New("tlsutil: server certificate is not yet valid")
+		return fmt.Errorf("%w: server certificate is not yet valid", ErrServerCertVerification)
 	}
 	if now.After(leaf.NotAfter) {
-		return errors.New("tlsutil: server certificate has expired")
+		return fmt.Errorf("%w: server certificate has expired", ErrServerCertVerification)
 	}
 	if err := leaf.VerifyHostname(expectedHost); err != nil {
-		return fmt.Errorf("tlsutil: server certificate hostname verification failed: %w", err)
+		return fmt.Errorf("%w: server certificate hostname verification failed: %w", ErrServerCertVerification, err)
 	}
 
 	// If EKU extension OID 2.5.29.37 is present at all (even with unknown-only
 	// OIDs or an empty sequence), require ExtKeyUsageServerAuth.
 	if hasEKUExtension(leaf) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
-		return errors.New("tlsutil: server certificate EKU extension present without serverAuth")
+		return fmt.Errorf("%w: server certificate EKU extension present without serverAuth", ErrServerCertVerification)
 	}
 	return nil
 }

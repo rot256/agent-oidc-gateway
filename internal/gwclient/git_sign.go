@@ -691,7 +691,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	payload, err := readRegularBoundedFile(inv.DataFile, sshpolicy.MaxSignPayloadBytes)
 	if err != nil {
 		if errors.Is(err, sshpolicy.ErrPayloadTooLarge) {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, safeWrap(err.Error(), err)
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("read commit payload file: %w", err)
@@ -833,17 +833,17 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code}, nil
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
-			errors.New("gateway refused commit signing")
+			safeError("gateway refused commit signing")
 	}
 	if sigOut.overflow {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			errors.New("gateway returned an oversized SSH signature")
+			safeError("gateway returned an oversized SSH signature")
 	}
 
 	armoredSig := sigOut.String()
 	if err := sshpolicy.VerifySSHSIG(gatewayPub, "git", payload, armoredSig); err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			fmt.Errorf("gateway returned an invalid SSH signature: %w", err)
+			safeWrap("gateway returned an invalid SSH signature", err)
 	}
 
 	if err := writeSignatureFileAtomicNoClobber(sigPath, []byte(armoredSig)); err != nil {

@@ -115,7 +115,7 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int
 		if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 			return exitSSHError
 		}
-		fmt.Fprintf(opts.stderr, "gw git: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.stderr, "gw git: %s\n", gwclient.FormatClientError(err))
 		return exitSSHError
 	}
 	if res.Action == gwclient.GitSSHActionForeignExec {

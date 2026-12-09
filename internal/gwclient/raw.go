@@ -189,7 +189,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, fmt.Errorf("%w for %q. Use \"gw request token:raw=%s --max-redemptions 1\"", ErrRawGrant, refs[i].name, refs[i].item.Secret)
+					return nil, safeWrap(fmt.Sprintf("%s for %q. Use \"gw request token:raw=%s --max-redemptions 1\"", ErrRawGrant.Error(), refs[i].name, refs[i].item.Secret), ErrRawGrant)
 				}
 			}
 			return nil, ErrRawGrant
@@ -197,7 +197,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, fmt.Errorf("%w for %q", ErrOwnMissing, refs[i].name)
+					return nil, safeWrap(fmt.Sprintf("%s for %q", ErrOwnMissing.Error(), refs[i].name), ErrOwnMissing)
 				}
 			}
 			return nil, ErrOwnMissing

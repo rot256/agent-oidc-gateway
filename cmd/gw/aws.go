@@ -59,7 +59,7 @@ func runAWSHelper(ctx context.Context, args []string, opts cliOptions) int {
 			fmt.Fprintln(opts.stderr, "gw AWS credentials: interrupted")
 			return exitError
 		}
-		fmt.Fprintf(opts.stderr, "gw AWS credentials: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.stderr, "gw AWS credentials: %s\n", gwclient.FormatClientError(err))
 		return exitError
 	}
 	// The credential_process JSON is a machine protocol, not display text.

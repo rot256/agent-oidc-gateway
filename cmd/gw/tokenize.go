@@ -138,7 +138,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 		return exitUsage
 	}
 	if err := gwclient.DisableCoreDumps(); err != nil {
-		fmt.Fprintf(opts.stderr, "%s: %s\n", command, gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.stderr, "%s: could not disable core dumps\n", command)
 		return exitError
 	}
 
@@ -147,7 +147,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	raw, err := io.ReadAll(io.LimitReader(stdin, secretpolicy.MaxOwnTokenValueBytes+3))
 	defer clear(raw)
 	if err != nil {
-		fmt.Fprintf(opts.stderr, "%s: read stdin: %s\n", command, gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.stderr, "%s: read stdin: %s\n", command, gwclient.FormatClientError(err))
 		return exitError
 	}
 	trimmed := trimSingleTrailingNewline(raw)
