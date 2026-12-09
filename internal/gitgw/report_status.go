@@ -219,103 +219,10 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 	}
 }
 
-// UpstreamRefRejection classifies an upstream git-receive-pack `ng <ref> <reason>`
-// message into a fixed audit-safe enum so raw server/hook text is never stored
-// or logged.
-type UpstreamRefRejection string
-
-const (
-	RefRejectNonFastForward     UpstreamRefRejection = "non_fast_forward"
-	RefRejectStaleInfo          UpstreamRefRejection = "stale_info"
-	RefRejectHookDeclined       UpstreamRefRejection = "hook_declined"
-	RefRejectFailedToUpdateRef  UpstreamRefRejection = "failed_to_update_ref"
-	RefRejectProtectedBranch    UpstreamRefRejection = "protected_branch"
-	RefRejectUnpackerError      UpstreamRefRejection = "unpacker_error"
-	RefRejectAtomicFailed       UpstreamRefRejection = "atomic_failed"
-	RefRejectMissingObjects     UpstreamRefRejection = "missing_objects"
-	RefRejectDeletionProhibited UpstreamRefRejection = "deletion_prohibited"
-	RefRejectBranchCheckedOut   UpstreamRefRejection = "branch_checked_out"
-	RefRejectInvalidRef         UpstreamRefRejection = "invalid_ref"
-	RefRejectPermissionDenied   UpstreamRefRejection = "permission_denied"
-	RefRejectOther              UpstreamRefRejection = "other"
-)
-
-// Parses upstream git-receive-pack report-status text because the wire protocol has no typed rejection codes.
-func classifyUpstreamRefReason(raw string) UpstreamRefRejection {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	switch {
-	case s == "":
-		return RefRejectOther
-	case strings.Contains(s, "protected branch"),
-		strings.Contains(s, "ruleset"),
-		strings.Contains(s, "repository rule"),
-		strings.Contains(s, "gh006"),
-		strings.Contains(s, "gh013"):
-		return RefRejectProtectedBranch
-	case strings.Contains(s, "pre-receive hook declined"),
-		strings.Contains(s, "update hook declined"),
-		strings.Contains(s, "hook declined"):
-		return RefRejectHookDeclined
-	case strings.Contains(s, "non-fast-forward"):
-		return RefRejectNonFastForward
-	case strings.Contains(s, "fetch first"),
-		strings.Contains(s, "stale info"):
-		return RefRejectStaleInfo
-	case strings.Contains(s, "failed to update ref"),
-		strings.Contains(s, "failed to update"),
-		strings.Contains(s, "failed to lock"),
-		strings.Contains(s, "failed to write"),
-		strings.Contains(s, "failed to delete"),
-		strings.Contains(s, "cannot lock ref"):
-		return RefRejectFailedToUpdateRef
-	case strings.Contains(s, "unpacker error"):
-		return RefRejectUnpackerError
-	case strings.Contains(s, "atomic push failed"):
-		return RefRejectAtomicFailed
-	case strings.Contains(s, "missing necessary objects"),
-		strings.Contains(s, "bad object"):
-		return RefRejectMissingObjects
-	case strings.Contains(s, "deletion prohibited"),
-		strings.Contains(s, "deletion of the current branch prohibited"):
-		return RefRejectDeletionProhibited
-	case strings.Contains(s, "branch is currently checked out"):
-		return RefRejectBranchCheckedOut
-	case strings.Contains(s, "funny refname"),
-		strings.Contains(s, "invalid ref"):
-		return RefRejectInvalidRef
-	case strings.Contains(s, "permission denied"),
-		strings.Contains(s, "refusing to allow"):
-		return RefRejectPermissionDenied
-	default:
-		return RefRejectOther
-	}
-}
-
-func (r UpstreamRefRejection) auditValue() string {
-	switch r {
-	case RefRejectNonFastForward,
-		RefRejectStaleInfo,
-		RefRejectHookDeclined,
-		RefRejectFailedToUpdateRef,
-		RefRejectProtectedBranch,
-		RefRejectUnpackerError,
-		RefRejectAtomicFailed,
-		RefRejectMissingObjects,
-		RefRejectDeletionProhibited,
-		RefRejectBranchCheckedOut,
-		RefRejectInvalidRef,
-		RefRejectPermissionDenied,
-		RefRejectOther:
-		return string(r)
-	default:
-		return string(RefRejectOther)
-	}
-}
-
 type refPushStatus struct {
 	Ref    string
 	OK     bool
-	Reason UpstreamRefRejection
+	Reason string
 }
 
 type reportStatusSummary struct {
@@ -497,10 +404,14 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 			s.malformed = true
 			return
 		}
+		reason = strings.TrimSpace(reason)
+		if len(reason) > maxLoggedReasonLen+16 {
+			reason = reason[:maxLoggedReasonLen+16]
+		}
 		s.refs = append(s.refs, refPushStatus{
 			Ref:    ref,
 			OK:     false,
-			Reason: classifyUpstreamRefReason(reason),
+			Reason: reason,
 		})
 		return
 	}
@@ -606,7 +517,10 @@ func classifyPushOutcomeIter(
 			} else {
 				anyNG = true
 				seen[rs.Ref] = false
-				entry := "ng " + loggedRef + " " + rs.Reason.auditValue()
+				entry := "ng " + loggedRef
+				if reason := formatLoggedReason(strings.TrimSpace(rs.Reason)); reason != "" {
+					entry += " " + reason
+				}
 				nonOKEntries = append(nonOKEntries, entry)
 				if len(inOrder) < maxLoggedRefs {
 					inOrder = append(inOrder, entry)
