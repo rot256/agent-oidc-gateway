@@ -16,7 +16,7 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 	var apiErr *gwclient.RemoteAPIError
 	if errors.As(err, &apiErr) && len(apiErr.Pairs) > 0 {
 		if isRequestSubmission {
-			fmt.Fprintf(stderr, "%s: request rejected; nothing was created\n", prefix)
+			fmt.Fprintf(stderr, "%s: request rejected; nothing was changed\n", prefix)
 		} else {
 			fmt.Fprintf(stderr, "%s: rejected\n", prefix)
 		}

@@ -593,15 +593,15 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected gw init output:\n%s", initOut)
 	}
 
-	// 2. gw request with auto-approve rule
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request",
+	// 2. gw add with auto-approve rule
+	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add",
 		"github:read="+scenarioRepoSlug,
 		"github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*",
 		"github:pull-requests:write="+scenarioRepoSlug,
 		"sign:commit",
 	)
 	if code != 0 {
-		t.Fatalf("gw request failed (code=%d): %s", code, errOut)
+		t.Fatalf("gw add failed (code=%d): %s", code, errOut)
 	}
 
 	// Verify capabilities advertise signing key and commit identity.
@@ -801,9 +801,9 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git",
 		"commit", "-m", "signed after revoke"); code == 0 {
 		t.Fatal("signing after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request sign:commit") ||
+	} else if !strings.Contains(string(errOut), "gw add sign:commit") ||
 		!strings.Contains(string(errOut), "git commit --no-gpg-sign") {
-		t.Fatalf("signing after revoke missing gw request and --no-gpg-sign hints:\n%s", errOut)
+		t.Fatalf("signing after revoke missing gw add and --no-gpg-sign hints:\n%s", errOut)
 	}
 
 	// Explicit --no-gpg-sign creates an unsigned commit after revoke without contacting the gateway.
@@ -818,7 +818,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// Next push fails with `gw request 'github:contents:write=octo/widgets@agent/<name>/*'` hint.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
 		t.Fatal("gw git push after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request 'github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*'") {
-		t.Fatalf("push after revoke missing gw request hint:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*'") {
+		t.Fatalf("push after revoke missing gw add hint:\n%s", errOut)
 	}
 }

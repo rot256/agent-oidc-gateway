@@ -2073,8 +2073,8 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no-grant exec returned transport error: %v", err)
 	}
-	if code != 1 || out != "" || !strings.Contains(errOut, "gw request 'ssh:box:ops:exec=box'") {
-		t.Fatalf("no-grant exec: code=%d out=%q stderr=%q, want code=1 and gw request hint", code, out, errOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, "gw add 'ssh:box:ops:exec=box'") {
+		t.Fatalf("no-grant exec: code=%d out=%q stderr=%q, want code=1 and gw add hint", code, out, errOut)
 	}
 
 	// 2. Request auto-approved box grant.
@@ -2147,7 +2147,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 	code, out, errOut, err = execBox("echo ok", nil)
-	if err != nil || code != 1 || out != "" || !strings.Contains(errOut, "gw request 'ssh:box:ops:exec=box'") {
+	if err != nil || code != 1 || out != "" || !strings.Contains(errOut, "gw add 'ssh:box:ops:exec=box'") {
 		t.Fatalf("post-release exec: code=%d out=%q errOut=%q err=%v", code, out, errOut, err)
 	}
 }

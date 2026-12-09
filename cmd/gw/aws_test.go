@@ -577,13 +577,13 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, ""), &stdout, &stderr, cg.Now); code != exitError || connects.Load() != 0 {
+	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, ""), &stdout, &stderr, cg.Now); code != exitError || connects.Load() != 0 {
 		t.Fatalf("without GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
+	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
 		connects.Load() != 1 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
@@ -591,7 +591,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	// Default (no --source-ip flag) also honors HTTPS_PROXY and GW_PROXY_CA_FILE for bound templates.
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), []string{"request", "aws:assume=deploy-role"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
+	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
 		connects.Load() != 2 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("default auto with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
@@ -601,7 +601,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	for _, badProxy := range []string{"proxy.example:3128", "socks5://127.0.0.1:1080"} {
 		stdout.Reset()
 		stderr.Reset()
-		if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(badProxy, ""), &stdout, &stderr, cg.Now); code != exitError ||
+		if code := run(t.Context(), []string{"add", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(badProxy, ""), &stdout, &stderr, cg.Now); code != exitError ||
 			!strings.Contains(stderr.String(), "http://host[:port]") || !strings.Contains(stderr.String(), "https://host[:port]") {
 			t.Fatalf("request --source-ip auto HTTPS_PROXY=%q: exit=%d stderr=%q", badProxy, code, &stderr)
 		}

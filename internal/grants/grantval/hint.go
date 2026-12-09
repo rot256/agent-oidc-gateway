@@ -12,7 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
-// HintPair is one (permission, target) selector formatted into a `gw request` hint.
+// HintPair is one (permission, target) selector formatted into a `gw add` hint.
 type HintPair struct {
 	Permission string `json:"permission"`
 	Target     string `json:"target"`
@@ -83,7 +83,7 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 	}
 }
 
-// FormatRequestHint formats a safe `gw request` hint for one or more missing
+// FormatRequestHint formats a safe `gw add` hint for one or more missing
 // (permission, target) selectors. Targets that are not valid UTF-8 cannot be
 // requested through `gw`, so they omit both shell commands and JSON payloads,
 // render invalid bytes unambiguously as \xNN, and suggest renaming the branch
@@ -92,7 +92,7 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 // regardless of locale. Valid targets containing control, Unicode format, or
 // U+2028/U+2029 line/paragraph separator runes omit the shell command, render
 // visible escapes, warn about invisible characters, and provide the exact JSON
-// payload for `gw request --json -`.
+// payload for `gw add --json -`.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
@@ -123,7 +123,7 @@ func FormatRequestHint(pairs []HintPair) string {
 		for i, p := range pairs {
 			parts[i] = posixSingleQuote(p.arg())
 		}
-		return "run: gw request " + strings.Join(parts, " ")
+		return "run: gw add " + strings.Join(parts, " ")
 	}
 	escaped := make([]string, len(pairs))
 	for i, p := range pairs {
@@ -133,7 +133,7 @@ func FormatRequestHint(pairs []HintPair) string {
 	if raw, err := strictjson.Marshal(struct {
 		Pairs []HintPair `json:"pairs"`
 	}{Pairs: pairs}, jsontext.EscapeForHTML(false)); err == nil {
-		hint += "; use gw request --json - with " + escapeJSONUnsafeRunes(raw)
+		hint += "; use gw add --json - with " + escapeJSONUnsafeRunes(raw)
 	}
 	return hint
 }

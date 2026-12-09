@@ -156,7 +156,7 @@ func (p Pair) String() string {
 	return p.Permission + " " + t
 }
 
-// RequestHint returns the canonical `gw request` hint for this pair using
+// RequestHint returns the canonical `gw add` hint for this pair using
 // FormatRequestHint.
 func (p Pair) RequestHint() string {
 	return FormatRequestHint([]HintPair{{

@@ -239,8 +239,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		if stdout.Len() != 0 {
 			t.Errorf("sign without grant wrote stdout: %q", stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "gw request 'sign:commit'") {
-			t.Errorf("sign without grant stderr = %q, want gw request 'sign:commit'", stderr.String())
+		if !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
+			t.Errorf("sign without grant stderr = %q, want gw add 'sign:commit'", stderr.String())
 		}
 	})
 
@@ -494,7 +494,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			err = s.Run("sign")
 			_ = s.Close()
 			_ = c.Close()
-			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request 'sign:commit'") {
+			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
 				t.Fatalf("sign after grant revocation: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 			}
 		}

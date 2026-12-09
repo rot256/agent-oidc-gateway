@@ -1100,45 +1100,21 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	}
 
 	// 6. Pending manual requests submitted through the real POST /gw/v1/requests
-	// route on mgr.AgentHandler(): list, paginate, long-poll approve, decline,
-	// and release cancellation with deterministic ?wait= synchronization.
+	// route on mgr.AgentHandler(): append to single pending request, long-poll
+	// approve, decline, paginate across pending and terminal requests, and cancel
+	// via ClearPending and Release with deterministic ?wait= synchronization.
 	pending1, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Reason: "Deploy hotfix",
-		Pairs:  []PairInput{{Permission: "github:contents:write", Target: "example/test-repo"}},
+		Pairs: []PairInput{{Permission: "github:contents:write", Target: "example/test-repo"}},
 	})
 	if err != nil || pending1.Status != RequestStatePending || pending1.RequestID == "" || pending1.ApprovalURL == "" {
 		t.Fatalf("SubmitRequest pending1: %+v, err=%v", pending1, err)
 	}
-	pending2, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Reason: "Sign tag",
-		Pairs:  []PairInput{{Permission: "sign:commit"}},
+	// Appending another manual pair reuses the single pending request ID and approval URL.
+	appended1, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "example/manual-repo"}},
 	})
-	if err != nil || pending2.Status != RequestStatePending {
-		t.Fatalf("SubmitRequest pending2: %+v, err=%v", pending2, err)
-	}
-	pending3, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Reason: "Read manual repo",
-		Pairs:  []PairInput{{Permission: "github:read", Target: "example/manual-repo"}},
-	})
-	if err != nil || pending3.Status != RequestStatePending {
-		t.Fatalf("SubmitRequest pending3: %+v, err=%v", pending3, err)
-	}
-
-	allReqs, err := sess.ListAllRequests(context.Background())
-	if err != nil {
-		t.Fatalf("ListAllRequests: %v", err)
-	}
-	if len(allReqs) != 3 {
-		t.Fatalf("len(allReqs) = %d, want 3", len(allReqs))
-	}
-
-	p1, err := sess.ListRequests(context.Background(), 1, "")
-	if err != nil || len(p1.Requests) != 1 || p1.NextCursor == "" {
-		t.Fatalf("page 1: %+v, err=%v", p1, err)
-	}
-	p2, err := sess.ListRequests(context.Background(), 1, p1.NextCursor)
-	if err != nil || len(p2.Requests) != 1 || p2.Requests[0].RequestID == p1.Requests[0].RequestID {
-		t.Fatalf("page 2: %+v, err=%v", p2, err)
+	if err != nil || appended1.RequestID != pending1.RequestID || appended1.ApprovalURL != pending1.ApprovalURL || len(appended1.Pairs) != 2 {
+		t.Fatalf("SubmitRequest append to pending1: %+v, err=%v", appended1, err)
 	}
 
 	// Deterministic approve triggered once server receives ?wait= for pending1.
@@ -1159,8 +1135,16 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if aErr := <-approveDone; aErr != nil {
 		t.Fatalf("ApproveRequest: %v", aErr)
 	}
-	if waited1.Status != RequestStateApproved || len(waited1.Pairs) != 1 || waited1.Pairs[0].GrantID == "" {
-		t.Fatalf("expected approved status with grant ID, got %+v", waited1)
+	if waited1.Status != RequestStateApproved || len(waited1.Pairs) != 2 || waited1.Pairs[0].GrantID == "" || waited1.Pairs[1].GrantID == "" {
+		t.Fatalf("expected approved status with 2 grant IDs, got %+v", waited1)
+	}
+
+	// After approval, the next submission starts a new pending request with a new ID.
+	pending2, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
+		Pairs: []PairInput{{Permission: "sign:commit"}},
+	})
+	if err != nil || pending2.Status != RequestStatePending || pending2.RequestID == pending1.RequestID {
+		t.Fatalf("SubmitRequest pending2: %+v, err=%v", pending2, err)
 	}
 
 	// Deterministic decline triggered once server receives ?wait= for pending2.
@@ -1184,7 +1168,32 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 		t.Fatalf("expected declined status, got %+v", waited2)
 	}
 
-	// Deterministic release cancellation once server receives ?wait= for pending3.
+	// After decline, the next submission starts a third pending request.
+	pending3, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
+		Pairs: []PairInput{{Permission: "github:write", Target: "example/manual-repo"}},
+	})
+	if err != nil || pending3.Status != RequestStatePending || pending3.RequestID == pending2.RequestID {
+		t.Fatalf("SubmitRequest pending3: %+v, err=%v", pending3, err)
+	}
+
+	allReqs, err := sess.ListAllRequests(context.Background())
+	if err != nil {
+		t.Fatalf("ListAllRequests: %v", err)
+	}
+	if len(allReqs) != 3 {
+		t.Fatalf("len(allReqs) = %d, want 3", len(allReqs))
+	}
+
+	p1, err := sess.ListRequests(context.Background(), 1, "")
+	if err != nil || len(p1.Requests) != 1 || p1.NextCursor == "" {
+		t.Fatalf("page 1: %+v, err=%v", p1, err)
+	}
+	p2, err := sess.ListRequests(context.Background(), 1, p1.NextCursor)
+	if err != nil || len(p2.Requests) != 1 || p2.Requests[0].RequestID == p1.Requests[0].RequestID {
+		t.Fatalf("page 2: %+v, err=%v", p2, err)
+	}
+
+	// Deterministic clear cancellation once server receives ?wait= for pending3.
 	waitEntered := make(chan struct{})
 	rt.onFirstWait(pending3.RequestID, func() {
 		close(waitEntered)
@@ -1200,20 +1209,18 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 		waitCh <- v
 	}()
 	<-waitEntered
-	relCancel, err := sess.Release(context.Background(), ReleaseInput{
-		Pairs: []ReleasePair{{Permission: "github:read", Target: "example/manual-repo"}},
-	})
+	cleared, err := sess.ClearPending(context.Background())
 	if err != nil {
-		t.Fatalf("Release pending pair: %v", err)
+		t.Fatalf("ClearPending: %v", err)
 	}
-	if len(relCancel.CanceledRequestIDs) != 1 || relCancel.CanceledRequestIDs[0] != pending3.RequestID {
-		t.Fatalf("expected pending3 canceled, got %+v", relCancel)
+	if len(cleared.CanceledRequestIDs) != 1 || cleared.CanceledRequestIDs[0] != pending3.RequestID {
+		t.Fatalf("expected pending3 canceled by ClearPending, got %+v", cleared)
 	}
 	select {
 	case wErr := <-waitErrCh:
-		t.Fatalf("WaitRequestStatus on release failed: %v", wErr)
+		t.Fatalf("WaitRequestStatus on clear failed: %v", wErr)
 	case waited3 := <-waitCh:
-		if waited3.Status != RequestStateCanceled || waited3.TerminalReason != "released_by_identity" {
+		if waited3.Status != RequestStateCanceled || waited3.TerminalReason != "cleared_by_identity" {
 			t.Fatalf("expected canceled status, got %+v", waited3)
 		}
 	}
@@ -1223,8 +1230,8 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Release all: %v", err)
 	}
-	if len(relAll.ReleasedGrantIDs) != 3 || len(relAll.Remaining) != 0 {
-		t.Fatalf("expected 3 grants released (auto-repo, ip-role, approved test-repo), got %+v", relAll)
+	if len(relAll.ReleasedGrantIDs) != 4 || len(relAll.Remaining) != 0 {
+		t.Fatalf("expected 4 grants released (auto-repo, ip-role, approved test-repo, approved manual-repo), got %+v", relAll)
 	}
 }
 

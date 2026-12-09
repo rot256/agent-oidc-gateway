@@ -2251,7 +2251,7 @@ func (h *ghGatewayHarness) getenvMap(extra map[string]string) gwclient.GetenvFun
 func (h *ghGatewayHarness) grantPairs(t *testing.T, wsDir string, pairs ...string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	argv := append([]string{"request"}, pairs...)
+	argv := append([]string{"add"}, pairs...)
 	code := run(t.Context(), argv, wsDir, h.getenvMap(nil), &out, &errOut, h.Now)
 	if code != exitOK {
 		t.Fatalf("grant %v failed: code=%d out=%q err=%q", pairs, code, out.String(), errOut.String())
@@ -3323,14 +3323,14 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	// Enroll workspace (`agent`).
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with shell-quoted `gw request` hint (NOT exit 4!).
+	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with shell-quoted `gw add` hint (NOT exit 4!).
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:pull-requests:read=Acme/widgets'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw add 'github:pull-requests:read=Acme/widgets'`) {
 		t.Fatalf("missing grant gw gh: code=%d out=%q err=%q (want exit 1 with shell-quoted hint)", code, out, errOut)
 	}
 	// Run list requests repo-wide actions:read even when filtered by branch.
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "run", "list", "-b", "agent/agent/fix$(id);it's")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:actions:read=Acme/widgets'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw add 'github:actions:read=Acme/widgets'`) {
 		t.Fatalf("run list grant hint unexpected: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -3684,9 +3684,9 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 		return code, out.String(), errOut.String()
 	}
 
-	// Missing grant -> exit 1 with shell-quoted `gw request` hint.
+	// Missing grant -> exit 1 with shell-quoted `gw add` hint.
 	code, out, errOut := runLog("--job", "202", "--log", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:actions:read=Acme/widgets'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw add 'github:actions:read=Acme/widgets'`) {
 		t.Fatalf("run view --log missing grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -3835,7 +3835,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	}
 	var reqOut, reqErr bytes.Buffer
 	if code := run(t.Context(), []string{
-		"request",
+		"add",
 		"github:read=Acme/widgets",
 		"github:contents:write=Acme/widgets@main",
 		"github:pull-requests:write=Acme/widgets",

@@ -1859,16 +1859,16 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		gwclient.EnvServerCert + "=" + pinFile,
 	}
 
-	// Without grant: exit 1 + gw request hint on stderr.
+	// Without grant: exit 1 + gw add hint on stderr.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "echo", "ok")
-	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "gw request 'ssh:box:ops:exec=box'") {
+	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "gw add 'ssh:box:ops:exec=box'") {
 		t.Fatalf("without grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Request grant using the hinted command.
-	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "request", "ssh:box:ops:exec")
+	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "add", "ssh:box:ops:exec")
 	if code != 0 {
-		t.Fatalf("gw request failed: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw add failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// With grant: exec succeeds with stdout/stderr and exit codes preserved.

@@ -124,7 +124,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
-	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "request", "hcloud:write=staging", "--lifetime", "72h"); code != 0 {
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "add", "hcloud:write=staging", "--lifetime", "72h"); code != 0 {
 		t.Fatalf("grant request failed: %s", stderr)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hcloud"), []byte("#!/bin/sh\nexit 88\n"), 0o700); err != nil {

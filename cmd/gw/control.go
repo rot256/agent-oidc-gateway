@@ -160,22 +160,36 @@ func parsePositionalPairs(pos []string) ([]gwclient.PairInput, error) {
 	return pairs, nil
 }
 
-func printRequestUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw request <permission>[=<target>]... [options]")
-	fmt.Fprintln(w, "       gw request --json <file|-> [--wait]")
+func printAddUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: gw add <permission>[=<target>]... [options]")
+	fmt.Fprintln(w, "       gw add --json <file|->")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Request access from the gateway (for example: gw request github:read=owner/repo sign:commit).")
-	fmt.Fprintln(w, "Each argument names one pair, split at the first '='. All pairs in a batch are")
-	fmt.Fprintln(w, "validated together on the server; if any pair is rejected, nothing is created.")
+	fmt.Fprintln(w, "Add permissions to the pending access request, or create one if none is pending.")
+	fmt.Fprintln(w, "Prints the approval link (the same link while that request remains pending).")
+	fmt.Fprintln(w, "Each argument names one pair, split at the first '='. All pairs are validated")
+	fmt.Fprintln(w, "together on the server; if any pair is rejected, nothing is changed.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --lifetime <value>        Grant lifetime: default, never, or duration (e.g. 30m, 2h, 7d)")
 	fmt.Fprintln(w, "  --refresh[=<bool>]        Refresh finite grant on admitted use (default: true)")
 	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (default: auto via checkip.amazonaws.com for bound templates)")
 	fmt.Fprintln(w, "  --max-redemptions <n>     Requested raw grant redemption budget")
-	fmt.Fprintln(w, "  --reason <text>           Explanation for human review (at most 500 UTF-8 bytes)")
-	fmt.Fprintln(w, "  --wait                    Wait for human decision if request is pending")
 	fmt.Fprintln(w, "  --json <file|->           Read exact JSON request payload from file or stdin")
+}
+
+func printWaitUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: gw wait")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Wait until the pending access request is decided.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, and 1 when canceled,")
+	fmt.Fprintln(w, "when no request is pending, or on operational error.")
+}
+
+func printClearUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: gw clear")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Cancel the pending access request without touching active grants.")
 }
 
 func printStatusUsage(w io.Writer) {
@@ -185,24 +199,22 @@ func printStatusUsage(w io.Writer) {
 	fmt.Fprintln(w, "or inspect one request by ID.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "With <request_id>, exits 0 when approved, 10 when pending, 11 when declined,")
-	fmt.Fprintln(w, "12 when expired, and 1 when canceled or on operational error. Without")
-	fmt.Fprintln(w, "<request_id>, --wait waits only if one request is currently pending (exiting 0")
-	fmt.Fprintln(w, "with the summary when none is pending, or 2 when several are pending); scripts")
-	fmt.Fprintln(w, "waiting on a specific submission should pass its <request_id>.")
+	fmt.Fprintln(w, "12 when expired, and 1 when canceled or on operational error. Use \"gw wait\" to")
+	fmt.Fprintln(w, "wait for the pending request.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --wait   Wait until the pending request reaches a final decision")
 }
 
-func printReleaseUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw release <permission>[=<target>]... [--source-ip <ip>]")
-	fmt.Fprintln(w, "       gw release --grant <grant_id> [--grant <grant_id> ...]")
-	fmt.Fprintln(w, "       gw release --all")
+func printRmUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: gw rm <permission>[=<target>]... [--source-ip <ip>]")
+	fmt.Fprintln(w, "       gw rm --grant <grant_id> [--grant <grant_id> ...]")
+	fmt.Fprintln(w, "       gw rm --all")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Release active grants or cancel matching pending requests for this identity.")
+	fmt.Fprintln(w, "Release active grants for this identity.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --all               Release all active grants and cancel all pending requests")
+	fmt.Fprintln(w, "  --all               Release all active grants and cancel any pending request")
 	fmt.Fprintln(w, "  --grant <grant_id>  Release specific live grant IDs (repeatable)")
 	fmt.Fprintln(w, "  --source-ip <ip>    Limit AWS pair release to one source IP binding")
 }
@@ -258,10 +270,10 @@ func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWS
 
 func printAutoSourceIPError(w io.Writer, err error) {
 	if errors.Is(err, context.Canceled) {
-		printControlAPIError(w, "gw request", err, false)
+		printControlAPIError(w, "gw add", err, false)
 		return
 	}
-	fmt.Fprintf(w, "gw request: automatic source IP lookup failed: %s; pass --source-ip <ip>\n",
+	fmt.Fprintf(w, "gw add: automatic source IP lookup failed: %s; pass --source-ip <ip>\n",
 		gwclient.SanitizeDisplayText(err.Error()))
 }
 
@@ -290,22 +302,20 @@ func exitCodeForRequestState(st gwclient.RequestState) int {
 	}
 }
 
-func runRequest(ctx context.Context, args []string, opts cliOptions) int {
+func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
 		{name: "lifetime", kind: flagString},
 		{name: "refresh", kind: flagBool},
 		{name: "source-ip", kind: flagString},
 		{name: "max-redemptions", kind: flagString},
-		{name: "reason", kind: flagString},
-		{name: "wait", kind: flagBool},
 		{name: "json", kind: flagString},
 	})
 	if !ok {
-		fmt.Fprintf(opts.stderr, "gw request: %s; run \"gw request --help\" for usage\n", errMsg)
+		fmt.Fprintf(opts.stderr, "gw add: %s; run \"gw add --help\" for usage\n", errMsg)
 		return exitUsage
 	}
 	if pf.help {
-		printRequestUsage(opts.stdout)
+		printAddUsage(opts.stdout)
 		return exitOK
 	}
 
@@ -319,12 +329,12 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	if pf.stringSet["json"] {
 		jsonSource := pf.strings["json"]
 		if jsonSource == "" {
-			fmt.Fprintln(opts.stderr, "gw request: --json requires a file path or \"-\"; run \"gw request --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw add: --json requires a file path or \"-\"; run \"gw add --help\" for usage")
 			return exitUsage
 		}
 		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
-			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] || pf.stringSet["reason"] {
-			fmt.Fprintln(opts.stderr, "gw request: --json cannot be combined with positional pairs or term flags")
+			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] {
+			fmt.Fprintln(opts.stderr, "gw add: --json cannot be combined with positional pairs or term flags")
 			return exitUsage
 		}
 		loadedRaw, code := readAndValidateRequestJSON(ctx, jsonSource, opts)
@@ -335,15 +345,15 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 		rawJSON = loadedRaw
 	} else {
 		if len(pf.positional) == 0 {
-			fmt.Fprintln(opts.stderr, "gw request: specify at least one permission[=target]; run \"gw request --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw add: specify at least one permission[=target]; run \"gw add --help\" for usage")
 			return exitUsage
 		}
 		if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
-			fmt.Fprintln(opts.stderr, "gw request: --lifetime requires a non-empty value; run \"gw request --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw add: --lifetime requires a non-empty value; run \"gw add --help\" for usage")
 			return exitUsage
 		}
 		if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
-			fmt.Fprintln(opts.stderr, "gw request: --source-ip requires a non-empty value; run \"gw request --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw add: --source-ip requires a non-empty value; run \"gw add --help\" for usage")
 			return exitUsage
 		}
 
@@ -351,7 +361,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 		if pf.stringSet["max-redemptions"] {
 			n, err := strconv.ParseInt(pf.strings["max-redemptions"], 10, 32)
 			if err != nil || n <= 0 {
-				fmt.Fprintln(opts.stderr, "gw request: --max-redemptions must be an integer from 1 to 2147483647")
+				fmt.Fprintln(opts.stderr, "gw add: --max-redemptions must be an integer from 1 to 2147483647")
 				return exitUsage
 			}
 			maxRedemptions = new(int(n))
@@ -371,13 +381,13 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 
 		pairs, err := parsePositionalPairs(pf.positional)
 		if err != nil {
-			fmt.Fprintf(opts.stderr, "gw request: %s\n", gwclient.FormatClientError(err))
+			fmt.Fprintf(opts.stderr, "gw add: %s\n", gwclient.FormatClientError(err))
 			return exitUsage
 		}
 		lifetime := pf.strings["lifetime"]
 		reason := pf.strings["reason"]
 		if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) || !utf8.ValidString(reason) {
-			fmt.Fprintf(opts.stderr, "gw request: %s\n", gwclient.ErrInvalidUTF8.Error())
+			fmt.Fprintf(opts.stderr, "gw add: %s\n", gwclient.ErrInvalidUTF8.Error())
 			return exitUsage
 		}
 		for i := range pairs {
@@ -387,8 +397,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 			pairs[i].MaxRedemptions = maxRedemptions
 		}
 		subInput = gwclient.RequestSubmissionInput{
-			Pairs:  pairs,
-			Reason: reason,
+			Pairs: pairs,
 		}
 	}
 
@@ -396,7 +405,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	// lookup so uninitialized workspaces or missing GW_ORIGIN fail locally.
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
-		printControlAPIError(opts.stderr, "gw request", err, false)
+		printControlAPIError(opts.stderr, "gw add", err, false)
 		return exitError
 	}
 	defer sess.Close()
@@ -409,7 +418,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 		if (flagAutoIP || !pf.stringSet["source-ip"]) && hasAWSPair(subInput.Pairs) {
 			caps, capErr := sess.GetCapabilities(ctx)
 			if capErr != nil {
-				printControlAPIError(opts.stderr, "gw request", capErr, false)
+				printControlAPIError(opts.stderr, "gw add", capErr, false)
 				return exitError
 			}
 			autoIPIndices = awsAutoSourceIPIndices(subInput.Pairs, caps.AWSTemplates)
@@ -435,9 +444,9 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	if err != nil {
 		if resolvedIP != "" {
-			fmt.Fprintf(opts.stderr, "gw request: resolved source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
+			fmt.Fprintf(opts.stderr, "gw add: resolved source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
 		}
-		printControlAPIError(opts.stderr, "gw request", err, true)
+		printControlAPIError(opts.stderr, "gw add", err, true)
 		return exitError
 	}
 
@@ -445,36 +454,117 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	if resolvedIP != "" {
 		fmt.Fprintf(&subBuf, "source_ip: %s\n", gwclient.SanitizeDisplayText(resolvedIP))
 	}
-	// Always print the complete submission (including any auto-issued grant IDs
-	// in a mixed batch) before waiting on pending approval.
 	printRequestSubmission(&subBuf, res)
 	committedNote := "request was committed on the gateway"
 	if res.RequestID != "" {
 		committedNote = fmt.Sprintf("request %s was committed on the gateway", gwclient.SanitizeDisplayText(res.RequestID))
 	}
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw request", subBuf.Bytes(), committedNote) {
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw add", subBuf.Bytes(), committedNote) {
 		return exitError
 	}
 
-	if res.Status == gwclient.RequestStatePending && pf.bools["wait"] && res.RequestID != "" {
-		view, waitErr := sess.WaitRequestStatus(ctx, res.RequestID, gwclient.MaxWaitPollSeconds)
-		if waitErr != nil {
-			printControlAPIError(opts.stderr, "gw request", waitErr, false)
-			return exitError
-		}
-		var waitBuf bytes.Buffer
-		printRequestView(&waitBuf, view, false)
-		waitNote := fmt.Sprintf("request %s reached status %s on the gateway",
-			gwclient.SanitizeDisplayText(view.RequestID),
-			gwclient.SanitizeDisplayText(string(view.Status)),
-		)
-		if !writeCheckedOutput(opts.stdout, opts.stderr, "gw request", waitBuf.Bytes(), waitNote) {
-			return exitError
-		}
-		return exitCodeForRequestState(view.Status)
+	return exitCodeForRequestState(res.Status)
+}
+
+func runWait(ctx context.Context, args []string, opts cliOptions) int {
+	pf, errMsg, ok := parseInterspersedFlags(args, nil)
+	if !ok {
+		fmt.Fprintf(opts.stderr, "gw wait: %s; run \"gw wait --help\" for usage\n", errMsg)
+		return exitUsage
+	}
+	if pf.help {
+		printWaitUsage(opts.stdout)
+		return exitOK
+	}
+	if len(pf.positional) > 0 {
+		fmt.Fprintln(opts.stderr, "gw wait: unexpected positional argument; run \"gw wait --help\" for usage")
+		return exitUsage
 	}
 
-	return exitCodeForRequestState(res.Status)
+	sess, err := openControlSession(ctx, opts)
+	if err != nil {
+		printControlAPIError(opts.stderr, "gw wait", err, false)
+		return exitError
+	}
+	defer sess.Close()
+
+	reqs, err := sess.ListAllRequests(ctx)
+	if err != nil {
+		printControlAPIError(opts.stderr, "gw wait", err, false)
+		return exitError
+	}
+
+	pendingID := ""
+	for _, r := range reqs {
+		if r.Status == gwclient.RequestStatePending {
+			pendingID = r.RequestID
+			break
+		}
+	}
+	if pendingID == "" {
+		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
+		return exitError
+	}
+
+	view, waitErr := sess.WaitRequestStatus(ctx, pendingID, gwclient.MaxWaitPollSeconds)
+	if waitErr != nil {
+		printControlAPIError(opts.stderr, "gw wait", waitErr, false)
+		return exitError
+	}
+	var outBuf bytes.Buffer
+	printRequestView(&outBuf, view, true)
+	waitNote := fmt.Sprintf("request %s reached status %s on the gateway",
+		gwclient.SanitizeDisplayText(view.RequestID),
+		gwclient.SanitizeDisplayText(string(view.Status)),
+	)
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw wait", outBuf.Bytes(), waitNote) {
+		return exitError
+	}
+	return exitCodeForRequestState(view.Status)
+}
+
+func runClear(ctx context.Context, args []string, opts cliOptions) int {
+	pf, errMsg, ok := parseInterspersedFlags(args, nil)
+	if !ok {
+		fmt.Fprintf(opts.stderr, "gw clear: %s; run \"gw clear --help\" for usage\n", errMsg)
+		return exitUsage
+	}
+	if pf.help {
+		printClearUsage(opts.stdout)
+		return exitOK
+	}
+	if len(pf.positional) > 0 {
+		fmt.Fprintln(opts.stderr, "gw clear: unexpected positional argument; run \"gw clear --help\" for usage")
+		return exitUsage
+	}
+
+	sess, err := openControlSession(ctx, opts)
+	if err != nil {
+		printControlAPIError(opts.stderr, "gw clear", err, false)
+		return exitError
+	}
+	defer sess.Close()
+
+	res, err := sess.ClearPending(ctx)
+	if err != nil {
+		printControlAPIError(opts.stderr, "gw clear", err, false)
+		return exitError
+	}
+
+	var outBuf bytes.Buffer
+	committedNote := ""
+	if len(res.CanceledRequestIDs) == 0 {
+		fmt.Fprintln(&outBuf, "no pending request")
+	} else {
+		committedNote = "pending request was canceled on the gateway"
+		for _, id := range res.CanceledRequestIDs {
+			fmt.Fprintf(&outBuf, "canceled: %s\n", gwclient.SanitizeDisplayText(id))
+		}
+	}
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw clear", outBuf.Bytes(), committedNote) {
+		return exitError
+	}
+	return exitOK
 }
 
 type deadlineReader interface {
@@ -526,42 +616,42 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		}
 		data, err := readWithContext(ctx, in, maxRequestJSONFileBytes+1)
 		if err != nil {
-			printControlAPIError(opts.stderr, "gw request", fmt.Errorf("read stdin: %w", err), false)
+			printControlAPIError(opts.stderr, "gw add", fmt.Errorf("read stdin: %w", err), false)
 			return nil, exitError
 		}
 		raw = data
 	} else {
 		if err := ctx.Err(); err != nil {
-			printControlAPIError(opts.stderr, "gw request", err, false)
+			printControlAPIError(opts.stderr, "gw add", err, false)
 			return nil, exitError
 		}
 		fd, err := syscall.Open(src, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			fmt.Fprintln(opts.stderr, "gw request: cannot open --json file")
+			fmt.Fprintln(opts.stderr, "gw add: cannot open --json file")
 			return nil, exitError
 		}
 		f := os.NewFile(uintptr(fd), src)
 		defer f.Close()
 		var st syscall.Stat_t
 		if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-			fmt.Fprintln(opts.stderr, "gw request: --json path must be a regular file")
+			fmt.Fprintln(opts.stderr, "gw add: --json path must be a regular file")
 			return nil, exitError
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxRequestJSONFileBytes+1))
 		if err != nil {
-			fmt.Fprintln(opts.stderr, "gw request: failed to read --json file")
+			fmt.Fprintln(opts.stderr, "gw add: failed to read --json file")
 			return nil, exitError
 		}
 		raw = data
 	}
 	if len(raw) > maxRequestJSONFileBytes {
-		fmt.Fprintln(opts.stderr, "gw request: --json input exceeds 256 KiB limit")
+		fmt.Fprintln(opts.stderr, "gw add: --json input exceeds 256 KiB limit")
 		return nil, exitError
 	}
 
 	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		fmt.Fprintln(opts.stderr, "gw request: --json input must be a JSON object")
+		fmt.Fprintln(opts.stderr, "gw add: --json input must be a JSON object")
 		return nil, exitUsage
 	}
 	// Use JSON v2 strict unmarshaling (matching the server's readControlJSON)
@@ -569,17 +659,17 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 	// trailing tokens are rejected rather than collapsed.
 	var in gwclient.RequestSubmissionInput
 	if err := strictjson.Unmarshal(trimmed, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
-		fmt.Fprintln(opts.stderr, "gw request: invalid --json request object")
+		fmt.Fprintln(opts.stderr, "gw add: invalid --json request object")
 		return nil, exitUsage
 	}
 	if invalidRedemptionLimit(in.Defaults.MaxRedemptions) || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool {
 		return invalidRedemptionLimit(p.MaxRedemptions)
 	}) {
-		fmt.Fprintln(opts.stderr, "gw request: max_redemptions must be an integer from 1 to 2147483647")
+		fmt.Fprintln(opts.stderr, "gw add: max_redemptions must be an integer from 1 to 2147483647")
 		return nil, exitUsage
 	}
 	if in.Defaults.SourceIP == "auto" || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool { return p.SourceIP == "auto" }) {
-		fmt.Fprintln(opts.stderr, "gw request: source_ip \"auto\" is not supported in --json; pass an explicit IP address or use \"gw request <pair>... --source-ip auto\"")
+		fmt.Fprintln(opts.stderr, "gw add: source_ip \"auto\" is not supported in --json; pass an explicit IP address or use \"gw add <pair>... --source-ip auto\"")
 		return nil, exitUsage
 	}
 	// Forward the exact original bytes unmodified.
@@ -681,18 +771,18 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
-func runRelease(ctx context.Context, args []string, opts cliOptions) int {
+func runRm(ctx context.Context, args []string, opts cliOptions) int {
 	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
 		{name: "all", kind: flagBool},
 		{name: "grant", kind: flagStringSlice},
 		{name: "source-ip", kind: flagString},
 	})
 	if !ok {
-		fmt.Fprintf(opts.stderr, "gw release: %s; run \"gw release --help\" for usage\n", errMsg)
+		fmt.Fprintf(opts.stderr, "gw rm: %s; run \"gw rm --help\" for usage\n", errMsg)
 		return exitUsage
 	}
 	if pf.help {
-		printReleaseUsage(opts.stdout)
+		printRmUsage(opts.stdout)
 		return exitOK
 	}
 
@@ -711,12 +801,12 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 		selectorKinds++
 	}
 	if selectorKinds != 1 {
-		fmt.Fprintln(opts.stderr, "gw release: specify exactly one of <permission>[=<target>]..., --grant <id>..., or --all; run \"gw release --help\" for usage")
+		fmt.Fprintln(opts.stderr, "gw rm: specify exactly one of <permission>[=<target>]..., --grant <id>..., or --all; run \"gw rm --help\" for usage")
 		return exitUsage
 	}
 	for _, gid := range grantIDs {
 		if gid == "" {
-			fmt.Fprintln(opts.stderr, "gw release: --grant requires a non-empty grant ID; run \"gw release --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw rm: --grant requires a non-empty grant ID; run \"gw rm --help\" for usage")
 			return exitUsage
 		}
 		if !utf8.ValidString(gid) {
@@ -726,11 +816,11 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	if pf.stringSet["source-ip"] {
 		if !hasPos {
-			fmt.Fprintln(opts.stderr, "gw release: --source-ip can only be used with pair selectors; run \"gw release --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw rm: --source-ip can only be used with pair selectors; run \"gw rm --help\" for usage")
 			return exitUsage
 		}
 		if pf.strings["source-ip"] == "" {
-			fmt.Fprintln(opts.stderr, "gw release: --source-ip requires a non-empty value; run \"gw release --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw rm: --source-ip requires a non-empty value; run \"gw rm --help\" for usage")
 			return exitUsage
 		}
 		if !utf8.ValidString(pf.strings["source-ip"]) {
@@ -765,20 +855,20 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
-		printControlAPIError(opts.stderr, "gw release", err, false)
+		printControlAPIError(opts.stderr, "gw rm", err, false)
 		return exitError
 	}
 	defer sess.Close()
 
 	res, err := sess.Release(ctx, relIn)
 	if err != nil {
-		printControlAPIError(opts.stderr, "gw release", err, false)
+		printControlAPIError(opts.stderr, "gw rm", err, false)
 		return exitError
 	}
 
 	var outBuf bytes.Buffer
 	printReleaseResponse(&outBuf, res)
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw release", outBuf.Bytes(), "release was committed on the gateway") {
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw rm", outBuf.Bytes(), "release was committed on the gateway") {
 		return exitError
 	}
 	return exitOK

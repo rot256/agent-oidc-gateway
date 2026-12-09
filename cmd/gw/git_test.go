@@ -303,7 +303,7 @@ func (s *recordingGitSSHServer) handleChannel(ctx context.Context, ch ssh.Channe
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				_, _ = io.WriteString(ch.Stderr(), "gateway: access denied: missing github:read "+slug+"; run: gw request github:read="+slug+"\n")
+				_, _ = io.WriteString(ch.Stderr(), "gateway: access denied: missing github:read "+slug+"; run: gw add github:read="+slug+"\n")
 				_ = ch.CloseWrite()
 				writeExitStatus(ch, 1)
 				return
@@ -1326,8 +1326,8 @@ esac
 	}
 
 	// Denied grant hint on stderr + exit 128.
-	gitSrv.setDenied("octo/widgets", "gateway: access denied: missing github:read octo/widgets; run: gw request github:read=octo/widgets")
-	if code, _, errOut := runSubprocess(t, dualRepo, gwEnv, nil, gwBin, "git", "fetch", "origin"); code != 128 || !strings.Contains(string(errOut), "gw request github:read=octo/widgets") {
+	gitSrv.setDenied("octo/widgets", "gateway: access denied: missing github:read octo/widgets; run: gw add github:read=octo/widgets")
+	if code, _, errOut := runSubprocess(t, dualRepo, gwEnv, nil, gwBin, "git", "fetch", "origin"); code != 128 || !strings.Contains(string(errOut), "gw add github:read=octo/widgets") {
 		t.Fatalf("denied fetch: code=%d err=%q", code, errOut)
 	}
 	gitSrv.setDenied("octo/widgets", "")
@@ -1562,9 +1562,9 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("unexpected init output:\n%s", initOut)
 	}
 
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request", "github:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
+	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add", "github:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
 	if code != 0 {
-		t.Fatalf("gw request failed (code=%d): %s", code, errOut)
+		t.Fatalf("gw add failed (code=%d): %s", code, errOut)
 	}
 
 	// Transient `gw git clone` with --filter=blob:none persists nothing in repo config.
@@ -1642,14 +1642,14 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	// with a hint to request the exact branch grant.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gw request 'github:contents:write=octo/widgets@main'"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gw add 'github:contents:write=octo/widgets@main'"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing exact-branch request hint %q:\n%s", wantHint, errOut)
 	}
 
 	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if wantHint := "gw request 'github:contents:write=octo/widgets@agent/other/feature'"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gw add 'github:contents:write=octo/widgets@agent/other/feature'"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to foreign agent prefix missing request hint %q:\n%s", wantHint, errOut)
 	}
 

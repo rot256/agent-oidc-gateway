@@ -88,7 +88,6 @@ type RequestDefaults struct {
 type RequestSubmissionInput struct {
 	Pairs    []PairInput     `json:"pairs"`
 	Defaults RequestDefaults `json:"defaults,omitzero"`
-	Reason   string          `json:"reason,omitempty"`
 }
 
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
@@ -582,6 +581,24 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// ClearPendingResponse is the JSON response returned by DELETE /gw/v1/requests.
+type ClearPendingResponse struct {
+	CanceledRequestIDs []string `json:"canceled_request_ids"`
+}
+
+// ClearPending sends DELETE /gw/v1/requests over pinned mTLS to cancel the
+// identity's pending request without touching active grants.
+func (s *GatewaySession) ClearPending(ctx context.Context) (ClearPendingResponse, error) {
+	if err := s.requireInitialized(); err != nil {
+		return ClearPendingResponse{}, err
+	}
+	var out ClearPendingResponse
+	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodDelete, s.Endpoint.Origin.Canonical+RouteRequests, "", nil, maxAuthenticatedResponseBytes, &out); err != nil {
+		return ClearPendingResponse{}, err
+	}
+	return out, nil
 }
 
 // Release sends POST /gw/v1/release over pinned mTLS.

@@ -51,7 +51,7 @@ func TestHelpFiltersWrappersByCachedCapabilities(t *testing.T) {
 		if hasNote != wantUncachedNote {
 			t.Fatalf("uncached note present=%v, want %v in help:\n%s", hasNote, wantUncachedNote, helpText)
 		}
-		for _, core := range []string{"  init ", "  request ", "  status ", "  release ", "  caps ", "  docs ", "  tokenize ", "  run ", "  --help ", "  --version "} {
+		for _, core := range []string{"  init ", "  add ", "  wait ", "  clear ", "  rm ", "  status ", "  caps ", "  docs ", "  tokenize ", "  run ", "  --help ", "  --version "} {
 			if !strings.Contains(helpText, core) {
 				t.Fatalf("core command %q missing from help:\n%s", core, helpText)
 			}

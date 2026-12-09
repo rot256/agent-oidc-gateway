@@ -167,7 +167,7 @@ func (e *MissingSignCommitGrantError) Error() string {
 	if op == "" {
 		op = "commit signing"
 	}
-	return fmt.Sprintf("%s failed: missing %s grant; run \"gw request %s\" to request it, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
+	return fmt.Sprintf("%s failed: missing %s grant; run \"gw add %s\" to request it, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
 		op, sshpolicy.PermSignCommit, sshpolicy.PermSignCommit)
 }
 

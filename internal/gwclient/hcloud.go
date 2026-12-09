@@ -52,7 +52,7 @@ func hcloudGrantMissing(project string) error {
 	if project == "" {
 		project = "PROJECT"
 	}
-	return safeSentinel(ErrHCloudGrant, fmt.Sprintf("; use \"gw request hcloud:read=%s\" or \"gw request hetzner:storage:read=%s\"", project, project))
+	return safeSentinel(ErrHCloudGrant, fmt.Sprintf("; use \"gw add hcloud:read=%s\" or \"gw add hetzner:storage:read=%s\"", project, project))
 }
 
 func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, [32]byte, error) {

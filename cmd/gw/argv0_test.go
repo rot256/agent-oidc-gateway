@@ -24,7 +24,7 @@ func TestArgv0DispatchUnit(t *testing.T) {
 	}
 	notWrapped := []string{
 		"", ".", "gw", "gw-custom", "run", "ci-log", "env",
-		"init", "request", "status", "release", "caps", "docs", "tokenize",
+		"init", "add", "wait", "clear", "rm", "status", "caps", "docs", "tokenize",
 		"ssh-keygen", "terraform",
 	}
 	for _, name := range notWrapped {
@@ -320,9 +320,9 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit")
+	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit")
 	if code != 0 {
-		t.Fatalf("gw request sign:commit failed: %s", errOut)
+		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 
 	repo := filepath.Join(wsDir, "repo")

@@ -549,13 +549,13 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !IsMissingGrantError(grantErr) {
 		t.Fatal("expected IsMissingGrantError true")
 	}
-	wantHint := `run: gw request 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
+	wantHint := `run: gw add 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
 	gotHint := FormatGrantHint(grantErr)
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
 	}
 	// Execute the rendered command's arguments in /bin/sh to verify zero shell expansion/injection.
-	shCmd := strings.TrimPrefix(gotHint, "run: gw request ")
+	shCmd := strings.TrimPrefix(gotHint, "run: gw add ")
 	shOut, err := exec.Command("/bin/sh", "-c", "for a in "+shCmd+"; do printf '%s\\n' \"$a\"; done").CombinedOutput()
 	if err != nil {
 		t.Fatalf("/bin/sh parse of hint failed: %v (%s)", err, shOut)

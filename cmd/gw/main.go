@@ -244,14 +244,20 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "init":
 		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
 
-	case "request":
-		return runRequest(ctx, args[1:], opts)
+	case "add":
+		return runAdd(ctx, args[1:], opts)
+
+	case "wait":
+		return runWait(ctx, args[1:], opts)
+
+	case "clear":
+		return runClear(ctx, args[1:], opts)
 
 	case "status":
 		return runStatus(ctx, args[1:], opts)
 
-	case "release":
-		return runRelease(ctx, args[1:], opts)
+	case "rm", "release":
+		return runRm(ctx, args[1:], opts)
 
 	case "caps":
 		return runCaps(ctx, args[1:], opts)
@@ -273,14 +279,20 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "init":
 		printInitUsage(w)
 		return true
-	case "request":
-		printRequestUsage(w)
+	case "add":
+		printAddUsage(w)
+		return true
+	case "wait":
+		printWaitUsage(w)
+		return true
+	case "clear":
+		printClearUsage(w)
 		return true
 	case "status":
 		printStatusUsage(w)
 		return true
-	case "release":
-		printReleaseUsage(w)
+	case "rm":
+		printRmUsage(w)
 		return true
 	case "caps":
 		printCapsUsage(w)
@@ -340,10 +352,12 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  init [--name <slug>]                   Enroll this workspace with the gateway")
-	fmt.Fprintln(w, "  request <permission>[=<target>]...     Request access from the gateway")
+	fmt.Fprintln(w, "  add <permission>[=<target>]...         Add permissions to the pending request (or start one)")
+	fmt.Fprintln(w, "  wait                                   Wait for the pending request to be decided")
+	fmt.Fprintln(w, "  clear                                  Cancel the pending request (grants untouched)")
+	fmt.Fprintln(w, "  rm <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all")
+	fmt.Fprintln(w, "                                         Release active grants")
 	fmt.Fprintln(w, "  status [<request_id>] [--wait]         List grants and requests, or check one request")
-	fmt.Fprintln(w, "  release <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all")
-	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
 	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")

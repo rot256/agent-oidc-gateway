@@ -575,9 +575,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// 2. Request sign:commit grant (auto-approved) -> signing follows user's git
 	// config (commit.gpgSign true/false, -S, --no-gpg-sign) with zero .git/config writes.
-	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit")
+	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit")
 	if code != 0 {
-		t.Fatalf("gw request sign:commit failed: %s", errOut)
+		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 
 	// With commit.gpgSign unset (default false), even with sign:commit held,
@@ -1406,8 +1406,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// gateway commit_identity change (refuses until user sets the new identity),
 	// verification history, revocation file, and gw caps output:
 	key2Pub := sg.rotateSigningKey(t)
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
-		t.Fatalf("gw request sign:commit after key rotation failed: %s", errOut)
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
+		t.Fatalf("gw add sign:commit after key rotation failed: %s", errOut)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "rotated.txt"), []byte("after rotation\n"), 0o600); err != nil {
 		t.Fatal(err)

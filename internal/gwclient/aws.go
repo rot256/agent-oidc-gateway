@@ -27,7 +27,7 @@ const (
 
 var (
 	ErrAWSUsage = errors.New("invalid AWS selection")
-	ErrAWSGrant = errors.New("no matching AWS grant; use \"gw request aws:assume=TARGET\"")
+	ErrAWSGrant = errors.New("no matching AWS grant; use \"gw add aws:assume=TARGET\"")
 )
 
 // AWSSelection identifies one exact grant selector, including its source IP.
