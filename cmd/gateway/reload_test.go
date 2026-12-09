@@ -493,15 +493,23 @@ func TestReloadReportsDistinctAWSFailuresWithoutValues(t *testing.T) {
 }
 
 func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
+	var clockMu sync.Mutex
 	now := time.Now().UTC()
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, _ *string) {
-		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
+		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}))
 	})
 	ctx := context.Background()
 	svc := f.gateway.svc
-	_, identity := reloadIdentity(t, svc, testBootstrapToken, "default-lifetime")
-	request := func(lifetime string) *credservice.RequestAccessResult {
+	request := func(slug, lifetime string) *credservice.RequestAccessResult {
 		t.Helper()
+		clockMu.Lock()
+		now = now.Add(time.Second)
+		clockMu.Unlock()
+		_, identity := reloadIdentity(t, svc, testBootstrapToken, slug)
 		r, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
 			Identity: identity, Lifetime: lifetime,
 			Pairs: []credservice.PairInput{{Permission: "token:use", Target: "pending@" + reloadOrigin}},
@@ -511,10 +519,10 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 		}
 		return r
 	}
-	pending := request("default")
-	implicit := request("")
-	explicit := request("12h")
-	threeDays := request("3d")
+	pending := request("default-lifetime", "default")
+	implicit := request("implicit-lifetime", "")
+	explicit := request("explicit-lifetime", "12h")
+	threeDays := request("three-days", "3d")
 	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 10m", 1))); err != nil {
 		t.Fatal(err)
 	}
@@ -694,13 +702,13 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 	if !live {
 		t.Fatal("missing second client authority")
 	}
-	pending := request(identity, "pending", "")
-	manual := request(identity, "pending", "never")
+	manual := request(identity, "pending", "")
 	if view, err := svc.ApprovePageView(ctx, manual.RequestID); err != nil {
 		t.Fatal(err)
 	} else if _, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), manual.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
+	pending := request(identity, "pending", "never")
 	before, err := svc.Authorize(ctx, identity, grant.Pairs[0])
 	if err != nil {
 		t.Fatal(err)

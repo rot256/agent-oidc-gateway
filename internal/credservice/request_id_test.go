@@ -97,14 +97,15 @@ func TestRequestIDFormatAndCollisionRetry(t *testing.T) {
 
 	t.Run("stops after collision retry limit without creating a request", func(t *testing.T) {
 		m := newConcManager(t, concConfig(t))
-		_, id := enrollTestPeer(t, m)
+		_, id1 := enrollTestPeer(t, m)
+		_, id2 := enrollTestPeer(t, m)
 
 		m.core.mu.Lock()
 		m.core.newRequestID = func() (string, error) { return "aaaaaaaa", nil }
 		m.core.mu.Unlock()
 
 		first, err := m.RequestAccess(ctx, RequestAccessInput{
-			Identity: id,
+			Identity: id1,
 			Pairs:    []PairInput{{Permission: "sign:commit"}},
 		})
 		if err != nil || first.RequestID != "aaaaaaaa" {
@@ -112,7 +113,7 @@ func TestRequestIDFormatAndCollisionRetry(t *testing.T) {
 		}
 
 		if _, err := m.RequestAccess(ctx, RequestAccessInput{
-			Identity: id,
+			Identity: id2,
 			Pairs:    []PairInput{{Permission: "sign:commit"}},
 		}); !errors.Is(err, errRequestIDCollision) {
 			t.Fatalf("colliding RequestAccess err = %v, want %v", err, errRequestIDCollision)
