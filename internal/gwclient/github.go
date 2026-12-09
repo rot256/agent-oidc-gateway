@@ -132,11 +132,12 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 
 // FormatGrantHint formats a safe `gw request` hint when err is a gateway 403
 // grant_missing error carrying validated GitHub Need selectors. Printable
-// targets use POSIX single-quote quoting ('...', with '\” for embedded single
-// quotes) so the command is byte-exact in every POSIX shell regardless of
-// locale. Targets containing control or Unicode format runes do not emit a
-// shell command; instead they render visible escapes, warn about invisible
-// characters, and provide the exact JSON payload for `gw request --json -`.
+// targets use POSIX single-quote quoting (escaping embedded single quotes) so
+// the command is byte-exact in every POSIX shell regardless of locale. Targets
+// containing control, Unicode format, or U+2028/U+2029 line/paragraph separator
+// runes do not emit a shell command; instead they render visible escapes, warn
+// about invisible characters, and provide the exact JSON payload for
+// `gw request --json -`.
 func FormatGrantHint(err error) string {
 	var apiErr *RemoteAPIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "grant_missing" || len(apiErr.Need) == 0 {

@@ -28,15 +28,15 @@ func posixSingleQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-func isControlOrFormatRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+func isHintUnsafeRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029'
 }
 
-func escapeJSONControlAndFormat(raw []byte) string {
+func escapeJSONUnsafeRunes(raw []byte) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range string(raw) {
-		if isControlOrFormatRune(r) {
+		if isHintUnsafeRune(r) {
 			if r <= 0xFFFF {
 				fmt.Fprintf(&b, "\\u%04x", r)
 			} else {
@@ -52,18 +52,18 @@ func escapeJSONControlAndFormat(raw []byte) string {
 
 // FormatRequestHint formats a safe `gw request` hint for one or more missing
 // (permission, target) selectors. Printable targets use POSIX single-quote
-// quoting ('...', with '\” for embedded single quotes) so the command is
-// byte-exact in every POSIX shell regardless of locale. Targets containing
-// control or Unicode format runes omit the shell command, render visible
-// escapes, warn about invisible characters, and provide the exact JSON payload
-// for `gw request --json -`.
+// quoting (escaping embedded single quotes) so the command is byte-exact in
+// every POSIX shell regardless of locale. Targets containing control, Unicode
+// format, or U+2028/U+2029 line/paragraph separator runes omit the shell
+// command, render visible escapes, warn about invisible characters, and provide
+// the exact JSON payload for `gw request --json -`.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
 	}
 	hasUnsafe := false
 	for _, p := range pairs {
-		if strings.ContainsFunc(p.Permission, isControlOrFormatRune) || strings.ContainsFunc(p.Target, isControlOrFormatRune) {
+		if strings.ContainsFunc(p.Permission, isHintUnsafeRune) || strings.ContainsFunc(p.Target, isHintUnsafeRune) {
 			hasUnsafe = true
 			break
 		}
@@ -83,7 +83,7 @@ func FormatRequestHint(pairs []HintPair) string {
 	if raw, err := strictjson.Marshal(struct {
 		Pairs []HintPair `json:"pairs"`
 	}{Pairs: pairs}, jsontext.EscapeForHTML(false)); err == nil {
-		hint += "; use gw request --json - with " + escapeJSONControlAndFormat(raw)
+		hint += "; use gw request --json - with " + escapeJSONUnsafeRunes(raw)
 	}
 	return hint
 }

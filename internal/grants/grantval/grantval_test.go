@@ -98,13 +98,26 @@ func TestPairRequestHintShellQuoting(t *testing.T) {
 }
 
 func TestPairRequestHintControlAndFormatFallback(t *testing.T) {
-	p := Pair{
-		Permission: "github:contents:write",
-		Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "a\u200db"},
+	cases := []struct {
+		name   string
+		branch string
+		escape string
+	}{
+		{name: "zwj", branch: "a\u200db", escape: `a\u200db`},
+		{name: "line_separator_u2028", branch: "a\u2028b", escape: `a\u2028b`},
+		{name: "paragraph_separator_u2029", branch: "a\u2029b", escape: `a\u2029b`},
 	}
-	got := p.RequestHint()
-	want := `target contains invisible characters (no shell command): github:contents:write=acme/widgets@a\u200db; use gw request --json - with {"pairs":[{"permission":"github:contents:write","target":"acme/widgets@a\u200db"}]}`
-	if got != want {
-		t.Fatalf("RequestHint(ZWJ) =\n got: %q\nwant: %q", got, want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: tc.branch},
+			}
+			got := p.RequestHint()
+			want := `target contains invisible characters (no shell command): github:contents:write=acme/widgets@` + tc.escape + `; use gw request --json - with {"pairs":[{"permission":"github:contents:write","target":"acme/widgets@` + tc.escape + `"}]}`
+			if got != want {
+				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, want)
+			}
+		})
 	}
 }

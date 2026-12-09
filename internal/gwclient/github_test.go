@@ -758,6 +758,8 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 		{name: "ascii", target: "Acme/widgets@main", validGitHub: true},
 		{name: "nbsp", target: "Acme/widgets@main\u00a0", validGitHub: true},
 		{name: "zwj", target: "Acme/widgets@a\u200db", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\u200db`},
+		{name: "line_separator_u2028", target: "Acme/widgets@a\u2028b", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\u2028b`},
+		{name: "paragraph_separator_u2029", target: "Acme/widgets@a\u2029b", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\u2029b`},
 		{name: "tag_rune_e0001", target: "Acme/widgets@a\U000e0001b", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\U000e0001b`},
 		{name: "single_quote", target: "Acme/widgets@it's", validGitHub: true},
 		{name: "backslash", target: `Acme/widgets@a\b`, validGitHub: false},
@@ -811,8 +813,8 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 					t.Fatalf("no-command hint missing visible escape %q: %q", tc.wantEscape, hint)
 				}
 				for _, r := range hint {
-					if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-						t.Fatalf("no-command hint emitted raw control/format rune U+%04X in %q", r, hint)
+					if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+						t.Fatalf("no-command hint emitted raw control/format/separator rune U+%04X in %q", r, hint)
 					}
 				}
 				const jsonMarker = "use gw request --json - with "
