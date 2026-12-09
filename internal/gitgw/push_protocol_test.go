@@ -591,6 +591,98 @@ func TestWriteReportStatus(t *testing.T) {
 	})
 }
 
+type boundedChunkWriter struct {
+	writes   int
+	maxWrite int
+	total    int64
+}
+
+func (w *boundedChunkWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if len(p) > w.maxWrite {
+		w.maxWrite = len(p)
+	}
+	w.total += int64(len(p))
+	return len(p), nil
+}
+
+// TestWriteReportStatusIncremental verifies that refusal reporting emits
+// pkt-lines incrementally with bounded O(1) memory instead of materializing
+// the entire reply in memory before writing.
+func TestWriteReportStatusIncremental(t *testing.T) {
+	const count = 20000
+	decisions := make([]pushRefDecision, count)
+	msg := "gateway: denied " + strings.Repeat("x", 80)
+	for i := range decisions {
+		decisions[i] = pushRefDecision{
+			Ref:     fmt.Sprintf("refs/heads/branch-%05d", i),
+			Allowed: false,
+			Message: msg,
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		caps pushCapabilities
+	}{
+		{"plain", pushCapabilities{ReportStatus: true}},
+		{"sideband_64k", pushCapabilities{ReportStatus: true, SideBand64k: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cw := &boundedChunkWriter{}
+			if err := writeReportStatus(cw, tc.caps, decisions); err != nil {
+				t.Fatalf("writeReportStatus: %v", err)
+			}
+			if cw.total < 2<<20 {
+				t.Fatalf("total bytes written = %d, want >= 2 MiB", cw.total)
+			}
+			if cw.writes < 2 {
+				t.Fatalf("expected incremental writes, got %d write(s)", cw.writes)
+			}
+			if cw.maxWrite > maxPktLineLen {
+				t.Fatalf("single Write size = %d, exceeds maxPktLineLen (%d)", cw.maxWrite, maxPktLineLen)
+			}
+
+			res := testing.Benchmark(func(b *testing.B) {
+				b.ReportAllocs()
+				for range b.N {
+					if err := writeReportStatus(io.Discard, tc.caps, decisions); err != nil {
+						b.Fatalf("writeReportStatus: %v", err)
+					}
+				}
+			})
+			if allocBytes := res.AllocedBytesPerOp(); allocBytes > 512<<10 {
+				t.Fatalf("writeReportStatus allocated %d B/op for %d-byte reply, want <= 512 KiB (incremental)", allocBytes, cw.total)
+			}
+		})
+	}
+
+	t.Run("overlong_line_truncated_to_max_pkt_line", func(t *testing.T) {
+		var buf bytes.Buffer
+		overlong := []pushRefDecision{{
+			Ref:     "refs/heads/main",
+			Allowed: false,
+			Message: strings.Repeat("m", maxPktLineLen+100),
+		}}
+		if err := writeReportStatus(&buf, pushCapabilities{ReportStatus: true}, overlong); err != nil {
+			t.Fatalf("writeReportStatus: %v", err)
+		}
+		got := buf.String()
+		prefix := testPktLine("unpack ok\n")
+		if !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, "0000") {
+			t.Fatalf("unexpected framing")
+		}
+		linePkt := got[len(prefix) : len(got)-4]
+		if len(linePkt) != maxPktLineLen {
+			t.Fatalf("truncated pkt-line len = %d, want %d", len(linePkt), maxPktLineLen)
+		}
+		wantHdr := fmt.Sprintf("%04x", maxPktLineLen)
+		if linePkt[:4] != wantHdr || linePkt[len(linePkt)-1] != '\n' {
+			t.Fatalf("unexpected truncated pkt-line header=%q (want %q) tail=%q", linePkt[:4], wantHdr, linePkt[len(linePkt)-1:])
+		}
+	})
+}
+
 type countingReader struct {
 	r io.Reader
 	n int64

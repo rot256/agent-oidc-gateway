@@ -412,63 +412,125 @@ func evaluatePushUpdates(updates []RefUpdate, branchPrefix agentpki.BranchPrefix
 	return branches, decisions, firstReason, allAllowed
 }
 
-func appendPktLine(dst []byte, payload string) []byte {
-	return append(fmt.Appendf(dst, "%04x", len(payload)+4), payload...)
+const (
+	maxSideBandPktLen = 65520
+	maxSideBandChunk  = maxSideBandPktLen - 5 // 65520 - 4 (length) - 1 (band byte)
+)
+
+func hex4(dst []byte, n int) {
+	const digits = "0123456789abcdef"
+	dst[0] = digits[(n>>12)&0xf]
+	dst[1] = digits[(n>>8)&0xf]
+	dst[2] = digits[(n>>4)&0xf]
+	dst[3] = digits[n&0xf]
 }
 
-func sanitizeStatusMessage(msg string) string {
-	var b strings.Builder
-	b.Grow(len(msg))
-	for i := 0; i < len(msg); i++ {
-		c := msg[i]
-		if c == '\r' || c == '\n' || c == 0 {
-			b.WriteByte(' ')
-		} else {
-			b.WriteByte(c)
+// sideBandWriter streams bytes into Git side-band-64k channel-1 pkt-lines,
+// buffering at most maxSideBandChunk (65515) bytes at a time.
+type sideBandWriter struct {
+	w   io.Writer
+	buf [maxSideBandPktLen]byte
+	n   int // buffered payload bytes in buf[5 : 5+n]
+}
+
+func (s *sideBandWriter) Write(p []byte) (int, error) {
+	total := 0
+	for len(p) > 0 {
+		copied := copy(s.buf[5+s.n:maxSideBandPktLen], p)
+		s.n += copied
+		total += copied
+		p = p[copied:]
+		if s.n == maxSideBandChunk {
+			if err := s.flush(); err != nil {
+				return total, err
+			}
 		}
 	}
-	return b.String()
+	return total, nil
+}
+
+func (s *sideBandWriter) flush() error {
+	if s.n == 0 {
+		return nil
+	}
+	pktLen := 5 + s.n
+	hex4(s.buf[:4], pktLen)
+	s.buf[4] = 1 // side-band channel 1: pack/status data
+	_, err := s.w.Write(s.buf[:pktLen])
+	s.n = 0
+	return err
 }
 
 // writeReportStatus writes a receive-pack report-status / report-status-v2
 // refusal (`unpack ok` followed by `ng <ref> <message>` lines and flush),
 // framed on side-band channel 1 when the client negotiated side-band-64k.
+// Refusal pkt-lines are emitted incrementally with fixed O(1) buffer space.
 func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDecision) error {
-	var inner []byte
-	inner = appendPktLine(inner, "unpack ok\n")
+	var (
+		out io.Writer = w
+		sb  *sideBandWriter
+	)
+	if caps.SideBand64k {
+		sb = &sideBandWriter{w: w}
+		out = sb
+	}
+
+	var pktBuf [maxPktLineLen]byte
+	writeLine := func(ref, msg string) error {
+		n := 4
+		appendBytes := func(s string) {
+			avail := maxPktLineLen - 1 - n // reserve 1 byte for trailing '\n'
+			if avail <= 0 {
+				return
+			}
+			if len(s) > avail {
+				s = s[:avail]
+			}
+			n += copy(pktBuf[n:], s)
+		}
+		appendBytes("ng ")
+		appendBytes(ref)
+		appendBytes(" ")
+		avail := maxPktLineLen - 1 - n
+		if len(msg) > avail {
+			msg = msg[:avail]
+		}
+		for i := range len(msg) {
+			c := msg[i]
+			if c == '\r' || c == '\n' || c == 0 {
+				c = ' '
+			}
+			pktBuf[n] = c
+			n++
+		}
+		pktBuf[n] = '\n'
+		n++
+		hex4(pktBuf[:4], n)
+		_, err := out.Write(pktBuf[:n])
+		return err
+	}
+
+	if _, err := io.WriteString(out, "000eunpack ok\n"); err != nil {
+		return err
+	}
 	for _, d := range decisions {
 		msg := d.Message
 		if d.Allowed || msg == "" {
 			msg = "gateway: push rejected because another ref was denied"
 		}
-		line := "ng " + d.Ref + " " + sanitizeStatusMessage(msg) + "\n"
-		if len(line)+4 > maxPktLineLen {
-			line = line[:maxPktLineLen-4-1] + "\n"
-		}
-		inner = appendPktLine(inner, line)
-	}
-	inner = append(inner, "0000"...)
-
-	if !caps.SideBand64k {
-		_, err := w.Write(inner)
-		return err
-	}
-
-	const maxChunk = 65515 // 65520 - 4 (length) - 1 (band byte)
-	for len(inner) > 0 {
-		chunk := inner
-		if len(chunk) > maxChunk {
-			chunk = inner[:maxChunk]
-		}
-		inner = inner[len(chunk):]
-		pkt := make([]byte, 0, 5+len(chunk))
-		pkt = fmt.Appendf(pkt, "%04x", 5+len(chunk))
-		pkt = append(pkt, 1) // side-band channel 1: pack/status data
-		pkt = append(pkt, chunk...)
-		if _, err := w.Write(pkt); err != nil {
+		if err := writeLine(d.Ref, msg); err != nil {
 			return err
 		}
 	}
-	_, err := io.WriteString(w, "0000")
-	return err
+	if _, err := io.WriteString(out, "0000"); err != nil {
+		return err
+	}
+	if sb != nil {
+		if err := sb.flush(); err != nil {
+			return err
+		}
+		_, err := io.WriteString(w, "0000")
+		return err
+	}
+	return nil
 }
