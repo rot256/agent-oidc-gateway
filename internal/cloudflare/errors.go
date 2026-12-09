@@ -17,8 +17,8 @@ var (
 )
 
 // Error carries a message written by the gateway, safe to show agents, and
-// the underlying cause, which may hold Cloudflare's own text and only goes to
-// the (scrubbed) log. Error() returns the safe message only.
+// the underlying cause, which only goes to the audit log via errSummary.
+// Error() returns the safe message only.
 type Error struct {
 	kind   error
 	public string

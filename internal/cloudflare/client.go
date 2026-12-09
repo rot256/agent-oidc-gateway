@@ -140,6 +140,7 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 	if err != nil {
 		return err
 	}
+	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {

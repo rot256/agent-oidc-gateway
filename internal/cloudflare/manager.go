@@ -173,7 +173,6 @@ type Manager struct {
 	tokens  map[key]*token
 	locks   map[key]*keyLock
 	pending map[string]int // names of tokens being created
-	values  map[string]int // minted values not yet deleted, for log scrubbing
 }
 
 // New builds a Manager for cfg. Call Start to begin background cleanup.
@@ -194,7 +193,6 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 		tokens:        make(map[key]*token),
 		locks:         make(map[key]*keyLock),
 		pending:       make(map[string]int),
-		values:        make(map[string]int),
 	}
 	for _, o := range opts {
 		o(m)
@@ -366,28 +364,11 @@ func (m *Manager) Origin() string { return m.origin }
 // UpstreamCA is the pinned CA for forwarding, empty for the public API.
 func (m *Manager) UpstreamCA() string { return m.upstreamCA }
 
-// scrub removes the minting token and every minted value from s.
-func (m *Manager) scrub(s string) string {
-	if m.cfg.APIToken != "" {
-		s = strings.ReplaceAll(s, m.cfg.APIToken, "[REDACTED]")
-	}
-	m.mu.Lock()
-	vals := make([]string, 0, len(m.values))
-	for v := range m.values {
-		vals = append(vals, v)
-	}
-	m.mu.Unlock()
-	for _, v := range vals {
-		s = strings.ReplaceAll(s, v, "[REDACTED]")
-	}
-	return s
-}
-
 // errText is the loggable detail of err: status and numeric codes, a
 // gateway-written message or a transport failure class, never text from the
-// network; scrubbed as a second layer.
+// network or request credentials.
 func (m *Manager) errText(err error) string {
-	return m.scrub(errSummary(causeOf(err)))
+	return errSummary(causeOf(err))
 }
 
 func (m *Manager) lockKey(k key) func() {
@@ -680,7 +661,6 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
 		return "", apiFailure("create the token", err)
 	}
-	m.values[info.Value]++
 	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req}
 	if !sameCondition(info.Condition, req.Condition) {
 		// Never use a token whose IP condition Cloudflare did not confirm.
@@ -833,22 +813,12 @@ func (m *Manager) release(k key, t *token, reason string) {
 // The caller must have called m.wg.Add(1).
 func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 	defer m.wg.Done()
-	// A value leaves the scrub registry only once the token is gone: one whose
-	// deletion was abandoned may still be valid.
-	forget := func() {
-		m.mu.Lock()
-		if m.values[t.value]--; m.values[t.value] <= 0 {
-			delete(m.values, t.value)
-		}
-		m.mu.Unlock()
-	}
 	delay := m.retryBase
 	for attempt := 1; attempt <= m.retryAttempts; attempt++ {
 		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
 		err := m.api.deleteToken(ctx, t.id)
 		cancel()
 		if err == nil || isNotFound(err) {
-			forget()
 			m.log.Info("cloudflare_token_deleted",
 				appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
 					"cloudflare_id", t.id, "reason", reason, "attempt", attempt,
