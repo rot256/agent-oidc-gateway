@@ -153,6 +153,9 @@ func expectsContinue(r *http.Request) bool {
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
 type TokenAuthorizer interface {
 	IsLocked() bool
+	// InjectionHeaders returns the canonical HTTP header names configured as
+	// injection headers for forwarding secrets.
+	InjectionHeaders() []string
 	// AuthorizeToken inspects authority without recording activity. A non-nil
 	// selection pins rechecks to the same backing.
 	AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error)
@@ -347,12 +350,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
-	rawToken, reason := bearer.ExtractForwardHeader(r)
-	if reason != "" {
+	rawToken, err := bearer.ExtractForwardHeader(r, h.auth.InjectionHeaders())
+	if err != nil {
 		abandonUpload()
+		reason := "token_misplaced"
 		status := http.StatusForbidden
-		if reason == "missing_token" {
+		switch {
+		case errors.Is(err, bearer.ErrMissingToken):
+			reason = "missing_token"
 			status = http.StatusUnauthorized
+		case errors.Is(err, bearer.ErrMultipleTokens):
+			reason = "multiple_tokens"
 		}
 		h.logWarn("", "token_proxy_denied", "reason", reason, "destination", destOrigin, "method", logMethod, "status", status)
 		http.Error(w, "token placement rejected", status)
@@ -418,7 +426,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify the token is in the exact declared inject header.
-	_, _, reason = substituteCredential(r, rawToken, authRes)
+	_, _, reason := substituteCredential(r, rawToken, authRes)
 	if reason != "" {
 		deny(reason, http.StatusForbidden, "token placement rejected")
 		return

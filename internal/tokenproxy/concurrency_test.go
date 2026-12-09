@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +83,26 @@ func (a *revocableAuth) Revoke(tok string) {
 }
 
 func (a *revocableAuth) IsLocked() bool { return false }
+
+func (a *revocableAuth) InjectionHeaders() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seen := make(map[string]struct{})
+	for _, g := range a.grants {
+		if canon, _, err := secretpolicy.ParseInjectHeader(g.res.Inject.Header); err == nil {
+			seen[canon] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return []string{"Authorization"}
+	}
+	out := make([]string, 0, len(seen))
+	for h := range seen {
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
+}
 
 func (a *revocableAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.mu.Lock()
@@ -591,6 +612,8 @@ type scriptedAuth struct {
 }
 
 func (a *scriptedAuth) IsLocked() bool { return false }
+
+func (a *scriptedAuth) InjectionHeaders() []string { return []string{"Authorization"} }
 
 func (a *scriptedAuth) AuthorizeToken(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.calls.Add(1)

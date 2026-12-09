@@ -573,11 +573,12 @@ secrets:
 
 	// 4. Token in the wrong place is refused before any upgrade (no upstream hit).
 	misplacedCases := []struct {
-		name string
-		raw  string
+		name       string
+		raw        string
+		wantStatus int
 	}{
 		{
-			name: "wrong header",
+			name: "unconfigured header",
 			raw: fmt.Sprintf(
 				"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec HTTP/1.1\r\n"+
 					"Host: gateway.internal\r\n"+
@@ -587,19 +588,34 @@ secrets:
 					"\r\n",
 				upstreamHostPort, clusterTok,
 			),
+			wantStatus: http.StatusUnauthorized,
 		},
 		{
-			name: "duplicated in websocket protocol header",
+			name: "wrong format in configured header",
+			raw: fmt.Sprintf(
+				"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec HTTP/1.1\r\n"+
+					"Host: gateway.internal\r\n"+
+					"Authorization: Token %s\r\n"+
+					"Connection: Upgrade\r\n"+
+					"Upgrade: websocket\r\n"+
+					"\r\n",
+				upstreamHostPort, clusterTok,
+			),
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "duplicated configured header",
 			raw: fmt.Sprintf(
 				"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec HTTP/1.1\r\n"+
 					"Host: gateway.internal\r\n"+
 					"Authorization: Bearer %s\r\n"+
-					"Sec-WebSocket-Protocol: %s\r\n"+
+					"Authorization: Bearer %s\r\n"+
 					"Connection: Upgrade\r\n"+
 					"Upgrade: websocket\r\n"+
 					"\r\n",
 				upstreamHostPort, clusterTok, clusterTok,
 			),
+			wantStatus: http.StatusForbidden,
 		},
 	}
 	hitsBefore = upstreamHits.Load()
@@ -607,8 +623,8 @@ secrets:
 		c, _, r := dialRawUpgrade(t, gwAddr, clientTLS, tc.raw)
 		r.Body.Close()
 		_ = c.Close()
-		if r.StatusCode != http.StatusForbidden {
-			t.Fatalf("misplaced token (%s) status = %d, want 403", tc.name, r.StatusCode)
+		if r.StatusCode != tc.wantStatus {
+			t.Fatalf("misplaced token (%s) status = %d, want %d", tc.name, r.StatusCode, tc.wantStatus)
 		}
 	}
 	if upstreamHits.Load() != hitsBefore {
@@ -1102,6 +1118,8 @@ type expiringAuth struct {
 }
 
 func (a *expiringAuth) IsLocked() bool { return false }
+
+func (a *expiringAuth) InjectionHeaders() []string { return []string{"Authorization"} }
 
 func (a *expiringAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	if a.isExpired() {

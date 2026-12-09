@@ -24,6 +24,8 @@ type forwardingAuth func(context.Context, string, string, *credservice.TokenAuth
 
 func (f forwardingAuth) IsLocked() bool { return false }
 
+func (f forwardingAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+
 func (f forwardingAuth) AuthorizeToken(ctx context.Context, raw, dest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	return f(ctx, raw, dest, selected)
 }
@@ -50,7 +52,7 @@ func TestForwardingRequiresTLSPeerAndHeaderBearer(t *testing.T) {
 	}{
 		{"no TLS", func(r *http.Request) { r.TLS = nil }, http.StatusUnauthorized},
 		{"query only", func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "v=" + concToken(1) }, http.StatusUnauthorized},
-		{"multiple forward tokens", func(r *http.Request) { r.Header.Set("X-Extra", concToken(2)) }, http.StatusForbidden},
+		{"multiple forward tokens in configured header", func(r *http.Request) { r.Header.Add("Authorization", "Bearer "+concToken(2)) }, http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := bearerRequest("https://example.com")

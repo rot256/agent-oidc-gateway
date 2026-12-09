@@ -4,9 +4,20 @@ package bearer
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"strings"
+)
+
+var (
+	// ErrMissingToken reports that none of the configured injection headers
+	// carried a forward bearer token.
+	ErrMissingToken = errors.New("missing forward bearer token")
+	// ErrMultipleTokens reports that more than one forward bearer token
+	// appeared across the configured injection headers.
+	ErrMultipleTokens = errors.New("multiple forward bearer tokens")
 )
 
 const (
@@ -64,12 +75,27 @@ func ExtractAuthorizationBearer(r *http.Request) (token, reason string) {
 }
 
 // ExtractForwardHeader locates the sole forward bearer (ForwardPrefix) in
-// request header values so the forwarding proxy can look up the secret and
-// verify its configured injection header with CheckPlacement.
-func ExtractForwardHeader(r *http.Request) (token, reason string) {
-	count := 0
-	for _, values := range r.Header {
-		for _, v := range values {
+// the configured injection headers so the forwarding proxy can look up the
+// secret and verify its configured injection header with CheckPlacement.
+// Headers outside headers are never inspected.
+func ExtractForwardHeader(r *http.Request, headers []string) (string, error) {
+	var (
+		token string
+		count int
+		seen  map[string]struct{}
+	)
+	if len(headers) > 1 {
+		seen = make(map[string]struct{}, len(headers))
+	}
+	for _, name := range headers {
+		canon := textproto.CanonicalMIMEHeaderKey(name)
+		if seen != nil {
+			if _, dup := seen[canon]; dup {
+				continue
+			}
+			seen[canon] = struct{}{}
+		}
+		for _, v := range r.Header[canon] {
 			for rest := v; ; {
 				idx := strings.Index(rest, ForwardPrefix)
 				if idx < 0 {
@@ -79,7 +105,7 @@ func ExtractForwardHeader(r *http.Request) (token, reason string) {
 				if len(cand) >= ForwardLength && isTokenSuffix(cand[len(ForwardPrefix):ForwardLength]) {
 					count++
 					if count > 1 {
-						return "", "multiple_tokens"
+						return "", ErrMultipleTokens
 					}
 					token = cand[:ForwardLength]
 					rest = cand[ForwardLength:]
@@ -90,9 +116,9 @@ func ExtractForwardHeader(r *http.Request) (token, reason string) {
 		}
 	}
 	if token == "" {
-		return "", "missing_token"
+		return "", ErrMissingToken
 	}
-	return token, ""
+	return token, nil
 }
 
 // CheckPlacement requires an exact single value for the authorized header.

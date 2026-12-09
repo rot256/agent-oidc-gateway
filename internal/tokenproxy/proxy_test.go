@@ -82,15 +82,39 @@ func TestIsPublicIP(t *testing.T) {
 }
 
 type staticAuth struct {
-	mu     sync.Mutex
-	locked bool
-	tokens map[string]*credservice.TokenAuthResult
+	mu      sync.Mutex
+	locked  bool
+	headers []string
+	tokens  map[string]*credservice.TokenAuthResult
 }
 
 func (a *staticAuth) IsLocked() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.locked
+}
+
+func (a *staticAuth) InjectionHeaders() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.headers) > 0 {
+		return a.headers
+	}
+	seen := make(map[string]struct{})
+	for _, res := range a.tokens {
+		if canon, _, err := secretpolicy.ParseInjectHeader(res.Inject.Header); err == nil {
+			seen[canon] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return []string{"Authorization"}
+	}
+	out := make([]string, 0, len(seen))
+	for h := range seen {
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (a *staticAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
@@ -403,6 +427,8 @@ type callbackAuth struct {
 
 func (a callbackAuth) IsLocked() bool { return false }
 
+func (a callbackAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+
 func (a callbackAuth) AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	return a.fn(ctx, rawToken, requestedDest, selected)
 }
@@ -655,4 +681,104 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnrelatedTokenShapedHeaderPassesThroughUntouched(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		gotAuth        string
+		gotRequestID   string
+		upstreamCalled int
+	)
+	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		upstreamCalled++
+		gotAuth = r.Header.Get("Authorization")
+		gotRequestID = r.Header.Get("X-Request-Id")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	hostPort := strings.TrimPrefix(origin, "https://")
+
+	tok := tokenPrefix + strings.Repeat("a", 43)
+	fakeRequestID := tokenPrefix + strings.Repeat("z", 43)
+	const realSecret = "real-upstream-secret"
+
+	auth := &staticAuth{
+		headers: []string{"Authorization", "X-Api-Key"},
+		tokens: map[string]*credservice.TokenAuthResult{
+			tok: {
+				SessionID:   "sess-hdr",
+				GrantID:     "grant-hdr",
+				SecretName:  "api",
+				Destination: origin,
+				SecretValue: secret.New(realSecret),
+				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+				UpstreamCA:  caPEM,
+			},
+		},
+	}
+
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 50)
+	proxy := NewHandler(auth, log)
+	defer proxy.CloseIdleConnections()
+
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+	defer gw.Close()
+
+	// 1. An unrelated header (X-Request-Id) with a forward-token-shaped value
+	// must not be inspected or rejected, and must pass through untouched.
+	req, err := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/items", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("X-Request-Id", fakeRequestID)
+	resp, err := gw.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("unrelated token-shaped header: status=%d body=%q, want 200 ok", resp.StatusCode, string(body))
+	}
+	mu.Lock()
+	if gotAuth != "Bearer "+realSecret {
+		t.Errorf("upstream Authorization = %q, want %q", gotAuth, "Bearer "+realSecret)
+	}
+	if gotRequestID != fakeRequestID {
+		t.Errorf("upstream X-Request-Id = %q, want %q", gotRequestID, fakeRequestID)
+	}
+	if upstreamCalled != 1 {
+		t.Errorf("upstreamCalled = %d, want 1", upstreamCalled)
+	}
+	mu.Unlock()
+
+	// 2. When a second configured injection header (X-Api-Key) also carries a
+	// forward token, the request is ambiguous and rejected with 403 multiple_tokens.
+	reqAmb, err := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/items", nil)
+	if err != nil {
+		t.Fatalf("NewRequest ambiguous: %v", err)
+	}
+	reqAmb.Header.Set("Authorization", "Bearer "+tok)
+	reqAmb.Header.Set("X-Api-Key", fakeRequestID)
+	respAmb, err := gw.Client().Do(reqAmb)
+	if err != nil {
+		t.Fatalf("Do ambiguous: %v", err)
+	}
+	respAmb.Body.Close()
+	if respAmb.StatusCode != http.StatusForbidden {
+		t.Fatalf("ambiguous configured headers status = %d, want 403", respAmb.StatusCode)
+	}
+	if !strings.Contains(logBuf.String(), `"reason":"multiple_tokens"`) {
+		t.Fatalf("expected multiple_tokens audit reason, got:\n%s", logBuf.String())
+	}
+	mu.Lock()
+	if upstreamCalled != 1 {
+		t.Errorf("ambiguous request reached upstream (calls=%d)", upstreamCalled)
+	}
+	mu.Unlock()
 }

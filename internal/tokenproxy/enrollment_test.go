@@ -81,3 +81,5 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 }
 
 func (a *fixtureAuthority) IsLocked() bool { return a.svc.IsLocked() }
+
+func (a *fixtureAuthority) InjectionHeaders() []string { return a.svc.InjectionHeaders() }

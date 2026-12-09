@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
@@ -50,6 +51,26 @@ func Resolve(secrets map[string]SecretConfig, name, destination string) (Injecti
 		UpstreamCA: sec.CAForDestination(destination),
 		Upgrade:    sec.Upgrade,
 	}, true
+}
+
+// InjectionHeaders returns the sorted, deduplicated canonical HTTP header names
+// configured as injection headers across forwarding secrets.
+func InjectionHeaders(secrets map[string]SecretConfig) []string {
+	seen := make(map[string]struct{}, len(secrets))
+	for _, sec := range secrets {
+		if len(sec.Destinations) == 0 || strings.TrimSpace(sec.Inject.Header) == "" {
+			continue
+		}
+		if canon, _, err := ParseInjectHeader(sec.Inject.Header); err == nil {
+			seen[canon] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for h := range seen {
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // SecretCapability describes a registered tokenized secret without its value.
