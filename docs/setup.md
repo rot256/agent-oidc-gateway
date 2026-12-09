@@ -61,7 +61,6 @@ from every child process it starts.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GW_GIT` | `/usr/bin/git`, `/bin/git`, `/usr/local/bin/git` | Absolute path to a trusted `git`. `gw git` never takes `git` from `PATH`. |
 | `GW_SSH_HOST` | host of `GW_ORIGIN` | Gateway SSH hostname, when it differs from the origin host. |
 | `GW_KNOWN_HOSTS_FILE` | path advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file. |
 | `GW_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
@@ -101,11 +100,10 @@ export PATH="/usr/local/lib/gw/bin:$PATH"
 Install only the links you want; `gw <tool> ...` works without any links.
 
 - `gw` never creates these links itself.
-- When it starts the real tool, `gw` skips every `PATH` entry that resolves to
-  its own executable, so the wrapper directory cannot recurse into itself.
-  `GW_WRAP_DEPTH` caps nesting at 16 in case several `gw` installs overlap.
-- `git` is the exception: `gw git` runs the trusted git from `GW_GIT` or the
-  fixed system paths above, never from `PATH`.
+- All wrappers, including `git`, find the native tool on `PATH` after skipping
+  every `PATH` entry that resolves to `gw` itself, so the wrapper directory
+  cannot recurse into itself. `GW_WRAP_DEPTH` caps nesting at 16 in case several
+  `gw` installs overlap.
 - To use a native tool with your own credentials, call its full path (for
   example `/usr/bin/git`) or drop the wrapper directory from `PATH`. A native
   `git` started from inside `gw git` still inherits the transient
