@@ -53,7 +53,7 @@ func TestConcurrencyCloseStopsActiveAuthority(t *testing.T) {
 		mgr := newConcManager(t, concConfig(t))
 		s := concApprovedSession(t, mgr)
 		ctx := t.Context()
-		pair := concPair(t, "github:read", concRepo)
+		pair := concPair(t, "github:contents:read", concRepo)
 		result, err := mgr.Authorize(ctx, s.identity, pair)
 		if err != nil {
 			t.Fatal(err)
@@ -86,11 +86,11 @@ func TestConcurrencyCloseReleasesGoroutines(t *testing.T) {
 	for range concN(4, 1) {
 		mgr := newConcManager(t, concConfig(t))
 		held := concApprovedSession(t, mgr)
-		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		grant, err := mgr.Authorize(t.Context(), held.identity, concPair(t, "github:read", concRepo))
+		grant, err := mgr.Authorize(t.Context(), held.identity, concPair(t, "github:contents:read", concRepo))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,12 +128,12 @@ func TestConcurrencyCloseDuringInflightCalls(t *testing.T) {
 			return githubrepo.Resolve(ctx, slug)
 		}))
 		held := concApprovedSession(t, mgr)
-		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		terms := approveCtxWithTerms(t.Context(), mgr, pending.RequestID)
-		pair := concPair(t, "github:read", concRepo)
+		pair := concPair(t, "github:contents:read", concRepo)
 		result := make(chan error, 2)
 		block.Store(true)
 		go func() {
@@ -170,17 +170,17 @@ func TestConcurrencyCloseDuringInflightCalls(t *testing.T) {
 func TestConcurrencyCloseStaleCoreCalls(t *testing.T) {
 	mgr := newConcManager(t, concConfig(t))
 	held := concApprovedSession(t, mgr)
-	pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+	pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	core := mgr.core
 	ctx := approveCtxWithTerms(t.Context(), mgr, pending.RequestID)
-	pair := concPair(t, "github:read", concRepo)
+	pair := concPair(t, "github:contents:read", concRepo)
 	pub := concUserPubKey(t)
 	closeWithin(t, mgr)
 
-	_, requestErr := core.RequestAccess(ctx, RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}}})
+	_, requestErr := core.RequestAccess(ctx, RequestAccessInput{Identity: held.identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}})
 	_, authErr := core.Authorize(ctx, held.identity, pair)
 	_, generationErr := core.AuthorizeSession(ctx, held.id, pair)
 	_, sshErr := core.IssueSSHCertificate(ctx, held.identity, pub)

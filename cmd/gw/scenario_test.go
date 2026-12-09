@@ -497,7 +497,13 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"scenario-auto": {"github:read", "github:write", "github:pr", "github:merge", "sign:commit"},
+			"scenario-auto": {
+				"github:read",
+				"github:contents:write *@agent/{agent}/*",
+				"github:contents:write *@main",
+				"github:pull-requests:write",
+				"sign:commit",
+			},
 		},
 		Access: map[string]*config.AccessEntry{
 			"scenario-auto":          {None: true},
@@ -589,9 +595,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// 2. gw request with auto-approve rule
 	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request",
 		"github:read="+scenarioRepoSlug,
-		"github:write="+scenarioRepoSlug,
-		"github:pr="+scenarioRepoSlug,
-		"github:merge="+scenarioRepoSlug,
+		"github:contents:write="+scenarioRepoSlug,
+		"github:pull-requests:write="+scenarioRepoSlug,
 		"sign:commit",
 	)
 	if code != 0 {
@@ -673,8 +678,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (b) Tag and notes pushes -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/tags/v1.0.0"); code == 0 {
 		t.Fatalf("tag push unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "pushing tags is not allowed") {
-		t.Fatalf("tag push missing policy message:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "gw request github:contents:write="+scenarioRepoSlug+"@tag:v1.0.0") {
+		t.Fatalf("tag push missing policy hint:\n%s", errOut)
 	}
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/notes/commits"); code == 0 {
 		t.Fatalf("notes push unexpectedly succeeded")
@@ -685,8 +690,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (c) Branch delete -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
 		t.Fatalf("branch delete unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "branch deletion is not allowed") {
-		t.Fatalf("branch delete missing policy message:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "gw request 'github:contents:write="+scenarioRepoSlug+"@"+ownBranch+" delete'") {
+		t.Fatalf("branch delete missing policy hint:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
 		t.Fatalf("upstream branch was altered after refused delete: %q", got)
@@ -747,8 +752,12 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", ownBranch)
 
-	// 8. PR create / view / merge with expected head SHA (uses gw gh under -tags=gw_gh,
-	// or gateway typed GitHub API endpoints while #107 is pending).
+	// 8. PR create / view / merge with expected head SHA (merge into main requires contents:write on main).
+	if code, _, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "request",
+		"github:contents:write="+scenarioRepoSlug+"@main",
+	); code != 0 {
+		t.Fatalf("gw request @main failed (code=%d): %s", code, errOut)
+	}
 	runScenarioPRLifecycle(t, scenarioContext{
 		gwBin:      gwBin,
 		gitBin:     gitBin,
@@ -780,7 +789,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatal("expected at least one grant to revoke mid-session")
 	}
 
-	// Next push fails with `gw request github:write=octo/widgets` hint.
+	// Next push fails with `gw request github:contents:write=octo/widgets` hint.
 	if err := os.WriteFile(filepath.Join(cloneDir, "post-revoke.txt"), []byte("after revoke\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -805,10 +814,10 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("unsigned gw git commit after revoke: code=%d err=%q", code, errOut)
 	}
 
-	// Next push fails with `gw request github:write=octo/widgets` hint.
+	// Next push fails with `gw request github:contents:write=octo/widgets` hint.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
 		t.Fatal("gw git push after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request github:write="+scenarioRepoSlug) {
+	} else if !strings.Contains(string(errOut), "gw request github:contents:write="+scenarioRepoSlug) {
 		t.Fatalf("push after revoke missing gw request hint:\n%s", errOut)
 	}
 }

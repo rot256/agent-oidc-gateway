@@ -8,6 +8,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -16,11 +17,11 @@ type livePushAuthorizer struct {
 	beforePush func()
 }
 
-func (a *livePushAuthorizer) AuthorizeGitPush(ctx context.Context, id, owner, repo string, branches ...string) (*credservice.AuthorizationResult, error) {
-	if len(branches) > 0 && a.beforePush != nil {
+func (a *livePushAuthorizer) AuthorizeGitPush(ctx context.Context, id, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
+	if len(refs) > 0 && a.beforePush != nil {
 		a.beforePush()
 	}
-	return a.concAuth.AuthorizeGitPush(ctx, id, owner, repo, branches...)
+	return a.concAuth.AuthorizeGitPush(ctx, id, owner, repo, refs...)
 }
 
 func TestLiveConfigRecheckedBeforeForwardingPush(t *testing.T) {

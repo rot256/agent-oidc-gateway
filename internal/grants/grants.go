@@ -32,7 +32,6 @@ const (
 	TargetRepo           = grantval.TargetRepo
 	TargetRepoBranch     = grantval.TargetRepoBranch
 	TargetRepoTag        = grantval.TargetRepoTag
-	TargetRepoPR         = grantval.TargetRepoPR
 	TargetBox            = grantval.TargetBox
 	TargetRawSecret      = grantval.TargetRawSecret
 	TargetDestination    = grantval.TargetDestination
@@ -58,6 +57,9 @@ func ValidateScope(scope string, cat *Catalog) error {
 	}
 	if _, bad := forbiddenPermissions[scope]; bad {
 		return fmt.Errorf("scope %q is forbidden", scope)
+	}
+	if repl, removed := githubpolicy.RemovedPermissionReplacement(scope); removed {
+		return &githubpolicy.RemovedPermissionError{Permission: scope, Replacement: repl}
 	}
 	if githubpolicy.IsPermission(scope) {
 		return nil
@@ -91,19 +93,23 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	if len(rawTarget) > MaxTargetLength {
 		return Pair{}, fmt.Errorf("target exceeds maximum length of %d bytes", MaxTargetLength)
 	}
-	if rawTarget != "" && grantval.ContainsDisallowedRune(rawTarget) {
-		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
-	}
 	if _, bad := forbiddenPermissions[permission]; bad {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
 	}
 
+	if repl, removed := githubpolicy.RemovedPermissionReplacement(permission); removed {
+		return Pair{}, &githubpolicy.RemovedPermissionError{Permission: permission, Replacement: repl}
+	}
 	if githubpolicy.IsPermission(permission) {
-		target, err := githubpolicy.ParseRepoTarget(rawTarget)
+		target, err := githubpolicy.ParsePairTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
 		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if rawTarget != "" && grantval.ContainsDisallowedRune(rawTarget) {
+		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
 	}
 
 	if permission == sshpolicy.PermSignCommit {
@@ -170,13 +176,13 @@ func Covers(held, req Pair) bool {
 	if hetznerpolicy.Covers(held, req) {
 		return true
 	}
+	if githubpolicy.Covers(held, req) {
+		return true
+	}
 	if held.Permission != req.Permission {
 		return false
 	}
 	if held.Target == req.Target {
-		return true
-	}
-	if githubpolicy.CoversRepo(held.Target, req.Target) {
 		return true
 	}
 	return false

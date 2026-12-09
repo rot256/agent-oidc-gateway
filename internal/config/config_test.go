@@ -738,7 +738,7 @@ access:
   boxes: ["user:alice"]
   inference: ["user:alice"]`,
 		`credential_groups:
-  github-write: ["github:write acme/*", "github:pr acme/*"]
+  github-write: ["github:contents:write acme/*@agent/{agent}/*", "github:pull-requests:write acme/*"]
   boxes: ["ssh:box1:agent"]
   inference: ["token:use openai"]
 access:
@@ -1248,7 +1248,25 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 		{
 			name: "credential_group_extra_token",
 			mutate: func(s string) string {
-				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:write acme/*@* force"]`, 1)
+				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:contents:write acme/*@* force"]`, 1)
+			},
+		},
+		{
+			name: "credential_group_removed_github_write",
+			mutate: func(s string) string {
+				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:write acme/*"]`, 1)
+			},
+		},
+		{
+			name: "credential_group_removed_github_pr",
+			mutate: func(s string) string {
+				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:pr acme/*"]`, 1)
+			},
+		},
+		{
+			name: "credential_group_removed_github_workflows",
+			mutate: func(s string) string {
+				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:workflows:write acme/*"]`, 1)
 			},
 		},
 	}

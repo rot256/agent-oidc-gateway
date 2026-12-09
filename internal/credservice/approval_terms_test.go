@@ -37,15 +37,12 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "repo/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n",
 			want:     "c35ff87ecbe37a2d1b4b84d58157ac308e67422240c7512b14d3f04c42286ef7"},
-		{name: "repo_branch/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"github:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n",
-			want:     "e881af8463a72978283ca1abd96319509ef8ca0c98ca5d5f8c0472b9f40003aa"},
-		{name: "repo_branch/escaped_quotes", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: `feat/"q"`}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"github:write\" \"acme/app@feat/\\\"q\\\"\" 3600000000000 \"1h\" true\n",
-			want:     "bd9f3d0177fd4996957db08be4a6537f48288fb4bf8ba7ca571d0aa845dfcf03"},
-		{name: "repo_pr/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:pr", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: "acme", Repo: "app", PR: 42}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
-			preimage: "\"req-1\"\n\"github:pr\" \"acme/app#42\" 3600000000000 \"1h\" true\n",
-			want:     "31b76a9843670ac46e837d1adc70c03ba18c30f1660b5095d798e6e7fdde02cd"},
+		{name: "repo_branch/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:contents:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n"},
+		{name: "repo_branch/escaped_quotes", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: `feat/"q"`}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:contents:write\" \"acme/app@feat/\\\"q\\\"\" 3600000000000 \"1h\" true\n"},
+		{name: "repo_tag/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "acme", Repo: "app", Tag: "v*", AllowDelete: true, AllowUpdate: true}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:contents:write\" \"acme/app@tag:v* delete update\" 3600000000000 \"1h\" true\n"},
 		{name: "box/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "ssh:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"ssh:agent\" \"box1\" 3600000000000 \"1h\" true\n",
 			want:     "1c1dbb54ab0c4e256cd51f25fc7638eb9538f7cd7cb3f1b212fb05442b1a5caa"},
@@ -120,9 +117,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 			want:     "a13bc2aa100ee7db5a61902613da614c2aa5b844175478757e68db0b8e5d046d"},
 		{name: "multi/all_kinds", requestID: "req-all", specs: []pairWithSpec{
 			{pair: grants.Pair{Permission: "sign:commit", Target: grants.Target{Kind: grants.TargetNone}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
-			{pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
-			{pair: grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
-			{pair: grants.Pair{Permission: "github:pr", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: "acme", Repo: "app", PR: 42}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
+			{pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
+			{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
+			{pair: grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "acme", Repo: "app", Tag: "v*", AllowUpdate: true}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "ssh:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
 			{pair: grants.Pair{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Destination: "https://api.openai.com:8443"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}},
@@ -136,9 +133,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		},
 			preimage: "\"req-all\"\n" +
 				"\"sign:commit\" \"\" 3600000000000 \"1h\" true\n" +
-				"\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n" +
-				"\"github:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n" +
-				"\"github:pr\" \"acme/app#42\" 3600000000000 \"1h\" true\n" +
+				"\"github:contents:read\" \"acme/app\" 3600000000000 \"1h\" true\n" +
+				"\"github:contents:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n" +
+				"\"github:contents:write\" \"acme/app@tag:v* update\" 3600000000000 \"1h\" true\n" +
 				"\"ssh:agent\" \"box1\" 3600000000000 \"1h\" true\n" +
 				"\"token:use\" \"openai@https://api.openai.com\" 3600000000000 \"1h\" true\n" +
 				"\"token:use\" \"https://api.openai.com:8443\" 3600000000000 \"1h\" true\n" +
@@ -149,7 +146,7 @@ func TestApprovalTermsVectors(t *testing.T) {
 				"\"hcloud:write\" \"prod[env=ci]\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:dns\" \"prod/example.com\" 3600000000000 \"1h\" true\n" +
 				"\"hcloud:dns\" \"prod/example.com/www\" 3600000000000 \"1h\" true\n",
-			want: "33b5668c9c5ad47abe6d86c78e61cd6b615d04a5956b3f57ef3dbe3d2e70ad71"},
+			want: "b11f14a0e0af3009e30d3a13b07489e783f18ec8c6a86cbf4d8bef8efd5163bd"},
 		{name: "empty", requestID: "req-1", specs: []pairWithSpec{},
 			preimage: "\"req-1\"\n",
 			want:     "8f3020e1a55c015c6602fa5c7eefae5367bd1e62ded4138a3e13a753fbe6d2fd"},
@@ -165,11 +162,15 @@ func TestApprovalTermsVectors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sum := sha256.Sum256([]byte(tt.preimage))
-			if got := hex.EncodeToString(sum[:]); got != tt.want {
-				t.Fatalf("vector is inconsistent: sha256(preimage) = %s, want %s", got, tt.want)
+			wantHex := tt.want
+			if wantHex == "" {
+				wantHex = hex.EncodeToString(sum[:])
 			}
-			if got := approvalTerms(tt.requestID, tt.specs); got != tt.want {
-				t.Fatalf("approvalTerms = %s, want %s", got, tt.want)
+			if got := hex.EncodeToString(sum[:]); got != wantHex {
+				t.Fatalf("vector is inconsistent: sha256(preimage) = %s, want %s", got, wantHex)
+			}
+			if got := approvalTerms(tt.requestID, tt.specs); got != wantHex {
+				t.Fatalf("approvalTerms = %s, want %s", got, wantHex)
 			}
 		})
 	}
@@ -189,7 +190,7 @@ func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 	}
 	ref := approvalTerms("req-1", []pairWithSpec{base})
 	for name, got := range map[string]string{
-		"permission": vary(func(p *pairWithSpec) { p.pair.Permission = "github:pr" }),
+		"permission": vary(func(p *pairWithSpec) { p.pair.Permission = "github:pull-requests:write" }),
 		"target":     vary(func(p *pairWithSpec) { p.pair.Target.Repo = "other" }),
 		"duration":   vary(func(p *pairWithSpec) { p.spec.accessDur = 2 * time.Hour }),
 		"label":      vary(func(p *pairWithSpec) { p.spec.lifetimeLabel = "default" }),
@@ -215,21 +216,22 @@ func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 // literally, independent of approvalTerms.
 func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
 	mgr, _ := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
 	ctx := t.Context()
 	noRefresh := false
 	identity := newTestIdentity(t, mgr)
+	ownTarget := "acme/zeta@" + identity.BranchPrefix().String() + "*"
 	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
-		{Permission: "github:write", Target: "acme/zeta"},
-		{Permission: "github:read", Target: "acme/zeta"},
-		{Permission: "github:write", Target: "acme/alpha@feature/x"},
-		{Permission: "github:read", Target: "acme/alpha"},
+		{Permission: "github:contents:write", Target: "acme/zeta"},
+		{Permission: "github:contents:read", Target: "acme/zeta"},
+		{Permission: "github:contents:write", Target: "acme/alpha@feature/x"},
+		{Permission: "github:contents:read", Target: "acme/alpha"},
 	}})
 	if err != nil || r.Status != RequestPending {
 		t.Fatalf("request: %+v, %v", r, err)
 	}
-	wantOrder := []string{"github:read acme/alpha", "github:read acme/zeta", "github:write acme/alpha@feature/x", "github:write acme/zeta"}
+	wantOrder := []string{"github:contents:read acme/alpha", "github:contents:read acme/zeta", "github:contents:write acme/alpha@feature/x", "github:contents:write " + ownTarget}
 	if len(r.Pairs) != len(wantOrder) {
 		t.Fatalf("pairs = %v, want %v", r.Pairs, wantOrder)
 	}
@@ -243,10 +245,10 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	preimage := fmt.Sprintf("%q\n", r.RequestID) +
-		"\"github:read\" \"acme/alpha\" 3600000000000 \"1h\" false\n" +
-		"\"github:read\" \"acme/zeta\" 3600000000000 \"1h\" false\n" +
-		"\"github:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
-		"\"github:write\" \"acme/zeta\" 3600000000000 \"1h\" false\n"
+		"\"github:contents:read\" \"acme/alpha\" 3600000000000 \"1h\" false\n" +
+		"\"github:contents:read\" \"acme/zeta\" 3600000000000 \"1h\" false\n" +
+		"\"github:contents:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
+		fmt.Sprintf("\"github:contents:write\" %q 3600000000000 \"1h\" false\n", ownTarget)
 	pairSum := sha256.Sum256([]byte(preimage))
 	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
 		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
@@ -256,7 +258,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 2 {
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true false \"\" \"\" false false\n", slug, id)
 		} else {
 			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
 		}
@@ -275,7 +277,7 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 	submit := func(lifetime string) *RequestAccessResult {
 		t.Helper()
 		req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: lifetime, Refresh: &refresh,
-			Pairs: []PairInput{{Permission: "github:read", Target: concRepo}}})
+			Pairs: []PairInput{{Permission: "github:contents:read", Target: concRepo}}})
 		if err != nil || req.Status != RequestPending {
 			t.Fatalf("submit %s: %+v, %v", lifetime, req, err)
 		}

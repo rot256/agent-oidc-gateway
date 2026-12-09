@@ -285,7 +285,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	// permanent and transient lookup failures.
 	next := *m.Config()
 	// Reload via a distinct valid config.
-	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*", "github:write example/*@*"}}
+	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*", "github:contents:write example/*@*"}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +310,8 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 
 	valid := controlResult[submission](t, send(`{"reason":"review the change","pairs":[
-		{"permission":"github:read","target":"example/auto-repo"},
-		{"permission":"github:write","target":"example/test-repo@feature"}]}`), http.StatusOK)
+		{"permission":"github:contents:read","target":"example/auto-repo"},
+		{"permission":"github:contents:write","target":"example/test-repo@feature"}]}`), http.StatusOK)
 	if valid.Status != RequestPending || valid.RequestID == "" || valid.ApprovalURL != cfg.StatusPage.EffectiveBaseURL()+"/approve/"+valid.RequestID ||
 		len(valid.Pairs) != 2 || valid.Pairs[0].GrantID == "" || valid.Pairs[1].GrantID != "" {
 		t.Fatalf("mixed submission = %+v", valid)
@@ -332,13 +332,13 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 	request := func(target, options string) RequestPairResult {
 		t.Helper()
 		res := controlResult[submission](t, control(m, ctx, firstPeer, http.MethodPost, routeRequests,
-			fmt.Sprintf(`{"pairs":[{"permission":"github:read","target":%q}],"defaults":%s}`, target, options)), http.StatusOK)
+			fmt.Sprintf(`{"pairs":[{"permission":"github:contents:write","target":%q}],"defaults":%s}`, target, options)), http.StatusOK)
 		if res.RequestID != "" || res.ApprovalURL != "" || res.Status != RequestApproved || len(res.Pairs) != 1 {
 			t.Fatalf("unexpected submission: %+v", res)
 		}
 		return res.Pairs[0]
 	}
-	r := request(concAutoRepo, `{"lifetime":"1h","refresh":false}`)
+	r := request(concAutoRepo+"@*", `{"lifetime":"1h","refresh":false}`)
 	held := request(concAutoRepo+"@topic", `{"lifetime":"30m","refresh":false}`)
 	if r.Outcome != "new" || held.Outcome != "held" || held.GrantID != r.GrantID || !held.ExpiresAt.Equal(*r.ExpiresAt) {
 		t.Fatalf("held request changed grant: new=%+v held=%+v", r, held)
@@ -347,7 +347,7 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 	if extended.Outcome != "extension" || extended.GrantID == r.GrantID || !extended.ExpiresAt.After(*r.ExpiresAt) {
 		t.Fatalf("longer terms not shown as extension: %+v", extended)
 	}
-	narrow := concPair(t, "github:read", concAutoRepo+"@topic")
+	narrow := concPair(t, "github:contents:write", concAutoRepo+"@topic")
 	use, err := m.Authorize(WithoutGrantActivity(ctx), first, narrow)
 	if err != nil || use.GrantID != extended.GrantID {
 		t.Fatalf("authorize narrow grant: %+v, %v", use, err)
@@ -355,7 +355,7 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 	controlProblem(t, control(m, ctx, secondPeer, http.MethodPost, routeRelease,
 		fmt.Sprintf(`{"grant_ids":[%q]}`, extended.GrantID)), http.StatusNotFound)
 	released := controlResult[releaseResult](t, control(m, ctx, firstPeer, http.MethodPost, routeRelease,
-		fmt.Sprintf(`{"pairs":[{"permission":"github:read","target":%q}]}`, concAutoRepo+"@topic")), http.StatusOK)
+		fmt.Sprintf(`{"pairs":[{"permission":"github:contents:write","target":%q}]}`, concAutoRepo+"@topic")), http.StatusOK)
 	if len(released.ReleasedGrantIDs) != 1 || released.ReleasedGrantIDs[0] != extended.GrantID ||
 		len(released.Remaining) != 1 || released.Remaining[0].GrantID != r.GrantID || !isClosed(use.Done) {
 		t.Fatalf("exact release did not fence the narrow grant and preserve broader coverage: %+v", released)
@@ -367,7 +367,7 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 	if len(released.ReleasedGrantIDs) != 1 || len(released.Remaining) != 0 {
 		t.Fatalf("release all: %+v", released)
 	}
-	if after := request(concAutoRepo, `{"lifetime":"1h"}`); after.Outcome != "new" || after.GrantID == r.GrantID {
+	if after := request(concAutoRepo+"@*", `{"lifetime":"1h"}`); after.Outcome != "new" || after.GrantID == r.GrantID {
 		t.Fatalf("released certificate identity could not request again: %+v", after)
 	}
 }
@@ -438,7 +438,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		makePending := func(target string) *RequestAccessResult {
 			t.Helper()
 			res, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Reason: "Read a deployment log", Pairs: []PairInput{
-				{Permission: "github:read", Target: target}, {Permission: "sign:commit"},
+				{Permission: "github:contents:read", Target: target}, {Permission: "sign:commit"},
 			}})
 			if err != nil || res.Status != RequestPending {
 				t.Fatalf("seed request: %+v, %v", res, err)
@@ -472,7 +472,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		controlProblem(t, get(second.RequestID), http.StatusTooManyRequests)
 
 		r := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
-			`{"pairs":[{"permission":"github:read","target":"example/first"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"example/first"}]}`), http.StatusOK)
 		if len(r.CanceledRequestIDs) != 1 || r.CanceledRequestIDs[0] != first.RequestID {
 			t.Fatalf("pair release did not cancel its whole pending batch: %+v", r)
 		}
@@ -511,7 +511,7 @@ func TestAgentRepoReplacementIsNewAuthority(t *testing.T) {
 	send := func() RequestPairResult {
 		t.Helper()
 		return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`), http.StatusOK).Pairs[0]
+			`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`), http.StatusOK).Pairs[0]
 	}
 	a := send()
 	id = 22
@@ -535,7 +535,7 @@ func TestAgentApprovalCannotCommitAfterPairRelease(t *testing.T) {
 	peer, owner := enrollTestPeer(t, m)
 	ctx := t.Context()
 	req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Pairs: []PairInput{
-		{Permission: "github:read", Target: concRepo},
+		{Permission: "github:contents:read", Target: concRepo},
 		{Permission: "sign:commit"},
 	}})
 	if err != nil {

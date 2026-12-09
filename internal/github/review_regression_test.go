@@ -48,21 +48,17 @@ func reviewProvider(mgr *credservice.Manager, log *auditlog.Logger, rt roundTrip
 	return NewService(mgr, log, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: rt}))
 }
 
-func TestCIRerunCapturedAuthorityAndUniformDenial(t *testing.T) {
+func TestCIRerunRepositoryIdentityAndGrantActivity(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	currentID := repoID - 1
 	mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
 		return currentID, nil
 	}))
 	peer, id := reviewAgent(t, mgr)
-	head := id.BranchPrefix().String() + "fix"
-	stale := grantLive(t, mgr, id, [2]string{"github:ci-rerun", "acme/widgets"})
+	stale := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
 	currentID = repoID
-	repo := &ghRunRepo{ID: repoID, FullName: "acme/widgets"}
-	fork := &ghRunRepo{ID: repoID + 1, FullName: "acme/widgets"}
-	unrelated := grantLive(t, mgr, id, [2]string{"github:ci-rerun", "acme/widgets@" + head + "-other"})
-	covered := grantLive(t, mgr, id, [2]string{"github:ci-rerun", "acme/widgets#7"})
-	grants := func() map[string]credservice.GrantView {
+	covered := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
+	liveGrants := func() map[string]credservice.GrantView {
 		t.Helper()
 		caps, err := mgr.Capabilities(t.Context(), id)
 		if err != nil {
@@ -74,24 +70,10 @@ func TestCIRerunCapturedAuthorityAndUniformDenial(t *testing.T) {
 		}
 		return out
 	}
-	initial := grants()
-	var (
-		run  *ghWorkflowRun
-		pr   ghPullRequest
-		post int
-	)
+	initial := liveGrants()
+	var post int
 	upstream := reviewProvider(mgr, nil, func(r *http.Request) (*http.Response, error) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET " + concRepoPath + "/actions/runs/12":
-			if run == nil {
-				return notFoundReply(r), nil
-			}
-			return jsonResponse(r, http.StatusOK, run), nil
-		case "GET " + concRepoPath:
-			return jsonResponse(r, http.StatusOK, ghRepo{ID: repoID, FullName: repo.FullName, DefaultBranch: "main"}), nil
-		case "GET " + concRepoPath + "/pulls/7":
-			return jsonResponse(r, http.StatusOK, pr), nil
-		case "POST " + concRepoPath + "/actions/runs/12/rerun":
+		if r.Method+" "+r.URL.Path == "POST "+concRepoPath+"/actions/runs/12/rerun" {
 			post++
 			return jsonResponse(r, http.StatusCreated, nil), nil
 		}
@@ -99,59 +81,14 @@ func TestCIRerunCapturedAuthorityAndUniformDenial(t *testing.T) {
 		return nil, ErrUpstream
 	})
 	h := mgr.AgentHandler(upstream.AgentOperations())
-	call := func() *httptest.ResponseRecorder {
-		return reviewCall(t, h, peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
+	w := reviewCall(t, h, peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
+	if w.Code != http.StatusOK || post != 1 {
+		t.Fatalf("allowed rerun returned %d %s", w.Code, w.Body.String())
 	}
-	denial := call()
-	if denial.Code != http.StatusForbidden || !strings.Contains(denial.Body.String(), "grant_missing") {
-		t.Fatalf("missing run returned %d %s", denial.Code, denial.Body.String())
-	}
-	for _, tc := range []struct {
-		name   string
-		change func()
-	}{
-		{"unapproved event", func() { run.Event = "workflow_dispatch" }},
-		{"unapproved PR number", func() { run.PullRequests[0].Number++ }},
-		{"foreign branch", func() { run.HeadBranch = "main" }},
-		{"head repository ID", func() { run.HeadRepository = fork }},
-		{"run repository ID", func() { run.Repository = fork }},
-		{"fork pull_request_target", func() { run.Event, run.HeadRepository = "pull_request_target", fork }},
-		{"missing associated base repo", func() { run.PullRequests[0].Base.Repo = nil }},
-		{"missing associated head repo", func() { run.PullRequests[0].Head.Repo = nil }},
-		{"ambiguous association", func() { run.PullRequests = append(run.PullRequests, run.PullRequests[0]) }},
-		{"retargeted PR", func() { pr.Base.Ref = "release" }},
-		{"changed head repository", func() { pr.Head.Repo = fork }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pr = ghPullRequest{Number: 7, Head: ghPRRef{Ref: head, Repo: repo}, Base: ghPRRef{Ref: "main", Repo: repo}}
-			run = &ghWorkflowRun{ID: 12, Event: "pull_request", HeadBranch: head, Repository: repo, HeadRepository: repo,
-				PullRequests: []ghRunPR{{Number: 7, Head: pr.Head, Base: pr.Base}}}
-			tc.change()
-			w := call()
-			if w.Code != denial.Code || w.Body.String() != denial.Body.String() || post != 0 {
-				t.Fatalf("expected uniform denial, got %d %s and %d dispatches", w.Code, w.Body.String(), post)
-			}
-		})
-	}
-	for gid, grant := range grants() {
-		if grant.LastUsedAt != initial[gid].LastUsedAt {
-			t.Fatal("denied rerun refreshed a grant")
-		}
-	}
-	pr.Head.Repo = repo
-	if w := call(); w.Code != http.StatusOK || post != 1 {
-		t.Fatalf("allowed PR rerun returned %d %s", w.Code, w.Body.String())
-	}
-	after := grants()
+	after := liveGrants()
 	if after[stale.grantIDs[0]].LastUsedAt != initial[stale.grantIDs[0]].LastUsedAt ||
-		after[unrelated.grantIDs[0]].LastUsedAt != initial[unrelated.grantIDs[0]].LastUsedAt ||
 		!after[covered.grantIDs[0]].LastUsedAt.After(initial[covered.grantIDs[0]].LastUsedAt) {
-		t.Fatal("rerun must refresh exactly the grant covering the PR")
-	}
-	grantLive(t, mgr, id, [2]string{"github:ci-rerun", "acme/widgets"})
-	run.Event, run.HeadRepository = "pull_request_target", fork
-	if w := call(); w.Code != denial.Code || w.Body.String() != denial.Body.String() || post != 1 {
-		t.Fatalf("repo-wide grant did not deny fork run: %d %s", w.Code, w.Body.String())
+		t.Fatal("rerun must refresh exactly the grant matching current repo ID")
 	}
 }
 
@@ -185,7 +122,7 @@ func TestCIRunsPinsEveryPageAndHandlesDeletedWorkflow(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets@" + branch})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:actions:read", "acme/widgets"})
 			out, err := svc.CIRuns(t.Context(), CIRunsInput{Repo: "acme/widgets", Branch: branch, PerPage: 2})
 			if replacement {
 				if out != nil || !errors.Is(err, credservice.ErrRepositoryIdentity) || workflowPages.Load() != 0 {
@@ -259,7 +196,7 @@ func TestLabeledIssueCreation(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:issue", "acme/widgets"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:issues:write", "acme/widgets"})
 			out, err := svc.IssueCreate(t.Context(), IssueCreateInput{Repo: "acme/widgets", Title: "Issue", Labels: []string{"BUG"}})
 			if !errors.Is(err, tc.wantErr) || int(writes.Load()) != tc.wantWrites || (out != nil) != tc.assigned {
 				t.Fatalf("got %+v, %v, %d writes", out, err, writes.Load())
@@ -278,7 +215,7 @@ func TestAgentGitHubRepositoryLookupAndAudit(t *testing.T) {
 	}))
 	const repo = "acme/private-planning"
 	peer, id := reviewAgent(t, mgr)
-	grantLive(t, mgr, id, [2]string{"github:comment", repo + "#7"})
+	grantLive(t, mgr, id, [2]string{"github:issues:write", repo})
 	var sink bytes.Buffer
 	log := auditlog.New(&sink, 30)
 	svc := reviewProvider(mgr, log, func(r *http.Request) (*http.Response, error) {
@@ -298,7 +235,6 @@ func TestAgentGitHubRepositoryLookupAndAudit(t *testing.T) {
 		code   string
 	}{
 		{nil, 7, http.StatusOK, ""},
-		{nil, 8, http.StatusForbidden, "grant_missing"},
 		{githubpolicy.ErrRepoNotFound, 7, http.StatusForbidden, "grant_missing"},
 		{errors.New("GitHub repository lookup returned HTTP 503"), 7, http.StatusBadGateway, "upstream_unavailable"},
 		{context.DeadlineExceeded, 7, http.StatusBadGateway, "upstream_unavailable"},
@@ -342,7 +278,7 @@ func TestCILogUsesJobConclusions(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:actions:read", "acme/widgets"})
 			out, err := svc.CILog(t.Context(), CILogInput{Repo: "acme/widgets", RunID: 77})
 			if err != nil || out.Truncated {
 				t.Fatalf("log result %+v, %v", out, err)
@@ -390,10 +326,10 @@ func TestOperationChecksGrantBeforePublishingProviderError(t *testing.T) {
 		t.Run(fmt.Sprint("oversized=", oversized), func(t *testing.T) {
 			mgr := newLiveManager(t)
 			peer, id := reviewAgent(t, mgr)
-			g := grantLive(t, mgr, id, [2]string{"github:pr", "acme/widgets#7"})
+			g := grantLive(t, mgr, id, [2]string{"github:pull-requests:write", "acme/widgets"})
 			operation := credservice.JSONAgentOperation(1000, 100,
 				func(ctx context.Context, id credservice.Identity, _ api.PRMergeInput) (string, error) {
-					pair, err := grants.ParsePair("github:pr", "acme/widgets#7", nil)
+					pair, err := grants.ParsePair("github:pull-requests:write", "acme/widgets", nil)
 					if err != nil {
 						return "", err
 					}
@@ -412,7 +348,7 @@ func TestOperationChecksGrantBeforePublishingProviderError(t *testing.T) {
 					}
 					return "", errStaleHead
 				}, func(_ api.PRMergeInput, err error) credservice.AgentProblem {
-					return githubProblem(err, "github:pr", "acme/widgets#7", "Invalid merge.")
+					return githubProblem(err, "github:pull-requests:write", "acme/widgets", "Invalid merge.")
 				})
 			h := mgr.AgentHandler(map[string]credservice.AgentOperation{api.Prefix + api.PRMerge: operation})
 			w := reviewCall(t, h, peer, api.PRMerge, `{}`)
@@ -438,7 +374,7 @@ func TestPRViewCheckPages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := newLiveManager(t)
-			g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:read", "acme/widgets#7"})
+			g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:read", "acme/widgets"})
 			svc := reviewProvider(mgr, nil, func(r *http.Request) (*http.Response, error) {
 				req := testGraphRequest(r)
 				id := githubrepo.ID("acme/widgets")
@@ -492,16 +428,29 @@ func TestPRViewCheckPages(t *testing.T) {
 
 func TestGitHubCapabilityTargetForms(t *testing.T) {
 	want := map[string]string{
-		"github:read":  "owner/name, owner/name@branch, or owner/name#123",
-		"github:pr":    "owner/name, owner/name@branch, or owner/name#123",
-		"github:issue": "owner/name or owner/name#123",
+		"github:read":                "owner/name",
+		"github:contents:read":       "owner/name",
+		"github:contents:write":      "owner/name@<branch-pattern>[ delete] or owner/name@tag:<tag-pattern>[ delete][ update]",
+		"github:pull-requests:read":  "owner/name",
+		"github:pull-requests:write": "owner/name",
+		"github:issues:read":         "owner/name",
+		"github:issues:write":        "owner/name",
+		"github:actions:read":        "owner/name",
+		"github:actions:write":       "owner/name",
 	}
+	seen := make(map[string]bool)
 	for _, cap := range githubpolicy.PermissionCapabilities() {
-		if target, ok := want[cap.Permission]; ok && cap.TargetFormat != target {
-			t.Errorf("%s target forms: %q", cap.Permission, cap.TargetFormat)
+		seen[cap.Permission] = true
+		target, ok := want[cap.Permission]
+		if !ok {
+			t.Errorf("unexpected github capability: %q", cap.Permission)
+			continue
 		}
-		if cap.Permission == "github:comment" && cap.Description != "Comment on issues" {
-			t.Errorf("comment capability: %q", cap.Description)
+		if cap.TargetFormat != target {
+			t.Errorf("%s target forms = %q, want %q", cap.Permission, cap.TargetFormat, target)
 		}
+	}
+	if len(seen) != len(want) {
+		t.Errorf("got %d github capabilities, want %d", len(seen), len(want))
 	}
 }

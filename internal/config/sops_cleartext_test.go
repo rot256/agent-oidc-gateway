@@ -188,7 +188,7 @@ func TestSOPSCleartextAllowlist_MisplacedBootstrapMarkersRejected(t *testing.T) 
 			name:           "credential_groups",
 			sectionHeader:  "\ncredential_groups:\n",
 			wantPathPrefix: "credential_groups.",
-			forbidLeaks:    []string{"github:write acme/*"},
+			forbidLeaks:    []string{"github:contents:write acme/*@agent/{agent}/*"},
 		},
 		{
 			name:           "access",

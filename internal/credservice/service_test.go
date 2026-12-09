@@ -409,7 +409,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:write acme/*"},
+		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
@@ -428,8 +428,8 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	identity := newTestIdentity(t, mgr)
 	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "acme/infra"},
-			{Permission: "github:write", Target: "acme/infra"},
+			{Permission: "github:contents:read", Target: "acme/infra"},
+			{Permission: "github:contents:write", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
@@ -446,7 +446,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	// 2. Pair count cap.
 	tooMany := make([]PairInput, maxPairsPerRequest+1)
 	for i := range tooMany {
-		tooMany[i] = PairInput{Permission: "github:read", Target: fmt.Sprintf("acme/repo-%d", i)}
+		tooMany[i] = PairInput{Permission: "github:contents:read", Target: fmt.Sprintf("acme/repo-%d", i)}
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity, Pairs: tooMany}); !errors.Is(err, ErrTooManyPairs) {
 		t.Fatalf("expected ErrTooManyPairs, got %v", err)
@@ -466,7 +466,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 
 	ctx := context.Background()
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
-		{Permission: "github:read", Target: "acme/infra"},
+		{Permission: "github:contents:read", Target: "acme/infra"},
 		{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "30d", Refresh: &noRefresh},
 	}})
 	if err != nil {
@@ -547,7 +547,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	// Grant default lifetime with refresh=false.
 	noRefresh := false
 	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs:   []PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 		Refresh: &noRefresh,
 	})
 	if err != nil {
@@ -558,7 +558,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	// Requesting the SAME pair with refresh=true or lifetime=7d must NOT be AlreadyGranted.
 	yesRefresh := true
 	rNeedRefresh, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs:   []PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 		Refresh: &yesRefresh,
 	})
 	if err != nil || rNeedRefresh.AlreadyGranted || rNeedRefresh.ApproveURL == "" {
@@ -566,7 +566,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	}
 
 	rNeed7d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 		Lifetime: "7d",
 		Refresh:  &noRefresh,
 	})
@@ -577,7 +577,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	// Approve a 3d refresh=true grant, then request default refresh=false:
 	// AlreadyGranted must report the ACTUAL covering grant's 3d / refresh=true / lease end.
 	r3d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+		Pairs:    []PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra"}},
 		Lifetime: "3d",
 		Refresh:  &yesRefresh,
 	})
@@ -587,7 +587,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	approveRequest(t, mgr, r3d.RequestID)
 
 	covered, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+		Pairs:    []PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra"}},
 		Lifetime: "default",
 		Refresh:  &noRefresh,
 	})
@@ -609,7 +609,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:write acme/*"},
+		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
 		"automation":   {"token:use example-api"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
@@ -666,8 +666,8 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	// 3. Multi-group request: reviewer-2 can approve github-read, NOT github-write.
 	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "acme/infra"},
-			{Permission: "github:write", Target: "acme/infra"},
+			{Permission: "github:contents:read", Target: "acme/infra"},
+			{Permission: "github:contents:write", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
@@ -686,7 +686,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
 	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
 	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/other"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/other"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -731,7 +731,7 @@ func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
 	mgr.RecordUserIdentity(issuer, sub, "mallory", []string{"gh-approvers"})
 
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "github:write", Target: "acme/infra", Lifetime: "never"}},
+		Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra", Lifetime: "never"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -741,7 +741,7 @@ func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
 		t.Fatalf("ApproveRequest with recorded group: %v", err)
 	}
 
-	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
+	pair, _ := grants.ParsePair("github:pull-requests:write", "acme/infra", nil)
 	auth, err := mgr.Authorize(ctx, identity, pair)
 	if err != nil {
 		t.Fatal(err)

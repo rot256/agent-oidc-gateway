@@ -11,11 +11,10 @@ import (
 
 var errPRClosed = errors.New("pull request is closed")
 
-func (s *Service) setPRDraft(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, meta ownedPR, draft bool) (*api.PRMutationResult, error) {
-	pr := meta.pr
+func (s *Service) setPRDraft(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, pr ghPullRequest, draft bool) (*api.PRMutationResult, error) {
 	out := &api.PRMutationResult{Number: pr.Number, Title: pr.Title, State: pr.State,
-		Draft: pr.Draft, HeadRef: meta.HeadRef, HeadSHA: pr.Head.SHA,
-		BaseRef: meta.BaseRef, HTMLURL: pr.HTMLURL, Outcome: api.StateUnchanged}
+		Draft: pr.Draft, HeadRef: pr.Head.Ref, HeadSHA: pr.Head.SHA,
+		BaseRef: pr.Base.Ref, HTMLURL: pr.HTMLURL, Outcome: api.StateUnchanged}
 	if pr.Merged || pr.State == "closed" {
 		return nil, errPRClosed
 	}
@@ -35,7 +34,6 @@ func (s *Service) setPRDraft(ctx context.Context, auth *credservice.Authorizatio
 	query := `mutation GatewayDraft($input:` + inputType + `!) {
 		change:` + action + `(input:$input) { pullRequest {
 			id number title url state isDraft headRefName headRefOid baseRefName
-			headRepository { databaseId: fullDatabaseId }
 			baseRepository { databaseId: fullDatabaseId }
 		} } }`
 	var response struct {
@@ -50,21 +48,18 @@ func (s *Service) setPRDraft(ctx context.Context, auth *credservice.Authorizatio
 				HeadRefName string
 				HeadRefOID  string
 				BaseRefName string
-				HeadRepo    *struct{ DatabaseID json.Number } `json:"headRepository"`
 				BaseRepo    *struct{ DatabaseID json.Number } `json:"baseRepository"`
 			}
 		}
 	}
 	vars := map[string]any{"input": map[string]string{"pullRequestId": pr.NodeID}}
 	if err := s.graphQL(ctx, auth, "pr_edit", owner, repo, query, vars, &response); err != nil {
-		return nil, rerunLookupError(err)
+		return nil, err
 	}
 	changed := response.Change.PullRequest
 	if changed == nil || changed.ID != pr.NodeID || changed.Number != pr.Number ||
-		changed.HeadRefName != meta.HeadRef || changed.BaseRefName != meta.BaseRef ||
-		changed.HeadRepo == nil || !repoIDEquals(changed.HeadRepo.DatabaseID, meta.HeadRepoID) ||
-		changed.BaseRepo == nil || !repoIDEquals(changed.BaseRepo.DatabaseID, meta.BaseRepoID) {
-		return nil, ownedPRDenied(pr.Number)
+		changed.BaseRepo == nil || !repoIDEquals(changed.BaseRepo.DatabaseID, auth.RepoID) {
+		return nil, credservice.ErrRepositoryIdentity
 	}
 	if changed.IsDraft == nil || *changed.IsDraft != draft || changed.Title == "" || changed.URL == "" ||
 		changed.State != "OPEN" || ValidateSHA(changed.HeadRefOID) != nil {
@@ -72,5 +67,6 @@ func (s *Service) setPRDraft(ctx context.Context, auth *credservice.Authorizatio
 	}
 	out.Draft, out.Outcome = draft, api.StateChanged
 	out.Title, out.HTMLURL, out.HeadSHA, out.State = changed.Title, changed.URL, changed.HeadRefOID, "open"
+	out.HeadRef, out.BaseRef = changed.HeadRefName, changed.BaseRefName
 	return out, nil
 }

@@ -16,7 +16,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
 		return repoID.Load(), nil
 	}))
-	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:issues:read", "acme/widgets"}, [2]string{"github:pull-requests:write", "acme/widgets"})
 	var requests int
 	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -54,14 +54,14 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 
 	// Explicit approval in the same session gives access to the new ID,
 	// without accepting a PR whose head/base repo ID belongs to the old repository.
-	grantLive(t, mgr, g.identity, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
+	grantLive(t, mgr, g.identity, [2]string{"github:issues:read", "acme/widgets"}, [2]string{"github:pull-requests:write", "acme/widgets"})
 	if _, err := s.IssueView(liveCtx(), in); err != nil {
 		t.Fatalf("replacement grant unusable: %v", err)
 	}
-	if _, _, err := s.authorizeOwnedPR(liveCtx(), g.identity, "pr_edit", "acme", "widgets", 1); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("old PR repo ID carried over to replacement: %v", err)
+	if _, _, err := s.authorizePRWrite(liveCtx(), g.identity, "pr_edit", "acme", "widgets", 1); err != nil {
+		t.Fatalf("replacement PR write grant unusable: %v", err)
 	}
-	if requests != 4 {
+	if requests != 3 {
 		t.Fatalf("unexpected upstream requests: %d", requests)
 	}
 }

@@ -73,27 +73,6 @@ func (h *hookAuthorizer) Authorize(ctx context.Context, identity credservice.Ide
 	return h.Manager.Authorize(ctx, identity, pair)
 }
 
-func (h *hookAuthorizer) CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.GitHubGrantCandidate, error) {
-	if f := h.before.Load(); f != nil {
-		(*f)()
-	}
-	return h.Manager.CapturePROwnership(ctx, identity, owner, repo, number)
-}
-
-func (h *hookAuthorizer) VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
-	if f := h.before.Load(); f != nil {
-		(*f)()
-	}
-	return h.Manager.VerifyOwnedPR(ctx, identity, cand, meta)
-}
-
-func (h *hookAuthorizer) VerifyCIRerun(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
-	if f := h.before.Load(); f != nil {
-		(*f)()
-	}
-	return h.Manager.VerifyCIRerun(ctx, identity, cand, number, meta)
-}
-
 // concFakeGitHub is a stateful fake GitHub REST API for acme/widgets that
 // records every request and lets a test intercept them.
 type concFakeGitHub struct {
@@ -255,12 +234,11 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // permission repo-wide, except merge which is narrowed to the main branch
 // so pr_merge takes its multi-call (fetch, re-fetch, merge) path.
 var concAllPairs = [][2]string{
-	{"github:read", "acme/widgets"},
-	{"github:comment", "acme/widgets"},
-	{"github:issue", "acme/widgets"},
-	{"github:pr", "acme/widgets"},
-	{"github:ci-rerun", "acme/widgets"},
-	{"github:merge", "acme/widgets@main"},
+	{"github:contents:read", "acme/widgets"},
+	{"github:pull-requests:write", "acme/widgets"},
+	{"github:issues:write", "acme/widgets"},
+	{"github:actions:write", "acme/widgets"},
+	{"github:contents:write", "acme/widgets@main"},
 }
 
 type multiCallTool struct {
@@ -337,10 +315,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PREdit(liveCtx(), PREditInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Title: &title})
 			return err
 		},
-		first: func(int) string { return "GET " + concRepoPath },
-		preReauth: func(n int) []string {
-			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
-		},
+		first: func(n int) string { return "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n) },
 	},
 	{
 		name:  "pr_comment",
@@ -349,10 +324,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRComment(liveCtx(), PRCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Body: "hi"})
 			return err
 		},
-		first: func(int) string { return "GET " + concRepoPath },
-		preReauth: func(n int) []string {
-			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
-		},
+		first: func(n int) string { return "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n) },
 	},
 	{
 		name:  "pr_merge",
@@ -361,18 +333,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRMerge(liveCtx(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Method: "squash", ExpectedHeadSHA: concHeadSHA})
 			return err
 		},
-		first: func(int) string { return "GET " + concRepoPath },
-		preReauth: func(n int) []string {
-			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
-		},
-	},
-	{
-		name: "ci_rerun",
-		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.CIRerun(liveCtx(), CIRerunInput{Identity: g.identity, Repo: "acme/widgets", RunID: 55})
-			return err
-		},
-		first: func(int) string { return "GET " + concRepoPath + "/actions/runs/55" },
+		first: func(int) string { return "POST /graphql" },
 	},
 	{
 		name: "ci_log",
@@ -575,9 +536,7 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 			baseline := runtime.NumGoroutine()
 			mgr := newLiveManager(t)
 			g := grantLive(t, mgr, credservice.Identity{},
-				[2]string{"github:read", "acme/widgets"},
-				[2]string{"github:comment", "acme/widgets"},
-				[2]string{"github:issue", "acme/widgets"},
+				[2]string{"github:issues:write", "acme/widgets"},
 			)
 			fake, srv := newConcFakeGitHub(t, g.identity)
 
@@ -788,14 +747,13 @@ func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz A
 	}
 }
 
-// Two sessions create and comment on PRs concurrently. The owned-PR map is
-// shared by the service, so it must be race-free and never let one session
-// act on another session's PR.
-func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
+// Two sessions create and comment on PRs concurrently. With github:pull-requests:write
+// on the repository, both sessions can create and comment on any PR safely without races.
+func TestConcurrencyPRsAcrossSessions(t *testing.T) {
 	perSession := concSize(16)
 	mgr := newLiveManager(t)
-	a := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
-	b := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
+	a := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:write", "acme/widgets"})
+	b := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:write", "acme/widgets"})
 	fake, srv := newConcFakeGitHub(t, a.identity)
 	defer srv.Close()
 	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
@@ -844,15 +802,15 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 		seen[pr.num] = true
 	}
 
-	// Cross-session comments race each other; all must be refused.
+	// Cross-session comments succeed with github:pull-requests:write on the repo.
 	for _, pr := range prs {
 		other := a
 		if pr.owner.sessionID == a.sessionID {
 			other = b
 		}
 		wg.Go(func() {
-			if _, err := svc.PRComment(liveCtx(), PRCommentInput{Identity: other.identity, Repo: "acme/widgets", Number: pr.num, Body: "cross"}); !errors.Is(err, ErrPolicyDenied) {
-				t.Errorf("cross-session comment on #%d: err = %v, want ErrPolicyDenied", pr.num, err)
+			if _, err := svc.PRComment(liveCtx(), PRCommentInput{Identity: other.identity, Repo: "acme/widgets", Number: pr.num, Body: "cross"}); err != nil {
+				t.Errorf("cross-session comment on #%d: err = %v", pr.num, err)
 			}
 		})
 	}
@@ -864,8 +822,8 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 			posts++
 		}
 	}
-	if posts != len(prs) {
-		t.Fatalf("comment POSTs = %d, want exactly one per PR (%d)", posts, len(prs))
+	if posts != 2*len(prs) {
+		t.Fatalf("comment POSTs = %d, want two per PR (%d)", posts, 2*len(prs))
 	}
 }
 
@@ -881,7 +839,7 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 		identity := enrollGitHub(t, mgr)
 		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 			Identity: identity,
-			Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+			Pairs:    []credservice.PairInput{{Permission: "github:issues:read", Target: "acme/widgets"}},
 			Refresh:  &noRefresh,
 		})
 		if err != nil {

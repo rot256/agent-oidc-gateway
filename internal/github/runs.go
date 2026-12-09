@@ -50,16 +50,13 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult
 		return nil, ErrInvalidInput
 	}
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}
-	if in.Branch != "" {
-		target.Kind, target.Branch = grants.TargetRepoBranch, in.Branch
-	}
 	filters := url.Values{"per_page": {strconv.Itoa(limit)}, "exclude_pull_requests": {"true"}}
 	for k, v := range map[string]string{"branch": in.Branch, "actor": in.Actor, "status": in.Status, "event": in.Event, "created": in.Created, "head_sha": in.Commit} {
 		if v != "" {
 			filters.Set(k, v)
 		}
 	}
-	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", grants.Pair{Permission: "github:read", Target: target})
+	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", grants.Pair{Permission: githubpolicy.PermActionsRead, Target: target})
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -24,7 +24,7 @@ type IssueViewInput struct {
 	IncludeComments bool
 }
 
-// CIRunsInput are the arguments for ci_runs (github:read).
+// CIRunsInput are the arguments for ci_runs (github:actions:read).
 type CIRunsInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -38,7 +38,7 @@ type CIRunsInput struct {
 	Commit   string
 }
 
-// CILogInput are the arguments for ci_log (github:read).
+// CILogInput are the arguments for ci_log (github:actions:read).
 type CILogInput struct {
 	Identity   credservice.Identity
 	Repo       string
@@ -49,7 +49,7 @@ type CILogInput struct {
 	StepLogs   bool
 }
 
-// IssueCommentInput are the arguments for issue_comment (github:comment).
+// IssueCommentInput are the arguments for issue_comment (github:issues:write).
 type IssueCommentInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -57,7 +57,7 @@ type IssueCommentInput struct {
 	Body     string
 }
 
-// IssueCreateInput are the arguments for issue_create (github:issue).
+// IssueCreateInput are the arguments for issue_create (github:issues:write).
 type IssueCreateInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -66,7 +66,7 @@ type IssueCreateInput struct {
 	Labels   []string
 }
 
-// IssueSetStateInput are the arguments for issue_set_state (github:issue).
+// IssueSetStateInput are the arguments for issue_set_state (github:issues:write).
 type IssueSetStateInput struct {
 	Identity    credservice.Identity
 	Repo        string
@@ -75,7 +75,7 @@ type IssueSetStateInput struct {
 	StateReason string
 }
 
-// PRCreateInput are the arguments for pr_create (github:pr).
+// PRCreateInput are the arguments for pr_create (github:pull-requests:write).
 type PRCreateInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -86,7 +86,7 @@ type PRCreateInput struct {
 	Draft    bool
 }
 
-// PREditInput are the arguments for pr_edit (github:pr).
+// PREditInput are the arguments for pr_edit (github:pull-requests:write).
 type PREditInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -97,7 +97,7 @@ type PREditInput struct {
 	Draft    *bool
 }
 
-// PRCommentInput are the arguments for pr_comment (github:pr).
+// PRCommentInput are the arguments for pr_comment (github:pull-requests:write).
 type PRCommentInput struct {
 	Identity credservice.Identity
 	Repo     string
@@ -105,7 +105,7 @@ type PRCommentInput struct {
 	Body     string
 }
 
-// PRMergeInput are the arguments for pr_merge (github:merge).
+// PRMergeInput are the arguments for pr_merge (github:pull-requests:write + github:contents:write on base).
 type PRMergeInput struct {
 	Identity        credservice.Identity
 	Repo            string
@@ -114,7 +114,7 @@ type PRMergeInput struct {
 	ExpectedHeadSHA string
 }
 
-// CIRerunInput are the arguments for ci_rerun (github:ci-rerun).
+// CIRerunInput are the arguments for ci_rerun (github:actions:write).
 type CIRerunInput struct {
 	Identity   credservice.Identity
 	Repo       string
@@ -273,7 +273,7 @@ func (s *Service) authorizePair(ctx context.Context, identity credservice.Identi
 	return auth, nil
 }
 
-// IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:comment).
+// IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:issues:write).
 func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -291,8 +291,8 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	}
 
 	pair := grants.Pair{
-		Permission: "github:comment",
-		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
+		Permission: githubpolicy.PermIssuesWrite,
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
 	auth, err := s.authorizePair(ctx, in.Identity, "issue_comment", pair)
 	if err != nil {
@@ -351,7 +351,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.Is
 	}
 
 	auth, err := s.authorizePair(ctx, in.Identity, "issue_create", grants.Pair{
-		Permission: "github:issue",
+		Permission: githubpolicy.PermIssuesWrite,
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	})
 	if err != nil {
@@ -406,8 +406,8 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	}
 
 	pair := grants.Pair{
-		Permission: "github:issue",
-		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
+		Permission: githubpolicy.PermIssuesWrite,
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
 	auth, err := s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
 	if err != nil {
@@ -465,8 +465,8 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	}, nil
 }
 
-// PRCreate creates a pull request from a session-owned branch targeting the
-// repository's default branch (requires github:pr).
+// PRCreate creates a pull request targeting an allowed base branch
+// (requires github:pull-requests:write).
 func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -490,20 +490,15 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 
 	canonRepo := strings.ToLower(owner + "/" + repo)
 	pair := grants.Pair{
-		Permission: "github:pr",
-		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: in.Head},
+		Permission: githubpolicy.PermPullRequestsWrite,
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
 	auth, err := s.authorizePair(ctx, in.Identity, "pr_create", pair)
 	if err != nil {
 		return nil, err
 	}
 
-	if !auth.BranchPrefix.OwnsBranch(in.Head) {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "reason", "head_prefix_mismatch")
-		return nil, fmt.Errorf("%w: head branch must be under %s", ErrPolicyDenied, auth.BranchPrefix.String())
-	}
-
-	// Fetch repo metadata to enforce base == default_branch.
+	// Fetch repo metadata to enforce base == default_branch (and allowed_bases).
 	var repoInfo ghRepo
 	_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodGet,
 		repositoryPath(auth.RepoID), nil, nil, &repoInfo)
@@ -583,142 +578,36 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 	return nil
 }
 
-var errOwnedPRDenied = fmt.Errorf("%w: pull request is not accessible", ErrPolicyDenied)
-
-func ownedPRDenied(_ int) error { return errOwnedPRDenied }
-
-func (s *Service) fetchWithCandidate(
-	ctx context.Context,
-	cand *credservice.GitHubGrantCandidate,
-	tool, owner, repo string,
-	segments []string,
-	dst any,
-) (*credservice.AuthorizationResult, error) {
-	for {
-		fetchAuth, err := cand.LiveFetchAuth()
-		if err != nil {
-			return nil, err
-		}
-		_, err = s.doJSON(ctx, fetchAuth, tool, owner, repo, http.MethodGet, segments, nil, nil, dst)
-		if err == nil {
-			return fetchAuth, nil
-		}
-		// If the selected captured grant ended while another originally
-		// captured candidate grant is still live, reselect and retry.
-		if isAuthEnded(fetchAuth) {
-			if next, nextErr := cand.LiveFetchAuth(); nextErr == nil && next != fetchAuth {
-				continue
-			}
-			return nil, credservice.ErrAccessDenied
-		}
-		return nil, err
+func (s *Service) authorizePRWrite(ctx context.Context, identity credservice.Identity, tool, owner, repo string, number int) (*credservice.AuthorizationResult, ghPullRequest, error) {
+	pair := grants.Pair{
+		Permission: githubpolicy.PermPullRequestsWrite,
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
-}
-
-type ownedPR struct {
-	credservice.OwnedPRMetadata
-	pr ghPullRequest
-}
-
-func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Identity, tool, owner, repo string, number int) (*credservice.AuthorizationResult, ownedPR, error) {
-	canonRepo := strings.ToLower(owner + "/" + repo)
-	client := identity.Client()
-	cand, err := s.auth.CapturePROwnership(ctx, identity, owner, repo, number)
+	auth, err := s.authorizePair(ctx, identity, tool, pair)
 	if err != nil {
-		s.logWarn(client, "github_tool_denied", "tool", tool, "reason", "access_denied")
-		return nil, ownedPR{}, err
+		return nil, ghPullRequest{}, err
 	}
-	if id, ok := ctx.Value(toolRepositoryKey{}).(*int64); ok {
-		if *id != 0 && *id != cand.RepoID {
-			return nil, ownedPR{}, credservice.ErrRepositoryIdentity
-		}
-		*id = cand.RepoID
-	}
-
-	// Fetch repository default-branch policy first so the PR metadata check
-	// runs immediately before the mutation with no intervening round trips.
-	var repoInfo ghRepo
-	if _, err := s.fetchWithCandidate(ctx, cand, tool, owner, repo, repositoryPath(cand.RepoID), &repoInfo); err != nil {
-		return nil, ownedPR{}, err
-	}
-	if repoInfo.ID != cand.RepoID {
-		return nil, ownedPR{}, credservice.ErrRepositoryIdentity
-	}
-	defaultBranch := strings.TrimSpace(repoInfo.DefaultBranch)
-	if defaultBranch == "" {
-		return nil, ownedPR{}, fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
-	}
-
-	// Fetch fresh PR metadata to verify same-repository branch-prefix ownership
-	// and captured grant coverage right before mutation. Missing, forked,
-	// foreign, or ungranted PRs return the same denial with no branch or
-	// existence metadata.
 	var pr ghPullRequest
-	_, err = s.fetchWithCandidate(ctx, cand, tool, owner, repo,
-		append(repositoryPath(cand.RepoID), "pulls", strconv.Itoa(number)), &pr)
+	_, err = s.doJSON(ctx, auth, tool, owner, repo, http.MethodGet,
+		append(repositoryPath(auth.RepoID), "pulls", strconv.Itoa(number)), nil, nil, &pr)
 	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "pr_not_accessible")
-			return nil, ownedPR{}, ownedPRDenied(number)
-		}
-		return nil, ownedPR{}, err
+		return nil, ghPullRequest{}, err
 	}
-	if pr.Number != number || pr.Head.Repo == nil || pr.Head.Repo.ID != cand.RepoID ||
-		!strings.EqualFold(strings.TrimSpace(pr.Head.Repo.FullName), canonRepo) {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_repo_mismatch")
-		return nil, ownedPR{}, ownedPRDenied(number)
+	if pr.Number != number {
+		return nil, ghPullRequest{}, ErrUpstream
 	}
-	if pr.Base.Repo == nil || pr.Base.Repo.ID != cand.RepoID ||
-		!strings.EqualFold(strings.TrimSpace(pr.Base.Repo.FullName), canonRepo) {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "base_repo_mismatch")
-		return nil, ownedPR{}, ownedPRDenied(number)
-	}
-	if ValidateBranch(owner, repo, pr.Head.Ref) != nil || !cand.BranchPrefix.OwnsBranch(pr.Head.Ref) {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_prefix_mismatch")
-		return nil, ownedPR{}, ownedPRDenied(number)
-	}
-	if ValidateBranch(owner, repo, pr.Base.Ref) != nil {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "invalid_base_branch")
-		return nil, ownedPR{}, ownedPRDenied(number)
-	}
-
-	meta := credservice.OwnedPRMetadata{
-		HeadRepoID: pr.Head.Repo.ID,
-		BaseRepoID: pr.Base.Repo.ID,
-		HeadRef:    pr.Head.Ref,
-		BaseRef:    pr.Base.Ref,
-	}
-	// Check exact captured grant coverage BEFORE evaluating base-branch policy
-	// so ungranted sibling PRs never disclose default/base branch details.
-	// VerifyOwnedPR runs locally with zero network round trips.
-	auth, err := s.auth.VerifyOwnedPR(credservice.WithoutGrantActivity(ctx), identity, cand, meta)
+	auth, err = s.authorizePair(ctx, identity, tool, pair)
 	if err != nil {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
-		if errors.Is(err, credservice.ErrPRNotOwned) {
-			return nil, ownedPR{}, ownedPRDenied(number)
-		}
-		return nil, ownedPR{}, err
-	}
-	if err := s.checkPRBaseAllowed(auth, tool, canonRepo, pr.Base.Ref, defaultBranch); err != nil {
-		return nil, ownedPR{}, ownedPRDenied(number)
-	}
-	auth, err = s.auth.VerifyOwnedPR(ctx, identity, cand, meta)
-	if err != nil {
-		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
-		if errors.Is(err, credservice.ErrPRNotOwned) {
-			return nil, ownedPR{}, ownedPRDenied(number)
-		}
-		return nil, ownedPR{}, err
+		return nil, ghPullRequest{}, err
 	}
 	if err := credservice.CheckAgentOperation(ctx, auth); err != nil {
-		return nil, ownedPR{}, err
+		return nil, ghPullRequest{}, err
 	}
-	return auth, ownedPR{meta, pr}, nil
+	return auth, pr, nil
 }
 
-// PREdit edits title, body, or state of a PR created by this session (requires github:pr).
-// Base is intentionally excluded so an agent cannot retarget a PR to another branch.
+// PREdit edits title, body, state, or draft status of a pull request
+// (requires github:pull-requests:write).
 func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -739,7 +628,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 		return nil, fmt.Errorf("%w: state must be \"open\" or \"closed\"", ErrInvalidInput)
 	}
 
-	auth, meta, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_edit", owner, repo, in.Number)
+	auth, pr, err := s.authorizePRWrite(ctx, in.Identity, "pr_edit", owner, repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -747,16 +636,16 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 		return nil, err
 	}
 	if in.Draft != nil {
-		return s.setPRDraft(ctx, auth, owner, repo, meta, *in.Draft)
+		return s.setPRDraft(ctx, auth, owner, repo, pr, *in.Draft)
 	}
-	if in.State != "" && (meta.pr.Merged || meta.pr.State == in.State) {
+	if in.State != "" && (pr.Merged || pr.State == in.State) {
 		outcome := api.StateUnchanged
-		if meta.pr.Merged {
+		if pr.Merged {
 			outcome = api.StateMerged
 		}
-		return &api.PRMutationResult{Number: in.Number, Title: meta.pr.Title, State: meta.pr.State,
-			Draft: meta.pr.Draft, HeadRef: meta.HeadRef, HeadSHA: meta.pr.Head.SHA,
-			BaseRef: meta.BaseRef, HTMLURL: meta.pr.HTMLURL, Outcome: outcome}, nil
+		return &api.PRMutationResult{Number: in.Number, Title: pr.Title, State: pr.State,
+			Draft: pr.Draft, HeadRef: pr.Head.Ref, HeadSHA: pr.Head.SHA,
+			BaseRef: pr.Base.Ref, HTMLURL: pr.HTMLURL, Outcome: outcome}, nil
 	}
 
 	payload := struct {
@@ -769,39 +658,32 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 		State: in.State,
 	}
 
-	// Accepted race: GitHub's PATCH /pulls/{number} API has no conditional
-	// head-ref or base-ref precondition, so a collaborator could retarget the
-	// PR between the fresh GET above and this PATCH. Never return upstream
-	// metadata that does not match the verified ownership decision.
 	var updated ghPullRequest
 	_, err = s.doJSON(ctx, auth, "pr_edit", owner, repo, http.MethodPatch,
 		append(repositoryPath(auth.RepoID), "pulls", strconv.Itoa(in.Number)), nil, payload, &updated)
 	if err != nil {
 		return nil, err
 	}
-	verifiedResponse := updated.Head.Repo != nil && updated.Head.Repo.ID == meta.HeadRepoID &&
-		updated.Base.Repo != nil && updated.Base.Repo.ID == meta.BaseRepoID &&
-		updated.Head.Ref == meta.HeadRef && updated.Base.Ref == meta.BaseRef && updated.Number == in.Number
-	res := &api.PRMutationResult{
-		Number:  in.Number,
-		HeadRef: meta.HeadRef,
-		BaseRef: meta.BaseRef,
+	if updated.Number != in.Number {
+		return nil, ErrUpstream
 	}
-	if verifiedResponse {
-		res.Number = updated.Number
-		res.Title = updated.Title
-		res.State = updated.State
-		res.Draft = updated.Draft
-		res.HeadSHA = updated.Head.SHA
-		res.HTMLURL = updated.HTMLURL
-		if in.State != "" {
-			res.Outcome = api.StateChanged
-		}
+	res := &api.PRMutationResult{
+		Number:  updated.Number,
+		Title:   updated.Title,
+		State:   updated.State,
+		Draft:   updated.Draft,
+		HeadRef: updated.Head.Ref,
+		HeadSHA: updated.Head.SHA,
+		BaseRef: updated.Base.Ref,
+		HTMLURL: updated.HTMLURL,
+	}
+	if in.State != "" {
+		res.Outcome = api.StateChanged
 	}
 	return res, nil
 }
 
-// PRComment posts a comment on a PR created by this session (requires github:pr).
+// PRComment posts a comment on a pull request (requires github:pull-requests:write).
 func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.CommentResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -818,7 +700,7 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.Commen
 		return nil, fmt.Errorf("%w: comment body is required", ErrInvalidInput)
 	}
 
-	auth, _, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_comment", owner, repo, in.Number)
+	auth, _, err := s.authorizePRWrite(ctx, in.Identity, "pr_comment", owner, repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -826,8 +708,6 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.Commen
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
 		return nil, err
 	}
-	// Accepted race: GitHub's POST /issues/{number}/comments API has no
-	// conditional head-ref or base-ref precondition.
 	var created ghComment
 	_, err = s.doJSON(ctx, auth, "pr_comment", owner, repo, http.MethodPost,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number), "comments"),
@@ -841,27 +721,4 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.Commen
 		return nil, err
 	}
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
-}
-
-func (s *Service) liveRepoPairs(ctx context.Context, identity credservice.Identity, permission, owner, repo string, kinds ...grants.TargetKind) ([]grants.Pair, error) {
-	caps, err := s.auth.Capabilities(ctx, identity)
-	if err != nil {
-		return nil, err
-	}
-	var out []grants.Pair
-	for _, g := range caps.LiveGrants {
-		for _, p := range g.Pairs {
-			if p.Permission != permission {
-				continue
-			}
-			if !strings.EqualFold(p.Target.Owner, owner) || !strings.EqualFold(p.Target.Repo, repo) {
-				continue
-			}
-			if slices.Contains(kinds, p.Target.Kind) {
-				p.Target.Owner, p.Target.Repo = owner, repo
-				out = append(out, p)
-			}
-		}
-	}
-	return out, nil
 }

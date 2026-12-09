@@ -264,7 +264,12 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"test": {TokenHash: config.HashClientToken(testClientToken)},
 		},
 		CredentialGroups: map[string][]string{
-			"github": {"github:read acme/*", "github:write acme/*", "github:write acme/widgets@main", "github:issue acme/*"},
+			"github": {
+				"github:read acme/*",
+				"github:contents:write acme/*@agent/{agent}/*",
+				"github:contents:write acme/widgets@main",
+				"github:issues:write acme/*",
+			},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
@@ -348,7 +353,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 		statusui.Approve(tb, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	}
-	requestAndApprove(t, []credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
+	requestAndApprove(t, []credservice.PairInput{{Permission: "github:issues:write", Target: "acme/widgets"}})
 	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	certCtx, certCancel := context.WithTimeout(t.Context(), 20*time.Second)
 	certOut, err := svc.IssueSSHCertificate(certCtx, identity, agentPubAuth)
@@ -377,19 +382,19 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", sshCfgPath),
 	}
 
-	// 1. Clone without github:read grant must be refused with exact gw request hint.
+	// 1. Clone without github:contents:read grant must be refused with exact gw request hint.
 	t.Run("clone_without_read_grant_refused", func(t *testing.T) {
 		cloneDir := filepath.Join(t.TempDir(), "no-read")
 		out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
 		if err == nil {
-			t.Fatalf("expected clone without github:read to fail, got:\n%s", out)
+			t.Fatalf("expected clone without github:contents:read to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw request github:read=acme/widgets") {
+		if !strings.Contains(out, "gw request github:contents:read=acme/widgets") {
 			t.Errorf("clone without grant missing hint, got:\n%s", out)
 		}
 	})
 
-	// Grant github:read on acme/widgets.
+	// Grant github:read (expands to all 4 read permissions including github:contents:read) on acme/widgets.
 	requestAndApprove(t, []credservice.PairInput{
 		{Permission: "github:read", Target: "acme/widgets"},
 	})
@@ -433,14 +438,14 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	runGitMust(t, cloneDir, nil, "commit", "-m", "add feature v1")
 	commit1OID := strings.TrimSpace(runGitMust(t, cloneDir, nil, "rev-parse", "HEAD"))
 
-	// 4. Push without github:write grant must be refused with hint and leave upstream unchanged.
+	// 4. Push without github:contents:write grant must be refused with hint and leave upstream unchanged.
 	t.Run("push_without_write_grant_refused", func(t *testing.T) {
 		before := snapshotRefs(t, widgetsBare)
 		out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
 		if err == nil {
-			t.Fatalf("expected push without github:write to fail, got:\n%s", out)
+			t.Fatalf("expected push without github:contents:write to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw request github:write=acme/widgets") {
+		if !strings.Contains(out, "gw request github:contents:write=acme/widgets") {
 			t.Errorf("push without grant missing hint, got:\n%s", out)
 		}
 		if after := snapshotRefs(t, widgetsBare); after != before {
@@ -448,9 +453,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Grant github:write on acme/widgets.
+	// Grant github:contents:write on acme/widgets (legacy bare expands to agent/<name>/*).
 	requestAndApprove(t, []credservice.PairInput{
-		{Permission: "github:write", Target: "acme/widgets"},
+		{Permission: "github:contents:write", Target: "acme/widgets"},
 	})
 
 	// 5. Push to agent/<session>/x with github:write lands upstream; fast-forward update also lands.
@@ -511,18 +516,18 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		beforeWidgets := snapshotRefs(t, widgetsBare)
 		beforeOther := snapshotRefs(t, otherBare)
 
-		// Push to main under repo-wide write only is refused with exact-branch request hint.
+		// Push to main under own-pattern write only is refused with exact-branch request hint.
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil ||
 			!strings.Contains(out, "[remote rejected]") ||
-			!strings.Contains(out, "gw request github:write=acme/widgets@main") {
+			!strings.Contains(out, "gw request github:contents:write=acme/widgets@main") {
 			t.Fatalf("expected push to main without exact grant to fail with hint, got err=%v:\n%s", err, out)
 		}
 
-		// Tag push.
+		// Tag push without tag grant.
 		runGitMust(t, cloneDir, nil, "tag", "v1.0.0")
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "refs/tags/v1.0.0"); err == nil ||
 			!strings.Contains(out, "[remote rejected]") ||
-			!strings.Contains(out, "gateway: pushing tags is not allowed") {
+			!strings.Contains(out, "missing github:contents:write acme/widgets@tag:v1.0.0") {
 			t.Fatalf("expected tag push to fail, got err=%v:\n%s", err, out)
 		}
 
@@ -532,10 +537,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("expected notes push to fail, got err=%v:\n%s", err, out)
 		}
 
-		// Delete push.
+		// Delete push without delete grant.
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "--delete", agentBranch); err == nil ||
 			!strings.Contains(out, "[remote rejected]") ||
-			!strings.Contains(out, "gateway: branch deletion is not allowed") {
+			!strings.Contains(out, "missing github:contents:write acme/widgets@"+agentBranch+" delete") {
 			t.Fatalf("expected delete push to fail, got err=%v:\n%s", err, out)
 		}
 
@@ -563,10 +568,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 6b. Push to default branch (main) succeeds under an exact github:write=acme/widgets@main grant.
+	// 6b. Push to default branch (main) succeeds under an exact github:contents:write=acme/widgets@main grant.
 	t.Run("push_default_branch_with_exact_grant", func(t *testing.T) {
 		requestAndApprove(t, []credservice.PairInput{
-			{Permission: "github:write", Target: "acme/widgets@main"},
+			{Permission: "github:contents:write", Target: "acme/widgets@main"},
 		})
 
 		runGitMust(t, cloneDir, nil, "checkout", agentBranch)

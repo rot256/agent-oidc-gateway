@@ -49,10 +49,10 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 		ctx := t.Context()
 		hard, sliding := false, true
 		pairs := []PairInput{
-			{Permission: "github:read", Target: "acme/hard", Lifetime: "1m"},
-			{Permission: "github:read", Target: "acme/sliding", Refresh: &sliding},
-			{Permission: "github:read", Target: "acme/never", Lifetime: "never"},
-			{Permission: "github:read", Target: "acme/never-refresh", Lifetime: "never", Refresh: &sliding},
+			{Permission: "github:contents:read", Target: "acme/hard", Lifetime: "1m"},
+			{Permission: "github:contents:read", Target: "acme/sliding", Refresh: &sliding},
+			{Permission: "github:contents:read", Target: "acme/never", Lifetime: "never"},
+			{Permission: "github:contents:read", Target: "acme/never-refresh", Lifetime: "never", Refresh: &sliding},
 		}
 		identity := newTestIdentity(t, mgr)
 		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: pairs, Lifetime: "1m", Refresh: &hard})
@@ -114,7 +114,7 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 		defer mgr.Close()
 		ctx := t.Context()
 		hard := false
-		auto := []PairInput{{Permission: "github:read", Target: "acme/auto", Lifetime: "never"}}
+		auto := []PairInput{{Permission: "github:contents:read", Target: "acme/auto", Lifetime: "never"}}
 		c := timingCore(t, mgr)
 		identity := newTestIdentity(t, mgr)
 		free, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: auto})
@@ -122,9 +122,9 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 			t.Fatalf("approval-free never = %+v, %v", free, err)
 		}
 		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
-			{Permission: "github:read", Target: "acme/hard", Lifetime: "3d", Refresh: &hard},
-			{Permission: "github:read", Target: "acme/sliding", Lifetime: "1h"},
-			{Permission: "github:read", Target: "acme/never", Lifetime: "never"},
+			{Permission: "github:contents:read", Target: "acme/hard", Lifetime: "3d", Refresh: &hard},
+			{Permission: "github:contents:read", Target: "acme/sliding", Lifetime: "1h"},
+			{Permission: "github:contents:read", Target: "acme/never", Lifetime: "never"},
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -237,7 +237,7 @@ func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 		defer mgr.Close()
 		ctx := t.Context()
 		box := PairInput{Permission: "ssh:box1:agent", Target: "box1", Lifetime: "1m"}
-		repo := PairInput{Permission: "github:read", Target: "acme/infra", Lifetime: "1m"}
+		repo := PairInput{Permission: "github:contents:read", Target: "acme/infra", Lifetime: "1m"}
 		identity := newTestIdentity(t, mgr)
 		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{box, repo}})
 		if err != nil {

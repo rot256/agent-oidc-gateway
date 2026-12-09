@@ -104,10 +104,10 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
-		outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(ps.pair, ps.branchPrefix, binding)
+		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, binding)
 		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, extensions[i])
-		if outsideAgentPrefix || defaultBranch {
-			fmt.Fprintf(digest, " %t %t", outsideAgentPrefix, defaultBranch)
+		if flags.outsideAgentPrefix || flags.defaultBranch || flags.branchOwner != "" || flags.allowDelete || flags.allowUpdate {
+			fmt.Fprintf(digest, " %t %t %q %q %t %t", flags.outsideAgentPrefix, flags.defaultBranch, flags.defaultBranchName, flags.branchOwner, flags.allowDelete, flags.allowUpdate)
 		}
 		for _, scope := range ps.scope {
 			fmt.Fprintf(digest, " %q", scope.Target.String())
@@ -220,7 +220,13 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 		if b.id > 0 || b.slug != "" {
 			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
 		}
-		pairViews[i].OutsideAgentPrefix, pairViews[i].DefaultBranch = gitHubWriteBranchFlags(pairViews[i].Pair, specs[i].branchPrefix, b)
+		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, b)
+		pairViews[i].OutsideAgentPrefix = flags.outsideAgentPrefix
+		pairViews[i].DefaultBranch = flags.defaultBranch
+		pairViews[i].DefaultBranchName = flags.defaultBranchName
+		pairViews[i].BranchOwner = flags.branchOwner
+		pairViews[i].AllowDelete = flags.allowDelete
+		pairViews[i].AllowUpdate = flags.allowUpdate
 	}
 
 	return &ApprovePageView{
@@ -412,6 +418,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			id:                 grantID,
 			repoBindings:       pr.repoBindings,
 			branchPrefix:       s.principal.BranchPrefix(),
+			agentName:          s.principal.Name(),
 			sessionID:          pr.sessionID,
 			approvedBy:         effectiveUsername,
 			approverIssuer:     actorIssuer,

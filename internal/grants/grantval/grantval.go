@@ -6,7 +6,6 @@
 package grantval
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -48,7 +47,6 @@ const (
 	TargetRepo
 	TargetRepoBranch
 	TargetRepoTag
-	TargetRepoPR
 	TargetBox
 	TargetDestination
 	TargetAWS
@@ -71,7 +69,6 @@ type Target struct {
 	Tag         string
 	AllowDelete bool
 	AllowUpdate bool
-	PR          int
 
 	// Box target field (boxes.<name>).
 	Box string
@@ -117,8 +114,6 @@ func (t Target) String() string {
 			s += " update"
 		}
 		return s
-	case TargetRepoPR:
-		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
 	case TargetBox:
 		return t.Box
 	case TargetAWS:

@@ -94,7 +94,7 @@ func concConfig(t *testing.T) *config.Config {
 		Destinations: []string{concSecretDest},
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
-	cfg.CredentialGroups["auto-read"] = []string{"github:read " + concAutoRepo}
+	cfg.CredentialGroups["auto-read"] = []string{"github:read " + concAutoRepo, "github:contents:write " + concAutoRepo + "@*"}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	return cfg
 }
@@ -147,7 +147,7 @@ func concApprovedSession(t *testing.T, mgr *Manager) concSession {
 	ctx := t.Context()
 	identity := newTestIdentity(t, mgr)
 	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
-		{Permission: "github:read", Target: concRepo},
+		{Permission: "github:contents:read", Target: concRepo},
 		{Permission: "token:use", Target: concSecret + "@" + concSecretDest},
 		{Permission: "sign:commit"},
 	}})
@@ -220,7 +220,7 @@ func concNoise(mgr *Manager, s concSession) []func() {
 			// Approval-free grant on a different pair in the same session.
 			_, _ = mgr.RequestAccess(ctx, RequestAccessInput{
 				Identity: s.identity,
-				Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+				Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 			})
 		},
 	}
@@ -326,7 +326,7 @@ func runRevocationRace(t *testing.T, checks []concCheck, noise []func(), revoke 
 func TestConcurrencyRevokeGrantStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
-	readPair := concPair(t, "github:read", concRepo)
+	readPair := concPair(t, "github:contents:read", concRepo)
 	ctx := context.Background()
 
 	for range concN(50, 5) {
@@ -354,7 +354,7 @@ func TestConcurrencyRevokeGrantStopsAuthorization(t *testing.T) {
 func TestConcurrencyReleaseAccessStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
-	readPair := concPair(t, "github:read", concRepo)
+	readPair := concPair(t, "github:contents:read", concRepo)
 	ctx := context.Background()
 
 	for range concN(50, 5) {
@@ -380,7 +380,7 @@ func TestConcurrencyReleaseAccessStopsAuthorization(t *testing.T) {
 func TestConcurrencyRevokeSessionStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
-	readPair := concPair(t, "github:read", concRepo)
+	readPair := concPair(t, "github:contents:read", concRepo)
 	pubKey := concUserPubKey(t)
 	ctx := context.Background()
 
@@ -413,7 +413,7 @@ func TestConcurrencyRevokeSessionStopsAuthorization(t *testing.T) {
 func TestConcurrencyRevokeAllStopsAuthorization(t *testing.T) {
 	cfg := concConfig(t)
 	mgr := newConcManager(t, cfg, WithClock(time.Now))
-	readPair := concPair(t, "github:read", concRepo)
+	readPair := concPair(t, "github:contents:read", concRepo)
 	pubKey := concUserPubKey(t)
 	ctx := context.Background()
 	const sessions = 3
@@ -478,7 +478,7 @@ func TestConcurrencyApproveRequestOnce(t *testing.T) {
 	for range concN(16, 3) {
 		identity := newTestIdentity(t, mgr)
 		req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
-			{Permission: "github:read", Target: concRepo},
+			{Permission: "github:contents:read", Target: concRepo},
 			{Permission: "token:use", Target: concSecret + "@" + concSecretDest},
 		}})
 		if err != nil {
@@ -658,7 +658,7 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 	for round := range concN(30, 5) {
 		identity := newTestIdentity(t, mgr)
 		held, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Lifetime: "never",
-			Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+			Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 		})
 		if err != nil || !held.GrantedImmediately {
 			t.Fatalf("establish authority: %+v, %v", held, err)

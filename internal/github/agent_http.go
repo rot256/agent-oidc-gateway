@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,8 +17,8 @@ import (
 // supplied only by the agent listener, never deserialized from a request.
 func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 	return map[string]credservice.AgentOperation{
-		api.Prefix + api.PRCreate: agentOperation("github:pr", "Supply a title, body, and a head branch in your branch prefix.",
-			func(i api.PRCreateInput) string { return i.Repo + "@" + i.Head },
+		api.Prefix + api.PRCreate: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a title, body, and valid head branch.",
+			func(i api.PRCreateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRCreateInput) (*api.PRMutationResult, error) {
 				if i.Body == nil || !validTitle(i.Title) {
 					return nil, ErrInvalidInput
@@ -30,47 +29,50 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				}
 				return out, err
 			}),
-		api.Prefix + api.PRView: agentOperation("github:read", "Supply a repository and a positive pull request number.", viewTarget,
+		api.Prefix + api.PRView: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository and a positive pull request number.",
+			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.PRViewResult, error) {
 				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
 			}),
-		api.Prefix + api.PRList: agentOperation("github:read", "Supply a repository, valid pull request filters and a limit of at most 100.",
-			func(i api.PRListInput) string { return branchTarget(i.Repo, i.Head) }, s.PRList),
-		api.Prefix + api.PRDiff: agentOperation("github:read", "Supply a repository and a positive pull request number.",
-			func(i api.PRDiffInput) string { return numberedTarget(i.Repo, i.Number) }, s.PRDiff),
-		api.Prefix + api.PREdit: agentOperation("github:pr", "Supply a pull request number and a title or body change, a new state, or a draft status.",
-			func(i api.PREditInput) string { return numberedTarget(i.Repo, i.Number) },
+		api.Prefix + api.PRList: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository, valid pull request filters and a limit of at most 100.",
+			func(i api.PRListInput) string { return i.Repo }, s.PRList),
+		api.Prefix + api.PRDiff: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository and a positive pull request number.",
+			func(i api.PRDiffInput) string { return i.Repo }, s.PRDiff),
+		api.Prefix + api.PREdit: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a pull request number and a title or body change, a new state, or a draft status.",
+			func(i api.PREditInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PREditInput) (*api.PRMutationResult, error) {
 				if i.Title != nil && !validTitle(*i.Title) || i.State != "" && (i.Title != nil || i.Body != nil) || !validNumber(i.Number) {
 					return nil, ErrInvalidInput
 				}
 				out, err := s.PREdit(ctx, PREditInput{Identity: id, Repo: i.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, Draft: i.Draft})
 				if err == nil && out.State == "" {
-					return nil, ownedPRDenied(i.Number)
+					return nil, ErrUpstream
 				}
 				return out, err
 			}),
-		api.Prefix + api.PRComment: agentOperation("github:pr", "Supply a pull request number and a nonempty comment body.", commentTarget,
+		api.Prefix + api.PRComment: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a pull request number and a nonempty comment body.",
+			func(i api.CommentInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CommentInput) (*api.CommentResult, error) {
 				if !validNumber(i.Number) {
 					return nil, ErrInvalidInput
 				}
 				return commentResponse(s.PRComment(ctx, PRCommentInput{Identity: id, Repo: i.Repo, Number: i.Number, Body: i.Body}))
 			}),
-		api.Prefix + api.PRMerge: agentOperation("github:pr", "Supply a pull request number, a merge method, and the reviewed head SHA.",
-			func(i api.PRMergeInput) string { return numberedTarget(i.Repo, i.Number) },
+		api.Prefix + api.PRMerge: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a pull request number, a merge method, and the reviewed head SHA.",
+			func(i api.PRMergeInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRMergeInput) (*api.PRMergeResult, error) {
 				return s.PRMerge(ctx, PRMergeInput{Identity: id, Repo: i.Repo, Number: i.Number, Method: i.Method, ExpectedHeadSHA: i.ExpectedHeadSHA})
 			}),
-		api.Prefix + api.IssueView: agentOperation("github:read", "Supply a repository and a positive issue number.", viewTarget,
+		api.Prefix + api.IssueView: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository and a positive issue number.",
+			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.IssueViewResult, error) {
 				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
 			}),
-		api.Prefix + api.IssueList: agentOperation("github:read", "Supply a repository, valid issue filters and a limit of at most 100.",
+		api.Prefix + api.IssueList: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository, valid issue filters and a limit of at most 100.",
 			func(i api.IssueListInput) string { return i.Repo }, s.IssueList),
-		api.Prefix + api.RepoView: agentOperation("github:read", "Supply a repository and, for a README, an optional branch.",
+		api.Prefix + api.RepoView: agentOperation(githubpolicy.PermContentsRead, "Supply a repository and, for a README, an optional branch.",
 			func(i api.RepoViewInput) string { return i.Repo }, s.RepoView),
-		api.Prefix + api.IssueCreate: agentOperation("github:issue", "Supply a title and body, and use nonempty label names.",
+		api.Prefix + api.IssueCreate: agentOperation(githubpolicy.PermIssuesWrite, "Supply a title and body, and use nonempty label names.",
 			func(i api.IssueCreateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.IssueCreateInput) (*api.IssueMutationResult, error) {
 				if i.Body == nil || !validTitle(i.Title) || len(i.Labels) > 100 {
@@ -87,15 +89,16 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				}
 				return out, err
 			}),
-		api.Prefix + api.IssueComment: agentOperation("github:comment", "Supply an issue number and a nonempty comment body.", commentTarget,
+		api.Prefix + api.IssueComment: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and a nonempty comment body.",
+			func(i api.CommentInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CommentInput) (*api.CommentResult, error) {
 				if !validNumber(i.Number) {
 					return nil, ErrInvalidInput
 				}
 				return commentResponse(s.IssueComment(ctx, IssueCommentInput{Identity: id, Repo: i.Repo, Number: i.Number, Body: i.Body}))
 			}),
-		api.Prefix + api.IssueSetState: agentOperation("github:issue", "Supply an issue number and a valid open or closed state and reason.",
-			func(i api.IssueSetStateInput) string { return numberedTarget(i.Repo, i.Number) },
+		api.Prefix + api.IssueSetState: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and a valid open or closed state and reason.",
+			func(i api.IssueSetStateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.IssueSetStateInput) (*api.IssueMutationResult, error) {
 				if !validNumber(i.Number) {
 					return nil, ErrInvalidInput
@@ -106,15 +109,15 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				}
 				return out, err
 			}),
-		api.Prefix + api.CIRuns: agentOperation("github:read", "Supply a repository, valid run filters and a limit of at most 100.",
-			func(i api.CIRunsInput) string { return branchTarget(i.Repo, i.Branch) },
+		api.Prefix + api.CIRuns: agentOperation(githubpolicy.PermActionsRead, "Supply a repository, valid run filters and a limit of at most 100.",
+			func(i api.CIRunsInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CIRunsInput) (*api.CIRunsResult, error) {
 				return s.CIRuns(ctx, CIRunsInput{Identity: id, Repo: i.Repo, Branch: i.Branch, Event: i.Event, Status: i.Status,
 					PerPage: i.Limit, Workflow: i.Workflow, Actor: i.Actor, Created: i.Created, Commit: i.Commit})
 			}),
-		api.Prefix + api.CIRunView: agentOperation("github:read", "Supply a repository, a positive run or job ID and an optional attempt.",
+		api.Prefix + api.CIRunView: agentOperation(githubpolicy.PermActionsRead, "Supply a repository, a positive run or job ID and an optional attempt.",
 			func(i api.CIRunViewInput) string { return i.Repo }, s.CIRunView),
-		api.Prefix + api.CILog: agentOperation("github:read", "Supply a repository and exactly one positive run or job ID.",
+		api.Prefix + api.CILog: agentOperation(githubpolicy.PermActionsRead, "Supply a repository and exactly one positive run or job ID.",
 			func(i api.CILogInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CILogInput) (*api.CILogResult, error) {
 				return s.CILog(ctx, CILogInput{
@@ -127,7 +130,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 					StepLogs:   i.StepLogs,
 				})
 			}),
-		api.Prefix + api.CIRerun: agentOperation("github:ci-rerun", "Supply a repository and a positive run ID.",
+		api.Prefix + api.CIRerun: agentOperation(githubpolicy.PermActionsWrite, "Supply a repository and a positive run ID.",
 			func(i api.CIRerunInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CIRerunInput) (*api.CIRerunResult, error) {
 				return s.CIRerun(ctx, CIRerunInput{Identity: id, Repo: i.Repo, RunID: i.RunID, FailedOnly: i.FailedOnly})
@@ -139,15 +142,6 @@ func validNumber(n int) bool { return n > 0 && n <= 2147483647 }
 func validTitle(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 1024 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
-func branchTarget(repo, branch string) string {
-	if branch != "" {
-		return repo + "@" + branch
-	}
-	return repo
-}
-func numberedTarget(repo string, n int) string { return repo + "#" + strconv.Itoa(n) }
-func viewTarget(i api.ViewInput) string        { return numberedTarget(i.Repo, i.Number) }
-func commentTarget(i api.CommentInput) string  { return numberedTarget(i.Repo, i.Number) }
 
 func commentResponse(out *api.CommentResult, err error) (*api.CommentResult, error) {
 	if err == nil && (out.HTMLURL == "") {
@@ -183,6 +177,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	}
 	var upstream *APIError
 	var inProg *inProgressLogError
+	var mergeNeed *mergeContentsGrantError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		return problem(http.StatusBadRequest, "invalid_input", invalid)
@@ -212,16 +207,16 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusNotFound, "github_not_configured", "GitHub is not configured on this gateway.")
 	case errors.Is(err, credservice.ErrRepositoryLookup):
 		return problem(http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.")
-	case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, errOwnedPRDenied), errors.Is(err, credservice.ErrRepositoryIdentity):
-		message := "A matching GitHub grant is required."
-		if errors.Is(err, errMergeGrant) {
-			perm = "github:merge"
-		} else if perm == "github:pr" && strings.Contains(target, "#") {
-			message = "A matching GitHub grant and an owned pull request are required."
+	case errors.As(err, &mergeNeed):
+		p := problem(http.StatusForbidden, "grant_missing", "A matching GitHub grant is required.")
+		if _, e := githubpolicy.ParsePairTarget(mergeNeed.Permission, mergeNeed.Target); e == nil {
+			p.Need = []credservice.GrantNeed{{Permission: mergeNeed.Permission, Target: mergeNeed.Target}}
 		}
-		p := problem(http.StatusForbidden, "grant_missing", message)
-		if _, e := githubpolicy.ParseRepoTarget(target); e == nil {
-			// Access requests verify GitHub’s exact repo spelling even
+		return p
+	case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, credservice.ErrRepositoryIdentity):
+		p := problem(http.StatusForbidden, "grant_missing", "A matching GitHub grant is required.")
+		if _, e := githubpolicy.ParsePairTarget(perm, target); e == nil {
+			// Access requests verify GitHub's exact repo spelling even
 			// though the in-memory grant index folds repo case.
 			p.Need = []credservice.GrantNeed{{Permission: perm, Target: target}}
 		}

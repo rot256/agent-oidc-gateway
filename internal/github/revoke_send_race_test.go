@@ -116,8 +116,8 @@ func TestMergeAtTransportRequiresBothGrants(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			mgr := newLiveManager(t)
-			own := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
-			merge := grantLive(t, mgr, own.identity, [2]string{"github:merge", "acme/widgets@main"})
+			own := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:write", "acme/widgets"})
+			merge := grantLive(t, mgr, own.identity, [2]string{"github:contents:write", "acme/widgets@main"})
 			fake, srv := newConcFakeGitHub(t, own.identity)
 			defer srv.Close()
 			revoke := merge.revokeGrant

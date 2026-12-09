@@ -569,43 +569,6 @@ func (m *Manager) Authorize(ctx context.Context, identity Identity, pair grants.
 	return c.Authorize(ctx, identity, pair)
 }
 
-func (m *Manager) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*GitHubGrantCandidate, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.CapturePROwnership(ctx, identity, owner, repo, number)
-}
-
-func (m *Manager) VerifyOwnedPR(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.VerifyOwnedPR(ctx, identity, cand, meta)
-}
-
-// CaptureCIRerun admits a run metadata lookup without recording activity.
-func (m *Manager) CaptureCIRerun(ctx context.Context, identity Identity, owner, repo string) (*GitHubGrantCandidate, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.captureGitHubGrants(ctx, identity, "github:ci-rerun", owner, repo, 0)
-}
-
-// VerifyCIRerun checks exact captured coverage for a verified branch or PR.
-func (m *Manager) VerifyCIRerun(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, number int, meta OwnedPRMetadata) (*AuthorizationResult, error) {
-	if cand == nil || cand.permission != "github:ci-rerun" || number < 0 {
-		return nil, ErrAccessDenied
-	}
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.verifyGitHubCandidate(ctx, identity, cand, number, meta)
-}
-
 func (m *Manager) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {
@@ -638,39 +601,27 @@ func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair g
 	return c.AuthorizeSession(ctx, sessionID, pair)
 }
 
-// AuthorizeGitPush admits an SSH receive-pack operation when no branches
-// are supplied. Otherwise it requires a live grant for each named branch.
-// The returned grant describes the first authorization, with the verified
-// repository ID shared by all branches.
-func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, branches ...string) (*AuthorizationResult, error) {
+// AuthorizeGitPush admits an SSH receive-pack operation when no refs are
+// supplied. Otherwise it requires a live github:contents:write grant covering
+// each target (branch or tag, including delete/update options).
+func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, refs ...grants.Target) (*AuthorizationResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	pair := grants.Pair{Permission: "github:write", Target: grants.Target{
-		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
-	}}
-	if len(branches) == 0 {
+	if len(refs) == 0 {
+		pair := grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: grants.Target{
+			Kind: grants.TargetRepo, Owner: owner, Repo: repo,
+		}}
 		return c.authorizeSession(ctx, sessionID, []grants.Pair{pair}, true)
 	}
-	pairs := make([]grants.Pair, len(branches))
-	for i, branch := range branches {
-		pairs[i] = pair
-		pairs[i].Target.Kind = grants.TargetRepoBranch
-		pairs[i].Target.Branch = branch
+	pairs := make([]grants.Pair, len(refs))
+	for i, target := range refs {
+		target.Owner = owner
+		target.Repo = repo
+		pairs[i] = grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: target}
 	}
 	return c.authorizeSession(ctx, sessionID, pairs, false)
-}
-
-// GitPushBranches returns the sorted, deduplicated branch names for which
-// sessionID currently holds a live exact github:write grant bound to repoID
-// on owner/repo. It does not record grant activity or contact GitHub.
-func (m *Manager) GitPushBranches(sessionID, owner, repo string, repoID int64) []string {
-	c, err := m.getCore()
-	if err != nil {
-		return nil
-	}
-	return c.gitPushBranches(sessionID, owner, repo, repoID)
 }
 
 func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {

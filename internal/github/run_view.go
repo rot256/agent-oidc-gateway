@@ -9,6 +9,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, in api.CIRunViewInput) (*api.CIRunViewResult, error) {
@@ -17,7 +18,7 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 		in.ExcludeArtifacts && !in.IncludeDetails {
 		return nil, ErrInvalidInput
 	}
-	r, err := s.authorizeRepositoryRead(ctx, identity, "ci_run_view", in.Repo, 0)
+	r, err := s.authorizeRepositoryRead(ctx, identity, githubpolicy.PermActionsRead, "ci_run_view", in.Repo, 0)
 	if err != nil {
 		return nil, err
 	}

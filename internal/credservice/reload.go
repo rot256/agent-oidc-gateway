@@ -282,16 +282,16 @@ func checkRestartFields(old, next *config.Config) error {
 
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
-	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
+	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		before, after := old.GitHub, next.GitHub
 		if !before.Token.Equal(after.Token) {
 			return true
 		}
 		repo := repoSlug(pair)
 		switch pair.Permission {
-		case "github:write", "github:read":
+		case githubpolicy.PermContentsWrite, githubpolicy.PermContentsRead:
 			return !before.SSHKey.Equal(after.SSHKey) || !slices.Equal(before.HostKeys, after.HostKeys)
-		case "github:pr":
+		case githubpolicy.PermPullRequestsWrite:
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
 		return false

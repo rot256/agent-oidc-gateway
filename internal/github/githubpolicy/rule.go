@@ -3,7 +3,6 @@ package githubpolicy
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -17,117 +16,219 @@ const PermissionPrefix = "github:"
 // github:* permission.
 const ruleWildcard = PermissionPrefix + "*"
 
-// RepoRule holds the parsed patterns of a `github:<perm> [target]`
-// credential group rule. config.CredentialRule embeds it.
+// RepoRule holds the parsed patterns and options of a
+// `github:<perm> [target] [delete] [update]` credential group rule.
 type RepoRule struct {
-	RepoPattern   string // lowercased owner/repo pattern (github:*)
-	BranchPattern string // case-preserved branch pattern (github:* with '@')
+	RepoPattern   string // lowercased owner/repo pattern (e.g. "*", "acme/*", "acme/app")
+	BranchPattern string // case-preserved branch pattern (may contain {agent} and/or trailing '*')
+	TagPattern    string // case-preserved tag pattern (may contain {agent} and/or trailing '*')
 	HasBranch     bool
-	PRPattern     string // PR number pattern (github:* with '#')
-	HasPR         bool
+	HasTag        bool
+	AllowDelete   bool
+	AllowUpdate   bool
 }
 
-// ParseRule parses a `github:<perm> [target]` credential group rule into
-// its canonical rule target and patterns: an owner/repo pattern, optionally
-// narrowed by `@branch` or `#pr` patterns. The owner/repo part is lowercased;
-// branch and PR patterns keep their case. The error text omits the rule;
-// config adds it.
-func ParseRule(perm, target string) (string, RepoRule, error) {
+// ParseRule parses a `github:<perm> [target] [options...]` credential group
+// rule into its canonical target+options string and RepoRule.
+func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
+	if repl, removed := RemovedPermissionReplacement(perm); removed {
+		return "", RepoRule{}, &RemovedPermissionError{Permission: perm, Replacement: repl}
+	}
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, fmt.Errorf("unknown github permission %q", perm)
 	}
+	if strings.Contains(target, "#") {
+		return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
+	}
+
+	if perm != PermContentsWrite {
+		if len(opts) > 0 {
+			for _, opt := range opts {
+				if opt == "force" {
+					return "", RepoRule{}, &RemovedRuleOptionError{
+						Option:      "force",
+						Replacement: `use a GitHub repository ruleset ("Block force pushes") to control force pushes`,
+					}
+				}
+			}
+			return "", RepoRule{}, fmt.Errorf("permission %q does not support rule options", perm)
+		}
+		if strings.Contains(target, "@") {
+			return "", RepoRule{}, fmt.Errorf("permission %q is repository-scoped and does not accept @branch or @tag patterns", perm)
+		}
+		if strings.ContainsAny(target, "{}") {
+			return "", RepoRule{}, fmt.Errorf("permission %q does not support {agent} placeholders", perm)
+		}
+		if target == "" || target == "*" {
+			return target, RepoRule{RepoPattern: "*"}, nil
+		}
+		repoPat := strings.ToLower(target)
+		return repoPat, RepoRule{RepoPattern: repoPat}, nil
+	}
+
+	// github:contents:write
 	if target == "" || target == "*" {
-		return target, RepoRule{RepoPattern: "*"}, nil
-	}
-	atIdx := strings.IndexByte(target, '@')
-	hashIdx := strings.IndexByte(target, '#')
-	if atIdx >= 0 && hashIdx >= 0 {
-		return "", RepoRule{}, errors.New("target cannot specify both branch (@) and PR (#)")
-	}
-	if atIdx >= 0 {
-		repoPat := strings.ToLower(target[:atIdx])
-		branchPat := target[atIdx+1:]
-		if repoPat == "" || branchPat == "" {
-			return "", RepoRule{}, errors.New("empty repo or branch pattern")
+		allowDelete, _, err := parseWriteOptions(opts, false)
+		if err != nil {
+			return "", RepoRule{}, err
 		}
-		return repoPat + "@" + branchPat, RepoRule{
-			RepoPattern:   repoPat,
-			BranchPattern: branchPat,
+		rr := RepoRule{
+			RepoPattern:   "*",
+			BranchPattern: "*",
 			HasBranch:     true,
-		}, nil
-	}
-	if hashIdx >= 0 {
-		repoPat := strings.ToLower(target[:hashIdx])
-		prPat := target[hashIdx+1:]
-		if repoPat == "" || prPat == "" {
-			return "", RepoRule{}, errors.New("empty repo or PR pattern")
+			AllowDelete:   allowDelete,
 		}
-		return repoPat + "#" + prPat, RepoRule{
-			RepoPattern: repoPat,
-			PRPattern:   prPat,
-			HasPR:       true,
-		}, nil
+		return formatRuleTarget(target, rr), rr, nil
+	}
+
+	if repoRaw, refPart, hasAt := strings.Cut(target, "@"); hasAt {
+		repoPat := strings.ToLower(repoRaw)
+		if repoPat == "" || refPart == "" {
+			return "", RepoRule{}, errors.New("empty repo or ref pattern")
+		}
+		if strings.ContainsAny(repoPat, "{}") {
+			return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
+		}
+		if tagPat, isTag := strings.CutPrefix(refPart, "tag:"); isTag {
+			if err := ValidateRuleRefPattern(tagPat); err != nil {
+				return "", RepoRule{}, err
+			}
+			allowDelete, allowUpdate, err := parseWriteOptions(opts, true)
+			if err != nil {
+				return "", RepoRule{}, err
+			}
+			rr := RepoRule{
+				RepoPattern: repoPat,
+				TagPattern:  tagPat,
+				HasTag:      true,
+				AllowDelete: allowDelete,
+				AllowUpdate: allowUpdate,
+			}
+			return formatRuleTarget(repoPat+"@tag:"+tagPat, rr), rr, nil
+		}
+		if err := ValidateRuleRefPattern(refPart); err != nil {
+			return "", RepoRule{}, err
+		}
+		allowDelete, _, err := parseWriteOptions(opts, false)
+		if err != nil {
+			return "", RepoRule{}, err
+		}
+		rr := RepoRule{
+			RepoPattern:   repoPat,
+			BranchPattern: refPart,
+			HasBranch:     true,
+			AllowDelete:   allowDelete,
+		}
+		return formatRuleTarget(repoPat+"@"+refPart, rr), rr, nil
+	}
+
+	// Bare repo pattern on github:contents:write (e.g. "acme/*") covers all
+	// branches (never tags) in matching repos.
+	if strings.ContainsAny(target, "{}") {
+		return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
+	}
+	allowDelete, _, err := parseWriteOptions(opts, false)
+	if err != nil {
+		return "", RepoRule{}, err
 	}
 	repoPat := strings.ToLower(target)
-	return repoPat, RepoRule{
-		RepoPattern: repoPat,
-	}, nil
+	rr := RepoRule{
+		RepoPattern:   repoPat,
+		BranchPattern: "*",
+		HasBranch:     true,
+		AllowDelete:   allowDelete,
+	}
+	return formatRuleTarget(repoPat, rr), rr, nil
+}
+
+func formatRuleTarget(base string, rr RepoRule) string {
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+	if rr.AllowDelete {
+		parts = append(parts, "delete")
+	}
+	if rr.AllowUpdate {
+		parts = append(parts, "update")
+	}
+	return strings.Join(parts, " ")
 }
 
 // MatchesRepo reports whether pair falls inside the GitHub rule with
-// permission rulePerm (a github:* permission or the github:* wildcard),
-// canonical rule target ruleTarget and patterns r.
-func (r RepoRule) MatchesRepo(rulePerm, ruleTarget string, pair grantval.Pair) bool {
+// permission rulePerm, requesting agentName (for {agent} expansion), and
+// patterns r.
+func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bool {
 	if !strings.HasPrefix(pair.Permission, PermissionPrefix) {
 		return false
 	}
-	if rulePerm != ruleWildcard && rulePerm != pair.Permission {
-		return false
-	}
-	switch pair.Target.Kind {
-	case grantval.TargetRepo:
-	case grantval.TargetRepoBranch:
-		if pair.Target.Branch == "" {
+	switch rulePerm {
+	case ruleWildcard:
+		if !IsPermission(pair.Permission) {
 			return false
 		}
-	case grantval.TargetRepoPR:
-		if pair.Target.PR <= 0 {
+	case PermRead:
+		if pair.Permission != PermRead && !IsReadPermission(pair.Permission) {
 			return false
 		}
 	default:
-		return false
+		if rulePerm != pair.Permission {
+			return false
+		}
 	}
+
 	if pair.Target.Owner == "" || pair.Target.Repo == "" {
 		return false
 	}
 	if strings.ContainsAny(pair.Target.Owner, "/@#") || strings.ContainsAny(pair.Target.Repo, "/@#") {
 		return false
 	}
-	if ruleTarget == "" || ruleTarget == "*" {
-		return true
-	}
-	repo := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-	if !grantval.MatchGlobNoSep(r.RepoPattern, repo) {
-		return false
-	}
-	if r.HasBranch {
-		if pair.Target.Kind != grantval.TargetRepoBranch {
+	if r.RepoPattern != "" && r.RepoPattern != "*" {
+		repo := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
+		if !grantval.MatchGlobNoSep(r.RepoPattern, repo) {
 			return false
 		}
-		if !strings.Contains(r.BranchPattern, "*") {
-			return pair.Target.Branch == r.BranchPattern
-		}
-		return grantval.MatchGlob(r.BranchPattern, pair.Target.Branch)
 	}
-	if r.HasPR {
-		if pair.Target.Kind != grantval.TargetRepoPR {
+
+	if pair.Permission == PermContentsWrite {
+		if pair.Target.AllowDelete && !r.AllowDelete {
 			return false
 		}
-		prStr := strconv.Itoa(pair.Target.PR)
-		if !strings.Contains(r.PRPattern, "*") {
-			return prStr == r.PRPattern
+		if pair.Target.AllowUpdate && !r.AllowUpdate {
+			return false
 		}
-		return grantval.MatchGlob(r.PRPattern, prStr)
+		switch pair.Target.Kind {
+		case grantval.TargetRepoBranch:
+			if pair.Target.Branch == "" || r.HasTag {
+				return false
+			}
+			pat := r.BranchPattern
+			if !r.HasBranch {
+				if rulePerm != ruleWildcard {
+					return false
+				}
+				pat = "*"
+			}
+			expanded, ok := ExpandAgentPattern(pat, agentName)
+			if !ok {
+				return false
+			}
+			return PatternCovers(expanded, pair.Target.Branch)
+
+		case grantval.TargetRepoTag:
+			if pair.Target.Tag == "" || !r.HasTag {
+				return false
+			}
+			expanded, ok := ExpandAgentPattern(r.TagPattern, agentName)
+			if !ok {
+				return false
+			}
+			return PatternCovers(expanded, pair.Target.Tag)
+
+		default:
+			return false
+		}
 	}
-	return true
+
+	return pair.Target.Kind == grantval.TargetRepo
 }

@@ -268,10 +268,31 @@ func (a *concAuth) SessionLive(id string) (<-chan struct{}, bool) {
 	return s.done, true
 }
 
-func (a *concAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, _ ...string) (*credservice.AuthorizationResult, error) {
-	return a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:write", Target: grants.Target{
+func (a *concAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
+	res, err := a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:contents:write", Target: grants.Target{
 		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
 	}})
+	if err != nil {
+		return nil, err
+	}
+	if len(refs) == 0 {
+		return res, nil
+	}
+	var missing []grants.Pair
+	for _, ref := range refs {
+		ref.Owner = owner
+		ref.Repo = repo
+		if ref.Kind != grants.TargetRepoBranch || ref.AllowDelete || !res.BranchPrefix.OwnsBranch(ref.Branch) {
+			missing = append(missing, grants.Pair{
+				Permission: "github:contents:write",
+				Target:     ref,
+			})
+		}
+	}
+	if len(missing) > 0 {
+		return nil, &credservice.MissingGrantError{Pair: missing[0], Pairs: missing}
+	}
+	return res, nil
 }
 
 func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
@@ -1441,8 +1462,8 @@ type timingAuth struct {
 
 func (a *timingAuth) SessionLive(string) (<-chan struct{}, bool) { return nil, true }
 
-func (a *timingAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, _ ...string) (*credservice.AuthorizationResult, error) {
-	return a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:write", Target: grants.Target{
+func (a *timingAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, _ ...grants.Target) (*credservice.AuthorizationResult, error) {
+	return a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:contents:write", Target: grants.Target{
 		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
 	}})
 }
@@ -1488,7 +1509,7 @@ func startWatch(a *timingAuth, recheck time.Duration, initial *credservice.Autho
 		cancel()
 	}
 	pair := grants.Pair{
-		Permission: "github:write",
+		Permission: "github:contents:write",
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: concOwner, Repo: concRepo},
 	}
 	go func() {

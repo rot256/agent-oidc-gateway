@@ -816,10 +816,10 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-read":   {"github:read example/auto-repo", "github:read example/missing"},
+			"auto-read":   {"github:read example/auto-repo", "github:read example/missing", "github:contents:write example/auto-repo@*"},
 			"auto-aws":    {"aws:assume ip-role"},
 			"auto-hcloud": {"hcloud:write staging*", "hcloud:dangerous staging*"},
-			"manual-gh":   {"github:write example/*", "github:read example/manual-repo", "sign:commit"},
+			"manual-gh":   {"github:contents:write example/*@*", "github:read example/manual-repo", "sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
@@ -1050,7 +1050,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	falseVal := false
 	subNew, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "example/auto-repo", Lifetime: "1h", Refresh: &falseVal},
+			{Permission: "github:contents:write", Target: "example/auto-repo@*", Lifetime: "1h", Refresh: &falseVal},
 			{Permission: "aws:assume", Target: "ip-role", SourceIP: "93.184.216.34", Lifetime: "1h", Refresh: &falseVal},
 		},
 	})
@@ -1066,7 +1066,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 
 	subHeld, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "example/auto-repo@topic", Lifetime: "30m", Refresh: &falseVal},
+			{Permission: "github:contents:write", Target: "example/auto-repo@topic", Lifetime: "30m", Refresh: &falseVal},
 		},
 	})
 	if err != nil {
@@ -1078,7 +1078,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 
 	subExt, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "example/auto-repo@topic", Lifetime: "2h", Refresh: &falseVal},
+			{Permission: "github:contents:write", Target: "example/auto-repo@topic", Lifetime: "2h", Refresh: &falseVal},
 		},
 	})
 	if err != nil {
@@ -1089,7 +1089,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	}
 
 	relBranch, err := sess.Release(context.Background(), ReleaseInput{
-		Pairs: []ReleasePair{{Permission: "github:read", Target: "example/auto-repo@topic"}},
+		Pairs: []ReleasePair{{Permission: "github:contents:write", Target: "example/auto-repo@topic"}},
 	})
 	if err != nil {
 		t.Fatalf("Release branch pair: %v", err)
@@ -1104,7 +1104,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// and release cancellation with deterministic ?wait= synchronization.
 	pending1, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Reason: "Deploy hotfix",
-		Pairs:  []PairInput{{Permission: "github:write", Target: "example/test-repo"}},
+		Pairs:  []PairInput{{Permission: "github:contents:write", Target: "example/test-repo"}},
 	})
 	if err != nil || pending1.Status != RequestStatePending || pending1.RequestID == "" || pending1.ApprovalURL == "" {
 		t.Fatalf("SubmitRequest pending1: %+v, err=%v", pending1, err)

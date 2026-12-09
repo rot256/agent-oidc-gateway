@@ -12,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -337,7 +338,11 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	} else {
 		fields += " commentPage: comments { totalCount }"
 	}
-	pair := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number}}
+	perm := githubpolicy.PermIssuesRead
+	if pr {
+		perm = githubpolicy.PermPullRequestsRead
+	}
+	pair := grants.Pair{Permission: perm, Target: grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}}
 	auth, err := s.authorizePair(ctx, identity, tool, pair)
 	if err != nil {
 		return nil, err

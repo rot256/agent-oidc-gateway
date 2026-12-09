@@ -55,24 +55,29 @@ func TestGitTransportGrantScope(t *testing.T) {
 		return req
 	}
 
-	// Start with a branch-read grant, then add a branch-write grant for
-	// exactly one branch inside the identity's typed branch prefix.
-	session := grant(credservice.PairInput{Permission: "github:read", Target: repo + "@main"})
+	// Start with a pull-requests:read grant (does NOT cover contents:read),
+	// then add a single-branch contents:write grant inside the identity's prefix.
+	session := grant(credservice.PairInput{Permission: "github:pull-requests:read", Target: repo})
 	if out, err := e.lsRemote(session.SessionID); err == nil ||
-		!strings.Contains(out, "missing github:read "+repo) ||
-		!strings.Contains(out, "gw request github:read="+repo) {
-		t.Fatalf("branch read unexpectedly admitted fetch or lacked hint: %v\n%s", err, out)
+		!strings.Contains(out, "missing github:contents:read "+repo) ||
+		!strings.Contains(out, "gw request github:contents:read="+repo) {
+		t.Fatalf("pull-requests:read unexpectedly admitted fetch or lacked hint: %v\n%s", err, out)
 	}
 	branch := identity.BranchPrefix().String() + "allowed"
 	other := identity.BranchPrefix().String() + "other"
-	grant(credservice.PairInput{Permission: "github:write", Target: repo + "@" + branch})
+	grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@" + branch})
+
+	// contents:write implies contents:read for fetch/ls-remote!
+	if out, err := e.lsRemote(session.SessionID); err != nil {
+		t.Fatalf("contents:write should imply contents:read for ls-remote: %v\n%s", err, out)
+	}
 
 	oid := e.commit(e.mainOID, "agent change")
 	ref := func(branch string) string { return "refs/heads/" + branch }
 	out, err := concGit(e.local, e.clientEnv(session.SessionID), "push", "--quiet", e.url(), oid+":"+ref(branch), oid+":"+ref(other))
 	if err == nil ||
-		!strings.Contains(out, "missing github:write "+repo+"@"+other) ||
-		!strings.Contains(out, "gw request github:write="+repo+"@"+other) {
+		!strings.Contains(out, "missing github:contents:write "+repo+"@"+other) ||
+		!strings.Contains(out, "gw request github:contents:write="+repo+"@"+other) {
 		t.Fatalf("mixed-scope push was not denied for the ungranted branch: %v\n%s", err, out)
 	}
 	if got := e.upstreamPushLog(); len(got) != 0 {
@@ -82,12 +87,13 @@ func TestGitTransportGrantScope(t *testing.T) {
 		t.Fatalf("push to granted branch: %v\n%s", err, out)
 	}
 
+	// Legacy bare contents:write expands to own agent/<name>/* pattern, covering "other".
 	grant(
-		credservice.PairInput{Permission: "github:write", Target: repo},
-		credservice.PairInput{Permission: "github:read", Target: repo},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo},
+		credservice.PairInput{Permission: "github:contents:read", Target: repo},
 	)
 	if out, err := e.push(session.SessionID, oid, ref(other)); err != nil {
-		t.Fatalf("repo-wide push to other branch: %v\n%s", err, out)
+		t.Fatalf("own-pattern push to other branch: %v\n%s", err, out)
 	}
 	if out, err := e.lsRemote(session.SessionID); err != nil || !strings.Contains(out, ref(other)) {
 		t.Fatalf("repo-wide fetch: %v\n%s", err, out)
@@ -107,7 +113,11 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 			Access: config.Duration(time.Hour),
 		},
 		CredentialGroups: map[string][]string{
-			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+			"github": {
+				"github:* *",
+				"github:contents:write " + concOwner + "/*@* delete",
+				"github:contents:write " + concOwner + "/*@tag:v* delete update",
+			},
 		},
 		Access: map[string]*config.AccessEntry{
 			"github": {Principals: []string{"user:approver"}},
@@ -148,25 +158,25 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 		return req
 	}
 
-	// Start with repo-wide read and repo-wide write only.
+	// Start with repo-wide read and legacy bare own-pattern write only.
 	session := grant(
-		credservice.PairInput{Permission: "github:read", Target: repo},
-		credservice.PairInput{Permission: "github:write", Target: repo},
+		credservice.PairInput{Permission: "github:contents:read", Target: repo},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo},
 	)
 	sid := session.SessionID
 
-	// 1. Repo-wide write does NOT allow pushing to main or release; denial suggests exact grant.
+	// 1. Own-pattern write does NOT allow pushing to main or release; denial suggests exact grant.
 	mainNext := e.commit(e.mainOID, "fast-forward main")
 	if out, err := e.push(sid, mainNext, "refs/heads/main"); err == nil ||
-		!strings.Contains(out, "missing github:write "+repo+"@main") ||
-		!strings.Contains(out, "gw request github:write="+repo+"@main") {
-		t.Fatalf("repo-wide write unexpectedly allowed main or lacked hint: %v\n%s", err, out)
+		!strings.Contains(out, "missing github:contents:write "+repo+"@main") ||
+		!strings.Contains(out, "gw request github:contents:write="+repo+"@main") {
+		t.Fatalf("own-pattern write unexpectedly allowed main or lacked hint: %v\n%s", err, out)
 	}
 	releaseNext := e.commit(releaseBase, "fast-forward release")
 	if out, err := e.push(sid, releaseNext, "refs/heads/release"); err == nil ||
-		!strings.Contains(out, "missing github:write "+repo+"@release") ||
-		!strings.Contains(out, "gw request github:write="+repo+"@release") {
-		t.Fatalf("repo-wide write unexpectedly allowed release or lacked hint: %v\n%s", err, out)
+		!strings.Contains(out, "missing github:contents:write "+repo+"@release") ||
+		!strings.Contains(out, "gw request github:contents:write="+repo+"@release") {
+		t.Fatalf("own-pattern write unexpectedly allowed release or lacked hint: %v\n%s", err, out)
 	}
 
 	// Own-prefix push works (including non-fast-forward updates; GitHub rulesets control force pushes).
@@ -180,11 +190,11 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 		t.Fatalf("own-prefix force push: %v\n%s", err, out)
 	}
 
-	// 2. Grant exact branches: main, release, new-branch.
+	// 2. Grant exact branches: main, release, new-branch (without delete).
 	grant(
-		credservice.PairInput{Permission: "github:write", Target: repo + "@main"},
-		credservice.PairInput{Permission: "github:write", Target: repo + "@release"},
-		credservice.PairInput{Permission: "github:write", Target: repo + "@new-branch"},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo + "@main"},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo + "@release"},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo + "@new-branch"},
 	)
 
 	// Push to main succeeds.
@@ -195,20 +205,59 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 		t.Fatalf("upstream main = %q, want %s", got, mainNext)
 	}
 
-	// Delete of granted non-agent branch is REJECTED.
+	// Delete of granted branch without delete option is REJECTED with exact hint.
 	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), ":refs/heads/release"); err == nil ||
-		!strings.Contains(out, "branch deletion is not allowed") {
-		t.Fatalf("delete of release unexpectedly succeeded: %v\n%s", err, out)
+		!strings.Contains(out, "missing github:contents:write "+repo+"@release delete") {
+		t.Fatalf("delete of release without delete option unexpectedly succeeded: %v\n%s", err, out)
 	}
 
-	// Tag and notes pushes stay REJECTED.
-	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/tags/v2.0.0"); err == nil ||
-		!strings.Contains(out, "pushing tags is not allowed") {
-		t.Fatalf("tag push unexpectedly succeeded: %v\n%s", err, out)
+	// Grant delete option for release -> branch delete succeeds!
+	grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@release delete"})
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), ":refs/heads/release"); err != nil {
+		t.Fatalf("delete of release with delete grant failed: %v\n%s", err, out)
 	}
+	if _, exists := refsOf(t, e.upRepo)["refs/heads/release"]; exists {
+		t.Fatal("upstream release branch still exists after authorized delete")
+	}
+
+	// Tag push without tag grant is REJECTED with exact tag hint.
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/tags/v2.0.0"); err == nil ||
+		!strings.Contains(out, "missing github:contents:write "+repo+"@tag:v2.0.0") {
+		t.Fatalf("tag push without tag grant unexpectedly succeeded: %v\n%s", err, out)
+	}
+	// Grant immutable tag pattern v* -> create succeeds, update & delete still denied.
+	grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@tag:v*"})
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/tags/v2.0.0"); err != nil {
+		t.Fatalf("authorized tag create failed: %v\n%s", err, out)
+	}
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", "--force", e.url(), ownC2+":refs/tags/v2.0.0"); err == nil ||
+		!strings.Contains(out, "missing github:contents:write "+repo+"@tag:v2.0.0 update") {
+		t.Fatalf("tag update without update grant unexpectedly succeeded: %v\n%s", err, out)
+	}
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), ":refs/tags/v2.0.0"); err == nil ||
+		!strings.Contains(out, "missing github:contents:write "+repo+"@tag:v2.0.0 delete") {
+		t.Fatalf("tag delete without delete grant unexpectedly succeeded: %v\n%s", err, out)
+	}
+	// Grant update & delete for tag:v* -> update & delete succeed!
+	grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@tag:v* delete update"})
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", "--force", e.url(), ownC2+":refs/tags/v2.0.0"); err != nil {
+		t.Fatalf("authorized tag update failed: %v\n%s", err, out)
+	}
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), ":refs/tags/v2.0.0"); err != nil {
+		t.Fatalf("authorized tag delete failed: %v\n%s", err, out)
+	}
+
+	// Notes pushes stay REJECTED.
 	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/notes/commits"); err == nil ||
 		!strings.Contains(out, "not under refs/heads/ or refs/tags/") {
 		t.Fatalf("notes push unexpectedly succeeded: %v\n%s", err, out)
+	}
+
+	// Foreign agent branch takeover succeeds when explicitly granted by policy!
+	foreignBranch := "agent/other-2/takeover"
+	grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@" + foreignBranch})
+	if out, err := e.push(sid, ownC2, "refs/heads/"+foreignBranch); err != nil {
+		t.Fatalf("authorized foreign agent branch takeover failed: %v\n%s", err, out)
 	}
 
 	// New granted non-agent branch succeeds.
@@ -249,8 +298,8 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Identity: identity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: repo},
-			{Permission: "github:write", Target: repo},
+			{Permission: "github:contents:read", Target: repo},
+			{Permission: "github:contents:write", Target: repo},
 		},
 	})
 	if err != nil || req.RequestID == "" {
@@ -271,15 +320,14 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	}
 	beforeLog := len(e.upstreamPushLog())
 
-	badSuffixes := []string{"HEAD", "-foo", "refs/heads/main", "@"}
-	for _, suffix := range badSuffixes {
-		badRef := "refs/heads/" + identity.BranchPrefix().String() + suffix
+	badBranches := []string{"HEAD", "-foo", "refs/heads/main", "@"}
+	for _, bad := range badBranches {
+		badRef := "refs/heads/" + bad
 		if out, err := e.push(req.SessionID, oid, badRef); err == nil {
-			t.Fatalf("push to %q under repo-wide write unexpectedly succeeded:\n%s", badRef, out)
+			t.Fatalf("push to %q unexpectedly succeeded:\n%s", badRef, out)
 		}
 		_, _, reason, ok := evaluatePushUpdates(
 			[]RefUpdate{{OldOID: zeroOID, NewOID: oid, Ref: badRef}},
-			identity.BranchPrefix(),
 		)
 		if ok || reason != "disallowed_ref" {
 			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q), want false/disallowed_ref", badRef, ok, reason)
@@ -297,7 +345,7 @@ func TestRevokingBranchGrantBeforeForwardCancelsPush(t *testing.T) {
 			Access: config.Duration(time.Hour),
 		},
 		CredentialGroups: map[string][]string{
-			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+			"github": {"github:* *", "github:contents:write " + concOwner + "/*@*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			"github": {Principals: []string{"user:approver"}},
@@ -335,9 +383,9 @@ func TestRevokingBranchGrantBeforeForwardCancelsPush(t *testing.T) {
 		return req.SessionID, approved.GrantID
 	}
 
-	sid, _ := grant(credservice.PairInput{Permission: "github:read", Target: repo})
-	_, _ = grant(credservice.PairInput{Permission: "github:write", Target: repo + "@branch-a"})
-	_, grantB := grant(credservice.PairInput{Permission: "github:write", Target: repo + "@branch-b"})
+	sid, _ := grant(credservice.PairInput{Permission: "github:contents:read", Target: repo})
+	_, _ = grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@branch-a"})
+	_, grantB := grant(credservice.PairInput{Permission: "github:contents:write", Target: repo + "@branch-b"})
 
 	oidA := e.commit(e.mainOID, "branch-a commit")
 	oidB := e.commit(e.mainOID, "branch-b commit")

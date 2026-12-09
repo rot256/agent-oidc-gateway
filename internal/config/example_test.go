@@ -120,7 +120,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 
 	// Verify example ACL rules: auto-approved blanket read and scoped agent branch write.
-	readPair, err := grants.ParsePair("github:read", "other/repo", nil)
+	readPair, err := grants.ParsePair("github:contents:read", "other/repo", nil)
 	if err != nil {
 		t.Fatalf("parse read pair: %v", err)
 	}
@@ -128,31 +128,39 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Errorf("expected github:read * group to auto-approve other/repo")
 	}
 
-	ownPrefix := testBranchPrefix(t, "sess1-2")
-	writePair, err := grants.ParsePair("github:write", "acme/widgets@"+ownPrefix.String()+"fix", nil)
+	ownName := "sess1-2"
+	ownPrefix := testBranchPrefix(t, ownName)
+	writePair, err := grants.ParsePair("github:contents:write", "acme/widgets@"+ownPrefix.String()+"fix", nil)
 	if err != nil {
 		t.Fatalf("parse write pair: %v", err)
 	}
-	writeApproval := ApprovalPair{Pair: writePair, BranchPrefix: ownPrefix}
+	writeApproval := ApprovalPair{Pair: writePair, AgentName: ownName, BranchPrefix: ownPrefix}
 	if cfg.IsAutoApproved(writeApproval) {
-		t.Errorf("expected github:write acme/widgets@agent/<own>/... to require approval")
+		t.Errorf("expected github:contents:write acme/widgets@agent/<own>/... to require approval")
 	}
 	if !cfg.CanApprove("alice", nil, writeApproval) {
 		t.Errorf("expected user:alice to be allowed to approve acme/widgets@agent/<own>/...")
 	}
-	foreignWrite, err := grants.ParsePair("github:write", "acme/widgets@agent/other-2/fix", nil)
+	foreignWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@agent/other-2/fix", nil)
 	if err != nil {
 		t.Fatalf("parse foreign write pair: %v", err)
 	}
-	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: foreignWrite, BranchPrefix: ownPrefix}) {
+	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: foreignWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
 		t.Errorf("example policy must not allow approving another agent's prefix")
 	}
-	mainWrite, err := grants.ParsePair("github:write", "acme/widgets@main", nil)
+	releaseWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@release/v1", nil)
+	if err != nil {
+		t.Fatalf("parse release write pair: %v", err)
+	}
+	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: releaseWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
+		t.Errorf("example policy must not allow approving arbitrary non-agent branch release/v1")
+	}
+	mainWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@main", nil)
 	if err != nil {
 		t.Fatalf("parse main write pair: %v", err)
 	}
-	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: mainWrite, BranchPrefix: ownPrefix}) {
-		t.Errorf("example policy must not allow approving non-agent branch main by default")
+	if !cfg.CanApprove("alice", nil, ApprovalPair{Pair: mainWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
+		t.Errorf("example github-merge policy should allow alice to approve acme/widgets@main")
 	}
 
 	k8sPair, err := grants.ParsePair("token:use", "internal-k8s@https://k8s.example.internal:6443", nil)
@@ -349,7 +357,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		"BEGIN PRIVATE KEY",
 		"/var/lib/gateway/names",
 		"ns_0123456789abcdef0123456789abcdef",
-		"github:write acme/*",
+		"github:contents:write acme/*@agent/{agent}/*",
 	}
 	for _, secret := range mustBeEncrypted {
 		if strings.Contains(encText, secret) {
@@ -465,7 +473,8 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		Boxes:        sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:      secretpolicy.CatalogSecrets(cfg.Secrets),
 	}
-	ownPrefix := testBranchPrefix(t, "sess1-2")
+	ownName := "sess1-2"
+	ownPrefix := testBranchPrefix(t, ownName)
 	type pairCase struct {
 		perm, target string
 		auto         bool
@@ -473,10 +482,16 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 	}
 	for _, tc := range []pairCase{
 		// push a branch and open a PR
-		{"github:read", "acme/widgets", true, true},
-		{"github:write", "acme/widgets", false, true},
-		{"github:write", "acme/widgets@" + ownPrefix.String() + "fix-typo", false, true},
-		{"github:pr", "acme/widgets", false, true},
+		{"github:contents:read", "acme/widgets", true, true},
+		{"github:pull-requests:read", "acme/widgets", true, true},
+		{"github:issues:read", "acme/widgets", true, true},
+		{"github:actions:read", "acme/widgets", true, true},
+		{"github:contents:write", "acme/widgets@agent/" + ownName + "/*", false, true},
+		{"github:contents:write", "acme/widgets@" + ownPrefix.String() + "fix-typo", false, true},
+		{"github:pull-requests:write", "acme/widgets", false, true},
+		{"github:issues:write", "acme/widgets", false, true},
+		{"github:actions:write", "acme/widgets", false, true},
+		{"github:contents:write", "acme/widgets@main", false, true},
 		{"sign:commit", "", false, true},
 		// run a command on a box, AWS, API through the proxy
 		{"ssh:box1:agent", "box1", false, true},
@@ -484,16 +499,17 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"aws:assume", "example-role", false, true},
 		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", false, true},
 		{"token:use", "example-api@https://api.example.com", false, true},
-		// non-agent branches and foreign agent prefixes are not approvable under the default example policy
-		{"github:write", "acme/widgets@main", false, false},
-		{"github:write", "acme/widgets@agent/other-2/fix-typo", false, false},
+		// unconfigured branches, foreign agent prefixes, and tags are not approvable under the default example policy
+		{"github:contents:write", "acme/widgets@release/v1", false, false},
+		{"github:contents:write", "acme/widgets@agent/other-2/fix-typo", false, false},
+		{"github:contents:write", "acme/widgets@tag:v1", false, false},
 	} {
 		pair, err := grants.ParsePair(tc.perm, tc.target, cat)
 		if err != nil {
 			t.Errorf("parse %s %q: %v", tc.perm, tc.target, err)
 			continue
 		}
-		ap := ApprovalPair{Pair: pair, BranchPrefix: ownPrefix}
+		ap := ApprovalPair{Pair: pair, AgentName: ownName, BranchPrefix: ownPrefix}
 		auto := cfg.IsAutoApproved(ap)
 		approvable := auto || cfg.CanApprove("alice", []string{"gateway-ops", "gateway-github"}, ap)
 		if auto != tc.auto || approvable != tc.approvable {

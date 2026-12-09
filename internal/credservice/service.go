@@ -166,7 +166,12 @@ type grantApproval struct {
 
 func (g *grantState) approval() grantApproval {
 	return grantApproval{
-		terms:  config.ApprovalPair{Pair: g.pairs[0], MaxRedemptions: g.maxRedemptions, BranchPrefix: g.branchPrefix},
+		terms: config.ApprovalPair{
+			Pair:           g.pairs[0],
+			MaxRedemptions: g.maxRedemptions,
+			BranchPrefix:   g.branchPrefix,
+			AgentName:      g.agentName,
+		},
 		issuer: g.approverIssuer, subject: g.approverSub, auto: g.autoApproved,
 	}
 }
@@ -217,6 +222,7 @@ type pairWithSpec struct {
 	spec               pairGrantSpec
 	scope              []grants.Pair
 	branchPrefix       agentpki.BranchPrefix
+	agentName          string
 	awsSourceIP        string
 	awsSourceIPs       []string
 	cloudflareResource string
@@ -225,7 +231,12 @@ type pairWithSpec struct {
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
-	return config.ApprovalPair{Pair: ps.pair, MaxRedemptions: ps.maxRedemptions, BranchPrefix: ps.branchPrefix}
+	return config.ApprovalPair{
+		Pair:           ps.pair,
+		MaxRedemptions: ps.maxRedemptions,
+		BranchPrefix:   ps.branchPrefix,
+		AgentName:      ps.agentName,
+	}
 }
 
 func (g *grantState) awsSourceIP() string {
@@ -238,6 +249,7 @@ func (g *grantState) awsSourceIP() string {
 type grantState struct {
 	repoBindings   map[string]repoBinding
 	branchPrefix   agentpki.BranchPrefix
+	agentName      string
 	id             string
 	sessionID      string
 	approvedBy     string
@@ -1116,12 +1128,14 @@ func pairIndexKey(p grants.Pair) string {
 	return p.Permission + "\x00" + p.Target.String()
 }
 
+func githubRepoIndexKey(owner, repo string) string {
+	return "github-repo\x00" + strings.ToLower(owner) + "/" + strings.ToLower(repo)
+}
+
 func wideIndexKey(p grants.Pair) (string, bool) {
 	var wide grants.Pair
 	var ok bool
 	switch p.Target.Kind {
-	case grants.TargetRepoBranch, grants.TargetRepoPR:
-		wide, ok = githubpolicy.WidePair(p)
 	case grants.TargetBox:
 		wide, ok = sshpolicy.WidePair(p)
 	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
@@ -1133,27 +1147,6 @@ func wideIndexKey(p grants.Pair) (string, bool) {
 	return pairIndexKey(wide), true
 }
 
-func wideIndexKeyForSession(branchPrefix agentpki.BranchPrefix, p grants.Pair) (string, bool) {
-	if p.Permission == "github:write" && p.Target.Kind == grants.TargetRepoBranch &&
-		!branchPrefix.OwnsBranch(p.Target.Branch) {
-		return "", false
-	}
-	return wideIndexKey(p)
-}
-
-func pairCoversForSession(branchPrefix agentpki.BranchPrefix, held, req grants.Pair) bool {
-	if req.Permission == "github:write" && req.Target.Kind == grants.TargetRepoBranch {
-		if branchPrefix.IsForeignAgentBranch(req.Target.Branch) {
-			return false
-		}
-		if held.Permission == "github:write" && held.Target.Kind == grants.TargetRepo &&
-			!branchPrefix.OwnsBranch(req.Target.Branch) {
-			return false
-		}
-	}
-	return grants.Covers(held, req)
-}
-
 func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
 	if s.grantIndex == nil {
 		s.grantIndex = make(map[string][]*grantState)
@@ -1161,6 +1154,10 @@ func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
 	for _, p := range g.pairs {
 		k := pairIndexKey(p)
 		s.grantIndex[k] = append(s.grantIndex[k], g)
+		if githubpolicy.IsConcretePermission(p.Permission) && p.Target.Owner != "" && p.Target.Repo != "" {
+			rk := githubRepoIndexKey(p.Target.Owner, p.Target.Repo)
+			s.grantIndex[rk] = append(s.grantIndex[rk], g)
+		}
 	}
 }
 
@@ -1168,8 +1165,7 @@ func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
 	if s.awsUnion != nil && slices.Contains(s.awsUnion.members, g) {
 		s.awsUnion = nil
 	}
-	for _, p := range g.pairs {
-		k := pairIndexKey(p)
+	removeKey := func(k string) {
 		list := s.grantIndex[k]
 		filtered := list[:0]
 		for _, item := range list {
@@ -1181,6 +1177,12 @@ func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
 			delete(s.grantIndex, k)
 		} else {
 			s.grantIndex[k] = filtered
+		}
+	}
+	for _, p := range g.pairs {
+		removeKey(pairIndexKey(p))
+		if githubpolicy.IsConcretePermission(p.Permission) && p.Target.Owner != "" && p.Target.Repo != "" {
+			removeKey(githubRepoIndexKey(p.Target.Owner, p.Target.Repo))
 		}
 	}
 }
@@ -1227,11 +1229,10 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 // Find one live grant with matching evidence and scope. Coverage alone
 // identifies extensions; held also requires that grant to meet all terms.
 func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now time.Time, repoID int64) (held, shortfall *grantState) {
-	branchPrefix := s.principal.BranchPrefix()
 	check := func(candidates []*grantState) {
 		for _, g := range candidates {
 			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
-				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(branchPrefix, g, ps) ||
+				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(g, ps) ||
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
 			}
@@ -1250,20 +1251,24 @@ func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now
 		// scopeCovers checks the rest against that same grant.
 		lookup = ps.scope[0]
 	}
+	if githubpolicy.IsConcretePermission(lookup.Permission) {
+		check(s.grantIndex[githubRepoIndexKey(lookup.Target.Owner, lookup.Target.Repo)])
+		return held, shortfall
+	}
 	check(s.grantIndex[pairIndexKey(lookup)])
-	if key, ok := wideIndexKeyForSession(branchPrefix, lookup); ok {
+	if key, ok := wideIndexKey(lookup); ok {
 		check(s.grantIndex[key])
 	}
 	return held, shortfall
 }
 
-func scopeCovers(branchPrefix agentpki.BranchPrefix, g *grantState, ps pairWithSpec) bool {
+func scopeCovers(g *grantState, ps pairWithSpec) bool {
 	if ps.scope == nil {
-		return slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return pairCoversForSession(branchPrefix, p, ps.pair) })
+		return slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return grants.Covers(p, ps.pair) })
 	}
 	// A dangerous grant with no usable scope must never satisfy a request.
 	return len(ps.scope) != 0 && !slices.ContainsFunc(ps.scope, func(need grants.Pair) bool {
-		return !slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return pairCoversForSession(branchPrefix, p, need) })
+		return !slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return grants.Covers(p, need) })
 	})
 }
 
@@ -1282,6 +1287,15 @@ func (g *grantState) coversTerms(spec pairGrantSpec, now time.Time) bool {
 // usePairLocked records an admitted operation on each live grant that
 // covers the concrete pair and matches its repository binding.
 func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) {
+	if githubpolicy.IsConcretePermission(pair.Permission) {
+		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
+			if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) &&
+				slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) {
+				g.use(s, now)
+			}
+		}
+		return
+	}
 	use := func(list []*grantState) {
 		for _, g := range list {
 			if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) {
@@ -1290,15 +1304,23 @@ func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.T
 		}
 	}
 	use(s.grantIndex[pairIndexKey(pair)])
-	if wide, ok := wideIndexKeyForSession(s.principal.BranchPrefix(), pair); ok {
+	if wide, ok := wideIndexKey(pair); ok {
 		use(s.grantIndex[wide])
 	}
 }
 
 func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
-	if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
-		s.principal.BranchPrefix().IsForeignAgentBranch(pair.Target.Branch) {
-		return nil
+	if githubpolicy.IsConcretePermission(pair.Permission) {
+		var best *grantState
+		for _, g := range s.grantIndex[githubRepoIndexKey(pair.Target.Owner, pair.Target.Repo)] {
+			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+				continue
+			}
+			if slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) && preferredGrant(g, best) {
+				best = g
+			}
+		}
+		return best
 	}
 	longest := func(candidates []*grantState) *grantState {
 		var best *grantState
@@ -1315,7 +1337,7 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 	if exact := longest(s.grantIndex[pairIndexKey(pair)]); exact != nil {
 		return exact
 	}
-	if wideKey, ok := wideIndexKeyForSession(s.principal.BranchPrefix(), pair); ok {
+	if wideKey, ok := wideIndexKey(pair); ok {
 		return longest(s.grantIndex[wideKey])
 	}
 	return nil
@@ -1647,15 +1669,19 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				view.OwnedByActor = g.ownedBy(actor.issuer, actor.subject)
 				for _, pair := range g.pairs {
 					binding := g.repoBindings[repoSlug(pair)]
-					outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(pair, s.principal.BranchPrefix(), binding)
+					flags := computeGitHubWriteFlags(pair, s.principal.Name(), binding)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
 						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
 						AWSSourceIP:    view.SourceIP,
 						RawDeliverable: (pair.Permission == secretpolicy.PermTokenRaw || pair.Permission == secretpolicy.PermTokenUse) && c.cfg.Secrets[pair.Target.Secret].Raw,
 						MaxRedemptions: g.maxRedemptions, RemainingRedemptions: g.remainingRawBudget(),
-						OutsideAgentPrefix: outsideAgentPrefix,
-						DefaultBranch:      defaultBranch,
+						OutsideAgentPrefix: flags.outsideAgentPrefix,
+						DefaultBranch:      flags.defaultBranch,
+						DefaultBranchName:  flags.defaultBranchName,
+						BranchOwner:        flags.branchOwner,
+						AllowDelete:        flags.allowDelete,
+						AllowUpdate:        flags.allowUpdate,
 					}
 					if aws.IsPermission(pair.Permission) {
 						details.AWSSourceIPs = c.cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()

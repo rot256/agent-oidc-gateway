@@ -29,7 +29,7 @@ const (
 
 // Authorizer is the narrow subset of credservice.Service needed by gitgw.
 type Authorizer interface {
-	AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, branches ...string) (*credservice.AuthorizationResult, error)
+	AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error)
 	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error)
 }
@@ -327,9 +327,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	}
 
-	perm := "github:read"
+	perm := githubpolicy.PermContentsRead
 	if parsed.Direction == DirectionPush {
-		perm = "github:write"
+		perm = githubpolicy.PermContentsWrite
 	}
 	pair := grants.Pair{
 		Permission: perm,
@@ -359,7 +359,16 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 	if err != nil || authRes.RepoID <= 0 {
 		reason := "access_denied"
-		message := "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint()
+		hintPair := pair
+		hintPair.Target.Owner = parsed.Owner
+		hintPair.Target.Repo = parsed.Repo
+		var missing *credservice.MissingGrantError
+		if errors.As(err, &missing) && missing.Pair.Permission != "" {
+			hintPair = missing.Pair
+			hintPair.Target.Owner = parsed.Owner
+			hintPair.Target.Repo = parsed.Repo
+		}
+		message := "gateway: access denied: missing " + hintPair.String() + "; run: " + hintPair.RequestHint()
 		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
@@ -427,10 +436,11 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 }
 
 func (h *Handler) authorizeExec(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
-	if pair.Permission == "github:write" {
+	if pair.Permission == githubpolicy.PermContentsWrite {
 		return h.auth.AuthorizeGitPush(ctx, sessionID, pair.Target.Owner, pair.Target.Repo)
 	}
-	// Upload-pack serves the whole repository, so fetch requires repo-wide read.
+	// Upload-pack serves the whole repository, so fetch requires contents read
+	// (also satisfied by any contents write grant on the repo).
 	return h.auth.AuthorizeSession(ctx, sessionID, pair)
 }
 
@@ -520,9 +530,9 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 		failExec(req, "gateway: Git configuration changed; retry\n")
 		return false
 	}
-	perm := "github:read"
+	perm := githubpolicy.PermContentsRead
 	if parsed.Direction == DirectionPush {
-		perm = "github:write"
+		perm = githubpolicy.PermContentsWrite
 	}
 	pair := grants.Pair{Permission: perm, Target: grants.Target{
 		Kind: grants.TargetRepo, Owner: strings.ToLower(parsed.Owner), Repo: strings.ToLower(parsed.Repo),
@@ -780,15 +790,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
-	// 1. Stream-level policy checks (ref namespaces, valid names, own/foreign
-	// agent prefix, deletes, and tags).
-	branches, decisions, firstReason, allAllowed := evaluatePushCommandList(parsedPush, auth.BranchPrefix)
+	// 1. Stream-level policy checks (ref namespaces and valid ref names).
+	targets, decisions, firstReason, allAllowed := evaluatePushCommandList(parsedPush)
 	if !allAllowed {
 		refusePush("rejected", firstReason, parsedPush.Updates(), parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
 		return
 	}
 
-	// 2. Re-check session liveness, per-branch grants, repository identity, and
+	// 2. Re-check session liveness, per-ref grants, repository identity, and
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
 		msg := "gateway: session ended"
@@ -797,8 +806,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
-	pushAuth, authErr := h.auth.AuthorizeGitPush(ctx, req.SessionID, parsed.Owner, parsed.Repo, branches...)
-	branches = nil
+	pushAuth, authErr := h.auth.AuthorizeGitPush(ctx, req.SessionID, parsed.Owner, parsed.Repo, targets...)
+	targets = nil
 	if authErr != nil || pushAuth == nil || pushAuth.RepoID != auth.RepoID || pushAuth.BranchPrefix != auth.BranchPrefix {
 		updates := parsedPush.Updates()
 		if outcome, reason, authDecisions, msg, ok := gitPushAuthFailure(pushAuth, authErr, parsed.Owner, parsed.Repo, auth.RepoID, auth.BranchPrefix, updates); !ok {
@@ -1108,35 +1117,65 @@ func gitPushAuthFailure(
 		return "denied", "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg, false
 	}
 	if err != nil {
+		reason = "access_denied"
 		msg = "gateway: " + err.Error()
 		var missing *credservice.MissingGrantError
-		var missingRef string
-		if errors.As(err, &missing) && missing.Pair.Permission == "github:write" {
-			pair := missing.Pair
-			if pair.Target.Kind == grants.TargetRepoBranch && !branchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
-				pair.Target.Owner = owner
-				pair.Target.Repo = repo
-				msg += "; run: " + pair.RequestHint()
-				missingRef = "refs/heads/" + pair.Target.Branch
-			} else if pair.Target.Kind == grants.TargetRepo {
-				pair.Target.Owner = owner
-				pair.Target.Repo = repo
-				msg += "; run: " + pair.RequestHint()
+		if errors.As(err, &missing) {
+			type refDenial struct {
+				reason string
+				msg    string
 			}
-		}
-		if missingRef != "" {
-			decisions = make([]pushRefDecision, len(updates))
-			for i, u := range updates {
-				if u.Ref == missingRef {
-					decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: false, Reason: "access_denied", Message: msg}
-				} else {
-					decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
+			byRef := make(map[string]refDenial)
+			firstSet := false
+			for _, pair := range missing.MissingPairs() {
+				if pair.Permission != githubpolicy.PermContentsWrite {
+					continue
+				}
+				pair.Target.Owner = owner
+				pair.Target.Repo = repo
+				refReason := "access_denied"
+				var refKey string
+				switch pair.Target.Kind {
+				case grants.TargetRepoBranch:
+					if pair.Target.AllowDelete {
+						refReason = "delete_denied"
+					}
+					refKey = "refs/heads/" + pair.Target.Branch
+				case grants.TargetRepoTag:
+					switch {
+					case pair.Target.AllowDelete:
+						refReason = "delete_denied"
+					case pair.Target.AllowUpdate:
+						refReason = "tag_update_denied"
+					default:
+						refReason = "tag_denied"
+					}
+					refKey = "refs/tags/" + pair.Target.Tag
+				}
+				refMsg := "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint()
+				if !firstSet {
+					reason = refReason
+					msg = refMsg
+					firstSet = true
+				}
+				if refKey != "" {
+					byRef[refKey] = refDenial{reason: refReason, msg: refMsg}
 				}
 			}
-		} else {
-			decisions = denyAllUpdates(updates, "access_denied", msg)
+			if len(byRef) > 0 {
+				decisions = make([]pushRefDecision, len(updates))
+				for i, u := range updates {
+					if d, denied := byRef[u.Ref]; denied {
+						decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: false, Reason: d.reason, Message: d.msg}
+					} else {
+						decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
+					}
+				}
+				return "denied", reason, decisions, msg, false
+			}
 		}
-		return "denied", "access_denied", decisions, msg, false
+		decisions = denyAllUpdates(updates, reason, msg)
+		return "denied", reason, decisions, msg, false
 	}
 	if auth.BranchPrefix != branchPrefix {
 		msg = "gateway: identity branch prefix changed; retry"

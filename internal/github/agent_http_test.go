@@ -50,7 +50,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 		return w
 	}
 	withoutGrant, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "no-grant")
-	grantLive(t, mgr, identity, [2]string{"github:issue", "acme/widgets"}, [2]string{"github:read", "acme/widgets"})
+	grantLive(t, mgr, identity, [2]string{"github:issues:write", "acme/widgets"}, [2]string{"github:actions:read", "acme/widgets"})
 	for _, tc := range []struct {
 		route, body string
 	}{
@@ -163,17 +163,17 @@ func TestOutdatedGWChecksPROwnershipBeforeRejectingDraftChanges(t *testing.T) {
 	}
 	send(http.StatusForbidden)
 	if lookups != 0 {
-		t.Fatalf("caller without a grant made %d ownership lookups", lookups)
+		t.Fatalf("caller without a grant made %d lookups", lookups)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:pr", repo})
+	grantLive(t, mgr, identity, [2]string{"github:pull-requests:write", repo})
 	owned = false
-	send(http.StatusForbidden)
+	send(http.StatusUpgradeRequired)
 	owned = true
 	send(http.StatusUpgradeRequired)
 	draft = true
 	send(http.StatusUpgradeRequired)
-	if lookups != 6 {
-		t.Fatalf("got %d ownership lookups, want six", lookups)
+	if lookups != 3 {
+		t.Fatalf("got %d lookups, want three", lookups)
 	}
 }
 
@@ -186,7 +186,7 @@ func TestOutdatedGWChecksCIRunRepositoryBeforeUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	grantLive(t, mgr, identity, [2]string{"github:actions:read", repo})
 	for _, tc := range []struct {
 		name                 string
 		upstreamStatus, want int
@@ -233,7 +233,7 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", "acme/widgets#7"})
+	grantLive(t, mgr, identity, [2]string{"github:issues:read", "acme/widgets"})
 	for _, tc := range []struct {
 		name   string
 		change func(graphTestRequest, map[string]any)

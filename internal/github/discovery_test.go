@@ -199,7 +199,7 @@ func TestPRListProjectsOnlyRequestedFields(t *testing.T) {
 	}
 }
 
-func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
+func TestPRListSkipsOutgoingAndReplacedRepositoryItems(t *testing.T) {
 	const repo, head = "acme/widgets", "feature/fix"
 	mgr := newLiveManager(t)
 	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "discover")
@@ -207,73 +207,32 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:read", repo + "@" + head})
+	grantLive(t, mgr, identity, [2]string{"github:pull-requests:read", repo})
 
 	id := githubrepo.ID(repo)
 	localRepo := map[string]any{"databaseId": id, "nameWithOwner": repo}
-	outgoing := map[string]any{
-		"id": "outgoing-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
-		"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "upstream/widgets"}, "scope": localRepo,
-	}
-	outgoingEMU := map[string]any{
-		"id": "outgoing-emu-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
-		"repository": map[string]any{"databaseId": id + 2, "nameWithOwner": "upstream_emu/widgets"}, "scope": localRepo,
-	}
-	outgoingLegacy := map[string]any{
-		"id": "outgoing-legacy-node", "number": 99, "state": "OPEN", "headRefName": head, "baseRefName": "main",
-		"repository": map[string]any{"databaseId": id + 3, "nameWithOwner": "_legacy_owner/widgets"}, "scope": localRepo,
-	}
 	local := map[string]any{
 		"id": "local-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
 		"title": "Local PR", "repository": localRepo, "scope": localRepo,
 	}
 	for _, tc := range []struct {
-		name      string
-		first     []any
-		mixed     bool
-		wantCode  int
-		want      string
-		wantCalls int
+		name     string
+		items    []any
+		wantCode int
+		want     string
 	}{
-		{name: "outgoing only", first: []any{outgoing}, wantCode: http.StatusOK, want: `{"pull_requests":[]}`, wantCalls: 1},
-		{name: "outgoing to EMU and legacy underscore owners", first: []any{outgoingEMU, outgoingLegacy},
-			wantCode: http.StatusOK, want: `{"pull_requests":[]}`, wantCalls: 1},
-		{name: "overlapping local number on next page", first: []any{outgoing, outgoingEMU}, mixed: true,
-			wantCode: http.StatusOK, want: `{"pull_requests":[{"number":42,"title":"Local PR"}]}`, wantCalls: 3},
-		{name: "replaced same-slug repository still rejected", first: []any{map[string]any{
+		{name: "local PR returned", items: []any{local}, wantCode: http.StatusOK, want: `{"pull_requests":[{"number":42,"title":"Local PR"}],"total_count":1}`},
+		{name: "replaced same-slug repository rejected", items: []any{map[string]any{
 			"id": "replaced-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
 			"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "ACME/Widgets"}, "scope": localRepo,
-		}}, wantCode: http.StatusForbidden, wantCalls: 1},
+		}}, wantCode: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
 			upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				calls++
-				g := testGraphRequest(r)
-				repository := map[string]any{"databaseId": id, "nameWithOwner": repo}
-				switch calls {
-				case 1:
-					if !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "" {
-						t.Errorf("unexpected first ref page: %+v", g)
-					}
-					page := graphPage(len(tc.first), "", tc.first...)
-					if tc.mixed {
-						page = graphPage(len(tc.first)+1, "local-page", tc.first...)
-					}
-					repository["ref"] = map[string]any{"list": page}
-				case 2:
-					if !tc.mixed || !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "local-page" {
-						t.Errorf("expected next ref page, got %+v", g)
-					}
-					repository["ref"] = map[string]any{"list": graphPage(len(tc.first)+1, "", local)}
-				case 3:
-					if !strings.Contains(g.Query, "scope:pullRequest") || g.Variables.Number != 42 {
-						t.Errorf("expected local PR hydration, got %+v", g)
-					}
-					repository["item"] = local
-					repository["scope"] = map[string]any{"id": "local-node", "headRefName": head, "scope": localRepo}
-				default:
-					return nil, fmt.Errorf("unexpected upstream call %d", calls)
+				repository := map[string]any{
+					"databaseId":    id,
+					"nameWithOwner": repo,
+					"list":          graphPage(len(tc.items), "", tc.items...),
 				}
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": repository}}), nil
 			})
@@ -283,8 +242,8 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 			r.TLS = peer.TLS
 			w := httptest.NewRecorder()
 			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
-			if w.Code != tc.wantCode || tc.want != "" && strings.TrimSpace(w.Body.String()) != tc.want || calls != tc.wantCalls {
-				t.Fatalf("got HTTP %d after %d upstream calls: %s", w.Code, calls, w.Body)
+			if w.Code != tc.wantCode || tc.want != "" && strings.TrimSpace(w.Body.String()) != tc.want {
+				t.Fatalf("got HTTP %d: %s", w.Code, w.Body)
 			}
 		})
 	}

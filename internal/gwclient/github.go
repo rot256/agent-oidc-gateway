@@ -70,14 +70,14 @@ func isValidGrantNeed(n GrantNeed) bool {
 	if n.Target == "" || !utf8.ValidString(n.Target) {
 		return false
 	}
-	if _, err := githubpolicy.ParseRepoTarget(n.Target); err != nil {
+	if _, err := githubpolicy.ParsePairTarget(n.Permission, n.Target); err != nil {
 		return false
 	}
 	if SanitizeDisplayText(n.Target) != n.Target {
 		return false
 	}
 	for _, r := range n.Target {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if r != ' ' && (unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
 			return false
 		}
 	}

@@ -1485,7 +1485,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"widgets-auto": {"github:read", "github:write"},
+			"widgets-auto": {"github:read octo/widgets", "github:contents:write octo/widgets@agent/{agent}/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			"widgets-auto": {None: true},
@@ -1562,7 +1562,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("unexpected init output:\n%s", initOut)
 	}
 
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request", "github:read=octo/widgets", "github:write=octo/widgets")
+	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request", "github:read=octo/widgets", "github:contents:write=octo/widgets")
 	if code != 0 {
 		t.Fatalf("gw request failed (code=%d): %s", code, errOut)
 	}
@@ -1638,19 +1638,19 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("upstream %s = %q, want %q", ownBranch, got, featOID)
 	}
 
-	// Push to a non-agent branch with only a repo-wide grant MUST be refused
+	// Push to a non-agent branch with only own-prefix grant MUST be refused
 	// with a hint to request the exact branch grant.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gw request github:write=octo/widgets@main"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gw request github:contents:write=octo/widgets@main"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing exact-branch request hint %q:\n%s", wantHint, errOut)
 	}
 
-	// Push to another agent's prefix MUST be refused without suggesting a grant request.
+	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if strings.Contains(string(errOut), "gw request github:write=octo/widgets@agent/other/feature") {
-		t.Fatalf("refused push to foreign agent prefix should not suggest requesting it:\n%s", errOut)
+	} else if wantHint := "gw request github:contents:write=octo/widgets@agent/other/feature"; !strings.Contains(string(errOut), wantHint) {
+		t.Fatalf("refused push to foreign agent prefix missing request hint %q:\n%s", wantHint, errOut)
 	}
 
 	// Existing repo with explicit HTTPS pushurl works under `gw git` without writing config.

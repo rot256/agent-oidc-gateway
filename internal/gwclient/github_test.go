@@ -530,11 +530,12 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	// Authentication vs grant/policy error classification + shell-safe grant hint formatting.
 	grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(
 		`{"error":{"code":"grant_missing","message":"missing","need":[`+
-			`{"permission":"github:pr","target":"Acme/widgets#42"},`+
-			`{"permission":"github:pr","target":"Acme/widgets@agent/app/fix$(id);it's&ok"},`+
+			`{"permission":"github:pull-requests:write","target":"Acme/widgets"},`+
+			`{"permission":"github:contents:write","target":"Acme/widgets@agent/app/fix$(id);it's&ok"},`+
+			`{"permission":"github:contents:write","target":"Acme/widgets@tag:v1 delete"},`+
 			`{"permission":"notgithub:read","target":"Acme/widgets"},`+
 			`{"permission":"github:read","target":""},`+
-			`{"permission":"github:read","target":"Acme/widgets@bad..branch"},`+
+			`{"permission":"github:contents:write","target":"Acme/widgets@bad..branch"},`+
 			`{"permission":"BAD ESC\u001b","target":"x"}]}}`,
 	))
 	if IsAuthenticationError(grantErr) {
@@ -543,7 +544,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !IsMissingGrantError(grantErr) {
 		t.Fatal("expected IsMissingGrantError true")
 	}
-	wantHint := `run: gw request 'github:pr=Acme/widgets#42' 'github:pr=Acme/widgets@agent/app/fix$(id);it'"'"'s&ok'`
+	wantHint := `run: gw request 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'"'"'s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
 	gotHint := FormatGrantHint(grantErr)
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
@@ -554,7 +555,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("/bin/sh parse of hint failed: %v (%s)", err, shOut)
 	}
-	wantSh := "github:pr=Acme/widgets#42\ngithub:pr=Acme/widgets@agent/app/fix$(id);it's&ok\n"
+	wantSh := "github:pull-requests:write=Acme/widgets\ngithub:contents:write=Acme/widgets@agent/app/fix$(id);it's&ok\ngithub:contents:write=Acme/widgets@tag:v1 delete\n"
 	if string(shOut) != wantSh {
 		t.Fatalf("/bin/sh evaluated args = %q, want %q", string(shOut), wantSh)
 	}

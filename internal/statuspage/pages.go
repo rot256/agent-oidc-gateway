@@ -334,13 +334,14 @@ func (v permissionListView) Revoke(grant *grantAction) revokeContext {
 }
 
 var repoPermissionBadges = map[string]rightBadge{
-	"github:read":     {Label: "Read", Class: "right-read"},
-	"github:write":    {Label: "Write", Class: "right-write"},
-	"github:pr":       {Label: "Pull Requests", Class: "right-pr"},
-	"github:comment":  {Label: "Comments", Class: "right-comment"},
-	"github:merge":    {Label: "Merge", Class: "right-merge"},
-	"github:ci-rerun": {Label: "Rerun Workflows", Class: "right-ci-rerun"},
-	"github:issue":    {Label: "Issues", Class: "right-issue"},
+	githubpolicy.PermContentsRead:      {Label: "Contents Read", Class: "right-read"},
+	githubpolicy.PermContentsWrite:     {Label: "Contents Write", Class: "right-write"},
+	githubpolicy.PermPullRequestsRead:  {Label: "Pull Requests Read", Class: "right-pr"},
+	githubpolicy.PermPullRequestsWrite: {Label: "Pull Requests Write", Class: "right-pr"},
+	githubpolicy.PermIssuesRead:        {Label: "Issues Read", Class: "right-issue"},
+	githubpolicy.PermIssuesWrite:       {Label: "Issues Write", Class: "right-issue"},
+	githubpolicy.PermActionsRead:       {Label: "Actions Read", Class: "right-read"},
+	githubpolicy.PermActionsWrite:      {Label: "Actions Write", Class: "right-ci-rerun"},
 }
 
 func repoPermissionBadge(permission, fallback string) rightBadge {
@@ -351,24 +352,25 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	"github:read":               "GitHub Read",
-	"github:write":              "GitHub Write",
-	"github:pr":                 "GitHub Pull Requests",
-	"github:comment":            "GitHub Comments",
-	"github:merge":              "GitHub Merge",
-	"github:ci-rerun":           "GitHub Rerun Workflows",
-	"github:issue":              "GitHub Issues",
-	"aws:assume":                "AWS Role",
-	"hcloud:read":               "Hetzner Cloud Read",
-	"hcloud:write":              "Hetzner Cloud Write",
-	"hcloud:dangerous":          "Hetzner Cloud Dangerous Actions",
-	"hcloud:dns":                "Hetzner Cloud DNS",
-	"hetzner:storage:read":      "Hetzner Storage Read",
-	"hetzner:storage:write":     "Hetzner Storage Write",
-	"hetzner:storage:dangerous": "Hetzner Storage Dangerous Actions",
-	secretpolicy.PermTokenUse:   "API Secret",
-	secretpolicy.PermTokenRaw:   "Raw Secret",
-	"sign:commit":               "Sign Commits",
+	githubpolicy.PermContentsRead:      "GitHub Contents Read",
+	githubpolicy.PermContentsWrite:     "GitHub Contents Write",
+	githubpolicy.PermPullRequestsRead:  "GitHub Pull Requests Read",
+	githubpolicy.PermPullRequestsWrite: "GitHub Pull Requests Write",
+	githubpolicy.PermIssuesRead:        "GitHub Issues Read",
+	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
+	githubpolicy.PermActionsRead:       "GitHub Actions Read",
+	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
+	"aws:assume":                       "AWS Role",
+	"hcloud:read":                      "Hetzner Cloud Read",
+	"hcloud:write":                     "Hetzner Cloud Write",
+	"hcloud:dangerous":                 "Hetzner Cloud Dangerous Actions",
+	"hcloud:dns":                       "Hetzner Cloud DNS",
+	"hetzner:storage:read":             "Hetzner Storage Read",
+	"hetzner:storage:write":            "Hetzner Storage Write",
+	"hetzner:storage:dangerous":        "Hetzner Storage Dangerous Actions",
+	secretpolicy.PermTokenUse:          "API Secret",
+	secretpolicy.PermTokenRaw:          "Raw Secret",
+	"sign:commit":                      "Sign Commits",
 }
 
 func permissionAction(permission string) string {
@@ -521,7 +523,7 @@ func repoGroupKeyAndName(pv credservice.ApprovePairView) (string, string) {
 }
 
 func isGitHubRepoTargetKind(kind grants.TargetKind) bool {
-	return kind == grants.TargetRepo || kind == grants.TargetRepoBranch || kind == grants.TargetRepoPR
+	return kind == grants.TargetRepo || kind == grants.TargetRepoBranch || kind == grants.TargetRepoTag
 }
 
 func collidingRepoNames(pvs []credservice.ApprovePairView) map[string]bool {
@@ -634,10 +636,22 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 			}
 			group.RepoRights = append(group.RepoRights, item)
 		case grants.TargetRepoBranch:
-			isWrite := pv.Pair.Permission == "github:write"
-			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], pv.Pair.Target.Branch, badge, isWrite, row)
-		case grants.TargetRepoPR:
-			group.PullRequests = appendRepoSubtarget(group.PullRequests, fmt.Sprintf("#%d", pv.Pair.Target.PR), badge, false, row)
+			isWrite := pv.Pair.Permission == githubpolicy.PermContentsWrite
+			target := pv.Pair.Target.Branch
+			if pv.Pair.Target.AllowDelete {
+				target += " delete"
+			}
+			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], target, badge, isWrite, row)
+		case grants.TargetRepoTag:
+			isWrite := pv.Pair.Permission == githubpolicy.PermContentsWrite
+			target := "tag:" + pv.Pair.Target.Tag
+			if pv.Pair.Target.AllowDelete {
+				target += " delete"
+			}
+			if pv.Pair.Target.AllowUpdate {
+				target += " update"
+			}
+			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], target, badge, isWrite, row)
 		default:
 			return nil, nil, nil, false
 		}

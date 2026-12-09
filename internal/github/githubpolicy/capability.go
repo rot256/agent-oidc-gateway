@@ -9,20 +9,22 @@ import (
 
 // Scope describes which repositories GitHub targets may name, for the
 // capabilities listing.
-const Scope = "any repository the owner can reach (exact targets only, no wildcards)"
+const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns)"
 
 // PermissionCapabilities describes the repo-scoped github:* permissions for
 // the capabilities permission list, in listing order. Each call returns a
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "github:read", Description: "Fetch and read repositories, PRs, diffs, issues, CI runs, and CI logs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:write", Description: "Push to your enrolled branch prefix (owner/name) or an exact branch (owner/name@branch)", TargetFormat: "owner/name or owner/name@branch"},
-		{Permission: "github:pr", Description: "Create PRs from your enrolled branch and edit or comment on your own PRs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:comment", Description: "Comment on issues", TargetFormat: "owner/name or owner/name#123"},
-		{Permission: "github:merge", Description: "Merge PRs within the granted target", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:ci-rerun", Description: "Rerun workflows for your own pushes or pull requests", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:issue", Description: "Create issues and set issue state", TargetFormat: "owner/name or owner/name#123"},
+		{Permission: PermRead, Description: "Shorthand that expands to all four GitHub read permissions (contents, pull requests, issues, actions)", TargetFormat: "owner/name"},
+		{Permission: PermContentsRead, Description: "Clone, fetch, and view repository metadata and README", TargetFormat: "owner/name"},
+		{Permission: PermContentsWrite, Description: "Push branches or tags matching a pattern (trailing * allowed), merge into matching base branches, and modify workflow files over git; implies contents read; add 'delete' or tag 'update' explicitly", TargetFormat: "owner/name@<branch-pattern>[ delete] or owner/name@tag:<tag-pattern>[ delete][ update]"},
+		{Permission: PermPullRequestsRead, Description: "List, view, diff, and inspect checks on pull requests", TargetFormat: "owner/name"},
+		{Permission: PermPullRequestsWrite, Description: "Create, edit, comment on, review, and approve pull requests (merge also requires contents:write on the base branch); implies pull requests read", TargetFormat: "owner/name"},
+		{Permission: PermIssuesRead, Description: "List and view issues", TargetFormat: "owner/name"},
+		{Permission: PermIssuesWrite, Description: "Create, comment on, close, and reopen issues; implies issues read", TargetFormat: "owner/name"},
+		{Permission: PermActionsRead, Description: "List and view workflow runs, jobs, and CI logs", TargetFormat: "owner/name"},
+		{Permission: PermActionsWrite, Description: "Rerun workflow runs and failed jobs; implies actions read", TargetFormat: "owner/name"},
 	}
 }
 
@@ -48,8 +50,8 @@ func Capabilities(repos map[string]RepoPolicy) []RepoPolicyCapability {
 	return repoPolicies
 }
 
-// IsPrivateRead reports whether perm reads private repository content
-// (github:read); the approve page marks such requests private.
+// IsPrivateRead reports whether perm reads private repository content; the
+// approve page marks such requests private.
 func IsPrivateRead(perm string) bool {
-	return perm == "github:read"
+	return perm == PermRead || IsReadPermission(perm)
 }

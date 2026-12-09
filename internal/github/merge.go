@@ -11,15 +11,26 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 var (
-	errMergeGrant   = fmt.Errorf("%w: missing merge grant", credservice.ErrAccessDenied)
 	errStaleHead    = errors.New("pull request head changed")
 	errMergeQueue   = errors.New("pull request uses a merge queue")
 	errMergeRefused = errors.New("GitHub refused to merge the pull request")
 )
+
+type mergeContentsGrantError struct {
+	Permission string
+	Target     string
+}
+
+func (e *mergeContentsGrantError) Error() string {
+	return fmt.Sprintf("%s: missing %s %s", credservice.ErrAccessDenied, e.Permission, e.Target)
+}
+
+func (e *mergeContentsGrantError) Unwrap() error { return credservice.ErrAccessDenied }
 
 const mergeQuery = `query GatewayMergeGuard($owner:String!, $repo:String!, $number:Int!) {
 	repository(owner:$owner,name:$repo) {
@@ -46,7 +57,8 @@ type mergeGuard struct {
 	QueueEnabled *bool `json:"isMergeQueueEnabled"`
 }
 
-// PRMerge needs an owned PR and separate merge authority. The caller's SHA is
+// PRMerge requires github:pull-requests:write on the repository plus
+// github:contents:write covering the PR's base branch. The caller's SHA is
 // checked against the freshly read tip and sent unchanged as GitHub's CAS.
 func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeResult, error) {
 	if err := s.checkReady(); err != nil {
@@ -63,64 +75,56 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		return nil, err
 	}
 	ctx = context.WithValue(ctx, toolRepositoryKey{}, new(int64))
-	// Require a candidate merge grant before reading even private PR metadata.
-	pairs, err := s.liveRepoPairs(ctx, in.Identity, "github:merge", owner, repo, grants.TargetRepo, grants.TargetRepoPR, grants.TargetRepoBranch)
+
+	prAuth, err := s.authorizePair(ctx, in.Identity, "pr_merge", grants.Pair{
+		Permission: githubpolicy.PermPullRequestsWrite,
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
+	})
 	if err != nil {
 		return nil, err
 	}
-	pairs = slicesForPR(pairs, in.Number)
-	if len(pairs) == 0 {
-		return nil, errMergeGrant
-	}
-	ownedAuth, owned, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_merge", owner, repo, in.Number)
-	if err != nil {
-		return nil, err
-	}
-	target := grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number}
-	mergeAuth, err := s.authorizeForTool(ctx, in.Identity, grants.Pair{Permission: "github:merge", Target: target})
-	if errors.Is(err, credservice.ErrAccessDenied) {
-		for _, pair := range pairs {
-			if pair.Target.Kind == grants.TargetRepoBranch && pair.Target.Branch == owned.BaseRef {
-				mergeAuth, err = s.authorizeForTool(ctx, in.Identity, pair)
-				break
-			}
-		}
-	}
-	if errors.Is(err, credservice.ErrAccessDenied) {
-		return nil, errMergeGrant
-	}
-	if err != nil {
-		return nil, err
-	}
-	if ownedAuth.SessionID != mergeAuth.SessionID || isAuthEnded(ownedAuth) {
-		return nil, credservice.ErrAccessDenied
-	}
-	guardCtx := context.WithValue(ctx, companionAuthKey{}, ownedAuth)
+
 	var response struct {
 		Repository *graphRepo[mergeGuard] `json:"repository"`
 	}
-	err = s.graphQL(guardCtx, mergeAuth, "pr_merge", owner, repo, mergeQuery,
+	err = s.graphQL(ctx, prAuth, "pr_merge", owner, repo, mergeQuery,
 		map[string]any{"owner": owner, "repo": repo, "number": in.Number}, &response)
 	if err != nil {
-		var upstream *APIError
-		if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
-			return nil, ownedPRDenied(in.Number)
-		}
 		return nil, err
 	}
 	up := response.Repository
-	if up == nil || up.Item == nil || !repoIDEquals(up.DatabaseID, mergeAuth.RepoID) || !strings.EqualFold(up.Name, in.Repo) {
-		return nil, ownedPRDenied(in.Number)
+	if up == nil || !repoIDEquals(up.DatabaseID, prAuth.RepoID) || !strings.EqualFold(up.Name, in.Repo) {
+		return nil, credservice.ErrRepositoryIdentity
+	}
+	if up.Item == nil {
+		return nil, &APIError{StatusCode: http.StatusNotFound}
 	}
 	fresh := up.Item
-	if fresh.Number != in.Number || fresh.BaseRef != owned.BaseRef || fresh.HeadRef != owned.HeadRef || fresh.BaseRepo == nil || fresh.HeadRepo == nil ||
-		!repoIDEquals(fresh.BaseRepo.ID, owned.BaseRepoID) || !repoIDEquals(fresh.HeadRepo.ID, owned.HeadRepoID) {
-		return nil, ownedPRDenied(in.Number)
+	if fresh.Number != in.Number || fresh.BaseRepo == nil || !repoIDEquals(fresh.BaseRepo.ID, prAuth.RepoID) ||
+		ValidateBranch(owner, repo, fresh.BaseRef) != nil {
+		return nil, ErrUpstream
 	}
-	if isAuthEnded(ownedAuth) {
+
+	basePair := grants.Pair{
+		Permission: githubpolicy.PermContentsWrite,
+		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: fresh.BaseRef},
+	}
+	contentsAuth, err := s.authorizePair(ctx, in.Identity, "pr_merge", basePair)
+	if errors.Is(err, credservice.ErrAccessDenied) {
+		return nil, &mergeContentsGrantError{
+			Permission: githubpolicy.PermContentsWrite,
+			Target:     owner + "/" + repo + "@" + fresh.BaseRef,
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if prAuth.SessionID != contentsAuth.SessionID || prAuth.RepoID != contentsAuth.RepoID || isAuthEnded(prAuth) {
 		return nil, credservice.ErrAccessDenied
 	}
-	if err := credservice.AdmitAgentOperation(ctx, mergeAuth, ownedAuth); err != nil {
+
+	guardCtx := context.WithValue(ctx, companionAuthKey{}, prAuth)
+	if err := credservice.AdmitAgentOperation(ctx, contentsAuth, prAuth); err != nil {
 		return nil, err
 	}
 	if fresh.InQueue == nil || fresh.QueueEnabled == nil || ValidateSHA(fresh.HeadSHA) != nil {
@@ -139,9 +143,9 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 	var merged ghMergeResp
 	// GitHub's REST merge checks head SHA atomically. It has no matching
 	// precondition for the base, so the exact base was checked on the last read.
-	_, err = s.doJSON(guardCtx, mergeAuth, "pr_merge", owner, repo, http.MethodPut,
-		append(repositoryPath(mergeAuth.RepoID), "pulls", strconv.Itoa(in.Number), "merge"), nil, payload, &merged)
-	if isAuthEnded(ownedAuth) {
+	_, err = s.doJSON(guardCtx, contentsAuth, "pr_merge", owner, repo, http.MethodPut,
+		append(repositoryPath(contentsAuth.RepoID), "pulls", strconv.Itoa(in.Number), "merge"), nil, payload, &merged)
+	if isAuthEnded(prAuth) {
 		return nil, credservice.ErrAccessDenied
 	}
 	if err != nil {
@@ -152,8 +156,6 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 				return nil, errStaleHead
 			case http.StatusMethodNotAllowed, http.StatusUnprocessableEntity:
 				return nil, errMergeRefused
-			case http.StatusNotFound:
-				return nil, ownedPRDenied(in.Number)
 			}
 		}
 		return nil, err
@@ -162,16 +164,6 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		return nil, errMergeRefused
 	}
 	return &api.PRMergeResult{Merged: true, SHA: merged.SHA}, nil
-}
-
-func slicesForPR(pairs []grants.Pair, number int) []grants.Pair {
-	out := pairs[:0]
-	for _, p := range pairs {
-		if p.Target.Kind != grants.TargetRepoPR || p.Target.PR == number {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func repoIDEquals(value json.Number, expected int64) bool {

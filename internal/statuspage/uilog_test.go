@@ -1708,7 +1708,7 @@ signing:
 	accessRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: liveID,
 		Lifetime: "1h",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1892,7 +1892,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	pending, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: idBeta,
 		Lifetime: "1h",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2221,7 +2221,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 	eastShortRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: idEast,
 		Lifetime: "25ms",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	})
 	if err != nil || eastShortRes.GrantID == "" {
 		t.Fatalf("east short-lived RequestAccess: %v %+v", err, eastShortRes)
@@ -2278,7 +2278,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 			t.Fatal(err)
 		}
 		wRec := agentControl(peerWest, "/gw/v1/requests",
-			`{"pairs":[{"permission":"github:read","target":"acme/widgets","lifetime":"1h"},{"permission":"token:use","target":"api@https://api.example.internal","lifetime":"1h"}]}`)
+			`{"pairs":[{"permission":"github:contents:read","target":"acme/widgets","lifetime":"1h"},{"permission":"token:use","target":"api@https://api.example.internal","lifetime":"1h"}]}`)
 		if wRec.Code != http.StatusOK {
 			t.Fatalf("west grant request = %d %s", wRec.Code, wRec.Body.String())
 		}

@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 // maxPktLineLen is the longest pkt-line git accepts: git rejects a packet whose
@@ -537,8 +537,11 @@ type pushRefDecision struct {
 }
 
 // evaluatePushCommandList checks each ref update lazily from cmds.RawBytes
-// without materializing a full []RefUpdate copy on the allowed path.
-func evaluatePushCommandList(cmds *pushCommandList, branchPrefix agentpki.BranchPrefix) (branches []string, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+// without materializing a full []RefUpdate copy on the allowed path. It uses
+// only fields present in the receive-pack command list (ref namespace and ref
+// name syntax) and builds the required github:contents:write targets (branch
+// or tag, plus delete/update options). Per-ref grant authorization runs next.
+func evaluatePushCommandList(cmds *pushCommandList) (targets []grants.Target, decisions []pushRefDecision, firstReason string, allAllowed bool) {
 	allAllowed = true
 	deny := func(i int, ref, reason, msg string) {
 		if decisions == nil {
@@ -572,36 +575,30 @@ func evaluatePushCommandList(cmds *pushCommandList, branchPrefix agentpki.Branch
 				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
 				return true
 			}
-			if branchPrefix.OwnsBranch(branch) {
-				if err := ValidateAgentBranchRef(branchPrefix, ref); err != nil {
-					deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
-					return true
-				}
-			} else if branchPrefix.IsForeignAgentBranch(branch) {
-				deny(i, ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", ref, branchPrefix.RefsPrefix()))
-				return true
+			if decisions != nil {
+				decisions[i] = pushRefDecision{Ref: ref, Allowed: true}
 			}
-			if isZeroOIDBytes(newOID) {
-				deny(i, ref, "delete_denied", "gateway: branch deletion is not allowed")
+			targets = append(targets, grants.Target{
+				Kind:        grants.TargetRepoBranch,
+				Branch:      branch,
+				AllowDelete: isZeroOIDBytes(newOID),
+			})
+
+		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
+			tag, err := ValidateTagRef(ref)
+			if err != nil {
+				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
 				return true
 			}
 			if decisions != nil {
 				decisions[i] = pushRefDecision{Ref: ref, Allowed: true}
 			}
-			branches = append(branches, branch)
-
-		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
-			if _, err := ValidateTagRef(ref); err != nil {
-				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
-				return true
-			}
-			if isZeroOIDBytes(newOID) {
-				deny(i, ref, "delete_denied", "gateway: tag deletion is not allowed")
-			} else if !isZeroOIDBytes(oldOID) {
-				deny(i, ref, "tag_update_denied", "gateway: updating existing tags is not allowed")
-			} else {
-				deny(i, ref, "tag_denied", "gateway: pushing tags is not allowed")
-			}
+			targets = append(targets, grants.Target{
+				Kind:        grants.TargetRepoTag,
+				Tag:         tag,
+				AllowDelete: isZeroOIDBytes(newOID),
+				AllowUpdate: !isZeroOIDBytes(oldOID) && !isZeroOIDBytes(newOID),
+			})
 
 		default:
 			deny(i, ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", ref))
@@ -609,14 +606,14 @@ func evaluatePushCommandList(cmds *pushCommandList, branchPrefix agentpki.Branch
 		return true
 	})
 
-	return branches, decisions, firstReason, allAllowed
+	return targets, decisions, firstReason, allAllowed
 }
 
 // evaluatePushUpdates checks each ref update using only fields present in the
-// receive-pack command list (ref namespace, ref name syntax, own/foreign agent
-// prefix, deletes, and tags). Deletes and tags are always refused; per-branch
-// grant authorization runs next.
-func evaluatePushUpdates(updates []RefUpdate, branchPrefix agentpki.BranchPrefix) (branches []string, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+// receive-pack command list (ref namespace and ref name syntax) and builds the
+// required github:contents:write targets (branch or tag, plus delete/update
+// options). Per-ref grant authorization runs next.
+func evaluatePushUpdates(updates []RefUpdate) (targets []grants.Target, decisions []pushRefDecision, firstReason string, allAllowed bool) {
 	decisions = make([]pushRefDecision, len(updates))
 	allAllowed = true
 
@@ -641,41 +638,33 @@ func evaluatePushUpdates(updates []RefUpdate, branchPrefix agentpki.BranchPrefix
 				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
 				continue
 			}
-			if branchPrefix.OwnsBranch(branch) {
-				if err := ValidateAgentBranchRef(branchPrefix, u.Ref); err != nil {
-					deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
-					continue
-				}
-			} else if branchPrefix.IsForeignAgentBranch(branch) {
-				deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", u.Ref, branchPrefix.RefsPrefix()))
-				continue
-			}
-			if IsZeroOID(u.NewOID) {
-				deny(i, u.Ref, "delete_denied", "gateway: branch deletion is not allowed")
-				continue
-			}
 			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
-			branches = append(branches, branch)
+			targets = append(targets, grants.Target{
+				Kind:        grants.TargetRepoBranch,
+				Branch:      branch,
+				AllowDelete: IsZeroOID(u.NewOID),
+			})
 
 		case strings.HasPrefix(u.Ref, "refs/tags/"):
-			if _, err := ValidateTagRef(u.Ref); err != nil {
+			tag, err := ValidateTagRef(u.Ref)
+			if err != nil {
 				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
 				continue
 			}
-			if IsZeroOID(u.NewOID) {
-				deny(i, u.Ref, "delete_denied", "gateway: tag deletion is not allowed")
-			} else if !IsZeroOID(u.OldOID) {
-				deny(i, u.Ref, "tag_update_denied", "gateway: updating existing tags is not allowed")
-			} else {
-				deny(i, u.Ref, "tag_denied", "gateway: pushing tags is not allowed")
-			}
+			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
+			targets = append(targets, grants.Target{
+				Kind:        grants.TargetRepoTag,
+				Tag:         tag,
+				AllowDelete: IsZeroOID(u.NewOID),
+				AllowUpdate: !IsZeroOID(u.OldOID) && !IsZeroOID(u.NewOID),
+			})
 
 		default:
 			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", u.Ref))
 		}
 	}
 
-	return branches, decisions, firstReason, allAllowed
+	return targets, decisions, firstReason, allAllowed
 }
 
 const (

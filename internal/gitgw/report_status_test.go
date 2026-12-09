@@ -1080,15 +1080,15 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		assertExactSet(t, "refs", g.AllRefs, wantRefs)
 		assertExactSet(t, "refused_refs", g.AllRefused, wantRefused)
 
-		// Case B: 20 refs/junk/* followed by a refused 21st ref (refs/heads/main deletion) ->
+		// Case B: 20 refused tags followed by a refused 21st ref (refs/heads/main deletion) ->
 		// the 21st ref appears in both refs and refused_refs in chunk 2.
 		var cmdDel bytes.Buffer
 		var sentDelRefs []string
 		var wantDelRefused []string
 		for i := range maxLoggedRefs {
-			ref := fmt.Sprintf("refs/junk/delpad-%02d", i)
+			ref := fmt.Sprintf("refs/tags/delpad-%02d", i)
 			sentDelRefs = append(sentDelRefs, ref)
-			wantDelRefused = append(wantDelRefused, ref+": disallowed_ref")
+			wantDelRefused = append(wantDelRefused, ref+": tag_denied")
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1107,7 +1107,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}, true, cmdDel.Bytes())
 
 		gDel := collectPushAuditGroup(t, e.logBuf.String()[beforeDel:])
-		if gDel.Main.Result != "rejected" || gDel.Main.RefCount != len(sentDelRefs) || gDel.Main.Chunks != 2 {
+		if gDel.Main.Result != "denied" || gDel.Main.RefCount != len(sentDelRefs) || gDel.Main.Chunks != 2 {
 			t.Fatalf("delpad main audit = %+v", gDel.Main)
 		}
 		var wantDelRefs []string
@@ -1346,7 +1346,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			t.Fatalf("1000-ref refused push failed: exit=%d stderr=%q", resRef.exitCode, resRef.stderr)
 		}
 		gRef := collectPushAuditGroup(t, e.logBuf.String()[beforeRef:])
-		if gRef.Main.Result != "rejected" || gRef.Main.RefCount != total || gRef.Main.Chunks != wantChunks {
+		if gRef.Main.Result != "denied" || gRef.Main.RefCount != total || gRef.Main.Chunks != wantChunks {
 			t.Fatalf("1000-ref refused main = %+v", gRef.Main)
 		}
 		assertExactSet(t, "1000 refused refs", gRef.AllRefs, wantRefusedRefs)

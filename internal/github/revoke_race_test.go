@@ -274,8 +274,8 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 			},
 		},
 		{
-			name:     "ci_rerun run lookup 404",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/actions/runs/55") },
+			name:     "ci_rerun 404",
+			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/actions/runs/55/rerun") },
 			reply:    notFoundReply,
 			call: func(s *Service, key credservice.Identity) (any, error) {
 				return s.CIRerun(liveCtx(), CIRerunInput{Identity: key, Repo: "acme/widgets", RunID: 55})
@@ -287,8 +287,9 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 			t.Run(tc.name+"/"+rk.name, func(t *testing.T) {
 				mgr := newLiveManager(t)
 				g := grantLive(t, mgr, credservice.Identity{},
-					[2]string{"github:read", "acme/widgets"},
-					[2]string{"github:ci-rerun", "acme/widgets"},
+					[2]string{"github:issues:read", "acme/widgets"},
+					[2]string{"github:pull-requests:read", "acme/widgets"},
+					[2]string{"github:actions:write", "acme/widgets"},
 				)
 				var revoked, after atomic.Bool
 				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -364,9 +365,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 			t.Run(tc.name+"/"+rk.name, func(t *testing.T) {
 				mgr := newLiveManager(t)
 				g := grantLive(t, mgr, credservice.Identity{},
-					[2]string{"github:read", "acme/widgets"},
-					[2]string{"github:comment", "acme/widgets"},
-					[2]string{"github:issue", "acme/widgets"},
+					[2]string{"github:issues:write", "acme/widgets"},
 				)
 				var (
 					calls    atomic.Int32

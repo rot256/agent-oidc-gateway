@@ -820,22 +820,30 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		n, _ := strconv.Atoi(filepath.Base(subPath))
 		write(http.StatusOK, restPR(n))
 
-	case r.Method == http.MethodPatch && strings.EqualFold(subPath, "/pulls/42"):
+	case r.Method == http.MethodPatch && (strings.EqualFold(subPath, "/pulls/42") || strings.EqualFold(subPath, "/pulls/43") || strings.EqualFold(subPath, "/pulls/44")):
+		n := 42
+		if strings.EqualFold(subPath, "/pulls/43") {
+			n = 43
+		} else if strings.EqualFold(subPath, "/pulls/44") {
+			n = 44
+		}
 		st.writes.Add(1)
 		var in map[string]any
 		_ = json.Unmarshal(rawBody, &in)
 		st.mu.Lock()
 		st.lastEditedPR = in
-		if s, ok := in["state"].(string); ok && s != "" {
-			if s == "closed" {
-				st.prMode = "closed"
-			} else if s == "open" {
-				st.prMode = "populated"
+		if n == 42 {
+			if s, ok := in["state"].(string); ok && s != "" {
+				if s == "closed" {
+					st.prMode = "closed"
+				} else if s == "open" {
+					st.prMode = "populated"
+				}
+				prMode = st.prMode
 			}
-			prMode = st.prMode
 		}
 		st.mu.Unlock()
-		write(http.StatusOK, restPR(42))
+		write(http.StatusOK, restPR(n))
 
 	case r.Method == http.MethodPut && strings.EqualFold(subPath, "/pulls/42/merge"):
 		st.writes.Add(1)
@@ -2096,7 +2104,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-github": {"github:* acme/widgets"},
+			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:admin"}},
@@ -3279,13 +3287,13 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 
 	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with shell-quoted `gw request` hint (NOT exit 4!).
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets#42'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:pull-requests:read=Acme/widgets'`) {
 		t.Fatalf("missing grant gw gh: code=%d out=%q err=%q (want exit 1 with shell-quoted hint)", code, out, errOut)
 	}
-	// Branch filter containing shell metacharacters is safely single-quoted in the grant hint.
+	// Run list requests repo-wide actions:read even when filtered by branch.
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "run", "list", "-b", "agent/agent/fix$(id);it's")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets@agent/agent/fix$(id);it'"'"'s'`) {
-		t.Fatalf("branch grant hint not shell-quoted: code=%d out=%q err=%q", code, out, errOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:actions:read=Acme/widgets'`) {
+		t.Fatalf("run list grant hint unexpected: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// 3. Cancellation -> exit 2 (including during local git discovery and blocked FIFO --body-file open)!
@@ -3322,11 +3330,10 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	// Grant all GitHub permissions on Acme/widgets.
 	h.grantPairs(t, wsDir,
 		"github:read=Acme/widgets",
-		"github:pr=Acme/widgets",
-		"github:merge=Acme/widgets",
-		"github:issue=Acme/widgets",
-		"github:comment=Acme/widgets",
-		"github:ci-rerun=Acme/widgets",
+		"github:contents:write=Acme/widgets@main",
+		"github:pull-requests:write=Acme/widgets",
+		"github:issues:write=Acme/widgets",
+		"github:actions:write=Acme/widgets",
 	)
 
 	// 4. Exact 256 KiB JSON-escaped request cap on `issue create`.
@@ -3370,7 +3377,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("expected non-default --base to fail with exit 1, got %d", code)
 	}
 
-	// 6. Owned vs unowned/fork PR enforcement (`#42` owned, `#43` foreign branch, `#44` fork).
+	// 6. `github:pull-requests:write` covers editing any PR on the repo (`#42`, `#43` other branch, `#44` fork).
 	bodyFile := filepath.Join(wsDir, "edit-body.txt")
 	if err := os.WriteFile(bodyFile, []byte(""), 0o600); err != nil {
 		t.Fatal(err)
@@ -3379,10 +3386,10 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || out != "https://github.com/Acme/widgets/pull/42\n" || errOut != "" {
 		t.Fatalf("pr edit #42: code=%d out=%q err=%q", code, out, errOut)
 	}
-	for _, unowned := range []string{"43", "44"} {
-		code, out, _ = runCLI(t.Context(), "", nil, "gh", "pr", "edit", unowned, "-t", "Hijack")
-		if code != 1 || out != "" {
-			t.Fatalf("unowned PR %s edit must fail with exit 1, got code=%d out=%q", unowned, code, out)
+	for _, other := range []string{"43", "44"} {
+		code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "edit", other, "-t", "Updated")
+		if code != 0 || out != "https://github.com/Acme/widgets/pull/"+other+"\n" || errOut != "" {
+			t.Fatalf("PR %s edit with pull-requests:write failed: code=%d out=%q err=%q", other, code, out, errOut)
 		}
 	}
 
@@ -3641,7 +3648,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 
 	// Missing grant -> exit 1 with shell-quoted `gw request` hint.
 	code, out, errOut := runLog("--job", "202", "--log", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:actions:read=Acme/widgets'`) {
 		t.Fatalf("run view --log missing grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -3792,11 +3799,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	if code := run(t.Context(), []string{
 		"request",
 		"github:read=Acme/widgets",
-		"github:pr=Acme/widgets",
-		"github:merge=Acme/widgets",
-		"github:issue=Acme/widgets",
-		"github:comment=Acme/widgets",
-		"github:ci-rerun=Acme/widgets",
+		"github:contents:write=Acme/widgets@main",
+		"github:pull-requests:write=Acme/widgets",
+		"github:issues:write=Acme/widgets",
+		"github:actions:write=Acme/widgets",
 	}, root, enrollEnv, &reqOut, &reqErr, h.Now); code != 0 {
 		t.Fatalf("grant all: code=%d err=%s", code, reqErr.String())
 	}
@@ -5106,7 +5112,7 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 	}
 
 	// Once authorized, outdated gw gh exits 1 with the 426 upgrade notice and zero upstream writes.
-	h.grantPairs(t, wsDir, "github:read=Acme/widgets", "github:issue=Acme/widgets")
+	h.grantPairs(t, wsDir, "github:read=Acme/widgets", "github:issues:write=Acme/widgets")
 	st.resetCounters()
 
 	for _, tc := range []struct {

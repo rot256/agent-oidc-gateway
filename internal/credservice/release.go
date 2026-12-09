@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
@@ -44,7 +45,7 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
-func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector, error) {
+func releaseSelectors(in releaseInput, catalog *grants.Catalog, agentName string) ([]pairSelector, error) {
 	n := 0
 	if in.All {
 		n++
@@ -70,13 +71,45 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 	bad := &batchError{}
 	var selectors []pairSelector
 	for i, raw := range in.Pairs {
-		pair, err := grants.ParsePair(raw.Permission, raw.Target, nil)
+		if raw.Permission == githubpolicy.PermRead {
+			pair, err := grants.ParsePair(githubpolicy.PermRead, raw.Target, nil)
+			if err != nil {
+				bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+				continue
+			}
+			if raw.SourceIP != "" {
+				bad.add(i, raw.Permission, "invalid_source_ip", "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
+				continue
+			}
+			for _, readPerm := range githubpolicy.ReadPermissions() {
+				p := pair
+				p.Permission = readPerm
+				selectors = append(selectors, pairSelector{pair: p})
+			}
+			continue
+		}
+		targetRaw := raw.Target
+		if raw.Permission == githubpolicy.PermContentsWrite {
+			if rewritten, ok := githubpolicy.ExpandLegacyBareWriteTarget(targetRaw, agentName); ok {
+				targetRaw = rewritten
+			}
+		}
+		pair, err := grants.ParsePair(raw.Permission, targetRaw, nil)
 		if err != nil {
-			bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+			var remPerm *githubpolicy.RemovedPermissionError
+			var remOpt *githubpolicy.RemovedRuleOptionError
+			switch {
+			case errors.As(err, &remPerm):
+				bad.add(i, raw.Permission, "removed_permission", remPerm.Error(), remPerm.Replacement)
+			case errors.As(err, &remOpt):
+				bad.add(i, raw.Permission, "removed_option", remOpt.Error(), remOpt.Replacement)
+			default:
+				bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+			}
 			continue
 		}
 		if pair.Target.Kind == grants.TargetDestination && pair.Target.Secret == "" {
-			pair, err = grants.ParsePair(raw.Permission, raw.Target, catalog)
+			pair, err = grants.ParsePair(raw.Permission, targetRaw, catalog)
 			if err != nil {
 				bad.add(i, raw.Permission, "unresolved_destination", "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
 				continue
@@ -120,7 +153,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := ctx.Err(); err != nil {
 		return releaseResult{}, err
 	}
-	selectors, err := releaseSelectors(in, c.catalog)
+	selectors, err := releaseSelectors(in, c.catalog, identity.principal().Name())
 	if err != nil {
 		return releaseResult{}, err
 	}
@@ -191,7 +224,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 					}
 				}
 				return sel.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
-					return pairCoversForSession(s.principal.BranchPrefix(), p, sel.pair)
+					return grants.Covers(p, sel.pair)
 				})
 			}) {
 				res.Remaining = append(res.Remaining, liveGrantResult(s, g, g.pairs[0]))

@@ -136,10 +136,10 @@ func (a *rejectStubAuth) AuthorizeSession(_ context.Context, sid string, _ grant
 	}, nil
 }
 
-func (a *rejectStubAuth) AuthorizeGitPush(_ context.Context, sid, _, _ string, branches ...string) (*credservice.AuthorizationResult, error) {
+func (a *rejectStubAuth) AuthorizeGitPush(_ context.Context, sid, _, _ string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(branches) == 0 {
+	if len(refs) == 0 {
 		if a.pushAdmitErr != nil {
 			return nil, a.pushAdmitErr
 		}
@@ -290,7 +290,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:read " + repoSlug + "; run: gw request github:read=" + repoSlug,
+			wantStderr: "gateway: access denied: missing github:contents:read " + repoSlug + "; run: gw request github:contents:read=" + repoSlug,
 		},
 		{
 			name: "missing_write_grant",
@@ -304,7 +304,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:write " + repoSlug + "; run: gw request github:write=" + repoSlug,
+			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "; run: gw request github:contents:write=" + repoSlug,
 		},
 		{
 			name: "repo_identity_unverified",
@@ -333,52 +333,61 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStdout: "ng refs/notes/commits gateway: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/",
 		},
 		{
-			name: "push_foreign_agent_prefix",
-			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
-				h, buf := newHandler(t, newLiveAuth())
-				return h, buf, sshgw.GitExecRequest{
-					SessionID: "s1",
-					Command:   "git-receive-pack '" + repoSlug + ".git'",
-				}, true, makeCmd(zeroOID, oidNew, "refs/heads/agent/bob/feat", "report-status")
-			},
-			wantExit:   0,
-			wantStdout: "ng refs/heads/agent/bob/feat gateway: ref \"refs/heads/agent/bob/feat\" is outside allowed prefix \"" + prefix.RefsPrefix() + "\"",
-		},
-		{
 			name: "push_delete_denied",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
-				h, buf := newHandler(t, newLiveAuth())
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:contents:write",
+						Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: prefix.String() + "feat", AllowDelete: true},
+					},
+				}
+				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(oidOld, zeroOID, "refs/heads/"+prefix.String()+"feat", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: branch deletion is not allowed",
+			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: access denied: missing github:contents:write " + repoSlug + "@" + prefix.String() + "feat delete; run: gw request 'github:contents:write=" + repoSlug + "@" + prefix.String() + "feat delete'",
 		},
 		{
 			name: "push_tag_denied",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
-				h, buf := newHandler(t, newLiveAuth())
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:contents:write",
+						Target:     grants.Target{Kind: grants.TargetRepoTag, Owner: concOwner, Repo: concRepo, Tag: "v1.0.0"},
+					},
+				}
+				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: pushing tags is not allowed",
+			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: gw request github:contents:write=" + repoSlug + "@tag:v1.0.0",
 		},
 		{
-			name: "push_tag_update",
+			name: "push_tag_update_denied",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
-				h, buf := newHandler(t, newLiveAuth())
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:contents:write",
+						Target:     grants.Target{Kind: grants.TargetRepoTag, Owner: concOwner, Repo: concRepo, Tag: "v1.0.0", AllowUpdate: true},
+					},
+				}
+				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(oidOld, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: updating existing tags is not allowed",
+			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: gw request 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
 		},
 		{
 			name: "push_missing_branch_grant_with_hint",
@@ -386,7 +395,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				auth := newLiveAuth()
 				auth.pushRefErr = &credservice.MissingGrantError{
 					Pair: grants.Pair{
-						Permission: "github:write",
+						Permission: "github:contents:write",
 						Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: "main"},
 					},
 				}
@@ -397,19 +406,26 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/main gateway: access denied: missing github:write " + repoSlug + "@main; run: gw request github:write=" + repoSlug + "@main",
+			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug + "@main; run: gw request github:contents:write=" + repoSlug + "@main",
 		},
 		{
 			name: "push_no_report_status_fallback",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
-				h, buf := newHandler(t, newLiveAuth())
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:contents:write",
+						Target:     grants.Target{Kind: grants.TargetRepoTag, Owner: concOwner, Repo: concRepo, Tag: "v1.0.0"},
+					},
+				}
+				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "")
 			},
 			wantExit:   1,
-			wantStderr: "gateway: pushing tags is not allowed",
+			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0",
 		},
 		{
 			name: "push_unknown_section_push_cert",

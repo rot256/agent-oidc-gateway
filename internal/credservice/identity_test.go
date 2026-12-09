@@ -80,7 +80,7 @@ func TestActiveSlotsExcludeTerminalRequests(t *testing.T) {
 	if len(mgr.core.active) != 0 {
 		t.Fatal("admission allocated an active slot")
 	}
-	input := RequestAccessInput{Identity: first, Pairs: []PairInput{{Permission: "github:read", Target: "acme/widgets"}}}
+	input := RequestAccessInput{Identity: first, Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}}}
 	req, err := mgr.RequestAccess(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
@@ -108,13 +108,13 @@ func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: "acme/widgets"}}, Lifetime: "never"}
+	input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}}, Lifetime: "never"}
 	held, err := mgr.RequestAccess(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	approveRequest(t, mgr, held.RequestID)
-	pair := concPair(t, "github:read", "acme/widgets")
+	pair := concPair(t, "github:contents:read", "acme/widgets")
 	use, err := mgr.Authorize(t.Context(), identity, pair)
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestConcurrencyResetFencesRequestAfterRepositoryLookup(t *testing.T) {
 	identity := newTestIdentity(t, mgr)
 	result := make(chan error, 1)
 	go func() {
-		_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: "acme/widgets"}}})
+		_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}}})
 		result <- err
 	}()
 	select {
@@ -209,13 +209,13 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	request, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Lifetime: "never", Pairs: []PairInput{
-		{Permission: "github:read", Target: "acme/widgets"},
+		{Permission: "github:contents:read", Target: "acme/widgets"},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	approveRequest(t, mgr, request.RequestID)
-	pair := concPair(t, "github:read", "acme/widgets")
+	pair := concPair(t, "github:contents:read", "acme/widgets")
 	use, err := mgr.Authorize(t.Context(), identity, pair)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestIdentityAuthorityRetiresOnPolicyChange(t *testing.T) {
 			held := timingRequest(t, mgr, identity, "never", nil)
 			approveRequest(t, mgr, held.RequestID)
 			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
-				{Permission: "github:pr", Target: "acme/widgets"},
+				{Permission: "github:pull-requests:write", Target: "acme/widgets"},
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -324,7 +324,7 @@ func TestOwnerResetRequiresFreshAdmission(t *testing.T) {
 			held := timingRequest(t, mgr, identity, "never", nil)
 			approveRequest(t, mgr, held.RequestID)
 			// A different target remains pending even with the never grant.
-			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -344,7 +344,7 @@ func TestOwnerResetRequiresFreshAdmission(t *testing.T) {
 				t.Fatal("reset left a live grant")
 			}
 			assertPendingRetired(t, mgr, pending.RequestID)
-			input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}}}
+			input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}}
 			if _, err := mgr.RequestAccess(t.Context(), input); !errors.Is(err, ErrConfigChanged) {
 				t.Fatalf("stale identity remained authorized: %v", err)
 			}
@@ -365,7 +365,7 @@ func TestIdentityMustBeSealedByCurrentCore(t *testing.T) {
 		if _, err := second.Capabilities(t.Context(), identity); !errors.Is(err, ErrInvalidSession) {
 			t.Fatalf("unrecognized identity returned capabilities: %v", err)
 		}
-		if _, err := second.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}}}); !errors.Is(err, ErrInvalidSession) {
+		if _, err := second.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}}); !errors.Is(err, ErrInvalidSession) {
 			t.Fatalf("unrecognized identity requested authority: %v", err)
 		}
 	}
@@ -392,7 +392,7 @@ func TestConcurrencyTargetedResetPreservesUnrelatedAdmission(t *testing.T) {
 			first, second := concApprovedSession(t, mgr), newTestIdentity(t, mgr)
 			result := make(chan error, 1)
 			go func() {
-				_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: second, Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}}})
+				_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: second, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}})
 				result <- err
 			}()
 			select {
@@ -449,7 +449,7 @@ func TestAuthorityBoundsAndExpiredApprovalAvoidsRepositoryLookup(t *testing.T) {
 			}
 			held := timingRequest(t, mgr, identity, "never", nil)
 			approveRequest(t, mgr, held.RequestID)
-			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -611,7 +611,7 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	peer, identity := enrollTestPeer(t, mgr)
 	held := timingRequest(t, mgr, identity, "never", nil)
 	approveRequest(t, mgr, held.RequestID)
-	pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pr", Target: "acme/widgets"}}})
+	pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +629,7 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: concAutoRepo}}})
+		_, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}})
 		result <- err
 	}()
 	select {
@@ -782,7 +782,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 
 	// 2. Pending-only identities can use at most half of max_sessions (2 of 4),
 	//    unaffected by the 4 zero-grant SSH-only slots.
-	manualPair := []PairInput{{Permission: "github:read", Target: "acme/widgets"}}
+	manualPair := []PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}}
 	for i := range 2 {
 		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: manualPair}); err != nil {
 			t.Fatalf("pending-only request #%d failed: %v", i, err)
@@ -797,7 +797,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	}
 
 	// 3. The remaining half of max_sessions (2 of 4) is reserved for identities obtaining grants.
-	autoPair := []PairInput{{Permission: "github:read", Target: concAutoRepo}}
+	autoPair := []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}
 	grantedIDs := make([]Identity, 2)
 	grantedResults := make([]*RequestAccessResult, 2)
 	for i := range 2 {
@@ -977,10 +977,10 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	id2 := newTestIdentity(t, mgr)
 
 	// Establish a live grant and SSH certificate on id1 before stalling the audit sink.
-	autoPair := concPair(t, "github:read", concAutoRepo)
+	autoPair := concPair(t, "github:contents:read", concAutoRepo)
 	granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id1,
-		Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 	})
 	if err != nil || !granted.GrantedImmediately {
 		t.Fatalf("seed auto grant = (%+v, %v)", granted, err)
@@ -1256,13 +1256,13 @@ func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
 	identity := admitTestPeer(t, mgr, peer)
 	req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess: %v", err)
 	}
 	approveRequest(t, mgr, req.RequestID)
-	auth, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:read", concRepo))
+	auth, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", concRepo))
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
 	}
@@ -1311,7 +1311,7 @@ func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
 	}
 
 	// Re-admitting peer sees the revoked grant immediately even while sink is stalled.
-	if _, err := mgr.Authorize(t.Context(), admitTestPeer(t, mgr, peer), concPair(t, "github:read", concRepo)); !errors.Is(err, ErrInvalidSession) && !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(t.Context(), admitTestPeer(t, mgr, peer), concPair(t, "github:contents:read", concRepo)); !errors.Is(err, ErrInvalidSession) && !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("Authorize after policy reload = %v, want ErrInvalidSession or ErrAccessDenied", err)
 	}
 
@@ -1960,7 +1960,7 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 		id := newTestIdentity(t, mgr)
 		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 			Identity: id,
-			Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 		})
 		if err != nil || !res.GrantedImmediately {
 			t.Fatalf("seed auto grant = (%+v, %v)", res, err)
@@ -2003,14 +2003,14 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 		id2 := newTestIdentity(t, mgr)
 		granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 			Identity: id1,
-			Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 		})
 		if err != nil || !granted.GrantedImmediately {
 			t.Fatalf("seed auto grant = (%+v, %v)", granted, err)
 		}
 		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 			Identity: id2,
-			Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 		})
 		if err != nil || pending.RequestID == "" {
 			t.Fatalf("seed pending request = (%+v, %v)", pending, err)

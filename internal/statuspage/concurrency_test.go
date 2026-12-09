@@ -280,7 +280,7 @@ func newConcService(t *testing.T) (*credservice.Manager, *auditlog.Logger) {
 func newPendingRequest(t *testing.T, svc *credservice.Manager) *credservice.RequestAccessResult {
 	t.Helper()
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: newUIIdentity(t, svc),
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "example/test-repo"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "example/test-repo"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess: %v", err)

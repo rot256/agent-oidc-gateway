@@ -178,8 +178,10 @@ type requestPair struct {
 
 func pairUsage(permission string) string {
 	switch {
+	case permission == githubpolicy.PermContentsWrite:
+		return permission + " OWNER/REPO@<branch-pattern>[ delete] | OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
 	case githubpolicy.IsPermission(permission):
-		return permission + " OWNER/REPO[@BRANCH|#PR]"
+		return permission + " OWNER/REPO"
 	case aws.IsPermission(permission):
 		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
@@ -218,21 +220,62 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	specs := make([]requestPair, 0, len(req.Pairs))
 	seen := make(map[grants.Pair]requestPair)
 	repos := make(map[string]requestPair)
+	agentName := req.Identity.principal().Name()
+	branchPrefix := req.Identity.principal().BranchPrefix()
+
+	type expandedInput struct {
+		index int
+		input PairInput
+	}
+	expanded := make([]expandedInput, 0, len(req.Pairs))
 	for i, input := range req.Pairs {
+		if input.Permission == githubpolicy.PermRead {
+			if _, err := grants.ParsePair(githubpolicy.PermRead, input.Target, catalog); err != nil {
+				bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+				continue
+			}
+			for _, readPerm := range githubpolicy.ReadPermissions() {
+				cp := input
+				cp.Permission = readPerm
+				expanded = append(expanded, expandedInput{index: i, input: cp})
+			}
+			continue
+		}
+		if input.Permission == githubpolicy.PermContentsWrite {
+			if rewritten, ok := githubpolicy.ExpandLegacyBareWriteTarget(input.Target, agentName); ok {
+				input.Target = rewritten
+			}
+		}
+		expanded = append(expanded, expandedInput{index: i, input: input})
+	}
+
+	for _, entry := range expanded {
+		i, input := entry.index, entry.input
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
-			bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			var remPerm *githubpolicy.RemovedPermissionError
+			var remOpt *githubpolicy.RemovedRuleOptionError
+			switch {
+			case errors.As(err, &remPerm):
+				bad.add(i, input.Permission, "removed_permission", remPerm.Error(), remPerm.Replacement)
+			case errors.As(err, &remOpt):
+				bad.add(i, input.Permission, "removed_option", remOpt.Error(), remOpt.Replacement)
+			default:
+				bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			}
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
 			bad.add(i, pair.Permission, "permission_denied", "Commit signing is not configured.", "Ask the gateway owner to configure commit signing.")
 			continue
 		}
-		item := requestPair{pairWithSpec: pairWithSpec{pair: pair, branchPrefix: req.Identity.principal().BranchPrefix()}, index: i}
-		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
-			item.branchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
-			bad.add(i, pair.Permission, "permission_denied", "Cannot request github:write for another agent's branch prefix.", "Use a branch under your own branch_prefix or a non-agent branch.")
-			continue
+		item := requestPair{
+			pairWithSpec: pairWithSpec{
+				pair:         pair,
+				branchPrefix: branchPrefix,
+				agentName:    agentName,
+			},
+			index: i,
 		}
 		budget := input.MaxRedemptions
 		if budget == nil {
@@ -295,7 +338,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		if githubpolicy.IsPermission(pair.Permission) {
 			item.slug = input.Target
-			if j := strings.IndexAny(item.slug, "@#"); j >= 0 {
+			if j := strings.IndexAny(item.slug, "@# "); j >= 0 {
 				item.slug = item.slug[:j]
 			}
 			key := repoSlug(pair)
@@ -648,6 +691,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		g := &grantState{
 			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
 			branchPrefix: s.principal.BranchPrefix(),
+			agentName:    s.principal.Name(),
 			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur,

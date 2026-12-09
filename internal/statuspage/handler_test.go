@@ -261,7 +261,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	uiAuth := &stubUIAuth{}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
-	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
@@ -272,8 +272,8 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	ownBranch := identity.BranchPrefix().String() + "work"
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:write", Target: "acme/infra@" + ownBranch},
-			{Permission: "github:read", Target: "acme/private-notes"},
+			{Permission: "github:contents:write", Target: "acme/infra@" + ownBranch},
+			{Permission: "github:contents:read", Target: "acme/private-notes"},
 			{Permission: "token:use", Target: "https://api.openai.com"},
 		},
 	})
@@ -934,7 +934,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	// 3. Allowed-only request renders enabled Approve button and approves directly.
 	okReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: mixedReqIdentity,
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1168,7 +1168,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:write acme/*"},
+		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
@@ -1305,7 +1305,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	// Same user is NOT allowed to approve github:write (wrong approver).
 	writeReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: readReqIdentity,
-		Pairs:    []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1337,7 +1337,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:write acme/*"},
+		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:alice", "user:bob"}},
@@ -1356,7 +1356,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	// Alice approves grant 1, Bob approves grant 2 in the same session.
 	r1Identity := newUIIdentity(t, svc)
 	r1, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: r1Identity,
-		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1631,7 +1631,7 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	oldCookie := signIn(t, client, ts.URL, uiAuth)
 	r1Identity := newUIIdentity(t, svc)
 	r1, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: r1Identity,
-		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1694,7 +1694,7 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	// 3. Mallory's OLD UI session cookie can no longer access or approve requests.
 	r2, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: r1Identity,
-		Pairs:    []credservice.PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1741,9 +1741,9 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	identity := newUIIdentity(t, svc)
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:write", Target: "acme/infra"},
+			{Permission: "github:contents:write", Target: "acme/infra"},
 			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "30d", Refresh: &noRefresh},
-			{Permission: "github:read", Target: "acme/infra", Lifetime: "never"},
+			{Permission: "github:contents:read", Target: "acme/infra", Lifetime: "never"},
 		},
 	})
 	if err != nil {
@@ -2128,7 +2128,7 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 
 			reqIdentity := newUIIdentity(t, svc)
 			req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: reqIdentity, Pairs: []credservice.PairInput{
-				{Permission: "github:read", Target: "Acme/Private"},
+				{Permission: "github:contents:read", Target: "Acme/Private"},
 			}})
 			if tc.repoID == 0 {
 				if err == nil || req != nil {
@@ -2206,7 +2206,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 		t.Helper()
 		identity := newUIIdentity(t, svc)
 		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
-			Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+			Pairs: []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2285,7 +2285,7 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	ctx := credservice.WithActorIdentity(context.Background(), auth.Issuer(), originalSub)
 	reqIdentity := newUIIdentity(t, svc)
 	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: reqIdentity,
-		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)

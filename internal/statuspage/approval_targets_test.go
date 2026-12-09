@@ -86,9 +86,9 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		want       []string
 	}{
 		grants.TargetNone:        {{"sign:commit", grants.Target{}, []string{"Sign Commits"}}},
-		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Read"}}},
-		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
-		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, []string{"acme/infra", "Pull Requests", "#42", "Merge"}}},
+		grants.TargetRepo:        {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents Read"}}},
+		grants.TargetRepoBranch:  {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write", "feature"}}},
+		grants.TargetRepoTag:     {{"github:contents:write", grants.Target{Owner: "acme", Repo: "infra", Tag: "v*", AllowUpdate: true}, []string{"acme/infra", "Write", "tag:v* update"}}},
 		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
 		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},
@@ -184,7 +184,7 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 	} {
 		t.Run(tc.branch, func(t *testing.T) {
 			svc := &approvalTargetService{pair: grants.Pair{
-				Permission: "github:write",
+				Permission: "github:contents:write",
 				Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "infra", Branch: tc.branch},
 			}}
 			h, cookie := newApprovalTargetHandler(t, svc)
@@ -206,7 +206,7 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 }
 
 func TestApprovePageRefusesMissingPairLifetime(t *testing.T) {
-	svc := &approvalTargetService{omitLifetime: true, pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra"}}}
+	svc := &approvalTargetService{omitLifetime: true, pair: grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra"}}}
 	h, cookie := newApprovalTargetHandler(t, svc)
 	resp := getApprovalTargetPage(h, cookie)
 	if resp.Code != http.StatusServiceUnavailable || strings.Contains(resp.Body.String(), "approval_terms") || !strings.Contains(resp.Body.String(), approvalDetailsMissing) {

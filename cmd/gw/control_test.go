@@ -451,11 +451,11 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-gh":     {"github:read example/auto-repo", "github:read example/auto-two"},
+			"auto-gh":     {"github:read example/auto-repo", "github:read example/auto-two", "github:contents:write example/auto-repo@*"},
 			"auto-aws":    {"aws:assume deploy-role", "aws:assume unbound-role"},
 			"auto-hcloud": {"hcloud:write staging*"},
 			"auto-ssh":    {"ssh:prod-box:ops"},
-			"manual-ops":  {"github:write example/*", "github:write example/*@*", "sign:commit"},
+			"manual-ops":  {"github:contents:write example/*@*", "sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
@@ -791,13 +791,13 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	// 3. Valid JSON file and stdin (including Unicode escapes, custom whitespace,
 	// and reason="auto" with an explicit source_ip) reach the gateway byte-for-byte
 	// unmodified.
-	exactFileInput := "{\n  \"reason\": \"Exact \\u2014 byte preservation\",\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:read\" }\n  ]\n}\n"
+	exactFileInput := "{\n  \"reason\": \"Exact \\u2014 byte preservation\",\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:contents:read\" }\n  ]\n}\n"
 	validPath := filepath.Join(t.TempDir(), "valid.json")
 	if err := os.WriteFile(validPath, []byte(exactFileInput), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "request", "--json", validPath)
-	if code != exitOK || errOut != "" || !strings.Contains(out, "new github:read example/auto-repo ") {
+	if code != exitOK || errOut != "" || !strings.Contains(out, "new github:contents:read example/auto-repo ") {
 		t.Fatalf("valid --json file failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if gotBody := string(cg.lastRecordedRequestBody()); gotBody != exactFileInput {
@@ -924,8 +924,8 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 
 	code, boroughSub, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
 		"request",
-		"github:write=example/manual-repo@boroughs_east",
-		"github:write=example/manual-repo@boroughs_west",
+		"github:contents:write=example/manual-repo@boroughs_east",
+		"github:contents:write=example/manual-repo@boroughs_west",
 		"--reason", "Sync https://data.example.org/boroughs_east/map.csv",
 	)
 	if code != exitPending || errOut != "" {
@@ -1340,11 +1340,11 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	// 2. Resource-scoped target and mixed batch with non-AWS pair apply auto IP only to bound AWS pairs.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"request", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/obj", "github:read=example/auto-repo",
+		"request", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/obj", "github:contents:read=example/auto-repo",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 1 ||
 		!strings.Contains(out, "new aws:assume deploy-role@arn:aws:s3:::example-bucket/obj source_ip=93.184.216.77 ") ||
-		!strings.Contains(out, "new github:read example/auto-repo ") {
+		!strings.Contains(out, "new github:contents:read example/auto-repo ") {
 		t.Fatalf("mixed batch default auto source IP: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
 	}
 
@@ -1533,8 +1533,8 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	// Hetzner [env=dev], and AWS --source-ip auto.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
 		"request",
-		"github:read=example/auto-repo",
-		"github:read=example/auto-two",
+		"github:contents:write=example/auto-repo@*",
+		"github:contents:read=example/auto-two",
 		"ssh:prod-box:ops",
 		"--lifetime", "1h", "--refresh=false",
 	)
@@ -1542,8 +1542,8 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("gw request auto multi-pair: code=%d err=%q out=%q", code, errOut, out)
 	}
 	if !strings.Contains(out, "status: approved") ||
-		!strings.Contains(out, "new github:read example/auto-repo ") ||
-		!strings.Contains(out, "new github:read example/auto-two ") ||
+		!strings.Contains(out, "new github:contents:write example/auto-repo@* ") ||
+		!strings.Contains(out, "new github:contents:read example/auto-two ") ||
 		!strings.Contains(out, "new ssh:prod-box:ops ") ||
 		strings.Contains(out, "approval_url") {
 		t.Fatalf("unexpected auto-approved output:\n%s", out)
@@ -1551,17 +1551,17 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Request narrower target with shorter lifetime -> held.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"request", "github:read=example/auto-repo@feat", "--lifetime", "30m", "--refresh=false",
+		"request", "github:contents:write=example/auto-repo@feat", "--lifetime", "30m", "--refresh=false",
 	)
-	if code != exitOK || !strings.Contains(out, "held github:read example/auto-repo@feat ") {
+	if code != exitOK || !strings.Contains(out, "held github:contents:write example/auto-repo@feat ") {
 		t.Fatalf("expected held outcome, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Request narrower target with longer lifetime -> extension.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"request", "github:read=example/auto-repo@feat", "--lifetime", "2h", "--refresh=false",
+		"request", "github:contents:write=example/auto-repo@feat", "--lifetime", "2h", "--refresh=false",
 	)
-	if code != exitOK || !strings.Contains(out, "extension github:read example/auto-repo@feat ") {
+	if code != exitOK || !strings.Contains(out, "extension github:contents:write example/auto-repo@feat ") {
 		t.Fatalf("expected extension outcome, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -1583,10 +1583,10 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Request via --json - (stdin).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false,
-		`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"defaults":{"lifetime":"30m","refresh":false}}`,
+		`{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}],"defaults":{"lifetime":"30m","refresh":false}}`,
 		"request", "--json", "-",
 	)
-	if code != exitOK || !strings.Contains(out, "held github:read example/auto-repo ") {
+	if code != exitOK || !strings.Contains(out, "held github:contents:write example/auto-repo@* ") {
 		t.Fatalf("expected held from --json -, got code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -1607,7 +1607,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"release", "github:read=example/auto-repo@feat",
+		"release", "github:contents:write=example/auto-repo@feat",
 	)
 	if code != exitOK || !strings.Contains(out, "released_grants: 1") {
 		t.Fatalf("expected branch release, got code=%d out=%q err=%q", code, out, errOut)
@@ -1673,8 +1673,8 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	// prints new outcome per pair and approval_url, exits 10 (pending).
 	code, out, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
 		"request",
-		"github:read=example/auto-repo",
-		"github:write=example/manual-repo",
+		"github:contents:read=example/auto-repo",
+		"github:contents:write=example/manual-repo",
 		"--reason", "Open fix PR",
 	)
 	if code != exitPending || errOut != "" {
@@ -1688,8 +1688,8 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if approvalURL != "https://approve.example.internal/approve/"+reqID {
 		t.Fatalf("unexpected approval_url=%q for reqID=%q", approvalURL, reqID)
 	}
-	if !strings.Contains(out, "new github:read example/auto-repo grant_id=gr_") ||
-		!strings.Contains(out, "new github:write example/manual-repo pending ") {
+	if !strings.Contains(out, "new github:contents:read example/auto-repo grant_id=gr_") ||
+		!strings.Contains(out, "new github:contents:write example/manual-repo@agent/pending/* pending ") {
 		t.Fatalf("unexpected mixed pending output:\n%s", out)
 	}
 
@@ -1740,7 +1740,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if cg.waitPolls.Load() <= pollsBefore {
 		t.Fatal("expected gw status --wait to issue long-poll query with ?wait=")
 	}
-	if !strings.Contains(out, "status: approved") || !strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
+	if !strings.Contains(out, "status: approved") || !strings.Contains(out, "new github:contents:write example/manual-repo@agent/pending/* grant_id=gr_") {
 		t.Fatalf("unexpected approved wait output:\n%s", out)
 	}
 
@@ -1803,7 +1803,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		"status: pending",
 		"request_id: ",
 		"approval_url: https://approve.example.internal/approve/",
-		"new github:read example/auto-repo grant_id=gr_",
+		"new github:contents:read example/auto-repo grant_id=gr_",
 		"new sign:commit pending",
 	} {
 		if !strings.Contains(out, want) {

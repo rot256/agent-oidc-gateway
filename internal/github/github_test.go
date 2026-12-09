@@ -97,83 +97,6 @@ func (s *stubAuth) Capabilities(_ context.Context, _ credservice.Identity) (*cre
 	}, nil
 }
 
-func (s *stubAuth) CaptureCIRerun(ctx context.Context, id credservice.Identity, owner, repo string) (*credservice.GitHubGrantCandidate, error) {
-	for _, p := range s.pairs {
-		if p.Permission != "github:ci-rerun" || !strings.EqualFold(p.Target.Owner, owner) || !strings.EqualFold(p.Target.Repo, repo) {
-			continue
-		}
-		auth, err := s.Authorize(ctx, id, p)
-		if err != nil {
-			return nil, err
-		}
-		return &credservice.GitHubGrantCandidate{BranchPrefix: auth.BranchPrefix, SessionID: auth.SessionID, RepoID: auth.RepoID, FetchAuth: auth}, nil
-	}
-	return nil, credservice.ErrAccessDenied
-}
-
-func (s *stubAuth) VerifyCIRerun(ctx context.Context, id credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
-	for _, p := range s.pairs {
-		if p.Permission == "github:ci-rerun" && (p.Target.Kind == grants.TargetRepo ||
-			p.Target.Kind == grants.TargetRepoBranch && p.Target.Branch == meta.HeadRef ||
-			p.Target.Kind == grants.TargetRepoPR && p.Target.PR == number) {
-			return s.Authorize(ctx, id, p)
-		}
-	}
-	return nil, credservice.ErrAccessDenied
-}
-
-func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity, owner, repo string, number int) (*credservice.GitHubGrantCandidate, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.revoked {
-		return nil, credservice.ErrAccessDenied
-	}
-	lo, lr := strings.ToLower(owner), strings.ToLower(repo)
-	for _, held := range s.pairs {
-		if held.Permission != "github:pr" || !strings.EqualFold(held.Target.Owner, lo) || !strings.EqualFold(held.Target.Repo, lr) {
-			continue
-		}
-		if held.Target.Kind == grants.TargetRepo ||
-			(held.Target.Kind == grants.TargetRepoPR && held.Target.PR == number) ||
-			(held.Target.Kind == grants.TargetRepoBranch && s.branchPrefix.OwnsBranch(held.Target.Branch)) {
-			return &credservice.GitHubGrantCandidate{
-				BranchPrefix: s.branchPrefix,
-				SessionID:    s.sessionID,
-				RepoID:       1001,
-				GrantIDs:     []string{s.grantID},
-				FetchAuth: &credservice.AuthorizationResult{
-					BranchPrefix: s.branchPrefix,
-					SessionID:    s.sessionID,
-					GrantID:      s.grantID,
-					RepoID:       1001,
-					ExpiresAt:    time.Now().Add(time.Hour),
-					Done:         s.done,
-				},
-			}, nil
-		}
-	}
-	return nil, credservice.ErrAccessDenied
-}
-
-func (s *stubAuth) VerifyOwnedPR(_ context.Context, _ credservice.Identity, cand *credservice.GitHubGrantCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.revoked {
-		return nil, credservice.ErrAccessDenied
-	}
-	if cand == nil || meta.HeadRepoID != cand.RepoID || meta.BaseRepoID != cand.RepoID || !cand.BranchPrefix.OwnsBranch(meta.HeadRef) {
-		return nil, credservice.ErrPRNotOwned
-	}
-	return &credservice.AuthorizationResult{
-		BranchPrefix: s.branchPrefix,
-		SessionID:    s.sessionID,
-		GrantID:      s.grantID,
-		RepoID:       cand.RepoID,
-		ExpiresAt:    time.Now().Add(time.Hour),
-		Done:         s.done,
-	}, nil
-}
-
 func makeZip(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -254,7 +177,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	defer apiSrv.Close()
 	tlsClient := tlsServerClient(apiSrv, blobSrv)
 
-	readPair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
+	readPair, _ := grants.ParsePair("github:actions:read", "acme/widgets", nil)
 	auth := &stubAuth{
 		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
@@ -312,60 +235,29 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	}
 }
 
-func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
-	cases := []struct {
-		name string
-		run  ghWorkflowRun
-	}{
-		{"workflow_dispatch", ghWorkflowRun{ID: 1, Event: "workflow_dispatch", HeadBranch: "main"}},
-		{"schedule", ghWorkflowRun{ID: 2, Event: "schedule", HeadBranch: "main"}},
-		{"release", ghWorkflowRun{ID: 3, Event: "release", HeadBranch: "main"}},
-		{"tag event", ghWorkflowRun{ID: 4, Event: "tag", HeadBranch: "v1.0.0"}},
-		{"tag ref_type", ghWorkflowRun{ID: 5, Event: "push", RefType: "tag", HeadBranch: "v1.0.0"}},
-		{"refs/tags prefix", ghWorkflowRun{ID: 6, Event: "push", HeadBranch: "refs/tags/v1.0.0"}},
-		{"no branch or pr", ghWorkflowRun{ID: 7, Event: "push"}},
-		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/workspace/fix"}},
-		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/workspace/fix"}},
-		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/workspace/fix", RefType: "tag"}},
+func TestCIRerun_RequiresActionsWrite(t *testing.T) {
+	var rerunCalled atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/actions/runs/99/rerun" {
+			rerunCalled.Store(true)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// actions:read alone must NOT allow rerun.
+	readSvc, _ := newTestService(t, srv, nil, [2]string{"github:actions:read", "acme/widgets"})
+	if _, err := readSvc.CIRerun(context.Background(), CIRerunInput{Repo: "acme/widgets", RunID: 99}); !errors.Is(err, credservice.ErrAccessDenied) || rerunCalled.Load() {
+		t.Fatalf("CIRerun with actions:read only = %v (called=%v), want ErrAccessDenied", err, rerunCalled.Load())
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rerunCalled := false
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/rerun") {
-					rerunCalled = true
-					w.WriteHeader(http.StatusCreated)
-					return
-				}
-				_ = json.NewEncoder(w).Encode(tc.run)
-			}))
-			defer srv.Close()
-
-			pair, _ := grants.ParsePair("github:ci-rerun", "acme/widgets", nil)
-			auth := &stubAuth{
-				branchPrefix: enrolled.BranchPrefix(t, "workspace"),
-				sessionID:    "sess1234",
-				grantID:      "grant5678",
-				pairs:        []grants.Pair{pair},
-				cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: secret.New("ghp_secret")}},
-			}
-			svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
-				WithBaseURL(srv.URL),
-				WithHTTPClient(srv.Client()),
-			)
-			_, err := svc.CIRerun(context.Background(), CIRerunInput{
-				Identity: credservice.Identity{},
-				Repo:     "acme/widgets",
-				RunID:    tc.run.ID,
-			})
-			if !errors.Is(err, credservice.ErrAccessDenied) {
-				t.Fatalf("expected credservice.ErrAccessDenied for %s, got: %v", tc.name, err)
-			}
-			if rerunCalled {
-				t.Fatalf("POST /rerun was called despite forbidden trigger %s", tc.name)
-			}
-		})
+	// actions:write allows rerun directly without branch checks.
+	writeSvc, _ := newTestService(t, srv, nil, [2]string{"github:actions:write", "acme/widgets"})
+	res, err := writeSvc.CIRerun(context.Background(), CIRerunInput{Repo: "acme/widgets", RunID: 99})
+	if err != nil || !rerunCalled.Load() || !res.RerunRequested {
+		t.Fatalf("CIRerun with actions:write = (%+v, %v, called=%v), want success", res, err, rerunCalled.Load())
 	}
 }
 
@@ -375,7 +267,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
+	pair, _ := grants.ParsePair("github:issues:read", "acme/widgets", nil)
 	auth := &stubAuth{
 		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
@@ -398,7 +290,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 }
 
 func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
-	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
+	pair, _ := grants.ParsePair("github:issues:read", "acme/widgets", nil)
 	auth := &stubAuth{
 		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
@@ -425,7 +317,7 @@ func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 		http.Redirect(w, r, "http://127.0.0.1:9999/logs.zip", http.StatusFound)
 	}))
 	defer apiSrv.Close()
-	svcRedirect, _ := newTestService(t, apiSrv, nil, [2]string{"github:read", "acme/widgets"})
+	svcRedirect, _ := newTestService(t, apiSrv, nil, [2]string{"github:actions:read", "acme/widgets"})
 	if _, err := svcRedirect.CILog(context.Background(), CILogInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
@@ -472,173 +364,6 @@ func newTestService(t *testing.T, srv *httptest.Server, cfg *config.Config, rawP
 		WithHTTPClient(srv.Client()),
 	)
 	return svc, auth
-}
-
-// GitHub represents both tag and branch pushes with a bare head_branch.
-func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
-	const ownBranch = "agent/workspace/fix"
-	for _, tc := range []struct {
-		name       string
-		headBranch string
-		tagStatus  int // zero means the tag endpoint must not be called
-		wantRerun  bool
-	}{
-		{"own branch", ownBranch, http.StatusNotFound, true},
-		{"same-named tag", ownBranch, http.StatusOK, false},
-		{"tag lookup failure", ownBranch, http.StatusServiceUnavailable, false},
-		{"deleted tag with same-named branch outside prefix", "v2.20.4", 0, false},
-		{"another session's branch", "agent/other/fix", 0, false},
-		{"prefix lookalike", "agent/workspace-2/fix", 0, false},
-		{"invalid ref", "agent/workspace/../fix", 0, false},
-		{"qualified ref", "refs/heads/" + ownBranch, 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var tagLookups, reruns atomic.Int32
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.Method + " " + r.URL.Path {
-				case "GET /repositories/1001/actions/runs/99":
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"id":              99,
-						"event":           "push",
-						"head_branch":     tc.headBranch,
-						"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
-						"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
-					})
-				case "GET /repositories/1001/git/ref/tags/" + tc.headBranch:
-					tagLookups.Add(1)
-					if tc.tagStatus == 0 {
-						t.Error("unexpected tag lookup")
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					w.WriteHeader(tc.tagStatus)
-				case "GET /repos/acme/widgets/git/ref/heads/" + tc.headBranch:
-					// Even an existing branch cannot authorize a name outside the prefix.
-					t.Error("unexpected branch lookup")
-					_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + tc.headBranch})
-				case "POST /repositories/1001/actions/runs/99/rerun":
-					reruns.Add(1)
-					w.WriteHeader(http.StatusCreated)
-				default:
-					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer srv.Close()
-
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets"})
-			_, err := svc.CIRerun(context.Background(), CIRerunInput{Identity: credservice.Identity{}, Repo: "acme/widgets", RunID: 99})
-			if tc.wantRerun {
-				if err != nil || reruns.Load() != 1 {
-					t.Fatalf("want one successful rerun, got reruns=%d err=%v", reruns.Load(), err)
-				}
-			} else {
-				if err == nil || reruns.Load() != 0 {
-					t.Fatalf("want refusal without POST, got reruns=%d err=%v", reruns.Load(), err)
-				}
-				if tc.tagStatus != http.StatusServiceUnavailable && !errors.Is(err, credservice.ErrAccessDenied) {
-					t.Fatalf("err = %v, want credservice.ErrAccessDenied", err)
-				}
-			}
-			if got, want := tagLookups.Load(), tc.tagStatus != 0; (got == 1) != want || got > 1 {
-				t.Errorf("tag lookups = %d, want one lookup = %t", got, want)
-			}
-		})
-	}
-}
-
-// Regression test for branch-scoped ci_rerun against fork PR runs sharing a branch name.
-func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
-	cases := []struct {
-		name     string
-		event    string
-		headRepo any
-		wantOK   bool
-	}{
-		{
-			name:     "fork repo with same branch name refused",
-			headRepo: map[string]any{"id": 9999, "full_name": "mallory/widgets"},
-			wantOK:   false,
-		},
-		{
-			name:     "missing head_repository refused",
-			headRepo: nil,
-			wantOK:   false,
-		},
-		{
-			name:     "same repo different case allowed",
-			headRepo: map[string]any{"id": 1001, "full_name": "ACME/Widgets"},
-			wantOK:   true,
-		},
-		{
-			name:     "pull_request_target allowed in same repo",
-			event:    "pull_request_target",
-			headRepo: map[string]any{"id": 1001, "full_name": "acme/widgets"},
-			wantOK:   true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			event := tc.event
-			if event == "" {
-				event = "pull_request"
-			}
-			var rerunCalled atomic.Bool
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/9":
-					run := map[string]any{
-						"id":          9,
-						"event":       event,
-						"head_branch": "agent/workspace/fix",
-						"pull_requests": []any{map[string]any{"number": 7,
-							"head": map[string]any{"ref": "agent/workspace/fix", "repo": map[string]any{"id": 1001}},
-							"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 1001}},
-						}},
-						"repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
-					}
-					if tc.headRepo != nil {
-						run["head_repository"] = tc.headRepo
-					}
-					_ = json.NewEncoder(w).Encode(run)
-				case r.URL.Path == "/repositories/1001":
-					_ = json.NewEncoder(w).Encode(ghRepo{ID: 1001, FullName: "acme/widgets", DefaultBranch: "main"})
-				case r.URL.Path == "/repositories/1001/pulls/7":
-					repo := &ghRunRepo{ID: 1001, FullName: "acme/widgets"}
-					_ = json.NewEncoder(w).Encode(ghPullRequest{Number: 7,
-						Head: ghPRRef{Ref: "agent/workspace/fix", Repo: repo}, Base: ghPRRef{Ref: "main", Repo: repo}})
-				case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/actions/runs/9/rerun":
-					rerunCalled.Store(true)
-					w.WriteHeader(http.StatusCreated)
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer srv.Close()
-
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace/fix"})
-			_, err := svc.CIRerun(context.Background(), CIRerunInput{
-				Identity: credservice.Identity{},
-				Repo:     "acme/widgets",
-				RunID:    9,
-			})
-			if tc.wantOK {
-				if err != nil || !rerunCalled.Load() {
-					t.Fatalf("expected rerun to succeed; err=%v rerun=%v", err, rerunCalled.Load())
-				}
-				return
-			}
-			if !errors.Is(err, credservice.ErrAccessDenied) {
-				t.Fatalf("CIRerun err = %v, want ErrAccessDenied", err)
-			}
-			if rerunCalled.Load() {
-				t.Fatalf("POST /rerun must not be called for %s", tc.name)
-			}
-		})
-	}
 }
 
 // Regression test for issue_set_state and issue_comment refusing pull request numbers.
@@ -696,8 +421,7 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 	defer srv.Close()
 
 	svc, _ := newTestService(t, srv, nil,
-		[2]string{"github:issue", "acme/widgets"},
-		[2]string{"github:comment", "acme/widgets"},
+		[2]string{"github:issues:write", "acme/widgets"},
 	)
 
 	if _, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
@@ -749,37 +473,28 @@ func TestPRMergeGuards(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, freshBase, freshSHA, expected string
-		queue, ownedGrant                   bool
+		queue, prWrite, contentsWrite       bool
 		wantErr                             error
 		wantReads                           int32
 	}{
-		{name: "missing reviewed SHA", ownedGrant: true, wantErr: ErrInvalidInput},
-		{name: "merge grant does not confer ownership", expected: sha1, wantErr: credservice.ErrAccessDenied},
-		{name: "base retargeted", freshBase: "release", freshSHA: sha1, expected: sha1, ownedGrant: true, wantErr: errOwnedPRDenied, wantReads: 2},
-		{name: "head moved", freshBase: "main", freshSHA: sha2, expected: sha1, ownedGrant: true, wantErr: errStaleHead, wantReads: 2},
-		{name: "merge queue", freshBase: "main", freshSHA: sha1, expected: sha1, queue: true, ownedGrant: true, wantErr: errMergeQueue, wantReads: 2},
-		{name: "guarded merge", freshBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), ownedGrant: true, wantReads: 2},
+		{name: "missing reviewed SHA", prWrite: true, contentsWrite: true, wantErr: ErrInvalidInput},
+		{name: "contents write alone is insufficient", expected: sha1, contentsWrite: true, wantErr: credservice.ErrAccessDenied},
+		{name: "pull-requests write alone is insufficient", freshBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
+		{name: "base retargeted outside contents grant", freshBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
+		{name: "head moved", freshBase: "main", freshSHA: sha2, expected: sha1, prWrite: true, contentsWrite: true, wantErr: errStaleHead, wantReads: 1},
+		{name: "merge queue", freshBase: "main", freshSHA: sha1, expected: sha1, queue: true, prWrite: true, contentsWrite: true, wantErr: errMergeQueue, wantReads: 1},
+		{name: "guarded merge on any head branch", freshBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), prWrite: true, contentsWrite: true, wantReads: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
 				return 1001, nil
 			}))
 			id := enrollGitHub(t, mgr)
-			head := id.BranchPrefix().String() + "fix"
+			head := "external-contributor-branch"
 			var reads, writes atomic.Int32
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
-				case "GET /repositories/1001":
-					_ = json.NewEncoder(w).Encode(ghRepo{ID: 1001, FullName: "acme/widgets", DefaultBranch: "main"})
-				case "GET /repositories/1001/pulls/42":
-					reads.Add(1)
-					ref := map[string]any{"id": 1001, "full_name": "acme/widgets"}
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"number": 42, "state": "open",
-						"head": map[string]any{"ref": head, "sha": sha1, "repo": ref},
-						"base": map[string]any{"ref": "main", "repo": ref},
-					})
 				case "POST /graphql":
 					reads.Add(1)
 					_ = json.NewEncoder(w).Encode(graphMergeResponse(42, 1001, head, tc.freshBase, tc.freshSHA, tc.queue))
@@ -799,11 +514,16 @@ func TestPRMergeGuards(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			pairs := [][2]string{{"github:merge", "acme/widgets@main"}}
-			if tc.ownedGrant {
-				pairs = append(pairs, [2]string{"github:pr", "acme/widgets@" + head})
+			var pairs [][2]string
+			if tc.prWrite {
+				pairs = append(pairs, [2]string{"github:pull-requests:write", "acme/widgets"})
 			}
-			grantLive(t, mgr, id, pairs...)
+			if tc.contentsWrite {
+				pairs = append(pairs, [2]string{"github:contents:write", "acme/widgets@main"})
+			}
+			if len(pairs) > 0 {
+				grantLive(t, mgr, id, pairs...)
+			}
 			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 			res, err := svc.PRMerge(context.Background(), PRMergeInput{Identity: id, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: tc.expected})
 			if !errors.Is(err, tc.wantErr) || reads.Load() != tc.wantReads {
@@ -816,12 +536,9 @@ func TestPRMergeGuards(t *testing.T) {
 	}
 }
 
-// Regression test for pr_edit and pr_comment revalidating current PR base from GitHub
-// (not creation-time metadata) and ensuring pr_edit never sends a base field.
-func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
+func TestPRWriteTools_CoverAnyPRAndNeverEditBase(t *testing.T) {
 	var (
 		mu          sync.Mutex
-		currentBase = "main"
 		patchBodies []string
 		commentSent bool
 	)
@@ -842,7 +559,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/workspace/fix",
+					"ref":  "feature/external",
 					"sha":  "1111111111111111111111111111111111111111",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -853,20 +570,17 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/pulls/100":
-			mu.Lock()
-			base := currentBase
-			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 100,
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/workspace/fix",
+					"ref":  "someone-else/branch",
 					"sha":  "1111111111111111111111111111111111111111",
-					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+					"repo": map[string]any{"id": 9999, "full_name": "fork/widgets"},
 				},
 				"base": map[string]any{
-					"ref":  base,
+					"ref":  "release",
 					"sha":  "2222222222222222222222222222222222222222",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -896,17 +610,16 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc, _ := newTestService(t, srv, nil, [2]string{"github:pr", "acme/widgets"})
+	svc, _ := newTestService(t, srv, nil, [2]string{"github:pull-requests:write", "acme/widgets"})
 	if _, err := svc.PRCreate(context.Background(), PRCreateInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Title:    "Initial",
-		Head:     "agent/workspace/fix",
+		Head:     "feature/external",
 	}); err != nil {
 		t.Fatalf("PRCreate: %v", err)
 	}
 
-	// While base is still main, pr_edit succeeds and sends no "base" field.
 	title := "Updated"
 	if _, err := svc.PREdit(context.Background(), PREditInput{
 		Identity: credservice.Identity{},
@@ -914,37 +627,19 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 		Number:   100,
 		Title:    &title,
 	}); err != nil {
-		t.Fatalf("PREdit on default base: %v", err)
-	}
-	mu.Lock()
-	if len(patchBodies) != 1 || strings.Contains(patchBodies[0], `"base"`) {
-		t.Fatalf("unexpected PATCH bodies: %v", patchBodies)
-	}
-	// Collaborator retargets PR #100 away from main to release on GitHub.
-	currentBase = "release"
-	patchBodies = nil
-	commentSent = false
-	mu.Unlock()
-
-	if _, err := svc.PREdit(context.Background(), PREditInput{
-		Identity: credservice.Identity{},
-		Repo:     "acme/widgets",
-		Number:   100,
-		Title:    &title,
-	}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("PREdit after retarget: err = %v, want ErrPolicyDenied", err)
+		t.Fatalf("PREdit: %v", err)
 	}
 	if _, err := svc.PRComment(context.Background(), PRCommentInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Number:   100,
-		Body:     "comment after retarget",
-	}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("PRComment after retarget: err = %v, want ErrPolicyDenied", err)
+		Body:     "looks good",
+	}); err != nil {
+		t.Fatalf("PRComment: %v", err)
 	}
 	mu.Lock()
-	if len(patchBodies) != 0 || commentSent {
-		t.Fatalf("retargeted PR must not be mutated: patches=%v commentSent=%v", patchBodies, commentSent)
+	if len(patchBodies) != 1 || strings.Contains(patchBodies[0], `"base"`) || !commentSent {
+		t.Fatalf("unexpected PATCH/comment state: patches=%v commentSent=%v", patchBodies, commentSent)
 	}
 	mu.Unlock()
 }
@@ -973,7 +668,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:pr", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:pull-requests:write", "acme/widgets"})
 		_, err := svc.PRCreate(context.Background(), PRCreateInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1008,7 +703,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:issue", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:issues:write", "acme/widgets"})
 		_, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1043,7 +738,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:comment", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:issues:write", "acme/widgets"})
 		_, err := svc.IssueComment(context.Background(), IssueCommentInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1078,7 +773,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:issues:read", "acme/widgets"})
 		_, err := svc.IssueView(context.Background(), IssueViewInput{
 			Identity:        credservice.Identity{},
 			Repo:            "acme/widgets",
@@ -1111,7 +806,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer apiSrv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, apiSrv, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, apiSrv, nil, [2]string{"github:actions:read", "acme/widgets"})
 		_, err := svc.CILog(context.Background(), CILogInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1122,51 +817,6 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		}
 		if blobCalled.Load() {
 			t.Fatalf("redirect target contacted after grant was revoked")
-		}
-	})
-
-	t.Run("ci_rerun stops before POST when revoked during tag lookup", func(t *testing.T) {
-		const sha = "0123456789012345678901234567890123456789"
-		var (
-			auth        *stubAuth
-			rerunCalled atomic.Bool
-		)
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/55":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"id":              55,
-					"event":           "push",
-					"head_branch":     "agent/workspace/fix",
-					"head_sha":        sha,
-					"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
-					"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
-				})
-			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/git/ref/tags/agent/workspace/fix":
-				auth.revoke()
-				w.WriteHeader(http.StatusNotFound)
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rerun"):
-				rerunCalled.Store(true)
-				w.WriteHeader(http.StatusCreated)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer srv.Close()
-
-		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets"})
-		_, err := svc.CIRerun(context.Background(), CIRerunInput{
-			Identity: credservice.Identity{},
-			Repo:     "acme/widgets",
-			RunID:    55,
-		})
-		if !errors.Is(err, credservice.ErrAccessDenied) {
-			t.Fatalf("CIRerun err = %v, want ErrAccessDenied", err)
-		}
-		if rerunCalled.Load() {
-			t.Fatalf("POST /rerun called after grant was revoked")
 		}
 	})
 
@@ -1181,7 +831,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:issues:read", "acme/widgets"})
 		go func() {
 			<-started
 			auth.revoke()

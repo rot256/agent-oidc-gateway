@@ -19,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -58,7 +59,7 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*api.CILogResult, e
 	}
 	const tool = "ci_log"
 	ctx = context.WithValue(ctx, toolRepositoryKey{}, new(int64))
-	pair := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}}
+	pair := grants.Pair{Permission: githubpolicy.PermActionsRead, Target: grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}}
 	auth, err := s.authorizePair(ctx, in.Identity, tool, pair)
 	if err != nil {
 		return nil, err
@@ -313,7 +314,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 	}
 	const tool = "ci_log"
 	ctx = context.WithValue(ctx, toolRepositoryKey{}, new(int64))
-	r, err := s.authorizeRepositoryRead(ctx, in.Identity, tool, in.Repo, 0)
+	r, err := s.authorizeRepositoryRead(ctx, in.Identity, githubpolicy.PermActionsRead, tool, in.Repo, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +322,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		return nil, err
 	}
 	pair := grants.Pair{
-		Permission: "github:read",
+		Permission: githubpolicy.PermActionsRead,
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: r.owner, Repo: r.repo},
 	}
 

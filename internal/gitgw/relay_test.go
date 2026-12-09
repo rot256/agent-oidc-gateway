@@ -108,22 +108,22 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 			{
 				name:       "branch_delete",
 				args:       []string{"push", e.url(), ":" + ownRef},
-				wantSubstr: "(gateway: branch deletion is not allowed)",
+				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@agent/alice/feature delete",
 			},
 			{
 				name:       "tag_push",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/tags/v2.0.0"},
-				wantSubstr: "(gateway: pushing tags is not allowed)",
+				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@tag:v2.0.0",
 			},
 			{
 				name:       "tag_update",
 				args:       []string{"push", "--force", e.url(), e.mainOID + ":refs/tags/v1.0.0"},
-				wantSubstr: "(gateway: updating existing tags is not allowed)",
+				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@tag:v1.0.0 update",
 			},
 			{
 				name:       "foreign_agent_prefix",
 				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob/x"},
-				wantSubstr: "(gateway: ref \"refs/heads/agent/bob/x\" is outside allowed prefix",
+				wantSubstr: "(gateway: access denied: missing github:contents:write test-owner/test-repo@agent/bob/x",
 			},
 			{
 				name:       "notes_namespace",
@@ -279,7 +279,7 @@ func TestRelaySeededUpstreamChurn(t *testing.T) {
 		// Invariant 3: refused push keeps its reason and leaves upstream unchanged.
 		before := refsOf(t, e.upRepo)
 		out, err := concGit(e.local, env, "push", e.url(), ":"+ownBase)
-		if err == nil || !strings.Contains(out, "(gateway: branch deletion is not allowed)") {
+		if err == nil || !strings.Contains(out, "missing github:contents:write test-owner/test-repo@"+strings.TrimPrefix(ownBase, "refs/heads/")+" delete") {
 			t.Fatalf("step %d delete push unexpected result: err=%v\n%s", step, err, out)
 		}
 		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(before) {
@@ -322,7 +322,7 @@ func TestRefusalDrainSlowPackNoTimeout(t *testing.T) {
 	if elapsed < 2200*time.Millisecond {
 		t.Fatalf("push finished too early (%v), expected > 2.2s delay before pack", elapsed)
 	}
-	if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "(gateway: pushing tags is not allowed)") {
+	if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "missing github:contents:write test-owner/test-repo@tag:v-slow-pack") {
 		t.Fatalf("slow refused push lost clean [remote rejected] output:\n%s", out)
 	}
 	if got := len(e.upstreamPushLog()); got != beforeLog {
@@ -421,7 +421,7 @@ func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 
 			// Audit entry must already be logged before the stalled client's stream drains.
 			preDrainRecs := parseGitOpLogs(t, e.logBuf.String())
-			if len(preDrainRecs) != 1 || preDrainRecs[0].Result != "rejected" || preDrainRecs[0].Reason != "tag_denied" || preDrainRecs[0].ExitStatus != 0 {
+			if len(preDrainRecs) != 1 || preDrainRecs[0].Result != "denied" || preDrainRecs[0].Reason != "tag_denied" || preDrainRecs[0].ExitStatus != 0 {
 				t.Fatalf("expected refused push logged before drain finished, got %+v", preDrainRecs)
 			}
 
@@ -535,7 +535,7 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 						}
 					case frameStderr:
 						errBuf.Write(payload)
-						if !tc.reportStatus && bytes.Contains(errBuf.Bytes(), []byte("pushing tags is not allowed")) {
+						if !tc.reportStatus && bytes.Contains(errBuf.Bytes(), []byte("missing github:contents:write")) {
 							replyOnce.Do(func() { close(replySeen) })
 						}
 					}
@@ -577,8 +577,8 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 			}
 
 			g := collectPushAuditGroup(t, e.logBuf.String())
-			if g.Main.Result != "rejected" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != tc.wantExitStatus {
-				t.Fatalf("pre-drain audit main = %+v, want rejected/tag_denied/exit=%d", g.Main, tc.wantExitStatus)
+			if g.Main.Result != "denied" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != tc.wantExitStatus {
+				t.Fatalf("pre-drain audit main = %+v, want denied/tag_denied/exit=%d", g.Main, tc.wantExitStatus)
 			}
 			if g.Main.RefCount != tc.refCount || g.Main.Chunks != tc.wantChunks {
 				t.Fatalf("pre-drain audit counts = ref_count:%d chunks:%d, want %d/%d", g.Main.RefCount, g.Main.Chunks, tc.refCount, tc.wantChunks)
@@ -730,8 +730,8 @@ func TestRefusedPushLogsBeforeStderrWait(t *testing.T) {
 	}
 
 	g := collectPushAuditGroup(t, e.logBuf.String())
-	if g.Main.Result != "rejected" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != 0 {
-		t.Fatalf("pre-stderr-wait audit = %+v, want rejected/tag_denied/exit=0", g.Main)
+	if g.Main.Result != "denied" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != 0 {
+		t.Fatalf("pre-stderr-wait audit = %+v, want denied/tag_denied/exit=0", g.Main)
 	}
 
 	// Unblock stderr and finish stdin cleanly; HandleExec must exit with no duplicate logs.

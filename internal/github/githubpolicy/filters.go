@@ -24,8 +24,13 @@ func ValidateBranchName(owner, repo, branch string) error {
 	if branch == "" || strings.ContainsAny(branch, ":@#?%\\") {
 		return fmt.Errorf("invalid branch name %q", branch)
 	}
-	t, err := ParseRepoTarget(owner + "/" + repo + "@" + branch)
-	if err != nil || t.Kind != grantval.TargetRepoBranch {
+	if len(owner)+1+len(repo)+1+len(branch) > grantval.MaxTargetLength {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	if _, err := ParseRepoTarget(owner + "/" + repo); err != nil {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	if err := validateBranch(branch); err != nil {
 		return fmt.Errorf("invalid branch name %q", branch)
 	}
 	return nil

@@ -65,10 +65,12 @@ var (
 	ErrClosed        = errors.New("credential service closed")
 )
 
-// MissingGrantError reports that a session lacks a live grant covering Pair.
+// MissingGrantError reports that a session lacks a live grant covering Pair
+// (and optionally additional Pairs when a multi-ref operation fails).
 // It unwraps to ErrAccessDenied.
 type MissingGrantError struct {
-	Pair grants.Pair
+	Pair  grants.Pair
+	Pairs []grants.Pair
 }
 
 func (e *MissingGrantError) Error() string {
@@ -77,6 +79,17 @@ func (e *MissingGrantError) Error() string {
 
 func (e *MissingGrantError) Unwrap() error {
 	return ErrAccessDenied
+}
+
+// MissingPairs returns all missing pairs recorded on e.
+func (e *MissingGrantError) MissingPairs() []grants.Pair {
+	if e == nil {
+		return nil
+	}
+	if len(e.Pairs) > 0 {
+		return e.Pairs
+	}
+	return []grants.Pair{e.Pair}
 }
 
 // Service is the in-process credential-service boundary consumed by the owner
@@ -285,6 +298,10 @@ type ApprovePairView struct {
 	RemainingRedemptions *int
 	OutsideAgentPrefix   bool
 	DefaultBranch        bool
+	DefaultBranchName    string
+	BranchOwner          string
+	AllowDelete          bool
+	AllowUpdate          bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

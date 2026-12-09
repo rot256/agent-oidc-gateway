@@ -152,25 +152,17 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 		return nil, 0, ErrInvalidInput
 	}
 
-	tool, item := "issue_list", "issue"
+	tool, item, perm := "issue_list", "issue", githubpolicy.PermIssuesRead
 	if pr {
-		tool, item = "pr_list", "pullRequest"
+		tool, item, perm = "pr_list", "pullRequest", githubpolicy.PermPullRequestsRead
 	}
 
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}
-	auth, err := s.authorizeForTool(ctx, identity, grants.Pair{Permission: "github:read", Target: target})
-	scopeHead := ""
-	if errors.Is(err, credservice.ErrAccessDenied) && f.head != "" {
-		target.Kind, target.Branch = grants.TargetRepoBranch, f.head
-		auth, err = s.authorizePair(ctx, identity, tool, grants.Pair{Permission: "github:read", Target: target})
-		scopeHead = f.head
-	}
+	auth, err := s.authorizePair(ctx, identity, tool, grants.Pair{Permission: perm, Target: target})
 	if err != nil {
-		if scopeHead == "" {
-			s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
-		}
 		return nil, 0, err
 	}
+	scopeHead := ""
 
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
 		return nil, 0, err

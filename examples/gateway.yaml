@@ -120,29 +120,34 @@ age_identity: |
 credential_groups:
   aws-read:
     - "aws:assume example-role"
-  # Blanket repo-wide read access. SSH fetch relays directly to GitHub.
+  # Blanket repo-wide read access across contents, pull requests, issues, and actions.
+  # SSH fetch relays directly to GitHub.
   github-read-all:
     - "github:read *"
-  # A repo-wide rule like "github:write acme/*" covers only the repo target and
-  # branches inside the requesting agent's own agent/<name>/ prefix; it never
-  # authorizes other agents' prefixes or branches outside agent/<name>/.
+  # Agent write, PR, issue, Actions rerun, and commit-signing rules.
+  # {agent} expands to the requesting agent's bare allocated name.
+  # github:contents:write also allows changing workflow files over git because
+  # pushes use the owner's SSH key; use a GitHub push ruleset ("Restrict file
+  # paths") if you want to restrict .github/workflows/.
   github-agent:
-    - "github:write acme/*"
-    - "github:pr acme/*"
-    - "github:comment acme/*"
-    - "github:issue acme/*"
-    - "github:ci-rerun acme/*"
+    - "github:contents:write acme/*@agent/{agent}/*"
+    - "github:pull-requests:write acme/*"
+    - "github:issues:write acme/*"
+    - "github:actions:write acme/*"
     - "sign:commit"
-  # Optional separate group for pushing to non-agent branches.
-  # Branch patterns after "@" are case-sensitive (exact name or "*" wildcard).
-  # Agents must still request the exact branch (github:write=OWNER/REPO@BRANCH),
-  # and branches under agent/ outside an agent's own prefix are always refused.
+  # Optional separate group for pushing to other branches, deleting refs, or
+  # pushing tags. Branch and tag patterns after "@" are case-sensitive (exact
+  # name or trailing "*" wildcard). Add "delete" to permit ref deletions and
+  # "update" on @tag: rules to permit overwriting existing tags.
   # github-branches:
-  #   - "github:write acme/widgets@main"
-  #   - "github:write acme/*@release/*"
-  # Separate approval group for merging pull requests in acme/*.
+  #   - "github:contents:write acme/*@*"
+  #   - "github:contents:write acme/*@agent/{agent}/* delete"
+  #   - "github:contents:write acme/*@tag:v*"
+  # Separate approval group for merging pull requests into main on acme/*
+  # (merging requires github:pull-requests:write plus github:contents:write on
+  # the target base branch).
   github-merge:
-    - "github:merge acme/*"
+    - "github:contents:write acme/*@main"
   # SSH bastion exec access to box1 as account "agent" (SFTP is not supported).
   boxes:
     - "ssh:box1:agent"

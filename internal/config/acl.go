@@ -189,13 +189,20 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 	}
 	fields := strings.Fields(raw)
-	if len(fields) == 0 || len(fields) > 2 {
+	if len(fields) == 0 {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
 	}
 	perm := fields[0]
 	var target string
-	if len(fields) == 2 {
+	var opts []string
+	if len(fields) >= 2 {
 		target = fields[1]
+	}
+	if len(fields) >= 3 {
+		opts = fields[2:]
+	}
+	if !strings.HasPrefix(perm, githubpolicy.PermissionPrefix) && len(fields) > 2 {
+		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
 	}
 
 	if _, bad := forbiddenRulePerms[perm]; bad {
@@ -216,7 +223,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
 	case strings.HasPrefix(perm, githubpolicy.PermissionPrefix):
-		ruleTarget, rr, err := githubpolicy.ParseRule(perm, target)
+		ruleTarget, rr, err := githubpolicy.ParseRule(perm, target, opts)
 		if err != nil {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
@@ -283,15 +290,7 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 		return pair.Permission == sshpolicy.PermSignCommit
 
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
-		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch {
-			if terms.BranchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
-				return false
-			}
-			if !r.RepoRule.HasBranch && !terms.BranchPrefix.OwnsBranch(pair.Target.Branch) {
-				return false
-			}
-		}
-		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
+		return r.RepoRule.MatchesRepo(r.Permission, terms.agentName(), pair)
 
 	case r.Permission == secretpolicy.PermTokenRaw:
 		return pair.Permission == r.Permission && pair.Target.Kind == grants.TargetRawSecret && pair.Target.Secret == r.Target
@@ -462,10 +461,25 @@ func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
 // ApprovalPair holds the request-specific terms used by access paths.
 // MaxRedemptions is zero for an unlimited raw grant, or for non-raw pairs.
 // BranchPrefix is the requesting identity's agent/<name>/ prefix, if known.
+// AgentName is the requesting identity's bare allocated name used to expand
+// `{agent}` in GitHub credential group rules.
 type ApprovalPair struct {
 	Pair           grants.Pair
 	MaxRedemptions int
 	BranchPrefix   agentpki.BranchPrefix
+	AgentName      string
+}
+
+func (a ApprovalPair) agentName() string {
+	if a.AgentName != "" {
+		return a.AgentName
+	}
+	if !a.BranchPrefix.IsZero() {
+		if rest, ok := strings.CutPrefix(a.BranchPrefix.String(), "agent/"); ok {
+			return strings.TrimSuffix(rest, "/")
+		}
+	}
+	return ""
 }
 
 func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalPair) bool {

@@ -46,7 +46,7 @@ func newTimingManager(t *testing.T, cfg *config.Config, opts ...ManagerOption) *
 
 func timingPair(t *testing.T) grants.Pair {
 	t.Helper()
-	p, err := grants.ParsePair("github:read", "example/test-repo", nil)
+	p, err := grants.ParsePair("github:contents:read", "example/test-repo", nil)
 	if err != nil {
 		t.Fatalf("ParsePair: %v", err)
 	}
@@ -57,7 +57,7 @@ func timingRequest(t *testing.T, mgr *Manager, identity Identity, lifetime strin
 	t.Helper()
 	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:read", Target: "example/test-repo"}},
+		Pairs:    []PairInput{{Permission: "github:contents:read", Target: "example/test-repo"}},
 		Lifetime: lifetime,
 		Refresh:  refresh,
 	})

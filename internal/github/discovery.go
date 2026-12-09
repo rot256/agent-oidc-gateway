@@ -11,10 +11,11 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credservice.Identity, tool, repo string, number int) (*viewReader, error) {
+func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credservice.Identity, perm, tool, repo string, number int) (*viewReader, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -23,10 +24,7 @@ func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credserv
 		return nil, err
 	}
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: name}
-	if number != 0 {
-		target.Kind, target.PR = grants.TargetRepoPR, number
-	}
-	auth, err := s.authorizePair(ctx, identity, tool, grants.Pair{Permission: "github:read", Target: target})
+	auth, err := s.authorizePair(ctx, identity, tool, grants.Pair{Permission: perm, Target: target})
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +35,7 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 	if !validNumber(in.Number) {
 		return nil, ErrInvalidInput
 	}
-	r, err := s.authorizeRepositoryRead(ctx, identity, "pr_diff", in.Repo, in.Number)
+	r, err := s.authorizeRepositoryRead(ctx, identity, githubpolicy.PermPullRequestsRead, "pr_diff", in.Repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +113,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 			return nil, ErrInvalidInput
 		}
 	}
-	r, err := s.authorizeRepositoryRead(ctx, identity, "repo_view", in.Repo, 0)
+	r, err := s.authorizeRepositoryRead(ctx, identity, githubpolicy.PermContentsRead, "repo_view", in.Repo, 0)
 	if err != nil {
 		return nil, err
 	}

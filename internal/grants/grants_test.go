@@ -1,8 +1,11 @@
 package grants
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 func testCatalog() *Catalog {
@@ -25,8 +28,18 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 		want   string
 	}{
 		{"github:read", "Acme/Infra", "github:read acme/infra"},
-		{"github:write", "acme/infra@agent/7f3a/fix-backup", "github:write acme/infra@agent/7f3a/fix-backup"},
-		{"github:merge", "acme/infra#41", "github:merge acme/infra#41"},
+		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
+		{"github:contents:write", "acme/infra@agent/7f3a/fix-backup", "github:contents:write acme/infra@agent/7f3a/fix-backup"},
+		{"github:contents:write", "acme/infra@agent/7f3a/*", "github:contents:write acme/infra@agent/7f3a/*"},
+		{"github:contents:write", "acme/infra@agent/7f3a/* delete", "github:contents:write acme/infra@agent/7f3a/* delete"},
+		{"github:contents:write", "acme/infra@tag:v*", "github:contents:write acme/infra@tag:v*"},
+		{"github:contents:write", "acme/infra@tag:v* update delete", "github:contents:write acme/infra@tag:v* delete update"},
+		{"github:pull-requests:read", "Acme/Infra", "github:pull-requests:read acme/infra"},
+		{"github:pull-requests:write", "Acme/Infra", "github:pull-requests:write acme/infra"},
+		{"github:issues:read", "Acme/Infra", "github:issues:read acme/infra"},
+		{"github:issues:write", "Acme/Infra", "github:issues:write acme/infra"},
+		{"github:actions:read", "Acme/Infra", "github:actions:read acme/infra"},
+		{"github:actions:write", "Acme/Infra", "github:actions:write acme/infra"},
 		{"sign:commit", "", "sign:commit"},
 		{"ssh:box1:agent", "box1", "ssh:box1:agent box1"},
 		{"ssh:box1:agent:exec", "box1", "ssh:box1:agent:exec box1"},
@@ -65,17 +78,33 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"github:read", "acme/infra/extra"},
 		{"github:read", "acme/.."},
 		{"github:read", "acme/infra.git"},
-		{"github:write", "acme/infra@bad..branch"},
-		{"github:write", "acme/infra@/leading"},
-		{"github:write", "acme/infra@bad.lock"},
-		{"github:write", "acme/infra@-x"},
-		{"github:write", "acme/infra@--force"},
-		{"github:write", "acme/infra@HEAD"},
-		{"github:write", "acme/infra@refs/heads/main"},
-		{"github:merge", "acme/infra#0"},
-		{"github:merge", "acme/infra#01"},
-		{"github:merge", "acme/infra#abc"},
-		{"github:merge", "acme/infra@main#12"},
+		{"github:read", "acme/infra@main"},
+		{"github:contents:read", "acme/infra@main"},
+		{"github:pull-requests:write", "acme/infra#41"},
+		{"github:pull-requests:write", "acme/infra@main"},
+		{"github:issues:write", "acme/infra#41"},
+		{"github:actions:write", "acme/infra@main"},
+		{"github:contents:write", "acme/infra@bad..branch"},
+		{"github:contents:write", "acme/infra@/leading"},
+		{"github:contents:write", "acme/infra@bad.lock"},
+		{"github:contents:write", "acme/infra@-x"},
+		{"github:contents:write", "acme/infra@--force"},
+		{"github:contents:write", "acme/infra@HEAD"},
+		{"github:contents:write", "acme/infra@refs/heads/main"},
+		{"github:contents:write", "acme/infra@*a"},
+		{"github:contents:write", "acme/infra@a*b"},
+		{"github:contents:write", "acme/infra@main update"},
+		{"github:contents:write", "acme/infra@main force"},
+		{"github:contents:write", "acme/infra@tag:"},
+		{"github:contents:write", "acme/infra@tag:v* force"},
+		{"github:contents:write", "acme/infra#41"},
+		{"github:write", "acme/infra"},
+		{"github:pr", "acme/infra"},
+		{"github:merge", "acme/infra"},
+		{"github:comment", "acme/infra"},
+		{"github:issue", "acme/infra"},
+		{"github:ci-rerun", "acme/infra"},
+		{"github:workflows:write", "acme/infra"},
 		{"sign:commit", "acme/infra"},
 		{"ssh:box1:agent", "otherbox"},
 		{"ssh:box1:root", "box1"},
@@ -94,15 +123,70 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 	}
 }
 
-func TestSubtractHeldAndCovers(t *testing.T) {
-	repoWrite, _ := ParsePair("github:write", "acme/infra", nil)
-	branchWrite, _ := ParsePair("github:write", "acme/infra@agent/abc/work", nil)
-	prMerge, _ := ParsePair("github:merge", "acme/infra#41", nil)
-	repoRead, _ := ParsePair("github:read", "acme/infra", nil)
+func TestParsePair_RemovedPermissionsAndOptionsReturnTypedErrors(t *testing.T) {
+	for _, perm := range []string{
+		"github:write", "github:pr", "github:comment", "github:merge",
+		"github:ci-rerun", "github:issue", "github:workflows:write", "github:workflows",
+	} {
+		_, err := ParsePair(perm, "acme/infra", nil)
+		var rem *githubpolicy.RemovedPermissionError
+		if !errors.As(err, &rem) {
+			t.Errorf("ParsePair(%q) err = %v, want RemovedPermissionError", perm, err)
+		}
+	}
+	_, err := ParsePair("github:contents:write", "acme/infra@main force", nil)
+	var remOpt *githubpolicy.RemovedRuleOptionError
+	if !errors.As(err, &remOpt) {
+		t.Errorf("ParsePair(force) err = %v, want RemovedRuleOptionError", err)
+	}
+}
 
-	missing := SubtractHeld([]Pair{branchWrite, prMerge, repoRead}, []Pair{repoWrite})
-	if len(missing) != 2 || missing[0] != prMerge || missing[1] != repoRead {
-		t.Fatalf("SubtractHeld = %v, want [%v, %v]", missing, prMerge, repoRead)
+func TestSubtractHeldAndCovers(t *testing.T) {
+	patternWrite, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/* delete", nil)
+	branchWrite, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/work", nil)
+	branchDel, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/work delete", nil)
+	otherBranch, _ := ParsePair("github:contents:write", "acme/infra@main", nil)
+	tagWrite, _ := ParsePair("github:contents:write", "acme/infra@tag:v1", nil)
+	contentsRead, _ := ParsePair("github:contents:read", "acme/infra", nil)
+	prRead, _ := ParsePair("github:pull-requests:read", "acme/infra", nil)
+	prWrite, _ := ParsePair("github:pull-requests:write", "acme/infra", nil)
+
+	// Pattern covers exact branch and delete, and write implies contents:read,
+	// but does not cover unrelated branches, tags, or PR read/write.
+	missing := SubtractHeld(
+		[]Pair{branchWrite, branchDel, contentsRead, otherBranch, tagWrite, prRead, prWrite},
+		[]Pair{patternWrite},
+	)
+	want := []Pair{otherBranch, tagWrite, prRead, prWrite}
+	if len(missing) != len(want) {
+		t.Fatalf("SubtractHeld = %v, want %v", missing, want)
+	}
+	for i := range want {
+		if missing[i] != want[i] {
+			t.Fatalf("SubtractHeld[%d] = %v, want %v", i, missing[i], want[i])
+		}
+	}
+
+	// PR write covers PR read, not vice versa.
+	if !Covers(prWrite, prRead) {
+		t.Fatal("expected github:pull-requests:write to cover github:pull-requests:read")
+	}
+	if Covers(prRead, prWrite) {
+		t.Fatal("github:pull-requests:read must not cover github:pull-requests:write")
+	}
+
+	// Tag grant covers tag, contents:read, and options only when held.
+	tagPattern, _ := ParsePair("github:contents:write", "acme/infra@tag:v* update", nil)
+	tagUpdate, _ := ParsePair("github:contents:write", "acme/infra@tag:v1 update", nil)
+	tagDelete, _ := ParsePair("github:contents:write", "acme/infra@tag:v1 delete", nil)
+	if !Covers(tagPattern, tagWrite) || !Covers(tagPattern, tagUpdate) || !Covers(tagPattern, contentsRead) {
+		t.Fatal("tagPattern should cover exact tag, tag update, and contents:read")
+	}
+	if Covers(tagPattern, tagDelete) {
+		t.Fatal("tagPattern without delete must not cover tag delete")
+	}
+	if Covers(tagPattern, branchWrite) {
+		t.Fatal("tag grant must not cover branch write")
 	}
 }
 
@@ -112,19 +196,19 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 		perm   string
 		target string
 	}{
-		{"RLO U+202E in branch", "github:merge", "acme/infra@agent/\u202etxet"},
-		{"LRI U+2066 in branch", "github:write", "acme/infra@feat/\u2066abc"},
-		{"ZWSP U+200B in branch", "github:merge", "acme/infra@ma\u200bin"},
-		{"BOM U+FEFF in branch", "github:merge", "acme/infra@\ufeffmain"},
-		{"soft hyphen U+00AD in branch", "github:merge", "acme/infra@ma\u00adin"},
-		{"C1 control U+0085 in branch", "github:merge", "acme/infra@ma\u0085in"},
-		{"NBSP U+00A0 in branch", "github:merge", "acme/infra@main\u00a0extra"},
-		{"invalid UTF-8 in branch", "github:merge", "acme/infra@main\xff"},
+		{"RLO U+202E in branch", "github:contents:write", "acme/infra@agent/\u202etxet"},
+		{"LRI U+2066 in branch", "github:contents:write", "acme/infra@feat/\u2066abc"},
+		{"ZWSP U+200B in branch", "github:contents:write", "acme/infra@ma\u200bin"},
+		{"BOM U+FEFF in branch", "github:contents:write", "acme/infra@\ufeffmain"},
+		{"soft hyphen U+00AD in branch", "github:contents:write", "acme/infra@ma\u00adin"},
+		{"C1 control U+0085 in branch", "github:contents:write", "acme/infra@ma\u0085in"},
+		{"NBSP U+00A0 in branch", "github:contents:write", "acme/infra@main\u00a0extra"},
+		{"invalid UTF-8 in branch", "github:contents:write", "acme/infra@main\xff"},
 		{"ZWSP in destination", "token:use", "https://api.open\u200bai.com"},
 		{"RLO in destination", "token:use", "https://\u202eapi.openai.com"},
 		{"C0 control in box", "ssh:box1:agent", "box1\x00"},
 		{"oversized destination", "token:use", "https://" + strings.Repeat("a", MaxTargetLength) + ".example"},
-		{"oversized branch", "github:write", "acme/infra@" + strings.Repeat("a", MaxTargetLength)},
+		{"oversized branch", "github:contents:write", "acme/infra@" + strings.Repeat("a", MaxTargetLength)},
 	}
 	for _, tc := range badTargets {
 		if p, err := ParsePair(tc.perm, tc.target, nil); err == nil {
@@ -133,7 +217,7 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 	}
 
 	// Normal printable Unicode letters in branch names remain valid.
-	if _, err := ParsePair("github:write", "acme/infra@feat/løsning", nil); err != nil {
+	if _, err := ParsePair("github:contents:write", "acme/infra@feat/løsning", nil); err != nil {
 		t.Errorf("valid UTF-8 branch rejected: %v", err)
 	}
 }

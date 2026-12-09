@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 func testPktLine(s string) string {
@@ -373,7 +373,6 @@ func FuzzParsePushCommands(f *testing.F) {
 }
 
 func TestEvaluatePushUpdates(t *testing.T) {
-	prefix := enrolled.BranchPrefix(t, "alice")
 	zero := strings.Repeat("0", 40)
 	oldOID := strings.Repeat("1", 40)
 	newOID := strings.Repeat("2", 40)
@@ -382,65 +381,64 @@ func TestEvaluatePushUpdates(t *testing.T) {
 		name       string
 		updates    []RefUpdate
 		wantOK     bool
+		wantRefs   []grants.Target
 		wantReason string
 		wantSubstr string
 	}{
 		{
-			name:    "own_prefix_create_allowed",
-			updates: []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
-			wantOK:  true,
+			name:     "own_prefix_create_allowed",
+			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "agent/alice/feat"}},
 		},
 		{
-			name:    "own_prefix_update_allowed",
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
-			wantOK:  true,
+			name:     "own_prefix_update_allowed",
+			updates:  []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "agent/alice/feat"}},
 		},
 		{
-			name:    "non_agent_branch_passes_stream_check_for_grant_check",
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/main"}},
-			wantOK:  true,
+			name:     "non_agent_branch_passes_for_grant_check",
+			updates:  []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/main"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "main"}},
 		},
 		{
-			name:       "foreign_agent_prefix_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/bob/feat"}},
-			wantOK:     false,
-			wantReason: "disallowed_ref",
-			wantSubstr: "outside allowed prefix",
+			name:     "foreign_agent_prefix_deferred_to_policy",
+			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/bob/feat"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "agent/bob/feat"}},
 		},
 		{
-			name:       "own_prefix_reserved_suffix_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/HEAD"}},
+			name:       "reserved_branch_head_refused",
+			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/HEAD"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
 			wantSubstr: "reserved branch name",
 		},
 		{
-			name:       "branch_delete_refused",
-			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice/feat"}},
-			wantOK:     false,
-			wantReason: "delete_denied",
-			wantSubstr: "branch deletion is not allowed",
+			name:     "branch_delete_produces_delete_target",
+			updates:  []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice/feat"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoBranch, Branch: "agent/alice/feat", AllowDelete: true}},
 		},
 		{
-			name:       "tag_create_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
-			wantOK:     false,
-			wantReason: "tag_denied",
-			wantSubstr: "pushing tags is not allowed",
+			name:     "tag_create_produces_tag_target",
+			updates:  []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "v1.0.0"}},
 		},
 		{
-			name:       "tag_update_refused",
-			updates:    []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
-			wantOK:     false,
-			wantReason: "tag_update_denied",
-			wantSubstr: "updating existing tags is not allowed",
+			name:     "tag_update_produces_update_tag_target",
+			updates:  []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "v1.0.0", AllowUpdate: true}},
 		},
 		{
-			name:       "tag_delete_refused",
-			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/tags/v1.0.0"}},
-			wantOK:     false,
-			wantReason: "delete_denied",
-			wantSubstr: "tag deletion is not allowed",
+			name:     "tag_delete_produces_delete_tag_target",
+			updates:  []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/tags/v1.0.0"}},
+			wantOK:   true,
+			wantRefs: []grants.Target{{Kind: grants.TargetRepoTag, Tag: "v1.0.0", AllowDelete: true}},
 		},
 		{
 			name:       "notes_namespace_refused",
@@ -457,36 +455,45 @@ func TestEvaluatePushUpdates(t *testing.T) {
 			wantSubstr: "not under refs/heads/ or refs/tags/",
 		},
 		{
-			name: "multi_ref_fails_when_second_ref_denied",
+			name: "multi_ref_fails_when_second_ref_invalid",
 			updates: []RefUpdate{
 				{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/ok"},
-				{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice/del"},
+				{OldOID: zero, NewOID: newOID, Ref: "refs/notes/commits"},
 			},
 			wantOK:     false,
-			wantReason: "delete_denied",
-			wantSubstr: "branch deletion is not allowed",
+			wantReason: "disallowed_ref",
+			wantSubstr: "not under refs/heads/ or refs/tags/",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, decisions, reason, ok := evaluatePushUpdates(tc.updates, prefix)
+			refs, decisions, reason, ok := evaluatePushUpdates(tc.updates)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v (reason=%q decisions=%+v)", ok, tc.wantOK, reason, decisions)
 			}
-			if !tc.wantOK {
-				if reason != tc.wantReason {
-					t.Fatalf("reason = %q, want %q", reason, tc.wantReason)
+			if tc.wantOK {
+				if len(refs) != len(tc.wantRefs) {
+					t.Fatalf("refs = %+v, want %+v", refs, tc.wantRefs)
 				}
-				found := false
-				for _, d := range decisions {
-					if !d.Allowed && strings.Contains(d.Message, tc.wantSubstr) {
-						found = true
+				for i := range tc.wantRefs {
+					if refs[i] != tc.wantRefs[i] {
+						t.Fatalf("refs[%d] = %+v, want %+v", i, refs[i], tc.wantRefs[i])
 					}
 				}
-				if !found {
-					t.Fatalf("decisions %+v missing message %q", decisions, tc.wantSubstr)
+				return
+			}
+			if reason != tc.wantReason {
+				t.Fatalf("reason = %q, want %q", reason, tc.wantReason)
+			}
+			found := false
+			for _, d := range decisions {
+				if !d.Allowed && strings.Contains(d.Message, tc.wantSubstr) {
+					found = true
 				}
+			}
+			if !found {
+				t.Fatalf("decisions %+v missing message %q", decisions, tc.wantSubstr)
 			}
 		})
 	}

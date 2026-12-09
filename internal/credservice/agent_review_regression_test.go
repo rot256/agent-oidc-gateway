@@ -27,7 +27,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
-const autoRequestBody = `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`
+const autoRequestBody = `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`
 
 type gatedBody struct {
 	*strings.Reader
@@ -158,7 +158,7 @@ func submitNeverPairs(t *testing.T, m *Manager, peer *http.Request, pairs []Pair
 }
 
 func autoBranchRead(i int) PairInput {
-	return PairInput{Permission: "github:read", Target: fmt.Sprintf("%s@branch-%d", concAutoRepo, i)}
+	return PairInput{Permission: "github:contents:write", Target: fmt.Sprintf("%s@branch-%d", concAutoRepo, i)}
 }
 
 func fillBranchGrants(t *testing.T, m *Manager, peer *http.Request, count int) {
@@ -260,8 +260,8 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 
 func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.CredentialGroups["auto-read"] = []string{"github:read private/*"}
-	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write private/*@*")
+	cfg.CredentialGroups["auto-read"] = []string{"github:contents:read private/*"}
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write private/*@*")
 	var output bytes.Buffer
 	log := auditlog.New(&output, 64)
 	m, err := newTestManager(t, cfg, log, WithGitHubRepoResolver(githubrepo.Resolve))
@@ -272,9 +272,9 @@ func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 	peer, owner := enrollTestPeer(t, m)
 	ctx := t.Context()
 	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"private/ordinary-target@ordinary-branch"}],"reason":"ordinary-review-note","defaults":{"lifetime":"37m12s"}}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"private/ordinary-target"}],"reason":"ordinary-review-note","defaults":{"lifetime":"37m12s"}}`), http.StatusOK)
 	r, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Reason: "ordinary-review-note", Lifetime: "42m13s", Pairs: []PairInput{
-		{Permission: "github:write", Target: "private/ordinary-target@ordinary-branch"},
+		{Permission: "github:contents:write", Target: "private/ordinary-target@ordinary-branch"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestAgentSlidingHeldRequiresRemainingTime(t *testing.T) {
 		peer, _ := enrollTestPeer(t, m)
 		send := func(lifetime string) RequestPairResult {
 			t.Helper()
-			body := fmt.Sprintf(`{"defaults":{"lifetime":%q,"refresh":true},"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`, lifetime)
+			body := fmt.Sprintf(`{"defaults":{"lifetime":%q,"refresh":true},"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`, lifetime)
 			return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK).Pairs[0]
 		}
 		first := send("1h")
@@ -336,7 +336,7 @@ func TestAgentMixedPairReleaseOnlyCancelsManualPairs(t *testing.T) {
 			m := newConcManager(t, concConfig(t))
 			peer, owner := enrollTestPeer(t, m)
 			ctx := t.Context()
-			auto := PairInput{Permission: "github:read", Target: concAutoRepo}
+			auto := PairInput{Permission: "github:contents:read", Target: concAutoRepo}
 			manual := PairInput{Permission: "sign:commit"}
 			if held {
 				if _, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Lifetime: "never", Pairs: []PairInput{auto}}); err != nil {
@@ -350,7 +350,7 @@ func TestAgentMixedPairReleaseOnlyCancelsManualPairs(t *testing.T) {
 			release := func(body string) releaseResult {
 				return controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, body), http.StatusOK)
 			}
-			x := release(`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`)
+			x := release(`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`)
 			v := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
 			if len(x.ReleasedGrantIDs) != 1 || len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("release of non-manual pair canceled pending review: %+v %+v", x, v)
@@ -393,9 +393,9 @@ func TestAgentReleaseOmitsObsoleteRepoCoverage(t *testing.T) {
 	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) { return repoID, nil }))
 	peer, _ := enrollTestPeer(t, m)
 	ctx := t.Context()
-	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, autoRequestBody), http.StatusOK)
+	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}]}`), http.StatusOK)
 	repoID = 22
-	narrow := `{"pairs":[{"permission":"github:read","target":"example/auto-repo@topic"}]}`
+	narrow := `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`
 	fresh := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusOK)
 	released := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, narrow), http.StatusOK)
 	if len(released.Remaining) != 0 || !slices.Equal(released.ReleasedGrantIDs, []string{fresh.Pairs[0].GrantID}) {
