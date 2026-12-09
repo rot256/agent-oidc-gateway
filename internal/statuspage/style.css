@@ -559,6 +559,13 @@ th, td { padding: .4rem .5rem; border-top: 1px solid var(--line); text-align: st
   .pill-tip { position: static; }
   .pill-tip:hover .tip-body,
   .pill-tip:focus-within .tip-body { inset-inline: .875rem; width: auto; top: auto; margin-top: .375rem; }
-  .identity-details, .permission-row.has-aside, .repo-rights li.has-aside, .repo-branch.has-aside, .log li { grid-template-columns: minmax(0, 1fr); }
-  .row-aside { justify-content: flex-start; text-align: start; }
+  .identity-details, .log li { grid-template-columns: minmax(0, 1fr); }
+  /* Narrow rows: the revoke ✕ stays at the end of the first line; approver
+     and expiry wrap onto their own line below the target. */
+  .permission-row.has-aside > .row-aside,
+  .repo-rights li.has-aside > .row-aside,
+  .repo-branch.has-aside > .row-aside { display: contents; }
+  .has-aside > .row-aside > .revoke-form { grid-column: 2; grid-row: 1; align-self: start; }
+  .has-aside > .row-aside > .row-meta,
+  .has-aside > .row-aside > .aside-term { grid-column: 1 / -1; justify-self: start; text-align: start; }
 }
