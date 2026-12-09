@@ -1939,6 +1939,289 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	}
 }
 
+// TestGitSigningWorktreeSubmoduleAndIncludeIf verifies sentinel signing and
+// user gpg.ssh.program passthrough inside linked worktrees (per-worktree
+// config), submodules, and repositories matched by includeIf gitdir rules.
+func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)
+
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	sg := startSignTestGateway(t, root)
+
+	homeDir := filepath.Join(root, "home")
+	wsDir := filepath.Join(root, "ws")
+	progDir := filepath.Join(root, "progs")
+	for _, d := range []string{homeDir, wsDir, progDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gwGlobalCfg := filepath.Join(homeDir, "gw.gitconfig")
+	if err := os.WriteFile(gwGlobalCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseEnv := signBaseEnv(homeDir, fullPATH, gwGlobalCfg,
+		"GW_ORIGIN="+sg.origin,
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
+		t.Fatalf("gw init failed: %s", errOut)
+	}
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+		t.Fatalf("gw request sign:commit failed: %s", errOut)
+	}
+
+	gwAllowed := filepath.Join(root, "gw_allowed")
+	if err := os.WriteFile(gwAllowed, []byte(sg.signEmail+" "+sg.signPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, personalPEM, personalPub := sshTestKeyPair(t)
+	personalKeyPath := filepath.Join(root, "personal_ed25519")
+	if err := os.WriteFile(personalKeyPath, []byte(personalPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	personalAllowed := filepath.Join(root, "personal_allowed")
+	if err := os.WriteFile(personalAllowed, []byte("personal@example.com "+personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	makeRecorder := func(name, logPath string) string {
+		p := filepath.Join(progDir, name)
+		script := "#!/bin/sh\n" +
+			"seen_prog=\"$(git config --get gpg.ssh.program 2>/dev/null || echo UNSET)\"\n" +
+			"printf 'CALLED:%s|SEEN=%s\\n' \"$*\" \"$seen_prog\" >> '" + logPath + "'\n" +
+			"exec '" + sshKeygen + "' \"$@\"\n"
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("worktree-and-submodule-per-worktree-config", func(t *testing.T) {
+		subBare := seedBareGitRepo(t, gitBin, root, "sub-repo", map[string]string{"sub.txt": "sub\n"})
+
+		mainRepo := filepath.Join(wsDir, "main-repo")
+		mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", mainRepo)
+		if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "add", "README.md")
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "commit", "-m", "initial")
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "-c", "protocol.file.allow=always", "submodule", "add", subBare, "deps/sub")
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "commit", "-m", "add submodule")
+
+		// Enable per-worktree config and add a linked worktree with its submodule initialized.
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "config", "extensions.worktreeConfig", "true")
+		wtDir := filepath.Join(wsDir, "linked-wt")
+		mustRunGitBin(t, gitBin, mainRepo, baseEnv, "worktree", "add", "-b", "wt-branch", wtDir)
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+
+		// Configure a custom gpg.ssh.program in per-worktree config of the linked worktree.
+		wtLog := filepath.Join(root, "wt-prog.log")
+		wtProg := makeRecorder("wt-ssh-sign", wtLog)
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "config", "--worktree", "gpg.format", "ssh")
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "config", "--worktree", "gpg.ssh.program", wtProg)
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "config", "--worktree", "commit.gpgSign", "true")
+
+		// 1a. Sentinel commit in the linked worktree (both from wtDir and via -C from wsDir).
+		if code, _, errOut := runSubprocess(t, wtDir, baseEnv, nil, gwBin, "git",
+			"-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "--allow-empty", "-m", "worktree sentinel cwd"); code != 0 {
+			t.Fatalf("worktree sentinel commit (cwd) failed: code=%d err=%s", code, errOut)
+		}
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
+
+		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "git",
+			"-C", wtDir, "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "--allow-empty", "-m", "worktree sentinel -C"); code != 0 {
+			t.Fatalf("worktree sentinel commit (-C) failed: code=%d err=%s", code, errOut)
+		}
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
+		if _, err := os.Stat(wtLog); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("per-worktree gpg.ssh.program unexpectedly invoked for sentinel commits (stat err=%v)", err)
+		}
+
+		// 1b. Personal-key commit in the linked worktree uses per-worktree gpg.ssh.program with 0 gateway calls.
+		sg.resetCounts()
+		sg.failLocked.Store(true)
+		if code, _, errOut := runSubprocess(t, wtDir, baseEnv, nil, gwBin, "git",
+			"-c", "user.name=Personal Dev", "-c", "user.email=personal@example.com",
+			"-c", "user.signingKey="+personalKeyPath,
+			"commit", "--allow-empty", "-m", "worktree personal cwd"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("worktree personal commit (cwd) failed: code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "git",
+			"-C", wtDir,
+			"-c", "user.name=Personal Dev", "-c", "user.email=personal@example.com",
+			"-c", "user.signingKey="+personalKeyPath,
+			"commit", "--allow-empty", "-m", "worktree personal -C"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("worktree personal commit (-C) failed: code=%d err=%s", code, errOut)
+		}
+		sg.failLocked.Store(false)
+		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+			t.Fatalf("worktree personal commits contacted gateway: caps=%d mints=%d dials=%d",
+				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		}
+		mustRunGitBin(t, gitBin, wtDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
+		if data, err := os.ReadFile(wtLog); err != nil ||
+			strings.Count(string(data), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 ||
+			strings.Count(string(data), "|SEEN="+wtProg) != 2 {
+			t.Fatalf("per-worktree gpg.ssh.program log mismatch: err=%v\n%s", err, data)
+		}
+
+		// 2. Submodule inside the linked worktree with its own per-worktree gpg.ssh.program.
+		subDir := filepath.Join(wtDir, "deps", "sub")
+		subLog := filepath.Join(root, "sub-prog.log")
+		subProg := makeRecorder("sub-ssh-sign", subLog)
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "config", "extensions.worktreeConfig", "true")
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "config", "--worktree", "gpg.format", "ssh")
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "config", "--worktree", "gpg.ssh.program", subProg)
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "config", "--worktree", "commit.gpgSign", "true")
+
+		// 2a. Sentinel commit in submodule (cwd and -C).
+		if code, _, errOut := runSubprocess(t, subDir, baseEnv, nil, gwBin, "git",
+			"-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "--allow-empty", "-m", "submodule sentinel cwd"); code != 0 {
+			t.Fatalf("submodule sentinel commit (cwd) failed: code=%d err=%s", code, errOut)
+		}
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
+
+		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "git",
+			"-C", subDir, "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "--allow-empty", "-m", "submodule sentinel -C"); code != 0 {
+			t.Fatalf("submodule sentinel commit (-C) failed: code=%d err=%s", code, errOut)
+		}
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
+		if _, err := os.Stat(subLog); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("submodule gpg.ssh.program unexpectedly invoked for sentinel commits (stat err=%v)", err)
+		}
+
+		// 2b. Personal-key commit in submodule uses submodule per-worktree gpg.ssh.program with 0 gateway calls.
+		sg.resetCounts()
+		sg.failLocked.Store(true)
+		if code, _, errOut := runSubprocess(t, subDir, baseEnv, nil, gwBin, "git",
+			"-c", "user.name=Personal Dev", "-c", "user.email=personal@example.com",
+			"-c", "user.signingKey="+personalKeyPath,
+			"commit", "--allow-empty", "-m", "submodule personal cwd"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("submodule personal commit (cwd) failed: code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "git",
+			"-C", subDir,
+			"-c", "user.name=Personal Dev", "-c", "user.email=personal@example.com",
+			"-c", "user.signingKey="+personalKeyPath,
+			"commit", "--allow-empty", "-m", "submodule personal -C"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("submodule personal commit (-C) failed: code=%d err=%s", code, errOut)
+		}
+		sg.failLocked.Store(false)
+		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+			t.Fatalf("submodule personal commits contacted gateway: caps=%d mints=%d dials=%d",
+				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		}
+		mustRunGitBin(t, gitBin, subDir, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+sshKeygen, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
+		if data, err := os.ReadFile(subLog); err != nil ||
+			strings.Count(string(data), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 ||
+			strings.Count(string(data), "|SEEN="+subProg) != 2 {
+			t.Fatalf("submodule gpg.ssh.program log mismatch: err=%v\n%s", err, data)
+		}
+	})
+
+	t.Run("includeIf-gpg-ssh-program", func(t *testing.T) {
+		incRoot := filepath.Join(wsDir, "org-repos")
+		incRepo := filepath.Join(incRoot, "app")
+		outsideRepo := filepath.Join(wsDir, "outside-repo")
+		if err := os.MkdirAll(incRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", incRepo)
+		mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", outsideRepo)
+
+		incLog := filepath.Join(root, "includeif-prog.log")
+		incProg := makeRecorder("includeif-ssh-sign", incLog)
+
+		incTargetCfg := filepath.Join(homeDir, "org-include.gitconfig")
+		if err := os.WriteFile(incTargetCfg, []byte(
+			"[user]\n\tname = Personal Dev\n\temail = personal@example.com\n\tsigningKey = "+personalKeyPath+"\n"+
+				"[gpg]\n\tformat = ssh\n"+
+				"[gpg \"ssh\"]\n\tprogram = "+incProg+"\n"+
+				"[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		globalIncCfg := filepath.Join(homeDir, "includeif-global.gitconfig")
+		if err := os.WriteFile(globalIncCfg, []byte(
+			"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n"+
+				"[includeIf \"gitdir:"+filepath.ToSlash(incRoot)+"/\"]\n\tpath = "+incTargetCfg+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		incEnv := signBaseEnv(homeDir, fullPATH, globalIncCfg,
+			"GW_ORIGIN="+sg.origin,
+			"GW_SERVER_CERT="+sg.pinFile,
+		)
+
+		// Personal-key commits inside incRoot/ invoke includeIf-provided gpg.ssh.program
+		// both from inside incRepo and via `gw git -C incRepo` from wsDir, with 0 gateway calls.
+		sg.resetCounts()
+		sg.failLocked.Store(true)
+		if code, _, errOut := runSubprocess(t, incRepo, incEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "includeIf personal cwd"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("includeIf personal commit (cwd) failed: code=%d err=%s", code, errOut)
+		}
+		if code, _, errOut := runSubprocess(t, wsDir, incEnv, nil, gwBin, "git", "-C", incRepo, "commit", "--allow-empty", "-m", "includeIf personal -C"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("includeIf personal commit (-C) failed: code=%d err=%s", code, errOut)
+		}
+		sg.failLocked.Store(false)
+		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+			t.Fatalf("includeIf personal commits contacted gateway: caps=%d mints=%d dials=%d",
+				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		}
+		mustRunGitBin(t, gitBin, incRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
+		incLogData, err := os.ReadFile(incLog)
+		if err != nil ||
+			strings.Count(string(incLogData), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 ||
+			strings.Count(string(incLogData), "|SEEN="+incProg) != 2 {
+			t.Fatalf("includeIf gpg.ssh.program log mismatch: err=%v\n%s", err, incLogData)
+		}
+
+		// Sentinel commit inside incRepo routes to the gateway without calling incProg.
+		beforeSentinelLen := len(incLogData)
+		if code, _, errOut := runSubprocess(t, incRepo, incEnv, nil, gwBin, "git",
+			"-c", "user.name=Gateway Signer", "-c", "user.email=signer@example.com",
+			"-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "--allow-empty", "-m", "includeIf sentinel"); code != 0 {
+			t.Fatalf("includeIf sentinel commit failed: code=%d err=%s", code, errOut)
+		}
+		mustRunGitBin(t, gitBin, incRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
+		if afterSentinelData, _ := os.ReadFile(incLog); len(afterSentinelData) != beforeSentinelLen {
+			t.Fatalf("includeIf gpg.ssh.program unexpectedly invoked for sentinel commit:\n%s", afterSentinelData[beforeSentinelLen:])
+		}
+
+		// Repo outside incRoot/ does not match includeIf and uses default ssh-keygen with 0 gateway calls.
+		sg.resetCounts()
+		sg.failLocked.Store(true)
+		if code, _, errOut := runSubprocess(t, outsideRepo, incEnv, nil, gwBin, "git",
+			"-c", "user.name=Personal Dev", "-c", "user.email=personal@example.com",
+			"-c", "gpg.format=ssh", "-c", "user.signingKey="+personalKeyPath,
+			"commit", "-S", "--allow-empty", "-m", "outside includeIf"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("outside includeIf personal commit failed: code=%d err=%s", code, errOut)
+		}
+		sg.failLocked.Store(false)
+		mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
+		if afterOutsideData, _ := os.ReadFile(incLog); len(afterOutsideData) != beforeSentinelLen {
+			t.Fatalf("includeIf gpg.ssh.program unexpectedly invoked outside incRoot:\n%s", afterOutsideData[beforeSentinelLen:])
+		}
+	})
+}
+
 // startTestSSHAgentWithKey launches an isolated ssh-agent, loads keyPEM into it,
 // deletes the temporary private key file so the key lives only in the agent, and
 // returns the SSH_AUTH_SOCK path. Skips the test if ssh-agent or ssh-add is
