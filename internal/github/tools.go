@@ -336,7 +336,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
-// IssueCreate opens a new issue (requires github:issue).
+// IssueCreate opens a new issue (requires github:issues:write).
 func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.IssueMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -384,7 +384,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.Is
 	}, nil
 }
 
-// IssueSetState opens or closes a GitHub issue, refusing pull requests (requires github:issue).
+// IssueSetState opens or closes a GitHub issue, refusing pull requests (requires github:issues:write).
 func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*api.IssueMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err

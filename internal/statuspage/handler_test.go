@@ -1302,7 +1302,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 		t.Fatalf("expected RequestApproved via ops group membership, got st=%+v err=%v", st, err)
 	}
 
-	// Same user is NOT allowed to approve github:write (wrong approver).
+	// Same user is NOT allowed to approve github:contents:write (wrong approver).
 	writeReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: readReqIdentity,
 		Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},

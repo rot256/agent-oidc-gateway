@@ -467,7 +467,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 
 // Every pair that the in-binary recipes tell an agent to request must be
 // approvable (or pre-approved) under the shipped example policy; the repo-wide
-// github:write must not be, which is why the push recipe requests the branch.
+// github:contents:write must not be, which is why the push recipe requests the branch.
 func TestExampleRecipePairsAreApprovable(t *testing.T) {
 	cfg, err := ParseStrict(loadFilledExampleGatewayYAML(t))
 	if err != nil {

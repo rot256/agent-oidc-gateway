@@ -458,7 +458,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		{Permission: "github:contents:write", Target: "acme/widgets@" + identity.BranchPrefix().String() + "*"},
 	})
 
-	// 5. Push to agent/<session>/x with github:write lands upstream; fast-forward update also lands.
+	// 5. Push to agent/<session>/x with github:contents:write lands upstream; fast-forward update also lands.
 	var commit2OID string
 	t.Run("push_agent_branch_and_fast_forward_land_upstream", func(t *testing.T) {
 		runGitMust(t, cloneDir, gitSSHEnv, "push", "origin", agentBranch)
