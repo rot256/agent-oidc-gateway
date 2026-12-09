@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -619,21 +620,32 @@ func TestConcurrencyRevokeCommittedStreamWithReadyTailReadsZeroTailBytes(t *test
 			h := newTestHarness(t)
 
 			sendTail := make(chan struct{})
-			tailWritten := make(chan struct{})
-			var tailOnce sync.Once
+			tailWritten := make(chan error, 1)
 			upSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, _ = io.WriteString(w, streamFirstChunk)
-				_ = http.NewResponseController(w).Flush()
+				if n, err := io.WriteString(w, streamFirstChunk); err != nil || n != len(streamFirstChunk) {
+					t.Errorf("write first chunk: n=%d err=%v", n, err)
+					return
+				}
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("flush first chunk: %v", err)
+					return
+				}
 				select {
 				case <-sendTail:
 				case <-r.Context().Done():
 					return
 				}
-				_, _ = io.WriteString(w, streamSecondChunk)
-				_ = http.NewResponseController(w).Flush()
-				tailOnce.Do(func() { close(tailWritten) })
+				if n, err := io.WriteString(w, streamSecondChunk); err != nil || n != len(streamSecondChunk) {
+					tailWritten <- fmt.Errorf("write tail: n=%d err=%w", n, err)
+					return
+				}
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					tailWritten <- fmt.Errorf("flush tail: %w", err)
+					return
+				}
+				tailWritten <- nil
 			}))
 			t.Cleanup(upSrv.Close)
 			caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upSrv.Certificate().Raw}))
@@ -706,7 +718,14 @@ func TestConcurrencyRevokeCommittedStreamWithReadyTailReadsZeroTailBytes(t *test
 
 			// Make tail bytes available from upstream BEFORE revoking.
 			close(sendTail)
-			awaitHetznerFence(t, tailWritten, "upstream tail flush")
+			select {
+			case err := <-tailWritten:
+				if err != nil {
+					t.Fatalf("upstream tail write/flush failed: %v", err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("timed out waiting for upstream tail flush")
+			}
 
 			switch mode {
 			case "session":
