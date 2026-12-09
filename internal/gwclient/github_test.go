@@ -2,6 +2,7 @@ package gwclient
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -858,6 +859,52 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 							shellName, locale, hint, string(out), out, wantArg, []byte(wantArg))
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestEncodeGitHubRequestDistinguishesUTF8FromSyntaxErrors(t *testing.T) {
+	// Invalid UTF-8 in a string or raw JSON value maps to ErrInvalidUTF8 only.
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{
+		{name: "invalid_utf8_string", in: githubapi.PRCreateInput{Repo: "Acme/widgets", Head: "feat\xff"}},
+		{name: "invalid_utf8_raw_message", in: json.RawMessage("\"bad\xff\"")},
+		{name: "invalid_utf8_jsontext_value", in: jsontext.Value("\"bad\xff\"")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EncodeGitHubRequest(tc.in)
+			if !errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("EncodeGitHubRequest(%s) = %v, want ErrInvalidUTF8", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("EncodeGitHubRequest(%s) unexpectedly matched ErrInvalidJSON: %v", tc.name, err)
+			}
+		})
+	}
+
+	// Valid ASCII with malformed JSON syntax maps to ErrInvalidJSON, not ErrInvalidUTF8.
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{
+		{name: "duplicate_members_raw_message", in: json.RawMessage(`{"a":1,"a":2}`)},
+		{name: "duplicate_members_jsontext_value", in: jsontext.Value(`{"a":1,"a":2}`)},
+		{name: "truncated_object_raw_message", in: json.RawMessage(`{`)},
+		{name: "truncated_object_jsontext_value", in: jsontext.Value(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EncodeGitHubRequest(tc.in)
+			if !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("EncodeGitHubRequest(%s) = %v, want ErrInvalidJSON", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("EncodeGitHubRequest(%s) misclassified ASCII syntax error as ErrInvalidUTF8: %v", tc.name, err)
+			}
+			if got := FormatClientError(err); got != ErrInvalidJSON.Error() {
+				t.Fatalf("FormatClientError(%s) = %q, want %q", tc.name, got, ErrInvalidJSON.Error())
 			}
 		})
 	}

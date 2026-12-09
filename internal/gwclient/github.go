@@ -26,6 +26,9 @@ var (
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
 	// ErrInvalidUTF8 indicates a JSON request payload contains invalid UTF-8 bytes.
 	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
+	// ErrInvalidJSON indicates a JSON request payload contains malformed JSON
+	// syntax (such as duplicate object member names or truncated input).
+	ErrInvalidJSON = errors.New("request contains invalid JSON")
 	// ErrRepoSelection indicates invalid or ambiguous repository selection input
 	// (distinct from operational working-directory or git execution errors).
 	ErrRepoSelection = errors.New("repository selection failed")
@@ -174,7 +177,7 @@ func formatGrantHintNeeds(needs []GrantNeed) string {
 
 // FormatGrantHint formats a safe `gw request` hint when err is a gateway 403
 // grant_missing error carrying validated GitHub Need selectors. Printable
-// targets use POSIX single-quote quoting ('...', with '\'' for embedded single
+// targets use POSIX single-quote quoting ('...', with '\” for embedded single
 // quotes) so the command is byte-exact in every POSIX shell regardless of
 // locale. Targets containing control or Unicode format runes do not emit a
 // shell command; instead they render visible escapes, warn about invisible
@@ -224,9 +227,12 @@ func FormatGitHubAPIError(err error) string {
 func EncodeGitHubRequest(in any) ([]byte, error) {
 	payload, err := strictjson.Marshal(in)
 	if err != nil {
+		if strictjson.IsInvalidUTF8(err) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
+		}
 		var synErr *jsontext.SyntacticError
 		if errors.As(err, &synErr) {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidJSON, err)
 		}
 		return nil, fmt.Errorf("encode GitHub request: %w", err)
 	}
