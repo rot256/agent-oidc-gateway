@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -241,10 +242,13 @@ func TestConcurrentAddAppendsBothPairsToSingleRequest(t *testing.T) {
 	// concurrently before either acquires core.mu to commit.
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
+	var calls atomic.Int32
 	var releaseOnce sync.Once
 	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(ctx context.Context, slug string) (int64, error) {
-		entered <- struct{}{}
-		<-release
+		if calls.Add(1) <= 2 {
+			entered <- struct{}{}
+			<-release
+		}
 		return githubrepo.Resolve(ctx, slug)
 	}))
 	peer, _ := enrollTestPeer(t, m)
