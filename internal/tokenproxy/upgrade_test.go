@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -601,7 +602,7 @@ secrets:
 					"\r\n",
 				upstreamHostPort, clusterTok,
 			),
-			wantStatus: http.StatusForbidden,
+			wantStatus: http.StatusUnauthorized,
 		},
 		{
 			name: "duplicated configured header",
@@ -1119,7 +1120,9 @@ type expiringAuth struct {
 
 func (a *expiringAuth) IsLocked() bool { return false }
 
-func (a *expiringAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+func (a *expiringAuth) InjectionHeaders() []bearer.HeaderTemplate {
+	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
+}
 
 func (a *expiringAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	if a.isExpired() {

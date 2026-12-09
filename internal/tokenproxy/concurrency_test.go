@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -84,23 +84,23 @@ func (a *revocableAuth) Revoke(tok string) {
 
 func (a *revocableAuth) IsLocked() bool { return false }
 
-func (a *revocableAuth) InjectionHeaders() []string {
+func (a *revocableAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	seen := make(map[string]struct{})
+	seen := make(map[bearer.HeaderTemplate]struct{})
 	for _, g := range a.grants {
-		if canon, _, err := secretpolicy.ParseInjectHeader(g.res.Inject.Header); err == nil {
-			seen[canon] = struct{}{}
+		if tmpl, err := secretpolicy.ParseHeaderTemplate(g.res.Inject.Header); err == nil {
+			seen[tmpl] = struct{}{}
 		}
 	}
 	if len(seen) == 0 {
-		return []string{"Authorization"}
+		return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
 	}
-	out := make([]string, 0, len(seen))
+	out := make([]bearer.HeaderTemplate, 0, len(seen))
 	for h := range seen {
 		out = append(out, h)
 	}
-	slices.Sort(out)
+	secretpolicy.SortHeaderTemplates(out)
 	return out
 }
 
@@ -613,7 +613,9 @@ type scriptedAuth struct {
 
 func (a *scriptedAuth) IsLocked() bool { return false }
 
-func (a *scriptedAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+func (a *scriptedAuth) InjectionHeaders() []bearer.HeaderTemplate {
+	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
+}
 
 func (a *scriptedAuth) AuthorizeToken(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.calls.Add(1)

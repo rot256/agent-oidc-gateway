@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -84,7 +85,7 @@ func TestIsPublicIP(t *testing.T) {
 type staticAuth struct {
 	mu      sync.Mutex
 	locked  bool
-	headers []string
+	headers []bearer.HeaderTemplate
 	tokens  map[string]*credservice.TokenAuthResult
 }
 
@@ -94,26 +95,26 @@ func (a *staticAuth) IsLocked() bool {
 	return a.locked
 }
 
-func (a *staticAuth) InjectionHeaders() []string {
+func (a *staticAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.headers) > 0 {
 		return a.headers
 	}
-	seen := make(map[string]struct{})
+	seen := make(map[bearer.HeaderTemplate]struct{})
 	for _, res := range a.tokens {
-		if canon, _, err := secretpolicy.ParseInjectHeader(res.Inject.Header); err == nil {
-			seen[canon] = struct{}{}
+		if tmpl, err := secretpolicy.ParseHeaderTemplate(res.Inject.Header); err == nil {
+			seen[tmpl] = struct{}{}
 		}
 	}
 	if len(seen) == 0 {
-		return []string{"Authorization"}
+		return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
 	}
-	out := make([]string, 0, len(seen))
+	out := make([]bearer.HeaderTemplate, 0, len(seen))
 	for h := range seen {
 		out = append(out, h)
 	}
-	slices.Sort(out)
+	secretpolicy.SortHeaderTemplates(out)
 	return out
 }
 
@@ -427,7 +428,9 @@ type callbackAuth struct {
 
 func (a callbackAuth) IsLocked() bool { return false }
 
-func (a callbackAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+func (a callbackAuth) InjectionHeaders() []bearer.HeaderTemplate {
+	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
+}
 
 func (a callbackAuth) AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	return a.fn(ctx, rawToken, requestedDest, selected)
@@ -706,7 +709,10 @@ func TestUnrelatedTokenShapedHeaderPassesThroughUntouched(t *testing.T) {
 	const realSecret = "real-upstream-secret"
 
 	auth := &staticAuth{
-		headers: []string{"Authorization", "X-Api-Key"},
+		headers: []bearer.HeaderTemplate{
+			{Header: "Authorization", Prefix: "Bearer "},
+			{Header: "X-Api-Key"},
+		},
 		tokens: map[string]*credservice.TokenAuthResult{
 			tok: {
 				SessionID:   "sess-hdr",
@@ -779,6 +785,106 @@ func TestUnrelatedTokenShapedHeaderPassesThroughUntouched(t *testing.T) {
 	mu.Lock()
 	if upstreamCalled != 1 {
 		t.Errorf("ambiguous request reached upstream (calls=%d)", upstreamCalled)
+	}
+	mu.Unlock()
+}
+
+// TestInjectTemplateExactMatching verifies that:
+//  1. a configured template containing a token-shaped literal plus one {}
+//     placeholder accepts its own exact value and substitutes the secret;
+//  2. a non-matching value on another configured header (even containing a
+//     token-shaped substring) is ignored, while repeated matching values on
+//     one configured field are rejected as multiple_tokens (403).
+func TestInjectTemplateExactMatching(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		gotKey         string
+		upstreamCalled int
+	)
+	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		upstreamCalled++
+		gotKey = r.Header.Get("X-Api-Key")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	hostPort := strings.TrimPrefix(origin, "https://")
+
+	literalTok := tokenPrefix + strings.Repeat("l", 43)
+	tok := tokenPrefix + strings.Repeat("a", 43)
+	otherTok := tokenPrefix + strings.Repeat("b", 43)
+	const realSecret = "real-template-secret"
+	injectHeader := "X-Api-Key: " + literalTok + ":{}"
+
+	auth := &staticAuth{
+		headers: []bearer.HeaderTemplate{
+			{Header: "Authorization", Prefix: "Bearer "},
+			{Header: "X-Api-Key", Prefix: literalTok + ":"},
+		},
+		tokens: map[string]*credservice.TokenAuthResult{
+			tok: {
+				SessionID:   "sess-tmpl",
+				GrantID:     "grant-tmpl",
+				SecretName:  "tmpl-api",
+				Destination: origin,
+				SecretValue: secret.New(realSecret),
+				Inject:      secretpolicy.InjectConfig{Header: injectHeader},
+				UpstreamCA:  caPEM,
+			},
+		},
+	}
+
+	var logBuf bytes.Buffer
+	proxy := NewHandler(auth, auditlog.New(&logBuf, 50))
+	defer proxy.CloseIdleConnections()
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+	defer gw.Close()
+
+	// 1. Exact value for a template with a token-shaped literal plus {} must succeed,
+	// even when another configured header carries a non-matching token-shaped value.
+	req, err := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/check", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("X-Api-Key", literalTok+":"+tok)
+	req.Header.Set("Authorization", "Basic "+otherTok)
+	resp, err := gw.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("literal-template request = (%d, %q), want (200, ok); log:\n%s", resp.StatusCode, string(body), logBuf.String())
+	}
+	mu.Lock()
+	if gotKey != literalTok+":"+realSecret {
+		t.Errorf("upstream X-Api-Key = %q, want %q", gotKey, literalTok+":"+realSecret)
+	}
+	mu.Unlock()
+
+	// 2. Repeated matching values on the configured field fail closed as multiple_tokens.
+	reqDup, err := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/check", nil)
+	if err != nil {
+		t.Fatalf("NewRequest dup: %v", err)
+	}
+	reqDup.Header.Add("X-Api-Key", literalTok+":"+tok)
+	reqDup.Header.Add("X-Api-Key", literalTok+":"+otherTok)
+	respDup, err := gw.Client().Do(reqDup)
+	if err != nil {
+		t.Fatalf("Do dup: %v", err)
+	}
+	respDup.Body.Close()
+	if respDup.StatusCode != http.StatusForbidden {
+		t.Fatalf("repeated configured field status = %d, want 403", respDup.StatusCode)
+	}
+	if !strings.Contains(logBuf.String(), `"reason":"multiple_tokens"`) {
+		t.Fatalf("expected multiple_tokens audit reason, got:\n%s", logBuf.String())
+	}
+	mu.Lock()
+	if upstreamCalled != 1 {
+		t.Errorf("repeated configured field reached upstream (calls=%d)", upstreamCalled)
 	}
 	mu.Unlock()
 }

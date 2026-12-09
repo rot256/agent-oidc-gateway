@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -91,9 +92,9 @@ func (c *memoryCore) useCloudflareLocked(b *derivedBearer, now time.Time) (*clou
 	return lease, earliestDeadline(end, earliestDeadline(grantEnd, b.slot.deadline))
 }
 
-// InjectionHeaders returns the sorted, deduplicated canonical HTTP header names
-// configured as injection headers for forwarding secrets and Cloudflare.
-func (m *Manager) InjectionHeaders() []string {
+// InjectionHeaders returns the sorted, deduplicated injection header templates
+// configured for forwarding secrets and Cloudflare.
+func (m *Manager) InjectionHeaders() []bearer.HeaderTemplate {
 	c, err := m.getCore()
 	if err != nil {
 		return nil
@@ -102,9 +103,9 @@ func (m *Manager) InjectionHeaders() []string {
 	defer c.unlock()
 	headers := secretpolicy.InjectionHeaders(c.cfg.Secrets)
 	if c.cf != nil {
-		if canon, _, err := secretpolicy.ParseInjectHeader(cloudflare.ForwardingHeader); err == nil && !slices.Contains(headers, canon) {
-			headers = append(headers, canon)
-			slices.Sort(headers)
+		if tmpl, err := secretpolicy.ParseHeaderTemplate(cloudflare.ForwardingHeader); err == nil && !slices.Contains(headers, tmpl) {
+			headers = append(headers, tmpl)
+			secretpolicy.SortHeaderTemplates(headers)
 		}
 	}
 	return headers

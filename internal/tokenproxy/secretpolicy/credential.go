@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -53,23 +54,53 @@ func Resolve(secrets map[string]SecretConfig, name, destination string) (Injecti
 	}, true
 }
 
-// InjectionHeaders returns the sorted, deduplicated canonical HTTP header names
-// configured as injection headers across forwarding secrets.
-func InjectionHeaders(secrets map[string]SecretConfig) []string {
-	seen := make(map[string]struct{}, len(secrets))
+// ParseHeaderTemplate parses a configured inject header line into a
+// bearer.HeaderTemplate with its canonical header name and literal prefix and
+// suffix around the single {} placeholder.
+func ParseHeaderTemplate(raw string) (bearer.HeaderTemplate, error) {
+	canon, format, err := ParseInjectHeader(raw)
+	if err != nil {
+		return bearer.HeaderTemplate{}, err
+	}
+	prefix, suffix, _ := strings.Cut(format, "{}")
+	return bearer.HeaderTemplate{
+		Header: canon,
+		Prefix: prefix,
+		Suffix: suffix,
+	}, nil
+}
+
+// SortHeaderTemplates orders header templates deterministically by canonical
+// header name, prefix, and suffix.
+func SortHeaderTemplates(templates []bearer.HeaderTemplate) {
+	slices.SortFunc(templates, func(a, b bearer.HeaderTemplate) int {
+		if c := cmp.Compare(a.Header, b.Header); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Prefix, b.Prefix); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Suffix, b.Suffix)
+	})
+}
+
+// InjectionHeaders returns the sorted, deduplicated injection header templates
+// configured across forwarding secrets.
+func InjectionHeaders(secrets map[string]SecretConfig) []bearer.HeaderTemplate {
+	seen := make(map[bearer.HeaderTemplate]struct{}, len(secrets))
 	for _, sec := range secrets {
 		if len(sec.Destinations) == 0 || strings.TrimSpace(sec.Inject.Header) == "" {
 			continue
 		}
-		if canon, _, err := ParseInjectHeader(sec.Inject.Header); err == nil {
-			seen[canon] = struct{}{}
+		if tmpl, err := ParseHeaderTemplate(sec.Inject.Header); err == nil {
+			seen[tmpl] = struct{}{}
 		}
 	}
-	out := make([]string, 0, len(seen))
+	out := make([]bearer.HeaderTemplate, 0, len(seen))
 	for h := range seen {
 		out = append(out, h)
 	}
-	slices.Sort(out)
+	SortHeaderTemplates(out)
 	return out
 }
 

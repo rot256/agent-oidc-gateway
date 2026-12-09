@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -82,4 +83,6 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 
 func (a *fixtureAuthority) IsLocked() bool { return a.svc.IsLocked() }
 
-func (a *fixtureAuthority) InjectionHeaders() []string { return a.svc.InjectionHeaders() }
+func (a *fixtureAuthority) InjectionHeaders() []bearer.HeaderTemplate {
+	return a.svc.InjectionHeaders()
+}

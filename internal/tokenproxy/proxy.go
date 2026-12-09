@@ -239,9 +239,9 @@ func expectsContinue(r *http.Request) bool {
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
 type TokenAuthorizer interface {
 	IsLocked() bool
-	// InjectionHeaders returns the canonical HTTP header names configured as
-	// injection headers for forwarding secrets.
-	InjectionHeaders() []string
+	// InjectionHeaders returns the injection header templates configured for
+	// forwarding secrets.
+	InjectionHeaders() []bearer.HeaderTemplate
 	// AuthorizeToken inspects authority without recording activity. A non-nil
 	// selection pins rechecks to the same backing.
 	AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error)

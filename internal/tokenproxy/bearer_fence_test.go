@@ -24,7 +24,9 @@ type forwardingAuth func(context.Context, string, string, *credservice.TokenAuth
 
 func (f forwardingAuth) IsLocked() bool { return false }
 
-func (f forwardingAuth) InjectionHeaders() []string { return []string{"Authorization"} }
+func (f forwardingAuth) InjectionHeaders() []bearer.HeaderTemplate {
+	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
+}
 
 func (f forwardingAuth) AuthorizeToken(ctx context.Context, raw, dest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	return f(ctx, raw, dest, selected)

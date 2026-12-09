@@ -74,45 +74,61 @@ func ExtractAuthorizationBearer(r *http.Request) (token, reason string) {
 	return tok, ""
 }
 
+// HeaderTemplate describes one configured secret-injection header:
+// the canonical HTTP header name plus the exact literal prefix and suffix
+// surrounding the single {} placeholder.
+type HeaderTemplate struct {
+	Header string
+	Prefix string
+	Suffix string
+}
+
+func matchTemplate(v string, t HeaderTemplate) (string, bool) {
+	if len(v) != len(t.Prefix)+ForwardLength+len(t.Suffix) {
+		return "", false
+	}
+	if !strings.HasPrefix(v, t.Prefix) || !strings.HasSuffix(v, t.Suffix) {
+		return "", false
+	}
+	cand := v[len(t.Prefix) : len(v)-len(t.Suffix)]
+	if !strings.HasPrefix(cand, ForwardPrefix) || !isTokenSuffix(cand[len(ForwardPrefix):]) {
+		return "", false
+	}
+	return cand, true
+}
+
 // ExtractForwardHeader locates the sole forward bearer (ForwardPrefix) in
-// the configured injection headers so the forwarding proxy can look up the
-// secret and verify its configured injection header with CheckPlacement.
-// Headers outside headers are never inspected.
-func ExtractForwardHeader(r *http.Request, headers []string) (string, error) {
+// the configured injection headers by matching each header's configured
+// template exactly (literal prefix and suffix around the single placeholder).
+// Header values that do not match a configured template for their field are
+// not forward tokens, and headers outside templates are never inspected.
+func ExtractForwardHeader(r *http.Request, templates []HeaderTemplate) (string, error) {
 	var (
 		token string
 		count int
-		seen  map[string]struct{}
+		seen  map[HeaderTemplate]struct{}
 	)
-	if len(headers) > 1 {
-		seen = make(map[string]struct{}, len(headers))
+	if len(templates) > 1 {
+		seen = make(map[HeaderTemplate]struct{}, len(templates))
 	}
-	for _, name := range headers {
-		canon := textproto.CanonicalMIMEHeaderKey(name)
+	for _, tmpl := range templates {
+		tmpl.Header = textproto.CanonicalMIMEHeaderKey(tmpl.Header)
 		if seen != nil {
-			if _, dup := seen[canon]; dup {
+			if _, dup := seen[tmpl]; dup {
 				continue
 			}
-			seen[canon] = struct{}{}
+			seen[tmpl] = struct{}{}
 		}
-		for _, v := range r.Header[canon] {
-			for rest := v; ; {
-				idx := strings.Index(rest, ForwardPrefix)
-				if idx < 0 {
-					break
-				}
-				cand := rest[idx:]
-				if len(cand) >= ForwardLength && isTokenSuffix(cand[len(ForwardPrefix):ForwardLength]) {
-					count++
-					if count > 1 {
-						return "", ErrMultipleTokens
-					}
-					token = cand[:ForwardLength]
-					rest = cand[ForwardLength:]
-				} else {
-					rest = cand[len(ForwardPrefix):]
-				}
+		for _, v := range r.Header[tmpl.Header] {
+			cand, ok := matchTemplate(v, tmpl)
+			if !ok {
+				continue
 			}
+			count++
+			if count > 1 {
+				return "", ErrMultipleTokens
+			}
+			token = cand
 		}
 	}
 	if token == "" {
