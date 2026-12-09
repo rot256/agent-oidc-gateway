@@ -19,6 +19,7 @@ const (
 	caBundlePrefix             = "ca-bundle-"
 	caBundleSuffix             = ".pem"
 	caBundleHashBytes          = 16
+	legacyHCloudCAFilename     = "hcloud-ca.pem"
 	legacyFixedBearersFilename = "fixed-bearers.json"
 )
 
@@ -53,9 +54,11 @@ func isValidGeneratedConfigName(name string) bool {
 // .gw/gens/<gen>/cfg/<name> (0700 dir, 0600 file), skipping the rewrite when
 // the existing private file already matches content. CA bundles are named by a
 // hash of their content so concurrent runs with different trust roots never
-// overwrite each other; stale bundles are removed when the generation retires.
-// Legacy files left in cfg/ or the generation directory (such as
-// fixed-bearers.json) by older versions are best-effort removed without failing.
+// overwrite each other; stale bundles (including legacy hcloud-ca.pem, which a
+// long-running child of an older gw may still read) are retired with the
+// generation. Other legacy files left in cfg/ or the generation directory (such
+// as fixed-bearers.json) by older versions are best-effort removed without
+// failing.
 func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string, content []byte) (string, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return "", err
@@ -95,7 +98,7 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 
 	if entries, err := listDirNamesAt(cfgFD); err == nil {
 		for _, entry := range entries {
-			if isValidGeneratedConfigName(entry) {
+			if isValidGeneratedConfigName(entry) || entry == legacyHCloudCAFilename {
 				continue
 			}
 			_ = unix.Unlinkat(cfgFD, entry, 0)

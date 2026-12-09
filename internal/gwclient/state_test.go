@@ -554,7 +554,8 @@ func TestWriteGeneratedConfig(t *testing.T) {
 
 	// Plant legacy accumulated cfg files (including an old 0400 file, legacy
 	// hcloud-ca.pem, fixed-bearers.json, and a stray subdirectory) to verify
-	// upgrade cleanup removes legacy files without error.
+	// upgrade cleanup removes legacy files without error while preserving
+	// legacy hcloud-ca.pem for long-running children of an older gw.
 	genDir := filepath.Join(wsDir, gensDirName, genID)
 	cfgDir := filepath.Join(genDir, cfgDirName)
 	if err := os.Mkdir(cfgDir, 0o700); err != nil {
@@ -605,10 +606,13 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, content1) {
 		t.Fatalf("aws-config content = %q (err=%v), want %q", got, err, content1)
 	}
-	for _, legacy := range []string{legacyAWS, legacyCA, legacySharedCA, legacyTmp, legacyBearers} {
+	for _, legacy := range []string{legacyAWS, legacyCA, legacyTmp, legacyBearers} {
 		if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("legacy file %q was not removed: err=%v", legacy, err)
 		}
+	}
+	if got, err := os.ReadFile(legacySharedCA); err != nil || string(got) != "old-shared" {
+		t.Fatalf("legacy hcloud-ca.pem = %q (err=%v), want preserved %q", got, err, "old-shared")
 	}
 
 	// Repeat write with unchanged content skips rewriting (inode stays identical).
