@@ -1706,3 +1706,102 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 		}
 	}
 }
+
+func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	mainBranch := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}
+	hetznerDanger := grants.Pair{Permission: "hcloud:dangerous", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}}
+	rawSecret := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}}
+	signPair := grants.Pair{Permission: "sign:commit"}
+
+	sessions := []credservice.SessionView{
+		{
+			ID: "auth-safe", PrincipalID: "pid-safe",
+			Identity: credservice.IdentityView{Name: "safe-worker", Client: "cli"},
+			Grants: []credservice.GrantView{{
+				ID: "gr-safe", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+				AccessDuration: time.Hour, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{Pair: signPair, AccessDuration: time.Hour}},
+			}},
+		},
+		{
+			ID: "auth-default-unsafe", PrincipalID: "pid-du",
+			Identity: credservice.IdentityView{Name: "release-worker", Client: "ci"},
+			Grants: []credservice.GrantView{
+				{
+					ID: "gr-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(30 * time.Minute),
+					AccessDuration: 30 * time.Minute, OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{
+						Pair: grants.Pair{Permission: "github:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
+						AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true,
+					}},
+				},
+				{
+					ID: "gr-raw", ApprovedBy: "alice", ApprovedAt: base, Lifetime: "never", OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{Pair: rawSecret, Lifetime: "never"}},
+				},
+			},
+		},
+		{
+			ID: "auth-all-risks", PrincipalID: "pid-all",
+			Identity: credservice.IdentityView{Name: "ops-worker", Client: "cli"},
+			Grants: []credservice.GrantView{
+				{
+					ID: "gr-all-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(15 * time.Minute),
+					AccessDuration: 15 * time.Minute, OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{
+						Pair: grants.Pair{Permission: "github:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
+						AccessDuration: 15 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true,
+					}},
+				},
+				{
+					ID: "gr-all-danger", ApprovedBy: "alice", ApprovedAt: base, Lifetime: "never", OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{Pair: hetznerDanger, Lifetime: "never"}},
+				},
+				{
+					ID: "gr-all-raw", ApprovedBy: "alice", ApprovedAt: base, Lifetime: "never", OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{Pair: rawSecret, Lifetime: "never"}},
+				},
+			},
+		},
+	}
+
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: sessions}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/", nil)
+	body := page.Body.String()
+
+	sections := strings.Split(body, `<details class="card agent">`)
+	if len(sections) != 4 {
+		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
+	}
+	sumSafe, _, _ := strings.Cut(sections[1], `</summary>`)
+	sumDU, _, _ := strings.Cut(sections[2], `</summary>`)
+	sumAll, _, _ := strings.Cut(sections[3], `</summary>`)
+
+	if strings.Contains(sumSafe, `pill danger`) {
+		t.Errorf("safe agent summary unexpectedly showed danger pills:\n%s", sumSafe)
+	}
+	for _, want := range []string{
+		`<span class="pill danger">Default Branch</span>`,
+		`<span class="pill danger">Unsafe</span>`,
+		`Soonest expiry 2026-12-09 09:30 UTC · 1 grant has no expiry`,
+	} {
+		if !strings.Contains(sumDU, want) {
+			t.Errorf("release-worker summary missing %q:\n%s", want, sumDU)
+		}
+	}
+	if strings.Contains(sumDU, `<span class="pill danger">Dangerous</span>`) {
+		t.Errorf("release-worker summary should not duplicate Dangerous pill for Default Branch alone:\n%s", sumDU)
+	}
+	for _, want := range []string{
+		`<span class="pill danger">Default Branch</span>`,
+		`<span class="pill danger">Dangerous</span>`,
+		`<span class="pill danger">Unsafe</span>`,
+		`Soonest expiry 2026-12-09 09:15 UTC · 2 grants have no expiry`,
+	} {
+		if !strings.Contains(sumAll, want) {
+			t.Errorf("ops-worker summary missing %q:\n%s", want, sumAll)
+		}
+	}
+}

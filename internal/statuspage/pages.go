@@ -855,6 +855,7 @@ type activeAgent struct {
 	credservice.SessionView
 	Summary       string
 	ExpirySummary string
+	RiskMarkers   []string
 	Permissions   permissionListView
 }
 
@@ -879,6 +880,31 @@ func countText(n int, singular, plural string) string {
 		return "1 " + singular
 	}
 	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func agentRiskMarkers(inputs []permissionInput) []string {
+	var hasDefaultBranch, hasDangerous, hasUnsafe bool
+	for _, in := range inputs {
+		if in.Row.DefaultBranch {
+			hasDefaultBranch = true
+		} else if in.Row.Dangerous {
+			hasDangerous = true
+		}
+		if in.Row.Raw {
+			hasUnsafe = true
+		}
+	}
+	var markers []string
+	if hasDefaultBranch {
+		markers = append(markers, "Default Branch")
+	}
+	if hasDangerous {
+		markers = append(markers, "Dangerous")
+	}
+	if hasUnsafe {
+		markers = append(markers, "Unsafe")
+	}
+	return markers
 }
 
 func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry) (string, string) {
@@ -909,10 +935,10 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 
 	var soonest time.Time
 	expiries := make(map[string]struct{})
-	hasNever := false
+	neverCount := 0
 	for _, g := range identity.Grants {
 		if g.Lifetime == "never" {
-			hasNever = true
+			neverCount++
 		}
 		if !g.ExpiresAt.IsZero() {
 			expiries[displayDate(g.ExpiresAt)] = struct{}{}
@@ -924,12 +950,17 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 	var expiry string
 	switch {
 	case !soonest.IsZero():
-		if len(expiries) > 1 || hasNever {
+		switch {
+		case neverCount == 1:
+			expiry = "Soonest expiry " + displayDate(soonest) + " · 1 grant has no expiry"
+		case neverCount > 1:
+			expiry = fmt.Sprintf("Soonest expiry %s · %d grants have no expiry", displayDate(soonest), neverCount)
+		case len(expiries) > 1:
 			expiry = "Soonest expiry " + displayDate(soonest)
-		} else {
+		default:
 			expiry = "Expires " + displayDate(soonest)
 		}
-	case hasNever:
+	case neverCount > 0:
 		expiry = "No Expiry"
 	case !identity.AuthorityExpires.IsZero():
 		expiry = "Ends by " + displayDate(identity.AuthorityExpires)
@@ -1039,6 +1070,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			SessionView:   identity,
 			Summary:       summary,
 			ExpirySummary: expirySummary,
+			RiskMarkers:   agentRiskMarkers(inputs),
 			Permissions: permissionListView{
 				Entries:        entries,
 				SharedTerm:     sharedTerm,

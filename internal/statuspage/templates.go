@@ -515,7 +515,7 @@ const sessionsPageHTML = `
   <details class="card agent">
     <summary class="agent-summary-line">
       <span class="agent-summary-id">
-        <strong class="agent-name"><code><bdi>{{.Identity.Name}}</bdi></code></strong>{{if .Identity.Client}} <span class="muted">· <bdi>{{.Identity.Client}}</bdi></span>{{end}}
+        <strong class="agent-name"><code><bdi>{{.Identity.Name}}</bdi></code></strong>{{if .Identity.Client}} <span class="muted">· <bdi>{{.Identity.Client}}</bdi></span>{{end}}{{range .RiskMarkers}} <span class="pill danger">{{.}}</span>{{end}}
       </span>
       <span class="agent-summary-meta muted">
         <span>{{.Summary}}</span>
