@@ -19,7 +19,7 @@
 
   const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
   const refreshUrl =
-    rawRefreshUrl.startsWith("/") && !rawRefreshUrl.startsWith("//")
+    rawRefreshUrl.startsWith("/") && rawRefreshUrl[1] !== "/" && rawRefreshUrl[1] !== "\\"
       ? rawRefreshUrl
       : "";
 

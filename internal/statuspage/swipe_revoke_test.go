@@ -197,10 +197,10 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 	expectPage(t, agentsPage, http.StatusOK, []string{
 		`<script defer src="` + swipeRevokeAssetURL + `"></script>`,
 		// All 4 revokable row types carry data-swipe-revoke:
-		`<li class="repo-right-chip" data-swipe-revoke>`,
-		`<li class="repo-branch has-aside" data-swipe-revoke>`,
-		`<li class="permission-row has-aside" data-swipe-revoke>`,
-		`<li class="has-aside" data-swipe-revoke>`,
+		`<li class="repo-right-chip" data-swipe-revoke="Revoke">`,
+		`<li class="repo-branch has-aside" data-swipe-revoke="Revoke">`,
+		`<li class="permission-row has-aside" data-swipe-revoke="Revoke">`,
+		`<li class="has-aside" data-swipe-revoke="Revoke">`,
 		// Non-revokable rows do NOT carry data-swipe-revoke:
 		`<li class="repo-right-chip">` + "\n",
 		`<li class="permission-row has-aside">` + "\n",
@@ -208,7 +208,7 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 	}, []string{
 		`style=`,
 		`countdown.js`,
-		`<li class="permission-row permission-group" data-swipe-revoke>`,
+		`<li class="permission-row permission-group" data-swipe-revoke="Revoke">`,
 	})
 
 	// Exactly 4 grants are OwnedByActor (revokable): one of each row type.
@@ -228,7 +228,7 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 
 	// CSS guarantees: touch-action: pan-y, reduced motion, and uniform tag height.
 	for _, cssWant := range []string{
-		"touch-action: pan-y;",
+		"touch-action: pan-y pinch-zoom;",
 		"@media (prefers-reduced-motion: reduce)",
 		".swipe-revoke-btn",
 		"block-size: 1.5rem;",
@@ -279,6 +279,10 @@ func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
 		`row.querySelector("form.revoke-form button[type='submit']")`,
 		`xBtn?.getAttribute("aria-label")`,
 		`btn.setAttribute("aria-label", label)`,
+		// Multi-permission grants say so on the visible swipe button.
+		`row.dataset["swipeRevoke"] === "Revoke Grant" ? "Revoke Grant" : "Revoke"`,
+		// A re-dragged open row cannot submit until it is fully open again.
+		`!row.classList.contains("swipe-open")`,
 	} {
 		if !strings.Contains(jsBody, wantJS) {
 			t.Fatalf("swipe-revoke.js missing %q", wantJS)
@@ -290,8 +294,10 @@ func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
 	wantRecreated := `Revoke GitHub Read acme/app (ID 2) for worker-01`
 	wantUnavail := `Revoke Permission Details Unavailable (gr_deadbeef) for worker-01`
 	expectPage(t, page, http.StatusOK, []string{
-		`<li class="repo-right-chip" data-swipe-revoke>`,
-		`<li class="permission-row has-aside" data-swipe-revoke>`,
+		`<li class="repo-right-chip" data-swipe-revoke="Revoke Grant">`,
+		`<li class="permission-row has-aside" data-swipe-revoke="Revoke">`,
+		// A grant the page cannot describe is flagged in the collapsed summary.
+		`<span class="pill danger">Unknown</span>`,
 		`type="submit" aria-label="` + wantMulti + `"`,
 		`type="submit" aria-label="` + wantRecreated + `"`,
 		`type="submit" aria-label="` + wantUnavail + `"`,

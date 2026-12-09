@@ -1,4 +1,4 @@
-// Code generated from ts/countdown.ts (src:sha256:3ed304cabdf60edab79ba625745ba981f50075f2f4d55b5229be02d4e5d559fc out:sha256:b1f9e809c7c705dc215a852ba43bb9f106198bc47ad29678c8613f2c2c102b43); DO NOT EDIT.
+// Code generated from ts/countdown.ts (src:sha256:fc785136ca4605581de2fb303588d6398a1ff64f062487918aac49b076554aec out:sha256:cc62b1234ab3b5c5db126f9116f037d2ad52126e1238e61dc4421a81a5283c9f); DO NOT EDIT.
 "use strict";
 (() => {
     if (document.querySelector("[data-close-tab]") !== null) {
@@ -18,7 +18,7 @@
         return;
     }
     const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
-    const refreshUrl = rawRefreshUrl.startsWith("/") && !rawRefreshUrl.startsWith("//")
+    const refreshUrl = rawRefreshUrl.startsWith("/") && rawRefreshUrl[1] !== "/" && rawRefreshUrl[1] !== "\\"
         ? rawRefreshUrl
         : "";
     const clock = container.querySelector(".countdown-clock") ?? container;

@@ -174,10 +174,14 @@ type grantTerm struct {
 }
 
 type grantAction struct {
-	AuthorityID  string
-	GrantID      string
-	CanRevoke    bool
-	RevokeLabel  string
+	AuthorityID string
+	GrantID     string
+	CanRevoke   bool
+	RevokeLabel string
+	// RevokeText is the visible text of the touch swipe button; it says
+	// "Revoke Grant" when the grant holds more than one permission, since
+	// revoking any of its rows revokes all of them.
+	RevokeText   string
 	Approver     string
 	ApproverName string
 	AutoApproved bool
@@ -190,17 +194,19 @@ type rightBadge struct {
 }
 
 type permissionRow struct {
-	IconKind             string
-	EvidenceKind         string
-	CloudflareResource   string
-	HideVerifiedID       bool
-	UnsafeTipID          string
-	Action               string
-	Target               string
-	EscapedTarget        string
-	Dangerous            bool
-	DefaultBranch        bool
-	Unverified           bool
+	IconKind           string
+	EvidenceKind       string
+	CloudflareResource string
+	HideVerifiedID     bool
+	UnsafeTipID        string
+	Action             string
+	Target             string
+	EscapedTarget      string
+	Dangerous          bool
+	DefaultBranch      bool
+	Unverified         bool
+	// Unavailable marks a grant the page cannot describe.
+	Unavailable          bool
 	RepoID               int64
 	IPRestricted         bool
 	AllowedIPs           string
@@ -883,8 +889,11 @@ func countText(n int, singular, plural string) string {
 }
 
 func agentRiskMarkers(inputs []permissionInput) []string {
-	var hasDefaultBranch, hasDangerous, hasUnsafe bool
+	var hasDefaultBranch, hasDangerous, hasUnsafe, hasUnknown bool
 	for _, in := range inputs {
+		if in.Row.Unavailable || in.Row.Unverified {
+			hasUnknown = true
+		}
 		if in.Row.DefaultBranch {
 			hasDefaultBranch = true
 		} else if in.Row.Dangerous {
@@ -903,6 +912,9 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 	}
 	if hasUnsafe {
 		markers = append(markers, "Unsafe")
+	}
+	if hasUnknown {
+		markers = append(markers, "Unknown")
 	}
 	return markers
 }
@@ -1003,6 +1015,13 @@ func grantRevokeLabel(agentName string, items []string) string {
 	return fmt.Sprintf("Revoke grant: %s for %s", strings.Join(items, ", "), agentName)
 }
 
+func grantRevokeText(items int) string {
+	if items > 1 {
+		return "Revoke Grant"
+	}
+	return "Revoke"
+}
+
 func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
 	snap, err := h.svc.StatusSnapshot(h.actorCtx(r, sess))
 	if err != nil {
@@ -1050,13 +1069,15 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			if len(grant.ReviewPairs) == 0 {
 				action := baseAction
 				row := permissionRow{
-					IconKind: "generic",
-					Action:   "Permission Details Unavailable",
-					Term:     term,
+					IconKind:    "generic",
+					Action:      "Permission Details Unavailable",
+					Term:        term,
+					Unavailable: true,
 				}
 				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, []string{
 					grantItemLabel(row, grant.ID, true, false),
 				})
+				action.RevokeText = grantRevokeText(1)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
 				itemIdx++
@@ -1069,6 +1090,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				if !ok {
 					row.IconKind = "generic"
 					row.Action = "Permission Details Unavailable"
+					row.Unavailable = true
 					pv.Pair.Permission = ""
 				}
 				row.HideVerifiedID = true
@@ -1086,6 +1108,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			for i := range grantInputs {
 				action := baseAction
 				action.RevokeLabel = revokeLabel
+				action.RevokeText = grantRevokeText(len(itemLabels))
 				grantInputs[i].Row.Grant = &action
 			}
 			inputs = append(inputs, grantInputs...)

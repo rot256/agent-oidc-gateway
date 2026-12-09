@@ -216,3 +216,14 @@ func TestApproveAndDeclineRenderCloseTabConfirmation(t *testing.T) {
 		})
 	}
 }
+
+// The expiry navigation target must stay a same-origin path: browsers treat
+// both "//host" and "/\host" as protocol-relative URLs.
+func TestCountdownRejectsProtocolRelativeRefreshURL(t *testing.T) {
+	js := string(countdownJS)
+	for _, want := range []string{`rawRefreshUrl[1] !== "/"`, `rawRefreshUrl[1] !== "\\"`} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("countdown.js missing %q", want)
+		}
+	}
+}

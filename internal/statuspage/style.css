@@ -558,7 +558,7 @@ th, td { padding: .4rem .5rem; border-top: 1px solid var(--line); text-align: st
 
 [data-swipe-revoke] {
   position: relative;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 [data-swipe-revoke].swipe-dragging,
 [data-swipe-revoke].swipe-open,

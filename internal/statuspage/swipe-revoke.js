@@ -1,4 +1,4 @@
-// Code generated from ts/swipe-revoke.ts (src:sha256:eac697c01c740aa151e9fa5c5c06e9a6dc8ecb69ad40222ea8fe9a7521cb3f76 out:sha256:9baa3f4de5e66fb11cbcf33e70dabb66730e287f5d16900c32b15c883502799a); DO NOT EDIT.
+// Code generated from ts/swipe-revoke.ts (src:sha256:0671d52dd19ee6fe51f0de4e910b2cac4ceea9ca71256183ef9670b6a7351a18 out:sha256:8ca4f0b438cf241bbf60057e7d73556dcc0d71702a9afda0dc4f69cada47d156); DO NOT EDIT.
 "use strict";
 (() => {
     const rows = document.querySelectorAll("[data-swipe-revoke]");
@@ -49,12 +49,12 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "swipe-revoke-btn";
-        btn.textContent = "Revoke";
+        btn.textContent = row.dataset["swipeRevoke"] === "Revoke Grant" ? "Revoke Grant" : "Revoke";
         btn.setAttribute("aria-label", label);
         btn.hidden = true;
         btn.addEventListener("click", (e) => {
             e.stopPropagation();
-            if (row !== openRow) {
+            if (row !== openRow || !row.classList.contains("swipe-open")) {
                 return;
             }
             if (typeof form.requestSubmit === "function") {

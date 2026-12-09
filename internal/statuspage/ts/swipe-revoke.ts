@@ -71,12 +71,14 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "swipe-revoke-btn";
-    btn.textContent = "Revoke";
+    btn.textContent = row.dataset["swipeRevoke"] === "Revoke Grant" ? "Revoke Grant" : "Revoke";
     btn.setAttribute("aria-label", label);
     btn.hidden = true;
     btn.addEventListener("click", (e: MouseEvent) => {
       e.stopPropagation();
-      if (row !== openRow) {
+      // Only a row that is fully open may submit: during a re-drag of an
+      // open row, openRow still points at it but swipe-open is removed.
+      if (row !== openRow || !row.classList.contains("swipe-open")) {
         return;
       }
       if (typeof form.requestSubmit === "function") {

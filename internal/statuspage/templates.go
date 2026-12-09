@@ -234,7 +234,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 </div>
 {{- end -}}
 {{- define "repoSubtarget" -}}
-<li class="repo-branch{{if .Aside.HasContent}} has-aside{{end}}"{{if and .Aside.Grant .Aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
+<li class="repo-branch{{if .Aside.HasContent}} has-aside{{end}}"{{if and .Aside.Grant .Aside.Grant.CanRevoke}} data-swipe-revoke="{{.Aside.Grant.RevokeText}}"{{end}}>
   <div class="branch-main">
     <div class="branch-line">
       <code class="branch-name"><bdi>{{.Row.Target}}</bdi></code>
@@ -300,7 +300,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       {{range $repo.RepoRights}}
       {{$aside := $list.RowAside .Term .Grant}}
       {{if $repo.DetailedRepoRights}}
-      <li{{if $aside.HasContent}} class="has-aside"{{end}}{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
+      <li{{if $aside.HasContent}} class="has-aside"{{end}}{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke="{{$aside.Grant.RevokeText}}"{{end}}>
         <div class="repo-right-main">
           <div class="repo-right-line">
             <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
@@ -311,7 +311,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
         {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
       </li>
       {{else}}
-      <li class="repo-right-chip"{{if and .Grant .Grant.CanRevoke}} data-swipe-revoke{{end}}>
+      <li class="repo-right-chip"{{if and .Grant .Grant.CanRevoke}} data-swipe-revoke="{{.Grant.RevokeText}}"{{end}}>
         {{if and .Grant .Grant.CanRevoke}}
         <div class="right-badge {{.Badge.Class}} has-revoke"><span>{{.Badge.Label}}</span>{{template "badgeRevokeButton" ($list.Revoke .Grant)}}</div>
         {{else}}
@@ -349,7 +349,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   </li>
   {{else}}
   {{$aside := $list.RowAside .Row.Term .Row.Grant}}
-  <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}"{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
+  <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}"{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke="{{$aside.Grant.RevokeText}}"{{end}}>
     <div class="permission-main">
       {{template "permission" .Row}}
     </div>
