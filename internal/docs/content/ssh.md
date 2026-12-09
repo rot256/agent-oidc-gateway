@@ -7,7 +7,7 @@ Use `gw git <args>` for Git operations on gateway-managed GitHub repositories
 submodules):
 
 ```sh
-gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
+gw request github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b agent/<your-name>/change
 gw git -C REPO commit -S -m "fix: handle empty response"
@@ -16,13 +16,17 @@ gw git -C REPO push -u origin HEAD
 
 - `gw git` adds transient gateway routing for GitHub URLs in the child process
   environment and never writes routing config or credentials into a repository.
-  A repo-wide `github:write=OWNER/REPO` grant allows pushes only within your
-  `branch_prefix` (`agent/<name>/`). Pushing to a non-agent branch requires an
-  exact branch grant (`gw request github:write=OWNER/REPO@BRANCH`); branches
-  under `agent/` outside your `branch_prefix` are always refused. Every push
-  rejects branch deletions, tags, and refs outside `refs/heads/` and
-  `refs/tags/`; history and file-path restrictions (such as blocking force
-  pushes or protecting paths) are enforced by GitHub repository rulesets.
+  Push scope is governed by `github:contents:write` grants naming branch
+  patterns (`OWNER/REPO@agent/<your-name>/*`, `OWNER/REPO@release/*`) or tag
+  patterns (`OWNER/REPO@tag:v*`), with optional `delete` (branches and tags)
+  and `update` (tags only) permissions. By default deletions are refused and
+  tags are immutable (and pushing tags requires a matching `@tag:` grant). A
+  bare `github:contents:write=OWNER/REPO` request expands to
+  `OWNER/REPO@agent/<your-name>/*`. Refs outside `refs/heads/` and `refs/tags/`
+  are always refused; history and file-path restrictions (such as blocking
+  force pushes or protecting `.github/workflows/` paths—which
+  `github:contents:write` can otherwise modify over SSH Git) are enforced by
+  GitHub repository rulesets.
 - Plain `git` on a cloned repository has no gateway routing or gateway
   credentials; it uses Git's normal transport and your own credentials (so
   public repositories can still be read anonymously, and private operations use
@@ -114,8 +118,8 @@ SSH certificates even if new grants are requested afterward.
 Connections to the gateway's SSH listener use `mlkem768x25519-sha256` key
 exchange and a pinned host key:
 
-- `git@<host>` serves `git-upload-pack` (`github:read`) and `git-receive-pack`
-  (`github:write`) for configured repositories, including Git protocol v2 and
+- `git@<host>` serves `git-upload-pack` (`github:contents:read`) and `git-receive-pack`
+  (`github:contents:write`) for configured repositories, including Git protocol v2 and
   `--filter` partial clones (which require `SendEnv GIT_PROTOCOL`; protocol
   v0/v1 connections receive complete clones). Pushes cap the buffered
   receive-pack command list and push options at 64 MiB before forwarding, while

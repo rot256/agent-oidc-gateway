@@ -132,18 +132,21 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstra
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
 
-**Git push branch rules.** Repo-wide `github:write` rules without `@<branch>` (such as `github:write acme/*` or `github:write *`) cover only the repository target and branches inside the requesting agent's own `agent/<name>/` prefix; they never authorize or auto-approve pushes to branches outside that prefix. To allow an agent to request push access to a non-agent branch (such as `main` or a release branch), add an explicit branch rule in `credential_groups` with human approvers under `access:`, for example:
+**GitHub permissions and push rules.** GitHub permissions mirror GitHub's repository categories (`github:contents:read|write`, `github:pull-requests:read|write`, `github:issues:read|write`, `github:actions:read|write`, plus the `github:read` shorthand). Branch and tag write scope is controlled by `github:contents:write` rules using branch patterns, `{agent}` (expanding to the requesting agent's bare allocated name), tag patterns (`@tag:v*`), and optional `delete` / `update` flags:
 
 ```yaml
 credential_groups:
+  github-own-branches:
+    - "github:contents:write acme/*@agent/{agent}/*"
   github-push-protected:
-    - "github:write acme/widgets@main"
-    - "github:write acme/*@release/*"
+    - "github:contents:write acme/*@*"
+    - "github:contents:write acme/*@tag:v*"
 access:
+  github-own-branches: none
   github-push-protected: ["user:alice"]
 ```
 
-Repo names fold case (`acme/widgets`), while branch names match byte-exactly (case-sensitive) unless a `*` wildcard appears after `@` (`acme/widgets@*` matches non-agent branches and the requesting agent's own prefix on `acme/widgets`, and `acme/*@main` matches `main` on any `acme` repository). Branches under `agent/` outside the requesting agent's own `agent/<name>/` prefix are always rejected for `github:write`. Agents must request the exact branch (`gw request github:write=OWNER/REPO@BRANCH`); the approval page marks requests outside the agent prefix as Dangerous (and notes when the branch is the repository's default branch), and deletions, tags, and non-`refs/heads/` refs remain rejected by the gateway. Enforce force-push and protected-path controls with GitHub repository rulesets ("Block force pushes", "Restrict file paths").
+Repo names fold case (`acme/widgets`), while branch and tag patterns are case-sensitive and support at most a single trailing `*`. By default branch and tag deletions are refused and tags are immutable; add `delete` (branches/tags) or `update` (tags) to a rule to allow requesting those operations. There is no hard-coded refusal of another agent's `agent/<other>/...` branches: a rule covering them lets a human approver grant takeover access, and the approval page names the owning agent and flags patterns that can reach the default branch, `delete`/`update` options, and PR write approval capability. `github:contents:write` also allows modifying `.github/workflows/` over SSH Git; enforce force-push and protected-path controls with GitHub repository rulesets ("Block force pushes", "Restrict file paths"). Removed permission names (`github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, `github:issue`, `github:workflows*`) and the `force` option fail config load with an error naming the replacement.
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`.
 

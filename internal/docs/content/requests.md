@@ -11,16 +11,24 @@ Request one or more `permission[=target]` pairs with `gw request`:
 
 ```sh
 gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
-gw request github:write=OWNER/REPO github:pr=OWNER/REPO --reason "push fix and open PR" --wait
-gw request github:write=OWNER/REPO@BRANCH --reason "push update to branch" --wait
+gw request 'github:contents:write=OWNER/REPO@agent/<your-name>/*' github:pull-requests:write=OWNER/REPO --reason "push fix and open PR" --wait
+gw request 'github:contents:write=OWNER/REPO@tag:v* update' --reason "move release tag" --wait
 gw request aws:assume=readonly --wait
 gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
-A repo-wide `github:write=OWNER/REPO` grant covers only branches inside your
-`branch_prefix` (`agent/<name>/`). Pushing to a non-agent branch requires an
-exact `github:write=OWNER/REPO@BRANCH` grant; branches under `agent/` outside
-your `branch_prefix` cannot be requested or pushed.
+`github:read=OWNER/REPO` is a shorthand that expands to all four GitHub read
+permissions (`github:contents:read`, `github:pull-requests:read`,
+`github:issues:read`, and `github:actions:read`). For `github:contents:write`,
+targets specify a branch pattern (`OWNER/REPO@BRANCH`, with an optional trailing
+`*`) or a tag pattern (`OWNER/REPO@tag:PATTERN`), optionally followed by
+`delete` (branches and tags) and/or `update` (tags only). A bare
+`github:contents:write=OWNER/REPO` request expands to
+`OWNER/REPO@agent/<your-name>/*`. Branch and tag scope is controlled by gateway
+policy rules (`{agent}` in gateway config matches your allocated name); the
+approval page shows the explicit pattern, flags patterns that can reach the
+default branch, names the owning agent for another agent's `agent/<other>/...`
+branch, and flags `delete`/`update` options.
 
 Check live grants and pending or recent requests with `gw status`, and release
 grants or cancel pending requests with `gw release`:

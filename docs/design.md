@@ -53,14 +53,16 @@ Credential groups define which permissions and targets the gateway can approve. 
 
 ```yaml
 credential_groups:
-  github-write: ["github:write acme/*", "github:pr acme/*"]
-  boxes:        ["ssh:box1:agent"]
-  inference:    ["token:use openai"]
-  github-read:  ["github:read acme/*"]
+  github-own-push: ["github:contents:write acme/*@agent/{agent}/*"]
+  github-write:    ["github:contents:write acme/*@*", "github:pull-requests:write acme/*"]
+  boxes:           ["ssh:box1:agent"]
+  inference:       ["token:use openai"]
+  github-read:     ["github:read acme/*"]
 
 access:
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
   "gateway:revoke":   ["user:alice"]
+  github-own-push:    none # granted without approval
   github-write:       ["user:alice", "idp:gateway-github"]
   boxes:              ["idp:gateway-ops"]
   inference:          ["user:alice", "user:bob"]
@@ -70,7 +72,7 @@ access:
 - **Principals.** each logged-in person matches `user:<name>` (from `idp.username_claim`, defaulting to `sub`) plus `idp:<group>` for every group reported in `idp.groups_claim`. The `user:` and `idp:` prefixes keep a username and a provider group of the same name apart and bare names are refused at startup.
 - **Username claims.** `idp.username_claim` defaults to `sub`. Any other claim (such as `preferred_username`) is refused at startup unless the operator explicitly sets `idp.username_claim_unique: true` for a provider that guarantees usernames are unique and never reassigned.
 - **Approval.** a person may approve or decline a request only if every `(permission, target)` pair in it falls inside a credential group whose `access:` list includes one of their principals. Pending requests use 8-character lowercase base32 IDs (`/approve/<id>`) drawn randomly to avoid reuse across restarts; access control is enforced by OIDC authentication and `access:` rules rather than ID secrecy. Pairs in a group with `access: none` are granted immediately without a browser step.
-- **Target matching.** GitHub rules fold case only for `owner/repo` and match branch names byte-exactly (wildcards `*` never cross `@` or `#`). A `token:use` rule naming a secret (`token:use openai` or `token:use openai@https://api.openai.com`) matches only that secret and an origin-only rule (`token:use https://api.example.com`) covers every secret registered for that origin.
+- **Target matching.** GitHub rules fold case only for `owner/repo` and match branch and tag patterns byte-exactly (wildcards `*` never cross `@`). A `token:use` rule naming a secret (`token:use openai` or `token:use openai@https://api.openai.com`) matches only that secret and an origin-only rule (`token:use https://api.example.com`) covers every secret registered for that origin.
 - **Owner UI permissions** appear in the same `access:` map.
   - `gateway:sessions`: view the sessions page (`/`) and audit log (`/log`).
   - `gateway:revoke`: revoke any grant or session and revoke all.
@@ -79,15 +81,19 @@ access:
 
 ### Credential rules
 
-Each entry in `credential_groups:` has the form `<permission>` or `<permission> <target>`. Wildcards (`*`) are supported only in admin-side credential group rules. Requests always use exact targets.
+Each entry in `credential_groups:` has the form `<permission>`, `<permission> <target>`, or (for `github:contents:write`) `<permission> <target> [delete] [update]`. Repo wildcards (`*`) and the `{agent}` placeholder are supported only in admin-side credential group rules; `github:contents:write` branch and tag patterns allow a single trailing `*` in both rules and requests.
 
-- **GitHub rules** cover `github:*`, `github:read`, `github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, and `github:issue`.
-  Repo and branch/PR parts are parsed and matched separately. Case is folded only for `owner/repo`. Branch names compare byte-exactly (case-sensitive) unless a `*` wildcard is written in the branch part. A `*` in the repo part never crosses `@` or `#`.
-  A repo-wide `github:write` rule without `@<branch>` (including `github:write *`, `github:write acme/*`, `github:write acme/app`, and `github:*` without `@<branch>`) covers only the repo target and branches inside the requesting agent's own `agent/<name>/` prefix; it never approves or auto-approves `github:write` for a branch outside that prefix. Requests to push to a non-agent branch require a rule that names branches explicitly (for example `github:write acme/app@main`, `github:write acme/*@release/*`, or `github:write acme/app@*`). Branches under `agent/` outside the requesting agent's own `agent/<name>/` prefix (including `agent` and other agents' prefixes) are always rejected for `github:write`, regardless of branch rules.
-  At push time, the gateway operates as a stateless SSH relay and keeps no local repository mirrors. Fetch/clone streams `git-upload-pack` directly to GitHub (forwarding `GIT_PROTOCOL`). Push relays GitHub's ref advertisement, parses only the agent's receive-pack command list (and push options) before forwarding anything upstream, and enforces only checks visible in the stream: refs must be valid names under `refs/heads/` or `refs/tags/`, every branch must match a live `github:write` grant (repo-wide `github:write` covers only the agent's own `agent/<name>/` prefix; non-agent branches require an exact `github:write=owner/repo@branch` grant; other agents' `agent/` prefixes are always refused), and deletions and tags are always refused. If any ref fails, nothing is forwarded to GitHub and the gateway answers with native `report-status` `ng <ref> gateway: <reason>` lines. The buffered receive-pack command list and push options are capped at 64 MiB before forwarding, while pack data and fetch streams remain unbounded.
+- **GitHub rules** mirror GitHub's repository permission categories:
+  - `github:contents:read` (whole repo: git fetch/clone, `repo-view`) and `github:contents:write` (branch or tag pattern with optional `delete` and, for tags, `update`: git push and the base-branch half of `pr-merge`). `github:contents:write` also permits modifying `.github/workflows/` over SSH Git, just as an SSH key on GitHub does; the gateway intentionally does not offer a separate `github:workflows:write` permission because SSH pushes would not enforce it.
+  - `github:pull-requests:read` (`pr-list`, `pr-view`, `pr-checks`, `pr-diff`) and `github:pull-requests:write` (`pr-create`, `pr-edit`, `pr-ready`, `pr-close`, `pr-reopen`, `pr-comment`, `pr-review` including approvals as the gateway account, and the PR half of `pr-merge`). The approval page warns that `github:pull-requests:write` can approve pull requests.
+  - `github:issues:read` (`issue-list`, `issue-view`) and `github:issues:write` (`issue-create`, `issue-comment`, `issue-set-state`).
+  - `github:actions:read` (`ci-runs`, `ci-run-view`, `ci-log`) and `github:actions:write` (`ci-rerun`).
+  - `github:read` is a shorthand expanding to all four read permissions on request/release (and matching all four in rules). `github:*` in rules covers all repo-wide permissions plus `github:contents:write` on `agent/{agent}/*` (never tags, other branches, or `delete`/`update`). Each write permission implies its corresponding read permission in `grants.Covers`.
+  - **Branch and tag scope is policy-driven.** Repo and ref parts are parsed and matched separately (`owner/repo` folds case; branch and tag patterns are case-sensitive with at most one trailing `*`). Rules may use `{agent}` to match the requesting agent's bare allocated name (for example `github:contents:write acme/*@agent/{agent}/*` for automatic approval and `github:contents:write acme/*@*` for manual approval). There is no hard-coded refusal of other agents' branches—takeover is permitted when a policy rule covers it and an approver approves it; the approval page names the owning agent for `agent/<other>/...` patterns and flags patterns that can reach the repository's default branch. A bare `github:contents:write` request without `@<ref>` from an older client expands to `OWNER/REPO@agent/<name>/*` and renders explicitly on the approval page. Tags use `OWNER/REPO@tag:<pattern>` and are strictly separate from branch rules (no tag rule means tags are refused). By default deletes are refused and tags are immutable; `delete` (branches and tags) and `update` (tags only) must be permitted by the matching rule and explicitly requested.
+  - At push time, the gateway operates as a stateless SSH relay and keeps no local repository mirrors. Fetch/clone streams `git-upload-pack` directly to GitHub (forwarding `GIT_PROTOCOL`). Push relays GitHub's ref advertisement, parses only the agent's receive-pack command list (and push options) before forwarding anything upstream, and enforces only checks visible in the command list: refs must be valid names under `refs/heads/` or `refs/tags/`, every branch or tag update/creation/deletion must match a live `github:contents:write` grant (requiring `delete` for zero new-OID deletions and `update` for non-zero old-OID tag updates). If any ref fails, nothing is forwarded to GitHub and the gateway answers with native `report-status` `ng <ref> gateway: <reason>` lines. The buffered receive-pack command list and push options are capped at 64 MiB before forwarding, while pack data and fetch streams remain unbounded.
 - **SSH rules** include `ssh:*`, `ssh:<box>:<account>`, and `ssh:<box>:<account>:exec`.
   Only `exec` channels are permitted on the bastion (subsystems including SFTP, interactive shells, PTYs, and port forwarding are refused; `exec` already implies file transfer). Wildcards `*` may appear in box, account, or mode segments.
-- **Commit signing** uses `sign:commit` with no target.
+- **Commit signing** uses `sign:commit` with no target (currently signs commits only; annotated tag signing is a separate later change).
 - **AWS rules** use `aws:assume <template>` (or `aws:assume <template>@<resource-arn>`). The gateway vends short-lived STS credentials scoped with dual-layer IAM policies, optional region restrictions, an `aws:CurrentTime` deadline, and source-IP binding enabled by default (`source_ip_from_agent: true` unless explicitly set to `false`, optionally bounded by operator `source_ips`). Source-IP binding uses the public address AWS sees — reported by the agent (automatically via `checkip.amazonaws.com` in `gw request`, or explicitly with `--source-ip <ip>`) — rather than the peer address the gateway observes on the agent's connection, because NAT, VPNs, egress proxies, and split routing commonly cause the address AWS evaluates in `aws:SourceIp` to differ from the address seen by the gateway. The HTTP API requires `source_ip` explicitly and rejects bound requests without it (`source_ip_required`) rather than guessing from the gateway connection.
 - **Cloudflare rules** use `cloudflare:<scope> <zone|account>` (`*` covers zones only; `"account"` must be written explicitly). The gateway mints a per-grant API token pinned to `cloudflare.egress_ips` and deletes it when the grant ends.
 - **Hetzner rules** cover `hcloud:*`, `hcloud:read`, `hcloud:write`, `hcloud:dangerous`, `hcloud:dns`, and `hetzner:storage:read|write|dangerous` targeting a configured project (with optional label-scoped filters). Request bodies buffered for policy inspection before dispatch are capped at 64 MiB (returning HTTP 413 when exceeded). Upstream responses buffered in memory — pre-flight policy lookups (resource and collection fetches) and record-scoped DNS zone reads buffered for response projection — are also capped at 64 MiB (returning HTTP 502 when exceeded), while all other upstream responses stream unbounded.
@@ -101,13 +107,12 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 
 | Rule | Covers | Does not cover |
 |---|---|---|
-| `github:write *` | Every repo and branches inside the requesting agent's own `agent/<name>/` prefix | Non-agent branches (e.g. `acme/app@main`), other permissions (e.g. `github:merge`) |
-| `github:write acme/*` | Every `acme` repo and branches inside the requesting agent's own `agent/<name>/` prefix | `acme/app@main`, `other/app`, `acme-evil/app` |
-| `github:write acme/app` | `acme/app` and branches of `acme/app` inside the requesting agent's own `agent/<name>/` prefix (repo case-insensitive) | `acme/app@main`, `acme/other` |
-| `github:write acme/*@main` | Branch `main` of every `acme` repo | `acme/app` (repo-wide), `acme/app@MAIN`, `acme/app@evil@main`, `acme/app#12` |
-| `github:write acme/app@release/*` | Every branch of `acme/app` starting with `release/` (case-sensitive) | `acme/app@Release/v1`, `acme/app@releasex/v1`, `acme/app` |
-| `github:write acme/app@*` | Every non-agent branch and the requesting agent's own `agent/<name>/` branches of `acme/app` | `acme/app` (repo-wide), `acme/app#12`, other agents' `agent/` branches |
-| `github:comment acme/app#123` | PR `#123` of `acme/app` only | `acme/app#124`, `acme/app@123`, `acme/app` |
+| `github:read acme/*` | All four read permissions (`contents`, `pull-requests`, `issues`, `actions`) on every `acme` repo | Any write permission, `other/app` |
+| `github:contents:write acme/*@agent/{agent}/*` | Requesting agent's own `agent/<name>/*` branches on every `acme` repo (no deletes) | `acme/app@main`, other agents' branches, branch deletes, tags |
+| `github:contents:write acme/*@main` | Branch `main` of every `acme` repo (push and PR merge base) | `acme/app@MAIN`, `acme/app@release/v1`, branch deletes, tags |
+| `github:contents:write acme/app@release/* delete` | Branches matching `release/*` on `acme/app`, with or without `delete` | `acme/app@Release/v1`, `acme/app@main`, tags |
+| `github:contents:write acme/app@tag:v* update` | Creating or updating tags matching `v*` on `acme/app` | Tag deletes, branches, `acme/app@tag:release-1` |
+| `github:pull-requests:write acme/*` | Creating, editing, commenting, reviewing/approving, and PR-side merging on any `acme` repo (implies `pull-requests:read`) | Pushing code, `contents:write` on merge base, issues, actions |
 | `ssh:box1:agent` | `ssh:box1:agent` and `ssh:box1:agent:exec` on `box1` | `ssh:box2:agent:exec`, `ssh:box1:root:exec` |
 | `aws:assume example-role` | `aws:assume example-role` and resource-scoped `example-role@<arn>` | Other templates |
 | `cloudflare:dns-edit example.com` | `cloudflare:dns-edit` on zone `example.com` | Other zones or `account` |
@@ -129,7 +134,7 @@ Because the Git gateway relays packs without unpacking objects or keeping reposi
 
 | Protection | Gateway check | GitHub setting to configure |
 |---|---|---|
-| Branch grants, own `agent/<name>/` prefix, namespace, deletes, tags | Enforced from the receive-pack command list before forwarding | — |
+| Branch and tag pattern grants, namespace (`refs/heads/`, `refs/tags/`), ref deletes, tag updates | Enforced from the receive-pack command list before forwarding (`github:contents:write`) | — |
 | Non-fast-forward / force pushes | None | Repository ruleset: **Block force pushes** on protected branch patterns (for example everything except `agent/**`) |
 | Protected files and `.github/` edits | None (pushes use the configured SSH key) | Push ruleset: **Restrict file paths** (private/internal repos and their fork network) |
 | Stale-ref race safety, `--atomic`, commit-only branches, connectivity, pack size limits | None | Enforced natively by GitHub `git-receive-pack` |

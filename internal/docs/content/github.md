@@ -18,15 +18,36 @@ Select the `github.com` repository with `-R [github.com/]OWNER/REPO` (on `pr`,
 positional `OWNER/REPO`, or remote inference) always mean `github.com`
 regardless of local `gh` configuration files (`config.yml` or `hosts.yml`).
 
-In `gw request` targets, use `owner/name` for a repository, `owner/name@branch`
-for a branch, and `owner/name#123` for a pull request or issue number. For
-`github:write`, `owner/name` covers only your `agent/<your-name>/` branch
-prefix, while an exact `owner/name@branch` grant can authorize pushing to a
-non-agent branch (other agents' `agent/` prefixes are always refused). Pull request creation and mutations (`pr create`,
-`pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr merge`) still
-require an owned PR: its head and base must be in the same repository, its head
-branch must be under `agent/<your-name>/`, and its base must be an allowed base
-branch (defaulting to the repository's default branch).
+## GitHub permissions
+
+GitHub permissions mirror GitHub's repository permission categories:
+
+| Permission | Scope | Covers |
+| --- | --- | --- |
+| `github:contents:read` | `OWNER/REPO` | Git fetch/clone (`git-upload-pack`) and `repo view` |
+| `github:contents:write` | `OWNER/REPO@<branch-pattern>[ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Git push (`git-receive-pack`) for matching refs, plus PR merge into a matching base branch. Also allows modifying `.github/workflows/` files over SSH Git (as on GitHub with an SSH key; there is no separate workflows permission—use GitHub push rulesets to protect paths). |
+| `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff` |
+| `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as the gateway's GitHub account), and the PR side of `pr merge` |
+| `github:issues:read` | `OWNER/REPO` | `issue list`, `issue view` |
+| `github:issues:write` | `OWNER/REPO` | `issue create`, `issue comment`, `issue close`, `issue reopen` |
+| `github:actions:read` | `OWNER/REPO` | `run list`, `run view`, `run watch`, `ci-log` |
+| `github:actions:write` | `OWNER/REPO` | `run rerun` |
+
+`github:read=OWNER/REPO` is a shorthand that expands to all four read permissions
+(`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, and
+`github:actions:read`). Each write permission also implies its corresponding
+read permission on the same repository.
+
+For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-name>/*`,
+`OWNER/REPO@main`, `OWNER/REPO@release/*`) or a tag pattern (`OWNER/REPO@tag:v*`),
+with at most a single trailing `*`. To delete matching branches or tags, include
+the `delete` option (for example `'github:contents:write=OWNER/REPO@agent/<your-name>/* delete'`).
+To overwrite existing tags, include `update` (for example
+`'github:contents:write=OWNER/REPO@tag:v* update'`). A bare `github:contents:write=OWNER/REPO`
+target from older clients expands to `OWNER/REPO@agent/<your-name>/*`. Pull
+request creation and merge still require the PR base branch to be an allowed
+base branch (defaulting to the repository's default branch), and merging also
+requires `github:contents:write` covering that base branch.
 
 Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
 opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s
@@ -62,26 +83,27 @@ removed.
 
 ## Gateway-routed `gw gh` commands
 
-- `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base` (`github:pr`)
-- `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:read`)
-- `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:read`)
-- `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:read`)
-- `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`) (`github:read`)
-- `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file` (`github:pr` on owned PR)
-- `gw gh pr ready <number>`: optional `--undo` (`github:pr` on owned PR)
-- `gw gh pr close <number>`, `gw gh pr reopen <number>` (`github:pr` on owned PR)
-- `gw gh pr comment <number>`: `--body` or `--body-file` (`github:pr` on owned PR)
-- `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pr` and `github:merge` on owned PR)
-- `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:read`)
-- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:read`)
-- `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label` (`github:issue`)
-- `gw gh issue comment <number>`: `--body` or `--body-file` (`github:comment`)
-- `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issue`)
-- `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:read`)
-- `gw gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:read`)
-- `gw gh run rerun <run_id>`: optional `--failed` (`github:ci-rerun` on owned push or PR)
-- `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:read`)
-- `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:read`)
+- `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, same-owner `--head`, `--base` (`github:pull-requests:write`)
+- `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
+- `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
+- `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`)
+- `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`) (`github:pull-requests:read`)
+- `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file` (`github:pull-requests:write`)
+- `gw gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
+- `gw gh pr close <number>`, `gw gh pr reopen <number>` (`github:pull-requests:write`)
+- `gw gh pr comment <number>`: `--body` or `--body-file` (`github:pull-requests:write`)
+- `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; approving a PR authored by the gateway's GitHub account returns `422 self_approval_not_allowed`)
+- `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
+- `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
+- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`)
+- `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label` (`github:issues:write`)
+- `gw gh issue comment <number>`: `--body` or `--body-file` (`github:issues:write`)
+- `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issues:write`)
+- `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:actions:read`)
+- `gw gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:actions:read`)
+- `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`)
+- `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
+- `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
 
 On `gw gh pr merge`, passing `--match-head-commit <40-char-sha>` binds the
 merge to the exact commit SHA you reviewed (without enqueuing or enabling
@@ -122,23 +144,24 @@ exposes a general GitHub API or accepts a GitHub token from the workspace.
 
 | Route suffix | Additional request fields | Grant |
 | --- | --- | --- |
-| `pr-create` | `title`, `body`, `head`, optional `base` and `draft` | `github:pr` on the head branch or repo |
-| `pr-list` | Optional `state`, `head`, `base`, `author`, `assignee`, `labels`, `draft`, `search`, `limit`, `fields` | `github:read` on the repo or the exact filtered head |
-| `pr-view` | `number`, optional `include_comments` | `github:read` on the number or repo |
-| `pr-diff` | `number`, optional `name_only` | `github:read` on the number or repo |
-| `pr-edit` | `number` and `title` or `body`, `state` (`open` or `closed`), or `draft` | `github:pr` on the head branch, number, or repo |
-| `pr-comment` | `number`, nonempty `body` | `github:pr` on the head branch, number, or repo |
-| `pr-merge` | `number`, `method` (`merge`, `squash`, or `rebase`), `expected_head_sha` | `github:pr` and `github:merge` on the number or repo, or branch grants for the head and base respectively |
-| `issue-list` | Optional `state`, `author`, `assignee`, `labels`, `milestone`, `mention`, `search`, `limit`, `fields` | `github:read` on the repo |
-| `issue-view` | `number`, optional `include_comments` | `github:read` on the number or repo |
-| `issue-create` | `title`, `body`, optional `labels` array | `github:issue` on the repo |
-| `issue-comment` | `number`, nonempty `body` | `github:comment` on the number or repo |
-| `issue-set-state` | `number`, `state` (`open` or `closed`), optional `state_reason` | `github:issue` on the number or repo |
-| `ci-runs` | Optional `limit`, `branch`, `event`, `status`, `workflow`, `actor`, `created`, `commit` | `github:read` on the filtered branch or repo |
-| `ci-run-view` | Exactly one of `run_id` and `job_id`, optional `attempt`, `metadata_only`, `include_details`, `exclude_artifacts` | `github:read` on the repo |
-| `ci-log` | Exactly one of `run_id` and `job_id`, optional `attempt`, `failed_only`, `step_logs` | `github:read` on the repo |
-| `ci-rerun` | `run_id`, optional `failed_only` | `github:ci-rerun` on the applicable repo, branch, or PR |
-| `repo-view` | Optional `include_readme` and `branch` | `github:read` on the repo |
+| `pr-create` | `title`, `body`, `head`, optional `base` and `draft` | `github:pull-requests:write` on the repo |
+| `pr-list` | Optional `state`, `head`, `base`, `author`, `assignee`, `labels`, `draft`, `search`, `limit`, `fields` | `github:pull-requests:read` on the repo |
+| `pr-view` | `number`, optional `include_comments` | `github:pull-requests:read` on the repo |
+| `pr-diff` | `number`, optional `name_only` | `github:pull-requests:read` on the repo |
+| `pr-edit` | `number` and `title` or `body`, `state` (`open` or `closed`), or `draft` | `github:pull-requests:write` on the repo |
+| `pr-comment` | `number`, nonempty `body` | `github:pull-requests:write` on the repo |
+| `pr-review` | `number`, `event` (`APPROVE`, `COMMENT`, or `REQUEST_CHANGES`), optional/required `body` | `github:pull-requests:write` on the repo |
+| `pr-merge` | `number`, `method` (`merge`, `squash`, or `rebase`), `expected_head_sha` | `github:pull-requests:write` on the repo and `github:contents:write` covering the base branch |
+| `issue-list` | Optional `state`, `author`, `assignee`, `labels`, `milestone`, `mention`, `search`, `limit`, `fields` | `github:issues:read` on the repo |
+| `issue-view` | `number`, optional `include_comments` | `github:issues:read` on the repo |
+| `issue-create` | `title`, `body`, optional `labels` array | `github:issues:write` on the repo |
+| `issue-comment` | `number`, nonempty `body` | `github:issues:write` on the repo |
+| `issue-set-state` | `number`, `state` (`open` or `closed`), optional `state_reason` | `github:issues:write` on the repo |
+| `ci-runs` | Optional `limit`, `branch`, `event`, `status`, `workflow`, `actor`, `created`, `commit` | `github:actions:read` on the repo |
+| `ci-run-view` | Exactly one of `run_id` and `job_id`, optional `attempt`, `metadata_only`, `include_details`, `exclude_artifacts` | `github:actions:read` on the repo |
+| `ci-log` | Exactly one of `run_id` and `job_id`, optional `attempt`, `failed_only`, `step_logs` | `github:actions:read` on the repo |
+| `ci-rerun` | `run_id`, optional `failed_only` | `github:actions:write` on the repo |
+| `repo-view` | Optional `include_readme` and `branch` | `github:contents:read` on the repo |
 
 Supply `body` on both create routes even when empty. On `pr-edit`, omit
 unchanged fields (`body: ""` clears an existing PR body); send `draft` changes
@@ -157,4 +180,4 @@ false).
 - `pr-list` and `issue-list` default to `open` and `limit` 30 (max 100). `search` accepts plain keywords only (qualifiers, Boolean operators, parentheses, and `@me` are rejected). Responses return `pull_requests` or `issues` (plus `total_count` under a repository grant) and accept `fields` from the view field sets (plus `commits`, `files`, and `latestReviews` on `pr-list`).
 - `pr-diff` returns `diff` (or `diff_base64` for non-UTF-8 bytes), or `files` when `name_only` is true, capped at 1 MiB.
 - `repo-view` returns repository metadata and optionally `readme` (`include_readme`, optional `branch`).
-- `ci-runs` defaults to 20 results (max 100). `ci-run-view` returns one run and its jobs/steps by `run_id` or `job_id` (optional `attempt`, `metadata_only`, `include_details`, `exclude_artifacts`). The `/gw/v1/github/ci-log` HTTP endpoint returns a bounded 16 KiB raw job excerpt, or up to a 256 KiB `<job>\t<step>\t<line>` tail excerpt when `step_logs` is true, setting `truncated` when capped. `ci-rerun` reruns a whole workflow or `failed_only` jobs for an owned branch push or owned PR.
+- `ci-runs` defaults to 20 results (max 100). `ci-run-view` returns one run and its jobs/steps by `run_id` or `job_id` (optional `attempt`, `metadata_only`, `include_details`, `exclude_artifacts`). The `/gw/v1/github/ci-log` HTTP endpoint returns a bounded 16 KiB raw job excerpt, or up to a 256 KiB `<job>\t<step>\t<line>` tail excerpt when `step_logs` is true, setting `truncated` when capped. `ci-rerun` reruns a whole workflow or `failed_only` jobs for the given run ID.
