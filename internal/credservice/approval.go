@@ -286,6 +286,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 
 	var defaultBranches map[string]string
 	if len(needed) > 0 && resolver != nil {
+		origPR, origNonce := pr, pr.nonce
 		c.unlock()
 		defaultBranches = c.resolveDefaultBranches(ctx, needed, resolver)
 		c.mu.Lock()
@@ -298,6 +299,10 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		if pr == nil {
 			c.unlock()
 			return nil, ErrRequestNotFound
+		}
+		if pr != origPR || pr.nonce != origNonce {
+			c.unlock()
+			return nil, ErrRequestReplaced
 		}
 		if _, ok := RequestNonceFromContext(ctx); ok {
 			if err := checkRequestNonce(ctx, pr); err != nil {

@@ -556,6 +556,87 @@ func TestDefaultBranchEvidenceThreeStatesAndTermsDigest(t *testing.T) {
 	}
 }
 
+func TestApprovePageViewRejectsRequestReplacedDuringLookup(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
+
+	var blockLookup atomic.Bool
+	lookupEntered := make(chan struct{})
+	lookupRelease := make(chan struct{})
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoIdentityResolver(func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		if slug == "acme/alpha" && blockLookup.CompareAndSwap(true, false) {
+			close(lookupEntered)
+			select {
+			case <-lookupRelease:
+			case <-ctx.Done():
+				return githubpolicy.RepoIdentity{}, ctx.Err()
+			}
+		}
+		return githubpolicy.RepoIdentity{
+			ID:            githubrepo.ID(slug),
+			DefaultBranch: "main",
+		}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	req1, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/alpha@main"}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess(req1): %v", err)
+	}
+	// A second identity, so req2 is a separate pending request.
+	identity2 := newTestIdentity(t, mgr)
+	req2, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity2,
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/beta@main"}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess(req2): %v", err)
+	}
+
+	// Start a GET-style ApprovePageView (no request nonce in ctx) for req1.
+	blockLookup.Store(true)
+	type viewResult struct {
+		view *ApprovePageView
+		err  error
+	}
+	resCh := make(chan viewResult, 1)
+	go func() {
+		v, err := mgr.ApprovePageView(ctx, req1.RequestID)
+		resCh <- viewResult{view: v, err: err}
+	}()
+
+	<-lookupEntered
+
+	// Simulate short-ID reuse while the default-branch lookup is in flight:
+	// req1's ID now points to req2.
+	c, err := mgr.getCore()
+	if err != nil {
+		close(lookupRelease)
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	pr2 := c.pendingByID[req2.RequestID]
+	delete(c.pendingByID, req2.RequestID)
+	pr2.id = req1.RequestID
+	c.pendingByID[req1.RequestID] = pr2
+	c.mu.Unlock()
+
+	close(lookupRelease)
+	got := <-resCh
+	if !errors.Is(got.err, ErrRequestReplaced) {
+		t.Fatalf("ApprovePageView after ID reuse during lookup = (%+v, %v), want ErrRequestReplaced", got.view, got.err)
+	}
+}
+
 func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *testing.T) {
 	cfg := testConfig()
 	cfg.CredentialGroups["own-auto"] = []string{"github:contents:write acme/*@agent/{agent}/*"}
