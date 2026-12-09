@@ -811,17 +811,40 @@ clients:
 		}
 	}
 
-	baseEnv := []string{
-		"PATH=/usr/bin:/bin",
-		"HOME=" + homeDir,
-		"LC_ALL=C",
-		"TZ=UTC",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GW_ORIGIN=" + f.agentOrigin,
-		"GW_SERVER_CERT=" + f.pki.leafCertFn,
+	localIdentCfg := filepath.Join(homeDir, "local.gitconfig")
+	if err := os.WriteFile(localIdentCfg, []byte("[user]\n\tname = Local Dev\n\temail = local@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	gwIdentCfg := filepath.Join(homeDir, "gw-ident.gitconfig")
+	if err := os.WriteFile(gwIdentCfg, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gwSignCfg := filepath.Join(homeDir, "gw-sign.gitconfig")
+	if err := os.WriteFile(gwSignCfg, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mismatchSignCfg := filepath.Join(homeDir, "mismatch-sign.gitconfig")
+	if err := os.WriteFile(mismatchSignCfg, []byte("[user]\n\tname = Local Dev\n\temail = local@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	makeEnv := func(globalCfg string) []string {
+		return []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + homeDir,
+			"LC_ALL=C",
+			"TZ=UTC",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=" + globalCfg,
+			"GIT_TERMINAL_PROMPT=0",
+			"GW_ORIGIN=" + f.agentOrigin,
+			"GW_SERVER_CERT=" + f.pki.leafCertFn,
+		}
+	}
+	baseEnv := makeEnv(gwIdentCfg)
+	localIdentEnv := makeEnv(localIdentCfg)
+	gwSignEnv := makeEnv(gwSignCfg)
+	mismatchSignEnv := makeEnv(mismatchSignCfg)
 
 	// 1. Start and unlock gateway, enroll workspace via real `gw init`.
 	proc1 := startProc("run1")
@@ -841,43 +864,65 @@ clients:
 	mustIntegrationGit(t, repoDir, nil, "add", "a.txt")
 
 	// 2. Without sign:commit:
-	//    - unsigned commit (commit.gpgSign unset) works without contacting gateway.
-	//    - explicit `-S` or `commit.gpgSign=true` fails with both remedies.
-	res := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-m", "unsigned initial")
+	//    - unsigned commit (commit.gpgSign unset) makes zero gateway calls and
+	//      preserves the user's own git identity unchanged.
+	//    - explicit `-S` or `commit.gpgSign=true` fails with descriptive error
+	//      naming the operation, `gw request sign:commit`, and `--no-gpg-sign`.
+	logsBeforeUnsigned := proc1.logs.String()
+	res := runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "-m", "unsigned initial")
 	if res.code != 0 {
 		t.Fatalf("unsigned gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
+	if delta := proc1.logs.String()[len(logsBeforeUnsigned):]; strings.Contains(delta, "/gw/v1/") {
+		t.Fatalf("unsigned commit unexpectedly contacted gateway:\n%s", delta)
+	}
 	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
+	} else if !strings.Contains(raw, "author Local Dev <local@example.com>") || !strings.Contains(raw, "committer Local Dev <local@example.com>") {
+		t.Fatalf("unsigned commit identity was altered by gw git:\n%s", raw)
 	}
 
-	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "no grant")
-	if res.code == 0 {
-		t.Fatal("gw git commit -S without sign:commit unexpectedly succeeded")
-	}
-	for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
-		if !strings.Contains(res.err, want) {
-			t.Fatalf("missing-grant stderr missing %q:\n%s", want, res.err)
+	for _, tc := range []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{"explicit -S", baseEnv, []string{"git", "commit", "-S", "--allow-empty", "-m", "no grant -S"}},
+		{"commit.gpgSign=true", gwSignEnv, []string{"git", "commit", "--allow-empty", "-m", "no grant cfg"}},
+	} {
+		res = runCommand(t, repoDir, tc.env, gwBin, tc.args...)
+		if res.code == 0 {
+			t.Fatalf("%s without sign:commit unexpectedly succeeded", tc.name)
+		}
+		for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+			if !strings.Contains(res.err, want) {
+				t.Fatalf("%s missing-grant stderr missing %q:\n%s", tc.name, want, res.err)
+			}
 		}
 	}
 
 	// 3. Restart gateway in LOCKED state (do NOT unlock):
-	//    - status, diff, log, and unsigned commits MUST work while locked.
+	//    - status, diff, log, and unsigned commits MUST work while locked with
+	//      zero gateway calls and user's own identity unchanged.
 	//    - signing MUST fail closed reporting locked.
 	proc1.stop()
 	proc2 := startProc("locked")
 	defer proc2.stop()
 	f.wait(t)
 
-	for _, args := range [][]string{
-		{"git", "status", "--short"},
-		{"git", "diff"},
-		{"git", "log", "-n", "1", "--oneline"},
-		{"git", "-c", "commit.gpgSign=true", "commit", "--no-gpg-sign", "--allow-empty", "-m", "unsigned while locked"},
+	for _, tc := range []struct {
+		env  []string
+		args []string
+	}{
+		{baseEnv, []string{"git", "status", "--short"}},
+		{baseEnv, []string{"git", "diff"}},
+		{baseEnv, []string{"git", "log", "-n", "1", "--oneline"}},
+		{localIdentEnv, []string{"git", "commit", "--allow-empty", "-m", "unsigned no signing config while locked"}},
+		{gwSignEnv, []string{"git", "commit", "--no-gpg-sign", "--allow-empty", "-m", "unsigned opt-out while locked"}},
 	} {
-		r := runCommand(t, repoDir, baseEnv, gwBin, args...)
+		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
 		if r.code != 0 {
-			t.Fatalf("gw %v failed while gateway locked: code=%d out=%q err=%q", args, r.code, r.out, r.err)
+			t.Fatalf("gw %v failed while gateway locked: code=%d out=%q err=%q", tc.args, r.code, r.out, r.err)
 		}
 	}
 	lockedSign := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "sign while locked")
@@ -885,7 +930,8 @@ clients:
 		t.Fatalf("gw git commit -S while locked: code=%d err=%q", lockedSign.code, lockedSign.err)
 	}
 
-	// 4. Unlock gateway, request sign:commit, and verify signing respects config.
+	// 4. Unlock gateway, request sign:commit, and verify signing respects config
+	//    and never injects user.name/user.email.
 	unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForTCPAddr(t, sshAddr)
 
@@ -894,10 +940,30 @@ clients:
 		t.Fatalf("gw request sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
 	}
 
-	// commit.gpgSign=true signs and verifies with allowed_signers.
-	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "commit.gpgSign=true", "commit", "--allow-empty", "-m", "signed via config")
+	// No signing config (even with sign:commit held): unsigned commit makes no
+	// gateway call and keeps the user's own identity unchanged.
+	logsBeforeNoSign := proc2.logs.String()
+	res = runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "--allow-empty", "-m", "unsigned with grant")
+	if res.code != 0 {
+		t.Fatalf("unsigned commit with grant failed: code=%d out=%q err=%q", res.code, res.out, res.err)
+	}
+	if delta := proc2.logs.String()[len(logsBeforeNoSign):]; strings.Contains(delta, "/gw/v1/") {
+		t.Fatalf("unsigned commit with grant contacted gateway:\n%s", delta)
+	}
+	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
+		t.Fatalf("commit unexpectedly signed when commit.gpgSign unset:\n%s", raw)
+	} else if !strings.Contains(raw, "author Local Dev <local@example.com>") || !strings.Contains(raw, "committer Local Dev <local@example.com>") {
+		t.Fatalf("unsigned commit identity altered with grant:\n%s", raw)
+	}
+
+	// commit.gpgSign=true with grant signs via gateway with user's own identity
+	// unchanged and writes nothing into .git/config.
+	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via config")
 	if res.code != 0 {
 		t.Fatalf("signed gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
+	}
+	if raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "author Fixture Owner <owner@example.com>") || !strings.Contains(raw, "committer Fixture Owner <owner@example.com>") {
+		t.Fatalf("signed commit missing expected identity:\n%s", raw)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
@@ -923,15 +989,45 @@ clients:
 		t.Fatalf("push.gpgSign=true: code=%d err=%q", pushRes.code, pushRes.err)
 	}
 
-	// Inherited GIT_AUTHOR_* mismatch refuses signing.
-	badAuthorEnv := append(slices.Clone(baseEnv), "GIT_AUTHOR_NAME=Other Person", "GIT_AUTHOR_EMAIL=other@example.com")
-	badAuthRes := runCommand(t, repoDir, badAuthorEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "wrong author")
-	if badAuthRes.code == 0 || !strings.Contains(badAuthRes.err, "does not match gateway commit identity") {
-		t.Fatalf("wrong GIT_AUTHOR_*: code=%d err=%q", badAuthRes.code, badAuthRes.err)
+	// Mismatched identity (both via git config user.name/user.email and via
+	// GIT_AUTHOR_*) refuses signing with the typed identity-mismatch error naming
+	// the identity the user should configure.
+	for _, tc := range []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{
+			name: "git-config-identity",
+			env:  mismatchSignEnv,
+			args: []string{"git", "commit", "--allow-empty", "-m", "wrong config identity"},
+		},
+		{
+			name: "git-author-env",
+			env:  append(slices.Clone(baseEnv), "GIT_AUTHOR_NAME=Other Person", "GIT_AUTHOR_EMAIL=other@example.com"),
+			args: []string{"git", "commit", "-S", "--allow-empty", "-m", "wrong author env"},
+		},
+	} {
+		badRes := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
+		if badRes.code == 0 {
+			t.Fatalf("%s unexpectedly succeeded", tc.name)
+		}
+		for _, want := range []string{
+			"does not match gateway commit identity",
+			"Fixture Owner <owner@example.com>",
+			`git config user.name "Fixture Owner"`,
+			`git config user.email "owner@example.com"`,
+			"--no-gpg-sign",
+		} {
+			if !strings.Contains(badRes.err, want) {
+				t.Fatalf("%s stderr missing %q:\n%s", tc.name, want, badRes.err)
+			}
+		}
 	}
 
 	// Missing/deleted capabilities cache: status stays offline; first signed
-	// commit refreshes cache and refuses with stale diagnostic; retry succeeds.
+	// commit refreshes the v2 cache and returns the single stale-cache error;
+	// retry succeeds and verifies.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
 	if err != nil {
 		t.Fatal(err)
@@ -943,14 +1039,14 @@ clients:
 	if st := runCommand(t, repoDir, baseEnv, gwBin, "git", "status", "--short"); st.code != 0 {
 		t.Fatalf("gw git status with deleted cache failed: code=%d err=%q", st.code, st.err)
 	}
-	staleRes := runCommand(t, repoDir, append(slices.Clone(baseEnv),
-		"GIT_AUTHOR_NAME=Fixture Owner", "GIT_AUTHOR_EMAIL=owner@example.com",
-		"GIT_COMMITTER_NAME=Fixture Owner", "GIT_COMMITTER_EMAIL=owner@example.com",
-	), gwBin, "git", "commit", "-S", "--allow-empty", "-m", "uncached first try")
-	if staleRes.code == 0 || !strings.Contains(staleRes.err, "refreshed") {
+	staleRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "uncached first try")
+	if staleRes.code == 0 || !strings.Contains(staleRes.err, "gateway signing settings changed") || !strings.Contains(staleRes.err, "retry") {
 		t.Fatalf("uncached signing first try: code=%d err=%q", staleRes.code, staleRes.err)
 	}
-	retryRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "signed after cache refresh")
+	if _, err := os.Stat(cacheFile); err != nil {
+		t.Fatalf("capabilities.json was not repopulated after stale-cache refresh: %v", err)
+	}
+	retryRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed after cache refresh")
 	if retryRes.code != 0 {
 		t.Fatalf("retry after cache refresh failed: code=%d out=%q err=%q", retryRes.code, retryRes.out, retryRes.err)
 	}
