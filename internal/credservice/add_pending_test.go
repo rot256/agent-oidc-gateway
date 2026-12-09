@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -1284,4 +1286,80 @@ func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequestStatusMatchesApprovalPageDerivedTerms(t *testing.T) {
+	cfg := concConfig(t)
+	cfg.AWS.Templates = map[string]aws.Template{
+		"deploy": {
+			RoleARN:       "arn:aws:iam::123456789012:role/deploy",
+			SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}`,
+			SourceIPs:     []string{"93.184.216.0/24", "2606:2800:220::/48"},
+		},
+	}
+	cfg.Secrets["api-key"] = secretpolicy.SecretConfig{
+		Value:        "secret-value",
+		Raw:          true,
+		Destinations: []string{"https://api.example.com"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+	}
+	cfg.CredentialGroups["derived-manual"] = []string{
+		"aws:assume deploy",
+		"token:use api-key@https://api.example.com",
+	}
+	cfg.Access["derived-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+
+	m := newConcManager(t, cfg)
+	peer, _ := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"aws:assume","target":"deploy","source_ip":"93.184.216.34"},{"permission":"token:use","target":"api-key@https://api.example.com"}]}`), http.StatusOK)
+	if pend.Status != RequestPending || pend.RequestID == "" {
+		t.Fatalf("pending submission = %+v", pend)
+	}
+
+	assertMatches := func(t *testing.T, wantIPs []string, wantRawDeliverable bool) {
+		t.Helper()
+		view, err := m.ApprovePageView(ctx, pend.RequestID)
+		if err != nil {
+			t.Fatalf("ApprovePageView: %v", err)
+		}
+		status := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID, ""), http.StatusOK)
+		if len(view.PairViews) != 2 || len(status.Pairs) != 2 {
+			t.Fatalf("pair count mismatch: view=%d status=%d", len(view.PairViews), len(status.Pairs))
+		}
+		for i, pv := range view.PairViews {
+			sp := status.Pairs[i]
+			if sp.Permission != pv.Pair.Permission || sp.Target != pv.Pair.Target.String() {
+				t.Fatalf("pair[%d] mismatch: status=%+v view=%+v", i, sp, pv)
+			}
+			if !slices.Equal(sp.SourceIPs, pv.AWSSourceIPs) {
+				t.Fatalf("pair[%d] source_ips mismatch: status=%v view=%v", i, sp.SourceIPs, pv.AWSSourceIPs)
+			}
+			if sp.RawDeliverable != pv.RawDeliverable {
+				t.Fatalf("pair[%d] raw_deliverable mismatch: status=%v view=%v", i, sp.RawDeliverable, pv.RawDeliverable)
+			}
+		}
+		if !slices.Equal(status.Pairs[0].SourceIPs, wantIPs) {
+			t.Fatalf("aws source_ips = %v, want %v", status.Pairs[0].SourceIPs, wantIPs)
+		}
+		if status.Pairs[1].RawDeliverable != wantRawDeliverable {
+			t.Fatalf("token:use raw_deliverable = %v, want %v", status.Pairs[1].RawDeliverable, wantRawDeliverable)
+		}
+	}
+
+	wantIPs := []string{"93.184.216.0/24", "2606:2800:220::/48"}
+	assertMatches(t, wantIPs, true)
+
+	// Toggle raw delivery off in live config: both request status and approval page update together.
+	next := *m.Config()
+	next.Secrets = maps.Clone(next.Secrets)
+	sec := next.Secrets["api-key"]
+	sec.Raw = false
+	next.Secrets["api-key"] = sec
+	if err := m.applyConfig(m.core, &next, nil); err != nil {
+		t.Fatalf("applyConfig: %v", err)
+	}
+	assertMatches(t, wantIPs, false)
 }

@@ -139,6 +139,13 @@ func appendGrantDescriptor(parts []string, grant gwclient.RequestPairResult) []s
 	if grant.SourceIP != "" {
 		parts = append(parts, "source_ip="+gwclient.SanitizeDisplayText(grant.SourceIP))
 	}
+	if len(grant.SourceIPs) > 0 {
+		clean := make([]string, len(grant.SourceIPs))
+		for i, ip := range grant.SourceIPs {
+			clean[i] = gwclient.SanitizeDisplayText(ip)
+		}
+		parts = append(parts, "source_ips="+strings.Join(clean, ","))
+	}
 	return parts
 }
 
@@ -155,6 +162,9 @@ func appendGrantTerms(parts []string, grant gwclient.RequestPairResult) []string
 	}
 	if grant.RemainingRedemptions != nil {
 		parts = append(parts, fmt.Sprintf("remaining_redemptions=%d", *grant.RemainingRedemptions))
+	}
+	if grant.RawDeliverable && grant.Permission != "token:raw" {
+		parts = append(parts, "raw_deliverable=true")
 	}
 	return parts
 }

@@ -69,6 +69,8 @@ type RequestPairResult struct {
 	RepoFullName         string     `json:"repo_full_name,omitempty"`
 	RepoID               int64      `json:"repo_id,omitzero"`
 	SourceIP             string     `json:"source_ip,omitempty"`
+	SourceIPs            []string   `json:"source_ips,omitempty"`
+	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
 	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
 	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
 	Lifetime             string     `json:"lifetime"`
@@ -78,6 +80,19 @@ type RequestPairResult struct {
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+}
+
+func derivedPairTerms(cfg *config.Config, pair grants.Pair) (awsSourceIPs []string, rawDeliverable bool) {
+	if aws.IsPermission(pair.Permission) {
+		awsSourceIPs = cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()
+	}
+	switch pair.Permission {
+	case secretpolicy.PermTokenRaw:
+		rawDeliverable = true
+	case secretpolicy.PermTokenUse:
+		rawDeliverable = cfg.Secrets[pair.Target.Secret].Raw
+	}
+	return awsSourceIPs, rawDeliverable
 }
 
 func deadlinePointer(t time.Time) *time.Time {
@@ -90,7 +105,9 @@ func deadlinePointer(t time.Time) *time.Time {
 func pairResult(ps pairWithSpec) RequestPairResult {
 	res := RequestPairResult{
 		Permission: ps.pair.Permission, Target: ps.pair.Target.String(),
-		SourceIP: ps.awsSourceIP, MaxRedemptions: ps.maxRedemptions, Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
+		SourceIP: ps.awsSourceIP, SourceIPs: slices.Clone(ps.awsSourceIPs),
+		RawDeliverable: ps.rawDeliverable, MaxRedemptions: ps.maxRedemptions,
+		Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 	}
 	if ps.spec.accessDur != 0 {
 		res.AccessDuration = ps.spec.accessDur.String()
@@ -105,9 +122,11 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 	return res
 }
 
-func liveGrantResult(s *sessionState, g *grantState, pair grants.Pair) RequestPairResult {
+func (c *memoryCore) liveGrantResultLocked(s *sessionState, g *grantState, pair grants.Pair) RequestPairResult {
+	awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
 	res := pairResult(pairWithSpec{
-		pair: pair, awsSourceIP: g.awsSourceIP(), scope: g.hetznerScope, maxRedemptions: g.maxRedemptions,
+		pair: pair, awsSourceIP: g.awsSourceIP(), awsSourceIPs: awsSourceIPs, rawDeliverable: rawDeliverable,
+		scope: g.hetznerScope, maxRedemptions: g.maxRedemptions,
 		spec: pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable},
 	})
 	b := g.repoBindings[repoSlug(pair)]
@@ -264,7 +283,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			budget = req.MaxRedemptions
 		}
 		if pair.Permission == secretpolicy.PermTokenRaw {
-			item.rawDeliverable = true
 			if budget != nil {
 				if *budget <= 0 || *budget > math.MaxInt32 {
 					bad.add(i, pair.Permission, "invalid_max_redemptions", "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
@@ -275,8 +293,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		} else if budget != nil {
 			bad.add(i, pair.Permission, "invalid_max_redemptions", "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
-		} else if pair.Permission == secretpolicy.PermTokenUse {
-			item.rawDeliverable = cfg.Secrets[pair.Target.Secret].Raw
 		}
 		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if cfg.ForbidsAutoApproval(pair) {
@@ -301,11 +317,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				}
 				continue
 			}
-			item.awsSourceIPs = tmpl.CanonicalSourceIPs()
 		} else if sourceIP != "" {
 			bad.add(i, pair.Permission, "invalid_source_ip", "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
 			continue
 		}
+		item.awsSourceIPs, item.rawDeliverable = derivedPairTerms(cfg, pair)
 		lifetime, refresh := input.Lifetime, input.Refresh
 		if lifetime == "" {
 			lifetime = req.Lifetime
@@ -718,7 +734,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if s != nil {
 			held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id)
 			if held != nil {
-				itemResult = liveGrantResult(s, held, item.pair)
+				itemResult = c.liveGrantResultLocked(s, held, item.pair)
 				itemResult.Outcome = "held"
 				res.Outcomes[i] = itemResult
 				if res.Lifetime == "" {
@@ -883,7 +899,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.scheduleGrantExpiryLocked(g, now)
 
 		outcome := res.Outcomes[i].Outcome
-		res.Outcomes[i] = liveGrantResult(s, g, item.pair)
+		res.Outcomes[i] = c.liveGrantResultLocked(s, g, item.pair)
 		res.Outcomes[i].Outcome = outcome
 		if j == 0 {
 			res.GrantID, res.Lifetime = gid, g.lifetime

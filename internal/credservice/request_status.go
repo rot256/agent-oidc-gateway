@@ -80,7 +80,7 @@ func (c *memoryCore) viewRequestLocked(pr *pendingRequest) requestView {
 		}
 		if pr.state == RequestApproved && ps.approvedGrantID != "" && s != nil {
 			if g := s.grants[ps.approvedGrantID]; g != nil && c.isGrantLiveLocked(g, now) {
-				res := liveGrantResult(s, g, ps.pair)
+				res := c.liveGrantResultLocked(s, g, ps.pair)
 				res.Outcome = outcome
 				view.Pairs[i] = res
 				continue

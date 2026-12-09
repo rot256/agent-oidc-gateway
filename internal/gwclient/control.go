@@ -97,6 +97,8 @@ type RequestPairResult struct {
 	RepoFullName         string     `json:"repo_full_name,omitempty"`
 	RepoID               int64      `json:"repo_id,omitzero"`
 	SourceIP             string     `json:"source_ip,omitempty"`
+	SourceIPs            []string   `json:"source_ips,omitempty"`
+	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
 	Lifetime             string     `json:"lifetime"`
 	AccessDuration       string     `json:"access_duration,omitempty"`
 	Refresh              bool       `json:"refresh"`
@@ -669,6 +671,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Permission = SanitizeDisplayText(p.Permission)
 	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
 	p.SourceIP = SanitizeDisplayText(p.SourceIP)
+	p.SourceIPs = sanitizeStringSlice(p.SourceIPs)
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
 	p.Outcome = SanitizeDisplayText(p.Outcome)

@@ -1428,7 +1428,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && c.isGrantLiveLocked(g, now) {
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))
-				res.LiveGrantTerms = append(res.LiveGrantTerms, liveGrantResult(s, g, g.pairs[0]))
+				res.LiveGrantTerms = append(res.LiveGrantTerms, c.liveGrantResultLocked(s, g, g.pairs[0]))
 			}
 		}
 	}
@@ -1676,11 +1676,13 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				for _, pair := range g.pairs {
 					binding := g.repoBindings[repoSlug(pair)]
 					flags := computeGitHubWriteFlags(pair, s.principal.Name(), binding)
+					awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
 						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
 						AWSSourceIP:    view.SourceIP,
-						RawDeliverable: (pair.Permission == secretpolicy.PermTokenRaw || pair.Permission == secretpolicy.PermTokenUse) && c.cfg.Secrets[pair.Target.Secret].Raw,
+						AWSSourceIPs:   awsSourceIPs,
+						RawDeliverable: rawDeliverable,
 						MaxRedemptions: g.maxRedemptions, RemainingRedemptions: g.remainingRawBudget(),
 						OutsideAgentPrefix: flags.outsideAgentPrefix,
 						DefaultBranch:      flags.defaultBranch,
@@ -1688,9 +1690,6 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 						BranchOwner:        flags.branchOwner,
 						AllowDelete:        flags.allowDelete,
 						AllowUpdate:        flags.allowUpdate,
-					}
-					if aws.IsPermission(pair.Permission) {
-						details.AWSSourceIPs = c.cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()
 					}
 					view.ReviewPairs = append(view.ReviewPairs, details)
 				}

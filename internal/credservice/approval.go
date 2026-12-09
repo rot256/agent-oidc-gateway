@@ -46,12 +46,7 @@ func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest, s *sessionState, no
 		if specs[i].spec.lifetimeLabel == "default" {
 			specs[i].spec.accessDur = c.cfg.Lifetimes.Access.Std()
 		}
-		if aws.IsPermission(specs[i].pair.Permission) {
-			specs[i].awsSourceIPs = c.cfg.AWS.Templates[specs[i].pair.Target.AWS.Template].CanonicalSourceIPs()
-		}
-		if specs[i].pair.Permission == secretpolicy.PermTokenUse {
-			specs[i].rawDeliverable = c.cfg.Secrets[specs[i].pair.Target.Secret].Raw
-		}
+		specs[i].awsSourceIPs, specs[i].rawDeliverable = derivedPairTerms(c.cfg, specs[i].pair)
 		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
 	}
 	return specs
