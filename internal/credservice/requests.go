@@ -442,7 +442,32 @@ func (c *memoryCore) activePendingLocked(s *sessionState, now time.Time) *pendin
 	return nil
 }
 
+func needsEvidence(specs []requestPair) bool {
+	for _, item := range specs {
+		if item.slug != "" || item.pair.Target.Kind == grants.TargetCloudflare {
+			return true
+		}
+	}
+	return false
+}
+
+func hetznerWriteForDangerous(perm string) string {
+	switch perm {
+	case hetznerpolicy.PermHCloudDangerous:
+		return hetznerpolicy.PermHCloudWrite
+	case hetznerpolicy.PermHetznerStorageDangerous:
+		return hetznerpolicy.PermHetznerStorageWrite
+	default:
+		return ""
+	}
+}
+
 func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pendingRequest, specs []requestPair, now time.Time, bad *batchError) {
+	if !slices.ContainsFunc(specs, func(item requestPair) bool {
+		return hetznerpolicy.IsPermission(item.pair.Permission)
+	}) {
+		return
+	}
 	var pending []pairWithSpec
 	if existing != nil {
 		pending = existing.pairSpecs
@@ -458,6 +483,9 @@ func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pending
 	immediateScopePairs := c.scopePairsLocked(s, nil, autoSpecs, now)
 	combinedScopePairs := c.scopePairsLocked(s, pending, specs, now)
 	for i := range specs {
+		if !hetznerpolicy.IsPermission(specs[i].pair.Permission) {
+			continue
+		}
 		scopePairs := combinedScopePairs
 		if c.cfg.IsAutoApproved(specs[i].approvalPair()) {
 			scopePairs = immediateScopePairs
@@ -468,11 +496,16 @@ func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pending
 		}
 	}
 	for _, ps := range pending {
+		writePerm := hetznerWriteForDangerous(ps.pair.Permission)
+		if writePerm == "" {
+			continue
+		}
 		if sc := hetznerGrantScope(ps.pair, combinedScopePairs); sc != nil && len(sc) == 0 {
 			for _, item := range specs {
-				bad.add(item.index, item.pair.Permission, "conflicting_scope", "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
+				if item.pair.Permission == writePerm && item.pair.Target.Project == ps.pair.Target.Project && item.pair.Target.HasLabel {
+					bad.add(item.index, item.pair.Permission, "conflicting_scope", "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
+				}
 			}
-			break
 		}
 	}
 }
@@ -660,7 +693,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	specs, bad := validatePairs(req, cfg, catalog, signingConfigured)
 	// Check batch eligibility before looking up targets. Existing coverage may
 	// satisfy some pairs; confirm that coverage against evidence at commit.
-	if len(bad.issues) == 0 {
+	if len(bad.issues) == 0 && needsEvidence(specs) {
 		c.mu.Lock()
 		now := c.now().UTC()
 		if err := c.checkIdentityLocked(req.Identity, now); err != nil {

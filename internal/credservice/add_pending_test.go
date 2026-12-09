@@ -1410,3 +1410,74 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 
 	assertHeldHistory("after release")
 }
+
+func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.T) {
+	cfg := concConfig(t)
+	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+		"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+		"other":   {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+	}
+	cfg.CredentialGroups["hetzner-auto"] = []string{
+		"hcloud:read staging*",
+		"hcloud:write staging*",
+		"hcloud:write other*",
+	}
+	cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
+	cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*"}
+	cfg.Access["hetzner-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+
+	m := newConcManager(t, cfg)
+	peer, _ := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	// Seed live dev and prod writes, create a pending dev dangerous request, then
+	// release dev write so the pending request has a pre-existing scope conflict
+	// against live prod write.
+	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
+	if pend.Status != RequestPending {
+		t.Fatalf("pending dangerous = %+v", pend)
+	}
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
+		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+
+	// Unrelated auto github:read must succeed without conflicting_scope.
+	autoGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+	if autoGH.Status != RequestApproved || len(autoGH.Pairs) != 1 || autoGH.Pairs[0].GrantID == "" {
+		t.Fatalf("auto github:read under pre-existing Hetzner conflict = %+v", autoGH)
+	}
+
+	// Unrelated manual github:read, hcloud:read, and write on another project must succeed.
+	manualGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+	if manualGH.Status != RequestPending {
+		t.Fatalf("manual github:read under pre-existing Hetzner conflict = %+v", manualGH)
+	}
+	readHC := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"hcloud:read","target":"staging"}]}`), http.StatusOK)
+	if readHC.Status != RequestApproved {
+		t.Fatalf("hcloud:read under pre-existing Hetzner conflict = %+v", readHC)
+	}
+	otherWrite := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"hcloud:write","target":"other[env=qa]"}]}`), http.StatusOK)
+	if otherWrite.Status != RequestApproved {
+		t.Fatalf("other project hcloud:write under pre-existing Hetzner conflict = %+v", otherWrite)
+	}
+
+	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
+	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
+	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != "conflicting_scope" {
+		t.Fatalf("mixed batch conflict = %+v, want single conflicting_scope on index 1 only", mixedConflict)
+	}
+
+	// Adding the matching write scope resolves the conflict and succeeds.
+	resolved := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+	if resolved.Status != RequestApproved {
+		t.Fatalf("resolving hcloud:write = %+v", resolved)
+	}
+}
