@@ -751,7 +751,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 		b.WriteString(testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status push-options\n"))
 		b.WriteString("0000")
 		for range numOpts {
-			b.WriteString("0005\n")
+			b.WriteString("0009abcd\n")
 		}
 		b.WriteString("0000")
 		hdr := b.String()
