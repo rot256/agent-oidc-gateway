@@ -3,11 +3,13 @@ package gwclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -99,6 +101,83 @@ func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, er
 	return raw, nil
 }
 
+func validateRequestUTF8(in any) error {
+	if in == nil {
+		return nil
+	}
+	return validateUTF8Value(reflect.ValueOf(in))
+}
+
+func validateUTF8Value(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
+	if v.CanInterface() {
+		if raw, ok := v.Interface().(json.RawMessage); ok {
+			if !utf8.Valid(raw) {
+				return ErrInvalidUTF8
+			}
+			return nil
+		}
+	}
+	switch v.Kind() {
+	case reflect.String:
+		if !utf8.ValidString(v.String()) {
+			return ErrInvalidUTF8
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return validateUTF8Value(v.Elem())
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range v.NumField() {
+			f := t.Field(i)
+			if (!f.IsExported() && !f.Anonymous) || f.Tag.Get("json") == "-" {
+				continue
+			}
+			if err := validateUTF8Value(v.Field(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return nil
+		}
+		for i := range v.Len() {
+			if err := validateUTF8Value(v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if err := validateUTF8Value(iter.Key()); err != nil {
+				return err
+			}
+			if err := validateUTF8Value(iter.Value()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func marshalStrictRequest(in any) ([]byte, error) {
+	if err := validateRequestUTF8(in); err != nil {
+		return nil, err
+	}
+	payload, err := strictjson.Marshal(in)
+	if err != nil {
+		var synErr *jsontext.SyntacticError
+		if errors.As(err, &synErr) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		}
+		return nil, err
+	}
+	return payload, nil
+}
+
 func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bearerToken string, reqBody any, maxBytes int64, dst any) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -106,11 +185,10 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		case rawJSONBody:
 			bodyReader = bytes.NewReader(v)
 		default:
-			payload, err := strictjson.Marshal(reqBody)
+			payload, err := marshalStrictRequest(reqBody)
 			if err != nil {
-				var synErr *jsontext.SyntacticError
-				if errors.As(err, &synErr) {
-					return fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
+				if errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrInvalidJSON) {
+					return err
 				}
 				return wrapTransportError("could not encode gateway request", err)
 			}

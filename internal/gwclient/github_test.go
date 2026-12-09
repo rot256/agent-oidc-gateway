@@ -674,9 +674,8 @@ func TestEncodeGitHubRequestRejectsInvalidUTF8(t *testing.T) {
 			if !errors.Is(err, ErrInvalidUTF8) {
 				t.Fatalf("EncodeGitHubRequest(%s) = (%q, %v), want ErrInvalidUTF8", tc.name, string(payload), err)
 			}
-			var synErr *jsontext.SyntacticError
-			if !errors.As(err, &synErr) {
-				t.Fatalf("EncodeGitHubRequest(%s) = %v, want *jsontext.SyntacticError", tc.name, err)
+			if errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("EncodeGitHubRequest(%s) unexpectedly matched ErrInvalidJSON: %v", tc.name, err)
 			}
 		})
 	}
@@ -902,6 +901,10 @@ func TestEncodeGitHubRequestDistinguishesUTF8FromSyntaxErrors(t *testing.T) {
 			}
 			if errors.Is(err, ErrInvalidUTF8) {
 				t.Fatalf("EncodeGitHubRequest(%s) misclassified ASCII syntax error as ErrInvalidUTF8: %v", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("EncodeGitHubRequest(%s) = %v, want wrapped *jsontext.SyntacticError", tc.name, err)
 			}
 			if got := FormatClientError(err); got != ErrInvalidJSON.Error() {
 				t.Fatalf("FormatClientError(%s) = %q, want %q", tc.name, got, ErrInvalidJSON.Error())

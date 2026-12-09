@@ -225,14 +225,10 @@ func FormatGitHubAPIError(err error) string {
 // that the exact encoded wire payload (including JSON escaping such as \u0001)
 // fits within githubapi.MaxRequestBytes (256 KiB).
 func EncodeGitHubRequest(in any) ([]byte, error) {
-	payload, err := strictjson.Marshal(in)
+	payload, err := marshalStrictRequest(in)
 	if err != nil {
-		if strictjson.IsInvalidUTF8(err) {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
-		}
-		var synErr *jsontext.SyntacticError
-		if errors.As(err, &synErr) {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		if errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrInvalidJSON) {
+			return nil, err
 		}
 		return nil, fmt.Errorf("encode GitHub request: %w", err)
 	}

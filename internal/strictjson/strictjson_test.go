@@ -92,45 +92,6 @@ func TestUnmarshalAlwaysEnforcesStrictUTF8EvenIfCallerOverrides(t *testing.T) {
 	}
 }
 
-func TestIsInvalidUTF8ClassifiesOnlyUTF8Errors(t *testing.T) {
-	if errInvalidUTF8Cause == nil {
-		t.Fatal("errInvalidUTF8Cause sentinel was not captured from jsontext")
-	}
-
-	if _, err := Marshal("bad\xff"); !IsInvalidUTF8(err) {
-		t.Fatalf("IsInvalidUTF8(Marshal invalid UTF-8 string) = false, err = %v", err)
-	}
-	if _, err := Marshal(jsontext.Value("\"bad\xff\"")); !IsInvalidUTF8(err) {
-		t.Fatalf("IsInvalidUTF8(Marshal invalid UTF-8 RawMessage) = false, err = %v", err)
-	}
-	var dst map[string]any
-	if err := Unmarshal([]byte("{\"k\":\"bad\xff\"}"), &dst); !IsInvalidUTF8(err) {
-		t.Fatalf("IsInvalidUTF8(Unmarshal invalid UTF-8) = false, err = %v", err)
-	}
-
-	for _, tc := range []struct {
-		name string
-		raw  jsontext.Value
-	}{
-		{name: "duplicate_members", raw: jsontext.Value(`{"a":1,"a":2}`)},
-		{name: "truncated_object", raw: jsontext.Value(`{`)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := Marshal(tc.raw)
-			if err == nil {
-				t.Fatalf("Marshal(%s) succeeded, want syntactic error", tc.name)
-			}
-			var synErr *jsontext.SyntacticError
-			if !errors.As(err, &synErr) {
-				t.Fatalf("Marshal(%s) err = %T (%v), want *jsontext.SyntacticError", tc.name, err, err)
-			}
-			if IsInvalidUTF8(err) {
-				t.Fatalf("IsInvalidUTF8(%s) = true, want false (err=%v)", tc.name, err)
-			}
-		})
-	}
-}
-
 func TestMarshalUsesJSONv2Defaults(t *testing.T) {
 	emptyStr := ""
 	in := struct {

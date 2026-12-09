@@ -1,11 +1,15 @@
 package gwclient
 
 import (
+	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
 type httpRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -168,5 +172,61 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 	}
 	if IsAuthenticationError(shutErr) {
 		t.Fatalf("503 shutting_down must not be classified as an authentication error: %v", shutErr)
+	}
+}
+
+func TestDoJSONRequestDistinguishesUTF8FromSyntaxErrors(t *testing.T) {
+	client := &http.Client{
+		Transport: httpRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("unexpected HTTP round-trip for locally invalid request body")
+			return nil, nil
+		}),
+	}
+
+	var dst map[string]any
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{
+		{name: "duplicate_members_raw_message", in: json.RawMessage(`{"a":1,"a":2}`)},
+		{name: "duplicate_members_jsontext_value", in: jsontext.Value(`{"a":1,"a":2}`)},
+		{name: "truncated_raw_message", in: json.RawMessage(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := doJSONRequest(t.Context(), client, http.MethodPost, "https://gw.example/test", "", tc.in, 1024, &dst)
+			if !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("doJSONRequest(%s) = %v, want ErrInvalidJSON", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("doJSONRequest(%s) misclassified ASCII syntax error as ErrInvalidUTF8: %v", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("doJSONRequest(%s) = %v, want wrapped *jsontext.SyntacticError", tc.name, err)
+			}
+			if got := FormatClientError(err); got != ErrInvalidJSON.Error() {
+				t.Fatalf("FormatClientError(%s) = %q, want %q", tc.name, got, ErrInvalidJSON.Error())
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{
+		{name: "invalid_utf8_ref", in: githubapi.PRCreateInput{Repo: "Acme/widgets", Head: "feat\xff"}},
+		{name: "invalid_utf8_target", in: RequestSubmissionInput{Pairs: []PairInput{{Permission: "github:contents:write", Target: "Acme/widgets@feat\xff"}}}},
+		{name: "invalid_utf8_raw_message", in: json.RawMessage("\"bad\xff\"")},
+		{name: "invalid_utf8_jsontext_value", in: jsontext.Value("\"bad\xff\"")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := doJSONRequest(t.Context(), client, http.MethodPost, "https://gw.example/test", "", tc.in, 1024, &dst)
+			if !errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("doJSONRequest(%s) = %v, want ErrInvalidUTF8", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("doJSONRequest(%s) unexpectedly matched ErrInvalidJSON: %v", tc.name, err)
+			}
+		})
 	}
 }

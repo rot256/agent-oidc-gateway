@@ -11,7 +11,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1266,28 +1265,18 @@ func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 
 	beforeReqs := rt.reqs.Load()
 
-	// SubmitRequest with raw 0xff must fail locally with typed ErrInvalidUTF8 + *jsontext.SyntacticError.
+	// SubmitRequest with raw 0xff must fail locally with typed ErrInvalidUTF8.
 	if _, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{{Permission: "github:contents:write", Target: badTarget}},
-	}); !errors.Is(err, ErrInvalidUTF8) {
-		t.Fatalf("SubmitRequest(0xff target) err = %v, want ErrInvalidUTF8", err)
-	} else {
-		var synErr *jsontext.SyntacticError
-		if !errors.As(err, &synErr) {
-			t.Fatalf("SubmitRequest(0xff target) err = %v, want *jsontext.SyntacticError", err)
-		}
+	}); !errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("SubmitRequest(0xff target) err = %v, want ErrInvalidUTF8 only", err)
 	}
 
 	// Release with raw 0xff must fail locally and MUST NOT revoke the U+FFFD grant.
 	if _, err := sess.Release(context.Background(), ReleaseInput{
 		Pairs: []ReleasePair{{Permission: "github:contents:write", Target: badTarget}},
-	}); !errors.Is(err, ErrInvalidUTF8) {
-		t.Fatalf("Release(0xff target) err = %v, want ErrInvalidUTF8", err)
-	} else {
-		var synErr *jsontext.SyntacticError
-		if !errors.As(err, &synErr) {
-			t.Fatalf("Release(0xff target) err = %v, want *jsontext.SyntacticError", err)
-		}
+	}); !errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("Release(0xff target) err = %v, want ErrInvalidUTF8 only", err)
 	}
 
 	if gotReqs := rt.reqs.Load(); gotReqs != beforeReqs {
