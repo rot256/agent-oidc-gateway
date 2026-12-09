@@ -26,7 +26,7 @@ For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
 `<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
 the generated CA bundle path in `<NAME>_GW_CA_FILE`. `gw` does not cache
 bearers on disk; it asks the gateway to reuse the caller's live bearer for that
-audience and grant set and mints one only if none is live. See [Run
+audience and peer IP and mints one only if none is live. See [Run
 programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for complete
 `gw run` details.
 
@@ -41,8 +41,8 @@ workspace client certificate and JSON `audience` set to one of:
 
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
-audience and grant set when it still has sufficient remaining lifetime, minting
-a new bearer only if none matches. Delete an unused bearer
+audience, extending its expiry up to what a fresh mint would receive (capped by
+the grant and session deadlines), minting a new bearer only if none matches. Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
 delete an unused bearer.

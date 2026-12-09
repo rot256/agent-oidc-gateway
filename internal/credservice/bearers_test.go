@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -262,6 +264,8 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 
 func TestDerivedBearerReuse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var auditBuf bytes.Buffer
+		log := auditlog.New(&auditBuf, 200)
 		cfg := testConfig()
 		cfg.CredentialGroups["forwarding"] = []string{"token:use openai"}
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hetzner:storage:read fixture", "hcloud:read other"}
@@ -273,7 +277,7 @@ func TestDerivedBearerReuse(t *testing.T) {
 		}
 		ttl := config.Duration(time.Hour)
 		cfg.Lifetimes.DerivedTTL = &ttl
-		m, err := newTestManager(t, cfg, nil)
+		m, err := newTestManager(t, cfg, log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,6 +325,16 @@ func TestDerivedBearerReuse(t *testing.T) {
 				t.Fatalf("worker %d got different bearer %q != %q", i, results[i].ID, first.ID)
 			}
 		}
+		logs := auditBuf.String()
+		if got := strings.Count(logs, `"msg":"bearer_issued"`); got != 1 {
+			t.Fatalf("bearer_issued count = %d, want 1", got)
+		}
+		if got := strings.Count(logs, `"msg":"bearer_reused"`); got != workers-1 {
+			t.Fatalf("bearer_reused count = %d, want %d", got, workers-1)
+		}
+		if strings.Contains(logs, first.Token) {
+			t.Fatal("raw bearer token appeared in audit log")
+		}
 
 		// Different peer IP does not reuse the first peer's bearer.
 		otherPeer := controlResult[bearerOutput](t,
@@ -355,46 +369,109 @@ func TestDerivedBearerReuse(t *testing.T) {
 			}
 		}
 
-		// Delete one other bearer so we can test Hetzner grant-set change and expiry margin.
+		// Delete one other bearer so we can test Hetzner project reuse and expiry extension.
 		deleteBearer(otherPeer.ID)
 		h1 := controlResult[bearerOutput](t,
 			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
 			http.StatusOK)
-		h1Again := controlResult[bearerOutput](t,
-			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
-			http.StatusOK)
-		if h1Again.ID != h1.ID {
-			t.Fatal("Hetzner project bearer was not reused with unchanged grant set")
-		}
-
-		// Free another slot and add a second grant to the Hetzner project: grant set changed -> mint new bearer.
-		deleteBearer(h1.ID)
-		h2 := controlResult[bearerOutput](t,
-			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
-			http.StatusOK)
-		// Delete first to keep room for a new mint after grant set changes.
-		deleteBearer(first.ID)
+		// Adding a second Hetzner grant for the same project still reuses the project
+		// bearer because Hetzner authorization checks live grants per operation.
 		res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
 			{Permission: "hetzner:storage:read", Target: "fixture", Lifetime: "never"},
 		}})
 		if err != nil || !res.GrantedImmediately {
 			t.Fatalf("second hetzner grant: %v", err)
 		}
-		h3 := controlResult[bearerOutput](t,
+		h1Again := controlResult[bearerOutput](t,
 			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
 			http.StatusOK)
-		if h3.ID == h2.ID {
-			t.Fatal("Hetzner project bearer was reused after grant set changed")
+		if h1Again.ID != h1.ID || h1Again.Token != h1.Token {
+			t.Fatal("Hetzner project bearer was not reused after adding another project grant")
+		}
+		peerReq := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)
+		peerReq.RemoteAddr = "192.0.2.1:3456"
+		peerCtx := bearer.RequestContext(peerReq)
+		auth, err := m.AuthorizeHetznerToken(peerCtx, h1.Token, "fixture")
+		if err != nil || len(auth.Pairs) != 2 {
+			t.Fatalf("reused Hetzner project bearer did not reflect live project grants: auth=%+v err=%v", auth, err)
 		}
 
-		// Advancing into the last 10% (6m of 1h TTL) stops reuse and mints a fresh bearer.
+		// Advancing 55m into a 1h TTL bearer reuses the same bearer, extends its
+		// expiry to a full fresh TTL, and re-arms its expiry timer.
 		time.Sleep(55 * time.Minute)
-		deleteBearer(h2.ID)
-		h4 := controlResult[bearerOutput](t,
+		extendedAt := time.Now()
+		hExt := controlResult[bearerOutput](t,
 			postBearer("192.0.2.1:3456", `{"audience":"hetzner/fixture","reuse":true}`),
 			http.StatusOK)
-		if h4.ID == h3.ID {
-			t.Fatal("bearer within expiry margin was reused instead of refreshed")
+		if hExt.ID != h1.ID || hExt.Token != h1.Token {
+			t.Fatal("bearer near expiry was not reused in place")
+		}
+		if !hExt.ExpiresAt.Equal(extendedAt.Add(time.Hour)) {
+			t.Fatalf("extended expiry = %v, want %v", hExt.ExpiresAt, extendedAt.Add(time.Hour))
+		}
+		// Past the original 1h expiry (5m later -> 1h05m total), the extended bearer stays live.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if _, err := m.AuthorizeHetznerToken(peerCtx, h1.Token, "fixture"); err != nil {
+			t.Fatalf("extended bearer expired at original deadline: %v", err)
+		}
+		// At the extended deadline (50m later), the re-armed timer retires it.
+		time.Sleep(50 * time.Minute)
+		synctest.Wait()
+		if _, err := m.AuthorizeHetznerToken(peerCtx, h1.Token, "fixture"); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("extended bearer still accepted after extended deadline: %v", err)
+		}
+
+		// Reuse extension is capped by the backing grant's current deadline and
+		// follows that deadline if a sliding grant refreshes.
+		controlResult[releaseResult](t,
+			control(m, t.Context(), peer, http.MethodPost, routeRelease, `{"all":true}`),
+			http.StatusOK)
+		shortStart := time.Now()
+		controlResult[submission](t,
+			control(m, t.Context(), peer, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"token:use","target":"openai@https://api.openai.com","lifetime":"30m"}]}`),
+			http.StatusOK)
+		f1 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+			http.StatusOK)
+		if !f1.ExpiresAt.Equal(shortStart.Add(30 * time.Minute)) {
+			t.Fatalf("initial capped expiry = %v, want %v", f1.ExpiresAt, shortStart.Add(30*time.Minute))
+		}
+		// Without grant refresh, reuse at 20m stays capped at the 30m grant deadline.
+		time.Sleep(20 * time.Minute)
+		f2 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+			http.StatusOK)
+		if f2.ID != f1.ID || !f2.ExpiresAt.Equal(shortStart.Add(30*time.Minute)) {
+			t.Fatalf("reuse exceeded grant deadline: id=%q/%q exp=%v want=%v", f2.ID, f1.ID, f2.ExpiresAt, shortStart.Add(30*time.Minute))
+		}
+		// Recording a use refreshes the sliding 30m grant to +50m; reuse now extends to +50m.
+		tokAuth, err := m.AuthorizeToken(peerCtx, f1.Token, "https://api.openai.com", nil)
+		if err != nil {
+			t.Fatalf("AuthorizeToken: %v", err)
+		}
+		if err := tokAuth.RecordUse(peerCtx); err != nil {
+			t.Fatalf("RecordUse: %v", err)
+		}
+		refreshedDeadline := time.Now().Add(30 * time.Minute)
+		f3 := controlResult[bearerOutput](t,
+			postBearer("192.0.2.1:3456", `{"audience":"token/openai@https://api.openai.com","reuse":true}`),
+			http.StatusOK)
+		if f3.ID != f1.ID || !f3.ExpiresAt.Equal(refreshedDeadline) {
+			t.Fatalf("reuse after sliding grant refresh: id=%q/%q exp=%v want=%v", f3.ID, f1.ID, f3.ExpiresAt, refreshedDeadline)
+		}
+		// Past the original 30m deadline (15m later -> 35m total), the extended bearer stays live.
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		if _, err := m.AuthorizeToken(peerCtx, f1.Token, "https://api.openai.com", nil); err != nil {
+			t.Fatalf("extended forwarding bearer expired early: %v", err)
+		}
+		// At the refreshed 50m deadline (15m later), the re-armed timer retires it.
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		if _, err := m.AuthorizeToken(peerCtx, f1.Token, "https://api.openai.com", nil); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("extended forwarding bearer still accepted after deadline: %v", err)
 		}
 	})
 }

@@ -11,6 +11,7 @@ var UILogFields = map[string][]string{
 	"bearer_issue_denied":         {"principal_id", "reason"},
 	"bearer_issued":               {"principal_id", "grant", "bearer_id"},
 	"bearer_peer_mismatch":        {"principal_id", "bearer_id"},
+	"bearer_reused":               {"principal_id", "grant", "bearer_id"},
 	"bearer_used":                 {"principal_id", "grant", "bearer_id"},
 	"config_reload_failed":        {},
 	"config_reloaded":             {},
