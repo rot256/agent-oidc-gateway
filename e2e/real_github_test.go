@@ -461,6 +461,9 @@ func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHear
 	if strings.TrimSpace(pre.DefaultBranch) == "" {
 		return fmt.Errorf("repository %q has no default branch", pre.FullName)
 	}
+	if pre.DefaultBranch == "agent" || strings.HasPrefix(pre.DefaultBranch, "agent/") {
+		return fmt.Errorf("repository %q default branch %q is inside reserved agent/ namespace", pre.FullName, pre.DefaultBranch)
+	}
 	if pre.DefaultBranch == expectedHeartbeat || strings.HasPrefix(pre.DefaultBranch, expectedPrefix) {
 		return fmt.Errorf("repository %q default branch %q overlaps canary heartbeat prefix %q", pre.FullName, pre.DefaultBranch, expectedPrefix)
 	}
@@ -787,6 +790,8 @@ func TestRealGitHubAPIVerifiers(t *testing.T) {
 	}{
 		{"public", githubRepoPreflight{FullName: repo, Private: false, DefaultBranch: "main"}},
 		{"empty-default", githubRepoPreflight{FullName: repo, Private: true, DefaultBranch: ""}},
+		{"default-named-agent", githubRepoPreflight{FullName: repo, Private: true, DefaultBranch: "agent"}},
+		{"default-under-agent-namespace", githubRepoPreflight{FullName: repo, Private: true, DefaultBranch: "agent/other/main"}},
 		{"default-equals-heartbeat", githubRepoPreflight{FullName: repo, Private: true, DefaultBranch: expectedCanaryHeartbeatBranch}},
 		{"default-under-prefix", githubRepoPreflight{FullName: repo, Private: true, DefaultBranch: expectedCanaryBranchPrefix + "other"}},
 	} {
@@ -1070,19 +1075,22 @@ func TestRealGitHubE2E(t *testing.T) {
 	cloneURL := "https://github.com/" + envCfg.repoSlug + ".git"
 	mustGW("clone", wsDir, nil, "git", "clone", cloneURL, cloneDir)
 
-	// Step 5: Fetch heartbeatBranch if present so every run is a fast-forward;
-	// otherwise create it from HEAD (main) or as an orphan branch if the repo is empty.
+	// Step 5: Verify the remote default branch exists before any write (an empty
+	// repository must fail here rather than creating an orphan branch), then
+	// fetch heartbeatBranch if present so every run is a fast-forward or create
+	// it from the fetched default branch tip.
+	lsDefault := mustGW("verify-default-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+defaultBranch)
+	if strings.TrimSpace(lsDefault.out) == "" {
+		t.Fatalf("step verify-default-branch: remote default branch refs/heads/%s does not exist (refusing to write to an empty repository)", defaultBranch)
+	}
+	mustGW("verify-default-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
+
 	lsBefore := mustGW("fetch-heartbeat", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	if strings.TrimSpace(lsBefore.out) != "" {
 		mustGW("fetch-heartbeat", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+heartbeatBranch+":refs/remotes/origin/"+heartbeatBranch)
 		mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+heartbeatBranch)
 	} else {
-		headCheck := runCommand(t, cloneDir, baseEnv, gitBin, "rev-parse", "--verify", "HEAD")
-		if headCheck.code == 0 {
-			mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "HEAD")
-		} else {
-			mustGit("checkout-heartbeat", cloneDir, "checkout", "--orphan", heartbeatBranch)
-		}
+		mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+defaultBranch)
 	}
 
 	// Step 6: Create a gateway-signed heartbeat commit and verify its SSH signature locally.
@@ -1139,10 +1147,6 @@ func TestRealGitHubE2E(t *testing.T) {
 	// Build a disposable local commit directly on top of the current defaultBranch
 	// tip so the default-branch push is a strict fast-forward and can only be
 	// rejected by the gateway (never locally as non-fast-forward).
-	lsDefault := mustGW("prepare-main-probe", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+defaultBranch)
-	if strings.TrimSpace(lsDefault.out) == "" {
-		t.Fatalf("step prepare-main-probe: remote default branch refs/heads/%s does not exist", defaultBranch)
-	}
 	mustGW("prepare-main-probe", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
 	mustGit("prepare-main-probe", cloneDir, "checkout", "--detach", "refs/remotes/origin/"+defaultBranch)
 	mustGW("prepare-main-probe", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "canary refused main probe "+nonce)
