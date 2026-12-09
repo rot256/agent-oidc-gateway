@@ -197,9 +197,11 @@ rewrite for GitHub URLs, gateway SSH transport, and `gpg.ssh.program` pointing
 to `gw`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. Local commands that neither sign nor contact a
 remote never contact the gateway. Native `git` run outside `gw`'s environment
-never uses gateway credentials (with the wrapper symlink on `PATH`, bare `git`
-invokes `gw git`, and a native `git` started inside a wrapped `gw git` inherits
-its routing environment).
+never uses gateway credentials for GitHub or signing (with the wrapper symlink
+on `PATH`, bare `git` invokes `gw git`, and a native `git` started inside a
+wrapped `gw git` inherits its routing environment). With the `ssh` symlink on
+`PATH`, any `git` that talks SSH to the gateway host, `/usr/bin/git` included,
+goes through `gw ssh`.
 
 **Pushing.** A repo-wide `github:write=OWNER/REPO` grant covers only branches
 under your `branch_prefix` (`agent/<name>/`). Non-agent branches require an
