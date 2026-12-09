@@ -72,7 +72,7 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 
 	zipAttempt1 := buildStepZip(t, map[string]string{
 		"build  linux/1_Set up job.txt": "2024-02-01T00:01:01Z setup ok\n",
-		"build  linux/2_Run tests.txt":  "2024-02-01T00:01:02Z FAIL matrix\n2024-02-01T00:01:03Z token " + liveGitHubToken + "\n",
+		"build  linux/2_Run tests.txt":  "2024-02-01T00:01:02Z FAIL matrix\n2024-02-01T00:01:03Z detail line\n",
 		"lint/1_Run linter.txt":         "2024-02-01T00:01:00Z lint pass\n",
 	})
 	zipAttempt2 := buildStepZip(t, map[string]string{
@@ -222,7 +222,7 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 		return w.Code, w.Body.Bytes()
 	}
 
-	// 1. Run --log-failed formats only failed steps with job\tstep\tline and scrubs tokens.
+	// 1. Run --log-failed formats only failed steps with job\tstep\tline.
 	code, body := callHTTP(api.CILog, api.CILogInput{Repo: repo, RunID: 100, FailedOnly: true, StepLogs: true})
 	if code != http.StatusOK {
 		t.Fatalf("run --log-failed HTTP %d: %s", code, body)
@@ -231,7 +231,7 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	if err := json.Unmarshal(body, &res); err != nil {
 		t.Fatal(err)
 	}
-	wantFailed := "build / linux\tRun tests\t2024-02-01T00:01:02Z FAIL matrix\nbuild / linux\tRun tests\t2024-02-01T00:01:03Z token [REDACTED]\n"
+	wantFailed := "build / linux\tRun tests\t2024-02-01T00:01:02Z FAIL matrix\nbuild / linux\tRun tests\t2024-02-01T00:01:03Z detail line\n"
 	if res.Excerpt != wantFailed || res.Truncated {
 		t.Fatalf("run --log-failed excerpt = %q (truncated=%v), want %q", res.Excerpt, res.Truncated, wantFailed)
 	}
@@ -325,27 +325,6 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	}
 	headRepo = repo
 	headRepoID = id
-
-	// 6. Cross-step split private-key header redacts through the end of remaining steps.
-	activeZip1 = buildStepZip(t, map[string]string{
-		"build  linux/1_Set up job.txt": "ok line\n-----BEGIN RSA PRIVATE\n",
-		"build  linux/2_Run tests.txt":  "KEY-----\nSECRET_KEY_MATERIAL_123\n-----END RSA PRIVATE KEY-----\nafter\n",
-	})
-	code, body = callHTTP(api.CILog, api.CILogInput{Repo: repo, JobID: 202, StepLogs: true})
-	if code != http.StatusOK {
-		t.Fatalf("cross-step key HTTP %d: %s", code, body)
-	}
-	if err := json.Unmarshal(body, &res); err != nil {
-		t.Fatal(err)
-	}
-	for _, leak := range []string{"BEGIN RSA", "KEY-----", "SECRET_KEY_MATERIAL_123", "after"} {
-		if strings.Contains(res.Excerpt, leak) {
-			t.Fatalf("cross-step key leaked %q in %q", leak, res.Excerpt)
-		}
-	}
-	if !strings.Contains(res.Excerpt, "ok line") || !strings.Contains(res.Excerpt, "[REDACTED PRIVATE KEY]") {
-		t.Fatalf("cross-step key missing expected output: %q", res.Excerpt)
-	}
 }
 
 func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
@@ -372,7 +351,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 		},
 	} {
 		rawZip := buildOrderedStepZip(t, order)
-		got, truncated, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, "")
+		got, truncated, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes)
 		if err != nil || truncated {
 			t.Fatalf("anchored match err=%v truncated=%v", err, truncated)
 		}
@@ -393,7 +372,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	for range lineCount - 2 {
 		rawBuf.WriteString("x\n")
 	}
-	rawBuf.WriteString("secret " + liveGitHubToken + "\n")
+	rawBuf.WriteString("penultimate-marker-line\n")
 	rawBuf.WriteString("final-marker-line\n")
 	rawContent := rawBuf.String()
 
@@ -409,7 +388,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes, liveGitHubToken)
+	excerpt, truncated, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes)
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("bounded memory extract: %v", err)
@@ -417,13 +396,13 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	if !truncated || len(excerpt) > capBytes {
 		t.Fatalf("expected truncated excerpt <= %d bytes, got truncated=%v len=%d", capBytes, truncated, len(excerpt))
 	}
-	if strings.Contains(excerpt, liveGitHubToken) || !strings.Contains(excerpt, "secret [REDACTED]") || !strings.HasSuffix(excerpt, longJob+"\t"+longStep+"\tfinal-marker-line\n") {
+	if !strings.Contains(excerpt, "penultimate-marker-line") || !strings.HasSuffix(excerpt, longJob+"\t"+longStep+"\tfinal-marker-line\n") {
 		t.Fatalf("unexpected bounded excerpt tail: %q", excerpt)
 	}
 	unboundedFormattedBytes := uint64(lineCount) * uint64(len(longJob)+len(longStep)+4)
 	allocDelta := after.TotalAlloc - before.TotalAlloc
 	// Unbounded formatting would allocate >20 MiB; streaming tail formatting only
-	// allocates ~rawContent scrubs (~1-2 MiB) plus the fixed 8 KiB tail ring.
+	// allocates ~rawContent plus the fixed 8 KiB tail ring.
 	if allocDelta > unboundedFormattedBytes/4 {
 		t.Fatalf("step log formatting allocated %d bytes (unbounded formatted size %d bytes); expected bounded tail buffer",
 			allocDelta, unboundedFormattedBytes)

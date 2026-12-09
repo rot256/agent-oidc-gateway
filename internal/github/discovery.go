@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,13 +33,10 @@ func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credserv
 	return &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: name, number: number, item: "pullRequest"}, nil
 }
 
-var errDiffRedacted = errors.New("diff requires credential redaction")
-
 func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in api.PRDiffInput) (*api.PRDiffResult, error) {
 	if !validNumber(in.Number) {
 		return nil, ErrInvalidInput
 	}
-	ctx, tokens := captureProviderTokens(ctx)
 	r, err := s.authorizeRepositoryRead(ctx, identity, "pr_diff", in.Repo, in.Number)
 	if err != nil {
 		return nil, err
@@ -93,9 +89,6 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 		return nil, ErrUpstream
 	}
 	diff := string(raw)
-	if tokens.scrub(diff) != diff {
-		return nil, errDiffRedacted
-	}
 	if !utf8.ValidString(diff) {
 		return &api.PRDiffResult{DiffBase64: []byte(diff)}, nil
 	}

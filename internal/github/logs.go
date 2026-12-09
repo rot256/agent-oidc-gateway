@@ -20,7 +20,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 const maxFailedJobLogs = 10
@@ -108,24 +107,22 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 		return current, nil
 	}
 	compressed, expanded := s.maxCompressedLogBytes, s.maxExpandedLogBytes
-	var keyOpen bool
 	for _, job := range jobs {
-		var token string
 		segments := append(base, "jobs", strconv.FormatInt(job.ID, 10), "logs")
-		raw, err := s.fetchLogBytes(ctx, auth, reauth, tool, segments, compressed, &token)
+		raw, err := s.fetchLogBytes(ctx, auth, reauth, tool, segments, compressed)
 		if err != nil {
 			return nil, err
 		}
 		compressed -= int64(len(raw))
 		banner := ""
 		if len(jobs) == 1 {
-			result.JobName = scrubLogField(job.Name, token)
+			result.JobName = strings.ToValidUTF8(job.Name, "\uFFFD")
 		} else {
 			banner = "\n=== " + job.Name + " ===\n"
 		}
 		var used int64
 		var truncated bool
-		result.Excerpt, used, truncated, err = extractLogExcerptWithState(result.Excerpt, banner, raw, expanded, s.maxLogExcerptBytes, token, &keyOpen)
+		result.Excerpt, used, truncated, err = extractLogExcerptWithState(result.Excerpt, banner, raw, expanded, s.maxLogExcerptBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -220,12 +217,11 @@ func boundedZipDirectory(raw []byte) error {
 	return nil
 }
 
-func extractLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int, token string) (string, int64, bool, error) {
-	var keyOpen bool
-	return extractLogExcerptWithState("", "", raw, maxExpanded, maxExcerpt, token, &keyOpen)
+func extractLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int) (string, int64, bool, error) {
+	return extractLogExcerptWithState("", "", raw, maxExpanded, maxExcerpt)
 }
 
-func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded int64, maxExcerpt int, token string, keyOpen *bool) (string, int64, bool, error) {
+func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded int64, maxExcerpt int) (string, int64, bool, error) {
 	appendWithBanner := func(cur, chunk string) (string, bool) {
 		if chunk == "" {
 			return cur, false
@@ -233,12 +229,12 @@ func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded 
 		var truncated bool
 		if banner != "" {
 			var bannerCut bool
-			cur, bannerCut = appendLogChunk(cur, banner, token, maxExcerpt, keyOpen)
+			cur, bannerCut = appendLogChunk(cur, banner, maxExcerpt)
 			truncated = truncated || bannerCut
 			banner = ""
 		}
 		var cut bool
-		cur, cut = appendLogChunk(cur, chunk, token, maxExcerpt, keyOpen)
+		cur, cut = appendLogChunk(cur, chunk, maxExcerpt)
 		return cur, truncated || cut
 	}
 
@@ -288,34 +284,11 @@ func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded 
 	return excerpt, used, truncated, nil
 }
 
-func scrubLogField(s, token string) string {
-	s = logscrub.RedactPrivateKey(s)
-	return scrubLogTokensOnly(s, token)
-}
-
-func scrubLogTokensOnly(s, token string) string {
-	s = strings.ToValidUTF8(s, "\uFFFD")
-	if token != "" {
-		s = strings.ReplaceAll(s, token, "[REDACTED]")
-	}
-	return logscrub.Scrub(s)
-}
-
-func appendLogChunk(excerpt, rawChunk, token string, maxExcerpt int, keyOpen *bool) (string, bool) {
-	if *keyOpen || rawChunk == "" {
+func appendLogChunk(excerpt, rawChunk string, maxExcerpt int) (string, bool) {
+	if rawChunk == "" {
 		return excerpt, false
 	}
-	if start := logscrub.FindPrivateKeyStart(excerpt + rawChunk); start >= 0 {
-		*keyOpen = true
-		var combined string
-		if start <= len(excerpt) {
-			combined = excerpt[:start]
-		} else {
-			combined = excerpt + scrubLogTokensOnly(rawChunk[:start-len(excerpt)], token)
-		}
-		return truncateTail(combined+"[REDACTED PRIVATE KEY]", maxExcerpt)
-	}
-	clean := scrubLogTokensOnly(rawChunk, token)
+	clean := strings.ToValidUTF8(rawChunk, "\uFFFD")
 	return truncateTail(excerpt+clean, maxExcerpt)
 }
 
@@ -435,13 +408,12 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*CILogResult, e
 	// Always fetch the immutable archive for rawRun.Attempt so a concurrent
 	// rerun cannot mix job metadata from one attempt with logs from another.
 	logSegments := slices.Concat(base, []string{"attempts", strconv.Itoa(rawRun.Attempt), "logs"})
-	var token string
-	rawZip, err := s.fetchLogBytes(ctx, r.auth, reauth, tool, logSegments, s.maxCompressedLogBytes, &token)
+	rawZip, err := s.fetchLogBytes(ctx, r.auth, reauth, tool, logSegments, s.maxCompressedLogBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, token)
+	excerpt, truncated, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +428,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*CILogResult, e
 		Truncated: truncated,
 	}
 	if len(jobs) == 1 {
-		res.JobName = scrubLogField(jobs[0].Name, token)
+		res.JobName = strings.ToValidUTF8(jobs[0].Name, "\uFFFD")
 	}
 	return res, nil
 }
@@ -482,17 +454,6 @@ func stepLogFilenameRegexp(jobName string, stepNumber int) *regexp.Regexp {
 	return regexp.MustCompile(fmt.Sprintf(`^%s/%d_[^/]*\.txt$`, regexp.QuoteMeta(sanitized), stepNumber))
 }
 
-func tailUTF8Window(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	tail := s[len(s)-maxBytes:]
-	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
-		tail = tail[1:]
-	}
-	return tail
-}
-
 // stepLogTailBuffer retains only a bounded tail window of formatted
 // `<job>\t<step>\t<line>\n` bytes (at most ~2 * maxExcerpt bytes in memory)
 // while tracking total bytes written so peak memory never scales with line
@@ -502,7 +463,6 @@ type stepLogTailBuffer struct {
 	keepBytes  int
 	maxCap     int
 	totalBytes int64
-	forcedCut  bool
 }
 
 func newStepLogTailBuffer(maxExcerpt int) stepLogTailBuffer {
@@ -548,50 +508,9 @@ func (tb *stepLogTailBuffer) appendLine(prefix, line []byte) {
 	tb.buf = append(tb.buf, '\n')
 }
 
-func (tb *stepLogTailBuffer) dropTrailingScannedLines(tailFromStart string) {
-	lines := 0
-	sc := bufio.NewScanner(strings.NewReader(tailFromStart))
-	sc.Buffer(make([]byte, 0, len(tailFromStart)+64), len(tailFromStart)+64)
-	for sc.Scan() {
-		lines++
-	}
-	if lines <= 0 || len(tb.buf) == 0 {
-		return
-	}
-	b := bytes.TrimSuffix(tb.buf, []byte{'\n'})
-	removed := len(tb.buf) - len(b)
-	for range lines {
-		if idx := bytes.LastIndexByte(b, '\n'); idx >= 0 {
-			removed += len(b) - idx
-			b = b[:idx]
-		} else {
-			if tb.totalBytes > int64(len(tb.buf)) {
-				tb.forcedCut = true
-			}
-			tb.totalBytes = 0
-			tb.buf = tb.buf[:0]
-			return
-		}
-	}
-	if len(b) == 0 {
-		if tb.totalBytes > int64(len(tb.buf)) {
-			tb.forcedCut = true
-		}
-		tb.totalBytes = 0
-		tb.buf = tb.buf[:0]
-		return
-	}
-	b = append(b, '\n')
-	removed--
-	if removed > 0 {
-		tb.totalBytes = max(int64(len(b)), tb.totalBytes-int64(removed))
-	}
-	tb.buf = b
-}
-
-func (tb *stepLogTailBuffer) finish(maxExcerpt int, token string) (string, bool) {
-	s := scrubLogField(string(tb.buf), token)
-	truncated := tb.forcedCut || tb.totalBytes > int64(maxExcerpt) || len(s) > maxExcerpt
+func (tb *stepLogTailBuffer) finish(maxExcerpt int) (string, bool) {
+	s := strings.ToValidUTF8(string(tb.buf), "\uFFFD")
+	truncated := tb.totalBytes > int64(maxExcerpt) || len(s) > maxExcerpt
 	if len(s) > maxExcerpt {
 		out, _ := truncateTail(s, maxExcerpt)
 		return out, true
@@ -611,7 +530,7 @@ func (tb *stepLogTailBuffer) finish(maxExcerpt int, token string) (string, bool)
 	return s, false
 }
 
-func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int, token string) (string, bool, error) {
+func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int) (string, bool, error) {
 	if err := boundedZipDirectory(rawZip); err != nil {
 		return "", false, err
 	}
@@ -621,10 +540,8 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 	}
 
 	var (
-		used        int64
-		tb          = newStepLogTailBuffer(maxExcerpt)
-		keyOpen     bool
-		prevRawTail string
+		used int64
+		tb   = newStepLogTailBuffer(maxExcerpt)
 	)
 
 	for _, job := range jobs {
@@ -666,34 +583,8 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			}
 			used += int64(len(b))
 
-			if keyOpen {
-				continue
-			}
-
-			if logscrub.FindPrivateKeyStart(job.Name) >= 0 || logscrub.FindPrivateKeyStart(step.Name) >= 0 {
-				prefix := []byte(scrubLogField(job.Name, token) + "\t" + scrubLogField(step.Name, token) + "\t")
-				tb.appendLine(prefix, []byte("[REDACTED PRIVATE KEY]"))
-				keyOpen = true
-				continue
-			}
-
-			rawStep := string(b)
-			hitKeyInRaw := false
-			combinedRaw := prevRawTail + rawStep
-			if start := logscrub.FindPrivateKeyStart(combinedRaw); start >= 0 {
-				hitKeyInRaw = true
-				if start < len(prevRawTail) {
-					tb.dropTrailingScannedLines(prevRawTail[start:])
-					rawStep = "[REDACTED PRIVATE KEY]\n"
-				} else {
-					rawStep = rawStep[:start-len(prevRawTail)] + "[REDACTED PRIVATE KEY]\n"
-				}
-			} else {
-				prevRawTail = tailUTF8Window(combinedRaw, 512)
-			}
-
-			cleanStep := scrubLogTokensOnly(rawStep, token)
-			prefix := []byte(scrubLogTokensOnly(job.Name, token) + "\t" + scrubLogTokensOnly(step.Name, token) + "\t")
+			cleanStep := strings.ToValidUTF8(string(b), "\uFFFD")
+			prefix := []byte(strings.ToValidUTF8(job.Name, "\uFFFD") + "\t" + strings.ToValidUTF8(step.Name, "\uFFFD") + "\t")
 			scanner := bufio.NewScanner(strings.NewReader(cleanStep))
 			scanner.Buffer(make([]byte, 0, min(len(cleanStep)+1024, 64*1024)), len(cleanStep)+1024)
 			for scanner.Scan() {
@@ -702,13 +593,9 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			if err := scanner.Err(); err != nil {
 				return "", false, fmt.Errorf("%w: scan zip entry", ErrUpstream)
 			}
-
-			if hitKeyInRaw {
-				keyOpen = true
-			}
 		}
 	}
 
-	excerpt, truncated := tb.finish(maxExcerpt, token)
+	excerpt, truncated := tb.finish(maxExcerpt)
 	return excerpt, truncated, nil
 }

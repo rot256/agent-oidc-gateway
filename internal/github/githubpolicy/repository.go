@@ -84,6 +84,7 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		if err != nil {
 			return RepoIdentity{}, err
 		}
+		// Never log request headers or credentials injected here.
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")

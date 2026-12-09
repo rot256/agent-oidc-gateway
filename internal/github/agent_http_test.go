@@ -3,7 +3,6 @@ package github
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -295,17 +294,5 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 				t.Fatal("error disclosed partial content")
 			}
 		})
-	}
-}
-
-func TestGitHubLogRedactsGatewayBearer(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "provider: ghp_secret\nerr: gwc_"+strings.Repeat("x", 43)+"\n")
-	}))
-	defer srv.Close()
-	s, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
-	out, err := s.CILog(t.Context(), CILogInput{Repo: "acme/widgets", JobID: 1})
-	if err != nil || out.Excerpt != "provider: [REDACTED]\nerr: gwc_[REDACTED]\n" {
-		t.Fatalf("expected a redacted excerpt (error %v)", err)
 	}
 }

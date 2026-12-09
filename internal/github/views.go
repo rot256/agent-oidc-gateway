@@ -197,8 +197,7 @@ func (r *viewReader) countBytes(items any) error {
 	if err != nil {
 		return err
 	}
-	tokens, _ := r.ctx.Value(providerTokensKey{}).(providerTokens)
-	r.bytes += len(scrubGitHubJSON(body, tokens))
+	r.bytes += len(body)
 	if r.bytes > api.MaxResultBytes {
 		return errResultLimit
 	}

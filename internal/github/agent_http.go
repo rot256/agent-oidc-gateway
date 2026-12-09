@@ -1,12 +1,10 @@
 package github
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -14,7 +12,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 // AgentOperations is the gateway's exact GitHub route allowlist. Identity is
@@ -161,7 +158,6 @@ func commentResponse(out *CommentResult, err error) (*CommentResult, error) {
 
 func agentOperation[I, O any](permission, invalid string, target func(I) string, run func(context.Context, credservice.Identity, I) (O, error)) credservice.AgentOperation {
 	runJSON := func(ctx context.Context, id credservice.Identity, in I) (json.RawMessage, error) {
-		ctx, tokens := captureProviderTokens(ctx)
 		out, err := run(ctx, id, in)
 		if err != nil {
 			return nil, err
@@ -170,56 +166,14 @@ func agentOperation[I, O any](permission, invalid string, target func(I) string,
 		if err != nil {
 			return nil, err
 		}
-		clean := scrubGitHubJSON(raw, tokens)
-		if _, isDiff := any(out).(*api.PRDiffResult); isDiff && !bytes.Equal(raw, clean) {
-			return nil, errDiffRedacted
-		}
-		if len(clean) > api.MaxResultBytes {
+		if len(raw) > api.MaxResultBytes {
 			return nil, errResultLimit
 		}
-		return clean, nil
+		return raw, nil
 	}
 
 	return credservice.JSONAgentOperation(api.MaxRequestBytes, api.MaxResultBytes, runJSON, func(in I, err error) credservice.AgentProblem {
 		return githubProblem(err, permission, target(in), invalid)
-	})
-}
-
-type providerTokensKey struct{}
-type providerTokens map[string]struct{}
-
-func captureProviderTokens(ctx context.Context) (context.Context, providerTokens) {
-	if tokens, ok := ctx.Value(providerTokensKey{}).(providerTokens); ok {
-		return ctx, tokens
-	}
-	tokens := make(providerTokens)
-	return context.WithValue(ctx, providerTokensKey{}, tokens), tokens
-}
-
-func (tokens providerTokens) scrub(value string) string {
-	value = logscrub.RedactPrivateKey(value)
-	for token := range tokens {
-		value = strings.ReplaceAll(value, token, "[REDACTED]")
-	}
-	return logscrub.Scrub(value)
-}
-
-var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-
-// Scrub decoded strings so wrapped credentials are handled without
-// touching JSON syntax, numeric IDs or escaped Markdown and patch text.
-func scrubGitHubJSON(body []byte, tokens providerTokens) []byte {
-	return jsonString.ReplaceAllFunc(body, func(encoded []byte) []byte {
-		var value string
-		if json.Unmarshal(encoded, &value) != nil {
-			return encoded
-		}
-		clean := tokens.scrub(value)
-		if clean == value {
-			return encoded
-		}
-		encoded, _ = json.Marshal(clean)
-		return encoded
 	})
 }
 
@@ -236,8 +190,6 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, inProg.kind+"_in_progress", inProg.Error())
 	case errors.Is(err, errPRClosed):
 		return problem(http.StatusConflict, "pr_closed", "The pull request is closed.")
-	case errors.Is(err, errDiffRedacted):
-		return problem(http.StatusUnprocessableEntity, "diff_contains_credentials", "The pull request diff contains credentials and cannot be returned.")
 	case errors.Is(err, errPRRevision):
 		return problem(http.StatusConflict, "pr_revision_changed", "The pull request changed while loading the result. Retry the request.")
 	case errors.Is(err, errIssuesDisabled):
@@ -268,7 +220,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 			message = "A matching GitHub grant and an owned pull request are required."
 		}
 		p := problem(http.StatusForbidden, "grant_missing", message)
-		if _, e := githubpolicy.ParseRepoTarget(target); e == nil && logscrub.Scrub(target) == target {
+		if _, e := githubpolicy.ParseRepoTarget(target); e == nil {
 			// Access requests verify GitHub’s exact repo spelling even
 			// though the in-memory grant index folds repo case.
 			p.Need = []credservice.GrantNeed{{Permission: perm, Target: target}}

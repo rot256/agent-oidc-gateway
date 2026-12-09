@@ -85,16 +85,6 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 			},
 		},
 		{
-			name: "raw diff contains a gateway credential", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
-			code: "diff_contains_credentials", status: 422,
-			transport: rawTestDiff(t, id, "+gwc_"+strings.Repeat("1", 43)+"\n"),
-		},
-		{
-			name: "non-UTF-8 diff contains provider token", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
-			code: "diff_contains_credentials", status: 422,
-			transport: rawTestDiff(t, id, "+\xff "+liveGitHubToken+"\n"),
-		},
-		{
 			name: "issue tracking disabled", op: api.IssueList, body: `{"repo":"acme/widgets"}`, code: "issues_disabled", status: 409,
 			transport: func(r *http.Request) (*http.Response, error) {
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
@@ -160,8 +150,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 			r.TLS = peer.TLS
 			w := httptest.NewRecorder()
 			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
-			if w.Code != tc.status || strings.Contains(w.Body.String(), "private sibling") ||
-				strings.Contains(w.Body.String(), liveGitHubToken) || strings.Contains(w.Body.String(), "gwc_"+strings.Repeat("1", 43)) {
+			if w.Code != tc.status || strings.Contains(w.Body.String(), "private sibling") {
 				t.Fatalf("unexpected result: status %d, body %s", w.Code, w.Body)
 			}
 			if tc.code != "" {
@@ -187,23 +176,6 @@ func rawTestDiff(t *testing.T, id int64, raw string) func(*http.Request) (*http.
 			t.Errorf("unexpected diff request: %s %s %q", r.Method, r.URL, r.Header.Get("Accept"))
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(raw)), Request: r}, nil
-	}
-}
-
-func TestGitHubOutputScrubsDecodedText(t *testing.T) {
-	token := "gwc_" + strings.Repeat("A", 43)
-	wrapped := token[:12] + "\n  " + token[12:]
-	for _, input := range []string{token, wrapped, "gwd%5F" + strings.Repeat("B", 43), "gwh_" + strings.Repeat("C", 60), liveGitHubToken} {
-		raw, err := json.Marshal(map[string]string{"body": "before \"quoted\" " + input + "\r\nafter"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out map[string]string
-		if err := json.Unmarshal(scrubGitHubJSON(raw, providerTokens{liveGitHubToken: {}}), &out); err != nil ||
-			!strings.Contains(out["body"], "[REDACTED]") || strings.Contains(out["body"], input) ||
-			!strings.HasPrefix(out["body"], "before \"quoted\" ") || !strings.HasSuffix(out["body"], "\r\nafter") {
-			t.Fatalf("scrub did not preserve the surrounding text: %q, %v", out["body"], err)
-		}
 	}
 }
 

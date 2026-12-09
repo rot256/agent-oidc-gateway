@@ -432,9 +432,7 @@ func (s *Service) doAPI(
 		return 0, fmt.Errorf("%w: build request", ErrUpstream)
 	}
 	token := strings.TrimSpace(ghCfg.Token)
-	if tokens, ok := ctx.Value(providerTokensKey{}).(providerTokens); ok && token != "" {
-		tokens[token] = struct{}{}
-	}
+	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", mediaType)
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
@@ -523,7 +521,7 @@ func (s *Service) doAPI(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
-		return resp.StatusCode, parseGitHubAPIError(resp.StatusCode, rawBody, ghCfg.Token)
+		return resp.StatusCode, parseGitHubAPIError(resp.StatusCode, rawBody)
 	}
 
 	s.logInfo(auth.Client, "github_tool_call",
@@ -553,16 +551,13 @@ func (s *Service) doAPI(
 	return resp.StatusCode, nil
 }
 
-func parseGitHubAPIError(statusCode int, body []byte, secretToken string) error {
+func parseGitHubAPIError(statusCode int, body []byte) error {
 	var parsed struct {
 		Message string `json:"message"`
 	}
 	msg := ""
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		msg = strings.TrimSpace(parsed.Message)
-	}
-	if tok := strings.TrimSpace(secretToken); tok != "" && strings.Contains(msg, tok) {
-		msg = "[REDACTED]"
 	}
 	if len(msg) > 256 {
 		msg = msg[:256]
@@ -577,7 +572,6 @@ func (s *Service) fetchLogBytes(
 	tool string,
 	segments []string,
 	maxCompressed int64,
-	token *string,
 ) ([]byte, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
@@ -590,7 +584,6 @@ func (s *Service) fetchLogBytes(
 		return nil, err
 	}
 
-	*token = strings.TrimSpace(ghCfg.Token)
 	endpoint, err := s.buildEndpointURL(baseURL, segments, nil)
 	if err != nil {
 		return nil, err
@@ -600,6 +593,7 @@ func (s *Service) fetchLogBytes(
 	if err != nil {
 		return nil, fmt.Errorf("%w: build request", ErrUpstream)
 	}
+	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
@@ -722,7 +716,7 @@ func (s *Service) fetchLogBytes(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
-		return nil, parseGitHubAPIError(resp.StatusCode, body, ghCfg.Token)
+		return nil, parseGitHubAPIError(resp.StatusCode, body)
 	}
 
 	s.logInfo(auth.Client, "github_tool_call",
