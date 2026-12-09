@@ -16,7 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"golang.org/x/sys/unix"
 )
 
@@ -348,7 +348,7 @@ func ghRuneWidth(r rune) int {
 }
 
 func ghDisplayWidth(s string) int {
-	clean := logscrub.StripTerminalEscapes(s)
+	clean := termtext.StripTerminalEscapes(s)
 	w := 0
 	for _, r := range clean {
 		w += ghRuneWidth(r)
@@ -377,7 +377,7 @@ func ghTruncate(maxWidth int, s string) string {
 	}
 	limit := maxWidth - len(tail)
 	// Strip any ANSI sequences before rune slicing; tableprinter colors after truncation.
-	clean := logscrub.StripTerminalEscapes(s)
+	clean := termtext.StripTerminalEscapes(s)
 	var b strings.Builder
 	used := 0
 	for _, r := range clean {

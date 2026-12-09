@@ -1,0 +1,112 @@
+// Package termtext strips terminal escape sequences for safe display output.
+package termtext
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// StripTerminalEscapes removes 7-bit ESC (\x1b) and 8-bit C1 (U+0090, U+0098,
+// U+009B, U+009D, U+009E, U+009F) CSI, OSC/DCS/SOS/PM/APC, and Fe/nF escape
+// sequences so neither escape introducers nor their parameter payloads reach
+// terminal output.
+func StripTerminalEscapes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if next, ok := SkipTerminalEscape(s, i, r, width); ok {
+			i = next
+			continue
+		}
+		b.WriteRune(r)
+		i += width
+	}
+	return b.String()
+}
+
+// SkipTerminalEscape advances past a 7-bit or 8-bit terminal escape sequence
+// starting at s[i] (decoded as r of byte length width).
+func SkipTerminalEscape(s string, i int, r rune, width int) (int, bool) {
+	switch {
+	case r == '\x1b':
+		i += width
+		if i >= len(s) {
+			return i, true
+		}
+		next, nextW := utf8.DecodeRuneInString(s[i:])
+		switch next {
+		case '\x18', '\x1a': // CAN or SUB cancels escape; consume it and resume normal text
+			return i + nextW, true
+		case '[':
+			return skipCSIBody(s, i+nextW), true
+		case ']', 'P', 'X', '^', '_':
+			return skipControlStringBody(s, i+nextW), true
+		default:
+			// Intermediates 0x20..0x2F followed by final 0x30..0x7E.
+			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2F {
+				i++
+			}
+			if i < len(s) && (s[i] == 0x18 || s[i] == 0x1a) {
+				return i + 1, true
+			}
+			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7E {
+				i++
+			}
+			return i, true
+		}
+	case r == '\u009b': // 8-bit C1 CSI
+		return skipCSIBody(s, i+width), true
+	case r == '\u009d' || r == '\u0090' || r == '\u0098' || r == '\u009e' || r == '\u009f': // 8-bit C1 OSC/DCS/SOS/PM/APC
+		return skipControlStringBody(s, i+width), true
+	default:
+		return i, false
+	}
+}
+
+func skipCSIBody(s string, i int) int {
+	for i < len(s) {
+		b := s[i]
+		if b == 0x18 || b == 0x1a { // CAN or SUB cancels CSI; consume it and resume normal text
+			return i + 1
+		}
+		if b >= 0x20 && b <= 0x3F {
+			i++
+			continue
+		}
+		if b < 0x20 && b != '\n' && b != '\r' && b != '\x1b' {
+			i++
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if unicode.Is(unicode.Cf, r) {
+			i += w
+			continue
+		}
+		break
+	}
+	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7E {
+		i++
+	}
+	return i
+}
+
+func skipControlStringBody(s string, i int) int {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == '\x07' || r == '\u009c' || r == '\x18' || r == '\x1a' {
+			return i + w
+		}
+		if r == '\n' || r == '\r' {
+			// Bound unclosed control strings at line end so a malformed sequence
+			// cannot swallow subsequent lines.
+			return i
+		}
+		if r == '\x1b' && i+w < len(s) && s[i+w] == '\\' {
+			return i + w + 1
+		}
+		i += w
+	}
+	return i
+}

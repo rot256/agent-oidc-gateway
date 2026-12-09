@@ -5,7 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 func normalizeCRLFWithMap(s string) (string, []int) {
@@ -45,7 +45,7 @@ func filterDisplayRunesWithMap(s string, multiline bool) (string, []int) {
 	for i := 0; i < len(s); {
 		cur := b.Len()
 		r, width := utf8.DecodeRuneInString(s[i:])
-		if nextPos, ok := logscrub.SkipTerminalEscape(s, i, r, width); ok {
+		if nextPos, ok := termtext.SkipTerminalEscape(s, i, r, width); ok {
 			markSkipped(i, nextPos, cur)
 			i = nextPos
 			continue
