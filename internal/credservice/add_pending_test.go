@@ -1363,3 +1363,50 @@ func TestRequestStatusMatchesApprovalPageDerivedTerms(t *testing.T) {
 	}
 	assertMatches(t, wantIPs, false)
 }
+
+func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
+	cfg := concConfig(t)
+	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
+	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
+	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(5))}
+	m := newConcManager(t, cfg)
+	peer, _ := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	// Acquire live grants with broader/longer terms than the subsequent held-only add.
+	initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never","refresh":false},{"permission":"token:raw","target":"deploy","lifetime":"2h","refresh":false,"max_redemptions":5}]}`), http.StatusOK)
+	if initial.Status != RequestApproved || len(initial.Pairs) != 2 {
+		t.Fatalf("initial auto add = %+v", initial)
+	}
+
+	// Held-only add submits shorter lifetime, refresh=true, and smaller max_redemptions.
+	held := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"30m","refresh":true},{"permission":"token:raw","target":"deploy","lifetime":"30m","refresh":false,"max_redemptions":2}]}`), http.StatusOK)
+	if held.Status != RequestApproved || held.RequestID == "" || len(held.Pairs) != 2 {
+		t.Fatalf("held-only add = %+v", held)
+	}
+
+	assertHeldHistory := func(phase string) {
+		t.Helper()
+		view := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+held.RequestID, ""), http.StatusOK)
+		if view.Status != RequestApproved || len(view.Pairs) != 2 {
+			t.Fatalf("%s: view = %+v", phase, view)
+		}
+		gh := view.Pairs[0]
+		if gh.Outcome != "held" || gh.Lifetime != "never" || gh.AccessDuration != "" || gh.Refresh {
+			t.Fatalf("%s: github held history = %+v, want lifetime=never refresh=false", phase, gh)
+		}
+		raw := view.Pairs[1]
+		if raw.Outcome != "held" || raw.Lifetime != "2h" || raw.AccessDuration != (2*time.Hour).String() || raw.Refresh || raw.MaxRedemptions != 5 {
+			t.Fatalf("%s: raw held history = %+v, want lifetime=2h refresh=false max_redemptions=5", phase, raw)
+		}
+	}
+
+	assertHeldHistory("before release")
+
+	// Release all live grants (gw rm --all): history must still report the effective terms that satisfied the add.
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+
+	assertHeldHistory("after release")
+}

@@ -122,13 +122,23 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 	return res
 }
 
-func (c *memoryCore) liveGrantResultLocked(s *sessionState, g *grantState, pair grants.Pair) RequestPairResult {
+func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) pairWithSpec {
 	awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
-	res := pairResult(pairWithSpec{
-		pair: pair, awsSourceIP: g.awsSourceIP(), awsSourceIPs: awsSourceIPs, rawDeliverable: rawDeliverable,
-		scope: g.hetznerScope, maxRedemptions: g.maxRedemptions,
-		spec: pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable},
-	})
+	return pairWithSpec{
+		pair:               pair,
+		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable},
+		scope:              slices.Clone(g.hetznerScope),
+		branchPrefix:       g.branchPrefix,
+		awsSourceIP:        g.awsSourceIP(),
+		awsSourceIPs:       awsSourceIPs,
+		cloudflareResource: g.cloudflareResource,
+		maxRedemptions:     g.maxRedemptions,
+		rawDeliverable:     rawDeliverable,
+	}
+}
+
+func (c *memoryCore) liveGrantResultLocked(s *sessionState, g *grantState, pair grants.Pair) RequestPairResult {
+	res := pairResult(c.effectiveGrantSpecLocked(g, pair))
 	b := g.repoBindings[repoSlug(pair)]
 	res.RepoFullName, res.RepoID = b.slug, b.id
 	res.GrantID = g.id
@@ -734,6 +744,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if s != nil {
 			held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id)
 			if held != nil {
+				specs[i].pairWithSpec = c.effectiveGrantSpecLocked(held, item.pair)
 				itemResult = c.liveGrantResultLocked(s, held, item.pair)
 				itemResult.Outcome = "held"
 				res.Outcomes[i] = itemResult
