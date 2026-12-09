@@ -45,6 +45,8 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -1653,5 +1655,44 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	}
 	if status != http.StatusOK {
 		t.Fatalf("post-unlock active capabilities = %d, want 200", status)
+	}
+}
+
+func TestGatewayStartup_OIDCRedirectDoesNotLeakLocationURL(t *testing.T) {
+	const locationCanary = "https://evil.example/secret-location?token=abc123"
+	ageID := agekey.NewX25519(t)
+	keyPath := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	redirectSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", locationCanary)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(redirectSrv.Close)
+
+	encYAML, _ := makeGatewayFixture(t, redirectSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+	_, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyPath},
+		oidcHTTPClient:    redirectSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	})
+	if err == nil {
+		t.Fatal("expected startGateway to fail on OIDC discovery redirect")
+	}
+	var discErr *idp.DiscoveryError
+	if !errors.As(err, &discErr) || discErr.Class != idp.DiscoveryFailureRedirect {
+		t.Fatalf("DiscoveryError = %+v, want class %s (err=%v)", discErr, idp.DiscoveryFailureRedirect, err)
+	}
+	diag := cfgval.Diagnostic(err, "gateway startup failed").Error()
+	if strings.Contains(diag, "evil.example") || strings.Contains(diag, "secret-location") || strings.Contains(diag, "abc123") {
+		t.Fatalf("startup diagnostic leaked redirect Location URL: %q", diag)
+	}
+	if !strings.Contains(diag, "(redirect)") {
+		t.Fatalf("startup diagnostic missing redirect class: %q", diag)
 	}
 }

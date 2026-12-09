@@ -470,7 +470,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		cancelCap()
 		if capErr != nil {
 			_ = svc.Close()
-			return nil, cfgval.Check("verify identity provider capabilities: "+capErr.Error(), fmt.Errorf("verify identity provider capabilities: %w", capErr))
+			var discErr *idp.DiscoveryError
+			if errors.As(capErr, &discErr) {
+				return nil, cfgval.Check("verify identity provider capabilities: "+discErr.Error(), fmt.Errorf("verify identity provider capabilities: %w", capErr))
+			}
+			return nil, cfgval.Check("verify identity provider capabilities failed", fmt.Errorf("verify identity provider capabilities: %w", capErr))
 		}
 		uiAuth = idpClient
 	}

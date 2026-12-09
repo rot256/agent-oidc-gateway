@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ const (
 	DiscoveryFailureRefused         DiscoveryFailureClass = "refused"
 	DiscoveryFailureTimeout         DiscoveryFailureClass = "timeout"
 	DiscoveryFailureTLS             DiscoveryFailureClass = "tls"
+	DiscoveryFailureRedirect        DiscoveryFailureClass = "redirect"
 	DiscoveryFailureHTTPStatus      DiscoveryFailureClass = "http_status"
 	DiscoveryFailureIssuerMismatch  DiscoveryFailureClass = "issuer_mismatch"
 	DiscoveryFailureInvalidDocument DiscoveryFailureClass = "invalid_document"
@@ -38,6 +40,7 @@ type DiscoveryError struct {
 	Class  DiscoveryFailureClass
 	Detail string
 	Status int // non-zero when Class == DiscoveryFailureHTTPStatus
+	cause  error
 }
 
 func (e *DiscoveryError) Error() string {
@@ -47,9 +50,14 @@ func (e *DiscoveryError) Error() string {
 	return fmt.Sprintf("%s (%s)", ErrDiscoveryFailed.Error(), e.Class)
 }
 
-func (e *DiscoveryError) Unwrap() error { return ErrDiscoveryFailed }
+func (e *DiscoveryError) Unwrap() []error {
+	if e.cause != nil {
+		return []error{ErrDiscoveryFailed, e.cause}
+	}
+	return []error{ErrDiscoveryFailed}
+}
 
-func classifyDiscoveryTransportError(err error) (DiscoveryFailureClass, string) {
+func classifyDiscoveryTransportError(err, tlsHandshakeErr error) (DiscoveryFailureClass, string) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return DiscoveryFailureTimeout, "request timed out"
 	}
@@ -67,10 +75,14 @@ func classifyDiscoveryTransportError(err error) (DiscoveryFailureClass, string) 
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return DiscoveryFailureRefused, "connection refused"
 	}
+	if tlsHandshakeErr != nil && errors.Is(err, tlsHandshakeErr) {
+		return DiscoveryFailureTLS, "TLS handshake failed"
+	}
 	var (
 		certVerifyErr *tls.CertificateVerificationError
 		recordHdrErr  tls.RecordHeaderError
 		alertErr      tls.AlertError
+		echErr        *tls.ECHRejectionError
 		unknownAuth   x509.UnknownAuthorityError
 		certInvalid   x509.CertificateInvalidError
 		hostErr       x509.HostnameError
@@ -79,6 +91,7 @@ func classifyDiscoveryTransportError(err error) (DiscoveryFailureClass, string) 
 	if errors.As(err, &certVerifyErr) ||
 		errors.As(err, &recordHdrErr) ||
 		errors.As(err, &alertErr) ||
+		errors.As(err, &echErr) ||
 		errors.As(err, &unknownAuth) ||
 		errors.As(err, &certInvalid) ||
 		errors.As(err, &hostErr) ||
@@ -170,7 +183,18 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 	}
 	d.mu.RUnlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.discoveryURL, nil)
+	var (
+		tlsErrMu sync.Mutex
+		tlsErr   error
+	)
+	reqCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			tlsErrMu.Lock()
+			tlsErr = err
+			tlsErrMu.Unlock()
+		},
+	})
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, d.discoveryURL, nil)
 	if err != nil {
 		return DiscoveryMetadata{}, &DiscoveryError{Class: DiscoveryFailureOther, Detail: "invalid request"}
 	}
@@ -179,16 +203,23 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrRedirectBlocked) {
-			return DiscoveryMetadata{}, err
+			return DiscoveryMetadata{}, &DiscoveryError{
+				Class:  DiscoveryFailureRedirect,
+				Detail: "redirects are forbidden",
+				cause:  ErrRedirectBlocked,
+			}
 		}
-		class, detail := classifyDiscoveryTransportError(err)
+		tlsErrMu.Lock()
+		handshakeErr := tlsErr
+		tlsErrMu.Unlock()
+		class, detail := classifyDiscoveryTransportError(err, handshakeErr)
 		return DiscoveryMetadata{}, &DiscoveryError{Class: class, Detail: detail}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
-		class, detail := classifyDiscoveryTransportError(err)
+		class, detail := classifyDiscoveryTransportError(err, nil)
 		if class == DiscoveryFailureOther {
 			detail = "read error"
 		}

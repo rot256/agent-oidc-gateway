@@ -756,3 +756,85 @@ func TestDiscoveryFailureTransportAndStatusClasses(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryRedirectRefusedDoesNotLeakLocationURL(t *testing.T) {
+	const locationCanary = "https://evil.example/redirect-canary?secret=token-999"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", locationCanary)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(Config{Issuer: srv.URL, ClientID: "gw-ui", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.CheckCapabilities(context.Background())
+	if !errors.Is(err, ErrDiscoveryFailed) || !errors.Is(err, ErrRedirectBlocked) {
+		t.Fatalf("expected ErrDiscoveryFailed + ErrRedirectBlocked, got %v", err)
+	}
+	var discErr *DiscoveryError
+	if !errors.As(err, &discErr) || discErr.Class != DiscoveryFailureRedirect {
+		t.Fatalf("DiscoveryError = %+v, want class %s (err=%v)", discErr, DiscoveryFailureRedirect, err)
+	}
+	if strings.Contains(err.Error(), "evil.example") || strings.Contains(err.Error(), "redirect-canary") || strings.Contains(err.Error(), "token-999") {
+		t.Fatalf("redirect error leaked Location URL: %q", err.Error())
+	}
+}
+
+func TestDiscoveryTLSProtocolVersionFailureClassifiedAsTLS(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		serverMin uint16
+		serverMax uint16
+		clientMin uint16
+		clientMax uint16
+	}{
+		{
+			name:      "server_tls12_client_tls13",
+			serverMin: tls.VersionTLS12,
+			serverMax: tls.VersionTLS12,
+			clientMin: tls.VersionTLS13,
+			clientMax: tls.VersionTLS13,
+		},
+		{
+			name:      "server_tls13_client_tls12",
+			serverMin: tls.VersionTLS13,
+			serverMax: tls.VersionTLS13,
+			clientMin: tls.VersionTLS12,
+			clientMax: tls.VersionTLS12,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			srv.TLS = &tls.Config{
+				MinVersion: tc.serverMin,
+				MaxVersion: tc.serverMax,
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			hc := srv.Client()
+			tr := hc.Transport.(*http.Transport).Clone()
+			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+			tr.TLSClientConfig.MinVersion = tc.clientMin
+			tr.TLSClientConfig.MaxVersion = tc.clientMax
+			hc.Transport = tr
+
+			c, err := NewClient(Config{Issuer: srv.URL, ClientID: "gw-ui", HTTPClient: hc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.CheckCapabilities(context.Background())
+			if !errors.Is(err, ErrDiscoveryFailed) {
+				t.Fatalf("expected ErrDiscoveryFailed, got %v", err)
+			}
+			var discErr *DiscoveryError
+			if !errors.As(err, &discErr) || discErr.Class != DiscoveryFailureTLS {
+				t.Fatalf("DiscoveryError = %+v, want class %s (err=%v)", discErr, DiscoveryFailureTLS, err)
+			}
+		})
+	}
+}
