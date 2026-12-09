@@ -160,7 +160,7 @@ func TestRunProviderOracle(t *testing.T) {
 	noGrant := append(slices.Clone(hostileLocal), "GW_SERVER_CERT="+f.gateway.pki.leafCertFn)
 	for _, prefix := range [][]string{{"aws"}, {"run", "aws"}} {
 		got := runCommand(t, work, noGrant, gw, append(prefix, "sts", "get-caller-identity")...)
-		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant") || !strings.Contains(got.err, "gw request") {
+		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant") || !strings.Contains(got.err, "gw add") {
 			t.Fatalf("AWS helper did not explain its missing grant: %d %q", got.code, got.err)
 		}
 	}
@@ -173,7 +173,7 @@ func TestRunProviderOracle(t *testing.T) {
 		t.Fatal("offline commands or missing grants reached a provider")
 	}
 
-	control(base, "request", "aws:assume=fixture", "hcloud:read=fixture", "hetzner:storage:read=fixture")
+	control(base, "add", "aws:assume=fixture", "hcloud:read=fixture", "hetzner:storage:read=fixture")
 
 	for _, tc := range []struct {
 		tool, version, selector string

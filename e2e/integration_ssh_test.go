@@ -506,23 +506,23 @@ clients:
 		t.Helper()
 		// 1. git@ fetch without github:contents:read
 		out, err := runIntegrationGit("", gitEnv, "-c", "protocol.version=2", "ls-remote", "git@gateway.internal:"+repoSlug+".git")
-		if err == nil || !strings.Contains(out, "gw request 'github:contents:read="+repoSlug+"'") {
+		if err == nil || !strings.Contains(out, "gw add 'github:contents:read="+repoSlug+"'") {
 			t.Fatalf("no-grant git fetch: err=%v out=%q", err, out)
 		}
 		// 2. git@ push without github:contents:write (direct git-receive-pack exec)
 		_, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "git", "git-receive-pack '"+repoSlug+".git'", nil)
 		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw request 'github:contents:write="+repoSlug+"@agent/") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw add 'github:contents:write="+repoSlug+"@agent/") {
 			t.Fatalf("no-grant git push: err=%v stderr=%q", err, stderr)
 		}
 		// 3. sign@ without sign:commit
 		stdout, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "sign", "sign", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"))
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw request 'sign:commit'") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw add 'sign:commit'") {
 			t.Fatalf("no-grant sign: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 		}
 		// 4. box+ops@ without ssh:box:ops:exec
 		stdout, stderr, err = runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "box+"+boxAccount, "echo ok", nil)
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw request 'ssh:box:"+boxAccount+":exec=box'") {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || stdout != "" || !strings.Contains(stderr, "gw add 'ssh:box:"+boxAccount+":exec=box'") {
 			t.Fatalf("no-grant box exec: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 		}
 	}
@@ -622,7 +622,7 @@ clients:
 	case <-time.After(5 * time.Second):
 		t.Fatal("live box exec survived grant release")
 	}
-	if _, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil); err == nil || !strings.Contains(stderr, "gw request 'ssh:box:"+boxAccount+":exec=box'") {
+	if _, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cert1, "box+"+boxAccount, "echo ok", nil); err == nil || !strings.Contains(stderr, "gw add 'ssh:box:"+boxAccount+":exec=box'") {
 		t.Fatalf("box exec after release: err=%v stderr=%q", err, stderr)
 	}
 

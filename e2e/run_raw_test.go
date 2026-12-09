@@ -208,12 +208,12 @@ func TestIntegrationRunRaw(t *testing.T) {
 
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")
 	for _, invalid := range []string{"0", "-1", "2147483648"} {
-		result := run(nil, "request", "token:raw=deploy-key", "--max-redemptions="+invalid)
+		result := run(nil, "add", "token:raw=deploy-key", "--max-redemptions="+invalid)
 		if result.code != 2 || result.out != "" || !strings.Contains(result.err, "1 to 2147483647") {
 			t.Fatal("expected invalid redemption limit to fail at the CLI")
 		}
 	}
-	output := must(nil, "request", "token:raw=deploy-key", "--max-redemptions", "5")
+	output := must(nil, "add", "token:raw=deploy-key", "--max-redemptions", "5")
 	if !strings.Contains(output, "max_redemptions=5 remaining_redemptions=5") {
 		t.Fatal("raw grant submission did not render its budget")
 	}
@@ -254,11 +254,11 @@ func TestIntegrationRunRaw(t *testing.T) {
 	pinned := ref + "#" + id
 	requestJSON := filepath.Join(root, "request.json")
 	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"short","max_redemptions":2147483648}]}`, 0o600)
-	if got := run(nil, "request", "--json", requestJSON); got.code != 2 || !strings.Contains(got.err, "1 to 2147483647") {
+	if got := run(nil, "add", "--json", requestJSON); got.code != 2 || !strings.Contains(got.err, "1 to 2147483647") {
 		t.Fatal("expected invalid JSON redemption limit to fail at the CLI")
 	}
 	writeHCloudOracleFile(t, requestJSON, `{"defaults":{"max_redemptions":1},"pairs":[{"permission":"token:raw","target":"short"}]}`, 0o600)
-	if text := must(nil, "request", "--json", requestJSON); !strings.Contains(text, "max_redemptions=1 remaining_redemptions=1") {
+	if text := must(nil, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=1 remaining_redemptions=1") {
 		t.Fatal("JSON defaults did not request a finite budget")
 	}
 	peer := []string{"GW_DIR=" + filepath.Join(root, "peer", ".gw")}
@@ -267,7 +267,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	}
 	must(append(slices.Clone(peer), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "raw-peer")
 	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"deploy-key","max_redemptions":2}]}`, 0o600)
-	if text := must(peer, "request", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
+	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")
 	}
 	fail(4, "raw grant is missing or exhausted", append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
@@ -281,7 +281,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(2, "GW_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "GW_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `Use "gw request token:raw=missing --max-redemptions 1"`,
+	fail(4, `Use "gw add token:raw=missing --max-redemptions 1"`,
 		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=gwref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
@@ -339,7 +339,7 @@ exit 42
 	requireBudget(maxUses - 2)
 
 	forwardTarget := "fixture@" + f.upstream.URL
-	must(nil, "request", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
+	must(nil, "add", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
 	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
 	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=other"}, target...)
@@ -348,7 +348,7 @@ exit 42
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")
 	writeHCloudOracleFile(t, fakeHCloud, "#!/bin/sh\necho unexpected-hcloud-exec\nexit 99\n", 0o700)
-	must(nil, "request", "hcloud:read=other")
+	must(nil, "add", "hcloud:read=other")
 	for _, helpArg := range []string{"--help", "--help=false"} {
 		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||
@@ -358,7 +358,7 @@ exit 42
 	}
 	requireEvents()
 	requireBudget(maxUses - 2)
-	must(nil, "release", "hcloud:read=other")
+	must(nil, "rm", "hcloud:read=other")
 	fail(4, "no matching forwarding grant", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/fixture@https://other.invalid"}, target...)
 	requireEvents("mint")
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)

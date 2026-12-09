@@ -115,7 +115,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 
-	must(nil, "request", "token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
+	must(nil, "add", "token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
 	// An uncached bearer acquired before a later denial or exec failure is
 	// deleted. Reused bearers are exercised after successful handoff below.
@@ -203,12 +203,12 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d)",
 			consumer.code, consumer.out, consumer.err, f.calls.Load(), mints.Load())
 	}
-	must(nil, "release", "token:use="+selector)
+	must(nil, "rm", "token:use="+selector)
 	denied := run([]string{envRef}, "run", "/bin/true")
 	if denied.code != 4 {
 		t.Fatalf("released audience was reused: exit %d", denied.code)
 	}
-	must(nil, "request", "token:use="+selector)
+	must(nil, "add", "token:use="+selector)
 	t.Run("parallel cache miss", func(t *testing.T) {
 		for i := range 8 {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {
