@@ -3,10 +3,14 @@ package auditlog
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"io"
 	stdlog "log"
 	"log/slog"
+	"net"
 	"os"
 	"runtime"
 	"slices"
@@ -113,34 +117,78 @@ func (l *Logger) Error(msg string, args ...any) {
 	l.slog.Error(msg, args...)
 }
 
-// HTTPServerErrorKind classifies net/http.Server ErrorLog messages by their
-// fixed standard-library prefixes so logs record an enum instead of raw text.
-type HTTPServerErrorKind string
+// TLSHandshakeErrorKind classifies TLS handshake failures solely by typed
+// errors from crypto/tls, crypto/x509, net, io, and context.
+type TLSHandshakeErrorKind string
 
 const (
-	HTTPServerErrorTLSHandshake           HTTPServerErrorKind = "tls_handshake"
-	HTTPServerErrorAccept                 HTTPServerErrorKind = "accept"
-	HTTPServerErrorSuperfluousWriteHeader HTTPServerErrorKind = "superfluous_write_header"
-	HTTPServerErrorPanic                  HTTPServerErrorKind = "panic"
-	HTTPServerErrorOther                  HTTPServerErrorKind = "other"
+	TLSHandshakeErrorRecordHeader TLSHandshakeErrorKind = "record_header"
+	TLSHandshakeErrorAlert        TLSHandshakeErrorKind = "alert"
+	TLSHandshakeErrorCertificate  TLSHandshakeErrorKind = "certificate"
+	TLSHandshakeErrorTimeout      TLSHandshakeErrorKind = "timeout"
+	TLSHandshakeErrorEOF          TLSHandshakeErrorKind = "eof"
+	TLSHandshakeErrorCanceled     TLSHandshakeErrorKind = "canceled"
+	TLSHandshakeErrorNet          TLSHandshakeErrorKind = "net"
+	TLSHandshakeErrorOther        TLSHandshakeErrorKind = "other"
 )
 
-// Parses net/http.Server.ErrorLog text because net/http exposes no typed error form.
-func classifyHTTPServerError(msg string) HTTPServerErrorKind {
-	s := strings.TrimSpace(msg)
-	s = strings.TrimPrefix(s, "http: ")
-	switch {
-	case strings.HasPrefix(s, "TLS handshake error"):
-		return HTTPServerErrorTLSHandshake
-	case strings.HasPrefix(s, "Accept error"):
-		return HTTPServerErrorAccept
-	case strings.HasPrefix(s, "superfluous response.WriteHeader"):
-		return HTTPServerErrorSuperfluousWriteHeader
-	case strings.HasPrefix(s, "panic serving"):
-		return HTTPServerErrorPanic
-	default:
-		return HTTPServerErrorOther
+// ClassifyTLSHandshakeError classifies a tls.Conn.HandshakeContext error using
+// typed errors only (never string matching).
+func ClassifyTLSHandshakeError(err error) TLSHandshakeErrorKind {
+	var recErr tls.RecordHeaderError
+	if errors.As(err, &recErr) {
+		return TLSHandshakeErrorRecordHeader
 	}
+	var alertErr tls.AlertError
+	if errors.As(err, &alertErr) {
+		return TLSHandshakeErrorAlert
+	}
+	var (
+		certVerify  *tls.CertificateVerificationError
+		unknownAuth x509.UnknownAuthorityError
+		certInvalid x509.CertificateInvalidError
+		hostErr     x509.HostnameError
+		sysRootsErr x509.SystemRootsError
+		unhandled   x509.UnhandledCriticalExtension
+		insecAlg    x509.InsecureAlgorithmError
+	)
+	if errors.As(err, &certVerify) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRootsErr) ||
+		errors.As(err, &unhandled) ||
+		errors.As(err, &insecAlg) {
+		return TLSHandshakeErrorCertificate
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return TLSHandshakeErrorTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return TLSHandshakeErrorTimeout
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return TLSHandshakeErrorEOF
+	}
+	if errors.Is(err, context.Canceled) {
+		return TLSHandshakeErrorCanceled
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return TLSHandshakeErrorNet
+	}
+	return TLSHandshakeErrorOther
+}
+
+// LogTLSHandshakeError logs a typed TLS handshake failure to the output stream
+// only (bypassing the in-memory audit ring) so scanners cannot evict useful
+// entries. It is nil-safe.
+func (l *Logger) LogTLSHandshakeError(server string, err error) {
+	if l == nil || l.stderr == nil || err == nil {
+		return
+	}
+	l.stderr.Warn("tls_handshake_error", "server", server, "kind", string(ClassifyTLSHandshakeError(err)))
 }
 
 type httpServerErrorWriter struct {
@@ -150,23 +198,16 @@ type httpServerErrorWriter struct {
 
 func (w *httpServerErrorWriter) Write(p []byte) (int, error) {
 	if w.log != nil {
-		kind := classifyHTTPServerError(string(p))
-		if kind == HTTPServerErrorTLSHandshake {
-			if w.log.stderr != nil {
-				w.log.stderr.Warn("http_server_error", "server", w.server, "kind", string(kind))
-			}
-		} else {
-			w.log.Warn("http_server_error", "server", w.server, "kind", string(kind))
-		}
+		w.log.Warn("http_server_error", "server", w.server)
 	}
 	return len(p), nil
 }
 
 // HTTPServerErrorLogger returns a standard library *log.Logger for
-// net/http.Server.ErrorLog. It classifies messages by net/http's fixed
-// prefixes into a "kind" enum without logging raw message text, and writes
-// TLS handshake noise to the output stream only (bypassing the in-memory
-// audit ring) so scanners cannot evict useful entries.
+// net/http.Server.ErrorLog. It emits a single structured http_server_error
+// event without parsing or logging raw message text. TLS handshakes are
+// performed before net/http sees connections so handshake noise never reaches
+// ErrorLog or the in-memory audit ring.
 // It is nil-safe: calling it on a nil Logger returns a discarding logger.
 func (l *Logger) HTTPServerErrorLogger(server string) *stdlog.Logger {
 	return stdlog.New(&httpServerErrorWriter{

@@ -2,7 +2,13 @@ package auditlog
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -146,69 +152,152 @@ func TestAuditLog_ClientRingKeyTracksValidClients(t *testing.T) {
 	}
 }
 
-func TestHTTPServerErrorLoggerClassifiesAndSkipsRingForTLS(t *testing.T) {
+func TestHTTPServerErrorLoggerEmitsSingleEventWithoutParsing(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 5)
 	errLog := log.HTTPServerErrorLogger("status")
 
-	log.Info("important_event", "k", "v")
-
 	const canary = "raw-secret-canary-4242"
-	cases := []struct {
-		raw      string
-		wantKind HTTPServerErrorKind
-		inRing   bool
-	}{
-		{"http: TLS handshake error from 1.2.3.4: " + canary, HTTPServerErrorTLSHandshake, false},
-		{"TLS handshake error from 1.2.3.4: " + canary, HTTPServerErrorTLSHandshake, false},
-		{"http: Accept error: " + canary, HTTPServerErrorAccept, true},
-		{"http: superfluous response.WriteHeader call from " + canary, HTTPServerErrorSuperfluousWriteHeader, true},
-		{"http: panic serving 1.2.3.4: " + canary, HTTPServerErrorPanic, true},
-		{"http: unexpected something " + canary, HTTPServerErrorOther, true},
+	messages := []string{
+		"http: TLS handshake error from 1.2.3.4: " + canary,
+		"http: Accept error: " + canary,
+		"http: superfluous response.WriteHeader call from " + canary,
+		"http: panic serving 1.2.3.4: " + canary,
+		"http: unexpected something " + canary,
 	}
 
-	// Flood TLS handshake noise well beyond ring capacity (5) first.
-	for range 20 {
-		errLog.Print("http: TLS handshake error from 10.0.0.1: " + canary)
-	}
-	if tail := log.Tail(); len(tail) != 1 || tail[0].Message != "important_event" {
-		t.Fatalf("TLS handshake noise evicted or entered ring: %+v", tail)
-	}
-
-	for _, tc := range cases {
+	for _, raw := range messages {
 		buf.Reset()
 		beforeLen := len(log.Tail())
-		errLog.Print(tc.raw)
+		errLog.Print(raw)
 
 		out := buf.String()
 		if strings.Contains(out, canary) {
-			t.Fatalf("ErrorLog leaked raw message for %q: %s", tc.wantKind, out)
+			t.Fatalf("ErrorLog leaked raw message for %q: %s", raw, out)
 		}
-		var entry struct {
-			Msg    string `json:"msg"`
-			Server string `json:"server"`
-			Kind   string `json:"kind"`
-		}
+		var entry map[string]any
 		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
-			t.Fatalf("unmarshal log JSON for %q: %v (%s)", tc.raw, err, out)
+			t.Fatalf("unmarshal log JSON for %q: %v (%s)", raw, err, out)
 		}
-		if entry.Msg != "http_server_error" || entry.Server != "status" || entry.Kind != string(tc.wantKind) {
-			t.Fatalf("got %+v, want msg=http_server_error server=status kind=%s", entry, tc.wantKind)
+		if entry["msg"] != "http_server_error" || entry["server"] != "status" {
+			t.Fatalf("got %+v, want msg=http_server_error server=status", entry)
 		}
-
-		after := log.Tail()
-		if tc.inRing {
-			if len(after) != beforeLen+1 {
-				t.Fatalf("kind %s did not enter ring: before=%d after=%d", tc.wantKind, beforeLen, len(after))
-			}
-		} else {
-			if len(after) != beforeLen {
-				t.Fatalf("kind %s should bypass ring: before=%d after=%d", tc.wantKind, beforeLen, len(after))
-			}
+		if _, hasKind := entry["kind"]; hasKind {
+			t.Fatalf("unexpected prose-classified kind field in http_server_error: %+v", entry)
+		}
+		if len(log.Tail()) != beforeLen+1 {
+			t.Fatalf("http_server_error did not enter ring for %q: before=%d after=%d", raw, beforeLen, len(log.Tail()))
 		}
 	}
 
 	// Nil logger must remain nil-safe.
 	var nilLogger *Logger
-	nilLogger.HTTPServerErrorLogger("agent").Print("http: TLS handshake error")
+	nilLogger.HTTPServerErrorLogger("agent").Print("http: Accept error")
+}
+
+type testTimeoutErr struct{}
+
+func (testTimeoutErr) Error() string   { return "i/o timeout" }
+func (testTimeoutErr) Timeout() bool   { return true }
+func (testTimeoutErr) Temporary() bool { return true }
+
+func TestClassifyAndLogTLSHandshakeError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want TLSHandshakeErrorKind
+	}{
+		{
+			name: "record_header",
+			err:  tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"},
+			want: TLSHandshakeErrorRecordHeader,
+		},
+		{
+			name: "alert",
+			err:  tls.AlertError(42),
+			want: TLSHandshakeErrorAlert,
+		},
+		{
+			name: "cert_verification",
+			err:  &tls.CertificateVerificationError{Err: errors.New("verify failed")},
+			want: TLSHandshakeErrorCertificate,
+		},
+		{
+			name: "x509_unknown_authority",
+			err:  x509.UnknownAuthorityError{},
+			want: TLSHandshakeErrorCertificate,
+		},
+		{
+			name: "x509_cert_invalid",
+			err:  x509.CertificateInvalidError{Reason: x509.Expired},
+			want: TLSHandshakeErrorCertificate,
+		},
+		{
+			name: "context_deadline",
+			err:  context.DeadlineExceeded,
+			want: TLSHandshakeErrorTimeout,
+		},
+		{
+			name: "net_timeout",
+			err:  testTimeoutErr{},
+			want: TLSHandshakeErrorTimeout,
+		},
+		{
+			name: "eof",
+			err:  io.EOF,
+			want: TLSHandshakeErrorEOF,
+		},
+		{
+			name: "unexpected_eof",
+			err:  io.ErrUnexpectedEOF,
+			want: TLSHandshakeErrorEOF,
+		},
+		{
+			name: "canceled",
+			err:  context.Canceled,
+			want: TLSHandshakeErrorCanceled,
+		},
+		{
+			name: "net_op_error",
+			err:  &net.OpError{Op: "read", Net: "tcp", Err: errors.New("reset")},
+			want: TLSHandshakeErrorNet,
+		},
+		{
+			name: "unknown_error_does_not_match_prose",
+			err:  errors.New("TLS handshake error: bad certificate"),
+			want: TLSHandshakeErrorOther,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := ClassifyTLSHandshakeError(tc.err); got != tc.want {
+			t.Errorf("%s: ClassifyTLSHandshakeError(%T) = %q, want %q", tc.name, tc.err, got, tc.want)
+		}
+	}
+
+	var buf bytes.Buffer
+	log := New(&buf, 5)
+	log.Info("important_event", "k", "v")
+
+	// Flood typed TLS handshake errors past ring capacity and verify they go
+	// to stderr output only without entering or evicting the audit ring.
+	const canary = "tls-handshake-canary-999"
+	for range 20 {
+		log.LogTLSHandshakeError("agent", tls.RecordHeaderError{Msg: canary})
+	}
+	if tail := log.Tail(); len(tail) != 1 || tail[0].Message != "important_event" {
+		t.Fatalf("TLS handshake errors entered or evicted ring: %+v", tail)
+	}
+	out := buf.String()
+	if strings.Contains(out, canary) {
+		t.Fatalf("LogTLSHandshakeError leaked raw error text: %s", out)
+	}
+	if !strings.Contains(out, `"msg":"tls_handshake_error"`) ||
+		!strings.Contains(out, `"server":"agent"`) ||
+		!strings.Contains(out, `"kind":"record_header"`) {
+		t.Fatalf("missing structured tls_handshake_error output: %s", out)
+	}
+
+	var nilLogger *Logger
+	nilLogger.LogTLSHandshakeError("agent", io.EOF)
 }

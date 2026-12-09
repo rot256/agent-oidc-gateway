@@ -33,19 +33,21 @@ func TestNewServerErrorLogEmitsFixedEventWithoutText(t *testing.T) {
 		t.Fatal("NewServer ErrorLog is nil")
 	}
 	const canary = "secret-bearer-token-12345"
-	srv.ErrorLog.Printf("http: TLS handshake error with %s", canary)
+	srv.ErrorLog.Printf("http: Accept error with %s", canary)
 
 	out := buf.String()
 	if !strings.Contains(out, `"msg":"http_server_error"`) ||
-		!strings.Contains(out, `"server":"agent"`) ||
-		!strings.Contains(out, `"kind":"tls_handshake"`) {
-		t.Fatalf("expected classified http_server_error event, got: %s", out)
+		!strings.Contains(out, `"server":"agent"`) {
+		t.Fatalf("expected http_server_error event, got: %s", out)
 	}
-	if strings.Contains(out, canary) || strings.Contains(out, "TLS handshake") {
+	if strings.Contains(out, `"kind"`) {
+		t.Fatalf("ErrorLog unexpectedly parsed prose into kind: %s", out)
+	}
+	if strings.Contains(out, canary) || strings.Contains(out, "Accept error") {
 		t.Fatalf("ErrorLog leaked raw message text: %s", out)
 	}
-	if len(log.Tail()) != 0 {
-		t.Fatalf("TLS handshake noise entered in-memory audit ring: %+v", log.Tail())
+	if tail := log.Tail(); len(tail) != 1 || tail[0].Message != "http_server_error" {
+		t.Fatalf("expected http_server_error in audit ring, got %+v", tail)
 	}
 }
 

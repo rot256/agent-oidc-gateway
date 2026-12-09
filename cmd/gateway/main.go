@@ -482,6 +482,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		_ = svc.Close()
 		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
 	}
+	statusLn = tlsutil.WrapHandshakeListener(statusLn, tlsutil.DefaultHandshakeTimeout, func(err error) {
+		log.LogTLSHandshakeError("status", err)
+	})
 
 	// Bind the agent HTTPS listener immediately when cert/key are available.
 	// Support both external key file paths (reloadable on SIGHUP, works while
@@ -527,6 +530,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			return nil, cfgval.Check("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
 		}
 	}
+	agentLn = tlsutil.WrapHandshakeListener(agentLn, tlsutil.DefaultHandshakeTimeout, func(err error) {
+		log.LogTLSHandshakeError("agent", err)
+	})
 
 	errCh := make(chan error, 3)
 
