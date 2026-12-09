@@ -2,6 +2,7 @@ package sshpolicy
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509/pkix"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 
+	"filippo.io/edwards25519"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -24,6 +26,10 @@ var (
 	ErrInvalidCommit = errors.New("invalid unsigned git commit payload")
 	// ErrCommitIdentityMismatch means the author or committer differs from the configured identity.
 	ErrCommitIdentityMismatch = errors.New("commit identity does not match configured identity")
+	// ErrInvalidEd25519Key indicates an Ed25519 public key is not a valid canonical curve point.
+	ErrInvalidEd25519Key = errors.New("invalid ssh-ed25519 public key")
+	// ErrSmallOrderEd25519Key indicates an Ed25519 public key is a small-order (torsion) point.
+	ErrSmallOrderEd25519Key = errors.New("ssh-ed25519 public key is a small-order point")
 )
 
 // SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
@@ -120,7 +126,8 @@ func unsupportedSigningKeyType(block *pem.Block) string {
 }
 
 // ValidateSigningPublicKey checks that pub uses an allowed commit-signing
-// algorithm (Ed25519, ECDSA P-256/P-384/P-521, or RSA 3072..8192 bits).
+// algorithm (non-small-order canonical Ed25519, ECDSA P-256/P-384/P-521, or
+// RSA 3072..8192 bits).
 func ValidateSigningPublicKey(pub ssh.PublicKey) error {
 	_, err := signingKeyAlgorithm(pub)
 	return err
@@ -131,7 +138,12 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 		return "", errors.New("missing signing public key")
 	}
 	switch keyType := pub.Type(); keyType {
-	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+	case ssh.KeyAlgoED25519:
+		if err := validateEd25519PublicKey(pub); err != nil {
+			return "", err
+		}
+		return keyType, nil
+	case ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
 		return keyType, nil
 	case ssh.KeyAlgoRSA:
 		const minRSABits, maxRSABits = 3072, 8192
@@ -154,6 +166,34 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported key type %q", keyType)
 	}
+}
+
+func validateEd25519PublicKey(pub ssh.PublicKey) error {
+	cryptoPub, ok := pub.(ssh.CryptoPublicKey)
+	if !ok {
+		return ErrInvalidEd25519Key
+	}
+	raw, ok := cryptoPub.CryptoPublicKey().(ed25519.PublicKey)
+	if !ok || len(raw) != ed25519.PublicKeySize {
+		return ErrInvalidEd25519Key
+	}
+	pt, err := new(edwards25519.Point).SetBytes(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidEd25519Key, err)
+	}
+	// Reject all 8 small-order (torsion) points, including the identity
+	// (y = 1) and the all-zero encoding (order 4). Multiplying by the
+	// cofactor 8 maps every torsion point to the identity and leaves every
+	// point with a prime-order component non-identity.
+	var cof edwards25519.Point
+	cof.MultByCofactor(pt)
+	if cof.Equal(edwards25519.NewIdentityPoint()) == 1 {
+		return ErrSmallOrderEd25519Key
+	}
+	if !bytes.Equal(pt.Bytes(), raw) {
+		return fmt.Errorf("%w: non-canonical encoding", ErrInvalidEd25519Key)
+	}
+	return nil
 }
 
 // CheckSignCommit reports ErrSigningNotConfigured without a signing key and
