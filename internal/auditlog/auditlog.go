@@ -33,8 +33,8 @@ type Entry struct {
 // ClientRingKey returns an opaque ring identifier derived from a validated
 // configured client name (matching agentpki.ValidClientName), or "" if client
 // is empty or invalid. Derive it before display scrubbing so distinct valid
-// client names that redact identically (e.g. "boroughs_east" and
-// "boroughs_west") do not share a UI ring while display redaction remains intact.
+// client names that redact identically do not share a UI ring while display
+// redaction remains intact.
 func ClientRingKey(client string) string {
 	if !validClientName(client) {
 		return ""

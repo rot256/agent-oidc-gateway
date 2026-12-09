@@ -24,6 +24,9 @@ func TestScrubWrappedGatewayCredentials(t *testing.T) {
 				if got := Scrub(raw); got != want {
 					t.Fatalf("got %q, want %q", got, want)
 				}
+				if !ContainsSecret(raw) {
+					t.Fatalf("ContainsSecret(%q) = false, want true", raw)
+				}
 			})
 		}
 		raw := "a path /" + strings.Replace(token, "_", "%5F", 1) + "?foo=bar"
@@ -31,13 +34,35 @@ func TestScrubWrappedGatewayCredentials(t *testing.T) {
 		if got := Scrub(raw); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
-	}
-	if got := Scrub("before gwh_12345678; after"); got != "before gwh_[REDACTED]; after" {
-		t.Errorf("contiguous fragment redaction = %q", got)
+		if !ContainsSecret(raw) {
+			t.Errorf("ContainsSecret(%q) = false, want true", raw)
+		}
 	}
 	raw := "ordinary text gwd_\nunfinished\nmore log lines"
 	if got := Scrub(raw); got != raw {
 		t.Errorf("ordinary text changed: %q", got)
+	}
+	if ContainsSecret(raw) {
+		t.Errorf("ContainsSecret(%q) = true, want false", raw)
+	}
+}
+
+func sampleTokenForPrefix(prefix string) string {
+	switch prefix {
+	case "gwc_", "gwd_":
+		return prefix + strings.Repeat("a", 41) + "-_"
+	case "gwh_":
+		return prefix + strings.Repeat("b", 58) + "-_"
+	case "cfat_":
+		return prefix + strings.Repeat("c", 40) + "01234567"
+	case "ghp_", "gho_", "ghu_", "ghs_", "ghr_":
+		return prefix + "0123456789abcdefghijklmnopqrstuvwxyz"
+	case "github_pat_":
+		return prefix + strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59)
+	case "AGE-SECRET-KEY-":
+		return prefix + "1" + strings.Repeat("Q", 58)
+	default:
+		panic("unexpected prefix: " + prefix)
 	}
 }
 
@@ -61,8 +86,7 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 
 	for _, prefix := range SecretPrefixes {
 		t.Run(prefix, func(t *testing.T) {
-			const tail = "1A2B3C4D5E6F7G8H"
-			tok := prefix + tail
+			tok := sampleTokenForPrefix(prefix)
 			for _, candidate := range []string{
 				tok,
 				"header=" + tok,
@@ -89,11 +113,24 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				if got := Scrub(tc.in); got != tc.want {
 					t.Fatalf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
 				}
+				if ContainsSecret(tc.want) {
+					t.Fatalf("ContainsSecret(%q) = true after scrubbing, want false", tc.want)
+				}
+			}
+
+			// Accidental-leak line wraps (LF, CRLF, CR, with optional log indentation).
+			split := len(prefix) + 5
+			for _, sep := range []string{"\n", "\r\n", "\r", "\n  ", "\r\n\t"} {
+				wrapped := tok[:split] + sep + tok[split:]
+				if !ContainsSecret(wrapped) {
+					t.Fatalf("ContainsSecret(wrapped %q) = false, want true", wrapped)
+				}
 			}
 
 			if stem, ok := strings.CutSuffix(prefix, "_"); ok {
+				tail := strings.TrimPrefix(tok, prefix)
 				for _, enc := range []string{"%5F", "%5f"} {
-					encodedTok := stem + enc + tail
+					encodedTok := strings.ReplaceAll(stem, "_", enc) + enc + strings.ReplaceAll(tail, "_", enc)
 					for _, candidate := range []string{
 						encodedTok,
 						"abc" + encodedTok,
@@ -113,45 +150,94 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 		})
 	}
 
-	// Regression cases for tokens embedded immediately after letters or digits.
-	for _, tc := range []struct {
-		in   string
-		want string
-	}{
-		{"abcghp_12345678", "abcghp_[REDACTED]"},
-		{"9ghp_12345678", "9ghp_[REDACTED]"},
-		{"abcgwd_12345678", "abcgwd_[REDACTED]"},
-		{"9gwd_12345678", "9gwd_[REDACTED]"},
-		{"abccfat_12345678", "abccfat_[REDACTED]"},
-		{"9cfat_12345678", "9cfat_[REDACTED]"},
-		{"abcAGE-SECRET-KEY-1ABCDEF", "abcAGE-SECRET-KEY-[REDACTED]"},
-		{"123AGE-SECRET-KEY-1ABCDEF", "123AGE-SECRET-KEY-[REDACTED]"},
-	} {
-		if !ContainsSecret(tc.in) {
-			t.Errorf("ContainsSecret(%q) = false, want true", tc.in)
-		}
-		if got := Scrub(tc.in); got != tc.want {
-			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
-		}
+	// Post-quantum hybrid age secret key shape.
+	pqAgeKey := "AGE-SECRET-KEY-PQ-1" + strings.Repeat("Q", 80)
+	if !ContainsSecret(pqAgeKey) {
+		t.Errorf("ContainsSecret(%q) = false, want true", pqAgeKey)
+	}
+	if got, want := Scrub("key="+pqAgeKey), "key=AGE-SECRET-KEY-[REDACTED]"; got != want {
+		t.Errorf("Scrub(pqAgeKey) = %q, want %q", got, want)
 	}
 
-	// Obfuscated prefixes (zero-width/format, control, ANSI escape, wrapped
-	// gateway bearers, and percent-encoded inner underscores) must also match
-	// ContainsSecret.
+	// Accidental-leak projections (line wraps and %5F-encoded underscores) match ContainsSecret.
 	wrappedGWC := "gw\nc_" + strings.Repeat("a", 41) + "-_"
+	wrappedGHP := "gh\np_" + strings.Repeat("A", 36)
 	for _, candidate := range []string{
 		"github%5Fpat_" + strings.Repeat("a", 22) + "_" + strings.Repeat("b", 59),
 		"github%5fpat%5f" + strings.Repeat("a", 22) + "%5f" + strings.Repeat("b", 59),
-		"gh\u200bp_ABCDEFGH12345678",
-		"ghp\u200b_ABCDEFGH12345678",
-		"gh\x00p_ABCDEFGH12345678",
-		"gh\x1b[31mp_ABCDEFGH12345678",
-		"AGE-SECRET\u200b-KEY-1ABCDEF",
+		"github_pat_" + strings.Repeat("a", 22) + "%5F" + strings.Repeat("b", 59),
 		wrappedGWC,
-		"PRIVATE\u200bKEY-----",
+		wrappedGHP,
+		"-----BEGIN\r\nPRIVATE KEY-----",
 	} {
 		if !ContainsSecret(candidate) {
 			t.Errorf("ContainsSecret(%q) = false, want true", candidate)
+		}
+	}
+
+	// Deliberate-obfuscation projections (zero-width, NUL, ANSI escapes) are
+	// intentionally not stripped by ContainsSecret.
+	for _, obfuscated := range []string{
+		"gh\u200bp_" + strings.Repeat("A", 36),
+		"ghp\u200b_" + strings.Repeat("A", 36),
+		"gh\x00p_" + strings.Repeat("A", 36),
+		"gh\x1b[31mp_" + strings.Repeat("A", 36),
+		"AGE-SECRET\u200b-KEY-1" + strings.Repeat("Q", 58),
+		"PRIVATE\u200bKEY-----",
+	} {
+		if ContainsSecret(obfuscated) {
+			t.Errorf("ContainsSecret(%q) = true, want false (no deliberate-obfuscation stripping)", obfuscated)
+		}
+	}
+}
+
+func TestTokenShapeFalsePositives(t *testing.T) {
+	safeInputs := []string{
+		// Ordinary words, repo names, and branch refs containing prefix substrings.
+		"refs/heads/agent/highs_and_lows",
+		"octo/highs_and_lows",
+		"fix-laughs_counter",
+		"boroughs_east",
+		"boroughs_west",
+		"refs/heads/agent/alice/boroughs_east",
+		"my_cfat_column",
+		"octo/cfat_metrics_exporter",
+		"refs/heads/agent/highs_some_very_long_snake_case_identifier_with_fifty_chars",
+		"refs/heads/agent/laughs-and-highs_more_words_with_underscores_exceeding_36_chars",
+		"docs/github_pat_guide",
+		"docs/github_pat_short_example_name",
+		// Bare prefixes and fragments shorter than documented token lengths.
+		"gwc_",
+		"gwd_",
+		"gwh_",
+		"cfat_",
+		"ghp_",
+		"gho_",
+		"ghu_",
+		"ghs_",
+		"ghr_",
+		"github_pat_",
+		"AGE-SECRET-KEY-",
+		"gwc_" + strings.Repeat("a", 42),
+		"gwd_" + strings.Repeat("a", 42),
+		"gwh_" + strings.Repeat("a", 59),
+		"cfat_" + strings.Repeat("a", 39),
+		"cfat_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
+		"ghp_" + strings.Repeat("a", 35),
+		"ghs_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
+		"gho_" + strings.Repeat("a", 20) + "-" + strings.Repeat("b", 20),
+		"github_pat_" + strings.Repeat("a", 79),
+		"AGE-SECRET-KEY-1" + strings.Repeat("Q", 57),
+		"AGE-SECRET-KEY-1" + strings.Repeat("q", 58), // lowercase not valid Bech32 age key
+		"AGE-SECRET-KEY-1" + strings.Repeat("B", 58), // 'B' not in Bech32 alphabet
+	}
+
+	for _, in := range safeInputs {
+		if ContainsSecret(in) {
+			t.Errorf("ContainsSecret(%q) = true, want false", in)
+		}
+		if got := Scrub(in); got != in {
+			t.Errorf("Scrub(%q) = %q, want unchanged", in, got)
 		}
 	}
 }

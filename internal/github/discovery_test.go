@@ -87,7 +87,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 		{
 			name: "raw diff contains a gateway credential", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
 			code: "diff_contains_credentials", status: 422,
-			transport: rawTestDiff(t, id, "+gwc_12345678\n"),
+			transport: rawTestDiff(t, id, "+gwc_"+strings.Repeat("1", 43)+"\n"),
 		},
 		{
 			name: "non-UTF-8 diff contains provider token", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
@@ -161,7 +161,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 			w := httptest.NewRecorder()
 			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
 			if w.Code != tc.status || strings.Contains(w.Body.String(), "private sibling") ||
-				strings.Contains(w.Body.String(), liveGitHubToken) || strings.Contains(w.Body.String(), "gwc_12345678") {
+				strings.Contains(w.Body.String(), liveGitHubToken) || strings.Contains(w.Body.String(), "gwc_"+strings.Repeat("1", 43)) {
 				t.Fatalf("unexpected result: status %d, body %s", w.Code, w.Body)
 			}
 			if tc.code != "" {
@@ -193,7 +193,7 @@ func rawTestDiff(t *testing.T, id int64, raw string) func(*http.Request) (*http.
 func TestGitHubOutputScrubsDecodedText(t *testing.T) {
 	token := "gwc_" + strings.Repeat("A", 43)
 	wrapped := token[:12] + "\n  " + token[12:]
-	for _, input := range []string{token, wrapped, "gwd%5Fabcdefghijk", "gwh_abcdefghijk", liveGitHubToken} {
+	for _, input := range []string{token, wrapped, "gwd%5F" + strings.Repeat("B", 43), "gwh_" + strings.Repeat("C", 60), liveGitHubToken} {
 		raw, err := json.Marshal(map[string]string{"body": "before \"quoted\" " + input + "\r\nafter"})
 		if err != nil {
 			t.Fatal(err)

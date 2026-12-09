@@ -13,7 +13,7 @@ import (
 )
 
 const wrap = `(?:\r?\n[ \t]{0,8})?`
-const alphabet = "[A-Za-z0-9_-]"
+const alphabet = `(?:[A-Za-z0-9_-]|%5[fF])`
 
 type format struct {
 	prefix  string
@@ -47,7 +47,9 @@ var gateway = []format{
 
 // SecretPrefixes is the canonical list of credential prefixes recognized by
 // both upstream text scrubbing (Scrub) and structured audit log redaction
-// (ContainsSecret).
+// (ContainsSecret). Matching enforces each credential's documented token shape
+// rather than matching bare prefixes so ordinary identifiers (e.g.
+// "highs_and_lows", "boroughs_east") are never redacted.
 var SecretPrefixes = []string{
 	bearer.BootstrapPrefix,
 	bearer.ForwardPrefix,
@@ -62,15 +64,47 @@ var SecretPrefixes = []string{
 	"AGE-SECRET-KEY-",
 }
 
-type prefixScrubRule struct {
+type tokenRule struct {
+	hint string
 	re   *regexp.Regexp
 	repl string
 }
 
 var (
-	// Shorter contiguous fragments and third-party tokens can also be
-	// sensitive, including when embedded directly after letters or digits.
-	prefixRules, secretPrefixPattern = buildPrefixMatchers(SecretPrefixes)
+	// Shape-based rules for third-party and age credentials. Gateway bearers
+	// (gwc_/gwd_ with 43 base64url chars, gwh_ with 60 base64url chars) are
+	// handled by the wrappedFormat rules in gateway above.
+	//
+	// Documented shapes:
+	//   - GitHub classic tokens: gh[pousr]_ + >=36 base62 chars ([A-Za-z0-9]).
+	//   - GitHub fine-grained PATs: github_pat_ + 22 base62 + _ + 59 base62 (>=80 chars).
+	//   - Cloudflare account API tokens: cfat_ + 40 alphanumeric + 8-char hex checksum (>=40 alnum).
+	//   - age secret keys (X25519 / PQ hybrid): AGE-SECRET-KEY-[PQ-]1 + >=58 uppercase Bech32 chars.
+	tokenRules = []tokenRule{
+		{
+			hint: "gh",
+			re:   regexp.MustCompile(`(gh[pousr])(?:_|%5[fF])[A-Za-z0-9]{36,}`),
+			repl: "${1}_[REDACTED]",
+		},
+		{
+			hint: "github",
+			re:   regexp.MustCompile(`github(?:_|%5[fF])pat(?:_|%5[fF])(?:[A-Za-z0-9_]|%5[fF]){80,}`),
+			repl: "github_pat_[REDACTED]",
+		},
+		{
+			hint: "cfat",
+			re:   regexp.MustCompile(`cfat(?:_|%5[fF])[A-Za-z0-9]{40,}`),
+			repl: "cfat_[REDACTED]",
+		},
+		{
+			hint: "AGE-SECRET-KEY-",
+			re:   regexp.MustCompile(`AGE-SECRET-KEY-(?:PQ-)?1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58,}`),
+			repl: "AGE-SECRET-KEY-[REDACTED]",
+		},
+	}
+
+	lineWrapPattern = regexp.MustCompile(`(?:\r\n|\r|\n)[ \t]{0,8}`)
+	pctUnderscore   = strings.NewReplacer("%5F", "_", "%5f", "_")
 
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
@@ -78,74 +112,62 @@ var (
 	fixture          = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
 )
 
-func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, *regexp.Regexp) {
-	var underscoreStems []string
-	var dashPrefixes []string
-	var containsAlts []string
-
-	for _, p := range prefixes {
-		if stem, ok := strings.CutSuffix(p, "_"); ok {
-			escaped := regexp.QuoteMeta(stem)
-			underscoreStems = append(underscoreStems, escaped)
-			containsAlts = append(containsAlts, strings.ReplaceAll(regexp.QuoteMeta(p), "_", "(?:_|%5[fF])"))
-		} else {
-			escaped := regexp.QuoteMeta(p)
-			dashPrefixes = append(dashPrefixes, escaped)
-			containsAlts = append(containsAlts, escaped)
-		}
-	}
-
-	var rules []prefixScrubRule
-	if len(underscoreStems) > 0 {
-		stemAlt := strings.Join(underscoreStems, "|")
-		rules = append(rules, prefixScrubRule{
-			re:   regexp.MustCompile(`(` + stemAlt + `)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`),
-			repl: "${1}_[REDACTED]",
-		})
-	}
-	if len(dashPrefixes) > 0 {
-		dashAlt := strings.Join(dashPrefixes, "|")
-		rules = append(rules, prefixScrubRule{
-			re:   regexp.MustCompile(`(` + dashAlt + `)[A-Za-z0-9]+`),
-			repl: "${1}[REDACTED]",
-		})
-	}
-	containsRe := regexp.MustCompile(`(?:` + strings.Join(containsAlts, "|") + `)`)
-	return rules, containsRe
-}
-
-func containsSecretDirect(s string) bool {
-	if bearer.Contains([]byte(s)) || secretPrefixPattern.MatchString(s) || findPrivateKeyStartIn(s) >= 0 {
+func containsTokenShape(s string) bool {
+	if findPrivateKeyStartIn(s) >= 0 {
 		return true
 	}
-	for _, f := range gateway {
-		if f.wrapped.MatchString(s) {
+	if strings.IndexByte(s, 'g') >= 0 {
+		if bearer.Contains([]byte(s)) {
+			return true
+		}
+		for _, f := range gateway {
+			if f.wrapped.MatchString(s) {
+				return true
+			}
+		}
+	}
+	for _, r := range tokenRules {
+		if r.hint != "" && !strings.Contains(s, r.hint) {
+			continue
+		}
+		if r.re.MatchString(s) {
 			return true
 		}
 	}
 	return false
 }
 
-// ContainsSecret reports whether s (or its control/format/escape-stripped
-// projections) contains a gateway bearer, a token matching any prefix in
-// SecretPrefixes, or a PEM private-key header.
+// ContainsSecret reports whether s (or its accidental-leak projections)
+// contains a gateway bearer, a third-party credential matching a documented
+// token shape, or a PEM private-key header.
+//
+// Only accidental-leak projections (CR/LF line wraps with optional indentation,
+// and %5F/%5f URL-encoded underscores) are checked. Deliberate-obfuscation
+// projections (zero-width runes, NUL/control bytes, ANSI escapes) are
+// intentionally omitted: an agent that wants to plant a secret in logs can
+// always encode it (hex, base64, reversal, etc.), so chasing obfuscation adds
+// complexity without security value.
 func ContainsSecret(s string) bool {
 	if s == "" {
 		return false
 	}
-	if containsSecretDirect(s) {
+	if containsTokenShape(s) {
 		return true
 	}
-	if !HasObfuscatingRunes(s) {
-		return false
+	normalized := s
+	changed := false
+	if strings.Contains(normalized, "%5F") || strings.Contains(normalized, "%5f") {
+		normalized = pctUnderscore.Replace(normalized)
+		changed = true
 	}
-	noCtrl, _, _ := StripObfuscatingMapped(s, false, false)
-	if containsSecretDirect(noCtrl) {
+	if strings.ContainsAny(normalized, "\r\n") {
+		normalized = lineWrapPattern.ReplaceAllString(normalized, "")
+		changed = true
+	}
+	if changed && containsTokenShape(normalized) {
 		return true
 	}
-	noFmt, _, _ := StripObfuscatingMapped(s, true, false)
-	noEsc, _, _ := StripObfuscatingMapped(noFmt, false, true)
-	return containsSecretDirect(noEsc)
+	return false
 }
 
 func findPrivateKeyStartIn(p string) int {
@@ -217,14 +239,21 @@ func RedactPrivateKey(s string) string {
 
 func Scrub(raw string) string {
 	raw = RedactPrivateKey(raw)
-	for _, f := range gateway {
-		// Redact the whole wrapped bearer before masking contiguous fragments.
-		raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
+	if strings.IndexByte(raw, 'g') >= 0 {
+		for _, f := range gateway {
+			raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
+		}
 	}
-	for _, r := range prefixRules {
+	for _, r := range tokenRules {
+		if r.hint != "" && !strings.Contains(raw, r.hint) {
+			continue
+		}
 		raw = r.re.ReplaceAllString(raw, r.repl)
 	}
-	return fixture.ReplaceAllString(raw, "[REDACTED]")
+	if strings.Contains(raw, "e2e-") {
+		raw = fixture.ReplaceAllString(raw, "[REDACTED]")
+	}
+	return raw
 }
 
 // IsObfuscatingRune reports whether r at byte index i of s is a control,

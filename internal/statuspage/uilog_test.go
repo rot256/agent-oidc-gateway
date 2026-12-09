@@ -2121,11 +2121,12 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 }
 
 func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testing.T) {
-	// Both client names satisfy agentpki.ValidClientName and both contain "ghs_",
-	// so structured audit logging scrubs both display values to "[REDACTED]".
+	// Both client names satisfy agentpki.ValidClientName and both contain a
+	// token-shaped ghs_ credential, so structured audit logging scrubs both
+	// display values to "[REDACTED]".
 	const (
-		clientEast = "boroughs_east"
-		clientWest = "boroughs_west"
+		clientEast = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-east"
+		clientWest = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-west"
 	)
 	tokEast := "gwc_east_" + enrolled.Token[len("gwc_east_"):]
 	tokWest := "gwc_west_" + enrolled.Token[len("gwc_west_"):]

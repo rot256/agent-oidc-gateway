@@ -15,7 +15,7 @@ func TestAuditLog_RedactsGatewayBearersInBothSinks(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
 
-	const clientTok = "gwc_secret_client_bearer_0123456789"
+	const clientTok = "gwc_0123456789abcdefghijklmnopqrstuvwxyzABCDEF_"
 	const derivedTok = "gwd_0123456789abcdefghijklmnopqrstuvwxyzABCDEF-"
 	const hcloudTok = "gwh_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-_"
 	log.Warn("request_failed",
@@ -48,13 +48,15 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 3)
 
+	ageKey := "AGE-SECRET-KEY-1" + strings.Repeat("Q", 58)
+	fwdTok := "gwd_" + strings.Repeat("d", 43)
 	log.Info("event_1", "bootstrap_token", "gwc_supersecretkey", "client_secret", "shh")
-	log.Info("event_2", "note", "AGE-SECRET-KEY-1ABCDEF")
+	log.Info("event_2", "note", ageKey)
 	log.Info("event_3", "repo", "acme/infra", "secret_name", "example-api")
-	log.Info("event_4", "repo", "acme/other", "secret_name", "Bearer gwd_shouldredact")
+	log.Info("event_4", "repo", "acme/other", "secret_name", "Bearer "+fwdTok)
 
 	out := buf.String()
-	for _, secret := range []string{"gwc_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF", "gwd_shouldredact"} {
+	for _, secret := range []string{"gwc_supersecretkey", "shh", ageKey, fwdTok} {
 		if strings.Contains(out, secret) {
 			t.Errorf("secret %q leaked to JSON log output: %s", secret, out)
 		}
@@ -80,8 +82,8 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 func TestAuditLog_RedactsNestedAttributesInBothSinks(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
-	const bootstrapToken = "gwc_example"
-	const bearer = "ghp_example"
+	const bootstrapToken = "gwc_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	const bearer = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
 	pairs := []string{"github:read acme/infra", "github:write acme/infra@" + bootstrapToken}
 	log.Slog().With("pairs", pairs).Info("request_created",
 		slog.Group("details", slog.Any("payload", []struct {
@@ -150,12 +152,14 @@ func TestAuditLog_RedactsPanickingAttributeInBothSinks(t *testing.T) {
 func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
+	const gwdKey = "gwd_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	const gwcGroup = "gwc_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
 	log.Slog().
 		With("event_id", "safe-event").
 		WithGroup("outer").
 		With("details", map[string]string{
-			"prefix-gwd_fixture": "hidden-map-value",
-			"safe_key":           "visible-map-value",
+			"prefix-" + gwdKey: "hidden-map-value",
+			"safe_key":         "visible-map-value",
 		}).
 		WithGroup("authorization").
 		With("scheme", "hidden-attached-value").
@@ -187,8 +191,8 @@ func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
 	}
 
 	buf.Reset()
-	log.Slog().WithGroup("gwc_fixture").Info("group", "field", "hidden-group-value")
-	if strings.Contains(buf.String(), "gwc_fixture") || strings.Contains(buf.String(), "hidden-group-value") ||
+	log.Slog().WithGroup(gwcGroup).Info("group", "field", "hidden-group-value")
+	if strings.Contains(buf.String(), gwcGroup) || strings.Contains(buf.String(), "hidden-group-value") ||
 		len(log.Tail()[1].Attrs) != 0 {
 		t.Fatal("credential-shaped group name was retained")
 	}
@@ -197,7 +201,8 @@ func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
 func TestAuditLog_ScrubsRecordPairList(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
-	pairs := []string{"github:read example/repo", "github:write example/repo@agent/ghp_fixture"}
+	const ghpTok = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	pairs := []string{"github:read example/repo", "github:write example/repo@agent/" + ghpTok}
 	log.Info("request_created", "pairs", pairs)
 
 	var event struct{ Pairs []string }
@@ -211,9 +216,29 @@ func TestAuditLog_ScrubsRecordPairList(t *testing.T) {
 	if got := log.Tail()[0].Attrs[0].Value; got != "["+strings.Join(want, " ")+"]" {
 		t.Errorf("tail pairs = %q", got)
 	}
-	if pairs[1] != "github:write example/repo@agent/ghp_fixture" {
+	if pairs[1] != "github:write example/repo@agent/"+ghpTok {
 		t.Error("scrubbing changed the caller's pair list")
 	}
+}
+
+func testTokenForPrefix(prefix string) (secret, suffix string) {
+	switch prefix {
+	case "gwc_", "gwd_":
+		suffix = strings.Repeat("a", 41) + "-_"
+	case "gwh_":
+		suffix = strings.Repeat("b", 58) + "-_"
+	case "cfat_":
+		suffix = strings.Repeat("c", 40) + "01234567"
+	case "ghp_", "gho_", "ghu_", "ghs_", "ghr_":
+		suffix = "0123456789abcdefghijklmnopqrstuvwxyz"
+	case "github_pat_":
+		suffix = strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59)
+	case "AGE-SECRET-KEY-":
+		suffix = "1" + strings.Repeat("Q", 58)
+	default:
+		panic("unexpected prefix: " + prefix)
+	}
+	return prefix + suffix, suffix
 }
 
 func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
@@ -224,8 +249,7 @@ func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
 		t.Run(prefix, func(t *testing.T) {
 			var buf bytes.Buffer
 			log := New(&buf, 10)
-			const suffix = "1A2B3C4D5E6F"
-			secret := prefix + suffix
+			secret, suffix := testTokenForPrefix(prefix)
 
 			log.Info("event"+secret,
 				"plain", "Bearer "+secret,
@@ -329,16 +353,20 @@ func TestAuditLog_ClientRingKeyPreservesDistinctPreScrubClients(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
 
-	// Both client names are valid per agentpki.ValidClientName and both contain
-	// the "ghs_" secret prefix, so display scrubbing replaces both with [REDACTED].
-	log.Info("identity_authority_started", "session", "s1", "client", "boroughs_east")
-	log.Info("identity_authority_started", "session", "s2", "client", "boroughs_west")
-	log.Slog().With("client", "boroughs_east").Info("with_attr_event")
+	// Both client names are valid per agentpki.ValidClientName and both embed a
+	// token-shaped ghs_ credential, so display scrubbing replaces both with [REDACTED].
+	const (
+		clientEast = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-east"
+		clientWest = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-west"
+	)
+	log.Info("identity_authority_started", "session", "s1", "client", clientEast)
+	log.Info("identity_authority_started", "session", "s2", "client", clientWest)
+	log.Slog().With("client", clientEast).Info("with_attr_event")
 	log.Info("empty_client", "client", "")
 	log.Info("invalid_whitespace_client", "client", "bad client")
 
 	out := buf.String()
-	if strings.Contains(out, "boroughs_east") || strings.Contains(out, "boroughs_west") {
+	if strings.Contains(out, clientEast) || strings.Contains(out, clientWest) {
 		t.Fatalf("secret-matching client name leaked to JSON output: %s", out)
 	}
 
@@ -350,7 +378,7 @@ func TestAuditLog_ClientRingKeyPreservesDistinctPreScrubClients(t *testing.T) {
 		if tail[idx].ClientKey == "" {
 			t.Fatalf("entry %d ClientKey is empty", idx)
 		}
-		if strings.Contains(tail[idx].ClientKey, "boroughs") {
+		if strings.Contains(tail[idx].ClientKey, "ghs_") {
 			t.Fatalf("entry %d ClientKey %q retained raw name", idx, tail[idx].ClientKey)
 		}
 		foundRedacted := false
@@ -371,5 +399,32 @@ func TestAuditLog_ClientRingKeyPreservesDistinctPreScrubClients(t *testing.T) {
 	}
 	if tail[3].ClientKey != "" || tail[4].ClientKey != "" {
 		t.Fatalf("invalid client names produced non-empty ClientKey: %q, %q", tail[3].ClientKey, tail[4].ClientKey)
+	}
+}
+
+func TestAuditLog_DoesNotRedactBenignNamesContainingPrefixes(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+	log.Info("git_op",
+		"client", "boroughs_east",
+		"repo", "octo/highs_and_lows",
+		"refs", []string{
+			"refs/heads/agent/highs_and_lows",
+			"refs/heads/agent/fix-laughs_counter",
+		},
+	)
+	out := buf.String()
+	for _, want := range []string{
+		"boroughs_east",
+		"octo/highs_and_lows",
+		"refs/heads/agent/highs_and_lows",
+		"refs/heads/agent/fix-laughs_counter",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("benign value %q was unexpectedly redacted in %s", want, out)
+		}
+	}
+	if strings.Contains(out, redacted) {
+		t.Fatalf("unexpected redaction in %s", out)
 	}
 }

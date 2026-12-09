@@ -1404,29 +1404,27 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		// 1. PRIVATEKEY----- branch keeps OIDs and distinct branches differ.
 		pk1 := "refs/heads/agent/alice-00000000/PRIVATEKEY-----one"
 		pk2 := "refs/heads/agent/alice-00000000/PRIVATEKEY-----two"
-		// 2. Token-prefix refs ghp_a vs ghp_b are distinguishable.
-		ghpA := "refs/heads/agent/alice-00000000/ghp_a"
-		ghpB := "refs/heads/agent/alice-00000000/ghp_b"
-		// 3. Percent-encoded, newline-split, zero-width-split, and ANSI-escape-split
-		// tokens are redacted whole (no trailing secret characters survive).
+		// 2. Token-shaped refs ghp_<36>A vs ghp_<36>B are distinguishable.
+		ghpTokA := "ghp_" + strings.Repeat("A", 35) + "1"
+		ghpTokB := "ghp_" + strings.Repeat("B", 35) + "2"
+		ghpA := "refs/heads/agent/alice-00000000/" + ghpTokA
+		ghpB := "refs/heads/agent/alice-00000000/" + ghpTokB
+		// 3. Accidental-leak encodings (percent-encoded underscores, newline-split)
+		// are redacted whole (no trailing secret characters survive).
 		pat22 := "ABCDEFGHIJKLMNOPQRSTUV"
 		pat59 := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW"
 		pctPatBody := "refs/heads/agent/alice-00000000/github_pat_" + pat22 + "%5F" + pat59
 		pctPatPrefix := "refs/heads/agent/alice-00000000/github%5Fpat_" + pat22 + "_" + pat59
-		nlBody := "refs/heads/agent/alice-00000000/ghp_FIRSTPART\nSECONDPART999"
-		nlPrefix := "refs/heads/agent/alice-00000000/gh\np_SPLITPREFIX999"
-		zwBody := "refs/heads/agent/alice-00000000/ghp_FIRSTPART\u200bZWTAIL888"
-		zwPrefix := "refs/heads/agent/alice-00000000/gh\u200bp_ZWPREFIX777"
-		ansiPrefix := "refs/heads/agent/alice-00000000/gh\x1b[31mp_ANSIPREFIX666"
+		nlBody := "refs/heads/agent/alice-00000000/ghp_FIRSTPART1234567890\nSECONDPART1234567890"
+		nlPrefix := "refs/heads/agent/alice-00000000/gh\np_SPLITPREFIX1234567890123456789012345"
 		// 4. Secret-dense ref that previously expanded past maxLoggedRefLen under substring redaction.
-		denseGHP := "refs/heads/" + strings.Repeat("ghp_a/", 60)
+		denseGHP := "refs/heads/" + strings.Repeat(ghpTokA+"/", 10)
 
 		secretRefs := []string{
 			pk1, pk2, ghpA, ghpB,
 			pctPatBody, pctPatPrefix,
 			nlBody, nlPrefix,
-			zwBody, zwPrefix,
-			ansiPrefix, denseGHP,
+			denseGHP,
 		}
 		seenFormatted := make(map[string]string, len(secretRefs))
 		updates := make([]RefUpdate, 0, len(secretRefs)+2)
@@ -1463,7 +1461,8 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 
 		// Upstream report-status with secret-bearing unpack reason (past byte 256),
 		// secret-bearing ng reason, and cross-boundary PRIVATE + KEY----- ng reason.
-		rawStatus := testPktLine("unpack "+strings.Repeat("x", 300)+" ghp_UPSTREAMUNPACK\n") +
+		unpackTok := "ghp_UPSTREAMUNPACK0123456789012345678901"
+		rawStatus := testPktLine("unpack "+strings.Repeat("x", 300)+" "+unpackTok+"\n") +
 			testPktLine("ng "+ghpA+" denied because github_pat_"+pat22+"%5F"+pat59+"\n") +
 			testPktLine("ng "+crossRef+" KEY----- rejected by hook\n") +
 			testPktLine("ok "+pk1+"\n") +
@@ -1509,8 +1508,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			"PRIVATEKEY", "KEY-----",
 			"ghp_", "github_pat_", "github%5Fpat_",
 			pat22, pat59,
-			"FIRSTPART", "SECONDPART999", "SPLITPREFIX999",
-			"ZWTAIL888", "ZWPREFIX777", "ANSIPREFIX666",
+			"FIRSTPART", "SECONDPART1234567890", "SPLITPREFIX1234567890123456789012345",
 			"UPSTREAMUNPACK",
 		} {
 			if strings.Contains(line, leaked) {
@@ -1580,17 +1578,18 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		env := e.clientEnv("alice")
 		c1 := e.commit(e.mainOID, "secret-shaped branches")
 
-		refA := concRef("alice", "ghp_a")
-		refB := concRef("alice", "ghp_b")
+		refA := concRef("alice", "ghp_"+strings.Repeat("A", 35)+"1")
+		refB := concRef("alice", "ghp_"+strings.Repeat("B", 35)+"2")
 		refPK := concRef("alice", "PRIVATEKEY-----demo")
+		refBenign := concRef("alice", "highs_and_lows")
 		beforeLen := len(e.logBuf.String())
-		if out, err := concGit(e.local, env, "push", e.url(), c1+":"+refA, c1+":"+refB, c1+":"+refPK); err != nil {
+		if out, err := concGit(e.local, env, "push", e.url(), c1+":"+refA, c1+":"+refB, c1+":"+refPK, c1+":"+refBenign); err != nil {
 			t.Fatalf("push failed: %v\n%s", err, out)
 		}
 		e.assertHandlersReturned()
 
 		rawLog := strings.TrimSpace(e.logBuf.String()[beforeLen:])
-		for _, secret := range []string{"ghp_a", "ghp_b", "ghp_", "PRIVATEKEY", "-----demo"} {
+		for _, secret := range []string{"ghp_", "PRIVATEKEY", "-----demo"} {
 			if strings.Contains(rawLog, secret) {
 				t.Fatalf("secret-shaped branch token %q leaked in audit log:\n%s", secret, rawLog)
 			}
@@ -1600,12 +1599,14 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			`\[REDACTED]#` + loggedRefHash(refA) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
 			`\[REDACTED]#` + loggedRefHash(refB) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
 			`\[REDACTED]#` + loggedRefHash(refPK) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
+			refBenign + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
 		}
 		assertExactSet(t, "refs", rec.Refs, wantRefs)
 		wantStatuses := []string{
 			`ok \[REDACTED]#` + loggedRefHash(refA),
 			`ok \[REDACTED]#` + loggedRefHash(refB),
 			`ok \[REDACTED]#` + loggedRefHash(refPK),
+			"ok " + refBenign,
 		}
 		assertExactSet(t, "ref_status", rec.RefStatus, wantStatuses)
 	})

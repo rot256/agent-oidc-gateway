@@ -196,9 +196,9 @@ func stripRefLayoutControls(s string) string {
 }
 
 // refContainsSecret checks rawRef (before escaping) using logscrub's whole-value
-// secret detector and its obfuscation-stripping projections. Because valid git
-// refs never contain CR/LF/TAB, any ref that does is also checked with those
-// controls removed so newline- or tab-split tokens are redacted whole.
+// secret detector. Because valid git refs never contain CR/LF/TAB, any ref that
+// does is also checked with those controls removed so newline- or tab-split
+// tokens are redacted whole.
 func refContainsSecret(rawRef string) bool {
 	if logscrub.ContainsSecret(rawRef) {
 		return true

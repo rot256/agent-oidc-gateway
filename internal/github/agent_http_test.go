@@ -300,7 +300,7 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 
 func TestGitHubLogRedactsGatewayBearer(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "provider: ghp_secret\nerr: gwc_"+strings.Repeat("x", 40)+"\n")
+		_, _ = io.WriteString(w, "provider: ghp_secret\nerr: gwc_"+strings.Repeat("x", 43)+"\n")
 	}))
 	defer srv.Close()
 	s, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
