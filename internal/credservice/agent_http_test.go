@@ -319,7 +319,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	view, err := m.ApprovePageView(t.Context(), valid.RequestID)
 	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].RepoID != 23 ||
-		view.ActiveGrants != 1 || view.Identity.Client != "test-agent" {
+		view.Identity.Client != "test-agent" {
 		t.Fatalf("mixed review = %+v, %v", view, err)
 	}
 

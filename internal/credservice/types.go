@@ -306,7 +306,6 @@ type ApprovePairView struct {
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
 	Identity             IdentityView
-	ActiveGrants         int
 	ApprovedGrantsActive bool
 	Terms                string // Digest of the grant terms shown on this page.
 	Instance             string

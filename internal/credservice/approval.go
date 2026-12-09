@@ -229,10 +229,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	}
 	identity := pr.identity
 	active := c.active[pr.principalID]
-	activeGrants := 0
-	if active != nil && c.pruneSessionLocked(active, now) {
-		activeGrants = len(active.grants)
-	} else {
+	if active != nil && !c.pruneSessionLocked(active, now) {
 		active = nil
 	}
 	// A renewal does not change the certificate used to submit this request.
@@ -284,7 +281,6 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 
 	return &ApprovePageView{
 		Identity:             identity,
-		ActiveGrants:         activeGrants,
 		ApprovedGrantsActive: approvedGrantsActive,
 		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires),
 		Instance:             c.cfg.Instance,

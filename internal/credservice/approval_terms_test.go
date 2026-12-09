@@ -288,19 +288,19 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 	}
 	newlyLive := approveRequest(t, m, submit("1h").RequestID)
 	pending := submit("2h")
-	checkReview := func(wantExtension bool, wantGrants int) *ApprovePageView {
+	checkReview := func(wantExtension bool) *ApprovePageView {
 		t.Helper()
 		view, err := m.ReviewRequest(ctx, pending.RequestID, concApprover, nil)
-		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].Extension != wantExtension || view.ActiveGrants != wantGrants {
-			t.Fatalf("review extension=%v grants=%d: %+v, %v", wantExtension, wantGrants, view, err)
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].Extension != wantExtension {
+			t.Fatalf("review extension=%v: %+v, %v", wantExtension, view, err)
 		}
 		return view
 	}
-	extended := checkReview(true, 1)
+	extended := checkReview(true)
 	if err := m.RevokeGrant(ctx, pending.SessionID, newlyLive.GrantID, concApprover, nil); err != nil {
 		t.Fatal(err)
 	}
-	fresh := checkReview(false, 0)
+	fresh := checkReview(false)
 	if extended.Terms == fresh.Terms {
 		t.Fatal("revoking overlap did not change the review terms")
 	}
@@ -310,7 +310,7 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 	if _, err := m.ApproveRequest(viewApproveCtx(ctx, fresh), pending.RequestID, concApprover, nil); err != nil {
 		t.Fatalf("fresh review failed: %v", err)
 	}
-	checkReview(false, 1)
+	checkReview(false)
 }
 
 func TestReviewDigestTracksPolicyAndEnrollmentExpiry(t *testing.T) {

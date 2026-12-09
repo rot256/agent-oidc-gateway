@@ -159,7 +159,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	identity := testReviewIdentity()
 	view := credservice.ApprovePageView{
 		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: time.Minute,
-		Identity: identity, Terms: "abcd", ActiveGrants: 2,
+		Identity: identity, Terms: "abcd",
 		Pairs: []grants.Pair{repo, danger},
 		PairViews: []credservice.ApprovePairView{
 			{Pair: repo, RepoFullName: "Example/Changes", RepoID: 1729, AccessDuration: 12 * time.Hour, Refresh: true, Extension: true},
