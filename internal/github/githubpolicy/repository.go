@@ -23,6 +23,28 @@ var ErrRepoNotFound = errors.New("repository does not match the requested name")
 // ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
 var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
 
+// ErrRepoLookupUnconfigured marks a repository lookup attempted without valid
+// GitHub REST credentials or API origin configuration.
+var ErrRepoLookupUnconfigured = errors.New("GitHub repository lookup is not configured")
+
+// ErrRepoLookupFailed marks a transport or upstream HTTP failure during GitHub
+// repository lookup.
+var ErrRepoLookupFailed = errors.New("GitHub repository lookup failed")
+
+// RepoLookupStatusError reports a non-200 HTTP status returned by GitHub during
+// repository identity resolution.
+type RepoLookupStatusError struct {
+	StatusCode int
+}
+
+func (e *RepoLookupStatusError) Error() string {
+	return fmt.Sprintf("GitHub repository lookup returned HTTP %d", e.StatusCode)
+}
+
+func (e *RepoLookupStatusError) Unwrap() error {
+	return ErrRepoLookupFailed
+}
+
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
 
@@ -75,11 +97,14 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	return func(ctx context.Context, slug string) (RepoIdentity, error) {
 		target, err := ParseRepoTarget(slug)
-		if err != nil || target.Kind != grantval.TargetRepo {
-			return RepoIdentity{}, errors.New("invalid GitHub repository name")
+		if err != nil {
+			return RepoIdentity{}, err
+		}
+		if target.Kind != grantval.TargetRepo {
+			return RepoIdentity{}, &TargetError{Reason: TargetReasonInvalid, Value: slug}
 		}
 		if token == "" || cfgval.ValidateHTTPSOrigin("github.api_base_url", baseURL) != nil {
-			return RepoIdentity{}, errors.New("GitHub repository lookup is not configured")
+			return RepoIdentity{}, ErrRepoLookupUnconfigured
 		}
 		owner, repo, _ := strings.Cut(slug, "/")
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -94,7 +119,7 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		req.Header.Set("User-Agent", "agent-oidc-gateway")
 		resp, err := client.Do(req)
 		if err != nil {
-			return RepoIdentity{}, errors.New("GitHub repository lookup failed")
+			return RepoIdentity{}, ErrRepoLookupFailed
 		}
 		defer resp.Body.Close()
 		switch resp.StatusCode {
@@ -103,13 +128,13 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 			return RepoIdentity{}, ErrRepoNotFound
 		}
 		if resp.StatusCode != http.StatusOK {
-			return RepoIdentity{}, fmt.Errorf("GitHub repository lookup returned HTTP %d", resp.StatusCode)
+			return RepoIdentity{}, &RepoLookupStatusError{StatusCode: resp.StatusCode}
 		}
 
 		const maxResponse = 1 << 20
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		if err != nil || len(raw) > maxResponse {
-			return RepoIdentity{}, errors.New("could not read GitHub repository identity")
+			return RepoIdentity{}, fmt.Errorf("%w: could not read GitHub repository identity", ErrInvalidRepoResponse)
 		}
 		var result struct {
 			ID            int64  `json:"id"`

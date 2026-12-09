@@ -61,6 +61,67 @@ func ListStates(state string, pr bool) []string {
 	return nil
 }
 
+// FilterReason classifies why a GitHub list or CI runs filter failed validation.
+type FilterReason string
+
+const (
+	FilterReasonStateOrLimit     FilterReason = "state_or_limit"
+	FilterReasonMilestone        FilterReason = "milestone"
+	FilterReasonSearchOrLabels   FilterReason = "search_or_labels"
+	FilterReasonSearchFilter     FilterReason = "search_filter"
+	FilterReasonLabelFilter      FilterReason = "label_filter"
+	FilterReasonSearchKeywords   FilterReason = "search_keywords"
+	FilterReasonBooleanOperator  FilterReason = "boolean_operator"
+	FilterReasonBranchSearch     FilterReason = "branch_search"
+	FilterReasonRunLimit         FilterReason = "run_limit"
+	FilterReasonRunFilterValue   FilterReason = "run_filter_value"
+	FilterReasonViewerRelative   FilterReason = "viewer_relative"
+	FilterReasonWorkflowSelector FilterReason = "workflow_selector"
+)
+
+// ErrInvalidFilter is unwrapped by all *FilterError validation failures.
+var ErrInvalidFilter = errors.New("invalid github filter")
+
+// FilterError describes a typed GitHub list or CI runs filter validation failure.
+type FilterError struct {
+	Reason FilterReason
+}
+
+func (e *FilterError) Error() string {
+	switch e.Reason {
+	case FilterReasonStateOrLimit:
+		return "invalid list state or limit"
+	case FilterReasonMilestone:
+		return "invalid milestone number"
+	case FilterReasonSearchOrLabels:
+		return "invalid search or label count"
+	case FilterReasonSearchFilter:
+		return "invalid search filter"
+	case FilterReasonLabelFilter:
+		return "invalid label filter"
+	case FilterReasonSearchKeywords:
+		return "invalid search keywords"
+	case FilterReasonBooleanOperator:
+		return "boolean operators unsupported"
+	case FilterReasonBranchSearch:
+		return "invalid branch search filter"
+	case FilterReasonRunLimit:
+		return "invalid run list limit"
+	case FilterReasonRunFilterValue:
+		return "invalid run filter value"
+	case FilterReasonViewerRelative:
+		return "viewer-relative actor filter unsupported"
+	case FilterReasonWorkflowSelector:
+		return "invalid workflow selector"
+	default:
+		return ErrInvalidFilter.Error()
+	}
+}
+
+func (e *FilterError) Unwrap() error {
+	return ErrInvalidFilter
+}
+
 // ValidateListFilters validates all PR/issue list filter fields and returns
 // the GraphQL state enum slice, the repository-scoped GitHub search query (if
 // any), and any numeric milestone ID to resolve before re-running ScopedListSearch.
@@ -74,7 +135,7 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 	}
 	states = ListStates(f.State, pr)
 	if len(states) == 0 || limit < 1 || limit > MaxListPageSize {
-		return nil, "", 0, false, errors.New("invalid list state or limit")
+		return nil, "", 0, false, &FilterError{Reason: FilterReasonStateOrLimit}
 	}
 	if f.Head != "" {
 		if err := ValidateUTF8BranchName(f.Head); err != nil {
@@ -93,7 +154,7 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 	if f.Milestone != "" {
 		n, mErr := strconv.ParseInt(f.Milestone, 10, 64)
 		if (mErr == nil && (n <= 0 || n > 2147483647)) || errors.Is(mErr, strconv.ErrRange) {
-			return nil, "", 0, false, errors.New("invalid milestone number")
+			return nil, "", 0, false, &FilterError{Reason: FilterReasonMilestone}
 		}
 		if mErr == nil {
 			milestoneNum = int(n)
@@ -111,8 +172,11 @@ func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 		f.State = "open"
 	}
 	words, err := listSearchKeywords(f.Search)
-	if err != nil || len(f.Labels) > MaxListPageSize {
-		return "", errors.New("invalid search or label count")
+	if err != nil {
+		return "", err
+	}
+	if len(f.Labels) > MaxListPageSize {
+		return "", &FilterError{Reason: FilterReasonSearchOrLabels}
 	}
 	if len(words) == 0 && f.Author == "" && f.Assignee == "" && f.Draft == nil &&
 		f.Milestone == "" && f.Mention == "" && len(f.Labels) == 0 {
@@ -137,7 +201,7 @@ func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 		{"milestone", f.Milestone},
 	} {
 		if term.value != "" && !appendSearchFilter(&query, term.key, term.value) {
-			return "", errors.New("invalid search filter")
+			return "", &FilterError{Reason: FilterReasonSearchFilter}
 		}
 	}
 	for _, term := range []struct{ key, value string }{
@@ -151,7 +215,7 @@ func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 	}
 	for _, label := range f.Labels {
 		if !appendSearchFilter(&query, "label", label) {
-			return "", errors.New("invalid label filter")
+			return "", &FilterError{Reason: FilterReasonLabelFilter}
 		}
 	}
 	if f.Draft != nil {
@@ -167,13 +231,13 @@ func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 func listSearchKeywords(search string) ([]string, error) {
 	if !utf8.ValidString(search) || len(search) > 1024 || strings.ContainsAny(search, `:"\()`) ||
 		strings.ContainsFunc(search, unsafeSearchRune) || viewerRelativeRE.MatchString(search) {
-		return nil, errors.New("invalid search keywords")
+		return nil, &FilterError{Reason: FilterReasonSearchKeywords}
 	}
 	words := strings.Fields(search)
 	for _, word := range words {
 		switch strings.ToUpper(word) {
 		case "OR", "AND", "NOT":
-			return nil, errors.New("boolean operators unsupported")
+			return nil, &FilterError{Reason: FilterReasonBooleanOperator}
 		}
 	}
 	return words, nil
@@ -184,7 +248,7 @@ func appendBranchSearchFilter(query *strings.Builder, key, value string) error {
 		return err
 	}
 	if strings.ContainsRune(value, '"') {
-		return errors.New("invalid branch search filter")
+		return &FilterError{Reason: FilterReasonBranchSearch}
 	}
 	query.WriteString(" " + key + `:"` + value + `"`)
 	return nil
@@ -212,7 +276,7 @@ func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 		limit = 20
 	}
 	if limit < 1 || limit > MaxListPageSize {
-		return errors.New("invalid run list limit")
+		return &FilterError{Reason: FilterReasonRunLimit}
 	}
 	if in.Branch != "" {
 		if err := ValidateUTF8BranchName(in.Branch); err != nil {
@@ -221,18 +285,18 @@ func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 	}
 	for _, v := range []string{in.Actor, in.Status, in.Event, in.Created, in.Commit, in.Workflow} {
 		if !utf8.ValidString(v) || len(v) > 256 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			return errors.New("invalid run filter value")
+			return &FilterError{Reason: FilterReasonRunFilterValue}
 		}
 	}
 	if IsViewerRelative(in.Actor) {
-		return errors.New("viewer-relative actor filter unsupported")
+		return &FilterError{Reason: FilterReasonViewerRelative}
 	}
 	if in.Workflow != "" {
 		lower := strings.ToLower(in.Workflow)
 		id, err := strconv.ParseInt(in.Workflow, 10, 64)
 		if err == nil || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
 			if (err == nil && id <= 0) || strings.ContainsAny(in.Workflow, `/\%`) {
-				return errors.New("invalid workflow selector")
+				return &FilterError{Reason: FilterReasonWorkflowSelector}
 			}
 		}
 	}

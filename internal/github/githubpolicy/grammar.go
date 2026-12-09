@@ -71,24 +71,106 @@ var (
 	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
+// TargetReason classifies why a GitHub grant target failed validation.
+type TargetReason string
+
+const (
+	TargetReasonInvalid        TargetReason = "invalid"
+	TargetReasonUnexpectedRef  TargetReason = "unexpected_ref"
+	TargetReasonFormat         TargetReason = "format"
+	TargetReasonInvalidOwner   TargetReason = "invalid_owner"
+	TargetReasonInvalidRepo    TargetReason = "invalid_repo"
+	TargetReasonUnknownPerm    TargetReason = "unknown_permission"
+	TargetReasonInvalidSpacing TargetReason = "invalid_spacing"
+	TargetReasonEmptyRef       TargetReason = "empty_ref"
+)
+
+// ErrInvalidTarget is unwrapped by all *TargetError validation failures.
+var ErrInvalidTarget = errors.New("invalid github target")
+
+// TargetError describes a typed GitHub grant target validation failure.
+type TargetError struct {
+	Reason TargetReason
+	Value  string
+}
+
+func (e *TargetError) Error() string {
+	switch e.Reason {
+	case TargetReasonUnexpectedRef:
+		return fmt.Sprintf("repo target %q must be owner/name without branch or tag suffix", e.Value)
+	case TargetReasonFormat:
+		return fmt.Sprintf("repo target must be owner/name (got %q)", e.Value)
+	case TargetReasonInvalidOwner:
+		return fmt.Sprintf("invalid repo owner %q", e.Value)
+	case TargetReasonInvalidRepo:
+		return fmt.Sprintf("invalid repo name %q", e.Value)
+	case TargetReasonUnknownPerm:
+		return fmt.Sprintf("unknown github permission %q", e.Value)
+	case TargetReasonInvalidSpacing:
+		return fmt.Sprintf("invalid spacing in contents:write target %q", e.Value)
+	case TargetReasonEmptyRef:
+		return fmt.Sprintf("github:contents:write target %q has an empty @<branch-pattern> or @tag:<tag-pattern>", e.Value)
+	default:
+		return fmt.Sprintf("invalid repo target %q", e.Value)
+	}
+}
+
+func (e *TargetError) Unwrap() error {
+	return ErrInvalidTarget
+}
+
+// WriteOptionReason classifies why a github:contents:write option failed validation.
+type WriteOptionReason string
+
+const (
+	WriteOptionDuplicate   WriteOptionReason = "duplicate"
+	WriteOptionUnsupported WriteOptionReason = "unsupported"
+	WriteOptionUnknown     WriteOptionReason = "unknown"
+)
+
+// ErrInvalidWriteOption is unwrapped by all *WriteOptionError failures.
+var ErrInvalidWriteOption = errors.New("invalid contents:write option")
+
+// WriteOptionError reports an invalid option on a github:contents:write target
+// or credential group rule.
+type WriteOptionError struct {
+	Reason WriteOptionReason
+	Option string
+}
+
+func (e *WriteOptionError) Error() string {
+	switch e.Reason {
+	case WriteOptionDuplicate:
+		return fmt.Sprintf("duplicate %q option", e.Option)
+	case WriteOptionUnsupported:
+		return fmt.Sprintf("option %q is only supported on @tag: targets", e.Option)
+	default:
+		return fmt.Sprintf("unknown contents:write option %q", e.Option)
+	}
+}
+
+func (e *WriteOptionError) Unwrap() error {
+	return ErrInvalidWriteOption
+}
+
 // ParseRepoTarget parses a bare `owner/name` repository target into its
 // canonical lowercased TargetRepo form.
 func ParseRepoTarget(raw string) (grantval.Target, error) {
 	if raw == "" || len(raw) > grantval.MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
-		return grantval.Target{}, fmt.Errorf("invalid repo target %q", raw)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonInvalid, Value: raw}
 	}
 	if strings.Contains(raw, "@") {
-		return grantval.Target{}, fmt.Errorf("repo target %q must be owner/name without branch or tag suffix", raw)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonUnexpectedRef, Value: raw}
 	}
 	owner, name, ok := strings.Cut(raw, "/")
 	if !ok || strings.Contains(name, "/") {
-		return grantval.Target{}, fmt.Errorf("repo target must be owner/name (got %q)", raw)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonFormat, Value: raw}
 	}
 	if !reOwner.MatchString(owner) {
-		return grantval.Target{}, fmt.Errorf("invalid repo owner %q", owner)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonInvalidOwner, Value: owner}
 	}
 	if !reRepo.MatchString(name) || name == "." || name == ".." || strings.HasSuffix(strings.ToLower(name), ".git") {
-		return grantval.Target{}, fmt.Errorf("invalid repo name %q", name)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonInvalidRepo, Value: name}
 	}
 	return grantval.Target{
 		Kind:  grantval.TargetRepo,
@@ -102,7 +184,7 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 // options; all other GitHub permissions accept bare owner/name only.
 func ParsePairTarget(perm, raw string) (grantval.Target, error) {
 	if !IsPermission(perm) {
-		return grantval.Target{}, fmt.Errorf("unknown github permission %q", perm)
+		return grantval.Target{}, &TargetError{Reason: TargetReasonUnknownPerm, Value: perm}
 	}
 	if perm != PermContentsWrite {
 		return ParseRepoTarget(raw)
@@ -117,10 +199,10 @@ func ParsePairTarget(perm, raw string) (grantval.Target, error) {
 // ValidateTagPattern so grants match git-compatible ref rules.
 func splitTargetAndOptions(raw string) (string, []string, error) {
 	if raw == "" {
-		return "", nil, fmt.Errorf("invalid contents:write target %q", raw)
+		return "", nil, &TargetError{Reason: TargetReasonInvalid, Value: raw}
 	}
 	if strings.HasPrefix(raw, " ") || strings.HasSuffix(raw, " ") || strings.Contains(raw, "  ") {
-		return "", nil, fmt.Errorf("invalid spacing in contents:write target %q", raw)
+		return "", nil, &TargetError{Reason: TargetReasonInvalidSpacing, Value: raw}
 	}
 	parts := strings.Split(raw, " ")
 	return parts[0], parts[1:], nil
@@ -145,7 +227,7 @@ func ParseContentsWriteTarget(raw string) (grantval.Target, error) {
 	pattern := "*"
 	if hasAt {
 		if refPart == "" {
-			return grantval.Target{}, fmt.Errorf("github:contents:write target %q has an empty @<branch-pattern> or @tag:<tag-pattern>", raw)
+			return grantval.Target{}, &TargetError{Reason: TargetReasonEmptyRef, Value: raw}
 		}
 		pattern = refPart
 		if tagPat, ok := strings.CutPrefix(refPart, "tag:"); ok {
@@ -189,19 +271,19 @@ func parseWriteOptions(opts []string, isTag bool) (allowDelete, allowUpdate bool
 		switch opt {
 		case "delete":
 			if allowDelete {
-				return false, false, errors.New(`duplicate "delete" option`)
+				return false, false, &WriteOptionError{Reason: WriteOptionDuplicate, Option: opt}
 			}
 			allowDelete = true
 		case "update":
 			if !isTag {
-				return false, false, errors.New(`option "update" is only supported on @tag: targets`)
+				return false, false, &WriteOptionError{Reason: WriteOptionUnsupported, Option: opt}
 			}
 			if allowUpdate {
-				return false, false, errors.New(`duplicate "update" option`)
+				return false, false, &WriteOptionError{Reason: WriteOptionDuplicate, Option: opt}
 			}
 			allowUpdate = true
 		default:
-			return false, false, fmt.Errorf("unknown contents:write option %q", opt)
+			return false, false, &WriteOptionError{Reason: WriteOptionUnknown, Option: opt}
 		}
 	}
 	return allowDelete, allowUpdate, nil

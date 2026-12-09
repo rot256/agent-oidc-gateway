@@ -38,6 +38,182 @@ type AccessEntry struct {
 	MaxRedemptions *int32
 }
 
+// AccessEntryReason classifies why a YAML `access:` entry failed decoding.
+type AccessEntryReason string
+
+const (
+	AccessEntryDuplicateApprovers      AccessEntryReason = "duplicate_approvers"
+	AccessEntryInvalidApprovers        AccessEntryReason = "invalid_approvers"
+	AccessEntryDuplicateMaxRedemptions AccessEntryReason = "duplicate_max_redemptions"
+	AccessEntryInvalidMaxRedemptions   AccessEntryReason = "invalid_max_redemptions"
+	AccessEntryUnknownField            AccessEntryReason = "unknown_field"
+	AccessEntryMissingApprovers        AccessEntryReason = "missing_approvers"
+	AccessEntryInvalidScalar           AccessEntryReason = "invalid_scalar"
+	AccessEntryEmptyPrincipals         AccessEntryReason = "empty_principals"
+	AccessEntryInvalidType             AccessEntryReason = "invalid_type"
+)
+
+// ErrInvalidAccessEntry is unwrapped by all *AccessEntryError failures.
+var ErrInvalidAccessEntry = errors.New("invalid access entry")
+
+// AccessEntryError describes a typed YAML decoding error on an `access:` entry.
+type AccessEntryError struct {
+	Reason AccessEntryReason
+	Field  string
+	Value  string
+}
+
+func (e *AccessEntryError) Error() string {
+	switch e.Reason {
+	case AccessEntryDuplicateApprovers:
+		return "duplicate access approvers"
+	case AccessEntryInvalidApprovers:
+		return `access approvers must be "none" or a list of principals`
+	case AccessEntryDuplicateMaxRedemptions:
+		return "duplicate access max_redemptions"
+	case AccessEntryInvalidMaxRedemptions:
+		return "access max_redemptions must be a positive integer up to 2147483647"
+	case AccessEntryUnknownField:
+		return fmt.Sprintf("unknown access entry field %q", e.Field)
+	case AccessEntryMissingApprovers:
+		return "access entry requires approvers"
+	case AccessEntryInvalidScalar:
+		return fmt.Sprintf("access entry scalar must be \"none\" (got %q)", e.Value)
+	case AccessEntryEmptyPrincipals:
+		return "access principal list must not be empty"
+	default:
+		return `access entry must be "none" or a list of principals (user:<name> or idp:<group>)`
+	}
+}
+
+func (e *AccessEntryError) Unwrap() error { return ErrInvalidAccessEntry }
+
+// PrincipalReason classifies why an ACL principal string failed validation.
+type PrincipalReason string
+
+const (
+	PrincipalInvalidUTF8   PrincipalReason = "invalid_utf8"
+	PrincipalBadPrefix     PrincipalReason = "bad_prefix"
+	PrincipalEmptyOrPadded PrincipalReason = "empty_or_padded"
+	PrincipalControlRune   PrincipalReason = "control_rune"
+)
+
+// ErrInvalidPrincipal is unwrapped by all *PrincipalError failures.
+var ErrInvalidPrincipal = errors.New("invalid principal")
+
+// PrincipalError describes a typed ACL principal validation failure.
+type PrincipalError struct {
+	Reason PrincipalReason
+	Value  string
+}
+
+func (e *PrincipalError) Error() string {
+	switch e.Reason {
+	case PrincipalBadPrefix:
+		return fmt.Sprintf("invalid principal %q: must start with \"user:\" or \"idp:\"", e.Value)
+	case PrincipalEmptyOrPadded:
+		return fmt.Sprintf("invalid principal %q: empty or padded name", e.Value)
+	case PrincipalControlRune:
+		return fmt.Sprintf("invalid principal %q: contains control character", e.Value)
+	default:
+		return fmt.Sprintf("invalid principal %q: must be user:<name> or idp:<group>", e.Value)
+	}
+}
+
+func (e *PrincipalError) Unwrap() error { return ErrInvalidPrincipal }
+
+// CredentialRuleReason classifies why a credential_groups rule failed parsing.
+type CredentialRuleReason string
+
+const (
+	CredentialRuleInvalidUTF8       CredentialRuleReason = "invalid_utf8"
+	CredentialRuleFormat            CredentialRuleReason = "format"
+	CredentialRuleControlOrFormat   CredentialRuleReason = "control_or_format"
+	CredentialRuleForbiddenScope    CredentialRuleReason = "forbidden_scope"
+	CredentialRuleUnexpectedTarget  CredentialRuleReason = "unexpected_target"
+	CredentialRuleUnknownPermission CredentialRuleReason = "unknown_permission"
+)
+
+// ErrInvalidCredentialRule is unwrapped by *CredentialRuleError and *RuleWhitespaceError.
+var ErrInvalidCredentialRule = errors.New("invalid credential group rule")
+
+// CredentialRuleError describes a typed credential_groups rule parsing failure.
+type CredentialRuleError struct {
+	Reason     CredentialRuleReason
+	Rule       string
+	Permission string
+}
+
+func (e *CredentialRuleError) Error() string {
+	switch e.Reason {
+	case CredentialRuleInvalidUTF8:
+		return fmt.Sprintf("invalid credential group rule %q: invalid UTF-8", e.Rule)
+	case CredentialRuleControlOrFormat:
+		return fmt.Sprintf("invalid credential group rule %q: contains control or format character", e.Rule)
+	case CredentialRuleForbiddenScope:
+		return fmt.Sprintf("credential group rule %q uses forbidden OIDC scope %q", e.Rule, e.Permission)
+	case CredentialRuleUnexpectedTarget:
+		return fmt.Sprintf("credential group rule %q: %s does not take a target", e.Rule, e.Permission)
+	case CredentialRuleUnknownPermission:
+		return fmt.Sprintf("credential group rule %q: unknown permission %q", e.Rule, e.Permission)
+	default:
+		return fmt.Sprintf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", e.Rule)
+	}
+}
+
+func (e *CredentialRuleError) Unwrap() error { return ErrInvalidCredentialRule }
+
+// ACLReason classifies why `credential_groups` or `access` config validation failed.
+type ACLReason string
+
+const (
+	ACLInvalidGroupName      ACLReason = "invalid_group_name"
+	ACLRedefinesBuiltin      ACLReason = "redefines_builtin"
+	ACLEmptyGroup            ACLReason = "empty_group"
+	ACLNullAccessEntry       ACLReason = "null_access_entry"
+	ACLUnknownGroup          ACLReason = "unknown_group"
+	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
+	ACLMissingMaxRedemptions ACLReason = "missing_max_redemptions"
+	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
+	ACLEmptyPrincipals       ACLReason = "empty_principals"
+)
+
+// ErrInvalidACL is unwrapped by all *ACLError failures.
+var ErrInvalidACL = errors.New("invalid ACL configuration")
+
+// ACLError describes a typed ACL configuration validation failure.
+type ACLError struct {
+	Reason ACLReason
+	Group  string
+}
+
+func (e *ACLError) Error() string {
+	switch e.Reason {
+	case ACLInvalidGroupName:
+		return fmt.Sprintf("config: invalid credential_groups name %q", e.Group)
+	case ACLRedefinesBuiltin:
+		return fmt.Sprintf("config: credential_groups cannot redefine built-in permission %q", e.Group)
+	case ACLEmptyGroup:
+		return fmt.Sprintf("config: credential_groups.%s must not be empty", e.Group)
+	case ACLNullAccessEntry:
+		return fmt.Sprintf("config: access.%s must not be null", e.Group)
+	case ACLUnknownGroup:
+		return fmt.Sprintf("config: access references unknown credential group %q", e.Group)
+	case ACLInvalidMaxRedemptions:
+		return fmt.Sprintf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", e.Group)
+	case ACLMissingMaxRedemptions:
+		return fmt.Sprintf("config: access.%s requires max_redemptions for automatic raw grants", e.Group)
+	case ACLAutoBuiltinDisallowed:
+		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
+	case ACLEmptyPrincipals:
+		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
+	default:
+		return ErrInvalidACL.Error()
+	}
+}
+
+func (e *ACLError) Unwrap() error { return ErrInvalidACL }
+
 func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.MappingNode:
@@ -48,10 +224,10 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 			switch field {
 			case "approvers":
 				if haveApprovers {
-					return errors.New("duplicate access approvers")
+					return &AccessEntryError{Reason: AccessEntryDuplicateApprovers}
 				}
 				if node.Kind != yaml.ScalarNode && node.Kind != yaml.SequenceNode {
-					return errors.New("access approvers must be \"none\" or a list of principals")
+					return &AccessEntryError{Reason: AccessEntryInvalidApprovers}
 				}
 				var approvers AccessEntry
 				if err := approvers.UnmarshalYAML(node); err != nil {
@@ -61,19 +237,19 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 				haveApprovers = true
 			case "max_redemptions":
 				if entry.MaxRedemptions != nil {
-					return errors.New("duplicate access max_redemptions")
+					return &AccessEntryError{Reason: AccessEntryDuplicateMaxRedemptions}
 				}
 				var limit int32
 				if node.Kind != yaml.ScalarNode || node.Tag != "!!int" || node.Decode(&limit) != nil || limit <= 0 {
-					return errors.New("access max_redemptions must be a positive integer up to 2147483647")
+					return &AccessEntryError{Reason: AccessEntryInvalidMaxRedemptions}
 				}
 				entry.MaxRedemptions = &limit
 			default:
-				return fmt.Errorf("unknown access entry field %q", field)
+				return &AccessEntryError{Reason: AccessEntryUnknownField, Field: field}
 			}
 		}
 		if !haveApprovers {
-			return errors.New("access entry requires approvers")
+			return &AccessEntryError{Reason: AccessEntryMissingApprovers}
 		}
 		*a = entry
 		return nil
@@ -83,14 +259,14 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 			*a = AccessEntry{None: true}
 			return nil
 		}
-		return fmt.Errorf("access entry scalar must be \"none\" (got %q)", s)
+		return &AccessEntryError{Reason: AccessEntryInvalidScalar, Value: s}
 	case yaml.SequenceNode:
 		var principals []string
 		if err := value.Decode(&principals); err != nil {
 			return fmt.Errorf("decode access principal list: %w", err)
 		}
 		if len(principals) == 0 {
-			return errors.New("access principal list must not be empty")
+			return &AccessEntryError{Reason: AccessEntryEmptyPrincipals}
 		}
 		out := make([]string, len(principals))
 		for i, p := range principals {
@@ -103,7 +279,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 		*a = AccessEntry{Principals: out}
 		return nil
 	default:
-		return errors.New("access entry must be \"none\" or a list of principals (user:<name> or idp:<group>)")
+		return &AccessEntryError{Reason: AccessEntryInvalidType}
 	}
 }
 
@@ -112,7 +288,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 // for future gateway-defined groups and are refused here.
 func ValidatePrincipal(p string) error {
 	if p == "" || !utf8.ValidString(p) {
-		return fmt.Errorf("invalid principal %q: must be user:<name> or idp:<group>", p)
+		return &PrincipalError{Reason: PrincipalInvalidUTF8, Value: p}
 	}
 	var suffix string
 	switch {
@@ -121,14 +297,14 @@ func ValidatePrincipal(p string) error {
 	case strings.HasPrefix(p, "idp:"):
 		suffix = strings.TrimPrefix(p, "idp:")
 	default:
-		return fmt.Errorf("invalid principal %q: must start with \"user:\" or \"idp:\"", p)
+		return &PrincipalError{Reason: PrincipalBadPrefix, Value: p}
 	}
 	if strings.TrimSpace(suffix) == "" || suffix != strings.TrimSpace(suffix) {
-		return fmt.Errorf("invalid principal %q: empty or padded name", p)
+		return &PrincipalError{Reason: PrincipalEmptyOrPadded, Value: p}
 	}
 	for _, r := range suffix {
 		if unicode.IsControl(r) {
-			return fmt.Errorf("invalid principal %q: contains control character", p)
+			return &PrincipalError{Reason: PrincipalControlRune, Value: p}
 		}
 	}
 	return nil
@@ -189,6 +365,8 @@ func (e *RuleWhitespaceError) Error() string {
 	return fmt.Sprintf("invalid credential group rule %q: disallowed whitespace %U (%q) in %s (tokens must be separated by ASCII space U+0020)", e.Rule, e.Rune, e.Rune, e.Where)
 }
 
+func (e *RuleWhitespaceError) Unwrap() error { return ErrInvalidCredentialRule }
+
 func checkRuleTokenWhitespace(raw, token, where string) error {
 	for _, r := range token {
 		if unicode.IsSpace(r) && r != ' ' {
@@ -204,11 +382,11 @@ func checkRuleTokenWhitespace(raw, token, where string) error {
 // option fails with *RuleWhitespaceError.
 func ParseCredentialRule(raw string) (CredentialRule, error) {
 	if !utf8.ValidString(raw) {
-		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: invalid UTF-8", raw)
+		return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleInvalidUTF8, Rule: raw}
 	}
 	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' })
 	if len(fields) == 0 {
-		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
+		return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleFormat, Rule: raw}
 	}
 	perm := fields[0]
 	if err := checkRuleTokenWhitespace(raw, perm, "permission"); err != nil {
@@ -243,22 +421,22 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		for _, r := range raw {
 			if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) {
-				return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: contains control or format character", raw)
+				return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleControlOrFormat, Rule: raw}
 			}
 		}
 	}
 	if !strings.HasPrefix(perm, githubpolicy.PermissionPrefix) && len(fields) > 2 {
-		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
+		return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleFormat, Rule: raw}
 	}
 
 	if _, bad := forbiddenRulePerms[perm]; bad {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q uses forbidden OIDC scope %q", raw, perm)
+		return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleForbiddenScope, Rule: raw, Permission: perm}
 	}
 
 	switch {
 	case perm == BuiltinPermSessions || perm == BuiltinPermRevoke:
 		if target != "" {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: %s does not take a target", raw, perm)
+			return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnexpectedTarget, Rule: raw, Permission: perm}
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
@@ -311,7 +489,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
 
 	default:
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown permission %q", raw, perm)
+		return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnknownPermission, Rule: raw, Permission: perm}
 	}
 }
 
@@ -371,13 +549,13 @@ func (c *Config) validateACL() error {
 	for name, rawRules := range c.CredentialGroups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
-			return fmt.Errorf("config: invalid credential_groups name %q", name)
+			return &ACLError{Reason: ACLInvalidGroupName, Group: name}
 		}
 		if trimmed == BuiltinPermSessions || trimmed == BuiltinPermRevoke {
-			return fmt.Errorf("config: credential_groups cannot redefine built-in permission %q", trimmed)
+			return &ACLError{Reason: ACLRedefinesBuiltin, Group: trimmed}
 		}
 		if len(rawRules) == 0 {
-			return fmt.Errorf("config: credential_groups.%s must not be empty", name)
+			return &ACLError{Reason: ACLEmptyGroup, Group: name}
 		}
 		rules := make([]CredentialRule, 0, len(rawRules))
 		for _, raw := range rawRules {
@@ -398,28 +576,28 @@ func (c *Config) validateACL() error {
 
 	for groupName, entry := range c.Access {
 		if entry == nil {
-			return fmt.Errorf("config: access.%s must not be null", groupName)
+			return &ACLError{Reason: ACLNullAccessEntry, Group: groupName}
 		}
 		isBuiltin := groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke
 		if !isBuiltin {
 			if _, ok := compiled[groupName]; !ok {
-				return fmt.Errorf("config: access references unknown credential group %q", groupName)
+				return &ACLError{Reason: ACLUnknownGroup, Group: groupName}
 			}
 		}
 		if entry.MaxRedemptions != nil && (!groupHasRaw[groupName] || isBuiltin || groupHasBuiltin[groupName] || *entry.MaxRedemptions <= 0) {
-			return fmt.Errorf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", groupName)
+			return &ACLError{Reason: ACLInvalidMaxRedemptions, Group: groupName}
 		}
 		if entry.None {
 			if groupHasRaw[groupName] && entry.MaxRedemptions == nil {
-				return fmt.Errorf("config: access.%s requires max_redemptions for automatic raw grants", groupName)
+				return &ACLError{Reason: ACLMissingMaxRedemptions, Group: groupName}
 			}
 			if isBuiltin || groupHasBuiltin[groupName] {
-				return fmt.Errorf("config: access.%s cannot be \"none\" for built-in gateway permissions", groupName)
+				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
 			}
 			continue
 		}
 		if len(entry.Principals) == 0 {
-			return fmt.Errorf("config: access.%s must be \"none\" or a non-empty principal list", groupName)
+			return &ACLError{Reason: ACLEmptyPrincipals, Group: groupName}
 		}
 		for _, p := range entry.Principals {
 			if err := ValidatePrincipal(p); err != nil {

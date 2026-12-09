@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -960,5 +961,41 @@ func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
 					wsErr.Rune, wsErr.Where, tc.wantRune, tc.wantWhere)
 			}
 		})
+	}
+}
+
+func TestACLTypedErrors(t *testing.T) {
+	// Duplicate write option propagates typed *githubpolicy.WriteOptionError through ParseCredentialRule.
+	_, err := ParseCredentialRule("github:contents:write acme/app@main delete delete")
+	var optErr *githubpolicy.WriteOptionError
+	if !errors.As(err, &optErr) || !errors.Is(err, githubpolicy.ErrInvalidWriteOption) {
+		t.Fatalf("ParseCredentialRule(duplicate delete) = %v, want *githubpolicy.WriteOptionError", err)
+	}
+	if optErr.Reason != githubpolicy.WriteOptionDuplicate || optErr.Option != "delete" {
+		t.Fatalf("WriteOptionError = %+v, want duplicate delete", optErr)
+	}
+
+	// PrincipalError
+	err = ValidatePrincipal("alice")
+	var pErr *PrincipalError
+	if !errors.As(err, &pErr) || !errors.Is(err, ErrInvalidPrincipal) || pErr.Reason != PrincipalBadPrefix {
+		t.Fatalf("ValidatePrincipal(alice) = %v, want *PrincipalError(bad_prefix)", err)
+	}
+
+	// CredentialRuleError
+	_, err = ParseCredentialRule("openid")
+	var crErr *CredentialRuleError
+	if !errors.As(err, &crErr) || !errors.Is(err, ErrInvalidCredentialRule) || crErr.Reason != CredentialRuleForbiddenScope {
+		t.Fatalf("ParseCredentialRule(openid) = %v, want *CredentialRuleError(forbidden_scope)", err)
+	}
+
+	// ACLError
+	cfg := &Config{
+		CredentialGroups: map[string][]string{"empty": {}},
+	}
+	err = cfg.validateACL()
+	var aclErr *ACLError
+	if !errors.As(err, &aclErr) || !errors.Is(err, ErrInvalidACL) || aclErr.Reason != ACLEmptyGroup {
+		t.Fatalf("validateACL(empty group) = %v, want *ACLError(empty_group)", err)
 	}
 }
