@@ -2028,3 +2028,74 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 		t.Fatalf("parsePositionalPairs(0xff) = %v, want gwclient.ErrInvalidUTF8", err)
 	}
 }
+
+func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
+	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := t.TempDir()
+	code, _, stderr := cg.execCLI(t, t.Context(), workDir, true, "", "init")
+	if code != exitOK {
+		t.Fatalf("gw init: code=%d stderr=%q", code, stderr)
+	}
+
+	zwjBase := "a\u200db"
+	nbspBase := "main\u00a0"
+	zwjTarget := "example/auto-repo@" + zwjBase
+	nbspTarget := "example/auto-repo@" + nbspBase
+
+	cg.mu.Lock()
+	cg.overrideCapsRaw = []byte(`{
+		"name": "agent-00000000",
+		"client": "cli-client",
+		"principal_id": "agent:zwj",
+		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
+		"repo_policies": [
+			{"repo": "example/auto-repo", "allowed_bases": ["a\u200db", "main\u00a0"]}
+		],
+		"live_grants": [
+			{"permission": "github:contents:write", "target": "example/auto-repo@a\u200db", "grant_id": "gr_1", "lifetime": "1h"},
+			{"permission": "github:contents:write", "target": "example/auto-repo@main\u00a0", "grant_id": "gr_2", "lifetime": "1h"}
+		]
+	}`)
+	cg.mu.Unlock()
+
+	// JSON output carries exact names when decoded, with no raw control/format runes on stdout.
+	code, capsJSON, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
+	}
+	for _, r := range capsJSON {
+		if r == '\n' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("gw caps --json emitted raw control/format rune U+%04X in:\n%q", r, capsJSON)
+		}
+	}
+	var decoded gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(capsJSON), &decoded); err != nil {
+		t.Fatalf("unmarshal caps --json: %v", err)
+	}
+	if len(decoded.RepoPolicies) != 1 || !reflect.DeepEqual(decoded.RepoPolicies[0].AllowedBases, []string{zwjBase, nbspBase}) {
+		t.Fatalf("decoded allowed_bases = %#v, want [%q %q]", decoded.RepoPolicies, zwjBase, nbspBase)
+	}
+	if len(decoded.LiveGrants) != 2 || decoded.LiveGrants[0].Target != zwjTarget || decoded.LiveGrants[1].Target != nbspTarget {
+		t.Fatalf("decoded live_grants = %#v, want targets [%q %q]", decoded.LiveGrants, zwjTarget, nbspTarget)
+	}
+
+	// Human-readable output visibly escapes ZWJ and NBSP instead of dropping them.
+	code, capsText, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps text: code=%d err=%q", code, errOut)
+	}
+	for _, want := range []string{
+		`allowed_bases=a\u200db,main\u00a0`,
+		`example/auto-repo@a\u200db`,
+		`example/auto-repo@main\u00a0`,
+	} {
+		if !strings.Contains(capsText, want) {
+			t.Fatalf("gw caps text missing visibly escaped %q:\n%s", want, capsText)
+		}
+	}
+}

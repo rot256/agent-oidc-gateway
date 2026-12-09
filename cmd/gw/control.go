@@ -821,6 +821,7 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 			fmt.Fprintf(opts.stderr, "gw caps: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitError
 		}
+		encoded = escapeJSONTerminalRunes(encoded, true)
 		encoded = append(encoded, '\n')
 		if !writeCheckedOutput(opts.stdout, opts.stderr, "gw caps", encoded, "") {
 			return exitError

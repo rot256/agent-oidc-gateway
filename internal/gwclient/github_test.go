@@ -744,3 +744,42 @@ func TestCurrentGitBranchAmbiguousTagAndNonBranchHead(t *testing.T) {
 		t.Fatalf("CurrentGitBranch(detached) = (%q, %v), want ErrNotOnLocalBranch", got, err)
 	}
 }
+
+func TestFormatGrantHintPreservesNBSPAndZWJTargets(t *testing.T) {
+	nbspTarget := "Acme/widgets@main\u00a0"
+	zwjTarget := "Acme/widgets@a\u200db"
+	grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(
+		`{"error":{"code":"grant_missing","message":"missing","need":[`+
+			`{"permission":"github:contents:write","target":"Acme/widgets@main\u00a0"},`+
+			`{"permission":"github:contents:write","target":"Acme/widgets@a\u200db"}]}}`,
+	))
+	if len(grantErr.Need) != 2 || grantErr.Need[0].Target != nbspTarget || grantErr.Need[1].Target != zwjTarget {
+		t.Fatalf("parseRemoteAPIError dropped valid NBSP/ZWJ needs: %+v", grantErr.Need)
+	}
+
+	gotHint := FormatGrantHint(grantErr)
+	wantHint := `run: gw request $'github:contents:write=Acme/widgets@main\u00a0' $'github:contents:write=Acme/widgets@a\u200db'`
+	if gotHint != wantHint {
+		t.Fatalf("FormatGrantHint:\n got: %s\nwant: %s", gotHint, wantHint)
+	}
+
+	formatted := FormatGitHubAPIError(grantErr)
+	if !strings.Contains(formatted, wantHint) {
+		t.Fatalf("FormatGitHubAPIError dropped or altered hint:\n got: %s\nwant substring: %s", formatted, wantHint)
+	}
+
+	// Verify bash in UTF-8 locale evaluates the hint arguments to the exact targets.
+	if bashBin, err := exec.LookPath("bash"); err == nil {
+		shCmd := strings.TrimPrefix(gotHint, "run: gw request ")
+		cmd := exec.Command(bashBin, "-c", "for a in "+shCmd+"; do printf '%s\\n' \"$a\"; done")
+		cmd.Env = []string{"LC_ALL=C.UTF-8"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash eval failed: %v (%s)", err, out)
+		}
+		wantOut := "github:contents:write=" + nbspTarget + "\ngithub:contents:write=" + zwjTarget + "\n"
+		if string(out) != wantOut {
+			t.Fatalf("bash evaluated hint = %q, want %q", string(out), wantOut)
+		}
+	}
+}

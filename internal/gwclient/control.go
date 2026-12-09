@@ -641,9 +641,17 @@ func sanitizeStringSlice(in []string) []string {
 	return out
 }
 
+func copyStringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
 func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.Permission = SanitizeDisplayText(p.Permission)
-	p.Target = SanitizeDisplayText(p.Target)
 	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
 	p.SourceIP = SanitizeDisplayText(p.SourceIP)
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
@@ -657,9 +665,9 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	return p
 }
 
-// SanitizeCapabilities returns a copy of caps with every string field passed
-// through SanitizeDisplayText so JSON and text serialization never emit
-// terminal controls, bare CR, or BiDi overrides.
+// SanitizeCapabilities returns a copy of caps with prose and metadata string
+// fields passed through SanitizeDisplayText while preserving exact identifier
+// names (allowed_bases, grant targets, and approval_free rules) verbatim.
 func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.GatewayVersion = SanitizeDisplayText(caps.GatewayVersion)
 	caps.MinGWVersion = SanitizeDisplayText(caps.MinGWVersion)
@@ -670,7 +678,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.SigningPublicKey = SanitizeDisplayText(caps.SigningPublicKey)
 	caps.SSHCertificateLifetime = SanitizeDisplayText(caps.SSHCertificateLifetime)
 	caps.BranchPrefix = SanitizeDisplayText(caps.BranchPrefix)
-	caps.ApprovalFree = sanitizeStringSlice(caps.ApprovalFree)
+	caps.ApprovalFree = copyStringSlice(caps.ApprovalFree)
 
 	caps.Lifetimes.Default = SanitizeDisplayText(caps.Lifetimes.Default)
 	caps.Lifetimes.Maximum = SanitizeDisplayText(caps.Lifetimes.Maximum)
@@ -704,8 +712,8 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 		rps := make([]RepoPolicyCapability, len(caps.RepoPolicies))
 		for i, rp := range caps.RepoPolicies {
 			rps[i] = RepoPolicyCapability{
-				Repo:         SanitizeDisplayText(rp.Repo),
-				AllowedBases: sanitizeStringSlice(rp.AllowedBases),
+				Repo:         rp.Repo,
+				AllowedBases: copyStringSlice(rp.AllowedBases),
 			}
 		}
 		caps.RepoPolicies = rps

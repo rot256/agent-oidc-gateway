@@ -70,22 +70,11 @@ func isValidGrantNeed(n GrantNeed) bool {
 	if !githubpolicy.IsPermission(n.Permission) {
 		return false
 	}
-	if SanitizeDisplayText(n.Permission) != n.Permission {
-		return false
-	}
 	if n.Target == "" || !utf8.ValidString(n.Target) {
 		return false
 	}
 	if _, err := githubpolicy.ParsePairTarget(n.Permission, n.Target); err != nil {
 		return false
-	}
-	if SanitizeDisplayText(n.Target) != n.Target {
-		return false
-	}
-	for _, r := range n.Target {
-		if r != ' ' && (unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
-			return false
-		}
 	}
 	return true
 }
@@ -125,9 +114,38 @@ func IsAuthenticationError(err error) bool {
 	return false
 }
 
-// FormatGrantHint formats a safe, POSIX-shell-quoted `gw request` command hint
-// when err is a gateway 403 grant_missing error carrying validated GitHub Need
-// selectors.
+func shellQuoteHintArg(value string) string {
+	if !strings.ContainsFunc(value, isInvisibleOrControlDisplayRune) {
+		return shellQuote(value)
+	}
+	var b strings.Builder
+	b.Grow(len(value) + 8)
+	b.WriteString("$'")
+	for _, r := range value {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\'':
+			b.WriteString(`\'`)
+		case isInvisibleOrControlDisplayRune(r):
+			if r <= 0xFFFF {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			} else {
+				fmt.Fprintf(&b, "\\U%08x", r)
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+// FormatGrantHint formats a safe, shell-quoted `gw request` command hint when
+// err is a gateway 403 grant_missing error carrying validated GitHub Need
+// selectors. Control, format/joiner, and non-ASCII whitespace characters are
+// escaped visibly with ANSI-C $'...' quoting so valid targets are never dropped
+// or rendered invisibly.
 func FormatGrantHint(err error) string {
 	var apiErr *RemoteAPIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "grant_missing" || len(apiErr.Need) == 0 {
@@ -138,13 +156,12 @@ func FormatGrantHint(err error) string {
 		if !isValidGrantNeed(n) {
 			continue
 		}
-		pair := SanitizeDisplayText(n.Permission + "=" + n.Target)
-		parts = append(parts, shellQuote(pair))
+		parts = append(parts, shellQuoteHintArg(n.Permission+"="+n.Target))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return SanitizeDisplayText("run: gw request " + strings.Join(parts, " "))
+	return "run: gw request " + strings.Join(parts, " ")
 }
 
 // FormatGitHubAPIError formats a safe diagnostic for errors returned by
@@ -155,7 +172,7 @@ func FormatGitHubAPIError(err error) string {
 	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
-		msg := apiErr.Error()
+		msg := SanitizeDisplayText(apiErr.Error())
 		if apiErr.Status == http.StatusNotFound && apiErr.Code == "not_found" {
 			msg = "gateway error (404 not_found): GitHub target not found"
 		}
@@ -165,7 +182,7 @@ func FormatGitHubAPIError(err error) string {
 		if hint := FormatGrantHint(apiErr); hint != "" {
 			msg = msg + "; " + hint
 		}
-		return SanitizeDisplayText(msg)
+		return msg
 	}
 	return FormatClientError(err)
 }

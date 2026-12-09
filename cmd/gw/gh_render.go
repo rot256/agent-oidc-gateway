@@ -769,13 +769,22 @@ func marshalCompactJSONLine(v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	line := string(raw)
-	// Escape DEL, C1 controls (U+0080..U+009F), and Unicode format/BiDi controls
-	// (unicode.Cf) as JSON \uXXXX (or UTF-16 surrogate pairs above U+FFFF) while
-	// keeping JSON \n, \r, and \t escapes intact.
+	return append(escapeJSONTerminalRunes(raw, false), '\n'), nil
+}
+
+// escapeJSONTerminalRunes escapes DEL, control runes (preserving structural
+// newlines when keepNewline is true), and Unicode format/BiDi/joiner characters
+// (unicode.Cf) as JSON \uXXXX escapes (or UTF-16 surrogate pairs above U+FFFF)
+// so JSON output remains exact when decoded while never emitting raw terminal
+// controls or invisible format characters.
+func escapeJSONTerminalRunes(raw []byte, keepNewline bool) []byte {
 	var escaped strings.Builder
-	escaped.Grow(len(line) + 1)
-	for _, r := range line {
+	escaped.Grow(len(raw))
+	for _, r := range string(raw) {
+		if keepNewline && r == '\n' {
+			escaped.WriteByte('\n')
+			continue
+		}
 		if r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			if r <= 0xFFFF {
 				fmt.Fprintf(&escaped, "\\u%04x", r)
@@ -787,7 +796,7 @@ func marshalCompactJSONLine(v any) ([]byte, error) {
 		}
 		escaped.WriteRune(r)
 	}
-	return append([]byte(escaped.String()), '\n'), nil
+	return []byte(escaped.String())
 }
 
 func renderIssueViewJSON(iss *githubapi.IssueViewResult, fields []string) ([]byte, error) {

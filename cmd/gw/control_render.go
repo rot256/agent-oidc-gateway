@@ -132,7 +132,7 @@ func formatLiveGrantLine(g gwclient.RequestPairResult) string {
 func appendGrantDescriptor(parts []string, grant gwclient.RequestPairResult) []string {
 	parts = append(parts, gwclient.SanitizeDisplayText(grant.Permission))
 	if grant.Target != "" {
-		parts = append(parts, gwclient.SanitizeDisplayText(grant.Target))
+		parts = append(parts, gwclient.EscapeDisplayName(grant.Target))
 	}
 	if grant.Scope != nil && len(*grant.Scope) > 0 {
 		clean := make([]string, len(*grant.Scope))
@@ -289,9 +289,13 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		fmt.Fprintf(w, "repo_policies: %d\n", len(caps.RepoPolicies))
 		for _, rp := range caps.RepoPolicies {
 			var parts []string
-			parts = append(parts, gwclient.SanitizeDisplayText(rp.Repo))
+			parts = append(parts, gwclient.EscapeDisplayName(rp.Repo))
 			if len(rp.AllowedBases) > 0 {
-				parts = append(parts, "allowed_bases="+gwclient.SanitizeDisplayText(strings.Join(rp.AllowedBases, ",")))
+				bases := make([]string, len(rp.AllowedBases))
+				for i, b := range rp.AllowedBases {
+					bases[i] = gwclient.EscapeDisplayName(b)
+				}
+				parts = append(parts, "allowed_bases="+strings.Join(bases, ","))
 			}
 			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
 		}
@@ -390,7 +394,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	if len(caps.ApprovalFree) > 0 {
 		fmt.Fprintf(w, "approval_free: %d\n", len(caps.ApprovalFree))
 		for _, rule := range caps.ApprovalFree {
-			fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(rule))
+			fmt.Fprintf(w, "  %s\n", gwclient.EscapeDisplayName(rule))
 		}
 	}
 
