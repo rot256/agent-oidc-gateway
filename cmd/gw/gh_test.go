@@ -5344,3 +5344,31 @@ func TestGHPRCreateValidatesBranchesBeforeReadingStdin(t *testing.T) {
 		})
 	}
 }
+
+func TestGHPRCreateHelpDocumentsBaseBranchPolicy(t *testing.T) {
+	for _, argv := range [][]string{
+		{"gh", "pr", "create", "--help"},
+		{"gh", "pr", "new", "--help"},
+		{"gh", "help", "pr", "create"},
+	} {
+		var out, errOut bytes.Buffer
+		code := run(t.Context(), argv, "", func(string) string { return "" }, &out, &errOut, time.Now)
+		if code != exitOK || errOut.Len() != 0 {
+			t.Fatalf("gw %v: code=%d err=%q", argv, code, errOut.String())
+		}
+		helpText := out.String()
+		if strings.Contains(helpText, "must match repository default branch") {
+			t.Errorf("gw %v still contains stale default-branch requirement:\n%s", argv, helpText)
+		}
+		for _, want := range []string{
+			"default: repository default branch",
+			"Without --base, the repository's default branch is used.",
+			"allowed_bases",
+			"github:contents:write",
+		} {
+			if !strings.Contains(helpText, want) {
+				t.Errorf("gw %v missing %q:\n%s", argv, want, helpText)
+			}
+		}
+	}
+}
