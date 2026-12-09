@@ -65,72 +65,26 @@ gw git -C REPO push -u origin HEAD
 
 ### Commit signing under `gw git`
 
-In an enrolled workspace, `gw git` prepares routing strictly locally (never
-contacting the gateway or writing any Git config file) by adding transient
-settings per invocation via `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
-`GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`:
+See [Git and commit signing](/gw/v1/docs/git) (`gw docs git`) for full setup
+and behavior. In summary:
 
-- The complete set of transient settings `gw git` adds in an enrolled workspace
-  is: `url.*.insteadOf` for GitHub, `GIT_SSH_COMMAND`, `gpg.format=ssh`,
-  `gpg.ssh.program` (the absolute path of `gw`), and
-  `gpg.ssh.defaultKeyCommand` (`'<gw>' --gw-signing-key`).
+- In an enrolled workspace, `gw git` adds `gpg.ssh.program=<gw>` and fills in
+  `gpg.format=ssh` and `gpg.ssh.defaultKeyCommand` (`'<gw>' --gw-signing-key`)
+  only when unset in your effective Git config, without contacting the gateway
+  or writing any config file.
 - `gw git` never sets `user.signingKey`, `user.name`, `user.email`,
-  `commit.gpgSign`, `tag.gpgSign`, or `push.gpgSign`. Commit identity, signing
-  key, and whether Git signs follow your Git configuration and flags.
-- To pin gateway commit signing in your Git configuration (so `gw git` signs
-  through the gateway and plain `git` fails instead of signing locally):
-
-```sh
-git config --global gpg.format ssh
-git config --global user.signingKey gw:gateway
-git config --global commit.gpgSign true
-```
-
-- Commands that neither sign nor talk to a remote (such as `status`, `diff`,
-  `log`, or unsigned commits) never contact the gateway and work while the
-  gateway is locked or unreachable.
-- When `user.signingKey` is unset, Git runs `gpg.ssh.defaultKeyCommand` only
-  when signing, which prints `key::gw:gateway` locally without contacting the
-  gateway.
-- When `user.signingKey` is set to a personal key (a private key file, `.pub`
-  file, or `key::ssh-...` key in `ssh-agent`), `gw` passes the `ssh-keygen`
-  invocation through unchanged (preserving `-U` and `SSH_AUTH_SOCK`) with zero
-  gateway calls, so personal keys work identically to plain `git` even when the
-  gateway is locked or unreachable.
-- Nothing is written into `.git/config`. `gw git` omits signing routing only
-  when `GW_DIR` is unset (not present in the environment) and no `.gw` workspace
-  exists anywhere upward.
-- Local workspace errors—an empty, missing, or invalid explicit `GW_DIR`, a
-  discovered `.gw` that disappears or cannot be opened, or an existing `.gw`
-  with no active enrollment or damaged state—stop before starting Git, with no
-  network calls. Invalid or overflowing `GIT_CONFIG_COUNT` values are left
-  untouched without adding config entries so native Git handles or reports them.
-- When Git invokes `gpg.ssh.program` (`gw -Y sign -n git -f <key> [-U] <file>`)
-  with the `gw:gateway` sentinel (either `-f gw:gateway` or a key file whose
-  trimmed content is `gw:gateway`, such as `key::gw:gateway` or
-  `defaultKeyCommand`), `gw` fetches live gateway capabilities and signs the
-  commit over `sign@`:
-  - If the gateway has no signing key configured, signing fails with an error
-    suggesting `--no-gpg-sign`.
-  - If the workspace lacks a live `sign:commit` grant, signing fails with an
-    error naming `gw request sign:commit` and committing unsigned
-    (`git commit --no-gpg-sign` or `commit.gpgSign=false`).
-  - If the commit's author or committer identity differs from the gateway's
-    `commit_identity` (including `--author`, `GIT_AUTHOR_*`, or
-    cherry-picking/rebasing others' commits), signing is refused with an error
-    stating that both author and committer must be the gateway identity and
-    offering `git config user.name` / `user.email` (or `-c` flags),
-    `--reset-author`, or committing unsigned with `--no-gpg-sign`.
-  - Tag signing (`tag.gpgSign` / `git tag -s`) and signed push certificates
-    (`push.gpgSign` / `git push --signed`) are not supported by the gateway;
-    `gw` refuses them locally with a typed error.
-- Every other `-Y` invocation (including `verify`, `find-principals`,
-  `check-novalidate`, and `match-principals`) execs native `ssh-keygen`
-  unchanged without workspace discovery or contacting the gateway.
-- Run `gw caps` to inspect `signing_public_key` (for GitHub registration or
-  `git verify-commit` via `<email> <signing_public_key>` in an
-  `allowed_signers` file with `gpg.ssh.allowedSignersFile`) and
-  `git_signing_config`.
+  `commit.gpgSign`, `tag.gpgSign`, or `push.gpgSign`.
+- Pin gateway signing with `git config --global user.signingKey gw:gateway`
+  (plus `gpg.format ssh` and `commit.gpgSign true` if wanted); run `gw caps`
+  for the config line and `signing_public_key`. A local key file literally
+  named `gw:gateway` in cwd is shadowed by the sentinel (use `./gw:gateway`).
+- Your existing `gpg.format` (`openpgp` / `x509`), `gpg.ssh.defaultKeyCommand`,
+  `gpg.ssh.program` (such as `op-ssh-sign`), and personal keys (key file or
+  `ssh-agent`) pass through unchanged with zero gateway calls.
+- Tag signing is refused locally by `gw`, and signed pushes are unsupported.
+- Local workspace errors (empty/missing/invalid explicit `GW_DIR`, an
+  unenrolled or damaged `.gw`) stop before starting Git; invalid or overflowing
+  `GIT_CONFIG_COUNT` values are passed through untouched for native Git.
 
 ## Using `gw ssh`
 

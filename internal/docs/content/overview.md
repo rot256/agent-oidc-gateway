@@ -19,7 +19,8 @@ Run `gw docs <topic>` to read any topic below:
 - `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
 - `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
 - `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.
-- `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw git` (including commit signing) and `gw ssh`.
+- `git` ([/gw/v1/docs/git](/gw/v1/docs/git)) — use `gw git` for GitHub remotes and commit signing.
+- `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw ssh` and inspect Git/SSH routing details and protocol.
 - `aws` ([/gw/v1/docs/aws](/gw/v1/docs/aws)) — run the AWS CLI and SDK consumers with `gw aws` and `gw run`.
 - `hcloud` ([/gw/v1/docs/hcloud](/gw/v1/docs/hcloud)) — run `hcloud` and Terraform with `gw hcloud` and `gw run`.
 - `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `gw run` or the bearer HTTP routes.

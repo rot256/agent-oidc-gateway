@@ -13,6 +13,7 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"enrollment",
 		"requests",
 		"github",
+		"git",
 		"aws",
 		"hcloud",
 		"raw",
@@ -56,6 +57,32 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 			if strings.Contains(lower, bad) {
 				t.Fatalf("Topic(%q) contains removed or operator-only term %q", name, bad)
 			}
+		}
+	}
+}
+
+func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
+	raw, ok := docs.Topic("git")
+	if !ok {
+		t.Fatal("Topic(\"git\") missing")
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"never writes any Git config file",
+		"git config --global user.signingKey gw:gateway",
+		"gw caps",
+		"allowedSignersFile",
+		"gpg.format=openpgp",
+		"gpg.ssh.defaultKeyCommand",
+		"gpg.ssh.program",
+		"sign:commit",
+		"commit_identity",
+		"tag signing",
+		"signed pushes",
+		"./gw:gateway",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("docs topic git missing %q", want)
 		}
 	}
 }

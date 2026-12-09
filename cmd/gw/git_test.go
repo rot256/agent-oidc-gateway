@@ -1828,6 +1828,8 @@ func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
 		"ssh://git@gw.invalid/",
 		"git remote -v",
 		"git remote get-url",
+		"gw docs git",
+		"./gw:gateway",
 	} {
 		if !strings.Contains(helpText, want) {
 			t.Errorf("gw help git missing %q:\n%s", want, helpText)
