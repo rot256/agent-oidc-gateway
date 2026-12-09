@@ -474,9 +474,9 @@ func exerciseRawApproval(t *testing.T, f lifecycle, ui, bootstrap, agent *http.C
 	path := "/approve/" + request.ID
 	form := loadForm(t, ui, f.uiOrigin+path, path+"/continue")
 	approved := submitForm(t, ui, f.uiOrigin, form, http.StatusOK)
-	if !strings.Contains(approved, "Access approved") ||
+	if !strings.Contains(approved, "Access Approved") ||
 		!strings.Contains(approved, "its process receives the secret value") ||
-		!strings.Contains(approved, "Redemption limit 1") || strings.Contains(approved, fixtureValue) {
+		!strings.Contains(approved, "Redemption Limit 1") || strings.Contains(approved, fixtureValue) {
 		t.Fatal("approval page did not safely describe raw delivery and the budget")
 	}
 	var out struct {
@@ -732,7 +732,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 
 	path := start()
 	decline := loadForm(t, ui, result.URL, path+"/decline")
-	checkPage(submitForm(t, ui, f.uiOrigin, decline, http.StatusOK), "Request declined", "No grants were created")
+	checkPage(submitForm(t, ui, f.uiOrigin, decline, http.StatusOK), "Request Declined", "No grants were created")
 
 	path = start()
 	f.expect(t, agent, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
@@ -745,22 +745,22 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("canceled review returned %d: %v", resp.StatusCode, err)
 	}
-	checkPage(string(body), "Request canceled", identity.Name)
+	checkPage(string(body), "Request Canceled", identity.Name)
 
 	path = start()
 	previous := loadForm(t, ui, result.URL, path+"/continue")
 	revokePending := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
 	checkPage(submitForm(t, ui, f.uiOrigin, revokePending, http.StatusOK), "No agents currently have active access or pending requests.")
-	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusConflict), "Request expired")
+	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusConflict), "Request Expired")
 
 	path = start()
 	approve := loadForm(t, ui, result.URL, path+"/continue")
 	approve.Fields.Set("approval_terms", "stale")
 	bodyText := submitForm(t, ui, f.uiOrigin, approve, http.StatusConflict)
 	checkPage(bodyText, "Approval terms changed", identity.Name, identity.Client,
-		"review@https://review.example.com", "1h fixed", ">Approve</button>")
+		"review@https://review.example.com", "1h Fixed", ">Approve</button>")
 	approve = loadForm(t, ui, result.URL, path+"/continue")
-	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access approved", "View active agents")
+	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access Approved", "View active agents")
 	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
 	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently have active access or pending requests.")
 	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")

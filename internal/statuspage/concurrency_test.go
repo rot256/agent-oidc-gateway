@@ -323,10 +323,10 @@ func countAudit(log *auditlog.Logger, msg, requestID string) int {
 
 func stateSpan(state credservice.RequestState) string {
 	headings := map[credservice.RequestState]string{
-		credservice.RequestApproved: "Access approved",
-		credservice.RequestDeclined: "Request declined",
-		credservice.RequestExpired:  "Request expired",
-		credservice.RequestCanceled: "Request canceled",
+		credservice.RequestApproved: "Access Approved",
+		credservice.RequestDeclined: "Request Declined",
+		credservice.RequestExpired:  "Request Expired",
+		credservice.RequestCanceled: "Request Canceled",
 	}
 	return "<h1>" + headings[state] + "</h1>"
 }
@@ -510,7 +510,7 @@ func TestConcurrencySessionCSRFTokenSingleUse(t *testing.T) {
 					accepted.Add(1)
 				case r.Code == http.StatusSeeOther:
 					acceptedForeign.Add(1)
-				case r.Code == http.StatusForbidden && strings.Contains(r.Body, "Form expired"):
+				case r.Code == http.StatusForbidden && strings.Contains(r.Body, "Form Expired"):
 					rejected.Add(1)
 				}
 			})
@@ -1221,8 +1221,8 @@ func TestTimingSessionCSRFTokenTTL(t *testing.T) {
 			t.Fatalf("token before TTL = %d %q, want 303", r.Code, r.Body)
 		}
 		time.Sleep(time.Second)
-		if r := post(toks[1]); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
-			t.Fatalf("token at TTL = %d %q, want 403 Form expired", r.Code, r.Body)
+		if r := post(toks[1]); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form Expired") {
+			t.Fatalf("token at TTL = %d %q, want 403 Form Expired", r.Code, r.Body)
 		}
 	})
 }
@@ -1264,8 +1264,8 @@ func TestTimingLoginTransactionTTL(t *testing.T) {
 			t.Fatalf("callback at TTL = %d, want 400 Sign in expired", r.Code)
 		}
 		r = c.do(http.MethodPost, "/login", nil, url.Values{"csrf_token": {form.csrf()}}, form.cookie(loginCSRFCookieName))
-		if r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
-			t.Fatalf("POST /login with expired form token = %d %q, want 403 Form expired", r.Code, r.Body)
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form Expired") {
+			t.Fatalf("POST /login with expired form token = %d %q, want 403 Form Expired", r.Code, r.Body)
 		}
 
 		// State A was consumed with expiry t0+TTL; once past it, the next
@@ -1329,8 +1329,8 @@ func TestTimingCSRFEvictionUnderRenderBurst(t *testing.T) {
 		open := c.mustCSRFTokens(t, sess, "/", 1)[0]
 		time.Sleep(time.Second)
 		fresh := burst(maxSessionCSRFTokens)
-		if r := post(open); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
-			t.Fatalf("open form after %d renders = %d %q, want 403 Form expired", maxSessionCSRFTokens, r.Code, r.Body)
+		if r := post(open); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form Expired") {
+			t.Fatalf("open form after %d renders = %d %q, want 403 Form Expired", maxSessionCSRFTokens, r.Code, r.Body)
 		}
 		for i, tok := range fresh {
 			if r := post(tok); r.Code != http.StatusSeeOther {

@@ -188,7 +188,7 @@ func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL st
 		t.Fatalf("navigate %s: %v", startURL, err)
 	}
 	waitForURLContains(t, ctx, "/login", 15*time.Second)
-	waitAndClickButton(t, ctx, "Sign in", 10*time.Second)
+	waitAndClickButton(t, ctx, "Sign In", 10*time.Second)
 
 	// Pocket ID authorize/login screen: click "Sign in" or "Authenticate" to trigger passkey.
 	deadline := time.Now().Add(25 * time.Second)
@@ -352,7 +352,7 @@ func signInViaKeycloak(t *testing.T, ctx context.Context, startURL, uiBaseURL, u
 		t.Fatalf("navigate %s: %v", startURL, err)
 	}
 	waitForURLContains(t, ctx, "/login", 15*time.Second)
-	waitAndClickButton(t, ctx, "Sign in", 10*time.Second)
+	waitAndClickButton(t, ctx, "Sign In", 10*time.Second)
 
 	waitForURLContains(t, ctx, "/realms/gateway/protocol/openid-connect/auth", 20*time.Second)
 	if err := chromedp.Do(ctx,

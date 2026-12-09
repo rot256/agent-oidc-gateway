@@ -828,7 +828,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 		prompt = "Sign in to review an access request."
 	}
 	renderPage(w, status, h.loginTmpl, loginViewData{
-		pageData: pageData{Title: "Sign in", Instance: h.instance, CSRFToken: tok},
+		pageData: pageData{Title: "Sign In", Instance: h.instance, CSRFToken: tok},
 		Host:     h.displayHost(r),
 		Prompt:   prompt,
 		Next:     next,
@@ -1187,12 +1187,12 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	title, message := "Grant revoked", "The agent can no longer use this grant."
+	title, message := "Grant Revoked", "The agent can no longer use this grant."
 	switch kind {
 	case "identity":
-		title, message = "Agent access revoked", "The agent’s current access has ended."
+		title, message = "Agent Access Revoked", "The agent’s current access has ended."
 	case "all":
-		title, message = "All access revoked", "Current access has ended for all agents."
+		title, message = "All Access Revoked", "Current access has ended for all agents."
 	}
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {

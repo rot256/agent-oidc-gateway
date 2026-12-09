@@ -85,9 +85,9 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		target     grants.Target
 		want       []string
 	}{
-		grants.TargetNone:        {{"sign:commit", grants.Target{}, []string{"Sign commits"}}},
+		grants.TargetNone:        {{"sign:commit", grants.Target{}, []string{"Sign Commits"}}},
 		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Read"}}},
-		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write branch", "feature"}}},
+		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write Branch", "feature"}}},
 		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, []string{"acme/infra", "Merge", "#42"}}},
 		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
 		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
@@ -193,7 +193,7 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 			if res.Code != http.StatusOK || !strings.Contains(body, "acme/infra") || !strings.Contains(body, "<bdi>"+tc.branch+"</bdi>") {
 				t.Fatalf("approval page does not display raw branch %q: %d %s", tc.branch, res.Code, body)
 			}
-			const marker = `Escaped target <code>`
+			const marker = `Escaped Target <code>`
 			if tc.escaped == "" {
 				if strings.Contains(body, marker) {
 					t.Fatal("ASCII target has an escaped duplicate")
@@ -309,7 +309,7 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			sourceIP:   "2606:2800:220::7",
 			canApprove: true,
 			wantContain: []string{
-				`Configured IP ceiling <code>93.184.216.0/24, 2606:2800:220::/48</code>`,
+				`Configured IP Ceiling <code>93.184.216.0/24, 2606:2800:220::/48</code>`,
 				`Agent-reported IP <code>2606:2800:220::7</code> (unverified). Credentials are restricted to this address.`,
 			},
 			wantAbsent: []string{"Allowed IPs"},
@@ -475,7 +475,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatalf("GET approve: %d %s", getResp.Code, getResp.Body)
 	}
 	body := getResp.Body.String()
-	for _, want := range []string{"Configured IP ceiling <code>93.184.216.0/24</code>", "Agent-reported IP <code>93.184.216.34</code> (unverified). Credentials are restricted to this address."} {
+	for _, want := range []string{"Configured IP Ceiling <code>93.184.216.0/24</code>", "Agent-reported IP <code>93.184.216.34</code> (unverified). Credentials are restricted to this address."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET approve missing %q\n%s", want, body)
 		}
@@ -507,7 +507,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	okPost.AddCookie(cookie)
 	okResp := httptest.NewRecorder()
 	h.ServeHTTP(okResp, okPost)
-	if okResp.Code != http.StatusOK || !strings.Contains(okResp.Body.String(), "approved") {
+	if okResp.Code != http.StatusOK || !strings.Contains(okResp.Body.String(), "Access Approved") {
 		t.Fatalf("valid approval POST failed: %d %s", okResp.Code, okResp.Body)
 	}
 }
@@ -520,9 +520,9 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 		want       []string
 	}{
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
-			[]string{"Raw secret", `<span class="pill danger">Unsafe</span>`, "Redemption limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
+			[]string{"Raw Secret", `<span class="pill danger">Unsafe</span>`, "Redemption Limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 0,
-			[]string{`Redemption limit <strong class="warning-text">Unlimited</strong>`}},
+			[]string{`Redemption Limit <strong class="warning-text">Unlimited</strong>`}},
 		{"token:use", grants.Target{Kind: grants.TargetDestination, Secret: "deploy-key", Destination: "https://api.example.com"}, 0,
 			[]string{"This secret can also be shared through a separate raw grant. This permission only forwards requests."}},
 	} {

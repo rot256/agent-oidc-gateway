@@ -170,14 +170,14 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
+		"<h1>Approve Access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
-		"Requested permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Write branch", branch,
-		"12h idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud dangerous actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
-		"No expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
+		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Write Branch", branch,
+		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud Dangerous Actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
+		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
 	}, []string{
-		reason, "&lt;img", "Reason (agent-supplied)", "Agent-chosen prefix", "Key type", identity.KeyType,
+		reason, "&lt;img", "Reason (agent-supplied)", "Agent-chosen prefix", "Key type", "Key Type", identity.KeyType,
 		identity.Fingerprint, "2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC",
 		"Active grants", "Repository ID 1729", "Requested permissions (2)", "Approve 2 permissions",
 		"hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway",
@@ -194,7 +194,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		result := request(http.MethodPost, path+"/decline", url.Values{
 			"csrf_token": {extractCSRF(t, conflict.Body.String())}, "request_nonce": {view.RequestNonce},
 		})
-		expectPage(t, result, http.StatusOK, []string{"<h1>Request declined</h1>", "No grants were created"}, []string{"approval_terms", path + "/decline"})
+		expectPage(t, result, http.StatusOK, []string{"<h1>Request Declined</h1>", "No grants were created"}, []string{"approval_terms", path + "/decline"})
 		if svc.approved != 1 || svc.declined != 1 {
 			t.Fatalf("decision calls = %d approve and %d decline", svc.approved, svc.declined)
 		}
@@ -278,7 +278,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, HasSSHCertificate: true},
 	}
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"pending-only", "1 pending request", "ssh-only", "Live SSH certificate", "/revoke/all", "End current access for pending-only"},
+		[]string{"pending-only", "1 pending request", "ssh-only", "Live SSH certificate", "/revoke/all", "End Current Access for pending-only"},
 		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
@@ -298,11 +298,11 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		"Config reload failed at 2026-12-06 09:12 UTC.", "&lt;configuration error&gt;", "The previous configuration is still in use.",
 		"Audit log delivery degraded: 7 dropped, 2 write errors.",
 		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
-		"Approved by <code><bdi>alice</bdi></code>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS Role",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
-		"Configured IP ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
-		"Revoke grant 1 for " + identity.Name + ". AWS role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS role deploy.",
-		"1h idle", "Expires 2026-12-06 11:12 UTC",
+		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
+		"Revoke grant 1 for " + identity.Name + ". AWS Role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS Role deploy.",
+		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:"})
 	if strings.Count(page.Body.String(), "Expires 2026-12-06 11:12 UTC") != 1 ||
 		!strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
@@ -316,8 +316,8 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Config reloaded", `<strong>Agent access revoked</strong>`, `class="warning-text">Config reload failed`,
-			"UI logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "SSH certificate issued", "GitHub tool call", "<dt>Authority</dt>"},
+		[]string{"Config Reloaded", `<strong>Agent Access Revoked</strong>`, `class="warning-text">Config Reload Failed`,
+			"UI Logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "SSH Certificate Issued", "GitHub Tool Call", "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }
 
@@ -337,7 +337,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 		[]string{"The gateway is locked. Sign in to unlock it."}, nil)
 	page := request(http.MethodGet, "/unlock", nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"Key groups (0 of 2 required)", "Enter the credentials required for the missing key groups.",
+		"Key Groups (0 of 2 Required)", "Enter the credentials required for the missing key groups.",
 		`<label for="passphrase">`, `<label for="age_key">`,
 	}, []string{">or</p>"})
 	unlock := func(page *httptest.ResponseRecorder, ageKey string) *httptest.ResponseRecorder {
@@ -368,14 +368,14 @@ func TestInventoryAndRevokeConfirmations(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK,
-		[]string{`<details class="inventory">`, "Configured resources (1 client, 1 credential, 1 secret, 1 box)", "<caption>Clients</caption>",
+		[]string{`<details class="inventory">`, "Configured Resources (1 client, 1 credential, 1 secret, 1 box)", "<caption>Clients</caption>",
 			`<th scope="row">laptop</th><td><code>sha256:` + strings.Repeat("ab", 32) + `</code>`, "<caption>Credentials</caption>",
 			"<caption>Secrets</caption>", "<caption>Boxes</caption>", "deployment-key", "build.example.net"},
 		[]string{`<details class="inventory" open`})
 
 	svc.hideSessions = true
 	for _, tc := range []struct{ kind, title string }{
-		{"grant", "Grant revoked"}, {"identity", "Agent access revoked"}, {"all", "All access revoked"},
+		{"grant", "Grant Revoked"}, {"identity", "Agent Access Revoked"}, {"all", "All Access Revoked"},
 	} {
 		page = request(http.MethodPost, "/revoke/"+tc.kind, url.Values{
 			"csrf_token": {extractCSRF(t, page.Body.String())}, "authority_id": {"current"}, "grant_id": {"gr_example"},
@@ -390,8 +390,8 @@ func TestUnlockAndFormErrorsAreHumanReadable(t *testing.T) {
 	}}
 	request := renderTestUI(t, svc, nil)
 	unlock := request(http.MethodGet, "/unlock", nil)
-	expectPage(t, unlock, http.StatusOK, []string{"Locked", "<h1>Unlock</h1>", `<label for="age_key">Age secret key</label>`, "/logout"},
-		[]string{"Key groups", "Group 1", "SOPS", "Passphrase"})
+	expectPage(t, unlock, http.StatusOK, []string{"Locked", "<h1>Unlock</h1>", `<label for="age_key">Age Secret Key</label>`, "/logout"},
+		[]string{"Key Groups", "Group 1", "SOPS", "Passphrase"})
 	expired := request(http.MethodPost, "/unlock", url.Values{"csrf_token": {"expired"}})
 	expectPage(t, expired, http.StatusForbidden, []string{messageFormExpired, "Signed in as <bdi title=\"approver-1\">approver-1", "/logout"},
 		[]string{"invalid csrf token", "invalid origin"})
@@ -411,7 +411,7 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
-		[]string{"The gateway could not save your decision.", "Sign commits", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
+		[]string{"The gateway could not save your decision.", "Sign Commits", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
 }
 
 func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
@@ -454,14 +454,14 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 
 func TestFiniteLifetimeUsesEffectiveDuration(t *testing.T) {
 	for _, label := range []string{"1h", "30m30m", "default"} {
-		if got := grantLifetime(label, time.Hour, false).Label; got != "1h fixed" {
+		if got := grantLifetime(label, time.Hour, false).Label; got != "1h Fixed" {
 			t.Errorf("label %q rendered as %q", label, got)
 		}
 	}
-	if got := grantLifetime("1h", time.Hour, true); got.Label != "1h idle" || got.Class != "" || got.Note != "Extends on use." {
+	if got := grantLifetime("1h", time.Hour, true); got.Label != "1h Idle" || got.Class != "" || got.Note != "Extends on use." {
 		t.Errorf("idle lifetime rendered as %+v, want neutral pill", got)
 	}
-	if got := grantLifetime("", 0, false).Label; got != "Lifetime unavailable" {
+	if got := grantLifetime("", 0, false).Label; got != "Lifetime Unavailable" {
 		t.Errorf("missing terms rendered as %q", got)
 	}
 }
@@ -502,7 +502,7 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
 		`<span class="pill danger">Unsafe</span>`,
-		`Redemption limit <strong class="warning-text">Unlimited</strong>`,
+		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
 		"https://api.example.net", "https://forward.example.net", "raw secret ·",
 	}, []string{"never-render-raw-value", "0 tokenized secret"})
@@ -537,7 +537,7 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Gateway unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Gateway Unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
 		[]string{"7003c520", "test gateway"})
 
 	w = httptest.NewRecorder()
@@ -663,36 +663,36 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
-			[]string{`Write branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
-			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			[]string{`Write Branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 			nil,
 		)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			[]string{`Write branch</span> <code class="subtarget"><bdi>release/v1</bdi></code> <span class="pill danger">Dangerous</span>`},
-			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
+			[]string{`Write Branch</span> <code class="subtarget"><bdi>release/v1</bdi></code> <span class="pill danger">Dangerous</span>`},
+			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`},
 		)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			[]string{`Write branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`},
-			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
+			[]string{`Write Branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`},
+			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`},
 		)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
-			[]string{`Write branch</span> <code class="subtarget"><bdi>agent/`},
-			[]string{`<strong>GitHub write</strong>`},
+			[]string{`Write Branch</span> <code class="subtarget"><bdi>agent/`},
+			[]string{`<strong>GitHub Write</strong>`},
 			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 		)
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
 			[]string{`>Write</span>`},
-			[]string{`<strong>GitHub write</strong>`},
+			[]string{`<strong>GitHub Write</strong>`},
 			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 		)
 	})
@@ -1012,7 +1012,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	request := renderTestUI(t, mgr, nil)
 	path := "/approve/" + req.RequestID
 	initial := request(http.MethodGet, path, nil)
-	expectPage(t, initial, http.StatusOK, []string{"acme/terms-repo", "2h idle"}, []string{"Extends existing grant"})
+	expectPage(t, initial, http.StatusOK, []string{"acme/terms-repo", "2h Idle"}, []string{"Extends existing grant"})
 	staleForm := statusform.Approval(t, initial.Body.String())
 
 	// Approve a shorter overlapping grant so the pending request now becomes an extension, changing its terms.
@@ -1050,7 +1050,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	// Approving the refreshed form succeeds.
 	freshForm := statusform.Approval(t, conflict.Body.String())
 	ok := request(http.MethodPost, path+"/continue", freshForm)
-	expectPage(t, ok, http.StatusOK, []string{"<h1>Access approved</h1>"}, nil)
+	expectPage(t, ok, http.StatusOK, []string{"<h1>Access Approved</h1>"}, nil)
 }
 
 func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
@@ -1092,9 +1092,9 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	body := page.Body.String()
 	want := []string{
 		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
-		`>Read</span>`, `>Pull requests</span>`, `>Write branches</span>`,
-		`<strong>Sign commits</strong>`,
-		`<div class="shared-lifetime">`, `12h idle`, `Extends on use.`,
+		`>Read</span>`, `>Pull Requests</span>`, `>Write Branches</span>`,
+		`<strong>Sign Commits</strong>`,
+		`<div class="shared-lifetime">`, `12h Idle`, `Extends on use.`,
 		`type="submit">Approve</button>`,
 	}
 	for _, br := range branches {
@@ -1103,12 +1103,12 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	expectPage(t, page, http.StatusOK, want, []string{
 		`class="row-aside"`, "Repository ID", "verified when requested",
 		"Reason", "should not appear", "Active grants", "Agent-chosen prefix",
-		"Key type", identity.Fingerprint, "Approve 9 permissions", "Requested permissions (9)",
+		"Key type", "Key Type", identity.Fingerprint, "Approve 9 permissions", "Requested permissions (9)",
 	})
 	if n := strings.Count(body, "rot256/gateway"); n != 1 {
 		t.Errorf("repository name rendered %d times, want 1\n%s", n, body)
 	}
-	if n := strings.Count(body, "12h idle"); n != 1 {
+	if n := strings.Count(body, "12h Idle"); n != 1 {
 		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
 	}
 }

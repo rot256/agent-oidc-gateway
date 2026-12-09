@@ -99,31 +99,31 @@ var auditAcronyms = map[string]string{
 func eventLabel(event string) string {
 	switch event {
 	case "git_op":
-		return "Git operation"
+		return "Git Operation"
 	case "ui_login_succeeded":
-		return "UI sign-in succeeded"
+		return "UI Sign-In Succeeded"
 	case "ui_login_failed":
-		return "UI sign-in failed"
+		return "UI Sign-In Failed"
 	case "ui_login_not_authorized":
-		return "UI sign-in denied"
+		return "UI Sign-In Denied"
 	case "ui_login_start_failed":
-		return "UI sign-in could not start"
+		return "UI Sign-In Could Not Start"
 	case "raw_redeemed":
-		return "Raw secret redeemed"
+		return "Raw Secret Redeemed"
 	case "session_revoked":
-		return "Agent access revoked"
+		return "Agent Access Revoked"
 	case "session_revoke_denied":
-		return "Agent access revocation denied"
+		return "Agent Access Revocation Denied"
 	case "all_revoked":
-		return "Gateway access revoked"
+		return "Gateway Access Revoked"
 	case "all_revoke_denied":
-		return "Gateway access revocation denied"
+		return "Gateway Access Revocation Denied"
 	case "sub":
 		return "User"
 	case "session":
 		return "Authority"
 	case "sessions_revoked":
-		return "Agents affected"
+		return "Agents Affected"
 	case "principal_id":
 		return "Identity ID"
 	}
@@ -131,7 +131,7 @@ func eventLabel(event string) string {
 	for i, word := range words {
 		if acronym := auditAcronyms[word]; acronym != "" {
 			words[i] = acronym
-		} else if i == 0 && word != "" {
+		} else if word != "" {
 			words[i] = strings.ToUpper(word[:1]) + word[1:]
 		}
 	}
@@ -166,7 +166,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
     <span>Signed in as <bdi title="{{.Principal}}">{{.Actor}}</bdi></span>
     <form method="post" action="/logout">
       {{template "csrf" .}}
-      <button class="text-button" type="submit">Log out</button>
+      <button class="text-button" type="submit">Log Out</button>
     </form>
   </div>
   {{end}}
@@ -175,12 +175,12 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "identityDetails" -}}
 <dl class="identity-details">
   <div><dt>Client</dt><dd><bdi>{{.Client}}</bdi></dd></div>
-  <div><dt>Key type</dt><dd>{{.KeyType}}</dd></div>
-  <div><dt>SPKI fingerprint</dt><dd><code>{{.Fingerprint}}</code></dd></div>
+  <div><dt>Key Type</dt><dd>{{.KeyType}}</dd></div>
+  <div><dt>SPKI Fingerprint</dt><dd><code>{{.Fingerprint}}</code></dd></div>
   <div><dt>Enrolled</dt><dd>{{date .EnrolledAt}}</dd></div>
-  <div><dt>Certificate expires</dt><dd>{{date .CertificateExpires}}</dd></div>
+  <div><dt>Certificate Expires</dt><dd>{{date .CertificateExpires}}</dd></div>
   {{if not .EnrollmentExpires.IsZero}}
-  <div><dt>Enrollment expires</dt><dd>{{date .EnrollmentExpires}}</dd></div>
+  <div><dt>Enrollment Expires</dt><dd>{{date .EnrollmentExpires}}</dd></div>
   {{end}}
 </dl>
 {{end}}
@@ -190,7 +190,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "permission" -}}
 <strong>{{.Action}}</strong>{{if .Raw}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
-{{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+{{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
 {{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
@@ -202,19 +202,19 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term danger-text">{{.EvidenceKind}} identity could not be verified.</span>
 {{end}}
 {{if .AllowedIPs}}
-<span class="term">{{if .ReportedIP}}Configured IP ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
+<span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
 {{else if and .IPRestricted (not .ReportedIP)}}
 <span class="term">Credentials are IP-restricted.</span>
 {{end}}
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
 <span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>
-<span class="term">Redemption limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
+<span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
 {{end}}
 {{if .Scope}}
-<div class="term">Restricted to
+<div class="term">Restricted To
   <ul class="scope">{{range .Scope}}<li><code>{{.}}</code></li>{{end}}</ul>
 </div>
 {{else if .Scoped}}
@@ -234,7 +234,7 @@ const loginPageHTML = `
   <form method="post" action="/login">
     {{template "csrf" .}}
     <input type="hidden" name="next" value="{{.Next}}">
-    <button class="button primary full" type="submit">Sign in</button>
+    <button class="button primary full" type="submit">Sign In</button>
   </form>
 </main>
 </body>
@@ -250,10 +250,10 @@ const unlockPageHTML = `
   <div class="card panel">
     {{with .Plan}}
     {{if gt (len .Groups) 1}}
-    <h2>Key groups ({{$.GroupsReady}} of {{.Threshold}} required)</h2>
+    <h2>Key Groups ({{$.GroupsReady}} of {{.Threshold}} Required)</h2>
     <ul class="key-groups">
       {{range .Groups}}
-      <li>Group {{.Index}} · {{if .Satisfied}}Ready{{else}}<span class="pill warning">Key missing</span>{{end}}</li>
+      <li>Group {{.Index}} · {{if .Satisfied}}Ready{{else}}<span class="pill warning">Key Missing</span>{{end}}</li>
       {{end}}
     </ul>
     {{end}}
@@ -268,7 +268,7 @@ const unlockPageHTML = `
       <input class="field" id="passphrase" name="passphrase" type="password" autocomplete="current-password">
       {{end}}
       {{if .ShowAgeKey}}
-      <label for="age_key">Age secret key</label>
+      <label for="age_key">Age Secret Key</label>
       <input class="field mono" id="age_key" name="age_key" type="password" autocomplete="off">
       {{end}}
       <button class="button primary full" type="submit">Unlock</button>
@@ -301,13 +301,13 @@ const approvePageHTML = `
   {{end}}
 
   <section class="card panel agent-summary" aria-labelledby="requesting-agent">
-    <h2 id="requesting-agent">Requesting agent</h2>
+    <h2 id="requesting-agent">Requesting Agent</h2>
     <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong>{{if .View.Identity.Client}} <span class="muted">· Client <bdi>{{.View.Identity.Client}}</bdi></span>{{end}}</p>
   </section>
 
   <section aria-labelledby="requested-permissions">
     <div class="section-heading">
-      <h2 id="requested-permissions">Requested permissions</h2>
+      <h2 id="requested-permissions">Requested Permissions</h2>
       {{with .SharedLifetime}}
       <div class="shared-lifetime">
         {{template "lifetime" .}}
@@ -332,8 +332,8 @@ const approvePageHTML = `
           {{$item := index .Items 0}}
           <li class="repo-action{{if not $.SharedLifetime}} has-aside{{end}}">
             <div>
-              <span class="action-label">{{.Action}}{{if $item.IsBranch}} branch{{end}}</span>{{if $item.SubTarget}} <code class="subtarget"><bdi>{{$item.SubTarget}}</bdi></code>{{end}}{{if $item.Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
-              {{if $item.EscapedTarget}}<span class="term">Escaped target <code>{{$item.EscapedTarget}}</code></span>{{end}}
+              <span class="action-label">{{.Action}}{{if $item.IsBranch}} Branch{{end}}</span>{{if $item.SubTarget}} <code class="subtarget"><bdi>{{$item.SubTarget}}</bdi></code>{{end}}{{if $item.Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+              {{if $item.EscapedTarget}}<span class="term">Escaped Target <code>{{$item.EscapedTarget}}</code></span>{{end}}
               {{if $item.DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
               {{if $item.Extension}}<span class="term">Extends existing grant</span>{{end}}
             </div>
@@ -346,13 +346,13 @@ const approvePageHTML = `
           </li>
           {{else}}
           <li class="repo-action-group">
-            <span class="action-label">{{.Action}}{{if .AllBranches}} branches{{end}}</span>
+            <span class="action-label">{{.Action}}{{if .AllBranches}} Branches{{end}}</span>
             <ul class="repo-targets">
               {{range .Items}}
               <li class="repo-target{{if not $.SharedLifetime}} has-aside{{end}}">
                 <div>
                   {{if .SubTarget}}<code class="subtarget"><bdi>{{.SubTarget}}</bdi></code>{{else}}<code class="subtarget"><bdi>{{$repo.Name}}</bdi></code>{{end}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
-                  {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+                  {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
                   {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
                   {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
                 </div>
@@ -432,7 +432,7 @@ const sessionsPageHTML = `
     {{if and .CanRevokeAll .Agents}}
     <form method="post" action="/revoke/all">
       {{template "csrf" .}}
-      <button class="button decline" type="submit">Revoke all</button>
+      <button class="button decline" type="submit">Revoke All</button>
     </form>
     {{end}}
   </div>
@@ -451,7 +451,7 @@ const sessionsPageHTML = `
         <form method="post" action="/revoke/identity">
           {{template "csrf" $}}
           <input type="hidden" name="principal_id" value="{{.PrincipalID}}">
-          <button class="button decline" type="submit" aria-label="End current access for {{.Identity.Name}}">End current access</button>
+          <button class="button decline" type="submit" aria-label="End Current Access for {{.Identity.Name}}">End Current Access</button>
         </form>
         {{end}}
       </div>
@@ -468,7 +468,7 @@ const sessionsPageHTML = `
     <div class="grant panel">
       <div class="grant-heading">
         <div>
-          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.ApprovedBy}}</bdi></code>{{end}}{{end}}</strong>
+          <strong>{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.ApprovedBy}}</bdi></code>{{end}}{{end}}</strong>
           <p class="term">{{date .ApprovedAt}} · {{if .LastUsedAt.IsZero}}Unused{{else}}Last used {{date .LastUsedAt}}{{end}}</p>
         </div>
         {{if or $.CanRevokeAll .OwnedByActor}}
@@ -492,11 +492,11 @@ const sessionsPageHTML = `
   {{with .Snapshot}}
   {{if or .Clients .Credentials .Secrets .Boxes}}
   <details class="inventory">
-    <summary>Configured resources ({{count (len .Clients) "client" "clients"}}, {{count (len .Credentials) "credential" "credentials"}}, {{count (len .Secrets) "secret" "secrets"}}, {{count (len .Boxes) "box" "boxes"}})</summary>
+    <summary>Configured Resources ({{count (len .Clients) "client" "clients"}}, {{count (len .Credentials) "credential" "credentials"}}, {{count (len .Secrets) "secret" "secrets"}}, {{count (len .Boxes) "box" "boxes"}})</summary>
     {{if .Clients}}
     <table>
       <caption>Clients</caption>
-      <thead><tr><th scope="col">Name</th><th scope="col">Bootstrap token SHA-256</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Bootstrap Token SHA-256</th></tr></thead>
       <tbody>{{range .Clients}}<tr><th scope="row">{{.Name}}</th><td><code>{{.TokenHash}}</code></td></tr>{{end}}</tbody>
     </table>
     {{end}}
@@ -536,7 +536,7 @@ const logPageHTML = `
 {{template "head" .}}
 {{template "bar" .}}
 <main class="wrap">
-  <div class="page-heading"><h1>{{.Title}}</h1><span class="muted">Newest first · UTC</span></div>
+  <div class="page-heading"><h1>{{.Title}}</h1><span class="muted">Newest First · UTC</span></div>
   {{if .Logs}}
   <ol class="card log">
     {{range .Logs}}
@@ -563,7 +563,7 @@ const errorPageHTML = `
 <main class="wrap review">
   <h1>{{.Title}}</h1>
   {{if .Message}}<p>{{.Message}}</p>{{end}}
-  {{if not .Actor}}<p><a href="/login">Sign in</a></p>{{end}}
+  {{if not .Actor}}<p><a href="/login">Sign In</a></p>{{end}}
 </main>
 </body>
 </html>

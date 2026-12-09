@@ -76,18 +76,18 @@ func (s *uiSession) actorLabel() string {
 }
 
 func (h *Handler) renderFormExpired(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	h.renderErrorWithTitle(w, r, sess, http.StatusForbidden, "Form expired", messageFormExpired)
+	h.renderErrorWithTitle(w, r, sess, http.StatusForbidden, "Form Expired", messageFormExpired)
 }
 
 func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, message string) {
-	title := "Action unavailable"
+	title := "Action Unavailable"
 	switch status {
 	case http.StatusForbidden:
-		title = "Access denied"
+		title = "Access Denied"
 	case http.StatusUnauthorized:
-		title = "Sign in required"
+		title = "Sign In Required"
 	case http.StatusNotFound:
-		title = "Page not found"
+		title = "Page Not Found"
 	}
 	h.renderErrorWithTitle(w, r, sess, status, title, message)
 }
@@ -113,7 +113,7 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(&body, data); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Gateway</title><h1>Page unavailable</h1><p>Reload the page to try again.</p></html>"))
+		_, _ = w.Write([]byte("<!doctype html><html lang=\"en\"><title>Gateway</title><h1>Page Unavailable</h1><p>Reload the page to try again.</p></html>"))
 		return
 	}
 	w.WriteHeader(status)
@@ -145,10 +145,10 @@ type lifetimeView struct {
 
 func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeView {
 	if label == "never" {
-		return lifetimeView{"No expiry", "danger", "Ends on revocation, restart, or loss of enrollment access."}
+		return lifetimeView{"No Expiry", "danger", "Ends on revocation, restart, or loss of enrollment access."}
 	}
 	if duration <= 0 {
-		return lifetimeView{Label: "Lifetime unavailable"}
+		return lifetimeView{Label: "Lifetime Unavailable"}
 	}
 	switch {
 	case duration%(24*time.Hour) == 0:
@@ -161,9 +161,9 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 		label = duration.String()
 	}
 	if refresh {
-		return lifetimeView{Label: label + " idle", Note: "Extends on use."}
+		return lifetimeView{Label: label + " Idle", Note: "Extends on use."}
 	}
-	return lifetimeView{Label: label + " fixed"}
+	return lifetimeView{Label: label + " Fixed"}
 }
 
 type permissionRow struct {
@@ -222,10 +222,10 @@ type permissionEntry struct {
 var repoPermissionActions = map[string]string{
 	"github:read":     "Read",
 	"github:write":    "Write",
-	"github:pr":       "Pull requests",
+	"github:pr":       "Pull Requests",
 	"github:comment":  "Comments",
 	"github:merge":    "Merge",
-	"github:ci-rerun": "Rerun workflows",
+	"github:ci-rerun": "Rerun Workflows",
 	"github:issue":    "Issues",
 }
 
@@ -237,24 +237,24 @@ func repoPermissionAction(permission, fallback string) string {
 }
 
 var permissionActions = map[string]string{
-	"github:read":               "GitHub read",
-	"github:write":              "GitHub write",
-	"github:pr":                 "GitHub pull requests",
-	"github:comment":            "GitHub comments",
-	"github:merge":              "GitHub merge",
-	"github:ci-rerun":           "GitHub rerun workflows",
-	"github:issue":              "GitHub issues",
-	"aws:assume":                "AWS role",
-	"hcloud:read":               "Hetzner Cloud read",
-	"hcloud:write":              "Hetzner Cloud write",
-	"hcloud:dangerous":          "Hetzner Cloud dangerous actions",
+	"github:read":               "GitHub Read",
+	"github:write":              "GitHub Write",
+	"github:pr":                 "GitHub Pull Requests",
+	"github:comment":            "GitHub Comments",
+	"github:merge":              "GitHub Merge",
+	"github:ci-rerun":           "GitHub Rerun Workflows",
+	"github:issue":              "GitHub Issues",
+	"aws:assume":                "AWS Role",
+	"hcloud:read":               "Hetzner Cloud Read",
+	"hcloud:write":              "Hetzner Cloud Write",
+	"hcloud:dangerous":          "Hetzner Cloud Dangerous Actions",
 	"hcloud:dns":                "Hetzner Cloud DNS",
-	"hetzner:storage:read":      "Hetzner Storage read",
-	"hetzner:storage:write":     "Hetzner Storage write",
-	"hetzner:storage:dangerous": "Hetzner Storage dangerous actions",
-	secretpolicy.PermTokenUse:   "API secret",
-	secretpolicy.PermTokenRaw:   "Raw secret",
-	"sign:commit":               "Sign commits",
+	"hetzner:storage:read":      "Hetzner Storage Read",
+	"hetzner:storage:write":     "Hetzner Storage Write",
+	"hetzner:storage:dangerous": "Hetzner Storage Dangerous Actions",
+	secretpolicy.PermTokenUse:   "API Secret",
+	secretpolicy.PermTokenRaw:   "Raw Secret",
+	"sign:commit":               "Sign Commits",
 }
 
 func permissionAction(permission string) string {
@@ -269,7 +269,7 @@ func permissionAction(permission string) string {
 		if err == nil && box != "" {
 			switch mode {
 			case "exec":
-				return "SSH exec as " + account
+				return "SSH Exec as " + account
 			default:
 				return "SSH as " + account
 			}
@@ -551,15 +551,15 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	var title string
 	switch data.View.State {
 	case credservice.RequestPending:
-		title = "Approve access"
+		title = "Approve Access"
 	case credservice.RequestApproved:
-		title = "Access approved"
+		title = "Access Approved"
 	case credservice.RequestDeclined:
-		title = "Request declined"
+		title = "Request Declined"
 	case credservice.RequestExpired:
-		title = "Request expired"
+		title = "Request Expired"
 	case credservice.RequestCanceled:
-		title = "Request canceled"
+		title = "Request Canceled"
 	default:
 		h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
 		return
@@ -615,7 +615,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 			for _, pair := range grant.ReviewPairs {
 				row, ok := reviewPermission(pair)
 				if !ok {
-					row.Action = "Permission details unavailable"
+					row.Action = "Permission Details Unavailable"
 				}
 				entry.Rows = append(entry.Rows, row)
 			}

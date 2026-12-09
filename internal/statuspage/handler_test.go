@@ -357,7 +357,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approve Access</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -369,7 +369,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("continue with bad Origin = %d, want 403", resp.StatusCode)
 	}
 	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", approval, ts.URL)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<h1>Access approved</h1>`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<h1>Access Approved</h1>`) {
 		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
 	}
 
@@ -548,7 +548,7 @@ func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated locked GET / = %d, want 200", resp.StatusCode)
 	}
-	for _, want := range []string{"Key groups (1 of 2 required)", "Group 1", "Ready", "Group 2", "Key missing", `<label for="passphrase">`, `<label for="age_key">`, `class="button primary full"`} {
+	for _, want := range []string{"Key Groups (1 of 2 Required)", "Group 1", "Ready", "Group 2", "Key Missing", `<label for="passphrase">`, `<label for="age_key">`, `class="button primary full"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("unlock page missing %q", want)
 		}
@@ -948,7 +948,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	respOkCont, _ := client.Do(reqOkCont)
 	okContBody, _ := io.ReadAll(respOkCont.Body)
 	respOkCont.Body.Close()
-	if respOkCont.StatusCode != http.StatusOK || !strings.Contains(string(okContBody), `<h1>Access approved</h1>`) {
+	if respOkCont.StatusCode != http.StatusOK || !strings.Contains(string(okContBody), `<h1>Access Approved</h1>`) {
 		t.Fatalf("allowed approver POST /continue = %d body=%s, want 200 approved", respOkCont.StatusCode, string(okContBody))
 	}
 	stOK, err := svc.ApprovePageView(context.Background(), okReq.RequestID)
@@ -1049,7 +1049,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 		}
 	}
 	// Non-pending events like ui_login_succeeded still appear in /log.
-	if !strings.Contains(logHTML, "UI sign-in succeeded") {
+	if !strings.Contains(logHTML, "UI Sign-In Succeeded") {
 		t.Errorf("browser /log missing expected ui_login_succeeded event:\n%s", logHTML)
 	}
 
@@ -1286,7 +1286,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	respApprove, _ := httpClient.Do(reqApprove)
 	approveBody, _ := io.ReadAll(respApprove.Body)
 	respApprove.Body.Close()
-	if respApprove.StatusCode != http.StatusOK || !strings.Contains(string(approveBody), `<h1>Access approved</h1>`) {
+	if respApprove.StatusCode != http.StatusOK || !strings.Contains(string(approveBody), `<h1>Access Approved</h1>`) {
 		t.Fatalf("group approver POST /continue = %d body=%s", respApprove.StatusCode, string(approveBody))
 	}
 	st, err := svc.ApprovePageView(context.Background(), readReq.RequestID)
@@ -1753,16 +1753,16 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	page := string(bodyBytes)
 
 	for _, want := range []string{
-		`class="pill">2d idle</span>`,
+		`class="pill">2d Idle</span>`,
 		"Extends on use.",
-		`class="pill">30d fixed</span>`,
-		`class="pill danger">No expiry</span>`,
+		`class="pill">30d Fixed</span>`,
+		`class="pill danger">No Expiry</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("approve page missing %s", want)
 		}
 	}
-	if strings.Contains(page, `class="pill warning">2d idle</span>`) {
+	if strings.Contains(page, `class="pill warning">2d Idle</span>`) {
 		t.Error("normal idle-refresh lifetime must not render with warning pill")
 	}
 	if strings.Count(page, "Extends on use.") != 1 {
@@ -1781,7 +1781,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	html, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"No expiry", "2d idle", `class="term-inline">Expires `} {
+	for _, want := range []string{"No Expiry", "2d Idle", `class="term-inline">Expires `} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("sessions page missing %s", want)
 		}
@@ -2365,7 +2365,7 @@ func TestRawRedemptionAuditPageShowsOnlyIDs(t *testing.T) {
 		"value", "private-raw-canary", "secret_name", "private-secret-name")
 	request := renderTestUI(t, &reviewRenderService{}, log)
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Raw secret redeemed", "identity-raw", "gr_raw"},
+		[]string{"Raw Secret Redeemed", "identity-raw", "gr_raw"},
 		[]string{"private-raw-canary", "private-secret-name", "secret_name"})
 }
 
