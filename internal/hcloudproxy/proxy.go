@@ -227,8 +227,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
-	parsedQuery, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
@@ -240,7 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
-	rawToken, reason := bearer.ExtractHeader(r, parsedQuery, bearer.HetznerPrefix)
+	rawToken, reason := bearer.ExtractAuthorizationBearer(r)
 	if reason != "" {
 		status := http.StatusForbidden
 		if reason == "missing_token" {
@@ -248,11 +247,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", reason, status)
 		http.Error(w, "token placement rejected", status)
-		return
-	}
-	if !bearer.CheckPlacement(r, "Authorization", "Bearer "+rawToken) {
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "token_misplaced", http.StatusForbidden)
-		http.Error(w, "token placement rejected", http.StatusForbidden)
 		return
 	}
 	authRes, err := h.auth.AuthorizeHetznerToken(r.Context(), rawToken, project)

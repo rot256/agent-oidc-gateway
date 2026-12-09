@@ -333,16 +333,9 @@ func TestIntegrationBearers(t *testing.T) {
 			t.Fatalf("forwarding response = %q, want upstream-ok", body)
 		}
 		f.request(t, f.plain, http.MethodGet, "/fwd/https/example.com/echo", b.Token, http.StatusForbidden)
-		f.request(t, f.plain, http.MethodGet, route+"/echo?leak="+b.Token, b.Token, http.StatusForbidden)
 		if logs := f.log.String(); strings.Contains(logs, b.Token) || strings.Contains(logs, testForwardSecret) {
-			t.Fatal("bearer or provider secret in audit before method-placement check")
+			t.Fatal("bearer or provider secret in audit")
 		}
-		calls := f.calls.Load()
-		f.request(t, f.plain, b.Token, route+"/echo", b.Token, http.StatusForbidden)
-		if f.calls.Load() != calls {
-			t.Fatal("credential in HTTP method reached the upstream")
-		}
-		afterMethodTest := len(f.log.String())
 
 		otherIP := f.gateway.agent(t, nil)
 		otherIP.Transport.(*http.Transport).DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}).DialContext
@@ -424,7 +417,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
 		f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		logs := f.log.String()
-		if strings.Contains(logs[afterMethodTest:], b.Token) || strings.Contains(logs, last.Token) || strings.Contains(logs, testForwardSecret) {
+		if strings.Contains(logs, b.Token) || strings.Contains(logs, last.Token) || strings.Contains(logs, testForwardSecret) {
 			t.Fatal("bearer or provider secret in audit")
 		}
 		for _, event := range []string{"bearer_issued", "bearer_deleted", "bearer_used", "bearer_peer_mismatch", b.ID} {
@@ -509,10 +502,6 @@ func TestIntegrationBearers(t *testing.T) {
 		base := forwardRoute(f.cf.Server.URL) + "/client/v4"
 		zone := base + "/zones/" + f.cf.ZoneID("example.com") + "/dns_records"
 		workers := base + "/accounts/" + cffake.AccountID + "/workers/scripts"
-		f.request(t, f.plain, http.MethodGet, zone+"?copied="+b.Token, b.Token, http.StatusForbidden)
-		if len(f.cf.Snapshot()) != 0 {
-			t.Fatal("misplaced forward bearer acquired a provider credential")
-		}
 		_, body := f.request(t, f.plain, http.MethodGet, zone+"?echo=gzip", b.Token, http.StatusOK)
 		if !strings.Contains(body, `"id":"rec1"`) || f.cf.GzipEchoes() != 1 {
 			t.Fatalf("Cloudflare gzip response did not pass through: %q (echoes=%d)", body, f.cf.GzipEchoes())

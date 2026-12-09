@@ -277,15 +277,15 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 	}
 	mu.Unlock()
 
-	// 1b. Token placed in query parameter instead of declared header is refused with 403.
+	// 1b. Request without bearer in headers (only in query) is refused with 401.
 	reqQuery, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?api_key="+tok, nil)
 	respQuery, err := gw.Client().Do(reqQuery)
 	if err != nil {
-		t.Fatalf("Do misplaced query token: %v", err)
+		t.Fatalf("Do query-only request: %v", err)
 	}
 	respQuery.Body.Close()
-	if respQuery.StatusCode != http.StatusForbidden {
-		t.Fatalf("query token status = %d, want 403", respQuery.StatusCode)
+	if respQuery.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("query-only status = %d, want 401", respQuery.StatusCode)
 	}
 
 	// 2. Redirect is returned as-is without following.

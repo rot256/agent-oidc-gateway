@@ -601,18 +601,6 @@ secrets:
 				upstreamHostPort, clusterTok, clusterTok,
 			),
 		},
-		{
-			name: "leaked in query string",
-			raw: fmt.Sprintf(
-				"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec?leak=%s HTTP/1.1\r\n"+
-					"Host: gateway.internal\r\n"+
-					"Authorization: Bearer %s\r\n"+
-					"Connection: Upgrade\r\n"+
-					"Upgrade: websocket\r\n"+
-					"\r\n",
-				upstreamHostPort, clusterTok, clusterTok,
-			),
-		},
 	}
 	hitsBefore = upstreamHits.Load()
 	for _, tc := range misplacedCases {

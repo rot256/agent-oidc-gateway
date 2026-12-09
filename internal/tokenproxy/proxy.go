@@ -204,8 +204,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
-	parsedQuery, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
@@ -222,7 +221,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
-	rawToken, reason := bearer.ExtractHeader(r, parsedQuery, bearer.ForwardPrefix)
+	rawToken, reason := bearer.ExtractForwardHeader(r)
 	if reason != "" {
 		status := http.StatusForbidden
 		if reason == "missing_token" {
@@ -289,8 +288,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, message, status)
 	}
 
-	// Verify the token is in the exact declared inject header and appears
-	// nowhere else in headers, path, or query string.
+	// Verify the token is in the exact declared inject header.
 	_, _, reason = substituteCredential(r, rawToken, authRes)
 	if reason != "" {
 		deny(reason, http.StatusForbidden, "token placement rejected")

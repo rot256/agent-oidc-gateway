@@ -94,8 +94,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 
-	// Match the prefix without ServeMux's cleaning redirects. The proxies
-	// validate the original escaped URL and reject misplaced credentials.
+	// Match the prefix without ServeMux's cleaning redirects so the proxies
+	// validate the original escaped URL.
 	w.Header().Set("Cache-Control", "no-store")
 	switch p := r.URL.Path; {
 	case strings.HasPrefix(p, "/fwd/"):

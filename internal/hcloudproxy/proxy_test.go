@@ -639,14 +639,6 @@ func TestUnknownRoutesDuplicateJSONAndProjectIsolation(t *testing.T) {
 	if len(h.api.requests()) != 0 {
 		t.Errorf("cross-project or wrong-kind token requests reached upstream")
 	}
-
-	// Token echoed in query is rejected.
-	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers?leak="+stagingTok, stagingTok, ""); rec.Code != http.StatusForbidden {
-		t.Errorf("token in query = %d, want 403", rec.Code)
-	}
-	if len(h.api.requests()) != 0 {
-		t.Errorf("leaked-token request reached upstream")
-	}
 }
 
 func TestRevocationMidRequest(t *testing.T) {

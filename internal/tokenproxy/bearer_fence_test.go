@@ -17,7 +17,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -37,27 +36,21 @@ func bearerRequest(origin string) *http.Request {
 	return r
 }
 
-func TestForwardingRejectsLeaksBeforeAuthorization(t *testing.T) {
+func TestForwardingRequiresTLSPeerAndHeaderBearer(t *testing.T) {
 	var authorizations int
 	auth := forwardingAuth(func(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 		authorizations++
 		return nil, credservice.ErrAccessDenied
 	})
 	proxy := NewHandler(auth, nil)
-	other := "gwh_" + strings.Repeat("b", 60)
 	for _, test := range []struct {
 		name string
 		edit func(*http.Request)
 		want int
 	}{
 		{"no TLS", func(r *http.Request) { r.TLS = nil }, http.StatusUnauthorized},
-		{"query only", func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "v=" + concToken(1) }, http.StatusForbidden},
-		{"path copy", func(r *http.Request) { r.URL.Path += "/" + concToken(1) }, http.StatusForbidden},
-		{"path other family", func(r *http.Request) { r.URL.Path += "/" + other }, http.StatusForbidden},
-		{"header other family", func(r *http.Request) { r.Header.Set("X-Extra", other) }, http.StatusForbidden},
-		{"query bootstrap credential", func(r *http.Request) { r.URL.RawQuery = "v=" + enrolled.Token }, http.StatusForbidden},
-		{"query other family", func(r *http.Request) { r.URL.RawQuery = "v=" + other }, http.StatusForbidden},
-		{"credential header name", func(r *http.Request) { r.Header.Set(concToken(2), "value") }, http.StatusForbidden},
+		{"query only", func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "v=" + concToken(1) }, http.StatusUnauthorized},
+		{"multiple forward tokens", func(r *http.Request) { r.Header.Set("X-Extra", concToken(2)) }, http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := bearerRequest("https://example.com")

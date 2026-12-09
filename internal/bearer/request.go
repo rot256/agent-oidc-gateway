@@ -6,9 +6,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/netip"
-	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -36,46 +33,58 @@ func ValidBootstrap(token string) bool {
 	return err == nil && n == len(raw)
 }
 
-func pattern(prefix string, length int) string {
-	return prefix + "[A-Za-z0-9_-]{" + strconv.Itoa(length-len(prefix)) + "}"
+func isTokenChar(c byte) bool {
+	return ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') || c == '-' || c == '_'
 }
 
-var credential = regexp.MustCompile(pattern(BootstrapPrefix, BootstrapLength) + "|" +
-	pattern(ForwardPrefix, ForwardLength) + "|" + pattern(HetznerPrefix, HetznerLength))
-
-func contains(s string) bool { return credential.MatchString(s) }
-
-// ExtractHeader rejects gateway credentials in the method, URL, and header names
-// before returning the sole candidate from header values. The caller still
-// has to check the exact header and value allowed for that candidate.
-func ExtractHeader(r *http.Request, query url.Values, prefix string) (token, reason string) {
-	if contains(r.Method) || contains(r.URL.Path) || contains(r.URL.RawPath) || contains(r.URL.RawQuery) {
-		return "", "token_leakage"
-	}
-	for key, values := range query {
-		if contains(key) {
-			return "", "token_leakage"
-		}
-		for _, v := range values {
-			if contains(v) {
-				return "", "token_leakage"
-			}
+func isTokenSuffix(s string) bool {
+	for i := range len(s) {
+		if !isTokenChar(s[i]) {
+			return false
 		}
 	}
+	return true
+}
+
+// ExtractAuthorizationBearer returns the bearer token from a single
+// "Authorization: Bearer <token>" header.
+func ExtractAuthorizationBearer(r *http.Request) (token, reason string) {
+	vals := r.Header["Authorization"]
+	if len(vals) == 0 {
+		return "", "missing_token"
+	}
+	if len(vals) != 1 {
+		return "", "token_misplaced"
+	}
+	tok, ok := strings.CutPrefix(vals[0], "Bearer ")
+	if !ok || tok == "" {
+		return "", "missing_token"
+	}
+	return tok, ""
+}
+
+// ExtractForwardHeader locates the sole forward bearer (ForwardPrefix) in
+// request header values so the forwarding proxy can look up the secret and
+// verify its configured injection header with CheckPlacement.
+func ExtractForwardHeader(r *http.Request) (token, reason string) {
 	count := 0
-	for key, values := range r.Header {
-		// net/http canonicalizes header names before exposing them.
-		if contains(strings.ToLower(key)) {
-			return "", "token_leakage"
-		}
+	for _, values := range r.Header {
 		for _, v := range values {
-			for _, candidate := range credential.FindAllString(v, 2) {
-				count++
-				if count > 1 {
-					return "", "multiple_tokens"
+			for rest := v; ; {
+				idx := strings.Index(rest, ForwardPrefix)
+				if idx < 0 {
+					break
 				}
-				if strings.HasPrefix(candidate, prefix) {
-					token = candidate
+				cand := rest[idx:]
+				if len(cand) >= ForwardLength && isTokenSuffix(cand[len(ForwardPrefix):ForwardLength]) {
+					count++
+					if count > 1 {
+						return "", "multiple_tokens"
+					}
+					token = cand[:ForwardLength]
+					rest = cand[ForwardLength:]
+				} else {
+					rest = cand[len(ForwardPrefix):]
 				}
 			}
 		}

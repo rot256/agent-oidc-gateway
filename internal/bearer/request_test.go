@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestDerivedBearerPlacement(t *testing.T) {
+func TestExtractForwardHeader(t *testing.T) {
 	token := ForwardPrefix + strings.Repeat("a", 43)
 	other := HetznerPrefix + strings.Repeat("b", 60)
 	const header = "X-Api-Key"
@@ -17,14 +17,16 @@ func TestDerivedBearerPlacement(t *testing.T) {
 		edit               func(http.Header)
 	}{
 		{"custom header", "/", "", nil},
-		{"encoded path", "/gw%64_" + token[4:], "token_leakage", nil},
-		{"different token in path", "/" + other, "token_leakage", nil},
-		{"decoded query", "/?v=gwh%5F" + other[4:], "token_leakage", nil},
-		{"query only", "/?v=" + token, "token_leakage", func(h http.Header) { h.Del(header) }},
+		{"ignores path and query", "/" + token + "?v=" + other, "", nil},
+		{"ignores header name", "/", "", func(h http.Header) { h.Set(other, "x") }},
+		{"ignores other family in header", "/", "", func(h http.Header) { h.Set("X-Copy", other) }},
+		{"query only is missing", "/?v=" + token, "missing_token", func(h http.Header) { h.Del(header) }},
 		{"wrong family", "/", "missing_token", func(h http.Header) { h.Set(header, other) }},
-		{"other family in header", "/", "multiple_tokens", func(h http.Header) { h.Set("X-Copy", other) }},
 		{"duplicate header", "/", "multiple_tokens", func(h http.Header) { h.Add(header, value) }},
-		{"header name", "/", "token_leakage", func(h http.Header) { h.Set(other, "x") }},
+		{"two forward tokens", "/", "multiple_tokens", func(h http.Header) { h.Set("X-Other", ForwardPrefix+strings.Repeat("c", 43)) }},
+		{"short token", "/", "missing_token", func(h http.Header) { h.Set(header, token[:len(token)-1]) }},
+		{"non-base64url plus", "/", "missing_token", func(h http.Header) { h.Set(header, token[:len(token)-1]+"+") }},
+		{"non-base64url equals", "/", "missing_token", func(h http.Header) { h.Set(header, token[:len(token)-1]+"=") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, test.path, nil)
@@ -32,16 +34,46 @@ func TestDerivedBearerPlacement(t *testing.T) {
 			if test.edit != nil {
 				test.edit(r.Header)
 			}
-			got, reason := ExtractHeader(r, r.URL.Query(), ForwardPrefix)
+			got, reason := ExtractForwardHeader(r)
 			if reason != test.reason || (reason == "" && got != token) {
-				t.Fatalf("ExtractHeader = %q, %q, want reason %q", got, reason, test.reason)
+				t.Fatalf("ExtractForwardHeader = %q, %q, want (%q, %q)", got, reason, token, test.reason)
 			}
 		})
 	}
-	for _, v := range []string{token[:len(token)-1], token[:len(token)-1] + "+", token[:len(token)-1] + "="} {
-		if contains(v) {
-			t.Errorf("matched invalid format %q", v)
-		}
+}
+
+func TestExtractAuthorizationBearer(t *testing.T) {
+	token := HetznerPrefix + strings.Repeat("b", 60)
+	for _, test := range []struct {
+		name   string
+		path   string
+		edit   func(http.Header)
+		want   string
+		reason string
+	}{
+		{"valid bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer "+token) }, token, ""},
+		{"ignores query and other headers", "/?v=" + token, func(h http.Header) {
+			h.Set("Authorization", "Bearer "+token)
+			h.Set("X-Extra", token)
+		}, token, ""},
+		{"missing header", "/?v=" + token, nil, "", "missing_token"},
+		{"wrong scheme", "/", func(h http.Header) { h.Set("Authorization", "Basic "+token) }, "", "missing_token"},
+		{"empty bearer", "/", func(h http.Header) { h.Set("Authorization", "Bearer ") }, "", "missing_token"},
+		{"duplicate header", "/", func(h http.Header) {
+			h.Add("Authorization", "Bearer "+token)
+			h.Add("Authorization", "Bearer "+token)
+		}, "", "token_misplaced"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, test.path, nil)
+			if test.edit != nil {
+				test.edit(r.Header)
+			}
+			got, reason := ExtractAuthorizationBearer(r)
+			if got != test.want || reason != test.reason {
+				t.Fatalf("ExtractAuthorizationBearer = (%q, %q), want (%q, %q)", got, reason, test.want, test.reason)
+			}
+		})
 	}
 }
 
