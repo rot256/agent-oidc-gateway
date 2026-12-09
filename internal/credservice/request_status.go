@@ -60,6 +60,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 
 	out := make([]RequestPairResult, len(rec.entries))
 	for i, entry := range rec.entries {
+		disposition := entry.kind.String()
 		outcome := entry.outcome
 		if outcome == "" {
 			outcome = "new"
@@ -69,6 +70,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			if entry.grantID != "" && s != nil {
 				if g := s.grants[entry.grantID]; g != nil && c.isGrantLiveLocked(g, now) {
 					res := c.liveGrantResultLocked(s, g, entry.spec.pair)
+					res.Disposition = disposition
 					res.Outcome = outcome
 					out[i] = res
 					continue
@@ -76,6 +78,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			}
 			res := pairResult(entry.spec)
 			res.RepoFullName, res.RepoID = entry.repoBinding.slug, entry.repoBinding.id
+			res.Disposition = disposition
 			res.Outcome = outcome
 			res.GrantID = entry.grantID
 			out[i] = res
@@ -88,6 +91,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			if pr != nil && pr.state == RequestApproved && ps.approvedGrantID != "" && s != nil {
 				if g := s.grants[ps.approvedGrantID]; g != nil && c.isGrantLiveLocked(g, now) {
 					res := c.liveGrantResultLocked(s, g, ps.pair)
+					res.Disposition = disposition
 					res.Outcome = outcome
 					out[i] = res
 					continue
@@ -101,6 +105,7 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 				}
 			}
 			res.RepoFullName, res.RepoID = b.slug, b.id
+			res.Disposition = disposition
 			res.Outcome = outcome
 			if pr != nil {
 				switch pr.state {

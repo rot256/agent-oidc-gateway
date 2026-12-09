@@ -1780,3 +1780,51 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 		}
 	})
 }
+
+func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := concConfig(t)
+		cfg.Secrets["auto-raw"] = secretpolicy.SecretConfig{Value: "val", Raw: true}
+		cfg.CredentialGroups["raw-auto"] = []string{"token:raw auto-raw"}
+		cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(5))}
+		m := newConcManager(t, cfg)
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		// Hold github:read concAutoRepo first so it is classified as "held" in the mixed add.
+		seed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+		if seed.Status != RequestApproved || len(seed.Pairs) != 1 || seed.Pairs[0].Disposition != "granted_now" {
+			t.Fatalf("seed add = %+v, want granted_now", seed)
+		}
+
+		// Mixed add with held + auto-granted + manual-pending pairs.
+		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"token:raw","target":"auto-raw","lifetime":"1h","refresh":false,"max_redemptions":1},{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		if mixed.Status != RequestPending || len(mixed.Pairs) != 3 {
+			t.Fatalf("mixed add = %+v", mixed)
+		}
+
+		// Approve the pending unit; after approval all three pairs have grant_ids,
+		// and disposition still identifies which pair was held, granted_now, or sent_for_approval.
+		approveRequest(t, m, mixed.RequestID)
+
+		view := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+mixed.RequestID, ""), http.StatusOK)
+		if view.Status != RequestApproved || len(view.Pairs) != 3 {
+			t.Fatalf("approved mixed view = %+v", view)
+		}
+		want := []struct {
+			perm, outcome, disposition string
+		}{
+			{"github:read", "held", "held"},
+			{"token:raw", "new", "granted_now"},
+			{"github:read", "new", "sent_for_approval"},
+		}
+		for i, w := range want {
+			got := view.Pairs[i]
+			if got.Permission != w.perm || got.Outcome != w.outcome || got.Disposition != w.disposition || got.GrantID == "" {
+				t.Fatalf("pair[%d] = %+v, want perm=%s outcome=%s disposition=%s with grant_id", i, got, w.perm, w.outcome, w.disposition)
+			}
+		}
+	})
+}

@@ -19,8 +19,9 @@ gw add token:raw=deploy-key --max-redemptions 2
 
 Every `gw add` creates its own immutable history record with its own
 `request_id` and a sequence number assigned once (never changed). That record
-stores exactly that add's pairs and, for each, its add-time outcome (`new`,
-`extension`, or `held`). Each identity has at most one pending request at a
+stores exactly that add's pairs and, for each, its add-time classification
+(`disposition`: `granted_now`, `held`, or `sent_for_approval`) alongside its
+add-time outcome (`new`, `extension`, or `held`). Each identity has at most one pending request at a
 time—the approval unit holding the set of manual pairs awaiting a human;
 processes sharing one enrollment share that pending request.
 

@@ -2368,3 +2368,41 @@ func TestCLIDisplayNamesAndLabelsStayDistinct(t *testing.T) {
 		seenTargets[out] = name
 	}
 }
+
+func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "mixed-disp")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "disp"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	// Mixed add: auto github:read + manual sign:commit.
+	code, addOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
+		"add", "github:read=example/auto-repo", "sign:commit")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("mixed gw add: code=%d err=%q out=%q", code, errOut, addOut)
+	}
+	reqID := extractField(t, addOut, "request_id: ")
+
+	// Approve the pending request.
+	if err := cg.approvePendingRequest(reqID); err != nil {
+		t.Fatalf("approvePendingRequest(%s): %v", reqID, err)
+	}
+
+	// gw status <id> must expose disposition=granted_now vs disposition=sent_for_approval alongside grant_id.
+	code, statusOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID)
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw status %s: code=%d err=%q out=%q", reqID, code, errOut, statusOut)
+	}
+	if !strings.Contains(statusOut, "new github:read example/auto-repo grant_id=") || !strings.Contains(statusOut, " disposition=granted_now ") {
+		t.Fatalf("gw status missing granted_now disposition:\n%s", statusOut)
+	}
+	if !strings.Contains(statusOut, "new sign:commit grant_id=") || !strings.Contains(statusOut, " disposition=sent_for_approval ") {
+		t.Fatalf("gw status missing sent_for_approval disposition:\n%s", statusOut)
+	}
+}

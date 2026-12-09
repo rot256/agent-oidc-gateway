@@ -77,6 +77,7 @@ type RequestPairResult struct {
 	AccessDuration       string     `json:"access_duration,omitempty"`
 	Refresh              bool       `json:"refresh"`
 	Scope                *[]string  `json:"scope,omitzero"`
+	Disposition          string     `json:"disposition,omitempty"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`

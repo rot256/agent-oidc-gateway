@@ -112,6 +112,9 @@ func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.Requ
 	} else if reqStatus == gwclient.RequestStatePending {
 		parts = append(parts, "pending")
 	}
+	if p.Disposition != "" {
+		parts = append(parts, "disposition="+gwclient.SanitizeDisplayText(p.Disposition))
+	}
 	return strings.Join(appendGrantTerms(parts, p), " ")
 }
 

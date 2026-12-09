@@ -103,6 +103,7 @@ type RequestPairResult struct {
 	AccessDuration       string     `json:"access_duration,omitempty"`
 	Refresh              bool       `json:"refresh"`
 	Scope                *[]string  `json:"scope,omitzero"`
+	Disposition          string     `json:"disposition,omitempty"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
@@ -674,6 +675,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.SourceIPs = sanitizeStringSlice(p.SourceIPs)
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
+	p.Disposition = SanitizeDisplayText(p.Disposition)
 	p.Outcome = SanitizeDisplayText(p.Outcome)
 	p.GrantID = SanitizeDisplayText(p.GrantID)
 	if p.Scope != nil {

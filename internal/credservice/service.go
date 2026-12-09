@@ -336,6 +336,19 @@ const (
 	pairEntryPending
 )
 
+func (k pairEntryKind) String() string {
+	switch k {
+	case pairEntryAuto:
+		return "granted_now"
+	case pairEntryHeld:
+		return "held"
+	case pairEntryPending:
+		return "sent_for_approval"
+	default:
+		return ""
+	}
+}
+
 type recordPairEntry struct {
 	kind        pairEntryKind
 	spec        pairWithSpec
