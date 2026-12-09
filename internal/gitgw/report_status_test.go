@@ -17,8 +17,6 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
@@ -777,27 +775,8 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("markers_are_unforgeable_by_literal_refs", func(t *testing.T) {
-		// 1. Redaction marker forgery: literal "[REDACTED]#<hash>" and
-		// "\[REDACTED]#<hash>" cannot match a genuine redacted ref "\[REDACTED]#<hash>".
-		secretRef := "refs/heads/agent/alice-00000000/ghp_" + strings.Repeat("a", 36)
-		redactedLogged := formatLoggedRef(secretRef)
-		hash := loggedRefHash(secretRef)
-		wantRedacted := `\[REDACTED]#` + hash
-		if redactedLogged != wantRedacted {
-			t.Fatalf("formatLoggedRef(secret) = %q, want %q", redactedLogged, wantRedacted)
-		}
-
-		forgedPlain := "[REDACTED]#" + hash
-		if got := formatLoggedRef(forgedPlain); got != forgedPlain || got == redactedLogged {
-			t.Fatalf("literal %q logged as %q (collides with redacted=%v)", forgedPlain, got, got == redactedLogged)
-		}
-		forgedBackslash := `\[REDACTED]#` + hash
-		if got := formatLoggedRef(forgedBackslash); got != `\\[REDACTED]#`+hash || got == redactedLogged {
-			t.Fatalf("literal %q logged as %q, want %q", forgedBackslash, got, `\\[REDACTED]#`+hash)
-		}
-
-		// 2. Truncation marker forgery: literal refs mimicking "...#<hash>" or
+	t.Run("truncation_markers_are_unforgeable_by_literal_refs", func(t *testing.T) {
+		// Truncation marker forgery: literal refs mimicking "...#<hash>" or
 		// "\...#<hash>" (even copying the exact prefix and hash of a truncated
 		// ref) cannot log identically to a truncated ref.
 		longRef := "refs/heads/agent/alice-00000000/" + strings.Repeat("x", 400)
@@ -825,8 +804,7 @@ func TestAuditLogBounds(t *testing.T) {
 			t.Fatalf("formatLoggedRef(%q) = %q, want %q", shortForgedTrunc, got, wantShortForged)
 		}
 
-		// Truncated reason marker "\..." and redacted reason marker "\[REDACTED]"
-		// are also unforgeable by literal upstream reasons.
+		// Truncated reason marker "\..." is also unforgeable by literal upstream reasons.
 		longReason := strings.Repeat("r", maxLoggedReasonLen+20)
 		truncReason := formatLoggedReason(longReason)
 		if !strings.HasSuffix(truncReason, `\...`) {
@@ -834,33 +812,6 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 		if got := formatLoggedReason(`short\...`); got != `short\\...` {
 			t.Fatalf("formatLoggedReason(literal) = %q, want %q", got, `short\\...`)
-		}
-		if got := formatLoggedReason("ghp_" + strings.Repeat("a", 36)); got != `\[REDACTED]` {
-			t.Fatalf("formatLoggedReason(secret) = %q, want %q", got, `\[REDACTED]`)
-		}
-		if got := formatLoggedReason("[REDACTED]"); got != "[REDACTED]" {
-			t.Fatalf("formatLoggedReason(literal plain) = %q, want %q", got, "[REDACTED]")
-		}
-		if got := formatLoggedReason(`\[REDACTED]`); got != `\\[REDACTED]` {
-			t.Fatalf("formatLoggedReason(literal backslash) = %q, want %q", got, `\\[REDACTED]`)
-		}
-
-		// Verify reportStatusParser + classifyPushOutcome cannot have literal
-		// "[REDACTED]" or "\[REDACTED]" unpack/ng reasons forge "\[REDACTED]".
-		forgedRef := "refs/heads/agent/alice-00000000/a"
-		forgedUpdates := []RefUpdate{{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: forgedRef}}
-		forgedRaw := testPktLine("unpack [REDACTED]\n") +
-			testPktLine(`ng `+forgedRef+` \[REDACTED]`+"\n") +
-			"0000"
-		fp := newReportStatusParser(pushCapabilities{ReportStatus: true}, 2)
-		_, _ = fp.Write([]byte(forgedRaw))
-		fsum := fp.Summary()
-		fout := classifyPushOutcome(false, 1, forgedUpdates, &fsum)
-		if fout.Unpack != "[REDACTED]" {
-			t.Fatalf("forged plain unpack = %q, want literal [REDACTED]", fout.Unpack)
-		}
-		if want := "ng " + forgedRef + ` \\[REDACTED]`; !slices.Equal(fout.RefStatus, []string{want}) {
-			t.Fatalf("forged backslash ng = %v, want [%q]", fout.RefStatus, want)
 		}
 	})
 
@@ -1421,221 +1372,5 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 		assertExactSet(t, "hostile refs", g.AllRefs, wantRefs)
 		assertExactSet(t, "hostile refused_refs", g.AllRefused, wantRefused)
-	})
-
-	t.Run("secret_refs_and_reasons_pass_auditlog_unchanged_within_json_bounds", func(t *testing.T) {
-		oidOld := zeroOID
-		oidNew := strings.Repeat("1", 40)
-		oidSuffix := ":" + shortOID(oidOld) + "->" + shortOID(oidNew)
-
-		// Reviewer cases:
-		// 1. PRIVATEKEY----- branch keeps OIDs and distinct branches differ.
-		pk1 := "refs/heads/agent/alice-00000000/PRIVATEKEY-----one"
-		pk2 := "refs/heads/agent/alice-00000000/PRIVATEKEY-----two"
-		// 2. Token-shaped refs ghp_<36>A vs ghp_<36>B are distinguishable.
-		ghpTokA := "ghp_" + strings.Repeat("A", 35) + "1"
-		ghpTokB := "ghp_" + strings.Repeat("B", 35) + "2"
-		ghpA := "refs/heads/agent/alice-00000000/" + ghpTokA
-		ghpB := "refs/heads/agent/alice-00000000/" + ghpTokB
-		// 3. Accidental-leak encodings (percent-encoded underscores, newline-split)
-		// are redacted whole (no trailing secret characters survive).
-		pat22 := "ABCDEFGHIJKLMNOPQRSTUV"
-		pat59 := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW"
-		pctPatBody := "refs/heads/agent/alice-00000000/github_pat_" + pat22 + "%5F" + pat59
-		pctPatPrefix := "refs/heads/agent/alice-00000000/github%5Fpat_" + pat22 + "_" + pat59
-		nlBody := "refs/heads/agent/alice-00000000/ghp_FIRSTPART1234567890\nSECONDPART1234567890"
-		nlPrefix := "refs/heads/agent/alice-00000000/gh\np_SPLITPREFIX1234567890123456789012345"
-		// 4. Secret-dense ref that previously expanded past maxLoggedRefLen under substring redaction.
-		denseGHP := "refs/heads/" + strings.Repeat(ghpTokA+"/", 10)
-
-		secretRefs := []string{
-			pk1, pk2, ghpA, ghpB,
-			pctPatBody, pctPatPrefix,
-			nlBody, nlPrefix,
-			denseGHP,
-		}
-		seenFormatted := make(map[string]string, len(secretRefs))
-		updates := make([]RefUpdate, 0, len(secretRefs)+2)
-		decisions := make([]pushRefDecision, 0, len(secretRefs)+1)
-		for _, raw := range secretRefs {
-			got := formatLoggedRef(raw)
-			want := `\[REDACTED]#` + loggedRefHash(raw)
-			if got != want {
-				t.Fatalf("formatLoggedRef(%q) = %q, want %q", raw, got, want)
-			}
-			if prev, dup := seenFormatted[got]; dup {
-				t.Fatalf("distinct secret refs %q and %q collided on %q", prev, raw, got)
-			}
-			seenFormatted[got] = raw
-			if logscrub.ContainsSecret(got) {
-				t.Fatalf("formatted ref still matches ContainsSecret: %q", got)
-			}
-			upd := formatLoggedRefUpdate(RefUpdate{OldOID: oidOld, NewOID: oidNew, Ref: raw})
-			if upd != want+oidSuffix {
-				t.Fatalf("formatLoggedRefUpdate(%q) = %q, want %q", raw, upd, want+oidSuffix)
-			}
-			updates = append(updates, RefUpdate{OldOID: oidOld, NewOID: oidNew, Ref: raw})
-			decisions = append(decisions, pushRefDecision{Ref: raw, Allowed: false, Reason: "disallowed_ref"})
-		}
-
-		// Also include a clean long ref (> 300 bytes) and a cross-boundary PEM
-		// status case (clean ref ending in PRIVATE + clean upstream reason KEY-----).
-		cleanLong := "refs/heads/agent/alice-00000000/" + strings.Repeat("z", 350)
-		crossRef := "refs/heads/agent/alice-00000000/PRIVATE"
-		updates = append(updates,
-			RefUpdate{OldOID: oidOld, NewOID: oidNew, Ref: cleanLong},
-			RefUpdate{OldOID: oidOld, NewOID: oidNew, Ref: crossRef},
-		)
-
-		// Upstream report-status with secret-bearing unpack reason (past byte 256),
-		// secret-bearing ng reason, and cross-boundary PRIVATE + KEY----- ng reason.
-		unpackTok := "ghp_UPSTREAMUNPACK0123456789012345678901"
-		rawStatus := testPktLine("unpack "+strings.Repeat("x", 300)+" "+unpackTok+"\n") +
-			testPktLine("ng "+ghpA+" denied because github_pat_"+pat22+"%5F"+pat59+"\n") +
-			testPktLine("ng "+crossRef+" KEY----- rejected by hook\n") +
-			testPktLine("ok "+pk1+"\n") +
-			testPktLine("ok "+cleanLong+"\n") +
-			"0000"
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, 10)
-		_, _ = p.Write([]byte(rawStatus))
-		sum := p.Summary()
-		out := classifyPushOutcome(false, 0, updates, &sum)
-
-		if out.Unpack != `\[REDACTED]` {
-			t.Fatalf("out.Unpack = %q, want \\[REDACTED]", out.Unpack)
-		}
-		wantCrossStatus := "ng " + crossRef + ` \[REDACTED]`
-		if !slices.Contains(out.RefStatus, wantCrossStatus) {
-			t.Fatalf("cross-boundary PEM status = %v, want entry %q", out.RefStatus, wantCrossStatus)
-		}
-		wantNGSecretStatus := `ng \[REDACTED]#` + loggedRefHash(ghpA) + ` \[REDACTED]`
-		if !slices.Contains(out.RefStatus, wantNGSecretStatus) {
-			t.Fatalf("secret ng status = %v, want entry %q", out.RefStatus, wantNGSecretStatus)
-		}
-
-		// Pass every composed slice and unpack scalar through auditlog and verify:
-		// (a) NO secret fragment appears in the emitted JSON line;
-		// (b) auditlog leaves EVERY composed element completely unchanged (no double redaction);
-		// (c) EVERY element's serialized JSON length obeys the stated bounds on the final JSON line.
-		formattedRefs := formatLoggedRefUpdates(updates)
-		formattedRefused := formatLoggedRefusedRefs(decisions)
-		var buf bytes.Buffer
-		al := auditlog.New(&buf, 10)
-		al.Warn("git_op",
-			"refs", formattedRefs,
-			"refused_refs", formattedRefused,
-			"ref_status", out.RefStatus,
-			"unpack", out.Unpack,
-		)
-
-		line := strings.TrimSpace(buf.String())
-		if strings.Contains(line, "\n") {
-			t.Fatalf("auditlog emitted multi-line JSON: %q", line)
-		}
-		for _, leaked := range []string{
-			"PRIVATEKEY", "KEY-----",
-			"ghp_", "github_pat_", "github%5Fpat_",
-			pat22, pat59,
-			"FIRSTPART", "SECONDPART1234567890", "SPLITPREFIX1234567890123456789012345",
-			"UPSTREAMUNPACK",
-		} {
-			if strings.Contains(line, leaked) {
-				t.Fatalf("secret fragment %q leaked in final JSON line:\n%s", leaked, line)
-			}
-		}
-
-		var rec struct {
-			Refs        []string `json:"refs"`
-			RefusedRefs []string `json:"refused_refs"`
-			RefStatus   []string `json:"ref_status"`
-			Unpack      string   `json:"unpack"`
-		}
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			t.Fatalf("unmarshal final JSON line: %v\n%s", err, line)
-		}
-		if !slices.Equal(rec.Refs, formattedRefs) {
-			t.Fatalf("auditlog modified refs (double redaction):\n  got:  %#v\n  want: %#v", rec.Refs, formattedRefs)
-		}
-		if !slices.Equal(rec.RefusedRefs, formattedRefused) {
-			t.Fatalf("auditlog modified refused_refs (double redaction):\n  got:  %#v\n  want: %#v", rec.RefusedRefs, formattedRefused)
-		}
-		if !slices.Equal(rec.RefStatus, out.RefStatus) {
-			t.Fatalf("auditlog modified ref_status (double redaction):\n  got:  %#v\n  want: %#v", rec.RefStatus, out.RefStatus)
-		}
-		if rec.Unpack != out.Unpack {
-			t.Fatalf("auditlog modified unpack: got %q, want %q", rec.Unpack, out.Unpack)
-		}
-
-		// Assert serialized JSON string bounds directly on the raw JSON elements of the final line.
-		var rawRec struct {
-			Refs        []json.RawMessage `json:"refs"`
-			RefusedRefs []json.RawMessage `json:"refused_refs"`
-			RefStatus   []json.RawMessage `json:"ref_status"`
-			Unpack      json.RawMessage   `json:"unpack"`
-		}
-		if err := json.Unmarshal([]byte(line), &rawRec); err != nil {
-			t.Fatalf("unmarshal raw JSON fields: %v", err)
-		}
-		const (
-			maxRefUpdateJSONLen = maxLoggedRefLen + len(":") + 12 + len("->") + 12
-			maxRefusedJSONLen   = maxLoggedRefLen + len(": ") + maxLoggedReasonLen
-			maxRefStatusJSONLen = len("ng ") + maxLoggedRefLen + len(" ") + maxLoggedReasonLen
-		)
-		for i, raw := range rawRec.Refs {
-			if bodyLen := len(raw) - 2; bodyLen > maxRefUpdateJSONLen {
-				t.Fatalf("final JSON refs[%d] body len = %d > %d: %s", i, bodyLen, maxRefUpdateJSONLen, raw)
-			}
-		}
-		for i, raw := range rawRec.RefusedRefs {
-			if bodyLen := len(raw) - 2; bodyLen > maxRefusedJSONLen {
-				t.Fatalf("final JSON refused_refs[%d] body len = %d > %d: %s", i, bodyLen, maxRefusedJSONLen, raw)
-			}
-		}
-		for i, raw := range rawRec.RefStatus {
-			if bodyLen := len(raw) - 2; bodyLen > maxRefStatusJSONLen {
-				t.Fatalf("final JSON ref_status[%d] body len = %d > %d: %s", i, bodyLen, maxRefStatusJSONLen, raw)
-			}
-		}
-		if bodyLen := len(rawRec.Unpack) - 2; bodyLen > maxLoggedReasonLen {
-			t.Fatalf("final JSON unpack body len = %d > %d: %s", bodyLen, maxLoggedReasonLen, rawRec.Unpack)
-		}
-	})
-
-	t.Run("secret_like_branch_name_keeps_oids_and_distinguishes_refs", func(t *testing.T) {
-		e := newConcEnv(t, "alice")
-		env := e.clientEnv("alice")
-		c1 := e.commit(e.mainOID, "secret-shaped branches")
-
-		refA := concRef("alice", "ghp_"+strings.Repeat("A", 35)+"1")
-		refB := concRef("alice", "ghp_"+strings.Repeat("B", 35)+"2")
-		refPK := concRef("alice", "PRIVATEKEY-----demo")
-		refBenign := concRef("alice", "highs_and_lows")
-		beforeLen := len(e.logBuf.String())
-		if out, err := concGit(e.local, env, "push", e.url(), c1+":"+refA, c1+":"+refB, c1+":"+refPK, c1+":"+refBenign); err != nil {
-			t.Fatalf("push failed: %v\n%s", err, out)
-		}
-		e.assertHandlersReturned()
-
-		rawLog := strings.TrimSpace(e.logBuf.String()[beforeLen:])
-		for _, secret := range []string{"ghp_", "PRIVATEKEY", "-----demo"} {
-			if strings.Contains(rawLog, secret) {
-				t.Fatalf("secret-shaped branch token %q leaked in audit log:\n%s", secret, rawLog)
-			}
-		}
-		rec := lastPushLog(t, rawLog)
-		wantRefs := []string{
-			`\[REDACTED]#` + loggedRefHash(refA) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-			`\[REDACTED]#` + loggedRefHash(refB) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-			`\[REDACTED]#` + loggedRefHash(refPK) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-			refBenign + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-		}
-		assertExactSet(t, "refs", rec.Refs, wantRefs)
-		wantStatuses := []string{
-			`ok \[REDACTED]#` + loggedRefHash(refA),
-			`ok \[REDACTED]#` + loggedRefHash(refB),
-			`ok \[REDACTED]#` + loggedRefHash(refPK),
-			"ok " + refBenign,
-		}
-		assertExactSet(t, "ref_status", rec.RefStatus, wantStatuses)
 	})
 }

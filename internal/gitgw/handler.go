@@ -153,6 +153,7 @@ func parseUpstream(key, addr string, pins []string) (ssh.Signer, []ssh.PublicKey
 	if strings.TrimSpace(key) == "" {
 		return nil, nil, nil, "", errors.New("gitgw: upstream SSH private key is required")
 	}
+	// Parse the upstream SSH private key in memory; never log the key or error text that might contain it.
 	signer, err := ssh.ParsePrivateKey([]byte(key))
 	if err != nil {
 		return nil, nil, nil, "", errors.New("gitgw: invalid upstream SSH private key")
