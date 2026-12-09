@@ -817,15 +817,21 @@ clients:
 		t.Fatal(err)
 	}
 	gwIdentCfg := filepath.Join(homeDir, "gw-ident.gitconfig")
-	if err := os.WriteFile(gwIdentCfg, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n"), 0o600); err != nil {
+	if err := os.WriteFile(gwIdentCfg, []byte(
+		"[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gwSignCfg := filepath.Join(homeDir, "gw-sign.gitconfig")
-	if err := os.WriteFile(gwSignCfg, []byte("[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(gwSignCfg, []byte(
+		"[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mismatchSignCfg := filepath.Join(homeDir, "mismatch-sign.gitconfig")
-	if err := os.WriteFile(mismatchSignCfg, []byte("[user]\n\tname = Local Dev\n\temail = local@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(mismatchSignCfg, []byte(
+		"[user]\n\tname = Local Dev\n\temail = local@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -957,10 +963,17 @@ clients:
 		t.Fatalf("unsigned commit identity altered with grant:\n%s", raw)
 	}
 
-	// commit.gpgSign=true with no user.signingKey signs via defaultKeyCommand
-	// (`key::gw:gateway`), keeps user's identity unchanged, and writes nothing
-	// into .git/config.
-	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via defaultKeyCommand")
+	// Without opt-in, gw git does not inject gpg.format, gpg.ssh.defaultKeyCommand,
+	// user.signingKey, user.name, user.email, or commit.gpgSign.
+	for _, key := range []string{"gpg.format", "gpg.ssh.defaultKeyCommand", "user.signingKey", "commit.gpgSign"} {
+		if got := runCommand(t, repoDir, localIdentEnv, gwBin, "git", "config", "--get", key); got.code == 0 {
+			t.Fatalf("gw git unexpectedly injected %s=%q", key, got.out)
+		}
+	}
+
+	// commit.gpgSign=true with user.signingKey=gw:gateway signs via the gateway,
+	// keeps user's identity unchanged, and writes nothing into .git/config.
+	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via gw:gateway")
 	if res.code != 0 {
 		t.Fatalf("signed gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
@@ -974,7 +987,7 @@ clients:
 		}
 	}
 
-	// commit.gpgSign=false + -S signs via defaultKeyCommand.
+	// commit.gpgSign=false + -S signs with user.signingKey=gw:gateway.
 	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S")
 	if res.code != 0 {
 		t.Fatalf("gw git commit -S failed: code=%d out=%q err=%q", res.code, res.out, res.err)
@@ -996,14 +1009,14 @@ clients:
 		}
 	}
 
-	// gw caps displays both the real signing_public_key and the gw:gateway config line.
+	// gw caps displays both the real signing_public_key and the opt-in config line.
 	capsRes := runCommand(t, wsDir, baseEnv, gwBin, "caps")
 	if capsRes.code != 0 {
 		t.Fatalf("gw caps failed: code=%d err=%q", capsRes.code, capsRes.err)
 	}
 	for _, want := range []string{
 		"signing_public_key: " + signKey.pubAuth,
-		"git_signing_config: git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
+		"git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
 	} {
 		if !strings.Contains(capsRes.out, want) {
 			t.Fatalf("gw caps output missing %q:\n%s", want, capsRes.out)
@@ -1107,32 +1120,57 @@ clients:
 		verifyCommitWithSSHKeygen(t, repoDir, agentAllowed, "agent@example.com")
 	})
 
-	// User's own gpg.ssh.defaultKeyCommand, gpg.ssh.program, and gpg.format=openpgp
-	// are preserved with ZERO gateway calls.
+	// User's own gpg.ssh.program (in repo-local config, via `git -C <repo>` from
+	// another cwd, and via `git -c`), gpg.ssh.defaultKeyCommand, and
+	// gpg.format=openpgp/x509 are preserved with ZERO gateway calls.
 	t.Run("user-signing-config-preserved", func(t *testing.T) {
 		logsBefore := proc2.logs.String()
 
-		// Custom gpg.ssh.program (e.g. op-ssh-sign) receives personal signing requests.
-		customLog := filepath.Join(t.TempDir(), "custom-prog.log")
-		customProg := filepath.Join(t.TempDir(), "op-ssh-sign")
-		if err := os.WriteFile(customProg, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+customLog+"'\nexec ssh-keygen \"$@\"\n"), 0o700); err != nil {
+		// Repo-local gpg.ssh.program (e.g. op-ssh-sign) receives personal signing
+		// requests both from inside the repo and via `git -C <repo>` from another cwd.
+		progDir := t.TempDir()
+		localLog := filepath.Join(progDir, "repo-local-prog.log")
+		localProg := filepath.Join(progDir, "op-ssh-sign")
+		if err := os.WriteFile(localProg, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+localLog+"'\nexec ssh-keygen \"$@\"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		customProgCfg := filepath.Join(homeDir, "custom-prog.gitconfig")
-		if err := os.WriteFile(customProgCfg, []byte(
-			"[user]\n\tname = Local Dev\n\temail = local@example.com\n\tsigningKey = "+personalKeyPath+"\n"+
-				"[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = "+customProg+"\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if r := runCommand(t, repoDir, makeEnv(customProgCfg), gwBin, "git", "commit", "--allow-empty", "-m", "custom gpg.ssh.program"); r.code != 0 {
-			t.Fatalf("custom gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
-		}
-		if data, err := os.ReadFile(customLog); err != nil || !strings.Contains(string(data), "-Y sign -n git -f "+personalKeyPath) {
-			t.Fatalf("custom gpg.ssh.program not invoked: err=%v data=%q", err, data)
-		}
-		verifyCommitWithSSHKeygen(t, repoDir, personalAllowed, "local@example.com")
+		localProgRepo := filepath.Join(root, "local-prog-repo")
+		mustIntegrationGit(t, root, nil, "init", "-b", "main", localProgRepo)
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "user.name", "Local Dev")
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "user.email", "local@example.com")
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "user.signingKey", personalKeyPath)
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "gpg.format", "ssh")
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "gpg.ssh.program", localProg)
+		mustIntegrationGit(t, localProgRepo, nil, "config", "--local", "commit.gpgSign", "true")
 
-		// User gpg.ssh.defaultKeyCommand is preserved.
+		gwDirEnv := append(makeEnv("/dev/null"), "GW_DIR="+filepath.Join(wsDir, ".gw"))
+		if r := runCommand(t, localProgRepo, gwDirEnv, gwBin, "git", "commit", "--allow-empty", "-m", "repo-local gpg.ssh.program"); r.code != 0 {
+			t.Fatalf("repo-local gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
+		}
+		// Run from wsDir (another cwd) via `git -C <repo>`.
+		if r := runCommand(t, wsDir, gwDirEnv, gwBin, "git", "-C", localProgRepo, "commit", "--allow-empty", "-m", "repo-local gpg.ssh.program via -C"); r.code != 0 {
+			t.Fatalf("git -C repo-local gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
+		}
+		if data, err := os.ReadFile(localLog); err != nil || strings.Count(string(data), "-Y sign -n git -f "+personalKeyPath) != 2 {
+			t.Fatalf("repo-local gpg.ssh.program expected 2 sign calls (cwd + -C): err=%v data=%q", err, data)
+		}
+		verifyCommitWithSSHKeygen(t, localProgRepo, personalAllowed, "local@example.com")
+
+		// Custom gpg.ssh.program via `git -c` is also used.
+		dashCLog := filepath.Join(progDir, "dash-c-prog.log")
+		dashCProg := filepath.Join(progDir, "dash-c-ssh-sign")
+		if err := os.WriteFile(dashCProg, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+dashCLog+"'\nexec ssh-keygen \"$@\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCommand(t, wsDir, gwDirEnv, gwBin, "git", "-C", localProgRepo, "-c", "gpg.ssh.program="+dashCProg, "commit", "--allow-empty", "-m", "dash-c gpg.ssh.program"); r.code != 0 {
+			t.Fatalf("-c gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
+		}
+		if data, err := os.ReadFile(dashCLog); err != nil || !strings.Contains(string(data), "-Y sign -n git -f "+personalKeyPath) {
+			t.Fatalf("-c gpg.ssh.program not invoked: err=%v data=%q", err, data)
+		}
+		verifyCommitWithSSHKeygen(t, localProgRepo, personalAllowed, "local@example.com")
+
+		// User gpg.ssh.defaultKeyCommand with gpg.format=ssh works unchanged.
 		dkcKey := makeSSHKeyPair(t)
 		dkcSock := startIntegrationSSHAgentWithKey(t, dkcKey.privPEM)
 		dkcAllowed := filepath.Join(t.TempDir(), "dkc_allowed")
@@ -1144,7 +1182,7 @@ clients:
 		dkcCfg := filepath.Join(homeDir, "dkc.gitconfig")
 		if err := os.WriteFile(dkcCfg, []byte(
 			"[user]\n\tname = DKC Dev\n\temail = dkc@example.com\n"+
-				"[gpg \"ssh\"]\n\tdefaultKeyCommand = "+dkcScript+"\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+				"[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tdefaultKeyCommand = "+dkcScript+"\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if r := runCommand(t, repoDir, append(makeEnv(dkcCfg), "SSH_AUTH_SOCK="+dkcSock), gwBin, "git", "commit", "--allow-empty", "-m", "user defaultKeyCommand"); r.code != 0 {
@@ -1152,13 +1190,15 @@ clients:
 		}
 		verifyCommitWithSSHKeygen(t, repoDir, dkcAllowed, "dkc@example.com")
 
-		// User gpg.format=openpgp stays openpgp.
-		openpgpCfg := filepath.Join(homeDir, "openpgp.gitconfig")
-		if err := os.WriteFile(openpgpCfg, []byte("[gpg]\n\tformat = openpgp\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if r := runCommand(t, repoDir, makeEnv(openpgpCfg), gwBin, "git", "config", "--get", "gpg.format"); r.code != 0 || strings.TrimSpace(r.out) != "openpgp" {
-			t.Fatalf("gpg.format=openpgp overridden: code=%d out=%q err=%q", r.code, r.out, r.err)
+		// User gpg.format=openpgp and gpg.format=x509 are unaffected (no gpg.format injected).
+		for _, fmtVal := range []string{"openpgp", "x509"} {
+			fmtCfg := filepath.Join(homeDir, fmtVal+".gitconfig")
+			if err := os.WriteFile(fmtCfg, []byte("[gpg]\n\tformat = "+fmtVal+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if r := runCommand(t, repoDir, makeEnv(fmtCfg), gwBin, "git", "config", "--get", "gpg.format"); r.code != 0 || strings.TrimSpace(r.out) != fmtVal {
+				t.Fatalf("gpg.format=%s overridden: code=%d out=%q err=%q", fmtVal, r.code, r.out, r.err)
+			}
 		}
 
 		if delta := proc2.logs.String()[len(logsBefore):]; strings.Contains(delta, "/gw/v1/") {
@@ -1225,6 +1265,8 @@ clients:
 	}{
 		{baseEnv, []string{"git", "status", "--short"}},
 		{baseEnv, []string{"git", "diff"}},
+		{baseEnv, []string{"git", "log", "-n", "1", "--oneline"}},
+		{localIdentEnv, []string{"git", "commit", "--allow-empty", "-m", "unsigned while unreachable"}},
 		{personalSignEnv, []string{"git", "commit", "--allow-empty", "-m", "personal while unreachable"}},
 	} {
 		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
