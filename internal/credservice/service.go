@@ -1641,7 +1641,6 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 
 	sessions := make([]SessionView, 0, len(c.sessionsByID)+len(c.ownTokens))
 	seenPrincipals := make(map[string]struct{}, len(c.sessionsByID))
-	var defaultBranchRepos map[string]repoBinding
 	for _, s := range c.sessionsByID {
 		seenPrincipals[s.principal.ID()] = struct{}{}
 		tokenCount := 0
@@ -1670,12 +1669,6 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 					key := repoSlug(pair)
 					binding := g.repoBindings[key]
 					flags := computeGitHubWriteFlags(pair, s.principal.Name(), "")
-					if flags.outsideAgentPrefix && binding.slug != "" {
-						if defaultBranchRepos == nil {
-							defaultBranchRepos = make(map[string]repoBinding)
-						}
-						defaultBranchRepos[key] = binding
-					}
 					awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
@@ -1713,27 +1706,9 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 			IdleFor:          max(0, now.Sub(b.lastUsedAt)),
 		})
 	}
-	cfg, reload, resolver := c.cfg, c.reloadStatus, c.repoResolver
+	cfg, reload := c.cfg, c.reloadStatus
 	auditDropped, auditWriteErrors := c.audit.stats()
 	c.unlock()
-
-	if len(defaultBranchRepos) > 0 && resolver != nil {
-		defaultBranches := c.resolveDefaultBranches(ctx, defaultBranchRepos, resolver)
-		for i := range sessions {
-			for j := range sessions[i].Grants {
-				for k := range sessions[i].Grants[j].ReviewPairs {
-					pv := &sessions[i].Grants[j].ReviewPairs[k]
-					if !pv.OutsideAgentPrefix {
-						continue
-					}
-					if def := defaultBranches[repoSlug(pv.Pair)]; def != "" && pv.Pair.Target.Kind == grants.TargetRepoBranch && githubpolicy.MatchRefPattern(pv.Pair.Target.Branch, def) {
-						pv.DefaultBranch = true
-						pv.DefaultBranchName = def
-					}
-				}
-			}
-		}
-	}
 
 	slices.SortFunc(sessions, func(a, b SessionView) int {
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {

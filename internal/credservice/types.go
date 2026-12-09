@@ -277,27 +277,28 @@ type IdentityView struct {
 }
 
 type ApprovePairView struct {
-	CloudflareResource   string
-	RepoFullName         string
-	RepoID               int64
-	Pair                 grants.Pair
-	AccessDuration       time.Duration
-	Lifetime             string
-	Refresh              bool
-	AWSIPLocked          bool
-	AWSSourceIPs         []string
-	AWSSourceIP          string
-	Scope                []grants.Pair
-	Extension            bool
-	RawDeliverable       bool
-	MaxRedemptions       int // Zero is unlimited for token:raw.
-	RemainingRedemptions *int
-	OutsideAgentPrefix   bool
-	DefaultBranch        bool
-	DefaultBranchName    string
-	BranchOwner          string
-	AllowDelete          bool
-	AllowUpdate          bool
+	CloudflareResource     string
+	RepoFullName           string
+	RepoID                 int64
+	Pair                   grants.Pair
+	AccessDuration         time.Duration
+	Lifetime               string
+	Refresh                bool
+	AWSIPLocked            bool
+	AWSSourceIPs           []string
+	AWSSourceIP            string
+	Scope                  []grants.Pair
+	Extension              bool
+	RawDeliverable         bool
+	MaxRedemptions         int // Zero is unlimited for token:raw.
+	RemainingRedemptions   *int
+	OutsideAgentPrefix     bool
+	DefaultBranch          bool
+	DefaultBranchName      string
+	BranchOwner            string
+	AllowDelete            bool
+	AllowUpdate            bool
+	DefaultBranchUnchecked bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

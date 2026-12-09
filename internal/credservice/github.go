@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -91,24 +92,44 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string) 
 	return flags
 }
 
-func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) map[string]string {
+const defaultBranchLookupTimeout = 3 * time.Second
+
+type defaultBranchResult struct {
+	branch string
+	failed bool
+}
+
+func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) map[string]defaultBranchResult {
 	if len(bindings) == 0 || resolver == nil {
 		return nil
 	}
-	defaults := make(map[string]string, len(bindings))
+	lookupCtx, cancel := context.WithTimeout(ctx, defaultBranchLookupTimeout)
+	defer cancel()
+
+	results := make(map[string]defaultBranchResult, len(bindings))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for key, b := range bindings {
 		if b.slug == "" {
 			continue
 		}
-		resolved, err := c.resolveRepo(ctx, b.slug, resolver)
-		if err != nil || (b.id > 0 && resolved.ID != b.id) {
-			continue
-		}
-		if resolved.DefaultBranch != "" {
-			defaults[key] = resolved.DefaultBranch
-		}
+		wg.Add(1)
+		go func(key string, b repoBinding) {
+			defer wg.Done()
+			resolved, err := c.resolveRepo(lookupCtx, b.slug, resolver)
+			var res defaultBranchResult
+			if err != nil || (b.id > 0 && resolved.ID != b.id) {
+				res.failed = true
+			} else {
+				res.branch = resolved.DefaultBranch
+			}
+			mu.Lock()
+			results[key] = res
+			mu.Unlock()
+		}(key, b)
 	}
-	return defaults
+	wg.Wait()
+	return results
 }
 
 func repoSlug(pair grants.Pair) string {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -355,21 +356,121 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
 
-	// StatusSnapshot looks up the live default branch instead of reading a pinned copy from the grant.
+	// StatusSnapshot must not perform GitHub default-branch lookups and never
+	// sets DefaultBranch on granted pairs.
 	snapMain, err := mgr.StatusSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("StatusSnapshot(main): %v", err)
 	}
-	if !snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch {
-		t.Fatal("StatusSnapshot with default=main did not mark main grant as DefaultBranch")
+	if snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch || snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranchUnchecked {
+		t.Fatalf("StatusSnapshot unexpectedly set default-branch flags: %+v", snapMain.Sessions[0].Grants[0].ReviewPairs[0])
 	}
-	defaultBranch.Store("develop")
-	snapDevelop, err := mgr.StatusSnapshot(ctx)
+}
+
+func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+
+	var failSecond atomic.Bool
+	var blockInLookup atomic.Bool
+	var lookups atomic.Int32
+	allStarted := make(chan struct{})
+	var inFlight atomic.Int32
+	releaseParallel := make(chan struct{})
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoIdentityResolver(func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		lookups.Add(1)
+		if blockInLookup.Load() {
+			if inFlight.Add(1) == 2 {
+				close(allStarted)
+			}
+			select {
+			case <-releaseParallel:
+			case <-ctx.Done():
+				return githubpolicy.RepoIdentity{}, ctx.Err()
+			}
+		}
+		if slug == "acme/beta" && failSecond.Load() {
+			return githubpolicy.RepoIdentity{}, errors.New("upstream unavailable")
+		}
+		return githubpolicy.RepoIdentity{
+			ID:            githubrepo.ID(slug),
+			DefaultBranch: "main",
+		}, nil
+	}))
 	if err != nil {
-		t.Fatalf("StatusSnapshot(develop): %v", err)
+		t.Fatal(err)
 	}
-	if snapDevelop.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch {
-		t.Fatal("StatusSnapshot kept stale DefaultBranch=true after repo default branch changed")
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs: []PairInput{
+			{Permission: "github:write", Target: "acme/alpha@main"},
+			{Permission: "github:write", Target: "acme/beta@main"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess: %v", err)
+	}
+
+	// Verify lookups run in parallel: both repos must enter the resolver concurrently
+	// before either returns.
+	blockInLookup.Store(true)
+	failSecond.Store(true)
+	done := make(chan struct{})
+	var view *ApprovePageView
+	var viewErr error
+	go func() {
+		defer close(done)
+		view, viewErr = mgr.ApprovePageView(ctx, req.RequestID)
+	}()
+	select {
+	case <-allStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseParallel)
+		t.Fatal("ApprovePageView did not run default-branch lookups in parallel")
+	}
+	close(releaseParallel)
+	<-done
+	if viewErr != nil {
+		t.Fatalf("ApprovePageView: %v", viewErr)
+	}
+	byTarget := make(map[string]ApprovePairView, len(view.PairViews))
+	for _, pv := range view.PairViews {
+		byTarget[pv.Pair.Target.String()] = pv
+	}
+	if !byTarget["acme/alpha@main"].DefaultBranch || byTarget["acme/alpha@main"].DefaultBranchUnchecked {
+		t.Fatalf("acme/alpha@main flags = %+v, want DefaultBranch=true, Unchecked=false", byTarget["acme/alpha@main"])
+	}
+	if byTarget["acme/beta@main"].DefaultBranch || !byTarget["acme/beta@main"].DefaultBranchUnchecked {
+		t.Fatalf("acme/beta@main flags = %+v, want DefaultBranch=false, Unchecked=true", byTarget["acme/beta@main"])
+	}
+
+	// Once GitHub recovers, approving with the unchecked terms must fail with
+	// ErrApprovalTermsChanged because acme/beta@main is actually the default branch.
+	blockInLookup.Store(false)
+	failSecond.Store(false)
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("ApproveRequest with unchecked terms after recovery = %v, want ErrApprovalTermsChanged", err)
+	}
+
+	// Approve with refreshed terms, then verify StatusSnapshot makes zero resolver calls.
+	refreshed, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("refreshed ApprovePageView: %v", err)
+	}
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, refreshed.Terms), req.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
+	}
+	beforeSnap := lookups.Load()
+	if _, err := mgr.StatusSnapshot(ctx); err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	if lookups.Load() != beforeSnap {
+		t.Fatalf("StatusSnapshot made %d GitHub repo lookups, want 0", lookups.Load()-beforeSnap)
 	}
 }
 

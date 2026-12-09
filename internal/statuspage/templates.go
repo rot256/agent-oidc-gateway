@@ -241,7 +241,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       {{range .Row.Rights}}<span class="right-badge {{.Class}}">{{.Label}}</span>{{end}}
       {{if and .Row.DefaultBranch (not .Row.DefaultBranchPattern)}}<span class="pill danger">Dangerous: Default Branch</span>{{else if .Row.Dangerous}}<span class="pill danger">Dangerous</span>{{end}}
     </div>
-    {{if and .Row.DefaultBranch .Row.DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .Row.DefaultBranchName}} (<code>{{.Row.DefaultBranchName}}</code>){{end}}.</span>{{end}}
+    {{if and .Row.DefaultBranch .Row.DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .Row.DefaultBranchName}} (<code>{{.Row.DefaultBranchName}}</code>){{end}}.</span>{{else if and (not .Row.DefaultBranch) .Row.DefaultBranchUnchecked}}<span class="term warning-text">Default branch: couldn't check</span>{{end}}
     {{if .Row.BranchOwner}}<span class="term danger-text">Branch belongs to agent <code><bdi>{{.Row.BranchOwner}}</bdi></code>.</span>{{end}}
     {{if .Row.AllowDelete}}<span class="term danger-text">{{if .Row.IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
     {{if .Row.AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}
@@ -255,7 +255,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-{{if .DefaultBranch}}{{if .DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .DefaultBranchName}} (<code>{{.DefaultBranchName}}</code>){{end}}.</span>{{else}}<span class="term danger-text">Default branch of this repository.</span>{{end}}{{end}}
+{{if .DefaultBranch}}{{if .DefaultBranchPattern}}<span class="term danger-text">Pattern can match the default branch{{if .DefaultBranchName}} (<code>{{.DefaultBranchName}}</code>){{end}}.</span>{{else}}<span class="term danger-text">Default branch of this repository.</span>{{end}}{{else if .DefaultBranchUnchecked}}<span class="term warning-text">Default branch: couldn't check</span>{{end}}
 {{if .BranchOwner}}<span class="term danger-text">Branch belongs to agent <code><bdi>{{.BranchOwner}}</bdi></code>.</span>{{end}}
 {{if .AllowDelete}}<span class="term danger-text">{{if .IsTag}}Allows deleting matching tags.{{else}}Allows deleting matching branches.{{end}}</span>{{end}}
 {{if .AllowUpdate}}<span class="term danger-text">Allows overwriting existing tags.</span>{{end}}

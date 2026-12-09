@@ -251,7 +251,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
 	resolver := c.repoResolver
 
-	var defaultBranches map[string]string
+	var defaultBranches map[string]defaultBranchResult
 	if len(needed) > 0 && resolver != nil {
 		c.unlock()
 		defaultBranches = c.resolveDefaultBranches(ctx, needed, resolver)
@@ -316,25 +316,36 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 		pairViews = append(pairViews, pv)
 	}
 
+	var defaultBranchNames map[string]string
+	if len(defaultBranches) > 0 {
+		defaultBranchNames = make(map[string]string, len(defaultBranches))
+		for key, res := range defaultBranches {
+			if !res.failed && res.branch != "" {
+				defaultBranchNames[key] = res.branch
+			}
+		}
+	}
 	for i := range pairViews {
 		key := repoSlug(pairViews[i].Pair)
 		b := pr.repoBindings[key]
 		if b.id > 0 || b.slug != "" {
 			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
 		}
-		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, defaultBranches[key])
+		res := defaultBranches[key]
+		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, res.branch)
 		pairViews[i].OutsideAgentPrefix = flags.outsideAgentPrefix
 		pairViews[i].DefaultBranch = flags.defaultBranch
 		pairViews[i].DefaultBranchName = flags.defaultBranchName
 		pairViews[i].BranchOwner = flags.branchOwner
 		pairViews[i].AllowDelete = flags.allowDelete
 		pairViews[i].AllowUpdate = flags.allowUpdate
+		pairViews[i].DefaultBranchUnchecked = flags.outsideAgentPrefix && res.failed
 	}
 
 	return &ApprovePageView{
 		Identity:             identity,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranchNames),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,

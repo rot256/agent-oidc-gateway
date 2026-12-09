@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -646,7 +647,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
 		expectPage(t, page, http.StatusOK, approveWant, approveAbsent)
 
-		// Approve and verify the sessions page renders the same warnings.
+		// Approve and verify the sessions page renders Dangerous without any default-branch note.
 		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
 		if err != nil {
 			t.Fatal(err)
@@ -663,40 +664,77 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 	})
 	withoutDefault := credservice.WithGitHubRepoResolver(githubrepo.Resolve)
 
-	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
+	t.Run("default branch shows Dangerous pill and default branch note on approval only", func(t *testing.T) {
 		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`}
+		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
-			approveWant, nil, approveWant, nil)
+			approveWant,
+			[]string{`Default branch: couldn't check`},
+			sessionsWant,
+			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`},
+		)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
-		absent := []string{`Default branch of this repository.`, `Default Branch`}
+		absent := []string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
 			want, absent, want, absent)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
-		absent := []string{`Default branch of this repository.`, `Default Branch`}
+		absent := []string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`}
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
 			want, absent, want, absent)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`}
-		absent := []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`}
+		absent := []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `Default branch: couldn't check`, `class="right-badge right-write"`}
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
 			want, absent, want, absent)
 	})
 	t.Run("bare write shows explicit @*, Dangerous pill, and default branch warning", func(t *testing.T) {
 		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`}
+		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch.`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			approveWant, nil, approveWant, nil)
+			approveWant, nil, sessionsWant, nil)
 	})
 	t.Run("bare write without known default branch still flags default branch", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch.`}
 		run(t, withoutDefault, func(string) string { return "acme/widgets" },
 			want, nil, want, nil)
 	})
+	t.Run("failed default branch lookup shows unchecked note on approval page", func(t *testing.T) {
+		var failLookup atomic.Bool
+		opt := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+			if failLookup.Load() {
+				return githubpolicy.RepoIdentity{}, errors.New("github timeout")
+			}
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: "main"}, nil
+		})
+		cfg := testStatusConfig()
+		cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
+		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(&bytes.Buffer{}, 50), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Close()
 
+		identity := newUIIdentity(t, svc)
+		req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: identity,
+			Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@main"}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess: %v", err)
+		}
+		failLookup.Store(true)
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
+		expectPage(t, page, http.StatusOK,
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Default branch: couldn't check`},
+			[]string{`Default branch of this repository.`, `Default Branch`},
+		)
+	})
 }
 
 func TestApproveRoutesRejectOldAndMalformedIDs(t *testing.T) {
