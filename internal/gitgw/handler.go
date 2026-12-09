@@ -726,10 +726,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"grant", auth.GrantID,
 			"repo", repoSlug,
 			"direction", DirectionPush,
-			"refs", formatRefUpdates(updates),
+		}
+		fields = appendRefUpdateAuditFields(fields, updates, decisions)
+		fields = append(fields,
 			"result", outcome,
 			"exit_status", int(exitCode),
-		}
+		)
 		if reason != "" {
 			fields = append(fields, "reason", reason)
 		}
@@ -874,18 +876,26 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		"grant", pushAuth.GrantID,
 		"repo", repoSlug,
 		"direction", DirectionPush,
-		"refs", formatRefUpdates(parsedPush.Updates),
+	}
+	fields = appendRefUpdateAuditFields(fields, parsedPush.Updates, nil)
+	fields = append(fields,
 		"result", outcome.Result,
 		"exit_status", int(exitCode),
-	}
+	)
 	if outcome.Reason != "" {
 		fields = append(fields, "reason", outcome.Reason)
 	}
 	if outcome.Unpack != "" {
 		fields = append(fields, "unpack", outcome.Unpack)
 	}
+	if outcome.RefStatusOKCount > 0 || len(outcome.RefStatus) > 0 {
+		fields = append(fields, "ref_status_ok_count", outcome.RefStatusOKCount)
+	}
 	if len(outcome.RefStatus) > 0 {
 		fields = append(fields, "ref_status", outcome.RefStatus)
+	}
+	if outcome.RefStatusTruncated > 0 {
+		fields = append(fields, "ref_status_truncated", outcome.RefStatusTruncated)
 	}
 	if outcome.Result == "ok" {
 		h.logInfo(req.Client, "git_op", fields...)
@@ -1039,17 +1049,6 @@ func gitPushAuthFailure(
 		return "denied", "branch_prefix_mismatch", denyAllUpdates(updates, "branch_prefix_mismatch", msg), msg, false
 	}
 	return "", "", nil, "", true
-}
-
-func formatRefUpdates(updates []RefUpdate) []string {
-	if len(updates) == 0 {
-		return nil
-	}
-	out := make([]string, len(updates))
-	for i, u := range updates {
-		out[i] = u.LogString()
-	}
-	return out
 }
 
 func replySSHRequest(req *ssh.Request, ok bool) {

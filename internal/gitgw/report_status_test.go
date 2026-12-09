@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
@@ -334,15 +336,21 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 }
 
 type gitOpLogRecord struct {
-	Level      string   `json:"level"`
-	Msg        string   `json:"msg"`
-	Direction  string   `json:"direction"`
-	Result     string   `json:"result"`
-	Reason     string   `json:"reason"`
-	ExitStatus int      `json:"exit_status"`
-	Unpack     string   `json:"unpack"`
-	Refs       []string `json:"refs"`
-	RefStatus  []string `json:"ref_status"`
+	Level                string   `json:"level"`
+	Msg                  string   `json:"msg"`
+	Direction            string   `json:"direction"`
+	Result               string   `json:"result"`
+	Reason               string   `json:"reason"`
+	ExitStatus           int      `json:"exit_status"`
+	Unpack               string   `json:"unpack"`
+	RefCount             int      `json:"ref_count"`
+	Refs                 []string `json:"refs"`
+	RefsTruncated        int      `json:"refs_truncated"`
+	RefusedRefs          []string `json:"refused_refs"`
+	RefusedRefsTruncated int      `json:"refused_refs_truncated"`
+	RefStatusOKCount     int      `json:"ref_status_ok_count"`
+	RefStatus            []string `json:"ref_status"`
+	RefStatusTruncated   int      `json:"ref_status_truncated"`
 }
 
 func parseGitOpLogs(t testing.TB, raw string) []gitOpLogRecord {
@@ -476,6 +484,214 @@ func TestRelayAuditLogUpstreamRejection(t *testing.T) {
 		rec := lastPushLog(t, e.logBuf.String())
 		if rec.Result != "unreported" || rec.ExitStatus != 0 || rec.Level != "WARN" {
 			t.Fatalf("audit log = %+v, want result=unreported exit_status=0 level=WARN", rec)
+		}
+	})
+}
+
+func TestAuditLogBounds(t *testing.T) {
+	t.Run("truncate_utf8_boundary", func(t *testing.T) {
+		in := strings.Repeat("é", 200) // 400 bytes
+		got := truncateLogString(in, 20)
+		if len(got) > 20 || !strings.HasSuffix(got, "...") || !utf8.ValidString(got) {
+			t.Fatalf("truncateLogString = %q (len=%d valid=%v)", got, len(got), utf8.ValidString(got))
+		}
+	})
+
+	t.Run("ref_status_prioritizes_ng_and_bounds_entries", func(t *testing.T) {
+		const total = 100
+		updates := make([]RefUpdate, total)
+		refs := make([]refPushStatus, total)
+		oid := strings.Repeat("a", 40)
+		for i := range total {
+			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/b-%03d", i)
+			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
+			if i >= total-2 {
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
+			} else {
+				refs[i] = refPushStatus{Ref: ref, OK: true}
+			}
+		}
+		sum := reportStatusSummary{
+			UnpackSeen: true,
+			UnpackOK:   true,
+			Refs:       refs,
+			Complete:   true,
+		}
+		out := classifyPushOutcome(false, 0, updates, &sum)
+		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if out.RefStatusOKCount != total-2 {
+			t.Fatalf("RefStatusOKCount = %d, want %d", out.RefStatusOKCount, total-2)
+		}
+		if len(out.RefStatus) != maxLoggedRefs {
+			t.Fatalf("len(RefStatus) = %d, want %d", len(out.RefStatus), maxLoggedRefs)
+		}
+		if out.RefStatusTruncated != total-maxLoggedRefs {
+			t.Fatalf("RefStatusTruncated = %d, want %d", out.RefStatusTruncated, total-maxLoggedRefs)
+		}
+		for _, idx := range []int{total - 2, total - 1} {
+			want := "ng " + updates[idx].Ref + " hook declined"
+			if !slices.Contains(out.RefStatus, want) {
+				t.Fatalf("RefStatus missing tail ng %q: %v", want, out.RefStatus)
+			}
+		}
+	})
+
+	t.Run("ref_status_caps_many_ng_entries", func(t *testing.T) {
+		const total = 40
+		updates := make([]RefUpdate, total)
+		refs := make([]refPushStatus, total)
+		oid := strings.Repeat("b", 40)
+		for i := range total {
+			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/ng-%03d", i)
+			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
+			if i < 10 {
+				refs[i] = refPushStatus{Ref: ref, OK: true}
+			} else {
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "denied"}
+			}
+		}
+		sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Refs: refs, Complete: true}
+		out := classifyPushOutcome(false, 0, updates, &sum)
+		if out.RefStatusOKCount != 10 || len(out.RefStatus) != maxLoggedRefs || out.RefStatusTruncated != total-maxLoggedRefs {
+			t.Fatalf("outcome = %+v", out)
+		}
+		for _, entry := range out.RefStatus {
+			if !strings.HasPrefix(entry, "ng ") {
+				t.Fatalf("expected all %d entries to be ng when 30 ng exist, got %q", maxLoggedRefs, entry)
+			}
+		}
+	})
+}
+
+func TestRelayAuditLogBoundedEntries(t *testing.T) {
+	t.Run("many_forwarded_refs_relayed_fully_and_logged_bounded", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		env := e.clientEnv("alice")
+
+		const total = 35
+		c1 := e.commit(e.mainOID, "many refs commit")
+		refNG1 := concRef("alice", fmt.Sprintf("bulk-%02d", total-2))
+		refNG2 := concRef("alice", fmt.Sprintf("bulk-%02d", total-1))
+
+		updateHook := "#!/bin/sh\nif [ \"$1\" = \"" + refNG1 + "\" ] || [ \"$1\" = \"" + refNG2 + "\" ]; then\n  exit 1\nfi\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(e.upRepo, "hooks", "update"), []byte(updateHook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		args := []string{"push", e.url()}
+		for i := range total {
+			args = append(args, c1+":"+concRef("alice", fmt.Sprintf("bulk-%02d", i)))
+		}
+		out, err := concGit(e.local, env, args...)
+		if err == nil {
+			t.Fatalf("expected partial upstream rejection, got:\n%s", out)
+		}
+		e.assertHandlersReturned()
+
+		// All 33 non-hook-rejected refs must have been relayed upstream.
+		upRefs := refsOf(t, e.upRepo)
+		for i := range total - 2 {
+			ref := concRef("alice", fmt.Sprintf("bulk-%02d", i))
+			if upRefs[ref] != c1 {
+				t.Fatalf("expected %s to land upstream, got %q", ref, upRefs[ref])
+			}
+		}
+
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "rejected_upstream" || rec.Reason != "ref_rejected" {
+			t.Fatalf("log = %+v", rec)
+		}
+		if rec.RefCount != total || len(rec.Refs) != maxLoggedRefs || rec.RefsTruncated != total-maxLoggedRefs {
+			t.Fatalf("refs fields = count:%d len:%d trunc:%d", rec.RefCount, len(rec.Refs), rec.RefsTruncated)
+		}
+		if rec.RefStatusOKCount != total-2 || len(rec.RefStatus) != maxLoggedRefs || rec.RefStatusTruncated != total-maxLoggedRefs {
+			t.Fatalf("ref_status fields = ok:%d len:%d trunc:%d", rec.RefStatusOKCount, len(rec.RefStatus), rec.RefStatusTruncated)
+		}
+		for _, ngRef := range []string{refNG1, refNG2} {
+			found := false
+			for _, rs := range rec.RefStatus {
+				if strings.HasPrefix(rs, "ng "+ngRef+" ") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("ref_status %v missing ng entry for %s", rec.RefStatus, ngRef)
+			}
+		}
+	})
+
+	t.Run("many_gateway_refused_refs_logged_bounded", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "many refused")
+		const total = 35
+
+		// Case 1: 34 allowed branches + 1 refused tag at the end -> refused_refs includes the tail tag.
+		var cmdTail bytes.Buffer
+		for i := range total - 1 {
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, concRef("alice", fmt.Sprintf("ok-%02d", i)))
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			cmdTail.WriteString(testPktLine(line + "\n"))
+		}
+		cmdTail.WriteString(testPktLine(fmt.Sprintf("%s %s refs/tags/v-tail\n", zeroOID, c1)))
+		cmdTail.WriteString("0000")
+
+		res := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, cmdTail.Bytes())
+		if res.exitCode != 0 || !strings.Contains(res.stdout, "ng refs/tags/v-tail") {
+			t.Fatalf("tail refusal res = %+v", res)
+		}
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.RefCount != total || len(rec.Refs) != maxLoggedRefs || rec.RefsTruncated != total-maxLoggedRefs {
+			t.Fatalf("tail refusal refs = count:%d len:%d trunc:%d", rec.RefCount, len(rec.Refs), rec.RefsTruncated)
+		}
+		if !slices.Equal(rec.RefusedRefs, []string{"refs/tags/v-tail: tag_denied"}) || rec.RefusedRefsTruncated != 0 {
+			t.Fatalf("tail refusal refused_refs = %v trunc=%d", rec.RefusedRefs, rec.RefusedRefsTruncated)
+		}
+
+		// Case 2: all 35 refs are refused tags -> refused_refs capped at maxLoggedRefs.
+		var cmdAll bytes.Buffer
+		for i := range total {
+			line := fmt.Sprintf("%s %s refs/tags/v-%02d", zeroOID, c1, i)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			cmdAll.WriteString(testPktLine(line + "\n"))
+		}
+		cmdAll.WriteString("0000")
+
+		_ = runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, cmdAll.Bytes())
+		recAll := lastPushLog(t, e.logBuf.String())
+		if recAll.RefCount != total || len(recAll.Refs) != maxLoggedRefs || recAll.RefsTruncated != total-maxLoggedRefs {
+			t.Fatalf("all refused refs = count:%d len:%d trunc:%d", recAll.RefCount, len(recAll.Refs), recAll.RefsTruncated)
+		}
+		if len(recAll.RefusedRefs) != maxLoggedRefs || recAll.RefusedRefsTruncated != total-maxLoggedRefs {
+			t.Fatalf("all refused refused_refs len=%d trunc=%d", len(recAll.RefusedRefs), recAll.RefusedRefsTruncated)
+		}
+
+		// Case 3: single huge invalid ref name (20 KiB) -> audit JSON line stays compact.
+		hugeRef := "refs/heads/" + strings.Repeat("x", 20*1024)
+		hugeCmd := testPktLine(zeroOID+" "+c1+" "+hugeRef+"\x00report-status\n") + "0000"
+		beforeLen := len(e.logBuf.String())
+		_ = runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, []byte(hugeCmd))
+		newLine := strings.TrimSpace(e.logBuf.String()[beforeLen:])
+		if len(newLine) > 4096 {
+			t.Fatalf("huge ref produced oversized audit log line: %d bytes", len(newLine))
+		}
+		recHuge := lastPushLog(t, newLine)
+		if recHuge.RefCount != 1 || len(recHuge.RefusedRefs) != 1 || !strings.Contains(recHuge.RefusedRefs[0], "...") {
+			t.Fatalf("huge ref audit record = %+v", recHuge)
 		}
 	})
 }
