@@ -1263,6 +1263,7 @@ var uiExcludedLogEvents = map[string]string{
 	"git_op_refs":                           "continuation chunks for multi-ref git pushes (git_op already appears on /log)",
 	"github_invalid_default_branch":         "upstream repository metadata validation diagnostic",
 	"gw_control_request":                    "per-request enrollment/check access log",
+	"hcloud_proxy_stream_aborted":           "low-level proxy stream lifecycle diagnostic",
 	"request_cancelled":                     "pending-request discovery channel (§5.2)",
 	"request_created":                       "pending-request discovery channel (§5.2)",
 	"request_declined":                      "pending-request discovery channel (§5.2)",
