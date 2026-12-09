@@ -94,7 +94,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
-		wantRefs := []string{"ok " + refA, "ng " + refB + " non-fast-forward"}
+		wantRefs := []string{"ok " + refA, "ng " + refB + " non_fast_forward"}
 		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" || out.Unpack != "ok" || !slices.Equal(out.RefStatus, wantRefs) {
 			t.Fatalf("outcome = %+v", out)
 		}
@@ -186,10 +186,10 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "index-pack abnormal exit" {
+		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "failed" {
 			t.Fatalf("outcome = %+v", out)
 		}
-		if !slices.Equal(out.RefStatus, []string{"ng " + refA + " unpacker error"}) {
+		if !slices.Equal(out.RefStatus, []string{"ng " + refA + " unpacker_error"}) {
 			t.Fatalf("ref_status = %v", out.RefStatus)
 		}
 	})
@@ -200,11 +200,60 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 1, updatesOne, &sum)
-		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "missing necessary objects" {
+		if out.Result != "rejected_upstream" || out.Reason != "unpack_failed" || out.Unpack != "failed" {
 			t.Fatalf("outcome = %+v", out)
 		}
 		if len(out.RefStatus) != 0 {
 			t.Fatalf("expected no ref_status on unpack-only failure, got %v", out.RefStatus)
+		}
+	})
+
+	t.Run("upstream_reason_enum_never_logs_raw_text", func(t *testing.T) {
+		cases := []struct {
+			raw  string
+			want UpstreamRefRejection
+		}{
+			{raw: "non-fast-forward", want: RefRejectNonFastForward},
+			{raw: "fetch first", want: RefRejectStaleInfo},
+			{raw: "stale info", want: RefRejectStaleInfo},
+			{raw: "pre-receive hook declined", want: RefRejectHookDeclined},
+			{raw: "hook declined", want: RefRejectHookDeclined},
+			{raw: "protected branch hook declined", want: RefRejectProtectedBranch},
+			{raw: "GH006: Protected branch update failed for refs/heads/main.", want: RefRejectProtectedBranch},
+			{raw: "GH013: Repository rule violations found for refs/heads/main.", want: RefRejectProtectedBranch},
+			{raw: "failed to update ref", want: RefRejectFailedToUpdateRef},
+			{raw: "failed to lock", want: RefRejectFailedToUpdateRef},
+			{raw: "unpacker error", want: RefRejectUnpackerError},
+			{raw: "atomic push failed", want: RefRejectAtomicFailed},
+			{raw: "missing necessary objects", want: RefRejectMissingObjects},
+			{raw: "deletion prohibited", want: RefRejectDeletionProhibited},
+			{raw: "branch is currently checked out", want: RefRejectBranchCheckedOut},
+			{raw: "funny refname", want: RefRejectInvalidRef},
+			{raw: "permission denied", want: RefRejectPermissionDenied},
+			{raw: "custom hook output containing secret=ghp_supersecret123", want: RefRejectOther},
+			{raw: "", want: RefRejectOther},
+		}
+		for _, tc := range cases {
+			if got := classifyUpstreamRefReason(tc.raw); got != tc.want {
+				t.Errorf("classifyUpstreamRefReason(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		}
+
+		raw := testPktLine("unpack failed with token=ghp_secret123\n") +
+			testPktLine("ng "+refA+" custom hook token=ghp_secret456\n") +
+			"0000"
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesOne))
+		_, _ = p.Write([]byte(raw))
+		sum := p.Summary()
+		out := classifyPushOutcome(false, 0, updatesOne, &sum)
+		if out.Unpack != "failed" {
+			t.Fatalf("Unpack = %q, want failed", out.Unpack)
+		}
+		if !slices.Equal(out.RefStatus, []string{"ng " + refA + " other"}) {
+			t.Fatalf("RefStatus = %v, want [ng %s other]", out.RefStatus, refA)
+		}
+		if strings.Contains(out.Unpack, "ghp_") || strings.Contains(out.RefStatus[0], "ghp_") {
+			t.Fatalf("raw upstream text leaked into outcome: %+v", out)
 		}
 	})
 
@@ -564,7 +613,7 @@ func TestRelayAuditLogUpstreamRejection(t *testing.T) {
 		}
 		foundNG := false
 		for _, rs := range ngRec.RefStatus {
-			if strings.HasPrefix(rs, "ng "+refNG+" ") && strings.Contains(rs, "hook declined") {
+			if rs == "ng "+refNG+" hook_declined" {
 				foundNG = true
 			}
 		}
@@ -679,7 +728,7 @@ func TestAuditLogBounds(t *testing.T) {
 			UnpackOK:   true,
 			Refs: []refPushStatus{
 				{Ref: ref1, OK: true},
-				{Ref: ref2, OK: false, Reason: "hook declined"},
+				{Ref: ref2, OK: false, Reason: RefRejectHookDeclined},
 			},
 			Complete: true,
 		}
@@ -687,7 +736,7 @@ func TestAuditLogBounds(t *testing.T) {
 			{OldOID: zeroOID, NewOID: oid, Ref: ref1},
 			{OldOID: zeroOID, NewOID: oid, Ref: ref2},
 		}, &sum)
-		if !slices.Equal(out.RefStatus, []string{"ok " + got1, "ng " + got2 + " hook declined"}) {
+		if !slices.Equal(out.RefStatus, []string{"ok " + got1, "ng " + got2 + " hook_declined"}) {
 			t.Fatalf("ref_status = %v, want distinct hashed refs", out.RefStatus)
 		}
 
@@ -759,7 +808,8 @@ func TestAuditLogBounds(t *testing.T) {
 			t.Fatalf("control byte not escaped cleanly: %q", fa)
 		}
 
-		// Upstream report-status reasons with control bytes must not double-escape.
+		// Upstream report-status reasons with control bytes map to fixed enum values,
+		// never echoing upstream free text or raw control bytes.
 		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, 1)
 		raw := testPktLine("unpack \x01"+strings.Repeat("x", 400)+"\n") +
 			testPktLine("ng refs/heads/a \x02bad\n") +
@@ -767,11 +817,11 @@ func TestAuditLogBounds(t *testing.T) {
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, []RefUpdate{{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: "refs/heads/a"}}, &sum)
-		if !strings.HasPrefix(out.Unpack, `\x01`) || strings.HasPrefix(out.Unpack, `\\x01`) {
-			t.Fatalf("unpack reason escaping wrong (possible double-escape): %q", out.Unpack)
+		if out.Unpack != "failed" {
+			t.Fatalf("unpack = %q, want failed", out.Unpack)
 		}
-		if len(out.RefStatus) != 1 || out.RefStatus[0] != `ng refs/heads/a \x02bad` {
-			t.Fatalf("ref_status = %v, want single-escaped reason", out.RefStatus)
+		if len(out.RefStatus) != 1 || out.RefStatus[0] != "ng refs/heads/a other" {
+			t.Fatalf("ref_status = %v, want fixed other reason", out.RefStatus)
 		}
 	})
 
@@ -824,7 +874,7 @@ func TestAuditLogBounds(t *testing.T) {
 			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/exact-%02d", i)
 			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
 			if i == total-1 {
-				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: RefRejectHookDeclined}
 			} else {
 				refs[i] = refPushStatus{Ref: ref, OK: true}
 			}
@@ -834,7 +884,7 @@ func TestAuditLogBounds(t *testing.T) {
 		if len(out.RefStatus) != total || out.RefStatusOKCount != total-1 {
 			t.Fatalf("outcome = %+v", out)
 		}
-		wantLast := "ng " + updates[total-1].Ref + " hook declined"
+		wantLast := "ng " + updates[total-1].Ref + " hook_declined"
 		if out.RefStatus[total-1] != wantLast {
 			t.Fatalf("exact-boundary ref_status should preserve wire order: last=%q want %q", out.RefStatus[total-1], wantLast)
 		}
@@ -849,7 +899,7 @@ func TestAuditLogBounds(t *testing.T) {
 			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/b-%03d", i)
 			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
 			if i >= total-2 {
-				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: RefRejectHookDeclined}
 			} else {
 				refs[i] = refPushStatus{Ref: ref, OK: true}
 			}
@@ -872,7 +922,7 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 		firstChunk := auditChunkSlice(out.RefStatus, 0)
 		for _, idx := range []int{total - 2, total - 1} {
-			want := "ng " + updates[idx].Ref + " hook declined"
+			want := "ng " + updates[idx].Ref + " hook_declined"
 			if !slices.Contains(firstChunk, want) {
 				t.Fatalf("first RefStatus chunk missing tail ng %q: %v", want, firstChunk)
 			}
@@ -882,7 +932,7 @@ func TestAuditLogBounds(t *testing.T) {
 			wantAll = append(wantAll, "ok "+updates[i].Ref)
 		}
 		for _, idx := range []int{total - 2, total - 1} {
-			wantAll = append(wantAll, "ng "+updates[idx].Ref+" hook declined")
+			wantAll = append(wantAll, "ng "+updates[idx].Ref+" hook_declined")
 		}
 		assertExactSet(t, "ref_status", out.RefStatus, wantAll)
 	})
@@ -898,7 +948,7 @@ func TestAuditLogBounds(t *testing.T) {
 			if i < 10 {
 				refs[i] = refPushStatus{Ref: ref, OK: true}
 			} else {
-				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "denied"}
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: RefRejectPermissionDenied}
 			}
 		}
 		sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Refs: refs, Complete: true}
@@ -916,7 +966,7 @@ func TestAuditLogBounds(t *testing.T) {
 			if i < 10 {
 				wantAll = append(wantAll, "ok "+updates[i].Ref)
 			} else {
-				wantAll = append(wantAll, "ng "+updates[i].Ref+" denied")
+				wantAll = append(wantAll, "ng "+updates[i].Ref+" permission_denied")
 			}
 		}
 		assertExactSet(t, "ref_status", out.RefStatus, wantAll)
