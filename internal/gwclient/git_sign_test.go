@@ -1,19 +1,24 @@
 package gwclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"filippo.io/edwards25519"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -1377,4 +1382,77 @@ func TestDecodeCapabilitiesCacheSigningValidation(t *testing.T) {
 			t.Fatalf("decodeCapabilitiesCache(%s) unexpectedly succeeded: %+v", bad, got)
 		}
 	}
+}
+
+func TestUnconfiguredSigningPlaceholderKey(t *testing.T) {
+	const label = "agent-oidc-gateway gw unconfigured signing placeholder v1"
+	id := edwards25519.NewIdentityPoint()
+
+	var derivedPub ssh.PublicKey
+	var derivedCounter uint32
+	for i := uint32(0); ; i++ {
+		var msg []byte
+		msg = append(msg, label...)
+		msg = binary.BigEndian.AppendUint32(msg, i)
+		sum := sha256.Sum256(msg)
+		pt, err := new(edwards25519.Point).SetBytes(sum[:])
+		if err != nil {
+			continue
+		}
+		var cof edwards25519.Point
+		cof.MultByCofactor(pt)
+		if cof.Equal(id) == 1 {
+			continue
+		}
+		pub, err := ssh.NewPublicKey(ed25519.PublicKey(sum[:]))
+		if err != nil {
+			t.Fatalf("ssh.NewPublicKey: %v", err)
+		}
+		derivedPub = pub
+		derivedCounter = i
+		break
+	}
+
+	if derivedCounter != 0 {
+		t.Fatalf("derived counter = %d, want 0", derivedCounter)
+	}
+	wantConst := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(derivedPub))) + " gw-signing-placeholder"
+	if unconfiguredSigningPublicKey != wantConst {
+		t.Fatalf("unconfiguredSigningPublicKey = %q, want %q", unconfiguredSigningPublicKey, wantConst)
+	}
+	if err := sshpolicy.ValidateSigningPublicKey(derivedPub); err != nil {
+		t.Fatalf("derived placeholder should be a valid non-small-order Ed25519 key: %v", err)
+	}
+
+	// parseValidatedSigningPublicKey must reject the reserved placeholder key
+	// (with or without its comment) and all-zero small-order keys.
+	if _, err := parseValidatedSigningPublicKey([]byte(unconfiguredSigningPublicKey)); !errors.Is(err, errReservedSigningPlaceholderKey) {
+		t.Fatalf("parseValidatedSigningPublicKey(placeholder) = %v, want %v", err, errReservedSigningPlaceholderKey)
+	}
+	if _, err := parseValidatedSigningPublicKey(ssh.MarshalAuthorizedKey(derivedPub)); !errors.Is(err, errReservedSigningPlaceholderKey) {
+		t.Fatalf("parseValidatedSigningPublicKey(placeholder without comment) = %v, want %v", err, errReservedSigningPlaceholderKey)
+	}
+	if _, err := SigningConfigFromCapabilities(CapabilitiesResponse{SigningPublicKey: unconfiguredSigningPublicKey}); !errors.Is(err, ErrInvalidGatewaySigningKey) || !errors.Is(err, errReservedSigningPlaceholderKey) {
+		t.Fatalf("SigningConfigFromCapabilities(placeholder) = %v, want ErrInvalidGatewaySigningKey wrapping errReservedSigningPlaceholderKey", err)
+	}
+	const allZeroEd25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if _, err := parseValidatedSigningPublicKey([]byte(allZeroEd25519)); !errors.Is(err, sshpolicy.ErrSmallOrderEd25519Key) {
+		t.Fatalf("parseValidatedSigningPublicKey(all-zero) = %v, want %v", err, sshpolicy.ErrSmallOrderEd25519Key)
+	}
+
+	t.Run("ssh-keygen-lf", func(t *testing.T) {
+		sshKeygen, err := exec.LookPath("ssh-keygen")
+		if err != nil {
+			t.Skipf("ssh-keygen unavailable: %v", err)
+		}
+		cmd := exec.CommandContext(t.Context(), sshKeygen, "-lf", "-")
+		cmd.Stdin = bytes.NewBufferString(unconfiguredSigningPublicKey + "\n")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh-keygen -lf - failed for placeholder key: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "ED25519") {
+			t.Fatalf("unexpected ssh-keygen -lf output: %q", out)
+		}
+	})
 }

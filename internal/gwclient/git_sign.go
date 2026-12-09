@@ -25,14 +25,26 @@ const (
 	// into `gw -Y sign ...` so a retired generation is never silently adopted.
 	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
 
-	// unconfiguredSigningPublicKey is a syntactically valid, un-ownable
-	// all-zero Ed25519 SSH public key placed in transient `user.signingKey`
-	// when an enrolled workspace's gateway has no signing key configured.
+	// unconfiguredSigningPublicKey is a nothing-up-my-sleeve Ed25519 SSH public
+	// key placed in transient `user.signingKey` in an enrolled workspace when
+	// no valid v3 capabilities cache is present yet or when the cached
+	// capabilities record no gateway signing key configured.
+	//
 	// Using a valid SSH public key format lets Git's pre-signing fingerprint
 	// check (`ssh-keygen -lf -` for push.gpgSign) reach `gw -Y sign` so gw
-	// reports typed errors rather than failing inside Git, while never
-	// matching any real signing key.
-	unconfiguredSigningPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA gw-signing-not-configured"
+	// reports typed errors rather than failing inside Git.
+	//
+	// The 32-byte Ed25519 point is derived as the first counter i >= 0 (here
+	// i = 0) for which SHA-256("agent-oidc-gateway gw unconfigured signing
+	// placeholder v1" || uint32be(i)) decodes as a valid Ed25519 curve point
+	// that is not small-order ([8]A != identity). Because it is a
+	// non-small-order point produced by SHA-256, nobody knows its discrete
+	// logarithm and (unlike small-order points such as the all-zero encoding)
+	// signatures cannot be forged against it even if it were mistakenly copied
+	// into an allowed_signers file. parseValidatedSigningPublicKey also rejects
+	// this reserved placeholder so it can never be cached or accepted as a real
+	// gateway signing key.
+	unconfiguredSigningPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKxU8Sd8l2C3UEPzW6Z2BrE/GfjyUspyE3phtjQFGYJ+ gw-signing-placeholder"
 
 	maxSignKeyFileBytes  = 64 << 10
 	maxSignStderrBytes   = 16 << 10
@@ -78,6 +90,10 @@ var (
 
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
+
+	// errReservedSigningPlaceholderKey indicates a signing public key matches
+	// gw's built-in nothing-up-my-sleeve placeholder key.
+	errReservedSigningPlaceholderKey = errors.New("reserved gw signing placeholder public key")
 )
 
 // SignPayloadKind classifies a rejected Git signing payload.
@@ -902,7 +918,7 @@ func parseValidatedSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
 		return nil, err
 	}
 	if pub.Type() == ssh.KeyAlgoED25519 && bytes.Equal(pub.Marshal(), unconfiguredSigningPlaceholderWire) {
-		return nil, errors.New("invalid all-zero Ed25519 signing public key")
+		return nil, errReservedSigningPlaceholderKey
 	}
 	return pub, nil
 }
