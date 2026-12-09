@@ -409,7 +409,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
+		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
@@ -609,7 +609,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
+		"github-write": {"github:contents:write acme/*"},
 		"automation":   {"token:use example-api"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
