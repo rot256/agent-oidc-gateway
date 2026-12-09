@@ -842,7 +842,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	)
 	stdoutDst := io.Writer(req.Channel)
 	if parsedPush.Caps.supportsReportStatus() {
-		statusParser = newReportStatusParser(parsedPush.Caps)
+		statusParser = newReportStatusParser(parsedPush.Caps, len(parsedPush.Updates))
 		stdoutDst = io.MultiWriter(req.Channel, statusParser)
 	}
 	outWG.Add(1)

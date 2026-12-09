@@ -30,6 +30,7 @@ type reportStatusSummary struct {
 type reportStatusParser struct {
 	caps     pushCapabilities
 	sideBand bool
+	maxRefs  int
 
 	// Outer side-band pkt-line framing state (used only when sideBand is true).
 	outerLenBuf   [4]byte
@@ -55,10 +56,11 @@ type reportStatusParser struct {
 	sideBandErrSeen bool
 }
 
-func newReportStatusParser(caps pushCapabilities) *reportStatusParser {
+func newReportStatusParser(caps pushCapabilities, maxRefs int) *reportStatusParser {
 	return &reportStatusParser{
 		caps:     caps,
 		sideBand: caps.SideBand64k,
+		maxRefs:  maxRefs,
 	}
 }
 
@@ -181,7 +183,7 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 	}
 
 	if rest, ok := strings.CutPrefix(line, "ok "); ok {
-		if rest == "" {
+		if rest == "" || len(s.refs) >= s.maxRefs {
 			s.malformed = true
 			return
 		}
@@ -191,7 +193,7 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 
 	if rest, ok := strings.CutPrefix(line, "ng "); ok {
 		ref, reason, _ := strings.Cut(rest, " ")
-		if ref == "" {
+		if ref == "" || len(s.refs) >= s.maxRefs {
 			s.malformed = true
 			return
 		}

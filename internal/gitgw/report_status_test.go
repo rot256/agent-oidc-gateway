@@ -31,7 +31,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		raw := testPktLine("unpack ok\n") +
 			testPktLine("ok "+refA+"\n") +
 			"0000"
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesOne))
 		var relayed bytes.Buffer
 		if _, err := io.Copy(io.MultiWriter(&relayed, p), iotest.OneByteReader(strings.NewReader(raw))); err != nil {
 			t.Fatalf("copy: %v", err)
@@ -62,7 +62,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 			testSideBandPkt(1, inner[37:]) +
 			"0000"
 
-		p := newReportStatusParser(pushCapabilities{ReportStatusV2: true, SideBand64k: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatusV2: true, SideBand64k: true}, len(updatesOne))
 		var relayed bytes.Buffer
 		if _, err := io.Copy(io.MultiWriter(&relayed, p), iotest.OneByteReader(strings.NewReader(raw))); err != nil {
 			t.Fatalf("copy: %v", err)
@@ -84,7 +84,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 			"0000"
 		raw := testSideBandPkt(1, inner[:20]) + testSideBandPkt(1, inner[20:]) + "0000"
 
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand64k: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand64k: true}, len(updatesTwo))
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
@@ -158,7 +158,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 					t.Fatalf("git receive-pack: %v", err)
 				}
 
-				p := newReportStatusParser(parsedCaps)
+				p := newReportStatusParser(parsedCaps, len(updatesOne))
 				_, _ = p.Write(reportBytes)
 				sum := p.Summary()
 				if !sum.Complete || sum.Malformed || !sum.UnpackOK {
@@ -176,7 +176,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		raw := testPktLine("unpack index-pack abnormal exit\n") +
 			testPktLine("ng "+refA+" unpacker error\n") +
 			"0000"
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesOne))
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesOne, &sum)
@@ -190,7 +190,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 
 	t.Run("unpack_failure_without_ref_lines", func(t *testing.T) {
 		raw := testSideBandPkt(1, testPktLine("unpack missing necessary objects\n")+"0000") + "0000"
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand64k: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand64k: true}, len(updatesOne))
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 1, updatesOne, &sum)
@@ -204,7 +204,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 
 	t.Run("missing_ref_never_ok", func(t *testing.T) {
 		raw := testPktLine("unpack ok\n") + testPktLine("ok "+refA+"\n") + "0000"
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesTwo))
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
@@ -257,7 +257,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				p := newReportStatusParser(tc.caps)
+				p := newReportStatusParser(tc.caps, len(updatesOne))
 				var relayed bytes.Buffer
 				if _, err := io.Copy(io.MultiWriter(&relayed, p), strings.NewReader(tc.raw)); err != nil {
 					t.Fatalf("copy: %v", err)
@@ -271,6 +271,50 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 					t.Fatalf("outcome = %+v, want result=%q reason=%q", out, tc.wantResult, tc.wantReason)
 				}
 			})
+		}
+	})
+
+	t.Run("excess_status_lines_bounded_and_malformed", func(t *testing.T) {
+		var raw bytes.Buffer
+		raw.WriteString(testPktLine("unpack ok\n"))
+		raw.WriteString(testPktLine("ok " + refA + "\n"))
+		for range 500 {
+			raw.WriteString(testPktLine("ok " + refB + "\n"))
+		}
+		raw.WriteString("0000")
+
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesOne))
+		var relayed bytes.Buffer
+		if _, err := io.Copy(io.MultiWriter(&relayed, p), bytes.NewReader(raw.Bytes())); err != nil {
+			t.Fatalf("copy: %v", err)
+		}
+		if !bytes.Equal(relayed.Bytes(), raw.Bytes()) {
+			t.Fatalf("relayed bytes altered")
+		}
+		sum := p.Summary()
+		if !sum.Malformed {
+			t.Fatalf("expected Malformed=true when upstream sends more lines than updates, got %+v", sum)
+		}
+		if len(sum.Refs) != len(updatesOne) {
+			t.Fatalf("len(sum.Refs) = %d, want capped at %d", len(sum.Refs), len(updatesOne))
+		}
+		out := classifyPushOutcome(false, 0, updatesOne, &sum)
+		if out.Result != "error" || out.Reason != "malformed_report_status" {
+			t.Fatalf("outcome = %+v, want error/malformed_report_status", out)
+		}
+	})
+
+	t.Run("duplicate_ref_within_update_count_malformed", func(t *testing.T) {
+		raw := testPktLine("unpack ok\n") +
+			testPktLine("ok "+refA+"\n") +
+			testPktLine("ok "+refA+"\n") +
+			"0000"
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, len(updatesTwo))
+		_, _ = p.Write([]byte(raw))
+		sum := p.Summary()
+		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
+		if out.Result != "error" || out.Reason != "malformed_report_status" {
+			t.Fatalf("outcome = %+v, want error/malformed_report_status", out)
 		}
 	})
 }
