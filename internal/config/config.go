@@ -120,10 +120,11 @@ func (c IDPConfig) EffectiveUsernameClaim() string {
 // MaxGrantDuration bounds finite grant durations.
 const MaxGrantDuration = 365 * 24 * time.Hour
 
-// DefaultDerivedTTL is the default and maximum fixed bearer lifetime.
+// DefaultDerivedTTL is the default and maximum fixed bearer idle timeout
+// (maximum time a bearer stays valid without being reused).
 const DefaultDerivedTTL = 2 * time.Hour
 
-// LifetimesConfig defines grant and bearer duration policy.
+// LifetimesConfig defines grant lifetime and fixed bearer idle-timeout policy.
 type LifetimesConfig struct {
 	Access     Duration  `yaml:"access"`
 	DerivedTTL *Duration `yaml:"derived_ttl,omitempty"`
@@ -211,7 +212,7 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
 			}
 			if childPath == "lifetimes.derived_ttl" && v.Tag == "!!null" {
-				return errors.New("config: lifetimes.derived_ttl must be a positive duration")
+				return errors.New("config: lifetimes.derived_ttl (bearer idle timeout) must be a positive duration")
 			}
 			if repo, ok := strings.CutPrefix(path, "github.repos."); ok && keyName == "allowed_bases" && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				canon := strings.ToLower(strings.TrimSpace(repo))
@@ -306,7 +307,7 @@ func (c *Config) Validate() error {
 	}
 
 	if ttl := c.Lifetimes.EffectiveDerivedTTL(); ttl <= 0 || ttl > DefaultDerivedTTL {
-		return errors.New("config: lifetimes.derived_ttl must be positive and at most 2h")
+		return errors.New("config: lifetimes.derived_ttl (bearer idle timeout) must be positive and at most 2h")
 	}
 
 	if err := githubpolicy.ValidateGitHub(&c.GitHub); err != nil {

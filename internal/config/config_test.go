@@ -439,6 +439,9 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 				if err == nil {
 					t.Fatal("invalid derived TTL accepted")
 				}
+				if !strings.Contains(err.Error(), "idle timeout") {
+					t.Fatalf("derived TTL error %q does not mention idle timeout", err)
+				}
 			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
 				t.Fatalf("derived TTL differs from %v: %v", test.want, err)
 			}
