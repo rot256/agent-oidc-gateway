@@ -66,22 +66,25 @@ gw git -C REPO push -u origin HEAD
 ### Commit signing under `gw git`
 
 In an enrolled workspace, `gw git` reads locally cached gateway capabilities
-(populated by `gw init`, `gw caps`, `gw status`, `gw request sign:commit`, and
-signing invocations) and adds transient SSH signing routing to the child
-environment without contacting the gateway:
+(populated by `gw init`, `gw caps`, `gw status`, and signing invocations) and
+adds only transient routing settings per invocation via `GIT_CONFIG_COUNT` /
+`GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND` without
+contacting the gateway or writing any Git config file (no one-time setup step):
 
-- When cached capabilities advertise `signing_public_key` and
-  `commit_identity`, `gw git` prepends `gpg.format=ssh`, `gpg.ssh.program` set
-  to the absolute path of the `gw` executable itself (no helper symlink is
-  written into the state directory), `user.signingKey=key::<signing_public_key>`,
-  and `user.name` / `user.email` from `commit_identity`.
-- `gw git` never sets `commit.gpgSign`, `tag.gpgSign`, or `push.gpgSign`.
-  Whether Git signs is controlled solely by your Git configuration and flags
-  (`commit.gpgSign`, `tag.gpgSign`, `push.gpgSign`, `-S`, `--no-gpg-sign`).
+- The complete set of transient settings `gw git` adds is:
+  `url.*.insteadOf` for GitHub, `GIT_SSH_COMMAND`, and—when signing is
+  configured (or not yet cached)—`gpg.format=ssh`, `gpg.ssh.program` set to the
+  absolute path of the `gw` executable itself (no helper symlink is written into
+  the state directory), and `user.signingKey=key::<signing_public_key>`.
+- `gw git` never sets `user.name`, `user.email`, `commit.gpgSign`,
+  `tag.gpgSign`, or `push.gpgSign`. Commit identity and whether Git signs are
+  controlled solely by your Git configuration and flags (`user.name`,
+  `user.email`, `commit.gpgSign`, `tag.gpgSign`, `push.gpgSign`, `-S`,
+  `--no-gpg-sign`).
 - Commands that neither sign nor talk to a remote (such as `status`, `diff`,
   `log`, or unsigned commits) never contact the gateway and work while the
   gateway is locked or unreachable.
-- Nothing is written into `.git/config`. `gw git` adds no signing config when
+- Nothing is written into `.git/config`. `gw git` adds no signing routing when
   `GW_DIR` is unset (not present in the environment) and no `.gw` workspace
   exists anywhere upward, or when the local capabilities cache records that
   commit signing is not configured on the gateway.
@@ -96,21 +99,19 @@ environment without contacting the gateway:
     error naming both `gw request sign:commit` and committing without signing
     (`git commit --no-gpg-sign` or `commit.gpgSign=false`). There is no silent
     unsigned fallback.
+  - If the commit's author or committer identity differs from the gateway's
+    `commit_identity`, signing is refused with an error naming the identity to
+    set (`git config user.name ...` / `git config user.email ...` or `-c`
+    flags), or `--no-gpg-sign` for an unsigned commit.
   - Tag signing (`tag.gpgSign` / `git tag -s`) and signed push certificates
     (`push.gpgSign` / `git push --signed`) are not supported by the gateway;
     `gw` refuses them locally with a clear error rather than silently turning
     them off.
-  - If the local signing cache was missing or stale (for example after a
-    signing key rotation or `commit_identity` change on the gateway), `gw`
-    refreshes the cache on disk and refuses the stale signing attempt so the
-    next retry uses the updated key and identity.
+  - If cached gateway signing settings were missing or changed (for example
+    after a signing key rotation), `gw` refreshes the local cache and asks you
+    to retry the command.
 - Explicit `--no-gpg-sign`, `-c`, and caller `GIT_CONFIG_COUNT` entries retain
   precedence over the transient settings.
-- Git gives `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and
-  `GIT_COMMITTER_EMAIL` precedence over `user.name` and `user.email`. If those
-  variables or `--author` differ from `commit_identity`, signing is refused
-  with an identity-mismatch error; unset them or pass `--no-gpg-sign` for an
-  unsigned commit.
 - When invoked by Git with `-Y` as the first argument, `gw` routes only Git's
   exact signing invocations (`-Y sign -n git -f <key> [-U] <file>`) to
   `sign@`; every other `-Y` invocation (including `verify`,
