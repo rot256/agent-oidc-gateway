@@ -617,18 +617,15 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 func recoverHTTPMiddleware(log *auditlog.Logger, server string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tw := auditlog.NewResponseTracker(w)
 		defer func() {
-			if rec := recover(); rec != nil {
-				if rec == http.ErrAbortHandler {
-					panic(rec)
-				}
+			auditlog.FinishHTTPPanic(tw, recover(), func(stack []string) {
 				if log != nil {
-					log.Error("http_handler_panic", "server", server)
+					log.Error("http_handler_panic", "server", server, "stack", stack)
 				}
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-			}
+			})
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(tw, r)
 	})
 }
 

@@ -148,15 +148,13 @@ func safeLogMethod(method string) string {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	tw := auditlog.NewResponseTracker(w)
+	w = tw
 	logMethod := safeLogMethod(r.Method)
 	defer func() {
-		if rec := recover(); rec != nil {
-			if rec == http.ErrAbortHandler {
-				panic(rec)
-			}
-			h.logWarn("", "token_proxy_panic", "method", logMethod)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-		}
+		auditlog.FinishHTTPPanic(tw, recover(), func(stack []string) {
+			h.logWarn("", "token_proxy_panic", "method", logMethod, "stack", stack)
+		})
 	}()
 
 	if h.auth.IsLocked() {

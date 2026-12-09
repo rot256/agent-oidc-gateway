@@ -51,6 +51,42 @@ func TestHandlerRecoverMiddleware(t *testing.T) {
 		if !strings.Contains(out, `"msg":"http_handler_panic"`) || !strings.Contains(out, `"server":"agent"`) {
 			t.Fatalf("expected fixed http_handler_panic event, got: %s", out)
 		}
+		if !strings.Contains(out, `"stack":[`) || !strings.Contains(out, "handler_test.go:") {
+			t.Fatalf("expected stack frames in panic log, got: %s", out)
+		}
+		if strings.Contains(out, canary) {
+			t.Fatalf("panic recovery leaked panic value: %s", out)
+		}
+	})
+
+	t.Run("partial_write_panic_aborts_handler", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := auditlog.New(&buf, 10)
+		const canary = "partial-panic-secret-999"
+		h := &Handler{
+			log: log,
+			control: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("partial"))
+				panic(canary)
+			}),
+		}
+		rec := httptest.NewRecorder()
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gw/v1/capabilities", nil))
+		}()
+		if caught != http.ErrAbortHandler {
+			t.Fatalf("recovered = %v, want http.ErrAbortHandler", caught)
+		}
+		if rec.Body.String() != "partial" {
+			t.Fatalf("body = %q, want %q without appended 500 text", rec.Body.String(), "partial")
+		}
+		out := buf.String()
+		if !strings.Contains(out, `"msg":"http_handler_panic"`) || !strings.Contains(out, `"stack":[`) {
+			t.Fatalf("expected panic log with stack, got: %s", out)
+		}
 		if strings.Contains(out, canary) {
 			t.Fatalf("panic recovery leaked panic value: %s", out)
 		}

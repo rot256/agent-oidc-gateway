@@ -83,16 +83,14 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	tw := auditlog.NewResponseTracker(w)
+	w = tw
 	defer func() {
-		if rec := recover(); rec != nil {
-			if rec == http.ErrAbortHandler {
-				panic(rec)
-			}
+		auditlog.FinishHTTPPanic(tw, recover(), func(stack []string) {
 			if h.log != nil {
-				h.log.Error("http_handler_panic", "server", "agent")
+				h.log.Error("http_handler_panic", "server", "agent", "stack", stack)
 			}
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-		}
+		})
 	}()
 
 	// Match the prefix without ServeMux's cleaning redirects. The proxies
