@@ -49,14 +49,18 @@ func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, ski
 			return nil, code
 		}
 	}
+	pathEnv := getenv("PATH")
+	if pathEnv == "" {
+		return nil, 127
+	}
 	var selfInfo os.FileInfo
 	if skipSelf {
 		selfInfo = gwclient.SelfExecutableInfo()
 	}
 	var paths []string
 	status := 127
-	for dir := range strings.SplitSeq(getenv("PATH"), ":") {
-		candidate := tool
+	for dir := range strings.SplitSeq(pathEnv, ":") {
+		candidate := "./" + tool
 		if dir != "" {
 			candidate = dir + "/" + tool
 		}

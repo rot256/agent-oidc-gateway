@@ -47,7 +47,9 @@ func IsSameFileAs(path string, target os.FileInfo) bool {
 }
 
 // lookPathExcludingSelf finds name in PATH while skipping any entry that
-// resolves to the running executable.
+// resolves to the running executable. Relative PATH entries are resolved
+// like cmd/gw native tool lookup; empty segments resolve to "./<name>" so
+// os/exec runs them directly instead of re-searching PATH.
 func lookPathExcludingSelf(name string, getenv GetenvFunc) (string, error) {
 	if name == "" || strings.ContainsRune(name, '/') {
 		return "", exec.ErrNotFound
@@ -59,7 +61,7 @@ func lookPathExcludingSelf(name string, getenv GetenvFunc) (string, error) {
 	}
 	selfInfo := SelfExecutableInfo()
 	for dir := range strings.SplitSeq(pathEnv, ":") {
-		candidate := name
+		candidate := "./" + name
 		if dir != "" {
 			candidate = dir + "/" + name
 		}
@@ -70,9 +72,6 @@ func lookPathExcludingSelf(name string, getenv GetenvFunc) (string, error) {
 		}
 		if IsSameFileAs(candidate, selfInfo) {
 			continue
-		}
-		if !filepath.IsAbs(dir) {
-			return candidate, exec.ErrDot
 		}
 		return candidate, nil
 	}

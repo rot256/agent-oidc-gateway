@@ -72,8 +72,6 @@ func (e *SignProgramLookupError) Error() string {
 		cause = "timed out running git config"
 	case errors.Is(e.Cause, context.Canceled):
 		cause = "canceled while running git config"
-	case errors.Is(e.Cause, exec.ErrDot):
-		cause = "git resolved to a relative PATH entry"
 	case errors.Is(e.Cause, exec.ErrNotFound):
 		cause = "git binary not found in PATH"
 	case e.ExitCode > 0:

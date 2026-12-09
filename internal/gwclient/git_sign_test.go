@@ -1583,7 +1583,7 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("git-relative-path-ErrDot", func(t *testing.T) {
+	t.Run("git-relative-path", func(t *testing.T) {
 		relDir := filepath.Join(dir, "rel-path")
 		if err := os.Mkdir(relDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -1591,23 +1591,16 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 		if err := os.Symlink(gitBin, filepath.Join(relDir, "git")); err != nil {
 			t.Fatal(err)
 		}
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chdir(relDir); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chdir(origWD) })
+		t.Chdir(relDir)
 
-		env := []string{"PATH=."}
-		_, err = lookupUserSSHSignProgram(context.Background(), relDir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
-		var lookupErr *SignProgramLookupError
-		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) || !errors.Is(err, exec.ErrDot) {
-			t.Fatalf("err = %v, want *SignProgramLookupError wrapping exec.ErrDot", err)
+		env := []string{
+			"PATH=.",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
 		}
-		if !strings.Contains(err.Error(), "relative PATH") {
-			t.Fatalf("err = %q, want cause naming relative PATH", err.Error())
+		got, err := lookupUserSSHSignProgram(context.Background(), relDir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		if err != nil || got != "" {
+			t.Fatalf("lookupUserSSHSignProgram(PATH=.) = (%q, %v), want (\"\", nil)", got, err)
 		}
 	})
 

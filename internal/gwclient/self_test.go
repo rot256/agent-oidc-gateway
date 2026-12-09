@@ -84,7 +84,7 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 		t.Fatalf("lookPathExcludingSelf(mixed) = %q, want %q", got, realGit)
 	}
 
-	// Relative PATH entries preserve Go's exec.ErrDot rejection after excluding self.
+	// Relative PATH entries match native wrapper lookup after excluding self.
 	t.Chdir(dir)
 	relNonSelfEnv := func(k string) string {
 		if k == "PATH" {
@@ -92,11 +92,12 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 		}
 		return ""
 	}
-	if got, err := lookPathExcludingSelf("git", relNonSelfEnv); !errors.Is(err, exec.ErrDot) || got != "real/git" {
-		t.Fatalf("lookPathExcludingSelf(relative non-self) = (%q, %v), want (real/git, exec.ErrDot)", got, err)
+	got, err = lookPathExcludingSelf("git", relNonSelfEnv)
+	if err != nil || got != "real/git" {
+		t.Fatalf("lookPathExcludingSelf(relative non-self) = (%q, %v), want (real/git, nil)", got, err)
 	}
 
-	// Relative self symlink is skipped and does not trigger ErrDot before a later absolute binary.
+	// Relative self symlink is skipped and continues to a later absolute binary.
 	relSelfEnv := func(k string) string {
 		if k == "PATH" {
 			return "links:" + realDir
@@ -106,6 +107,41 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 	got, err = lookPathExcludingSelf("git", relSelfEnv)
 	if err != nil || got != realGit {
 		t.Fatalf("lookPathExcludingSelf(relative self then abs real) = (%q, %v), want (%q, nil)", got, err, realGit)
+	}
+
+	// Empty PATH segment resolves cwd as "./<name>", skipping missing or self entries.
+	emptySegEnv := func(k string) string {
+		if k == "PATH" {
+			return ":" + realDir
+		}
+		return ""
+	}
+	got, err = lookPathExcludingSelf("git", emptySegEnv)
+	if err != nil || got != realGit {
+		t.Fatalf("lookPathExcludingSelf(empty seg missing then abs real) = (%q, %v), want (%q, nil)", got, err, realGit)
+	}
+	cwdGit := filepath.Join(dir, "git")
+	if err := os.Symlink(selfExe, cwdGit); err != nil {
+		t.Fatal(err)
+	}
+	got, err = lookPathExcludingSelf("git", emptySegEnv)
+	if err != nil || got != realGit {
+		t.Fatalf("lookPathExcludingSelf(empty seg self then abs real) = (%q, %v), want (%q, nil)", got, err, realGit)
+	}
+	if err := os.Remove(cwdGit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cwdGit, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err = lookPathExcludingSelf("git", emptySegEnv)
+	if err != nil || got != "./git" {
+		t.Fatalf("lookPathExcludingSelf(empty seg real) = (%q, %v), want (./git, nil)", got, err)
+	}
+
+	// Empty PATH returns ErrNotFound even when ./git exists.
+	if got, err := lookPathExcludingSelf("git", func(string) string { return "" }); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("lookPathExcludingSelf(empty PATH) = (%q, %v), want ErrNotFound", got, err)
 	}
 }
 
