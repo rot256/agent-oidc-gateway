@@ -508,7 +508,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 	if auth.RepoID != repoInfo.ID {
 		return nil, credservice.ErrRepositoryIdentity
 	}
-	defaultBranch := strings.TrimSpace(repoInfo.DefaultBranch)
+	defaultBranch := repoInfo.DefaultBranch
 	if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
 		return nil, fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
 	}

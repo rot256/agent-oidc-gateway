@@ -1521,7 +1521,7 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	// before reading stdin/--body-file so native `gh` receives stdin untouched.
 	if pf.changed("head") {
 		if ownerPrefix, branchPart, hasColon := strings.Cut(pf.head, ":"); hasColon &&
-			strings.TrimSpace(ownerPrefix) != "" && strings.TrimSpace(branchPart) != "" {
+			strings.TrimSpace(ownerPrefix) != "" && branchPart != "" {
 			if pf.target.probed && pf.target.err == nil && pf.target.repo != "" {
 				repoOwner, _, _ := strings.Cut(pf.target.repo, "/")
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
@@ -1555,7 +1555,7 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	head := pf.head
 	if pf.changed("head") {
 		if ownerPrefix, branchPart, hasColon := strings.Cut(head, ":"); hasColon {
-			if strings.TrimSpace(ownerPrefix) == "" || strings.TrimSpace(branchPart) == "" {
+			if strings.TrimSpace(ownerPrefix) == "" || branchPart == "" {
 				fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
 				return exitGHError
 			}

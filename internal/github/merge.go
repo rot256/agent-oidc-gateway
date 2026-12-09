@@ -86,7 +86,7 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 	}
 	defaultBranch := ""
 	if up.DefaultBranchRef != nil {
-		defaultBranch = strings.TrimSpace(up.DefaultBranchRef.Name)
+		defaultBranch = up.DefaultBranchRef.Name
 	}
 	if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
 		return nil, "", fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
