@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -199,6 +200,29 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST " + githubIDPath + "/issues/7/comments", "POST " + githubIDPath + "/issues/42/comments":
 		gh.writes.Add(1)
 		write(map[string]any{"id": 9, "body": "hello", "html_url": "https://github.com/" + githubRepo + "/issues/7#issuecomment-9"})
+	case "POST " + githubIDPath + "/pulls/42/reviews":
+		gh.writes.Add(1)
+		var input struct {
+			Event string `json:"event"`
+			Body  string `json:"body"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		state := "COMMENTED"
+		switch input.Event {
+		case api.PRReviewEventApprove:
+			state = "APPROVED"
+		case api.PRReviewEventRequestChanges:
+			state = "CHANGES_REQUESTED"
+		}
+		write(map[string]any{"id": 501, "state": state, "html_url": "https://github.com/" + githubRepo + "/pull/42#pullrequestreview-501"})
+	case "POST " + githubIDPath + "/pulls/43/reviews":
+		gh.writes.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"message": "Unprocessable Entity",
+			"errors":  []string{"Can not approve your own pull request"},
+		})
 	case "GET " + githubIDPath + "/pulls/42/comments":
 		write([]map[string]any{{"id": 9, "node_id": "RC9", "pull_request_review_id": 21, "body": "Inline review comment", "path": "main.go", "line": 8, "created_at": githubDate, "updated_at": githubDate, "html_url": "https://github.com/" + githubRepo + "/pull/42#discussion_r9", "user": map[string]any{"id": 88, "login": "reviewer", "node_id": "U88"}}})
 	case "POST /graphql":
@@ -417,18 +441,10 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		}
 		if input.Variables.Search != "" {
 			if input.Variables.Search != `"topic" repo:Acme/widgets is:pr is:open head:"`+githubHead+`"` ||
-				input.Variables.Limit != 100 || strings.Contains(input.Query, "body") {
-				gh.t.Errorf("unexpected branch candidate request: %+v, %s", input.Variables, input.Query)
+				input.Variables.Limit != 1 {
+				gh.t.Errorf("unexpected PR search request: %+v, %s", input.Variables, input.Query)
 			}
-			if input.Variables.Cursor == "" {
-				var forks []any
-				for n := 0; n < 12; n++ {
-					forks = append(forks, map[string]any{"id": "fork-" + strconv.Itoa(n), "number": 200 + n, "state": "OPEN",
-						"headRefName": githubHead, "scope": map[string]any{"databaseId": 124, "nameWithOwner": "Fork/widgets"}, "repository": identity})
-				}
-				return map[string]any{"data": map[string]any{"repository": repo, "search": page(14, "local", forks...)}}
-			}
-			return map[string]any{"data": map[string]any{"repository": repo, "search": page(15, "", item)}}
+			return map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
 		}
 
 		total, cursor := 2, ""
@@ -477,10 +493,18 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	gh, origin := startTypedGitHub(t, pki)
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\"]\n", 1)
+	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: none\n", 1)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
+	}
+	// Verify removed GitHub permission names fail config validation with typed RemovedConfigKeyError.
+	for _, removedRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
+		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main"]`,
+			fmt.Sprintf(`fixture-github: [%q]`, removedRule), 1)
+		if _, err := config.ParseStrict([]byte(badYAML)); !errors.Is(err, config.ErrRemovedConfigKey) {
+			t.Fatalf("ParseStrict(%q) err = %v, want ErrRemovedConfigKey", removedRule, err)
+		}
 	}
 	path := filepath.Join(t.TempDir(), "github.sops.yaml")
 	cipher := encryptSOPSConfig(t, []byte(plain), []string{testSymRecipient}, map[string]string{testSymRecipient: lifecyclePassphrase})
@@ -516,38 +540,51 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		}
 	}
 	call(t, api.PREdit, prEdit, http.StatusForbidden, &denial)
-	if gh.calls.Load() != 0 || denial.Error.Code != "grant_missing" || len(denial.Error.Need) != 1 || denial.Error.Need[0]["target"] != githubRepo+"#42" {
+	if gh.calls.Load() != 0 || denial.Error.Code != "grant_missing" || len(denial.Error.Need) != 1 ||
+		denial.Error.Need[0]["permission"] != "github:pull-requests:write" || denial.Error.Need[0]["target"] != githubRepo {
 		t.Fatalf("unexpected no-grant result: %+v, %d upstream calls", denial, gh.calls.Load())
 	}
-	branchPair := pair("github:pr", githubRepo+"@"+githubHead)
-	t.Run("discovery grant scopes", func(t *testing.T) {
+
+	// Removed permission names in agent requests fail with 400 and removed_permission pair error.
+	for _, removedPerm := range []string{"github:write", "github:pr", "github:workflows:write"} {
+		var rej struct {
+			Error struct {
+				Code  string `json:"code"`
+				Pairs []struct {
+					Code string `json:"code"`
+				} `json:"pairs"`
+			} `json:"error"`
+		}
+		f.expect(t, client, "/gw/v1/requests", "", map[string]any{
+			"pairs": []map[string]string{pair(removedPerm, githubRepo)},
+		}, http.StatusBadRequest, &rej)
+		if len(rej.Error.Pairs) != 1 || rej.Error.Pairs[0].Code != "removed_permission" {
+			t.Fatalf("removed permission %q rejection = %+v, want removed_permission", removedPerm, rej)
+		}
+	}
+
+	prWritePair := pair("github:pull-requests:write", githubRepo)
+	t.Run("per-category read isolation", func(t *testing.T) {
 		list := api.PRListInput{Repo: githubRepo, Head: githubHead, Limit: 1}
 		scopeDenial := denial
 		scopeDenial.Error.Need = nil
 		call(t, api.PRList, list, http.StatusForbidden, &scopeDenial)
-		if len(scopeDenial.Error.Need) != 1 || scopeDenial.Error.Need[0]["target"] != githubRepo+"@"+githubHead || gh.calls.Load() != 0 {
-			t.Fatalf("unexpected branch need: %+v", scopeDenial)
+		if len(scopeDenial.Error.Need) != 1 || scopeDenial.Error.Need[0]["permission"] != "github:pull-requests:read" ||
+			scopeDenial.Error.Need[0]["target"] != githubRepo || gh.calls.Load() != 0 {
+			t.Fatalf("unexpected pr-list need: %+v", scopeDenial)
 		}
-		grant(t, pair("github:read", githubRepo+"@"+githubHead))
+		grant(t, pair("github:pull-requests:read", githubRepo))
 		var prs api.PRListResult
-		gh.outgoingPROnly.Store(true)
 		call(t, api.PRList, list, http.StatusOK, &prs)
-		if prs.PullRequests == nil || len(prs.PullRequests) != 0 {
-			t.Fatalf("branch list included an outgoing PR: %+v", prs)
-		}
-		gh.outgoingPROnly.Store(false)
-		call(t, api.PRList, list, http.StatusOK, &prs)
-		if len(prs.PullRequests) != 1 || prs.PullRequests[0].Number != 42 || prs.PullRequests[0].IsCrossRepository {
-			t.Fatalf("branch list with overlapping local and outgoing PR numbers: %+v", prs)
+		if len(prs.PullRequests) != 1 || prs.PullRequests[0].Number != 44 {
+			t.Fatalf("pr-list with limit=1: %+v", prs)
 		}
 		list.Search = "topic"
 		list.Fields = []string{"number", "body"}
 		call(t, api.PRList, list, http.StatusOK, &prs)
 		if len(prs.PullRequests) != 1 || prs.PullRequests[0].Number != 42 || prs.PullRequests[0].Body != "Body" {
-			t.Fatalf("forks exhausted branch search: %+v", prs)
+			t.Fatalf("pr-list search: %+v", prs)
 		}
-		gh.changeHeadOnHydration.Store(true)
-		call(t, api.PRList, list, http.StatusForbidden, nil)
 		before := gh.calls.Load()
 		for _, invalid := range []api.PRListInput{
 			{Repo: githubRepo, Head: githubHead, Search: "-head:other topic"},
@@ -559,17 +596,22 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		}
 		call(t, api.IssueList, api.IssueListInput{Repo: githubRepo, Milestone: "0"}, http.StatusBadRequest, nil)
 		call(t, api.RepoView, api.RepoViewInput{Repo: githubRepo, Branch: "main"}, http.StatusBadRequest, nil)
-		call(t, api.PRList, api.PRListInput{Repo: githubRepo}, http.StatusForbidden, nil)
-		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 42}, http.StatusForbidden, nil)
+		// github:pull-requests:read must NOT cover issues, actions, or contents reads.
 		call(t, api.IssueList, api.IssueListInput{Repo: githubRepo}, http.StatusForbidden, nil)
 		call(t, api.CIRunView, api.CIRunViewInput{Repo: githubRepo, RunID: 100}, http.StatusForbidden, nil)
 		call(t, api.RepoView, api.RepoViewInput{Repo: githubRepo}, http.StatusForbidden, nil)
 		if gh.calls.Load() != before {
-			t.Fatal("branch grant reached repository or numbered operations")
+			t.Fatal("pull-requests:read reached other category operations")
 		}
 	})
 
-	grant(t, branchPair, pair("github:read", githubRepo), pair("github:merge", githubRepo+"@main"), pair("github:issue", githubRepo), pair("github:comment", githubRepo+"#7"), pair("github:ci-rerun", githubRepo))
+	grant(t,
+		prWritePair,
+		pair("github:read", githubRepo),
+		pair("github:contents:write", githubRepo+"@main"),
+		pair("github:issues:write", githubRepo),
+		pair("github:actions:write", githubRepo),
+	)
 
 	t.Run("typed operations", func(t *testing.T) {
 		before := gh.calls.Load()
@@ -588,6 +630,24 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		}
 		call(t, api.PREdit, prEdit, http.StatusOK, nil)
 		call(t, api.PRComment, api.CommentInput{Repo: githubRepo, Number: 42, Body: "hello"}, http.StatusOK, nil)
+		var rev api.PRReviewResult
+		call(t, api.PRReview, api.PRReviewInput{Repo: githubRepo, Number: 42, Event: api.PRReviewEventApprove}, http.StatusOK, &rev)
+		if rev.ID != 501 || rev.State != "APPROVED" {
+			t.Fatalf("pr-review approve: %+v", rev)
+		}
+		call(t, api.PRReview, api.PRReviewInput{Repo: githubRepo, Number: 42, Event: api.PRReviewEventRequestChanges, Body: "please fix"}, http.StatusOK, &rev)
+		if rev.State != "CHANGES_REQUESTED" {
+			t.Fatalf("pr-review request changes: %+v", rev)
+		}
+		var selfApproveErr struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		call(t, api.PRReview, api.PRReviewInput{Repo: githubRepo, Number: 43, Event: api.PRReviewEventApprove}, http.StatusUnprocessableEntity, &selfApproveErr)
+		if selfApproveErr.Error.Code != "self_approval_not_allowed" {
+			t.Fatalf("self-approval error = %+v, want self_approval_not_allowed", selfApproveErr)
+		}
 		state := api.PREditInput{Repo: githubRepo, Number: 42, State: "closed"}
 		call(t, api.PREdit, state, http.StatusOK, &created)
 		if created.Outcome != api.StateChanged {
@@ -708,12 +768,10 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		for _, id := range []int64{103, 104} {
 			before = gh.runFollowups.Load()
 			call(t, api.CIRunView, api.CIRunViewInput{Repo: githubRepo, RunID: id}, http.StatusForbidden, nil)
-			call(t, api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: id, FailedOnly: true}, http.StatusForbidden, nil)
 			if gh.runFollowups.Load() != before {
 				t.Fatalf("inaccessible run %d reached a follow-up endpoint", id)
 			}
 		}
-		call(t, api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: 105, FailedOnly: true}, http.StatusForbidden, nil)
 		var repo api.RepoViewResult
 		call(t, api.RepoView, api.RepoViewInput{Repo: githubRepo, IncludeReadme: true, Branch: "main"}, http.StatusOK, &repo)
 		if repo.NameWithOwner != githubRepo || !repo.IsPrivate || repo.DefaultBranchRef == nil ||
@@ -759,21 +817,12 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	if gh.calls.Load() != before {
 		t.Fatal("restart restored grants or fetched without a live candidate")
 	}
-	grant(t, branchPair)
+	grant(t, prWritePair)
 	call(t, api.PREdit, prEdit, http.StatusOK, nil)
-	call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42}, http.StatusForbidden, nil)
+	// Write implies read: pull-requests:write covers pr-view, but not issue-view.
+	call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42}, http.StatusOK, nil)
+	call(t, api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusForbidden, nil)
 	before = gh.writes.Load()
-	for n := 43; n <= 46; n++ {
-		out := denial
-		in := prEdit
-		in.Number = n
-		call(t, api.PREdit, in, http.StatusForbidden, &out)
-		ready := false
-		call(t, api.PREdit, api.PREditInput{Repo: githubRepo, Number: n, Draft: &ready}, http.StatusForbidden, &out)
-		if out.Error.Code != denial.Error.Code || out.Error.Message != denial.Error.Message || len(out.Error.Need) != 1 || out.Error.Need[0]["target"] != fmt.Sprintf("%s#%d", githubRepo, n) {
-			t.Fatalf("PR %d did not return the uniform denial: %+v", n, out)
-		}
-	}
 	gate := &githubLookupGate{arrived: make(chan struct{}), resume: make(chan struct{})}
 	gh.gate.Store(gate)
 	type completed struct {
@@ -789,14 +838,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	case <-gate.arrived:
 	case result := <-done:
 		close(gate.resume)
-		t.Fatalf("owned PR lookup did not start: %+v", result)
+		t.Fatalf("PR lookup did not start: %+v", result)
 	case <-time.After(5 * time.Second):
 		close(gate.resume)
-		t.Fatal("owned PR lookup timed out")
+		t.Fatal("PR lookup timed out")
 	}
 	func() {
 		defer close(gate.resume)
-		f.expect(t, client, "/gw/v1/release", "", map[string]any{"pairs": []map[string]string{branchPair}}, http.StatusOK, nil)
+		f.expect(t, client, "/gw/v1/release", "", map[string]any{"pairs": []map[string]string{prWritePair}}, http.StatusOK, nil)
 	}()
 	result := <-done
 	if result.err != nil || result.response.StatusCode != http.StatusForbidden || gh.writes.Load() != before {

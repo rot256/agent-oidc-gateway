@@ -317,3 +317,50 @@ func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []str
 	mustIntegrationGit(t, probeDir, gitEnv, "-c", "protocol.version=2", "fetch", "origin", "refs/heads/main")
 	return cloneDir
 }
+
+func verifyIntegrationGitPolicyGrants(
+	t *testing.T,
+	up *integrationUpstreamGit,
+	gitEnv []string,
+	cloneDir, repoSlug string,
+	grantPairs func(pairs ...map[string]string),
+) {
+	t.Helper()
+
+	// 1. Foreign agent branch takeover succeeds once granted by a policy rule.
+	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@agent/other-00000000/*"})
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/heads/agent/other-00000000/takeover")
+
+	// 2. Branch push + delete with explicit delete option.
+	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@release/* delete"})
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/heads/release/v1")
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "--delete", "release/v1")
+
+	// 3. Immutable tag create succeeds; tag update and tag delete fail without options.
+	if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", "HEAD:refs/tags/v1.0.0"); err == nil {
+		t.Fatalf("tag push without tag grant unexpectedly succeeded:\n%s", out)
+	}
+	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@tag:v*"})
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/tags/v1.0.0")
+	// Add a second commit so updating v1.0.0 moves the tag to a different OID.
+	if err := os.WriteFile(filepath.Join(cloneDir, "feature2.txt"), []byte("feature2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustIntegrationGit(t, cloneDir, nil, "add", "feature2.txt")
+	mustIntegrationGit(t, cloneDir, nil, "commit", "-m", "Add feature 2")
+	if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "--force", "origin", "HEAD:refs/tags/v1.0.0"); err == nil {
+		t.Fatalf("immutable tag update unexpectedly succeeded:\n%s", out)
+	}
+	if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", ":refs/tags/v1.0.0"); err == nil {
+		t.Fatalf("tag delete without delete option unexpectedly succeeded:\n%s", out)
+	}
+
+	// 4. Tag create + update succeeds when update option is granted; delete still fails.
+	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@tag:mutable-* update"})
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD~1:refs/tags/mutable-1")
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "--force", "origin", "HEAD:refs/tags/mutable-1")
+	if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", ":refs/tags/mutable-1"); err == nil {
+		t.Fatalf("tag delete without delete option unexpectedly succeeded:\n%s", out)
+	}
+	_ = up
+}

@@ -397,7 +397,11 @@ idp:
 credential_groups:
   ssh-all:
     - "github:read %s"
-    - "github:write %s"
+    - "github:contents:write %s@agent/{agent}/*"
+    - "github:contents:write %s@agent/other-00000000/*"
+    - "github:contents:write %s@release/* delete"
+    - "github:contents:write %s@tag:v*"
+    - "github:contents:write %s@tag:mutable-* update"
     - "sign:commit"
     - "ssh:box:%s:exec"
 access:
@@ -417,7 +421,7 @@ clients:
 		ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
 		boxSrv.addr, boxSrv.hostKey.pubAuth, boxAccount, boxSrv.acctKey.privPEM,
 		issuer,
-		repoSlug, repoSlug, boxAccount,
+		repoSlug, repoSlug, repoSlug, repoSlug, repoSlug, repoSlug, boxAccount,
 		config.HashClientToken(token)) + enrolled.YAML(ca)
 
 	if _, err := config.ParseStrict([]byte(plainYAML)); err != nil {
@@ -500,15 +504,15 @@ clients:
 
 	assertNoGrantHints := func(cred *agentSSHCred, gitEnv []string) {
 		t.Helper()
-		// 1. git@ fetch without github:read
+		// 1. git@ fetch without github:contents:read
 		out, err := runIntegrationGit("", gitEnv, "-c", "protocol.version=2", "ls-remote", "git@gateway.internal:"+repoSlug+".git")
-		if err == nil || !strings.Contains(out, "gw request github:read="+repoSlug) {
+		if err == nil || !strings.Contains(out, "gw request github:contents:read="+repoSlug) {
 			t.Fatalf("no-grant git fetch: err=%v out=%q", err, out)
 		}
-		// 2. git@ push without github:write (direct git-receive-pack exec)
+		// 2. git@ push without github:contents:write (direct git-receive-pack exec)
 		_, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "git", "git-receive-pack '"+repoSlug+".git'", nil)
 		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw request github:write="+repoSlug) {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw request github:contents:write="+repoSlug) {
 			t.Fatalf("no-grant git push: err=%v stderr=%q", err, stderr)
 		}
 		// 3. sign@ without sign:commit
@@ -533,7 +537,7 @@ clients:
 		t.Helper()
 		grantPairs(
 			map[string]string{"permission": "github:read", "target": repoSlug},
-			map[string]string{"permission": "github:write", "target": repoSlug},
+			map[string]string{"permission": "github:contents:write", "target": repoSlug},
 			map[string]string{"permission": "sign:commit"},
 			map[string]string{"permission": "ssh:box:" + boxAccount + ":exec", "target": "box"},
 		)
@@ -542,6 +546,9 @@ clients:
 
 	// Exercise Git protocol v2 + --filter + lazy fetch + typed branch prefix + deleted-ref reachability.
 	cloneDir := verifyIntegrationGit(t, upGit, gitEnv1, repoSlug, wantPrefix, cert1.cert.KeyId)
+
+	// Exercise policy-driven foreign branch takeover, branch delete, and tag create/update options.
+	verifyIntegrationGitPolicyGrants(t, upGit, gitEnv1, cloneDir, repoSlug, grantPairs)
 
 	// Exercise sign@.
 	assertSignAndVerify(t, sshAddr, gwHost.signer.PublicKey(), cert1, allowedSigners)
