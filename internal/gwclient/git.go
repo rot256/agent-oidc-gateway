@@ -104,9 +104,9 @@ func validateGitShimPath(p string) error {
 	return nil
 }
 
-// resolveGitSSHCommand returns `'<abs path to gw>' --gw-ssh` for transient
-// GIT_SSH_COMMAND routing.
-func resolveGitSSHCommand() (string, error) {
+// resolveGitShimExecutable returns the validated absolute path to gw for
+// transient GIT_SSH_COMMAND and gpg.ssh.program routing.
+func resolveGitShimExecutable() (string, error) {
 	exe, err := installedExecutable()
 	if err != nil {
 		return "", err
@@ -114,13 +114,22 @@ func resolveGitSSHCommand() (string, error) {
 	if err := validateGitShimPath(exe); err != nil {
 		return "", fmt.Errorf("invalid gw path: %w", err)
 	}
+	return exe, nil
+}
+
+// resolveGitSSHCommand returns `'<abs path to gw>' --gw-ssh` for transient
+// GIT_SSH_COMMAND routing.
+func resolveGitSSHCommand() (string, error) {
+	exe, err := resolveGitShimExecutable()
+	if err != nil {
+		return "", err
+	}
 	return shellQuote(exe) + " " + GitSSHInternalFlag, nil
 }
 
-// PrepareGitExec builds the transient routing (and, whenever an enrolled
-// workspace is present, transient commit-signing routing without contacting
-// the gateway) environment for `gw git <args>` without parsing Git arguments
-// or writing into repository config.
+// PrepareGitExec builds the transient GitHub and commit-signing routing
+// environment for `gw git <args>` without contacting the gateway, opening the
+// workspace, parsing Git arguments, or writing into repository config.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
 // tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
 // When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
@@ -135,15 +144,17 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 			Env:  StripBootstrapEnv(opts.Environ),
 		}, nil
 	}
-	shimCmd, err := resolveGitSSHCommand()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return GitExecPlan{}, err
+		}
+	}
+	exe, err := resolveGitShimExecutable()
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	signCfg, err := resolveTransientSigningConfig(ctx, opts)
-	if err != nil {
-		return GitExecPlan{}, err
-	}
-	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signCfg)
+	shimCmd := shellQuote(exe) + " " + GitSSHInternalFlag
+	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, exe)
 	return GitExecPlan{
 		Args: append([]string(nil), args...),
 		Env:  env,
@@ -155,36 +166,24 @@ func buildRoutedGitEnv(
 	cwd string,
 	getenv GetenvFunc,
 	shimCmd string,
-	signCfg transientSigningConfig,
+	signProgram string,
 ) []string {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
-	env = unsetEnvVars(env, envGitSignGen, envGitSignProgramIndex)
 
 	// Append host-wide GitHub rewrites (after caller insteadOf rules so caller
-	// equal-length ties keep precedence) and, in an enrolled workspace,
-	// gpg.ssh.program=<gw> so gw intercepts gw:gateway while forwarding
-	// everything else to the user's configured gpg.ssh.program (or ssh-keygen).
+	// equal-length ties keep precedence) and gpg.ssh.program=<gw> so gw
+	// intercepts gw:gateway while forwarding everything else to the user's
+	// configured gpg.ssh.program (or ssh-keygen).
 	// If the caller supplied an invalid or overflowing GIT_CONFIG_COUNT, leave
 	// it untouched without adding any config entries so native git reports its
 	// own error (or runs commands that ignore config).
 	entries := TransientHostConfigEntries()
-	hasSigning := signCfg.program != ""
-	if hasSigning {
-		entries = append(entries, GitConfigEntry{Key: "gpg.ssh.program", Value: signCfg.program})
+	if signProgram != "" {
+		entries = append(entries, GitConfigEntry{Key: "gpg.ssh.program", Value: signProgram})
 	}
 	if appended, err := AppendGitConfigEnv(env, entries); err == nil {
 		env = appended
-		if hasSigning {
-			if signCfg.genID != "" {
-				env = setEnvVar(env, envGitSignGen, signCfg.genID)
-			}
-			if cntStr, ok := lookupEnvSlice(env, "GIT_CONFIG_COUNT"); ok {
-				if cnt, err := parseGitConfigCount(cntStr); err == nil && cnt > 0 {
-					env = setEnvVar(env, envGitSignProgramIndex, strconv.Itoa(cnt-1))
-				}
-			}
-		}
 	}
 
 	// Preserve displaced caller SSH settings in process-only env vars (never on

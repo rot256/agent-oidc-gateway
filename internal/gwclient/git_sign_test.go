@@ -23,20 +23,20 @@ import (
 )
 
 func TestStripInjectedSignProgramEnv(t *testing.T) {
+	isGW := func(v string) bool { return v == "/usr/local/bin/gw" }
+
 	t.Run("drops-last-entry-and-decrements-count", func(t *testing.T) {
 		env := []string{
 			"PATH=/usr/bin:/bin",
 			"SSH_AUTH_SOCK=/tmp/agent.sock",
 			EnvClientToken + "=secret",
-			envGitSignGen + "=gen-1",
-			envGitSignProgramIndex + "=1",
 			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=gpg.ssh.program",
 			"GIT_CONFIG_VALUE_0=/opt/custom/op-ssh-sign",
 			"GIT_CONFIG_KEY_1=gpg.ssh.program",
 			"GIT_CONFIG_VALUE_1=/usr/local/bin/gw",
 		}
-		got := stripInjectedSignProgramEnv(env)
+		got := stripInjectedSignProgramEnvMatch(env, isGW)
 		if cnt, ok := lookupEnvSlice(got, "GIT_CONFIG_COUNT"); !ok || cnt != "1" {
 			t.Fatalf("GIT_CONFIG_COUNT = (%q, %v), want 1", cnt, ok)
 		}
@@ -47,8 +47,7 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 			t.Fatalf("GIT_CONFIG_VALUE_0 = %q", v)
 		}
 		for _, dropped := range []string{
-			"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1",
-			envGitSignProgramIndex, envGitSignGen, EnvClientToken,
+			"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", EnvClientToken,
 		} {
 			if v, ok := lookupEnvSlice(got, dropped); ok {
 				t.Fatalf("%s unexpectedly remained (%q)", dropped, v)
@@ -59,43 +58,54 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("drops-middle-entry-and-shifts-higher-indices", func(t *testing.T) {
+	t.Run("drops-middle-and-case-insensitive-multiple-entries", func(t *testing.T) {
 		env := []string{
-			envGitSignProgramIndex + "=1",
-			"GIT_CONFIG_COUNT=3",
-			"GIT_CONFIG_KEY_0=user.name",
-			"GIT_CONFIG_VALUE_0=Alice",
-			"GIT_CONFIG_KEY_1=gpg.ssh.program",
-			"GIT_CONFIG_VALUE_1=/usr/local/bin/gw",
-			"GIT_CONFIG_KEY_2=core.editor",
-			"GIT_CONFIG_VALUE_2=vim",
+			"GIT_CONFIG_COUNT=5",
+			"GIT_CONFIG_KEY_0=GPG.SSH.PROGRAM",
+			"GIT_CONFIG_VALUE_0=/usr/local/bin/gw",
+			"GIT_CONFIG_KEY_1=user.name",
+			"GIT_CONFIG_VALUE_1=Alice",
+			"GIT_CONFIG_KEY_2=gpg.ssh.program",
+			"GIT_CONFIG_VALUE_2=/usr/local/bin/gw",
+			"GIT_CONFIG_KEY_3=gpg.ssh.program",
+			"GIT_CONFIG_VALUE_3=/opt/custom/op-ssh-sign",
+			"GIT_CONFIG_KEY_4=core.editor",
+			"GIT_CONFIG_VALUE_4=vim",
 		}
-		got := stripInjectedSignProgramEnv(env)
-		if cnt, _ := lookupEnvSlice(got, "GIT_CONFIG_COUNT"); cnt != "2" {
-			t.Fatalf("GIT_CONFIG_COUNT = %q, want 2", cnt)
+		got := stripInjectedSignProgramEnvMatch(env, isGW)
+		if cnt, _ := lookupEnvSlice(got, "GIT_CONFIG_COUNT"); cnt != "3" {
+			t.Fatalf("GIT_CONFIG_COUNT = %q, want 3", cnt)
 		}
-		if k, _ := lookupEnvSlice(got, "GIT_CONFIG_KEY_0"); k != "user.name" {
-			t.Fatalf("KEY_0 = %q", k)
+		want := [][2]string{
+			{"user.name", "Alice"},
+			{"gpg.ssh.program", "/opt/custom/op-ssh-sign"},
+			{"core.editor", "vim"},
 		}
-		if k, _ := lookupEnvSlice(got, "GIT_CONFIG_KEY_1"); k != "core.editor" {
-			t.Fatalf("KEY_1 = %q, want core.editor", k)
+		for i, kv := range want {
+			if k, _ := lookupEnvSlice(got, "GIT_CONFIG_KEY_"+strconv.Itoa(i)); k != kv[0] {
+				t.Fatalf("KEY_%d = %q, want %q", i, k, kv[0])
+			}
+			if v, _ := lookupEnvSlice(got, "GIT_CONFIG_VALUE_"+strconv.Itoa(i)); v != kv[1] {
+				t.Fatalf("VALUE_%d = %q, want %q", i, v, kv[1])
+			}
 		}
-		if v, _ := lookupEnvSlice(got, "GIT_CONFIG_VALUE_1"); v != "vim" {
-			t.Fatalf("VALUE_1 = %q, want vim", v)
-		}
-		if _, ok := lookupEnvSlice(got, "GIT_CONFIG_KEY_2"); ok {
-			t.Fatal("KEY_2 unexpectedly remained")
+		for _, idx := range []string{"3", "4"} {
+			if _, ok := lookupEnvSlice(got, "GIT_CONFIG_KEY_"+idx); ok {
+				t.Fatalf("KEY_%s unexpectedly remained", idx)
+			}
+			if _, ok := lookupEnvSlice(got, "GIT_CONFIG_VALUE_"+idx); ok {
+				t.Fatalf("VALUE_%s unexpectedly remained", idx)
+			}
 		}
 	})
 
 	t.Run("drops-sole-entry-and-omits-count", func(t *testing.T) {
 		env := []string{
-			envGitSignProgramIndex + "=0",
 			"GIT_CONFIG_COUNT=1",
 			"GIT_CONFIG_KEY_0=gpg.ssh.program",
 			"GIT_CONFIG_VALUE_0=/usr/local/bin/gw",
 		}
-		got := stripInjectedSignProgramEnv(env)
+		got := stripInjectedSignProgramEnvMatch(env, isGW)
 		for _, k := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
 			if v, ok := lookupEnvSlice(got, k); ok {
 				t.Fatalf("%s unexpectedly remained (%q)", k, v)
@@ -103,19 +113,23 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("ignores-mismatched-key-or-invalid-marker", func(t *testing.T) {
+	t.Run("preserves-non-gw-program-and-other-keys-with-gw-value", func(t *testing.T) {
 		env := []string{
-			envGitSignProgramIndex + "=0",
-			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=user.name",
-			"GIT_CONFIG_VALUE_0=Alice",
+			"GIT_CONFIG_VALUE_0=/usr/local/bin/gw",
+			"GIT_CONFIG_KEY_1=gpg.ssh.program",
+			"GIT_CONFIG_VALUE_1=/opt/custom/op-ssh-sign",
 		}
-		got := stripInjectedSignProgramEnv(env)
-		if cnt, _ := lookupEnvSlice(got, "GIT_CONFIG_COUNT"); cnt != "1" {
-			t.Fatalf("GIT_CONFIG_COUNT = %q, want 1", cnt)
+		got := stripInjectedSignProgramEnvMatch(env, isGW)
+		if cnt, _ := lookupEnvSlice(got, "GIT_CONFIG_COUNT"); cnt != "2" {
+			t.Fatalf("GIT_CONFIG_COUNT = %q, want 2", cnt)
 		}
-		if v, _ := lookupEnvSlice(got, "GIT_CONFIG_VALUE_0"); v != "Alice" {
-			t.Fatalf("VALUE_0 = %q, want Alice", v)
+		if v, _ := lookupEnvSlice(got, "GIT_CONFIG_VALUE_0"); v != "/usr/local/bin/gw" {
+			t.Fatalf("VALUE_0 = %q, want /usr/local/bin/gw", v)
+		}
+		if v, _ := lookupEnvSlice(got, "GIT_CONFIG_VALUE_1"); v != "/opt/custom/op-ssh-sign" {
+			t.Fatalf("VALUE_1 = %q, want /opt/custom/op-ssh-sign", v)
 		}
 	})
 }
@@ -300,28 +314,53 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 	}
 	ceiling := "GW_CEILING_DIRECTORIES=" + root
 
-	// Genuinely unset GW_DIR in a directory with no .gw -> case (a) plain git.
-	unsetEnv := []string{ceiling}
-	if _, err := PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
-		Cwd:     work,
-		Getenv:  func(k string) string { v, _ := lookupEnvSlice(unsetEnv, k); return v },
-		Environ: unsetEnv,
-	}); err != nil {
-		t.Fatalf("PrepareGitExec with unset GW_DIR failed: %v", err)
+	// PrepareGitExec never inspects workspace state, so unset GW_DIR, empty
+	// GW_DIR, nonexistent GW_DIR, and damaged .gw all succeed without blocking
+	// local git commands (status/diff/log).
+	for _, tc := range []struct {
+		name string
+		env  []string
+	}{
+		{"unset-gw-dir", []string{ceiling}},
+		{"empty-gw-dir", []string{ceiling, EnvDir + "="}},
+		{"missing-gw-dir", []string{ceiling, EnvDir + "=" + filepath.Join(root, "no-such-gw")}},
+	} {
+		t.Run("prepare/"+tc.name, func(t *testing.T) {
+			if _, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+				Cwd:     work,
+				Getenv:  func(k string) string { v, _ := lookupEnvSlice(tc.env, k); return v },
+				Environ: tc.env,
+			}); err != nil {
+				t.Fatalf("PrepareGitExec(%s) failed: %v", tc.name, err)
+			}
+		})
 	}
 
-	// Explicitly set but empty GW_DIR -> MUST stop with clear remedy.
+	// At sentinel sign time inside RunSignHelper, empty GW_DIR and missing
+	// explicit GW_DIR report typed errors with clear remedies.
+	buf := filepath.Join(work, "commit.buf")
+	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	emptyEnv := []string{ceiling, EnvDir + "="}
-	_, err := PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
+	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
 		Cwd:     work,
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(emptyEnv, k); return v },
 		Environ: emptyEnv,
 	})
-	if err == nil {
-		t.Fatal("PrepareGitExec unexpectedly succeeded with empty GW_DIR=")
+	if !errors.Is(err, ErrEmptyGWDir) {
+		t.Fatalf("RunSignHelper empty GW_DIR err = %v, want ErrEmptyGWDir", err)
 	}
-	if !strings.Contains(err.Error(), "GW_DIR is empty") || !strings.Contains(err.Error(), "unset it") {
-		t.Fatalf("empty GW_DIR error = %q, want empty diagnostic and unset remedy", err.Error())
+
+	missingPath := filepath.Join(root, "no-such-gw")
+	missingEnv := []string{ceiling, EnvDir + "=" + missingPath}
+	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
+		Cwd:     work,
+		Getenv:  func(k string) string { v, _ := lookupEnvSlice(missingEnv, k); return v },
+		Environ: missingEnv,
+	})
+	if !errors.Is(err, ErrWorkspaceNotFound) || !strings.Contains(err.Error(), missingPath) || !strings.Contains(err.Error(), "gw init") {
+		t.Fatalf("RunSignHelper missing GW_DIR err = %v, want ErrWorkspaceNotFound naming %q and gw init", err, missingPath)
 	}
 }
 
@@ -379,45 +418,49 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		t.Fatalf("disappeared candidate error missing remediation hint marker: %v", err)
 	}
 
-	// Recreate inner .gw and verify PrepareGitExec also fails closed (never falls
-	// back to plain git or silently walks up to outer .gw).
+	// Recreate inner .gw and verify PrepareGitExec does not block local git,
+	// while RunSignHelper fails closed on sentinel signing (never silently walks
+	// up to outer .gw).
 	innerWS2, err := ResolveForInit(context.Background(), innerDir, innerInitGetenv)
 	if err != nil {
 		t.Fatalf("recreate inner: %v", err)
 	}
 	_ = innerWS2.Close()
 
-	_, err = PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
+	if _, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     innerDir,
+		Getenv:  getenv,
+		Environ: env,
+	}); err != nil {
+		t.Fatalf("PrepareGitExec unexpectedly failed: %v", err)
+	}
+
+	buf := filepath.Join(innerDir, "commit.buf")
+	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
 		Cwd:     innerDir,
 		Getenv:  getenv,
 		Environ: env,
 	})
 	if err == nil {
-		t.Fatal("PrepareGitExec unexpectedly fell back to plain git when discovered candidate disappeared")
+		t.Fatal("RunSignHelper unexpectedly succeeded when discovered candidate disappeared")
 	}
 	if !errors.Is(err, ErrWorkspaceDisappeared) {
-		t.Fatalf("PrepareGitExec disappeared candidate error = %v, want ErrWorkspaceDisappeared", err)
+		t.Fatalf("RunSignHelper disappeared candidate error = %v, want ErrWorkspaceDisappeared", err)
 	}
 	if strings.Contains(err.Error(), "fix workspace permissions") {
-		t.Fatalf("PrepareGitExec appended duplicate fallback hint to already-hinted error: %q", err.Error())
+		t.Fatalf("RunSignHelper appended duplicate fallback hint to already-hinted error: %q", err.Error())
 	}
 }
 
 func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", transientSigningConfig{
-			program: "/usr/bin/gw",
-			genID:   "gen1",
-		})
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "/usr/bin/gw")
 		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
 			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
-		}
-		if _, ok := lookupEnvSlice(out, envGitSignGen); ok {
-			t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly set %s", badCount, envGitSignGen)
-		}
-		if _, ok := lookupEnvSlice(out, envGitSignProgramIndex); ok {
-			t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly set %s", badCount, envGitSignProgramIndex)
 		}
 		for _, kv := range out {
 			if strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
@@ -427,21 +470,33 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 
 	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
-	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", transientSigningConfig{})
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "")
 	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
 		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
 }
 
-func TestResolveTransientSigningConfigTimeoutRemedy(t *testing.T) {
+func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
 	root := t.TempDir()
 	wsDir := filepath.Join(root, "ws")
 	if err := os.Mkdir(wsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ws, err := ResolveForInit(context.Background(), wsDir, func(string) string { return "" })
+	gwDir := filepath.Join(wsDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    wsDir,
+		Slug:   "lock-timeout",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ws, err := DiscoverExisting(context.Background(), wsDir, gw.envNoToken(gwDir))
 	if err != nil {
-		t.Fatalf("ResolveForInit: %v", err)
+		t.Fatalf("DiscoverExisting: %v", err)
 	}
 	defer ws.Close()
 
@@ -452,17 +507,40 @@ func TestResolveTransientSigningConfigTimeoutRemedy(t *testing.T) {
 	}
 	defer lock.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	env := []string{
+		"GW_CEILING_DIRECTORIES=" + root,
+		EnvOrigin + "=" + gw.origin,
+		EnvServerCert + "=" + gw.pinFile,
+	}
+	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
 
-	env := []string{"GW_CEILING_DIRECTORIES=" + root}
-	_, err = resolveTransientSigningConfig(ctx, GitExecOptions{
+	// PrepareGitExec MUST NOT block on the workspace lock.
+	prepCtx, prepCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer prepCancel()
+	if _, err := PrepareGitExec(prepCtx, []string{"status"}, GitExecOptions{
 		Cwd:     wsDir,
-		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+		Getenv:  getenv,
 		Environ: env,
+	}); err != nil {
+		t.Fatalf("PrepareGitExec blocked on exclusive workspace lock: %v", err)
+	}
+
+	// RunSignHelper for a sentinel commit MUST wait on the lock and time out
+	// with context.DeadlineExceeded and the concurrent-gw remedy.
+	buf := filepath.Join(wsDir, "commit.buf")
+	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signCtx, signCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer signCancel()
+	_, err = RunSignHelper(signCtx, []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
+		Cwd:     wsDir,
+		Getenv:  getenv,
+		Environ: env,
+		Now:     gw.Now,
 	})
 	if err == nil {
-		t.Fatal("resolveTransientSigningConfig unexpectedly succeeded while workspace lock was held")
+		t.Fatal("RunSignHelper unexpectedly succeeded while exclusive workspace lock was held")
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent gw command") {
 		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent gw command remedy", err.Error())
@@ -616,22 +694,27 @@ func TestHasRemediationHintTyped(t *testing.T) {
 	}
 }
 
-func TestResolveTransientSigningConfigIgnoresSemicolonInPath(t *testing.T) {
+func TestRunSignHelperIgnoresSemicolonInPath(t *testing.T) {
 	// A rejected GW_DIR whose path literally contains "; " must still get the
 	// fallback remediation hint because hint detection uses typed errors rather
 	// than matching "; " in error text.
-	badDir := filepath.Join(t.TempDir(), "dir; with semicolon", ".gw")
+	dir := t.TempDir()
+	badDir := filepath.Join(dir, "dir; with semicolon", ".gw")
 	if err := os.MkdirAll(badDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	buf := filepath.Join(dir, "commit.buf")
+	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	env := []string{EnvDir + "=" + badDir}
-	_, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     t.TempDir(),
+	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
+		Cwd:     dir,
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
 		Environ: env,
 	})
 	if err == nil {
-		t.Fatal("resolveTransientSigningConfig unexpectedly succeeded for non-0700 GW_DIR")
+		t.Fatal("RunSignHelper unexpectedly succeeded for non-0700 GW_DIR")
 	}
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("err = %v, want ErrPathRejected", err)
@@ -812,17 +895,6 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 			}
 			if got["gpg.ssh.program"] == "" {
 				t.Fatalf("missing gpg.ssh.program in injected config: %+v", got)
-			}
-			idxStr, ok := lookupEnvSlice(plan.Env, envGitSignProgramIndex)
-			if !ok {
-				t.Fatalf("missing %s in routed env", envGitSignProgramIndex)
-			}
-			idx, err := strconv.Atoi(idxStr)
-			if err != nil || idx < 0 || idx >= cnt {
-				t.Fatalf("invalid %s=%q for count %d", envGitSignProgramIndex, idxStr, cnt)
-			}
-			if k, _ := lookupEnvSlice(plan.Env, fmt.Sprintf("GIT_CONFIG_KEY_%d", idx)); k != "gpg.ssh.program" {
-				t.Fatalf("%s=%d points to %q, want gpg.ssh.program", envGitSignProgramIndex, idx, k)
 			}
 			for _, forbidden := range []string{
 				"gpg.format", "gpg.ssh.defaultKeyCommand",
@@ -1234,7 +1306,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			globalCfg: "/dev/null",
 			args:      []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
 			extraEnv: []string{
-				envGitSignProgramIndex + "=0",
 				"GIT_CONFIG_COUNT=1",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=" + selfExe,
@@ -1248,7 +1319,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			globalCfg: globalProgCfg,
 			args:      []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
 			extraEnv: []string{
-				envGitSignProgramIndex + "=0",
 				"GIT_CONFIG_COUNT=1",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=" + selfExe,
@@ -1262,7 +1332,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			globalCfg: globalProgCfg,
 			args:      []string{"-Y", "verify", "-n", "git", "-f", "/tmp/allowed", "-I", "a@b", "-s", "/tmp/sig"},
 			extraEnv: []string{
-				envGitSignProgramIndex + "=0",
 				"GIT_CONFIG_COUNT=1",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=" + selfExe,
@@ -1276,7 +1345,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			globalCfg: globalProgCfg,
 			args:      []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
 			extraEnv: []string{
-				envGitSignProgramIndex + "=0",
 				"GIT_CONFIG_COUNT=1",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=" + selfExe,
@@ -1290,7 +1358,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			globalCfg: globalProgCfg,
 			args:      []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
 			extraEnv: []string{
-				envGitSignProgramIndex + "=1",
 				"GIT_CONFIG_COUNT=2",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=/opt/env-caller/ssh-sign",
@@ -1307,7 +1374,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			args:      []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
 			extraEnv: []string{
 				"GIT_CONFIG_PARAMETERS='gpg.ssh.program'='/opt/dash-c/ssh-sign'",
-				envGitSignProgramIndex + "=0",
 				"GIT_CONFIG_COUNT=1",
 				"GIT_CONFIG_KEY_0=gpg.ssh.program",
 				"GIT_CONFIG_VALUE_0=" + selfExe,
@@ -1341,7 +1407,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 				"GIT_CONFIG_GLOBAL=" + tc.globalCfg,
 				"SSH_AUTH_SOCK=/tmp/agent.sock",
 				EnvClientToken + "=should-be-scrubbed",
-				envGitSignGen + "=gen-1",
 			}, tc.extraEnv...)
 			res, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
 				Cwd:     tc.cwd,
@@ -1356,12 +1421,6 @@ func TestRunSignHelperUserProgramLookup(t *testing.T) {
 			}
 			if res.NativeProgram != tc.wantProg {
 				t.Fatalf("NativeProgram = %q, want %q", res.NativeProgram, tc.wantProg)
-			}
-			if _, leaked := lookupEnvSlice(res.NativeEnv, envGitSignProgramIndex); leaked {
-				t.Fatalf("%s leaked into NativeEnv", envGitSignProgramIndex)
-			}
-			if _, leaked := lookupEnvSlice(res.NativeEnv, envGitSignGen); leaked {
-				t.Fatalf("%s leaked into NativeEnv", envGitSignGen)
 			}
 			if _, leaked := lookupEnvSlice(res.NativeEnv, EnvClientToken); leaked {
 				t.Fatalf("%s leaked into NativeEnv", EnvClientToken)

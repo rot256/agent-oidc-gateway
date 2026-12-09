@@ -26,21 +26,14 @@ const (
 	// Git SSH commit signing to the gateway.
 	GitSigningKeySentinel = "gw:gateway"
 
-	// envGitSignGen carries the active workspace generation ID from `gw git`
-	// into `gw -Y sign ...` so a retired generation is never silently adopted.
-	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
-
-	// envGitSignProgramIndex records the GIT_CONFIG_* index where `gw git`
-	// injected `gpg.ssh.program=<gw>` so `gw -Y ...` can strip only that entry
-	// when reading the user's own `gpg.ssh.program` and execing it.
-	envGitSignProgramIndex = "GW_INTERNAL_SIGN_PROGRAM_INDEX"
-
-	maxSignKeyFileBytes  = 64 << 10
-	maxSignStderrBytes   = 16 << 10
-	signPreflightTimeout = 10 * time.Second
+	maxSignKeyFileBytes = 64 << 10
+	maxSignStderrBytes  = 16 << 10
 )
 
 var (
+	// ErrEmptyGWDir indicates GW_DIR is present in the environment but empty.
+	ErrEmptyGWDir = errors.New(EnvDir + " is empty; unset it or set it to the workspace path")
+
 	// ErrMissingSignCommitGrant indicates Git asked to sign a commit but the
 	// active workspace does not hold a live sign:commit grant.
 	ErrMissingSignCommitGrant = errors.New("missing sign:commit grant")
@@ -231,11 +224,6 @@ type SignHelperResult struct {
 	NativeEnv     []string
 }
 
-type transientSigningConfig struct {
-	program string
-	genID   string
-}
-
 func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 	var raw string
 	switch {
@@ -265,13 +253,13 @@ func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 	return prefix, int(n), true
 }
 
-// inspectSignCommitGrant validates caps.LiveGrants as proof of whether
-// sign:commit is held. It rejects a missing/null live_grants field, any
-// malformed entry (such as null, {}, or an empty/whitespace permission), and
-// any sign:commit entry carrying a target (contradicting the targetless
-// sign:commit protocol rule) so malformed or indeterminate capabilities
-// responses never fall back to plain git. Well-formed unfamiliar permissions
-// are accepted for forward compatibility.
+// inspectSignCommitGrant checks caps.LiveGrants for a live sign:commit grant.
+// It rejects a missing/null live_grants field, any malformed entry (such as
+// null, {}, or an empty/whitespace permission), and any sign:commit entry
+// carrying a target (contradicting the targetless sign:commit protocol rule) so
+// malformed or indeterminate capabilities responses are reported as gateway
+// protocol errors rather than a missing grant. Well-formed unfamiliar
+// permissions are accepted for forward compatibility.
 func inspectSignCommitGrant(liveGrants []RequestPairResult) (bool, error) {
 	if liveGrants == nil {
 		return false, errors.New("gateway capabilities response omitted live_grants; check gateway version or contact the gateway operator")
@@ -293,12 +281,12 @@ func inspectSignCommitGrant(liveGrants []RequestPairResult) (bool, error) {
 
 // lookupExplicitGWDir reports whether GW_DIR is present in the caller's
 // environment (even when set to an empty string) and returns its value.
-func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, present bool) {
-	if opts.Environ != nil {
-		if v, ok := lookupEnvSlice(opts.Environ, EnvDir); ok {
+func lookupExplicitGWDir(environ []string, rawGetenv, getenv GetenvFunc) (val string, present bool) {
+	if environ != nil {
+		if v, ok := lookupEnvSlice(environ, EnvDir); ok {
 			return v, true
 		}
-	} else if opts.Getenv == nil {
+	} else if rawGetenv == nil {
 		if v, ok := os.LookupEnv(EnvDir); ok {
 			return v, true
 		}
@@ -344,35 +332,66 @@ func isSelfSignProgram(program, cwd string, getenv GetenvFunc) bool {
 	return false
 }
 
+// isSelfExecutablePath reports whether val is the path to the running gw
+// executable (matching os.Executable, its symlink-resolved path, or the same
+// underlying file when val is an absolute path).
+func isSelfExecutablePath(val string) bool {
+	if val == "" {
+		return false
+	}
+	if exe, err := os.Executable(); err == nil {
+		if val == exe {
+			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil && val == resolved {
+			return true
+		}
+	}
+	if selfInfo := SelfExecutableInfo(); selfInfo != nil && filepath.IsAbs(val) {
+		return IsSameFileAs(val, selfInfo)
+	}
+	return false
+}
+
 // stripInjectedSignProgramEnv returns a copy of environ with bootstrap
-// credentials, internal signing markers, and gw's own injected
-// `gpg.ssh.program` GIT_CONFIG_* entry (marked by GW_INTERNAL_SIGN_PROGRAM_INDEX)
-// removed, shifting any higher GIT_CONFIG_* indices down by 1 and decrementing
-// (or omitting when zero) GIT_CONFIG_COUNT.
+// credentials removed and every GIT_CONFIG_* entry whose key is
+// gpg.ssh.program (case-insensitive) and whose value is the gw executable path
+// removed, renumbering remaining GIT_CONFIG_* entries sequentially and
+// updating (or omitting when zero) GIT_CONFIG_COUNT.
 func stripInjectedSignProgramEnv(environ []string) []string {
-	rawIdx, hasIdx := lookupEnvSlice(environ, envGitSignProgramIndex)
-	base := unsetEnvVars(StripBootstrapEnv(environ), envGitSignProgramIndex, envGitSignGen)
-	if !hasIdx {
-		return base
-	}
-	dropIdx, err := strconv.Atoi(rawIdx)
-	if err != nil || dropIdx < 0 {
-		return base
-	}
+	return stripInjectedSignProgramEnvMatch(environ, isSelfExecutablePath)
+}
+
+func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool) []string {
+	base := StripBootstrapEnv(environ)
 	rawCount, hasCount := lookupEnvSlice(base, "GIT_CONFIG_COUNT")
 	if !hasCount {
 		return base
 	}
 	count, err := parseGitConfigCount(rawCount)
-	if err != nil || dropIdx >= count {
-		return base
-	}
-	keyAtIdx, hasKey := lookupEnvSlice(base, "GIT_CONFIG_KEY_"+strconv.Itoa(dropIdx))
-	if !hasKey || !strings.EqualFold(keyAtIdx, "gpg.ssh.program") {
+	if err != nil || count == 0 {
 		return base
 	}
 
-	newCount := count - 1
+	remap := make([]int, count)
+	newCount := 0
+	dropped := false
+	for i := range count {
+		idxStr := strconv.Itoa(i)
+		key, hasKey := lookupEnvSlice(base, "GIT_CONFIG_KEY_"+idxStr)
+		val, hasVal := lookupEnvSlice(base, "GIT_CONFIG_VALUE_"+idxStr)
+		if hasKey && hasVal && strings.EqualFold(key, "gpg.ssh.program") && isSelf(val) {
+			remap[i] = -1
+			dropped = true
+			continue
+		}
+		remap[i] = newCount
+		newCount++
+	}
+	if !dropped {
+		return base
+	}
+
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
 		k, v, hasEq := strings.Cut(kv, "=")
@@ -384,13 +403,12 @@ func stripInjectedSignProgramEnv(environ []string) []string {
 			continue
 		}
 		if prefix, idx, ok := parseGitConfigIndexedVar(k); ok && idx < count {
-			if idx == dropIdx {
+			nextIdx := remap[idx]
+			if nextIdx < 0 {
 				continue
 			}
-			if idx > dropIdx {
-				out = append(out, prefix+strconv.Itoa(idx-1)+"="+v)
-				continue
-			}
+			out = append(out, prefix+strconv.Itoa(nextIdx)+"="+v)
+			continue
 		}
 		out = append(out, kv)
 	}
@@ -418,108 +436,6 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc
 		return "", nil
 	}
 	return strings.TrimSuffix(string(out), "\x00"), nil
-}
-
-// resolveTransientSigningConfig loads local workspace state without ever
-// contacting the gateway and returns gw's executable path for `gpg.ssh.program`
-// and active generation ID.
-//
-// `gw git` injects only `gpg.ssh.program=<gw>` (besides GitHub URL/SSH
-// routing). It never injects gpg.format, gpg.ssh.defaultKeyCommand,
-// user.signingKey, user.name, user.email, commit.gpgSign, tag.gpgSign, or
-// push.gpgSign. Users opt into gateway signing in their own Git config with
-// `gpg.format=ssh` and `user.signingKey=gw:gateway` (and `commit.gpgSign=true`
-// if wanted).
-//
-// `gw git` runs without signing entries only when GW_DIR is unset (not present
-// in the environment) and upward discovery finds no .gw anywhere up to the
-// ceiling/root. Local workspace errors (empty/missing/invalid explicit GW_DIR,
-// a discovered .gw that disappears or cannot be opened/validated, an existing
-// .gw with no active enrollment or damaged state) stop before git starts, with
-// zero network calls.
-func resolveTransientSigningConfig(
-	ctx context.Context,
-	opts GitExecOptions,
-) (transientSigningConfig, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return transientSigningConfig{}, err
-	}
-	getenv := defaultGetenv(opts.Getenv)
-
-	envDir, dirPresent := lookupExplicitGWDir(opts, getenv)
-	if dirPresent && envDir == "" {
-		return transientSigningConfig{}, fmt.Errorf("%s is empty; unset it or set it to the workspace path", EnvDir)
-	}
-
-	localCtx, cancel := context.WithTimeout(ctx, signPreflightTimeout)
-	defer cancel()
-
-	ws, err := DiscoverExisting(localCtx, opts.Cwd, getenv)
-	if err != nil {
-		if errors.Is(err, ErrWorkspaceNotFound) {
-			if dirPresent {
-				return transientSigningConfig{}, fmt.Errorf("%s path %q does not exist; unset %s or run \"gw init\" to enroll", EnvDir, envDir, EnvDir)
-			}
-			// GW_DIR is unset and upward discovery found no .gw -> plain git.
-			return transientSigningConfig{}, nil
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return transientSigningConfig{}, fmt.Errorf("timed out opening workspace (%w); wait for any concurrent gw command to finish and retry", err)
-		}
-		if errors.Is(err, context.Canceled) {
-			return transientSigningConfig{}, err
-		}
-		if !hasRemediationHint(err) {
-			if dirPresent {
-				return transientSigningConfig{}, fmt.Errorf("%w; fix or unset %s", err, EnvDir)
-			}
-			return transientSigningConfig{}, fmt.Errorf("%w; fix workspace permissions or run \"gw init\" in a clean directory", err)
-		}
-		return transientSigningConfig{}, err
-	}
-	defer ws.Close()
-
-	lock, err := ws.LockSharedContext(localCtx)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return transientSigningConfig{}, fmt.Errorf("timed out loading workspace state (%w); wait for any concurrent gw command to finish and retry", err)
-		}
-		if errors.Is(err, context.Canceled) {
-			return transientSigningConfig{}, err
-		}
-		return transientSigningConfig{}, fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", err)
-	}
-	gen, loadErr := ws.loadCurrentGenerationLocked()
-	_ = lock.Unlock()
-
-	if loadErr != nil {
-		if errors.Is(loadErr, ErrNotEnrolled) || hasRemediationHint(loadErr) {
-			return transientSigningConfig{}, loadErr
-		}
-		if errors.Is(loadErr, context.DeadlineExceeded) {
-			return transientSigningConfig{}, fmt.Errorf("timed out loading workspace state (%w); wait for any concurrent gw command to finish and retry", loadErr)
-		}
-		if errors.Is(loadErr, context.Canceled) {
-			return transientSigningConfig{}, loadErr
-		}
-		return transientSigningConfig{}, fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", loadErr)
-	}
-
-	exe, err := installedExecutable()
-	if err != nil {
-		return transientSigningConfig{}, fmt.Errorf("resolve gw executable for commit signing: %w; reinstall or invoke gw by an absolute path", err)
-	}
-	if err := validateGitShimPath(exe); err != nil {
-		return transientSigningConfig{}, fmt.Errorf("invalid gw executable path for commit signing: %w; move gw to a clean path without control characters", err)
-	}
-
-	return transientSigningConfig{
-		program: exe,
-		genID:   gen.ID,
-	}, nil
 }
 
 // ClassifySignHelperArgs routes to the gateway ONLY when args exactly match one
@@ -718,16 +634,50 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 
 	sessOpts := resolveSignSessionOptions(opts)
+	envDir, dirPresent := lookupExplicitGWDir(opts.Environ, opts.Getenv, sessOpts.Getenv)
+	if dirPresent && envDir == "" {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, withHint(ErrEmptyGWDir)
+	}
+
+	sessCtx, cancelSess := context.WithTimeout(ctx, defaultControlTimeout)
+	defer cancelSess()
+
+	ws, err := DiscoverExisting(sessCtx, sessOpts.Cwd, sessOpts.Getenv)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				fmt.Errorf("timed out opening workspace (%w); wait for any concurrent gw command to finish and retry", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+		}
+		if dirPresent && errors.Is(err, ErrWorkspaceNotFound) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				withHint(fmt.Errorf("%w: %s path %q does not exist; unset %s or run \"gw init\" to enroll", ErrWorkspaceNotFound, EnvDir, envDir, EnvDir))
+		}
+		if !hasRemediationHint(err) {
+			if dirPresent {
+				return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+					withHint(fmt.Errorf("%w; fix or unset %s", err, EnvDir))
+			}
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				withHint(fmt.Errorf("%w; fix workspace permissions or run \"gw init\" in a clean directory", err))
+		}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+	}
+
 	if sessOpts.Getenv(EnvOrigin) == "" {
+		_ = ws.Close()
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			withHint(fmt.Errorf("%s is not set; set %s to the gateway HTTPS origin", EnvOrigin, EnvOrigin))
 	}
 	if sessOpts.Getenv(EnvServerCert) == "" {
+		_ = ws.Close()
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			withHint(fmt.Errorf("%s is not set; set %s to the pinned server certificate path", EnvServerCert, EnvServerCert))
 	}
 
-	sess, err := OpenGatewaySession(ctx, sessOpts)
+	sess, err := openGatewaySession(sessCtx, sessOpts, ws)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
@@ -842,11 +792,10 @@ func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {
 	}
 
 	return SessionOptions{
-		Cwd:                sessCwd,
-		Getenv:             getenv,
-		Now:                opts.Now,
-		Mode:               CallModeWrapper,
-		ExpectedGeneration: getenv(envGitSignGen),
+		Cwd:    sessCwd,
+		Getenv: getenv,
+		Now:    opts.Now,
+		Mode:   CallModeWrapper,
 	}
 }
 

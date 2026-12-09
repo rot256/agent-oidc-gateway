@@ -270,7 +270,7 @@ fi
 		if code != 0 {
 			t.Fatalf("nested git via symlink failed: code=%d out=%q err=%q", code, out, errOut)
 		}
-		wantGitCount := strconv.Itoa(len(gwclient.TransientHostConfigEntries()))
+		wantGitCount := strconv.Itoa(len(gwclient.TransientHostConfigEntries()) + 1)
 		wantGitOut := "DEPTH=0 ORIG=ssh -i /caller/custom COUNT=" + wantGitCount + " ARG1=parent-arg\n" +
 			"DEPTH=1 ORIG=ssh -i /caller/custom COUNT=" + wantGitCount + " ARG1=child-arg\n"
 		if string(out) != wantGitOut {

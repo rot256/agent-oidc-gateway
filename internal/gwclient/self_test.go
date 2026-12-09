@@ -156,10 +156,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		"GIT_CONFIG_KEY_0=user.name",
 		"GIT_CONFIG_VALUE_0=Caller Override",
 	}
-	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, transientSigningConfig{
-		program: "/usr/local/bin/gw",
-		genID:   "gen-1",
-	})
+	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw")
 
 	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing
 	// bootstrap credentials.
@@ -221,7 +218,11 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	if got, _ := lookupEnvSlice(freshPlan.Env, envGitOrigSSHCmd); got != "ssh -i /fresh/key" {
 		t.Fatalf("fresh %s = %q, want %q", envGitOrigSSHCmd, got, "ssh -i /fresh/key")
 	}
-	if got, _ := lookupEnvSlice(freshPlan.Env, "GIT_CONFIG_COUNT"); got != strconv.Itoa(len(TransientHostConfigEntries())) {
-		t.Fatalf("fresh GIT_CONFIG_COUNT = %q, want %d", got, len(TransientHostConfigEntries()))
+	wantCount := len(TransientHostConfigEntries()) + 1
+	if got, _ := lookupEnvSlice(freshPlan.Env, "GIT_CONFIG_COUNT"); got != strconv.Itoa(wantCount) {
+		t.Fatalf("fresh GIT_CONFIG_COUNT = %q, want %d", got, wantCount)
+	}
+	if got, _ := lookupEnvSlice(freshPlan.Env, "GIT_CONFIG_KEY_"+strconv.Itoa(wantCount-1)); got != "gpg.ssh.program" {
+		t.Fatalf("fresh last GIT_CONFIG_KEY = %q, want gpg.ssh.program", got)
 	}
 }

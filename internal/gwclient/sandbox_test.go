@@ -261,18 +261,18 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	}
 	_ = wsBroken.Close()
 
-	// 4. gw git preflight in a non-repo with placeholder .git and no .gw passes through.
+	// 4. gw git preparation in a non-repo with placeholder .git and no .gw succeeds without invoking git.
 	plainDir := filepath.Join(anc, "plain")
 	if err := os.MkdirAll(plainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+	if _, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd: plainDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvCeilingDirs: plainDir,
 		}),
 	}); err != nil {
-		t.Fatalf("resolveTransientSigningConfig in non-repo with placeholder .git: %v", err)
+		t.Fatalf("PrepareGitExec in non-repo with placeholder .git: %v", err)
 	}
 
 	if _, err := os.Stat(marker); err == nil {

@@ -910,11 +910,19 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved with empty GW_DIR=: got %s, want %s", got, headBefore503)
 	}
 
-	// Nonexistent explicit GW_DIR must fail closed naming GW_DIR, path, and remedy.
+	// Nonexistent explicit GW_DIR does not block local commands (status/diff/log
+	// or unsigned commits), and fails closed at sentinel sign time naming
+	// GW_DIR, path, and remedy with HEAD unchanged.
 	missingGWDir := filepath.Join(root, "does-not-exist-gw")
-	badDirEnv := append(slices.Clone(plainAuthorEnv), "GW_DIR="+missingGWDir)
-	if code, _, errOut := runSubprocess(t, repo, badDirEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "nonexistent GW_DIR"); code == 0 {
-		t.Fatal("gw git commit unexpectedly succeeded with nonexistent explicit GW_DIR")
+	badDirROEnv := append(slices.Clone(plainAuthorEnv), "GW_DIR="+missingGWDir)
+	for _, roArgs := range [][]string{{"status", "--short"}, {"diff"}, {"log", "-n", "1", "--oneline"}} {
+		if code, _, errOut := runSubprocess(t, repo, badDirROEnv, nil, gwBin, append([]string{"git"}, roArgs...)...); code != 0 {
+			t.Fatalf("gw git %v with nonexistent GW_DIR failed: code=%d err=%q", roArgs, code, errOut)
+		}
+	}
+	badDirSignEnv := append(slices.Clone(signEnabledEnv), "GW_DIR="+missingGWDir)
+	if code, _, errOut := runSubprocess(t, repo, badDirSignEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "nonexistent GW_DIR"); code == 0 {
+		t.Fatal("gw git signed commit unexpectedly succeeded with nonexistent explicit GW_DIR")
 	} else if !strings.Contains(string(errOut), gwclient.EnvDir) || !strings.Contains(string(errOut), missingGWDir) || !strings.Contains(string(errOut), "gw init") {
 		t.Fatalf("nonexistent GW_DIR error missing var/path/remedy:\n%s", errOut)
 	}
@@ -922,18 +930,25 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved with nonexistent explicit GW_DIR: got %s, want %s", got, headBefore503)
 	}
 
-	// Missing .gw/current in an enrolled workspace must fail closed with gw init remedy and unchanged HEAD.
+	// Missing .gw/current does not block local commands (status/diff/log), and
+	// fails closed at sentinel sign time with gw init remedy and unchanged HEAD.
 	curPtr := filepath.Join(wsDir, ".gw", "current")
 	savedCurPtr := filepath.Join(root, "saved-current")
 	if err := os.Rename(curPtr, savedCurPtr); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errOut = runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "missing current pointer")
+	for _, roArgs := range [][]string{{"status", "--short"}, {"diff"}, {"log", "-n", "1", "--oneline"}} {
+		if code, _, errOut := runSubprocess(t, repo, plainAuthorEnv, nil, gwBin, append([]string{"git"}, roArgs...)...); code != 0 {
+			_ = os.Rename(savedCurPtr, curPtr)
+			t.Fatalf("gw git %v with missing .gw/current failed: code=%d err=%q", roArgs, code, errOut)
+		}
+	}
+	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "missing current pointer")
 	if err := os.Rename(savedCurPtr, curPtr); err != nil {
 		t.Fatal(err)
 	}
 	if code == 0 {
-		t.Fatal("gw git commit unexpectedly succeeded when .gw/current was missing in an enrolled workspace")
+		t.Fatal("gw git signed commit unexpectedly succeeded when .gw/current was missing")
 	}
 	if !strings.Contains(string(errOut), "enrollment") || !strings.Contains(string(errOut), "gw init") {
 		t.Fatalf("missing .gw/current error missing diagnostic/remedy:\n%s", errOut)
@@ -998,18 +1013,19 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatalf("HEAD moved with expired certificate: got %s, want %s", got, expiredHeadBefore)
 	}
 
-	// Case (a) GW_DIR unset + no .gw stays plain git with empty stderr.
-	// Any existing .gw without an active enrollment (both implicit discovery and
-	// explicit GW_DIR) fails closed with a "gw init" remedy and unchanged HEAD.
+	// Without an active enrollment (no .gw, or an unenrolled .gw via implicit
+	// discovery or explicit GW_DIR), unsigned commits and local commands stay
+	// plain git with empty stderr, while sentinel-signed commits fail closed at
+	// sign time with a "gw init" remedy and unchanged HEAD.
 	for _, tc := range []struct {
 		name        string
 		createGW    bool
 		explicitDir bool
-		wantPlain   bool
+		wantErr     string
 	}{
-		{"no-workspace", false, false, true},
-		{"not-enrolled-implicit", true, false, false},
-		{"not-enrolled-explicit", true, true, false},
+		{"no-workspace", false, false, "workspace not found"},
+		{"not-enrolled-implicit", true, false, "enrollment"},
+		{"not-enrolled-explicit", true, true, "enrollment"},
 	} {
 		dir := filepath.Join(root, "plain-"+tc.name)
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -1025,6 +1041,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		plainRepo := filepath.Join(dir, "repo")
 		plainEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
 			"GW_CEILING_DIRECTORIES="+root,
+			"GW_ORIGIN="+sg.origin,
+			"GW_SERVER_CERT="+sg.pinFile,
 			"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
 			"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
 		)
@@ -1033,29 +1051,30 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 		mustRunGitBin(t, gitBin, dir, plainEnv, "init", "-b", "main", plainRepo)
 		mustRunGitBin(t, gitBin, plainRepo, plainEnv, "commit", "--allow-empty", "-m", "seed "+tc.name)
-		seedHead := strings.TrimSpace(mustRunGitBin(t, gitBin, plainRepo, plainEnv, "rev-parse", "HEAD"))
 		if err := os.WriteFile(filepath.Join(plainRepo, "p.txt"), []byte("plain\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		mustRunGitBin(t, gitBin, plainRepo, plainEnv, "add", "p.txt")
 		code, _, errOut := runSubprocess(t, plainRepo, plainEnv, nil, gwBin, "git", "commit", "-m", "plain "+tc.name)
-		if tc.wantPlain {
-			if code != 0 || len(errOut) != 0 {
-				t.Fatalf("%s plain gw git commit failed: code=%d err=%q", tc.name, code, errOut)
-			}
-			if raw := mustRunGitBin(t, gitBin, plainRepo, plainEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
-				t.Fatalf("%s commit was unexpectedly signed:\n%s", tc.name, raw)
-			}
-			continue
+		if code != 0 || len(errOut) != 0 {
+			t.Fatalf("%s unsigned gw git commit failed: code=%d err=%q", tc.name, code, errOut)
 		}
+		if raw := mustRunGitBin(t, gitBin, plainRepo, plainEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
+			t.Fatalf("%s unsigned commit was unexpectedly signed:\n%s", tc.name, raw)
+		}
+
+		headBeforeSign := strings.TrimSpace(mustRunGitBin(t, gitBin, plainRepo, plainEnv, "rev-parse", "HEAD"))
+		code, _, errOut = runSubprocess(t, plainRepo, plainEnv, nil, gwBin, "git",
+			"-c", "gpg.format=ssh", "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "-S", "--allow-empty", "-m", "signed "+tc.name)
 		if code == 0 {
-			t.Fatalf("%s unexpectedly succeeded without active enrollment", tc.name)
+			t.Fatalf("%s sentinel-signed commit unexpectedly succeeded without active enrollment", tc.name)
 		}
-		if !strings.Contains(string(errOut), "enrollment") || !strings.Contains(string(errOut), "gw init") {
-			t.Fatalf("%s error missing enrollment diagnostic/remedy:\n%s", tc.name, errOut)
+		if !strings.Contains(string(errOut), tc.wantErr) || !strings.Contains(string(errOut), "gw init") {
+			t.Fatalf("%s error missing %q / gw init remedy:\n%s", tc.name, tc.wantErr, errOut)
 		}
-		if got := strings.TrimSpace(mustRunGitBin(t, gitBin, plainRepo, plainEnv, "rev-parse", "HEAD")); got != seedHead {
-			t.Fatalf("%s moved HEAD on unenrolled .gw: got %s, want %s", tc.name, got, seedHead)
+		if got := strings.TrimSpace(mustRunGitBin(t, gitBin, plainRepo, plainEnv, "rev-parse", "HEAD")); got != headBeforeSign {
+			t.Fatalf("%s moved HEAD on unenrolled sentinel sign: got %s, want %s", tc.name, got, headBeforeSign)
 		}
 	}
 
@@ -1667,7 +1686,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 			p := filepath.Join(customDir, name)
 			script := "#!/bin/sh\n" +
 				"seen_prog=\"$(git config --get gpg.ssh.program 2>/dev/null || echo UNSET)\"\n" +
-				"printf 'CALLED:%s|IDX=%s|SEEN=%s\\n' \"$*\" \"${GW_INTERNAL_SIGN_PROGRAM_INDEX:-UNSET}\" \"$seen_prog\" >> '" + logPath + "'\n" +
+				"printf 'CALLED:%s|SEEN=%s\\n' \"$*\" \"$seen_prog\" >> '" + logPath + "'\n" +
 				"exec '" + sshKeygen + "' \"$@\"\n"
 			if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
@@ -1719,8 +1738,8 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		if !strings.Contains(logText, "CALLED:-Y verify") {
 			t.Fatalf("custom gpg.ssh.program was not invoked for verify:\n%s", logText)
 		}
-		if !strings.Contains(logText, "|IDX=UNSET|SEEN="+customProg) {
-			t.Fatalf("custom gpg.ssh.program saw gw's injected config or internal marker:\n%s", logText)
+		if !strings.Contains(logText, "|SEEN="+customProg) {
+			t.Fatalf("custom gpg.ssh.program saw gw's injected config:\n%s", logText)
 		}
 
 		// Repo-local gpg.ssh.program overrides global config, both from inside the
