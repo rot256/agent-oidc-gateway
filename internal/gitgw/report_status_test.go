@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
 func testSideBandPkt(band byte, payload string) string {
@@ -317,6 +319,18 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 			t.Fatalf("outcome = %+v, want error/malformed_report_status", out)
 		}
 	})
+
+	t.Run("no_report_status_logs_unreported", func(t *testing.T) {
+		if out := classifyPushOutcome(false, 0, updatesOne, nil); out.Result != "unreported" || out.Reason != "" {
+			t.Fatalf("status=nil exit=0: outcome = %+v, want result=unreported", out)
+		}
+		if out := classifyPushOutcome(false, 1, updatesOne, nil); out.Result != "error" || out.Reason != "" {
+			t.Fatalf("status=nil exit=1: outcome = %+v, want result=error", out)
+		}
+		if out := classifyPushOutcome(true, 0, updatesOne, nil); out.Result != "denied" || out.Reason != "grant_ended" {
+			t.Fatalf("status=nil grantEnded: outcome = %+v, want denied/grant_ended", out)
+		}
+	})
 }
 
 type gitOpLogRecord struct {
@@ -424,6 +438,44 @@ func TestRelayAuditLogUpstreamRejection(t *testing.T) {
 		}
 		if !foundNG {
 			t.Fatalf("ref_status %v missing ng reason for %q", ngRec.RefStatus, refNG)
+		}
+	})
+
+	t.Run("no_report_status_upstream_rejection_logs_unreported", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		refNG := concRef("alice", "no-report-status-ng")
+
+		updateHook := "#!/bin/sh\necho \"blocked by hook\" >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(e.upRepo, "hooks", "update"), []byte(updateHook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		c1 := e.commit(e.mainOID, "rejected without report-status")
+		packCmd := exec.Command("git", "pack-objects", "--revs", "--stdout", "--quiet")
+		packCmd.Dir = e.local
+		packCmd.Env = concGitEnv()
+		packCmd.Stdin = strings.NewReader(c1 + "\n^" + e.mainOID + "\n")
+		packBytes, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("git pack-objects: %v", err)
+		}
+
+		// Negotiate without report-status / report-status-v2.
+		cmdLine := zeroOID + " " + c1 + " " + refNG + "\x00quiet\n"
+		stdin := append([]byte(testPktLine(cmdLine)+"0000"), packBytes...)
+		res := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, stdin)
+		if res.exitCode != 0 {
+			t.Fatalf("expected receive-pack exit 0 on update-hook rejection, got %d (stderr=%q)", res.exitCode, res.stderr)
+		}
+		if _, exists := refsOf(t, e.upRepo)[refNG]; exists {
+			t.Fatalf("expected upstream hook to reject %s", refNG)
+		}
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "unreported" || rec.ExitStatus != 0 || rec.Level != "WARN" {
+			t.Fatalf("audit log = %+v, want result=unreported exit_status=0 level=WARN", rec)
 		}
 	})
 }

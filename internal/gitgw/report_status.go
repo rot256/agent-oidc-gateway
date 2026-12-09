@@ -338,6 +338,6 @@ func classifyPushOutcome(
 		out.Result = "error"
 		return out
 	}
-	out.Result = "ok"
+	out.Result = "unreported"
 	return out
 }
