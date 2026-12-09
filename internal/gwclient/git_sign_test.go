@@ -1440,3 +1440,58 @@ func TestRunSignHelperOrigSSHProgramPassthrough(t *testing.T) {
 		})
 	}
 }
+
+func TestRunSignHelperUnexpectedSentinelArgsTypedError(t *testing.T) {
+	dir := t.TempDir()
+	sentinelFile := filepath.Join(dir, "sentinel.key")
+	if err := os.WriteFile(sentinelFile, []byte(" "+GitSigningKeySentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buf := filepath.Join(dir, "buf")
+	if err := os.WriteFile(buf, []byte("payload\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"wrong-namespace-direct", []string{"-Y", "sign", "-n", "file", "-f", GitSigningKeySentinel, buf}},
+		{"wrong-namespace-file", []string{"-Y", "sign", "-n", "file", "-f", sentinelFile, buf}},
+		{"extra-option-direct", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, "-Ohashalg=sha512", buf}},
+		{"extra-option-file", []string{"-Y", "sign", "-n", "git", "-f", sentinelFile, "-U", "-Ofoo"}},
+		{"missing-data-file-direct", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel}},
+		{"missing-data-file-file", []string{"-Y", "sign", "-n", "git", "-f", sentinelFile}},
+		{"extra-positional", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf, buf}},
+		{"verify-action-direct", []string{"-Y", "verify", "-n", "git", "-f", GitSigningKeySentinel, "-I", "a@b", "-s", buf}},
+		{"verify-action-file", []string{"-Y", "verify", "-n", "git", "-f", sentinelFile, "-I", "a@b", "-s", buf}},
+		{"attached-f-direct", []string{"-Y", "sign", "-n", "git", "-f" + GitSigningKeySentinel, buf}},
+		{"attached-f-file", []string{"-Y", "sign", "-n", "git", "-f" + sentinelFile, buf}},
+		{"bare-sentinel-without-f", []string{"-Y", "sign", "-n", "git", GitSigningKeySentinel, buf}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
+				Cwd:    dir,
+				Getenv: func(string) string { return "" },
+			})
+			if err == nil {
+				t.Fatalf("RunSignHelper(%v) unexpectedly succeeded with action=%v", tc.args, res.Action)
+			}
+			if res.Action != SignHelperActionDone || res.ExitCode == 0 {
+				t.Fatalf("res = %+v, want Action=Done ExitCode!=0", res)
+			}
+			var unexpectedErr *UnexpectedSignHelperArgsError
+			if !errors.As(err, &unexpectedErr) || !errors.Is(err, ErrUnexpectedSignHelperArgs) {
+				t.Fatalf("err = %v, want *UnexpectedSignHelperArgsError", err)
+			}
+			if strings.Join(unexpectedErr.Args, "\x00") != strings.Join(tc.args, "\x00") {
+				t.Fatalf("unexpectedErr.Args = %q, want %q", unexpectedErr.Args, tc.args)
+			}
+			if !strings.Contains(err.Error(), GitSigningKeySentinel) || !strings.Contains(err.Error(), strings.Join(tc.args, " ")) {
+				t.Fatalf("err = %q, expected sentinel and args %q", err.Error(), strings.Join(tc.args, " "))
+			}
+		})
+	}
+}

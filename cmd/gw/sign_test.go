@@ -1102,6 +1102,11 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "-Y", "sign", "-n", "file", "-f", personalKeyPath, nonGitBuf); code != 0 {
 		t.Fatalf("non-git native pass-through failed: code=%d err=%q", code, errOut)
 	}
+	// Sentinel in an unexpected argv shape fails with gw's typed error (never falls through to ssh-keygen).
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "-Y", "sign", "-n", "file", "-f", gwclient.GitSigningKeySentinel, nonGitBuf); code == 0 ||
+		!strings.Contains(string(errOut), "unexpected arguments") || !strings.Contains(string(errOut), "-Y sign -n file") {
+		t.Fatalf("sentinel with unexpected args: code=%d err=%q", code, errOut)
+	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
 		t.Fatalf("offline native ssh-keygen pass-through contacted gateway: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())

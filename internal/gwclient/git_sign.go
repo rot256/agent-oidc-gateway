@@ -60,7 +60,33 @@ var (
 
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
+
+	// ErrUnexpectedSignHelperArgs indicates the gw:gateway signing sentinel
+	// appeared in a `gw -Y ...` invocation whose arguments do not match Git's
+	// expected `-Y sign -n git -f <key> [-U] <file>` form.
+	ErrUnexpectedSignHelperArgs = errors.New("unexpected signing helper arguments for gateway sentinel")
 )
+
+// UnexpectedSignHelperArgsError is returned when the gw:gateway signing
+// sentinel is passed to the signing helper with arguments that do not match
+// Git's expected `-Y sign -n git -f <key> [-U] <file>` invocation.
+type UnexpectedSignHelperArgsError struct {
+	Args []string
+}
+
+func (e *UnexpectedSignHelperArgsError) Error() string {
+	sanitized := make([]string, len(e.Args))
+	for i, a := range e.Args {
+		sanitized[i] = SanitizeDisplayText(a)
+	}
+	return fmt.Sprintf(
+		"gateway signing sentinel %q received unexpected arguments %q (expected -Y sign -n git -f <key> [-U] <file>)",
+		GitSigningKeySentinel,
+		strings.Join(sanitized, " "),
+	)
+}
+
+func (e *UnexpectedSignHelperArgsError) Unwrap() error { return ErrUnexpectedSignHelperArgs }
 
 // SignPayloadKind classifies a rejected Git signing payload.
 type SignPayloadKind int
@@ -800,10 +826,11 @@ func isGitObjectType(b []byte) bool {
 // the -f argument literally equals GitSigningKeySentinel (from
 // `user.signingKey=gw:gateway`), or keyFile is a regular file whose trimmed
 // content equals GitSigningKeySentinel (from `user.signingKey=key::gw:gateway`
-// or `gpg.ssh.defaultKeyCommand` printing `key::gw:gateway`). Any other key
-// (such as a personal key file or ssh-agent public key) returns false so gw
-// passes the invocation through unchanged to native ssh-keygen without
-// contacting the gateway.
+// or `gpg.ssh.defaultKeyCommand` printing `key::gw:gateway`). A real file named
+// `gw:gateway` in cwd is shadowed by the sentinel (reference it as `./gw:gateway`).
+// Any other key (such as a personal key file or ssh-agent public key) returns
+// false so gw passes the invocation through unchanged to the user's configured
+// gpg.ssh.program (or ssh-keygen) without contacting the gateway.
 func isGatewaySigningKey(keyFile string) bool {
 	if keyFile == GitSigningKeySentinel {
 		return true
@@ -813,6 +840,32 @@ func isGatewaySigningKey(keyFile string) bool {
 		return false
 	}
 	return bytes.Equal(bytes.TrimSpace(keyBytes), []byte(GitSigningKeySentinel))
+}
+
+// argsReferencesGatewaySentinel reports whether args mention GitSigningKeySentinel
+// directly or via any `-f <key>` / `-f<key>` key file argument.
+func argsReferencesGatewaySentinel(args []string) bool {
+	const keyPrefixSentinel = "key::" + GitSigningKeySentinel
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == GitSigningKeySentinel || a == keyPrefixSentinel {
+			return true
+		}
+		if a == "-f" && i+1 < len(args) {
+			next := args[i+1]
+			if next == keyPrefixSentinel || isGatewaySigningKey(next) {
+				return true
+			}
+			i++
+			continue
+		}
+		if val, ok := strings.CutPrefix(a, "-f"); ok && val != "" {
+			if val == keyPrefixSentinel || isGatewaySigningKey(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func nativeSignHelperResult(opts SignHelperOptions) SignHelperResult {
@@ -835,7 +888,14 @@ func nativeSignHelperResult(opts SignHelperOptions) SignHelperResult {
 // `gpg.ssh.program`.
 func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (SignHelperResult, error) {
 	inv := ClassifySignHelperArgs(args)
-	if inv.Action == SignHelperActionNative || !isGatewaySigningKey(inv.KeyFile) {
+	if inv.Action == SignHelperActionNative {
+		if argsReferencesGatewaySentinel(args) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				&UnexpectedSignHelperArgsError{Args: append([]string(nil), args...)}
+		}
+		return nativeSignHelperResult(opts), nil
+	}
+	if !isGatewaySigningKey(inv.KeyFile) {
 		return nativeSignHelperResult(opts), nil
 	}
 
