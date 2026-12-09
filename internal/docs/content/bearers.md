@@ -48,7 +48,7 @@ with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
 delete an unused bearer.
 
-Check a cached bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
+Check a bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
 from the issuing identity and egress IP (`expires_at` is returned; add
 `include=value` to also receive `token`, or 404 on mismatch or expiry).
 
@@ -65,7 +65,8 @@ consuming HTTP client to trust the gateway service TLS CA:
 bearer lifetime: a bearer initially expires at the earliest of
 `now + derived_ttl`, the issuing client certificate's expiry, the enrollment
 deadline, and (when restricted to one grant) that grant's current deadline, and
-each `"reuse": true` call slides that expiry forward to `now + derived_ttl`
-within those same caps (proxy use does not extend it). Deleting the bearer,
+each `"reuse": true` call slides that expiry forward to `now + derived_ttl`,
+capped by the certificate presenting that call, the enrollment deadline and the
+grant (proxy use does not extend it). Deleting the bearer,
 releasing or revoking its backing grants, or ending the identity's authority
 stops active proxy use immediately.

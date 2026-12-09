@@ -212,6 +212,10 @@ access:
 lifetimes:
   # Required positive default duration of an approved grant.
   access: 12h
+  # Optional idle timeout for derived bearers (default and maximum 2h): a bearer
+  # stays valid until it goes this long without being reused, capped by its
+  # grant, the enrollment and the client certificate.
+  # derived_ttl: 2h
 
 # GitHub credentials, commit identity, and repository PR policy.
 github:

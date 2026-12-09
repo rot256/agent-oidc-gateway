@@ -552,10 +552,10 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant legacy accumulated cfg files (including an old 0400 file, legacy
-	// hcloud-ca.pem, fixed-bearers.json, and a stray subdirectory) to verify
-	// upgrade cleanup removes legacy files without error while preserving
-	// legacy hcloud-ca.pem for long-running children of an older gw.
+	// Plant legacy cfg files written by older gw versions (including an old 0400
+	// file and a stray subdirectory) plus fixed-bearers.json to verify that the
+	// upgrade removes only fixed-bearers.json and leaves config files in place
+	// for long-running children of an older gw; they retire with the generation.
 	genDir := filepath.Join(wsDir, gensDirName, genID)
 	cfgDir := filepath.Join(genDir, cfgDirName)
 	if err := os.Mkdir(cfgDir, 0o700); err != nil {
@@ -606,13 +606,13 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, content1) {
 		t.Fatalf("aws-config content = %q (err=%v), want %q", got, err, content1)
 	}
-	for _, legacy := range []string{legacyAWS, legacyCA, legacyTmp, legacyBearers} {
-		if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("legacy file %q was not removed: err=%v", legacy, err)
-		}
+	if _, err := os.Stat(legacyBearers); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy fixed-bearers.json was not removed: err=%v", err)
 	}
-	if got, err := os.ReadFile(legacySharedCA); err != nil || string(got) != "old-shared" {
-		t.Fatalf("legacy hcloud-ca.pem = %q (err=%v), want preserved %q", got, err, "old-shared")
+	for _, legacy := range []string{legacyAWS, legacyCA, legacySharedCA, legacyTmp, strayDir} {
+		if _, err := os.Stat(legacy); err != nil {
+			t.Fatalf("legacy cfg entry %q was removed: err=%v", legacy, err)
+		}
 	}
 
 	// Repeat write with unchanged content skips rewriting (inode stays identical).

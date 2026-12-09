@@ -312,7 +312,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 			"bearer_id", b.id,
 			"principal_id", identity.ID(),
 			"client", identity.principal().Client(),
-			"expires_at", b.expiresAt.UTC().Format(time.RFC3339),
+			"expires_at", b.expiresAt.UTC().Format(time.RFC3339Nano),
 		}
 		if b.grant != nil {
 			fields = append(fields, "grant", b.grant.id)

@@ -348,7 +348,7 @@ func TestDerivedBearerReuse(t *testing.T) {
 			}
 			return events
 		}
-		wantFirstExp := first.ExpiresAt.UTC().Format(time.RFC3339)
+		wantFirstExp := first.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		var issuedCount, reusedCount int
 		for _, ev := range parseBearerEvents(logs) {
 			if ev.BearerID != first.ID || ev.ExpiresAt != wantFirstExp {
@@ -445,7 +445,7 @@ func TestDerivedBearerReuse(t *testing.T) {
 			t.Fatalf("extended expiry = %v, want %v", hExt.ExpiresAt, extendedAt.Add(time.Hour))
 		}
 		extEvents := parseBearerEvents(auditBuf.String()[auditOffset:])
-		wantExtExp := hExt.ExpiresAt.UTC().Format(time.RFC3339)
+		wantExtExp := hExt.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		if len(extEvents) != 1 || extEvents[0].Msg != "bearer_reused" || extEvents[0].BearerID != h1.ID || extEvents[0].ExpiresAt != wantExtExp {
 			t.Fatalf("extended reuse audit events = %+v, want single bearer_reused with bearer_id=%q expires_at=%q", extEvents, h1.ID, wantExtExp)
 		}
