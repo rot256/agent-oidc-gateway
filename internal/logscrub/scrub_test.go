@@ -53,10 +53,12 @@ func sampleTokenForPrefix(prefix string) string {
 		return prefix + strings.Repeat("a", 41) + "-_"
 	case "gwh_":
 		return prefix + strings.Repeat("b", 58) + "-_"
-	case "cfat_":
+	case "cfat_", "cfut_", "cfk_":
 		return prefix + strings.Repeat("c", 40) + "01234567"
-	case "ghp_", "gho_", "ghu_", "ghs_", "ghr_":
+	case "ghp_", "gho_", "ghu_", "ghr_":
 		return prefix + "0123456789abcdefghijklmnopqrstuvwxyz"
+	case "ghs_":
+		return prefix + "1234567_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiaXNzIjoiaHR0cHM6Ly9naXRodWIuY29tIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 	case "github_pat_":
 		return prefix + strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59)
 	case "AGE-SECRET-KEY-":
@@ -66,12 +68,18 @@ func sampleTokenForPrefix(prefix string) string {
 	}
 }
 
+func isGHShortPrefix(prefix string) bool {
+	return len(prefix) == 4 && strings.HasPrefix(prefix, "gh") && strings.HasSuffix(prefix, "_")
+}
+
 func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 	wantPrefixes := []string{
 		"gwc_",
 		"gwd_",
 		"gwh_",
 		"cfat_",
+		"cfut_",
+		"cfk_",
 		"ghp_",
 		"gho_",
 		"ghu_",
@@ -87,29 +95,36 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 	for _, prefix := range SecretPrefixes {
 		t.Run(prefix, func(t *testing.T) {
 			tok := sampleTokenForPrefix(prefix)
-			for _, candidate := range []string{
+			candidates := []string{
 				tok,
 				"header=" + tok,
 				"var_" + tok,
-				"abc" + tok,
-				"123" + tok,
-			} {
+			}
+			if !isGHShortPrefix(prefix) {
+				candidates = append(candidates, "abc"+tok, "123"+tok)
+			}
+			for _, candidate := range candidates {
 				if !ContainsSecret(candidate) {
 					t.Fatalf("ContainsSecret(%q) = false, want true", candidate)
 				}
 			}
 
 			wantToken := prefix + "[REDACTED]"
-			for _, tc := range []struct {
+			scrubCases := []struct {
 				in   string
 				want string
 			}{
 				{tok, wantToken},
 				{"before " + tok + "; after", "before " + wantToken + "; after"},
 				{"var_" + tok + " next " + tok, "var_" + wantToken + " next " + wantToken},
-				{"abc" + tok + "; after", "abc" + wantToken + "; after"},
-				{"123" + tok + "; after", "123" + wantToken + "; after"},
-			} {
+			}
+			if !isGHShortPrefix(prefix) {
+				scrubCases = append(scrubCases,
+					struct{ in, want string }{"abc" + tok + "; after", "abc" + wantToken + "; after"},
+					struct{ in, want string }{"123" + tok + "; after", "123" + wantToken + "; after"},
+				)
+			}
+			for _, tc := range scrubCases {
 				if got := Scrub(tc.in); got != tc.want {
 					t.Fatalf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
 				}
@@ -118,12 +133,20 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				}
 			}
 
-			// Accidental-leak line wraps (LF, CRLF, CR, with optional log indentation).
+			// Accidental-leak line wraps (LF, CRLF, CR, with optional log indentation)
+			// must be detected by ContainsSecret AND masked completely by Scrub.
 			split := len(prefix) + 5
 			for _, sep := range []string{"\n", "\r\n", "\r", "\n  ", "\r\n\t"} {
 				wrapped := tok[:split] + sep + tok[split:]
 				if !ContainsSecret(wrapped) {
 					t.Fatalf("ContainsSecret(wrapped %q) = false, want true", wrapped)
+				}
+				raw := "before " + wrapped + "\nafter next-event"
+				want := "before " + wantToken + "\nafter next-event"
+				if got := Scrub(raw); got != want {
+					t.Fatalf("Scrub(wrapped %q) = %q, want %q", raw, got, want)
+				} else if ContainsSecret(got) {
+					t.Fatalf("ContainsSecret(Scrub(wrapped)) = true on %q", got)
 				}
 			}
 
@@ -131,16 +154,18 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				tail := strings.TrimPrefix(tok, prefix)
 				for _, enc := range []string{"%5F", "%5f"} {
 					encodedTok := strings.ReplaceAll(stem, "_", enc) + enc + strings.ReplaceAll(tail, "_", enc)
-					for _, candidate := range []string{
-						encodedTok,
-						"abc" + encodedTok,
-						"123" + encodedTok,
-					} {
+					encCandidates := []string{encodedTok, "url=/" + encodedTok}
+					encPreds := []string{"url=/"}
+					if !isGHShortPrefix(prefix) {
+						encCandidates = append(encCandidates, "abc"+encodedTok, "123"+encodedTok)
+						encPreds = append(encPreds, "abc", "123")
+					}
+					for _, candidate := range encCandidates {
 						if !ContainsSecret(candidate) {
 							t.Fatalf("ContainsSecret(%q) = false, want true", candidate)
 						}
 					}
-					for _, pred := range []string{"url=/", "abc", "123"} {
+					for _, pred := range encPreds {
 						if got, want := Scrub(pred+encodedTok+"?x=1"), pred+prefix+"[REDACTED]?x=1"; got != want {
 							t.Fatalf("Scrub(%q) = %q, want %q", pred+encodedTok, got, want)
 						}
@@ -148,6 +173,56 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Stateless GitHub App installation tokens (~520 chars: ghs_<APPID>_<JWT>),
+	// including env, JSON, sentence-trailing period, and multi-line wrapped forms.
+	realisticRS256Sig := strings.Repeat("AbCdEf0123456789_-", 19) // 342 chars
+	realisticGHS := "ghs_1234567_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9." +
+		"eyJpc3MiOiJodHRwczovL2dpdGh1Yi5jb20iLCJpbnN0YWxsYXRpb25faWQiOjEyMzQ1Njc4LCJleHAiOjE3OTY5MTQwMDB9." +
+		realisticRS256Sig
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bare", realisticGHS, "ghs_[REDACTED]"},
+		{"env", "GITHUB_TOKEN=" + realisticGHS, "GITHUB_TOKEN=ghs_[REDACTED]"},
+		{"json", `{"token":"` + realisticGHS + `"}`, `{"token":"ghs_[REDACTED]"}`},
+		{"trailing_period", "leaked " + realisticGHS + ".", "leaked ghs_[REDACTED]."},
+		{"after_letter_newline", "token\n" + realisticGHS[:40] + "\n  " + realisticGHS[40:] + "\nstatus=failed", "token\nghs_[REDACTED]\nstatus=failed"},
+		{
+			"wrapped_80col",
+			"tok=" + realisticGHS[:80] + "\n" + realisticGHS[80:160] + "\n" + realisticGHS[160:240] + "\n" + realisticGHS[240:320] + "\n" + realisticGHS[320:400] + "\n" + realisticGHS[400:] + "\nafter next-event",
+			"tok=ghs_[REDACTED]\nafter next-event",
+		},
+	} {
+		t.Run("stateless_ghs_"+tc.name, func(t *testing.T) {
+			if !ContainsSecret(tc.in) {
+				t.Fatalf("ContainsSecret(%q) = false, want true", tc.in)
+			}
+			got := Scrub(tc.in)
+			if got != tc.want {
+				t.Fatalf("Scrub() =\n  %q\nwant:\n  %q", got, tc.want)
+			}
+			if ContainsSecret(got) {
+				t.Fatalf("ContainsSecret(Scrub()) = true on %q", got)
+			}
+		})
+	}
+
+	// Wrapped ghp_ token split at every index (including inside prefix) must be
+	// masked completely without swallowing the following line.
+	sampleGHP := "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	for i := 1; i < len(sampleGHP); i++ {
+		raw := "token\n" + sampleGHP[:i] + "\r\n  " + sampleGHP[i:] + "\nafter next-event"
+		want := "token\nghp_[REDACTED]\nafter next-event"
+		if !ContainsSecret(raw) {
+			t.Fatalf("ContainsSecret(split ghp at %d) = false, want true", i)
+		}
+		if got := Scrub(raw); got != want {
+			t.Fatalf("Scrub(split ghp at %d) = %q, want %q", i, got, want)
+		}
 	}
 
 	// Post-quantum hybrid age secret key shape.
@@ -202,6 +277,13 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"refs/heads/agent/alice/boroughs_east",
 		"my_cfat_column",
 		"octo/cfat_metrics_exporter",
+		"my_cfut_token",
+		"my_cfk_key",
+		"refs/heads/laughs_" + strings.Repeat("a1", 20),
+		"refs/heads/agent/highs_" + strings.Repeat("0123456789abcdef", 3),
+		"octo/boroughs_" + strings.Repeat("a", 40),
+		"abcghp_" + strings.Repeat("a", 36),
+		"123ghs_" + strings.Repeat("a", 36),
 		"refs/heads/agent/highs_some_very_long_snake_case_identifier_with_fifty_chars",
 		"refs/heads/agent/laughs-and-highs_more_words_with_underscores_exceeding_36_chars",
 		"docs/github_pat_guide",
@@ -211,6 +293,8 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"gwd_",
 		"gwh_",
 		"cfat_",
+		"cfut_",
+		"cfk_",
 		"ghp_",
 		"gho_",
 		"ghu_",
@@ -222,10 +306,12 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"gwd_" + strings.Repeat("a", 42),
 		"gwh_" + strings.Repeat("a", 59),
 		"cfat_" + strings.Repeat("a", 39),
+		"cfut_" + strings.Repeat("a", 39),
+		"cfk_" + strings.Repeat("a", 39),
 		"cfat_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
 		"ghp_" + strings.Repeat("a", 35),
-		"ghs_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
-		"gho_" + strings.Repeat("a", 20) + "-" + strings.Repeat("b", 20),
+		"ghs_1234567_short",
+		"ghs_" + strings.Repeat("a", 35),
 		"github_pat_" + strings.Repeat("a", 79),
 		"AGE-SECRET-KEY-1" + strings.Repeat("Q", 57),
 		"AGE-SECRET-KEY-1" + strings.Repeat("q", 58), // lowercase not valid Bech32 age key
@@ -343,10 +429,24 @@ func TestGatewayCredentialShapes(t *testing.T) {
 		})
 	}
 
-	// Line-wrapped JWT matches ContainsSecret via accidental-leak projection.
-	wrappedJWT := sampleJWT[:30] + "\n  " + sampleJWT[30:]
-	if !ContainsSecret(wrappedJWT) {
-		t.Errorf("ContainsSecret(wrappedJWT) = false, want true")
+	// Line-wrapped JWTs (including after a letter + newline and split at every
+	// index across header, payload, and signature) must match ContainsSecret
+	// AND be scrubbed completely without swallowing subsequent lines.
+	for i := 1; i < len(sampleJWT); i++ {
+		wrapped := "token\n" + sampleJWT[:i] + "\n  " + sampleJWT[i:] + "\nafter next-event"
+		want := "token\n[REDACTED]\nafter next-event"
+		if !ContainsSecret(wrapped) {
+			t.Fatalf("ContainsSecret(wrappedJWT split at %d) = false, want true", i)
+		}
+		if got := Scrub(wrapped); got != want {
+			t.Fatalf("Scrub(wrappedJWT split at %d) =\n  %q\nwant:\n  %q", i, got, want)
+		}
+	}
+	if got, want := Scrub("token="+sampleJWT+"\nstatus=failed"), "token=[REDACTED]\nstatus=failed"; got != want {
+		t.Fatalf("Scrub(unwrapped JWT + next line) = %q, want %q", got, want)
+	}
+	if got, want := Scrub("before "+sampleJWT[:130]+"\n  "+sampleJWT[130:]+" trailing"), "before [REDACTED] trailing"; got != want {
+		t.Fatalf("Scrub(wrapped JWT + trailing word) = %q, want %q", got, want)
 	}
 
 	falsePositives := []string{

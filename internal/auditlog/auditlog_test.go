@@ -227,10 +227,12 @@ func testTokenForPrefix(prefix string) (secret, suffix string) {
 		suffix = strings.Repeat("a", 41) + "-_"
 	case "gwh_":
 		suffix = strings.Repeat("b", 58) + "-_"
-	case "cfat_":
+	case "cfat_", "cfut_", "cfk_":
 		suffix = strings.Repeat("c", 40) + "01234567"
-	case "ghp_", "gho_", "ghu_", "ghs_", "ghr_":
+	case "ghp_", "gho_", "ghu_", "ghr_":
 		suffix = "0123456789abcdefghijklmnopqrstuvwxyz"
+	case "ghs_":
+		suffix = "1234567_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 	case "github_pat_":
 		suffix = strings.Repeat("A", 22) + "_" + strings.Repeat("b", 59)
 	case "AGE-SECRET-KEY-":
@@ -239,6 +241,10 @@ func testTokenForPrefix(prefix string) (secret, suffix string) {
 		panic("unexpected prefix: " + prefix)
 	}
 	return prefix + suffix, suffix
+}
+
+func isGHShortPrefix(prefix string) bool {
+	return len(prefix) == 4 && strings.HasPrefix(prefix, "gh") && strings.HasSuffix(prefix, "_")
 }
 
 func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
@@ -251,20 +257,26 @@ func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
 			log := New(&buf, 10)
 			secret, suffix := testTokenForPrefix(prefix)
 
-			log.Info("event"+secret,
-				"plain", "Bearer "+secret,
-				"after_letter", "abc"+secret,
-				"after_digit", "123"+secret,
-				"nested", map[string]string{
-					"val":             secret,
-					"letter_val":      "abc" + secret,
-					"digit_val":       "9" + secret,
-					"key-" + secret:   "hidden",
-					"keyabc" + secret: "hidden-letter",
-					"key9" + secret:   "hidden-digit",
-					"safe":            "ok",
-				},
-			)
+			nested := map[string]string{
+				"val":           secret,
+				"key-" + secret: "hidden",
+				"safe":          "ok",
+			}
+			args := []any{
+				"plain", "Bearer " + secret,
+				"var_val", "var_" + secret,
+				"nested", nested,
+			}
+			msg := "event:" + secret
+			if !isGHShortPrefix(prefix) {
+				msg = "event" + secret
+				args = append(args, "after_letter", "abc"+secret, "after_digit", "123"+secret)
+				nested["letter_val"] = "abc" + secret
+				nested["digit_val"] = "9" + secret
+				nested["keyabc"+secret] = "hidden-letter"
+				nested["key9"+secret] = "hidden-digit"
+			}
+			log.Info(msg, args...)
 
 			out := buf.String()
 			if strings.Contains(out, secret) || strings.Contains(out, suffix) || strings.Contains(out, "hidden") {
@@ -288,8 +300,12 @@ func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
 				for _, enc := range []string{"%5F", "%5f"} {
 					buf.Reset()
 					encLog := New(&buf, 4)
-					encoded := stem + enc + suffix
-					encLog.Info("encoded", "letter", "abc"+encoded, "digit", "9"+encoded)
+					encoded := stem + enc + strings.ReplaceAll(suffix, "_", enc)
+					if isGHShortPrefix(prefix) {
+						encLog.Info("encoded", "url", "url=/"+encoded, "var", "var_"+encoded)
+					} else {
+						encLog.Info("encoded", "letter", "abc"+encoded, "digit", "9"+encoded)
+					}
 					if strings.Contains(buf.String(), suffix) || strings.Contains(buf.String(), encoded) {
 						t.Fatalf("encoded prefix %q leaked in JSON output: %s", encoded, buf.String())
 					}
@@ -411,6 +427,7 @@ func TestAuditLog_DoesNotRedactBenignNamesContainingPrefixes(t *testing.T) {
 		"refs", []string{
 			"refs/heads/agent/highs_and_lows",
 			"refs/heads/agent/fix-laughs_counter",
+			"refs/heads/laughs_0123456789abcdef0123456789abcdef01234567",
 		},
 	)
 	out := buf.String()
@@ -419,6 +436,7 @@ func TestAuditLog_DoesNotRedactBenignNamesContainingPrefixes(t *testing.T) {
 		"octo/highs_and_lows",
 		"refs/heads/agent/highs_and_lows",
 		"refs/heads/agent/fix-laughs_counter",
+		"refs/heads/laughs_0123456789abcdef0123456789abcdef01234567",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("benign value %q was unexpectedly redacted in %s", want, out)
