@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -185,22 +186,14 @@ var (
 	ErrInvalidUpstreamCA = errors.New("cloudflare: invalid upstream CA PEM")
 )
 
-var validCloudflareIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+const maxLoggedCloudflareFieldLen = 64
 
 func safeCloudflareID(id string) string {
-	if validCloudflareIDRe.MatchString(id) {
-		return id
-	}
-	return "invalid"
+	return logtext.Escape(id, maxLoggedCloudflareFieldLen)
 }
 
 func safeCloudflareStatus(status string) string {
-	switch status {
-	case "active", "disabled", "expired":
-		return status
-	default:
-		return "other"
-	}
+	return logtext.Escape(status, maxLoggedCloudflareFieldLen)
 }
 
 // New builds a Manager for cfg. Call Start to begin background cleanup.

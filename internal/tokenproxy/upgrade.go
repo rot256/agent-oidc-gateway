@@ -103,6 +103,7 @@ func (h *Handler) handleUpgradeResponse(
 	revoked func() bool,
 	setOnRevoke func(func(string)),
 ) {
+	logMethod := safeLogMethod(r.Method)
 	if !isWebSocketUpgrade(resp.Header) {
 		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
@@ -110,7 +111,7 @@ func (h *Handler) handleUpgradeResponse(
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "invalid upstream upgrade response", http.StatusBadGateway)
@@ -125,7 +126,7 @@ func (h *Handler) handleUpgradeResponse(
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
@@ -141,7 +142,7 @@ func (h *Handler) handleUpgradeResponse(
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
@@ -158,7 +159,7 @@ func (h *Handler) handleUpgradeResponse(
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
@@ -220,7 +221,7 @@ func (h *Handler) handleUpgradeResponse(
 	}
 	if authRes.RecordUse != nil && authRes.RecordUse(r.Context()) != nil {
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
-			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "protocol", webSocketProtocol)
+			"secret_name", authRes.SecretName, "destination", destOrigin, "method", logMethod, "protocol", webSocketProtocol)
 		return
 	}
 	if ended() {
@@ -242,7 +243,7 @@ func (h *Handler) handleUpgradeResponse(
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
-		"method", r.Method,
+		"method", logMethod,
 		"protocol", webSocketProtocol,
 		"status", http.StatusSwitchingProtocols,
 	)
@@ -311,7 +312,7 @@ func (h *Handler) handleUpgradeResponse(
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
-		"method", r.Method,
+		"method", logMethod,
 		"protocol", webSocketProtocol,
 		"duration_ms", dur.Milliseconds(),
 		"bytes_in", bytesIn,

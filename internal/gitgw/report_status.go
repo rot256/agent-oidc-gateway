@@ -2,13 +2,11 @@ package gitgw
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync/atomic"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 )
 
 const (
@@ -20,7 +18,6 @@ const (
 	maxLoggedRefs      = 20
 	maxLoggedRefLen    = 300
 	maxLoggedReasonLen = 256
-	loggedRefHashBytes = 16 // 128-bit SHA-256 prefix (32 lowercase hex chars)
 )
 
 var fallbackOpSeq atomic.Uint64
@@ -33,166 +30,20 @@ func newOpID() string {
 	return id
 }
 
-const hexDigits = "0123456789abcdef"
-
-// nextEscapedLogUnit returns the logged representation of the next rune or
-// invalid byte starting at s[i], its serialized byte length in slog's JSON
-// string encoding (where '"' and '\' expand to 2 bytes), and the number of
-// input bytes consumed from s.
-//
-// Printable ASCII (except '\') and valid printable UTF-8 runes pass through
-// unchanged. Literal '\' is escaped as "\\" and ASCII control bytes, DEL,
-// invalid UTF-8 bytes, and non-printable Unicode runes (including C1 controls,
-// U+2028/U+2029, and format/bidi controls) are rendered as \xNN per raw byte so
-// each formatted ref (<= maxLoggedRefLen) and reason (<= maxLoggedReasonLen) is
-// single-line, printable, valid UTF-8, and bounded in serialized JSON size.
-func nextEscapedLogUnit(s string, i int) (unit string, jsonLen int, consumed int) {
-	b := s[i]
-	if b < utf8.RuneSelf {
-		switch {
-		case b == '\\':
-			return `\\`, 4, 1
-		case b == '"':
-			return `"`, 2, 1
-		case b >= 0x20 && b <= 0x7e:
-			return s[i : i+1], 1, 1
-		default:
-			var esc [4]byte
-			esc[0] = '\\'
-			esc[1] = 'x'
-			esc[2] = hexDigits[b>>4]
-			esc[3] = hexDigits[b&0x0f]
-			return string(esc[:]), 5, 1
-		}
-	}
-	r, size := utf8.DecodeRuneInString(s[i:])
-	if r == utf8.RuneError && size == 1 {
-		var esc [4]byte
-		esc[0] = '\\'
-		esc[1] = 'x'
-		esc[2] = hexDigits[b>>4]
-		esc[3] = hexDigits[b&0x0f]
-		return string(esc[:]), 5, 1
-	}
-	if !unicode.IsPrint(r) {
-		var esc [4 * utf8.UTFMax]byte
-		n := 0
-		for k := 0; k < size; k++ {
-			c := s[i+k]
-			esc[n] = '\\'
-			esc[n+1] = 'x'
-			esc[n+2] = hexDigits[c>>4]
-			esc[n+3] = hexDigits[c&0x0f]
-			n += 4
-		}
-		return string(esc[:n]), size * 5, size
-	}
-	return s[i : i+size], size, size
-}
-
-func truncateEscapedLogString(s string, maxLen int, withHash bool) string {
-	if maxLen <= 0 {
-		return ""
-	}
-	// Fast path for ordinary clean strings that fit within maxLen JSON bytes.
-	if len(s) <= maxLen {
-		clean := true
-		jsonTotal := 0
-		for i := 0; i < len(s); {
-			b := s[i]
-			if b < utf8.RuneSelf {
-				if b == '\\' || b < 0x20 || b == 0x7f {
-					clean = false
-					break
-				}
-				if b == '"' {
-					jsonTotal += 2
-				} else {
-					jsonTotal++
-				}
-				i++
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if (r == utf8.RuneError && size == 1) || !unicode.IsPrint(r) {
-				clean = false
-				break
-			}
-			jsonTotal += size
-			i += size
-		}
-		if clean && jsonTotal <= maxLen {
-			return s
-		}
-	}
-
-	// Prefix the truncation marker with a single backslash so it cannot be
-	// forged by literal input (nextEscapedLogUnit doubles literal backslashes
-	// and uses \xNN for non-printable bytes). Account for the extra JSON escape
-	// byte emitted for '\'.
-	const ellipsis = `\...`
-	suffixJSONLen := len(ellipsis) + 1
-	if withHash {
-		suffixJSONLen += 1 + loggedRefHashBytes*2
-	}
-	if maxLen <= suffixJSONLen {
-		suffix := ellipsis
-		if withHash {
-			suffix = ellipsis + "#" + loggedRefHash(s)
-		}
-		if maxLen <= 1 {
-			return ""
-		}
-		return suffix[:maxLen-1]
-	}
-	prefixLimit := maxLen - suffixJSONLen
-
-	var b strings.Builder
-	b.Grow(min(len(s), maxLen))
-	totalJSON := 0
-	prefixCut := 0
-	truncated := false
-
-	for i := 0; i < len(s); {
-		unit, uJSON, consumed := nextEscapedLogUnit(s, i)
-		if totalJSON+uJSON > maxLen {
-			truncated = true
-			break
-		}
-		b.WriteString(unit)
-		totalJSON += uJSON
-		if totalJSON <= prefixLimit {
-			prefixCut = b.Len()
-		}
-		i += consumed
-	}
-
-	if !truncated {
-		return b.String()
-	}
-
-	out := b.String()[:prefixCut]
-	if withHash {
-		return out + ellipsis + "#" + loggedRefHash(s)
-	}
-	return out + ellipsis
-}
-
 func loggedRefHash(rawRef string) string {
-	sum := sha256.Sum256([]byte(rawRef))
-	return hex.EncodeToString(sum[:loggedRefHashBytes])
+	return logtext.HashPrefix(rawRef)
 }
 
 func truncateLogString(s string, maxLen int) string {
-	return truncateEscapedLogString(s, maxLen, false)
+	return logtext.Escape(s, maxLen)
 }
 
 func formatLoggedRef(ref string) string {
-	return truncateEscapedLogString(ref, maxLoggedRefLen, true)
+	return logtext.EscapeHashed(ref, maxLoggedRefLen)
 }
 
 func formatLoggedReason(reason string) string {
-	return truncateLogString(reason, maxLoggedReasonLen)
+	return logtext.Escape(reason, maxLoggedReasonLen)
 }
 
 func formatLoggedRefUpdate(u RefUpdate) string {

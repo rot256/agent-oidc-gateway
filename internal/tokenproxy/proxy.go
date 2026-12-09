@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -130,21 +131,10 @@ func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
 	_, _ = io.WriteString(w, payload+"\n")
 }
 
+const maxLoggedMethodLen = 64
+
 func safeLogMethod(method string) string {
-	switch method {
-	case http.MethodGet,
-		http.MethodHead,
-		http.MethodPost,
-		http.MethodPut,
-		http.MethodPatch,
-		http.MethodDelete,
-		http.MethodOptions,
-		http.MethodConnect,
-		http.MethodTrace:
-		return method
-	default:
-		return "other"
-	}
+	return logtext.Escape(method, maxLoggedMethodLen)
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

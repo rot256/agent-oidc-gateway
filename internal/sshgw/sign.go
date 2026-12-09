@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -220,22 +221,10 @@ func (bc *bastionConn) logWarn(event string, args ...any) {
 	bc.srv.log.Warn(event, appendClientAttr(bc.client, args)...)
 }
 
+const maxLoggedSSHFieldLen = 128
+
 func safeSSHRequestType(t string) string {
-	switch t {
-	case "session", "direct-tcpip", "forwarded-tcpip", "x11",
-		"auth-agent@openssh.com", "direct-streamlocal@openssh.com",
-		"forwarded-streamlocal@openssh.com", "tun@openssh.com",
-		"exec", "shell", "subsystem", "pty-req", "x11-req", "env",
-		"window-change", "xon-xoff", "signal", "exit-status", "exit-signal",
-		"break", "tcpip-forward", "cancel-tcpip-forward",
-		"streamlocal-forward@openssh.com", "cancel-streamlocal-forward@openssh.com",
-		"no-more-sessions@openssh.com", "keepalive@openssh.com",
-		"hostkeys-00@openssh.com", "hostkeys-prove-00@openssh.com",
-		"eow@openssh.com", "auth-agent-req@openssh.com":
-		return t
-	default:
-		return "other"
-	}
+	return logtext.Escape(t, maxLoggedSSHFieldLen)
 }
 
 func (bc *bastionConn) logRefused(event, reqType string) {
