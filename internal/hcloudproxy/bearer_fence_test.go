@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -958,6 +959,64 @@ func TestConcurrencyDNSReadConfirmUseOnlyBindsAuthorizingZone(t *testing.T) {
 				if hasLabels != tc.wantFullLabels {
 					t.Fatalf("zone labels present = %v, want %v (body=%q)", hasLabels, tc.wantFullLabels, rec.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestPostDispatchAuditUsesConfirmedPairs(t *testing.T) {
+	for _, revokeOther := range []bool{false, true} {
+		name := "narrowed_to_authorizing_grant"
+		if revokeOther {
+			name = "other_grant_revoked_during_preflight"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newTestHarness(t)
+			var logBuf syncBuffer
+			log := auditlog.New(&logBuf, 100)
+			proxy := NewHandler(h.svc, log, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
+			defer proxy.CloseIdleConnections()
+
+			// Bearer holds two distinct label-scoped write grants; server 10 carries
+			// env=dev during preflight, so ConfirmUse authorizes only env=dev.
+			tok, gs := issueRealProjectBearer(t, h.svc, "staging",
+				credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+				credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=prod]"},
+			)
+
+			var revokeOnce sync.Once
+			h.api.mu.Lock()
+			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+				if revokeOther && r.Method == http.MethodGet && r.URL.Path == "/v1/servers/10" {
+					revokeOnce.Do(func() {
+						// Revoke staging[env=prod] during preflight so live pairs narrow before ConfirmUse.
+						if err := h.svc.RevokeGrant(context.Background(), gs[1].SessionID, gs[1].GrantID, "approver", nil); err != nil {
+							t.Errorf("RevokeGrant: %v", err)
+						}
+					})
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/servers/10/actions/poweroff" {
+					// External writer relabels server 10 to env=prod (covered by the
+					// unconfirmed/revoked grant in authRes.Pairs, NOT by confirmedPairs).
+					h.api.mu.Lock()
+					h.api.resources["staging"]["/servers"][10].Labels = map[string]string{"env": "prod"}
+					h.api.mu.Unlock()
+				}
+			}
+			h.api.mu.Unlock()
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/hcloud/staging/v1/servers/10/actions/poweroff", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201 (body=%q)", rec.Code, rec.Body.String())
+			}
+			logs := logBuf.String()
+			if !strings.Contains(logs, "hcloud_post_dispatch_scope_mismatch") ||
+				!strings.Contains(logs, `"reason":"label_mismatch"`) {
+				t.Fatalf("expected post-dispatch scope mismatch alert for confirmedPairs, got logs:\n%s", logs)
 			}
 		})
 	}

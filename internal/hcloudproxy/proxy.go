@@ -600,6 +600,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			contextDone(recheck.Ctx) == contextDone(authRes.Ctx) && recheck.Done == authRes.Done
 		if confirmed {
 			authRes = recheck
+			confirmedPairs = recheck.Pairs
 			confirmed = applyOperationDeadline(recheck.ExpiresAt)
 		}
 	}
@@ -653,7 +654,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		pairs, clientID, sessionID, grantID := authRes.Pairs, authRes.Client, authRes.SessionID, authRes.GrantID
+		pairs, clientID, sessionID, grantID := confirmedPairs, authRes.Client, authRes.SessionID, authRes.GrantID
 		defer func() {
 			h.verifyAfterDispatch(r.Context(), client, pairs, clientID, sessionID, grantID, project, matched, forwardBody)
 		}()
