@@ -2749,3 +2749,56 @@ func TestCompactRevokeXFormsPostExactGrant(t *testing.T) {
 		t.Fatalf("read grant %s should still be active", gRead)
 	}
 }
+
+func TestUILoginDeletesOtherSessionsWithDifferentGroups(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"idp:ops", "idp:admins"}}
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := NewHandler(svc, &stubUIAuth{sub: "alice"}, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
+	h.now = func() time.Time { return now }
+
+	login := func(sub, username string, groups []string) *http.Cookie {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		if err := h.createSession(rec, "https://idp.example.com", idp.User{
+			Sub: sub, Username: username, Groups: groups,
+		}); err != nil {
+			t.Fatalf("createSession(%s, %v): %v", username, groups, err)
+		}
+		return rec.Result().Cookies()[0]
+	}
+	valid := func(c *http.Cookie) bool {
+		r := httptest.NewRequest(http.MethodGet, "https://ui.example.com/", nil)
+		r.AddCookie(c)
+		_, ok := h.authenticatedSession(r)
+		return ok
+	}
+
+	alice1 := login("sub-alice", "alice", []string{"ops", "admins"})
+	bob := login("sub-bob", "bob", []string{"ops", "admins"})
+
+	// Re-login with identical group set (different order / duplicate) keeps prior session.
+	alice2 := login("sub-alice", "alice", []string{"admins", "ops", "ops"})
+	if !valid(alice1) || !valid(alice2) || !valid(bob) {
+		t.Fatal("re-login with unchanged group set unexpectedly deleted a live session")
+	}
+
+	// Re-login with fewer groups immediately deletes Alice's stale-group sessions,
+	// while keeping Alice's new session and Bob's session intact.
+	alice3 := login("sub-alice", "alice", []string{"ops"})
+	if valid(alice1) || valid(alice2) {
+		t.Fatal("stale-group sessions survived re-login with fewer groups")
+	}
+	if !valid(alice3) {
+		t.Fatal("new session after group reduction is not valid")
+	}
+	if !valid(bob) {
+		t.Fatal("another user's session was disrupted by Alice's re-login")
+	}
+}

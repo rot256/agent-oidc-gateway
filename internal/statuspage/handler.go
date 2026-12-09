@@ -421,11 +421,15 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		rawSub = principal
 	}
 
+	groups := slices.Clone(user.Groups)
+	slices.Sort(groups)
+	groups = slices.Compact(groups)
+
 	h.sessMu.Lock()
-	allowed := h.svc.CanAccessUI(principal, user.Groups)
+	allowed := h.svc.CanAccessUI(principal, groups)
 	for k, s := range h.sessions {
 		sameUser := s.issuer == issuer && s.rawSub == rawSub
-		if (sameUser && (!allowed || s.sub != principal)) || !now.Before(s.expiresAt) {
+		if (sameUser && (!allowed || s.sub != principal || !slices.Equal(s.groups, groups))) || !now.Before(s.expiresAt) {
 			delete(h.sessions, k)
 		}
 	}
@@ -486,7 +490,7 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		rawSub:     rawSub,
 		sub:        principal,
 		display:    user.DisplayName,
-		groups:     slices.Clone(user.Groups),
+		groups:     groups,
 		createdAt:  now,
 		expiresAt:  now.Add(sessionLifetime),
 		csrfTokens: make(map[string]time.Time),
