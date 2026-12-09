@@ -462,11 +462,11 @@ func hetznerWriteForDangerous(perm string) string {
 	}
 }
 
-func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pendingRequest, specs []requestPair, now time.Time, bad *batchError) {
+func (c *memoryCore) projectHetznerScopesLocked(s *sessionState, existing *pendingRequest, specs []requestPair, now time.Time) []grants.Pair {
 	if !slices.ContainsFunc(specs, func(item requestPair) bool {
 		return hetznerpolicy.IsPermission(item.pair.Permission)
 	}) {
-		return
+		return nil
 	}
 	var pending []pairWithSpec
 	if existing != nil {
@@ -491,17 +491,35 @@ func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pending
 			scopePairs = immediateScopePairs
 		}
 		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
+	}
+	return combinedScopePairs
+}
+
+func checkCombinedScopeConflicts(existing *pendingRequest, specs []requestPair, held []bool, combinedScopePairs []grants.Pair, bad *batchError) {
+	if combinedScopePairs == nil {
+		return
+	}
+	for i := range specs {
+		if held[i] || !hetznerpolicy.IsPermission(specs[i].pair.Permission) {
+			continue
+		}
 		if specs[i].scope != nil && len(specs[i].scope) == 0 {
 			bad.add(specs[i].index, specs[i].pair.Permission, "conflicting_scope", "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
 		}
 	}
-	for _, ps := range pending {
+	if existing == nil {
+		return
+	}
+	for _, ps := range existing.pairSpecs {
 		writePerm := hetznerWriteForDangerous(ps.pair.Permission)
 		if writePerm == "" {
 			continue
 		}
 		if sc := hetznerGrantScope(ps.pair, combinedScopePairs); sc != nil && len(sc) == 0 {
-			for _, item := range specs {
+			for i, item := range specs {
+				if held[i] {
+					continue
+				}
 				if item.pair.Permission == writePerm && item.pair.Target.Project == ps.pair.Target.Project && item.pair.Target.HasLabel {
 					bad.add(item.index, item.pair.Permission, "conflicting_scope", "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
 				}
@@ -693,19 +711,22 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s = nil
 		}
 		existing := c.activePendingLocked(s, now)
-		c.checkCombinedScopeLocked(s, existing, specs, now, bad)
+		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
+		heldFlags := make([]bool, len(specs))
 		var manual []requestPair
-		for _, item := range specs {
-			if cfg.IsAutoApproved(item.approvalPair()) {
-				continue
-			}
+		for i, item := range specs {
 			if s != nil {
 				if h, _ := c.requestCoverageLocked(s, item.pairWithSpec, now, 0); h != nil {
+					heldFlags[i] = true
 					continue
 				}
 			}
+			if cfg.IsAutoApproved(item.approvalPair()) {
+				continue
+			}
 			manual = append(manual, item)
 		}
+		checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
 		if len(bad.issues) == 0 {
 			if len(manual) > 0 && existing != nil {
 				if _, _, err := mergePendingSpecs(cfg, existing, manual, bad); err != nil {
@@ -746,7 +767,24 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
 		return nil, err
 	}
-	c.checkCombinedScopeLocked(s, existing, specs, now, bad)
+	combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
+	heldGrants := make([]*grantState, len(specs))
+	heldFlags := make([]bool, len(specs))
+	outcomes := make([]string, len(specs))
+	for i, item := range specs {
+		binding := bindings[repoSlug(item.pair)]
+		outcomes[i] = "new"
+		if s != nil {
+			if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
+				heldGrants[i] = held
+				heldFlags[i] = true
+				outcomes[i] = "held"
+			} else if extends != nil {
+				outcomes[i] = "extension"
+			}
+		}
+	}
+	checkCombinedScopeConflicts(existing, specs, heldFlags, combinedScopePairs, bad)
 	if len(bad.issues) != 0 {
 		return nil, bad
 	}
@@ -756,35 +794,28 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	var auto, manual []int
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
-		outcome := "new"
-		if s != nil {
-			held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id)
-			if held != nil {
-				specs[i].pairWithSpec = c.effectiveGrantSpecLocked(held, item.pair)
-				heldBinding := binding
-				if heldBinding.id == 0 && heldBinding.slug == "" {
-					heldBinding = held.repoBindings[repoSlug(item.pair)]
-				}
-				entries[i] = recordPairEntry{
-					kind:        pairEntryHeld,
-					spec:        specs[i].pairWithSpec,
-					repoBinding: heldBinding,
-					outcome:     "held",
-					grantID:     held.id,
-				}
-				if res.Lifetime == "" {
-					res.Lifetime, res.Refresh = held.lifetime, held.refreshable
-				} else if res.Lifetime != held.lifetime {
-					res.Lifetime = "mixed"
-				}
-				res.Refresh = res.Refresh && held.refreshable
-				res.ExpiresAt = earliestDeadline(res.ExpiresAt, held.expiry())
-				res.Pairs = append(res.Pairs, item.pair)
-				continue
+		if held := heldGrants[i]; held != nil {
+			specs[i].pairWithSpec = c.effectiveGrantSpecLocked(held, item.pair)
+			heldBinding := binding
+			if heldBinding.id == 0 && heldBinding.slug == "" {
+				heldBinding = held.repoBindings[repoSlug(item.pair)]
 			}
-			if extends != nil {
-				outcome = "extension"
+			entries[i] = recordPairEntry{
+				kind:        pairEntryHeld,
+				spec:        specs[i].pairWithSpec,
+				repoBinding: heldBinding,
+				outcome:     "held",
+				grantID:     held.id,
 			}
+			if res.Lifetime == "" {
+				res.Lifetime, res.Refresh = held.lifetime, held.refreshable
+			} else if res.Lifetime != held.lifetime {
+				res.Lifetime = "mixed"
+			}
+			res.Refresh = res.Refresh && held.refreshable
+			res.ExpiresAt = earliestDeadline(res.ExpiresAt, held.expiry())
+			res.Pairs = append(res.Pairs, item.pair)
+			continue
 		}
 		if cfg.IsAutoApproved(item.approvalPair()) {
 			auto = append(auto, i)
@@ -792,7 +823,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				kind:        pairEntryAuto,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
-				outcome:     outcome,
+				outcome:     outcomes[i],
 			}
 		} else {
 			manual = append(manual, i)
@@ -800,7 +831,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				kind:        pairEntryPending,
 				spec:        item.pairWithSpec,
 				repoBinding: binding,
-				outcome:     outcome,
+				outcome:     outcomes[i],
 			}
 		}
 	}

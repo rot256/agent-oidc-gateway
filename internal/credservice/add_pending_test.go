@@ -1733,3 +1733,50 @@ func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
 		}
 	})
 }
+
+func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := concConfig(t)
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+		}
+		cfg.CredentialGroups["hetzner-auto"] = []string{"hcloud:write staging*"}
+		cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
+		cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*"}
+		cfg.Access["hetzner-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+
+		m := newConcManager(t, cfg)
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		// Seed live dev + prod writes, pend dev dangerous, then remove dev write so
+		// only live prod write remains alongside pending dev dangerous.
+		initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+		prodGrantID := initial.Pairs[1].GrantID
+		if prodGrantID == "" {
+			t.Fatalf("initial writes = %+v", initial)
+		}
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
+		if pend.Status != RequestPending {
+			t.Fatalf("pending dangerous = %+v", pend)
+		}
+		controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+
+		// Re-adding the already-held prod write must return 200 held, not 400 conflicting_scope.
+		readd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+		if readd.Status != RequestApproved || len(readd.Pairs) != 1 || readd.Pairs[0].Outcome != "held" || readd.Pairs[0].GrantID != prodGrantID {
+			t.Fatalf("re-adding held prod write = %+v, want approved held %s", readd, prodGrantID)
+		}
+
+		// Same held prod write paired with a GitHub evidence lookup (exercising preflight too) must also succeed.
+		mixedHeld := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+		if mixedHeld.Status != RequestApproved || len(mixedHeld.Pairs) != 2 || mixedHeld.Pairs[0].Outcome != "held" || mixedHeld.Pairs[0].GrantID != prodGrantID {
+			t.Fatalf("mixed held prod write + github:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
+		}
+	})
+}
