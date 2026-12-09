@@ -804,9 +804,7 @@ func checkReplacementEligibleLocked(
 				return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
 			}
 		}
-		if signingCfg, signingErr := SigningConfigFromCapabilities(capsResp); signingErr == nil {
-			_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp), signingCfg)
-		}
+		_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp))
 		return "", fmt.Errorf("%w (%s) for %s; use a different %s for another identity", ErrActiveEnrollment, existing.Record.Name, existing.Record.Origin, EnvDir)
 	}
 

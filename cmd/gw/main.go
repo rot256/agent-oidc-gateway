@@ -235,6 +235,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
+	case gwclient.GitDefaultSigningKeyInternalFlag:
+		return runDefaultSigningKeyHelper(args[1:], opts.stdout, opts.stderr)
+
 	case gwclient.AWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 

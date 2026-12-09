@@ -482,7 +482,6 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expired Init: %v", err)
 	}
-	gwclient.CacheCapabilitiesBestEffort(context.Background(), expiredWS, expiredInitEnv, func() time.Time { return expiredNow })
 	expiredGW.capsHits.Store(0)
 
 	states := []struct {

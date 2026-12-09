@@ -264,6 +264,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	}
 	if caps.SigningPublicKey != "" {
 		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
+		fmt.Fprintf(w, "git_signing_config: git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
 	}
 
 	fmt.Fprintf(w, "lifetimes: default=%s maximum=%s options=%s\n",

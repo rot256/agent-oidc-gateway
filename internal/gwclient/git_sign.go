@@ -21,43 +21,22 @@ import (
 )
 
 const (
+	// GitSigningKeySentinel is the sentinel user.signingKey value that routes
+	// Git SSH commit signing to the gateway.
+	GitSigningKeySentinel = "gw:gateway"
+
+	// GitDefaultSigningKeyInternalFlag is the internal flag used when gw
+	// invokes itself via gpg.ssh.defaultKeyCommand (`'<abs path to gw>' --gw-signing-key`).
+	GitDefaultSigningKeyInternalFlag = "--gw-signing-key"
+
 	// envGitSignGen carries the active workspace generation ID from `gw git`
 	// into `gw -Y sign ...` so a retired generation is never silently adopted.
 	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
-
-	// unconfiguredSigningPublicKey is a nothing-up-my-sleeve Ed25519 SSH public
-	// key placed in transient `user.signingKey` in an enrolled workspace when
-	// no valid v3 capabilities cache is present yet or when the cached
-	// capabilities record no gateway signing key configured.
-	//
-	// Using a valid SSH public key format lets Git's pre-signing fingerprint
-	// check (`ssh-keygen -lf -` for push.gpgSign) reach `gw -Y sign` so gw
-	// reports typed errors rather than failing inside Git.
-	//
-	// The 32-byte Ed25519 point is derived as the first counter i >= 0 (here
-	// i = 0) for which SHA-256("agent-oidc-gateway gw unconfigured signing
-	// placeholder v1" || uint32be(i)) decodes as a valid Ed25519 curve point
-	// that is not small-order ([8]A != identity). Because it is a
-	// non-small-order point produced by SHA-256, nobody knows its discrete
-	// logarithm and (unlike small-order points such as the all-zero encoding)
-	// signatures cannot be forged against it even if it were mistakenly copied
-	// into an allowed_signers file. parseValidatedSigningPublicKey also rejects
-	// this reserved placeholder so it can never be cached or accepted as a real
-	// gateway signing key.
-	unconfiguredSigningPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKxU8Sd8l2C3UEPzW6Z2BrE/GfjyUspyE3phtjQFGYJ+ gw-signing-placeholder"
 
 	maxSignKeyFileBytes  = 64 << 10
 	maxSignStderrBytes   = 16 << 10
 	signPreflightTimeout = 10 * time.Second
 )
-
-var unconfiguredSigningPlaceholderWire = func() []byte {
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(unconfiguredSigningPublicKey))
-	if err != nil {
-		panic("invalid built-in unconfigured signing placeholder key: " + err.Error())
-	}
-	return pub.Marshal()
-}()
 
 var (
 	// ErrMissingSignCommitGrant indicates Git asked to sign a commit but the
@@ -72,24 +51,12 @@ var (
 	// (tag.gpgSign / git tag -s), which the gateway does not support.
 	ErrTagSigningUnsupported = errors.New("tag signing is not supported")
 
-	// ErrSigningCacheStale indicates the cached gateway signing public key
-	// differs from the gateway's live signing public key.
-	ErrSigningCacheStale = errors.New("cached gateway signing configuration is stale")
-
 	// ErrInvalidGatewaySigningKey indicates the gateway advertised a signing
 	// public key that failed to parse or uses an unsupported algorithm.
 	ErrInvalidGatewaySigningKey = errors.New("gateway advertised an invalid signing public key")
 
-	// ErrSigningKeyMismatch indicates the requested signing public key does
-	// not match the gateway's active signing public key.
-	ErrSigningKeyMismatch = errors.New("requested signing key does not match gateway signing key")
-
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
-
-	// errReservedSigningPlaceholderKey indicates a signing public key matches
-	// gw's built-in nothing-up-my-sleeve placeholder key.
-	errReservedSigningPlaceholderKey = errors.New("reserved gw signing placeholder public key")
 )
 
 // SignPayloadKind classifies a rejected Git signing payload.
@@ -155,28 +122,6 @@ func (e *MissingSignCommitGrantError) Error() string {
 
 func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMissingSignCommitGrant }
 func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
-
-// SigningCacheStaleError is returned after refreshing the local capabilities
-// cache when cached gateway signing settings no longer match the gateway.
-type SigningCacheStaleError struct{}
-
-func (e *SigningCacheStaleError) Error() string {
-	return "gateway signing settings changed; cache has been refreshed, retry the command"
-}
-
-func (e *SigningCacheStaleError) Unwrap() error            { return ErrSigningCacheStale }
-func (e *SigningCacheStaleError) hasRemediationHint() bool { return true }
-
-// SigningKeyMismatchError is returned when the requested signing public key
-// differs from the gateway's active signing key.
-type SigningKeyMismatchError struct{}
-
-func (e *SigningKeyMismatchError) Error() string {
-	return "requested user.signingKey does not match gateway signing key (your user.signingKey overrides the gateway key); remove any -c user.signingKey or GIT_CONFIG_COUNT override (or unset user.signingKey in git config)"
-}
-
-func (e *SigningKeyMismatchError) Unwrap() error            { return ErrSigningKeyMismatch }
-func (e *SigningKeyMismatchError) hasRemediationHint() bool { return true }
 
 // CommitIdentityMismatchError is returned when a commit's author or committer
 // differs from the gateway's configured commit identity.
@@ -399,31 +344,23 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 	return "", false
 }
 
-// resolveTransientSigningConfig loads local workspace state and any cached
-// signing configuration without ever contacting the gateway, and returns the
-// transient Git signing routing entries (with gpg.ssh.program set to the
-// absolute path of gw) and active generation ID.
+// resolveTransientSigningConfig loads local workspace state without ever
+// contacting the gateway and returns the transient Git signing routing entries
+// (gpg.format=ssh, gpg.ssh.program=<gw>, gpg.ssh.defaultKeyCommand='<gw>' --gw-signing-key)
+// and active generation ID.
 //
-// `gw git` never forces commit.gpgSign, tag.gpgSign, or push.gpgSign on or
-// off; Git's own configuration and flags decide whether to sign.
+// `gw git` never injects user.signingKey, user.name, user.email,
+// commit.gpgSign, tag.gpgSign, or push.gpgSign. Git's own configuration and
+// flags decide whether to sign and which key to use; when user.signingKey is
+// unset, Git runs gpg.ssh.defaultKeyCommand only when signing and receives
+// `key::gw:gateway`.
 //
 // `gw git` runs without signing entries only when GW_DIR is unset (not present
 // in the environment) and upward discovery finds no .gw anywhere up to the
-// ceiling/root. In every enrolled workspace, `gw git` always routes signing
-// to `gw` (even when no valid capabilities cache exists yet or when the
-// gateway currently has no signing key configured) so signing never silently
-// falls back to a personal key and later operator enablement is picked up
-// automatically.
-//
-// When an enrolled workspace has no valid current-version capabilities cache
-// (missing, old schema, or corrupt), `gw git` makes zero network calls and
-// routes signing with `unconfiguredSigningPublicKey`. The cache is an
-// optimization refreshed by every capabilities fetch
-// (syncCapabilitiesWorkspaceState: gw init, caps, status, ssh, run, ...) and
-// by `RunSignHelper` on the first actual signing attempt. Local workspace errors
-// (empty/missing/invalid explicit GW_DIR, a discovered .gw that disappears or
-// cannot be opened/validated, an existing .gw with no active enrollment or
-// damaged state) still stop before git starts, with zero network calls.
+// ceiling/root. Local workspace errors (empty/missing/invalid explicit GW_DIR,
+// a discovered .gw that disappears or cannot be opened/validated, an existing
+// .gw with no active enrollment or damaged state) stop before git starts, with
+// zero network calls.
 func resolveTransientSigningConfig(
 	ctx context.Context,
 	opts GitExecOptions,
@@ -480,10 +417,6 @@ func resolveTransientSigningConfig(
 		return nil, "", fmt.Errorf("workspace state is damaged (%w); run \"gw init\" to re-enroll", err)
 	}
 	gen, loadErr := ws.loadCurrentGenerationLocked()
-	var cachedSigning CachedSigningConfig
-	if loadErr == nil {
-		cachedSigning, _ = ws.loadCachedSigningConfigLocked(gen.ID)
-	}
 	_ = lock.Unlock()
 
 	if loadErr != nil {
@@ -507,16 +440,12 @@ func resolveTransientSigningConfig(
 		return nil, "", fmt.Errorf("invalid gw executable path for commit signing: %w; move gw to a clean path without control characters", err)
 	}
 
-	// Inject only signing routing settings. Never inject user.name, user.email,
-	// commit.gpgSign, tag.gpgSign, or push.gpgSign.
-	signingKeyVal := "key::" + unconfiguredSigningPublicKey
-	if cachedSigning.PublicKey != "" {
-		signingKeyVal = "key::" + cachedSigning.PublicKey
-	}
+	// Inject only signing routing settings. Never inject user.signingKey,
+	// user.name, user.email, commit.gpgSign, tag.gpgSign, or push.gpgSign.
 	entries := []GitConfigEntry{
 		{Key: "gpg.format", Value: "ssh"},
 		{Key: "gpg.ssh.program", Value: exe},
-		{Key: "user.signingKey", Value: signingKeyVal},
+		{Key: "gpg.ssh.defaultKeyCommand", Value: shellQuote(exe) + " " + GitDefaultSigningKeyInternalFlag},
 	}
 	return entries, gen.ID, nil
 }
@@ -606,11 +535,30 @@ func isGitObjectType(b []byte) bool {
 		bytes.Equal(b, []byte("tag"))
 }
 
+// isGatewaySigningKey reports whether keyFile selects gateway signing: either
+// the -f argument literally equals GitSigningKeySentinel (from
+// `user.signingKey=gw:gateway`), or keyFile is a regular file whose trimmed
+// content equals GitSigningKeySentinel (from `user.signingKey=key::gw:gateway`
+// or `gpg.ssh.defaultKeyCommand` printing `key::gw:gateway`). Any other key
+// (such as a personal key file or ssh-agent public key) returns false so gw
+// passes the invocation through unchanged to native ssh-keygen without
+// contacting the gateway.
+func isGatewaySigningKey(keyFile string) bool {
+	if keyFile == GitSigningKeySentinel {
+		return true
+	}
+	keyBytes, err := readRegularBoundedFile(keyFile, maxSignKeyFileBytes)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(keyBytes), []byte(GitSigningKeySentinel))
+}
+
 // RunSignHelper implements the `gw -Y ...` entry point invoked by Git via
 // `gpg.ssh.program`.
 func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (SignHelperResult, error) {
 	inv := ClassifySignHelperArgs(args)
-	if inv.Action == SignHelperActionNative {
+	if inv.Action == SignHelperActionNative || !isGatewaySigningKey(inv.KeyFile) {
 		return SignHelperResult{
 			Action:    SignHelperActionNative,
 			NativeEnv: StripBootstrapEnv(opts.Environ),
@@ -623,21 +571,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("inspect signature path: %w", err)
-	}
-
-	keyBytes, err := readRegularBoundedFile(inv.KeyFile, maxSignKeyFileBytes)
-	if err != nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			fmt.Errorf("read signing key file: %w", err)
-	}
-	isUnconfiguredPlaceholder := isUnconfiguredSigningPlaceholderKey(keyBytes)
-	var requestedPub ssh.PublicKey
-	if !isUnconfiguredPlaceholder {
-		requestedPub, err = parseValidatedSigningPublicKey(keyBytes)
-		if err != nil {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				fmt.Errorf("invalid signing public key: %w", err)
-		}
 	}
 
 	payload, err := readRegularBoundedFile(inv.DataFile, sshpolicy.MaxSignPayloadBytes)
@@ -684,18 +617,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	defer sess.Close()
 
-	// Snapshot the previously cached signing public key before GetCapabilities
-	// refreshes capabilities.json so a stale cached key can be distinguished
-	// from an explicit caller override.
-	var prevCached CachedSigningConfig
-	var hasPrevCache bool
-	if gen := sess.generation(); gen != nil {
-		if shLock, lErr := sess.Workspace.LockSharedContext(ctx); lErr == nil {
-			prevCached, hasPrevCache = sess.Workspace.loadCachedSigningConfigLocked(gen.ID)
-			_ = shLock.Unlock()
-		}
-	}
-
 	caps, err := sess.GetCapabilities(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || hasRemediationHint(err) {
@@ -703,13 +624,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("could not fetch gateway signing capabilities: %w; check gateway connectivity or run \"gw status\"", err)
-	}
-	matchesPrevCachedKey := func() bool {
-		if !hasPrevCache || prevCached.PublicKey == "" || requestedPub == nil {
-			return false
-		}
-		prevPub, pErr := parseValidatedSigningPublicKey([]byte(prevCached.PublicKey))
-		return pErr == nil && requestedPub.Type() == prevPub.Type() && bytes.Equal(requestedPub.Marshal(), prevPub.Marshal())
 	}
 
 	hasSignCommit, grantErr := inspectSignCommitGrant(caps.LiveGrants)
@@ -731,13 +645,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if !hasSignCommit {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			&MissingSignCommitGrantError{Operation: "commit signing"}
-	}
-
-	if !isUnconfiguredPlaceholder && (requestedPub.Type() != gatewayPub.Type() || !bytes.Equal(requestedPub.Marshal(), gatewayPub.Marshal())) {
-		if matchesPrevCachedKey() {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningCacheStaleError{}
-		}
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningKeyMismatchError{}
 	}
 
 	wantName := caps.CommitIdentity.Name
@@ -819,18 +726,6 @@ func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {
 	}
 }
 
-func isUnconfiguredSigningPlaceholderKey(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return false
-	}
-	pub, _, _, rest, err := ssh.ParseAuthorizedKey(trimmed)
-	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
-		return false
-	}
-	return pub.Type() == ssh.KeyAlgoED25519 && bytes.Equal(pub.Marshal(), unconfiguredSigningPlaceholderWire)
-}
-
 func parseValidatedSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -845,9 +740,6 @@ func parseValidatedSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
 	}
 	if err := sshpolicy.ValidateSigningPublicKey(pub); err != nil {
 		return nil, err
-	}
-	if pub.Type() == ssh.KeyAlgoED25519 && bytes.Equal(pub.Marshal(), unconfiguredSigningPlaceholderWire) {
-		return nil, errReservedSigningPlaceholderKey
 	}
 	return pub, nil
 }

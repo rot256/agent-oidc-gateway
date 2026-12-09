@@ -1,24 +1,19 @@
 package gwclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"filippo.io/edwards25519"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -585,8 +580,6 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "UnsupportedSignPayloadError push cert", err: &UnsupportedSignPayloadError{Kind: SignPayloadPushCert}, want: true},
 		{name: "UnsupportedSignPayloadError tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadTag}, want: true},
 		{name: "UnsupportedSignPayloadError invalid", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}, want: false},
-		{name: "SigningCacheStaleError", err: &SigningCacheStaleError{}, want: true},
-		{name: "SigningKeyMismatchError", err: &SigningKeyMismatchError{}, want: true},
 		{name: "CommitIdentityMismatchError", err: &CommitIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
 		{name: "SigningNotConfiguredError", err: &SigningNotConfiguredError{}, want: true},
 		{name: "InvalidGatewaySigningKeyError", err: &InvalidGatewaySigningKeyError{Cause: errors.New("bad key")}, want: true},
@@ -660,7 +653,6 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			gw := startTestGateway(t, baseNow)
-			pub := testSigningPublicKey(t)
 
 			workDir := t.TempDir()
 			gwDir := filepath.Join(workDir, ".gw")
@@ -684,11 +676,7 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 			}
 			gw.mu.Unlock()
 
-			keyFile := filepath.Join(workDir, "key.pub")
 			dataFile := filepath.Join(workDir, "commit.buf")
-			if err := os.WriteFile(keyFile, []byte(pub+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			if err := os.WriteFile(dataFile, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -699,7 +687,7 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 				EnvOrigin + "=" + gw.origin,
 				EnvServerCert + "=" + gw.pinFile,
 			}
-			_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", keyFile, "-U", dataFile}, SignHelperOptions{
+			_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, dataFile}, SignHelperOptions{
 				Cwd:     workDir,
 				Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
 				Environ: env,
@@ -725,9 +713,8 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
-	pub := testSigningPublicKey(t)
 	gw.mu.Lock()
-	gw.signingPublicKey = pub
+	gw.signingPublicKey = testSigningPublicKey(t)
 	gw.commitIdentity = &CommitIdentityCapability{Name: "Gateway Signer", Email: "signer@example.com"}
 	gw.liveGrants = []RequestPairResult{} // no sign:commit grant
 	gw.mu.Unlock()
@@ -742,10 +729,10 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	CacheCapabilitiesBestEffort(context.Background(), workDir, gw.envNoToken(gwDir), gw.Now)
 
-	// Lock the gateway and verify PrepareGitExec makes ZERO network calls and
-	// still supplies cached signing routing without forcing commit/tag/push.gpgSign.
+	// Lock the gateway (with no capabilities cache at all) and verify
+	// PrepareGitExec makes ZERO network calls and emits only minimal routing
+	// settings (never user.signingKey, user.name/email, or *gpgSign).
 	gw.svc.Lock()
 	gw.requestHits.Store(0)
 	gw.capsHits.Store(0)
@@ -797,22 +784,19 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 				got[k] = v
 			}
 			if got["gpg.format"] != "ssh" ||
-				got["user.signingKey"] != "key::"+pub ||
-				got["gpg.ssh.program"] == "" {
+				got["gpg.ssh.program"] == "" ||
+				got["gpg.ssh.defaultKeyCommand"] != shellQuote(got["gpg.ssh.program"])+" "+GitDefaultSigningKeyInternalFlag {
 				t.Fatalf("unexpected signing config entries: %+v", got)
 			}
-			for _, forbidden := range []string{"user.name", "user.email", "commit.gpgSign", "tag.gpgSign", "push.gpgSign"} {
+			for _, forbidden := range []string{"user.signingKey", "user.name", "user.email", "commit.gpgSign", "tag.gpgSign", "push.gpgSign"} {
 				if _, ok := got[forbidden]; ok {
 					t.Fatalf("PrepareGitExec must not inject %s (got %q)", forbidden, got[forbidden])
 				}
 			}
-			// Verify the complete set of injected config keys is strictly minimal:
-			// only signing routing (gpg.format, gpg.ssh.program, user.signingKey)
-			// plus GitHub url.*.insteadOf.
 			allowedKeys := map[string]bool{
-				"gpg.format":      true,
-				"gpg.ssh.program": true,
-				"user.signingKey": true,
+				"gpg.format":                true,
+				"gpg.ssh.program":           true,
+				"gpg.ssh.defaultKeyCommand": true,
 				"url." + GitGatewayAliasPrefix + ".insteadOf": true,
 			}
 			for k := range got {
@@ -826,9 +810,8 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 
 func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 	dir := t.TempDir()
-	pub := testSigningPublicKey(t)
-	keyFile := filepath.Join(dir, "gw.pub")
-	if err := os.WriteFile(keyFile, []byte(pub+"\n"), 0o600); err != nil {
+	sentinelFile := filepath.Join(dir, "sentinel.key")
+	if err := os.WriteFile(sentinelFile, []byte(GitSigningKeySentinel+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -869,41 +852,61 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 		},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			bufPath := filepath.Join(dir, tc.name+".buf")
-			if err := os.WriteFile(bufPath, tc.payload, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any gateway access.
-			_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", keyFile, "-U", bufPath}, SignHelperOptions{
-				Cwd:    dir,
-				Getenv: func(string) string { return "" },
-			})
-			if err == nil {
-				t.Fatalf("RunSignHelper unexpectedly succeeded for %s", tc.name)
-			}
-			if !errors.Is(err, tc.wantTarget) {
-				t.Fatalf("err = %v, want errors.Is(_, %v)", err, tc.wantTarget)
-			}
-			if !errors.Is(err, sshpolicy.ErrInvalidCommit) {
-				t.Fatalf("err = %v, want errors.Is(_, sshpolicy.ErrInvalidCommit)", err)
-			}
-			for _, sub := range tc.wantSubstrs {
-				if !strings.Contains(err.Error(), sub) {
-					t.Fatalf("err = %q, missing %q", err.Error(), sub)
+	keyForms := []struct {
+		name string
+		args func(bufPath string) []string
+	}{
+		{
+			name: "direct-sentinel",
+			args: func(bufPath string) []string {
+				return []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, bufPath}
+			},
+		},
+		{
+			name: "sentinel-file-with-U",
+			args: func(bufPath string) []string {
+				return []string{"-Y", "sign", "-n", "git", "-f", sentinelFile, "-U", bufPath}
+			},
+		},
+	}
+
+	for _, kf := range keyForms {
+		for _, tc := range cases {
+			t.Run(kf.name+"/"+tc.name, func(t *testing.T) {
+				bufPath := filepath.Join(dir, kf.name+"-"+tc.name+".buf")
+				if err := os.WriteFile(bufPath, tc.payload, 0o600); err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+				// No GW_ORIGIN/GW_DIR at all: proves local classification runs before any gateway access.
+				_, err := RunSignHelper(context.Background(), kf.args(bufPath), SignHelperOptions{
+					Cwd:    dir,
+					Getenv: func(string) string { return "" },
+				})
+				if err == nil {
+					t.Fatalf("RunSignHelper unexpectedly succeeded for %s", tc.name)
+				}
+				if !errors.Is(err, tc.wantTarget) {
+					t.Fatalf("err = %v, want errors.Is(_, %v)", err, tc.wantTarget)
+				}
+				if !errors.Is(err, sshpolicy.ErrInvalidCommit) {
+					t.Fatalf("err = %v, want errors.Is(_, sshpolicy.ErrInvalidCommit)", err)
+				}
+				for _, sub := range tc.wantSubstrs {
+					if !strings.Contains(err.Error(), sub) {
+						t.Fatalf("err = %q, missing %q", err.Error(), sub)
+					}
+				}
+			})
+		}
 	}
 }
 
-func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
+func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 	key1 := testSigningPublicKey(t)
 	key2 := testSigningPublicKey(t)
-	altKey := testSigningPublicKey(t)
+	personalPub := testSigningPublicKey(t)
 
 	gw.mu.Lock()
 	gw.signingPublicKey = key1
@@ -921,44 +924,107 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	CacheCapabilitiesBestEffort(context.Background(), workDir, gw.envNoToken(gwDir), gw.Now)
 
 	env := []string{
 		"PATH=/usr/bin:/bin",
+		"SSH_AUTH_SOCK=/tmp/test-agent.sock",
+		EnvClientToken + "=should-be-scrubbed",
 		EnvDir + "=" + gwDir,
 		EnvOrigin + "=" + gw.origin,
 		EnvServerCert + "=" + gw.pinFile,
 	}
 	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
 
-	writePair := func(prefix, keyContent string, payload []byte) (string, string) {
-		k := filepath.Join(workDir, prefix+".pub")
-		p := filepath.Join(workDir, prefix+".buf")
-		if err := os.WriteFile(k, []byte(keyContent+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	writeBuf := func(name string, payload []byte) string {
+		p := filepath.Join(workDir, name+".buf")
 		if err := os.WriteFile(p, payload, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return k, p
+		return p
+	}
+	sentinelFile := filepath.Join(workDir, "sentinel.key")
+	if err := os.WriteFile(sentinelFile, []byte(" "+GitSigningKeySentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// 1. Missing sign:commit grant -> typed ErrMissingSignCommitGrant with both remedies.
-	kFile, dFile := writePair("no-grant", key1, testUnsignedCommitPayload("Signer One", "one@example.com"))
-	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	var missingGrantErr *MissingSignCommitGrantError
-	if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
-		t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
+	// 1. Personal keys (private key file, .pub file, temp agent key file with -U,
+	//    or nonexistent key path) return SignHelperActionNative with SSH_AUTH_SOCK
+	//    preserved, bootstrap credentials scrubbed, and ZERO gateway calls (even
+	//    when the gateway is locked).
+	personalPrivFile := filepath.Join(workDir, "id_ed25519")
+	if err := os.WriteFile(personalPrivFile, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("missing grant message %q missing %q", err.Error(), want)
-		}
+	personalPubFile := filepath.Join(workDir, "id_ed25519.pub")
+	if err := os.WriteFile(personalPubFile, []byte(personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	personalBuf := writeBuf("personal", testUnsignedCommitPayload("Local Dev", "local@example.com"))
+
+	gw.svc.Lock()
+	gw.capsHits.Store(0)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"private-key-file", []string{"-Y", "sign", "-n", "git", "-f", personalPrivFile, personalBuf}},
+		{"public-key-file", []string{"-Y", "sign", "-n", "git", "-f", personalPubFile, personalBuf}},
+		{"agent-key-with-U", []string{"-Y", "sign", "-n", "git", "-f", personalPubFile, "-U", personalBuf}},
+		{"nonexistent-key-file", []string{"-Y", "sign", "-n", "git", "-f", filepath.Join(workDir, "missing.key"), personalBuf}},
+	} {
+		t.Run("personal-passthrough/"+tc.name, func(t *testing.T) {
+			res, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
+				Cwd:     workDir,
+				Getenv:  getenv,
+				Environ: env,
+				Now:     gw.Now,
+			})
+			if err != nil {
+				t.Fatalf("RunSignHelper(%s) err = %v, want nil", tc.name, err)
+			}
+			if res.Action != SignHelperActionNative {
+				t.Fatalf("RunSignHelper(%s) action = %v, want SignHelperActionNative", tc.name, res.Action)
+			}
+			if sock, ok := lookupEnvSlice(res.NativeEnv, "SSH_AUTH_SOCK"); !ok || sock != "/tmp/test-agent.sock" {
+				t.Fatalf("SSH_AUTH_SOCK not preserved in NativeEnv: ok=%v val=%q", ok, sock)
+			}
+			if _, ok := lookupEnvSlice(res.NativeEnv, EnvClientToken); ok {
+				t.Fatalf("%s was not scrubbed from NativeEnv", EnvClientToken)
+			}
+		})
+	}
+	if gw.capsHits.Load() != 0 {
+		t.Fatalf("personal key passthrough contacted gateway: capsHits=%d", gw.capsHits.Load())
+	}
+	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
+		t.Fatalf("gw.svc.Unlock: %v", err)
+	}
+
+	// 2. Missing sign:commit grant via both sentinel forms -> typed ErrMissingSignCommitGrant.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"direct-sentinel", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, writeBuf("no-grant-direct", testUnsignedCommitPayload("Signer One", "one@example.com"))}},
+		{"sentinel-file", []string{"-Y", "sign", "-n", "git", "-f", sentinelFile, "-U", writeBuf("no-grant-file", testUnsignedCommitPayload("Signer One", "one@example.com"))}},
+	} {
+		t.Run("missing-grant/"+tc.name, func(t *testing.T) {
+			_, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
+				Cwd:     workDir,
+				Getenv:  getenv,
+				Environ: env,
+				Now:     gw.Now,
+			})
+			var missingGrantErr *MissingSignCommitGrantError
+			if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
+				t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
+			}
+			for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("missing grant message %q missing %q", err.Error(), want)
+				}
+			}
+		})
 	}
 
 	// Grant sign:commit for remaining cases.
@@ -966,30 +1032,7 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	gw.liveGrants = []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
 	gw.mu.Unlock()
 
-	// 2. Explicit alternate signing key -> ErrSigningKeyMismatch (not stale cache),
-	//    explaining that user.signingKey overrides the gateway key and how to remove it
-	//    (never telling a gw git user to "retry under gw git").
-	kFile, dFile = writePair("alt-key", altKey, testUnsignedCommitPayload("Signer One", "one@example.com"))
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	if !errors.Is(err, ErrSigningKeyMismatch) || errors.Is(err, ErrSigningCacheStale) {
-		t.Fatalf("alt key err = %v, want ErrSigningKeyMismatch (not ErrSigningCacheStale)", err)
-	}
-	if strings.Contains(err.Error(), "retry under gw git") {
-		t.Fatalf("SigningKeyMismatchError must not say 'retry under gw git': %q", err.Error())
-	}
-	for _, want := range []string{"user.signingKey", "overrides the gateway key", "-c user.signingKey"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("SigningKeyMismatchError %q missing %q", err.Error(), want)
-		}
-	}
-
-	// 3. Identity mismatches (author, committer, or both) -> typed
-	// CommitIdentityMismatchError naming the exact gateway identity and git config / -c commands.
+	// 3. Identity mismatches (author, committer, or both) -> typed CommitIdentityMismatchError.
 	for _, tc := range []struct {
 		name    string
 		payload []byte
@@ -1012,16 +1055,16 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 		},
 	} {
 		t.Run("identity-mismatch/"+tc.name, func(t *testing.T) {
-			kf, df := writePair("bad-ident-"+tc.name, key1, tc.payload)
-			_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kf, "-U", df}, SignHelperOptions{
+			df := writeBuf("bad-ident-"+tc.name, tc.payload)
+			_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, df}, SignHelperOptions{
 				Cwd:     workDir,
 				Getenv:  getenv,
 				Environ: env,
 				Now:     gw.Now,
 			})
 			var identErr *CommitIdentityMismatchError
-			if !errors.As(err, &identErr) || !errors.Is(err, sshpolicy.ErrCommitIdentityMismatch) || errors.Is(err, ErrSigningCacheStale) {
-				t.Fatalf("bad identity err = %v, want *CommitIdentityMismatchError (not ErrSigningCacheStale)", err)
+			if !errors.As(err, &identErr) || !errors.Is(err, sshpolicy.ErrCommitIdentityMismatch) {
+				t.Fatalf("bad identity err = %v, want *CommitIdentityMismatchError", err)
 			}
 			if identErr.WantName != "Signer One" || identErr.WantEmail != "one@example.com" {
 				t.Fatalf("identErr = %+v, want Signer One <one@example.com>", identErr)
@@ -1043,70 +1086,21 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 		})
 	}
 
-	// 4. Stale cached signing key (gateway rotated key1 -> key2):
-	//    refuses with the single typed SigningCacheStaleError AND refreshes cache to key2.
-	gw.mu.Lock()
-	gw.signingPublicKey = key2
-	gw.mu.Unlock()
-
-	kFile, dFile = writePair("stale-key", key1, testUnsignedCommitPayload("Signer One", "one@example.com"))
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	var staleErr *SigningCacheStaleError
-	if !errors.As(err, &staleErr) || !errors.Is(err, ErrSigningCacheStale) {
-		t.Fatalf("stale key err = %v, want *SigningCacheStaleError", err)
-	}
-	if !strings.Contains(err.Error(), "gateway signing settings changed") || !strings.Contains(err.Error(), "retry") {
-		t.Fatalf("stale key message = %q, want changed + retry guidance", err.Error())
-	}
-
-	// Next PrepareGitExec immediately sees refreshed key2 without contacting the gateway.
-	gw.capsHits.Store(0)
-	entries, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	if err != nil {
-		t.Fatalf("resolveTransientSigningConfig after key refresh: %v", err)
-	}
-	if gw.capsHits.Load() != 0 {
-		t.Fatalf("resolveTransientSigningConfig contacted gateway: %d", gw.capsHits.Load())
-	}
-	foundKey2 := false
-	for _, e := range entries {
-		if e.Key == "user.signingKey" && e.Value == "key::"+key2 {
-			foundKey2 = true
-		}
-	}
-	if !foundKey2 {
-		t.Fatalf("refreshed entries missing key2: %+v", entries)
-	}
-
-	// 5. Gateway disables commit signing (no signing_public_key and no sign:commit grant):
-	//    RunSignHelper refreshes capabilities.json to empty public_key and
-	//    returns SigningNotConfiguredError suggesting --no-gpg-sign (never
-	//    SigningCacheStaleError, and gw git continues routing signing to gw).
+	// 4. Gateway disables commit signing -> typed SigningNotConfiguredError.
 	gw.mu.Lock()
 	gw.signingPublicKey = ""
 	gw.liveGrants = []RequestPairResult{}
 	gw.mu.Unlock()
 
-	kFile, dFile = writePair("disabled-signing", key2, testUnsignedCommitPayload("Signer One", "one@example.com"))
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
+	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, writeBuf("disabled-signing", testUnsignedCommitPayload("Signer One", "one@example.com"))}, SignHelperOptions{
 		Cwd:     workDir,
 		Getenv:  getenv,
 		Environ: env,
 		Now:     gw.Now,
 	})
 	var notCfgErr *SigningNotConfiguredError
-	if !errors.As(err, &notCfgErr) || !errors.Is(err, sshpolicy.ErrSigningNotConfigured) || errors.Is(err, ErrSigningCacheStale) {
-		t.Fatalf("disabled signing err = %v, want *SigningNotConfiguredError (not ErrSigningCacheStale)", err)
+	if !errors.As(err, &notCfgErr) || !errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
+		t.Fatalf("disabled signing err = %v, want *SigningNotConfiguredError", err)
 	}
 	for _, want := range []string{"no signing key", "signing.key", "--no-gpg-sign"} {
 		if !strings.Contains(err.Error(), want) {
@@ -1114,280 +1108,29 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 		}
 	}
 
-	// Next resolveTransientSigningConfig makes ZERO network calls and STILL
-	// routes signing to gw using the unconfigured placeholder public key.
-	gw.capsHits.Store(0)
-	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	if err != nil {
-		t.Fatalf("resolveTransientSigningConfig after signing disabled: %v", err)
-	}
-	if gw.capsHits.Load() != 0 {
-		t.Fatalf("resolveTransientSigningConfig contacted gateway: %d", gw.capsHits.Load())
-	}
-	gotDisabled := map[string]string{}
-	for _, e := range entries {
-		gotDisabled[e.Key] = e.Value
-	}
-	if gotDisabled["gpg.format"] != "ssh" || gotDisabled["gpg.ssh.program"] == "" ||
-		gotDisabled["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
-		t.Fatalf("entries when signing unconfigured = %+v, want gw routing with placeholder key", gotDisabled)
-	}
-
-	// 6. Operator re-enables signing on the gateway while cache still records
-	//    no signing key: RunSignHelper recognizes the unconfigured placeholder,
-	//    refreshes the cache to key2, and proceeds past key/grant/identity checks
-	//    (never returning ErrSigningCacheStale or ErrSigningKeyMismatch).
+	// 5. Gateway rotates/enables key2 -> RunSignHelper fetches live key2 directly
+	//    with no stale-cache retry error.
 	gw.mu.Lock()
 	gw.signingPublicKey = key2
 	gw.commitIdentity = &CommitIdentityCapability{Name: "Signer Two", Email: "two@example.com"}
 	gw.liveGrants = []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
 	gw.mu.Unlock()
 
-	kFile, dFile = writePair("reenabled", unconfiguredSigningPublicKey, testUnsignedCommitPayload("Signer Two", "two@example.com"))
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
+	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", sentinelFile, "-U", writeBuf("rotated", testUnsignedCommitPayload("Signer Two", "two@example.com"))}, SignHelperOptions{
 		Cwd:     workDir,
 		Getenv:  getenv,
 		Environ: env,
 		Now:     gw.Now,
 	})
-	// Test gateway has no SSH listener configured, so reaching ResolveSSHEndpoint
-	// proves grant, live key, and identity all passed without a stale-cache failure.
-	if errors.Is(err, ErrSigningCacheStale) || errors.Is(err, ErrSigningKeyMismatch) || errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
-		t.Fatalf("reenabled signing unexpectedly refused before SSH dial: %v", err)
-	}
-	// Cache must now hold key2 so subsequent resolveTransientSigningConfig is offline.
-	gw.capsHits.Store(0)
-	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	if err != nil {
-		t.Fatalf("resolveTransientSigningConfig after re-enable: %v", err)
-	}
-	if gw.capsHits.Load() != 0 {
-		t.Fatalf("resolveTransientSigningConfig contacted gateway after re-enable: %d", gw.capsHits.Load())
-	}
-	foundKey2 = false
-	for _, e := range entries {
-		if e.Key == "user.signingKey" && e.Value == "key::"+key2 {
-			foundKey2 = true
-		}
-	}
-	if !foundKey2 {
-		t.Fatalf("cache was not updated to key2 after operator enabled signing: %+v", entries)
+	if errors.Is(err, sshpolicy.ErrSigningNotConfigured) || errors.Is(err, ErrInvalidGatewaySigningKey) || errors.Is(err, ErrMissingSignCommitGrant) || errors.Is(err, sshpolicy.ErrCommitIdentityMismatch) {
+		t.Fatalf("rotated signing unexpectedly refused before SSH dial: %v", err)
 	}
 
-	// 7. Missing / v1 / v2 / corrupt capabilities cache:
-	//    resolveTransientSigningConfig makes ZERO network calls and routes
-	//    signing with the placeholder public key. The first signing attempt
-	//    via RunSignHelper fetches capabilities live, writes the v3 cache,
-	//    and proceeds without a stale-cache retry error.
-	ws, err := DiscoverExisting(context.Background(), workDir, getenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	genID, err := ws.CurrentGenerationID()
-	_ = ws.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cachePath := filepath.Join(gwDir, "gens", genID, capabilitiesCacheFilename)
-
-	for _, tc := range []struct {
-		name  string
-		setup func()
-	}{
-		{
-			name: "missing-cache",
-			setup: func() {
-				if err := os.Remove(cachePath); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "v1-cache",
-			setup: func() {
-				v1 := `{"version":1,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true}}`
-				if err := os.WriteFile(cachePath, []byte(v1), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "v2-configured-false-cache",
-			setup: func() {
-				v2 := `{"version":2,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true},"signing":{"configured":false}}`
-				if err := os.WriteFile(cachePath, []byte(v2), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "corrupt-cache",
-			setup: func() {
-				if err := os.WriteFile(cachePath, []byte(`{not-json`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-	} {
-		t.Run("offline-no-valid-cache/"+tc.name, func(t *testing.T) {
-			tc.setup()
-			gw.capsHits.Store(0)
-			entries, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
-				Cwd:     workDir,
-				Getenv:  getenv,
-				Environ: env,
-				Now:     gw.Now,
-			})
-			if err != nil {
-				t.Fatalf("resolveTransientSigningConfig(%s): %v", tc.name, err)
-			}
-			if gw.capsHits.Load() != 0 {
-				t.Fatalf("resolveTransientSigningConfig(%s) capsHits = %d, want 0", tc.name, gw.capsHits.Load())
-			}
-			got := map[string]string{}
-			for _, e := range entries {
-				got[e.Key] = e.Value
-			}
-			if got["gpg.format"] != "ssh" || got["gpg.ssh.program"] == "" ||
-				got["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
-				t.Fatalf("%s entries = %+v, want placeholder signing routing", tc.name, got)
-			}
-
-			// First signing attempt with placeholder key fetches capabilities
-			// live, populates the v3 cache, and proceeds without stale retry.
-			kFile, dFile := writePair("first-sign-"+tc.name, unconfiguredSigningPublicKey, testUnsignedCommitPayload("Signer Two", "two@example.com"))
-			_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
-				Cwd:     workDir,
-				Getenv:  getenv,
-				Environ: env,
-				Now:     gw.Now,
-			})
-			if errors.Is(err, ErrSigningCacheStale) || errors.Is(err, ErrSigningKeyMismatch) || errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
-				t.Fatalf("first sign (%s) unexpectedly refused before SSH dial: %v", tc.name, err)
-			}
-			if gw.capsHits.Load() != 1 {
-				t.Fatalf("first sign (%s) capsHits = %d, want 1", tc.name, gw.capsHits.Load())
-			}
-
-			// Subsequent resolveTransientSigningConfig uses the newly written v3
-			// cache with zero gateway calls.
-			gw.capsHits.Store(0)
-			entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
-				Cwd:     workDir,
-				Getenv:  getenv,
-				Environ: env,
-				Now:     gw.Now,
-			})
-			if err != nil {
-				t.Fatalf("post-sign resolveTransientSigningConfig(%s): %v", tc.name, err)
-			}
-			if gw.capsHits.Load() != 0 {
-				t.Fatalf("post-sign %s contacted gateway: %d", tc.name, gw.capsHits.Load())
-			}
-			got = map[string]string{}
-			for _, e := range entries {
-				got[e.Key] = e.Value
-			}
-			if got["user.signingKey"] != "key::"+key2 {
-				t.Fatalf("post-sign %s signingKey = %q, want key::%s", tc.name, got["user.signingKey"], key2)
-			}
-		})
-	}
-
-	// 8. Missing cache while gateway is locked or unreachable:
-	//    resolveTransientSigningConfig still succeeds with ZERO network calls
-	//    and routes signing with the placeholder key.
-	if err := os.Remove(cachePath); err != nil {
-		t.Fatal(err)
-	}
-	gw.capsHits.Store(0)
-	gw.svc.Lock()
-	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	})
-	if uErr := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); uErr != nil {
-		t.Fatalf("gw.svc.Unlock: %v", uErr)
-	}
-	if err != nil {
-		t.Fatalf("resolveTransientSigningConfig with missing cache while locked: %v", err)
-	}
-	if gw.capsHits.Load() != 0 {
-		t.Fatalf("missing cache while locked contacted gateway: %d", gw.capsHits.Load())
-	}
-	gotLocked := map[string]string{}
-	for _, e := range entries {
-		gotLocked[e.Key] = e.Value
-	}
-	if gotLocked["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
-		t.Fatalf("missing cache while locked signingKey = %q, want placeholder", gotLocked["user.signingKey"])
-	}
-
-	unreachableEnv := []string{
-		EnvDir + "=" + gwDir,
-		EnvOrigin + "=https://127.0.0.1:1",
-		EnvServerCert + "=" + gw.pinFile,
-	}
-	unreachableGetenv := func(k string) string {
-		v, _ := lookupEnvSlice(unreachableEnv, k)
-		return v
-	}
-	entries, _, err = resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  unreachableGetenv,
-		Environ: unreachableEnv,
-		Now:     gw.Now,
-	})
-	if err != nil {
-		t.Fatalf("resolveTransientSigningConfig with missing cache and unreachable gateway: %v", err)
-	}
-	gotUnreachable := map[string]string{}
-	for _, e := range entries {
-		gotUnreachable[e.Key] = e.Value
-	}
-	if gotUnreachable["user.signingKey"] != "key::"+unconfiguredSigningPublicKey {
-		t.Fatalf("missing cache unreachable signingKey = %q, want placeholder", gotUnreachable["user.signingKey"])
-	}
-
-	// 9. Unparseable gateway signing key: resolveTransientSigningConfig still
-	//    succeeds offline without contacting the gateway or writing a cache,
-	//    while SigningConfigFromCapabilities and RunSignHelper return typed
-	//    InvalidGatewaySigningKeyError and NEVER write an empty/unconfigured cache.
+	// 6. Unparseable gateway signing key -> typed InvalidGatewaySigningKeyError.
 	gw.mu.Lock()
 	gw.signingPublicKey = "not-a-valid-ssh-key"
 	gw.mu.Unlock()
-	if _, err := SigningConfigFromCapabilities(CapabilitiesResponse{SigningPublicKey: "not-a-valid-ssh-key"}); !errors.Is(err, ErrInvalidGatewaySigningKey) {
-		t.Fatalf("SigningConfigFromCapabilities(bad key) err = %v, want ErrInvalidGatewaySigningKey", err)
-	}
-	gw.capsHits.Store(0)
-	if _, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
-		Cwd:     workDir,
-		Getenv:  getenv,
-		Environ: env,
-		Now:     gw.Now,
-	}); err != nil {
-		t.Fatalf("resolveTransientSigningConfig with bad gateway key unexpectedly failed: %v", err)
-	}
-	if gw.capsHits.Load() != 0 {
-		t.Fatalf("resolveTransientSigningConfig with bad gateway key contacted gateway: %d", gw.capsHits.Load())
-	}
-	if _, statErr := os.Stat(cachePath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("bad gateway key unexpectedly wrote capabilities cache (statErr=%v)", statErr)
-	}
-	kFile, dFile = writePair("bad-gw-key", key2, testUnsignedCommitPayload("Signer Two", "two@example.com"))
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
+	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, writeBuf("bad-gw-key", testUnsignedCommitPayload("Signer Two", "two@example.com"))}, SignHelperOptions{
 		Cwd:     workDir,
 		Getenv:  getenv,
 		Environ: env,
@@ -1397,137 +1140,4 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
 		t.Fatalf("bad gateway key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
 	}
-	if _, statErr := os.Stat(cachePath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("bad gateway key RunSignHelper unexpectedly wrote capabilities cache (statErr=%v)", statErr)
-	}
-}
-
-func TestDecodeCapabilitiesCacheSigningValidation(t *testing.T) {
-	pub := testSigningPublicKey(t)
-
-	// Valid v3 signing block with public key.
-	raw, err := marshalCapabilitiesCache(EnabledServices{Git: true, SSH: true}, CachedSigningConfig{
-		PublicKey: pub,
-	})
-	if err != nil {
-		t.Fatalf("marshalCapabilitiesCache: %v", err)
-	}
-	dec, ok := decodeCapabilitiesCache(raw)
-	if !ok || dec.signing.PublicKey != pub {
-		t.Fatalf("decodeCapabilitiesCache valid key = (%+v, %v)", dec, ok)
-	}
-
-	// Valid v3 signing block with no signing key configured.
-	raw, err = marshalCapabilitiesCache(EnabledServices{}, CachedSigningConfig{})
-	if err != nil {
-		t.Fatalf("marshalCapabilitiesCache unconfigured: %v", err)
-	}
-	dec, ok = decodeCapabilitiesCache(raw)
-	if !ok || dec.signing.PublicKey != "" {
-		t.Fatalf("decodeCapabilitiesCache unconfigured = (%+v, %v)", dec, ok)
-	}
-
-	// Old v1 and v2 cache records must be ignored cleanly.
-	for _, legacy := range []string{
-		`{"version":1,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
-		`{"version":1,"services":{"aws":true,"ssh":true,"hcloud":false,"git":true,"gh":false},"signing":{"configured":false}}`,
-		`{"version":1,"services":{"aws":true,"ssh":true,"hcloud":false,"git":true,"gh":false},"signing":{"configured":true,"public_key":"` + pub + `","commit_identity":{"name":"A","email":"a@b.com"}}}`,
-		`{"version":2,"services":{"aws":true,"ssh":true,"hcloud":false,"git":true,"gh":false},"signing":{"configured":false}}`,
-		`{"version":2,"services":{"aws":true,"ssh":true,"hcloud":false,"git":true,"gh":false},"signing":{"configured":true,"public_key":"` + pub + `"}}`,
-	} {
-		if got, ok := decodeCapabilitiesCache([]byte(legacy)); ok {
-			t.Fatalf("decodeCapabilitiesCache(legacy %s) unexpectedly succeeded: %+v", legacy, got)
-		}
-	}
-
-	// Malformed v3 signing blocks must be rejected.
-	for _, bad := range []string{
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":null}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"configured":false}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"configured":true,"public_key":"` + pub + `"}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"public_key":""}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"public_key":"not-a-key"}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"public_key":"` + unconfiguredSigningPublicKey + `"}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"public_key":"` + pub + `","commit_identity":{"name":"A","email":"a@b.com"}}}`,
-		`{"version":3,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"extra":1}}`,
-		`{"version":4,"services":{"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{}}`,
-	} {
-		if got, ok := decodeCapabilitiesCache([]byte(bad)); ok {
-			t.Fatalf("decodeCapabilitiesCache(%s) unexpectedly succeeded: %+v", bad, got)
-		}
-	}
-}
-
-func TestUnconfiguredSigningPlaceholderKey(t *testing.T) {
-	const label = "agent-oidc-gateway gw unconfigured signing placeholder v1"
-	id := edwards25519.NewIdentityPoint()
-
-	var derivedPub ssh.PublicKey
-	var derivedCounter uint32
-	for i := uint32(0); ; i++ {
-		var msg []byte
-		msg = append(msg, label...)
-		msg = binary.BigEndian.AppendUint32(msg, i)
-		sum := sha256.Sum256(msg)
-		pt, err := new(edwards25519.Point).SetBytes(sum[:])
-		if err != nil {
-			continue
-		}
-		var cof edwards25519.Point
-		cof.MultByCofactor(pt)
-		if cof.Equal(id) == 1 {
-			continue
-		}
-		pub, err := ssh.NewPublicKey(ed25519.PublicKey(sum[:]))
-		if err != nil {
-			t.Fatalf("ssh.NewPublicKey: %v", err)
-		}
-		derivedPub = pub
-		derivedCounter = i
-		break
-	}
-
-	if derivedCounter != 0 {
-		t.Fatalf("derived counter = %d, want 0", derivedCounter)
-	}
-	wantConst := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(derivedPub))) + " gw-signing-placeholder"
-	if unconfiguredSigningPublicKey != wantConst {
-		t.Fatalf("unconfiguredSigningPublicKey = %q, want %q", unconfiguredSigningPublicKey, wantConst)
-	}
-	if err := sshpolicy.ValidateSigningPublicKey(derivedPub); err != nil {
-		t.Fatalf("derived placeholder should be a valid non-small-order Ed25519 key: %v", err)
-	}
-
-	// parseValidatedSigningPublicKey must reject the reserved placeholder key
-	// (with or without its comment) and all-zero small-order keys.
-	if _, err := parseValidatedSigningPublicKey([]byte(unconfiguredSigningPublicKey)); !errors.Is(err, errReservedSigningPlaceholderKey) {
-		t.Fatalf("parseValidatedSigningPublicKey(placeholder) = %v, want %v", err, errReservedSigningPlaceholderKey)
-	}
-	if _, err := parseValidatedSigningPublicKey(ssh.MarshalAuthorizedKey(derivedPub)); !errors.Is(err, errReservedSigningPlaceholderKey) {
-		t.Fatalf("parseValidatedSigningPublicKey(placeholder without comment) = %v, want %v", err, errReservedSigningPlaceholderKey)
-	}
-	if _, err := SigningConfigFromCapabilities(CapabilitiesResponse{SigningPublicKey: unconfiguredSigningPublicKey}); !errors.Is(err, ErrInvalidGatewaySigningKey) || !errors.Is(err, errReservedSigningPlaceholderKey) {
-		t.Fatalf("SigningConfigFromCapabilities(placeholder) = %v, want ErrInvalidGatewaySigningKey wrapping errReservedSigningPlaceholderKey", err)
-	}
-	const allZeroEd25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	if _, err := parseValidatedSigningPublicKey([]byte(allZeroEd25519)); !errors.Is(err, sshpolicy.ErrSmallOrderEd25519Key) {
-		t.Fatalf("parseValidatedSigningPublicKey(all-zero) = %v, want %v", err, sshpolicy.ErrSmallOrderEd25519Key)
-	}
-
-	t.Run("ssh-keygen-lf", func(t *testing.T) {
-		sshKeygen, err := exec.LookPath("ssh-keygen")
-		if err != nil {
-			t.Skipf("ssh-keygen unavailable: %v", err)
-		}
-		cmd := exec.CommandContext(t.Context(), sshKeygen, "-lf", "-")
-		cmd.Stdin = bytes.NewBufferString(unconfiguredSigningPublicKey + "\n")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("ssh-keygen -lf - failed for placeholder key: %v\n%s", err, out)
-		}
-		if !strings.Contains(string(out), "ED25519") {
-			t.Fatalf("unexpected ssh-keygen -lf output: %q", out)
-		}
-	})
 }

@@ -118,9 +118,9 @@ func resolveGitSSHCommand() (string, error) {
 }
 
 // PrepareGitExec builds the transient routing (and, whenever an enrolled
-// workspace is present, transient commit-signing routing from cached local
-// state without contacting the gateway) environment for `gw git <args>`
-// without parsing Git arguments or writing into repository config.
+// workspace is present, transient commit-signing routing without contacting
+// the gateway) environment for `gw git <args>` without parsing Git arguments
+// or writing into repository config.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
 // tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
 // When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any

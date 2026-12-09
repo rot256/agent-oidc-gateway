@@ -8,14 +8,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 const (
 	capabilitiesCacheFilename      = "capabilities.json"
-	capabilitiesCacheSchemaVersion = 3
-	maxCapabilitiesCacheBytes      = 8 << 10
+	capabilitiesCacheSchemaVersion = 1
+	maxCapabilitiesCacheBytes      = 4 << 10
 	cachedServicesReadTimeout      = 500 * time.Millisecond
 	bestEffortCapsCacheTimeout     = 5 * time.Second
 )
@@ -31,20 +29,9 @@ type EnabledServices struct {
 	GH     bool `json:"gh"`
 }
 
-// CachedSigningConfig holds the gateway's advertised SSH signing public key
-// cached in the active workspace generation so `gw git` can configure
-// transient signing routing locally without contacting the gateway. An empty
-// PublicKey records that the gateway had no signing key configured; `gw git`
-// still routes signing to `gw` in enrolled workspaces. Commit identity is
-// never cached because `gw git` never injects user.name or user.email.
-type CachedSigningConfig struct {
-	PublicKey string `json:"public_key,omitempty"`
-}
-
 type capabilitiesCacheRecord struct {
-	Version  int                  `json:"version"`
-	Services EnabledServices      `json:"services"`
-	Signing  *CachedSigningConfig `json:"signing"`
+	Version  int             `json:"version"`
+	Services EnabledServices `json:"services"`
 }
 
 type strictCapabilitiesCacheServices struct {
@@ -55,14 +42,9 @@ type strictCapabilitiesCacheServices struct {
 	GH     *bool `json:"gh"`
 }
 
-type strictCachedSigningConfig struct {
-	PublicKey *string `json:"public_key"`
-}
-
 type strictCapabilitiesCacheRecord struct {
 	Version  *int                             `json:"version"`
 	Services *strictCapabilitiesCacheServices `json:"services"`
-	Signing  *strictCachedSigningConfig       `json:"signing"`
 }
 
 func hasPermissionPrefix(perms []PermissionCapability, prefix string) bool {
@@ -96,28 +78,10 @@ func ServicesFromCapabilities(caps CapabilitiesResponse) EnabledServices {
 	}
 }
 
-// SigningConfigFromCapabilities extracts normalized SSH signing routing
-// metadata from an authenticated GET /gw/v1/capabilities response. An empty
-// SigningPublicKey returns an empty CachedSigningConfig. A non-empty key that
-// fails to parse or validate returns *InvalidGatewaySigningKeyError.
-func SigningConfigFromCapabilities(caps CapabilitiesResponse) (CachedSigningConfig, error) {
-	if caps.SigningPublicKey == "" {
-		return CachedSigningConfig{}, nil
-	}
-	pub, err := parseValidatedSigningPublicKey([]byte(caps.SigningPublicKey))
-	if err != nil {
-		return CachedSigningConfig{}, &InvalidGatewaySigningKeyError{Cause: err}
-	}
-	return CachedSigningConfig{
-		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
-	}, nil
-}
-
-func marshalCapabilitiesCache(services EnabledServices, signing CachedSigningConfig) ([]byte, error) {
+func marshalCapabilitiesCache(services EnabledServices) ([]byte, error) {
 	rec := capabilitiesCacheRecord{
 		Version:  capabilitiesCacheSchemaVersion,
 		Services: services,
-		Signing:  &signing,
 	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
@@ -156,8 +120,8 @@ func (w *Workspace) saveCapabilitiesCacheRawLocked(genID string, raw []byte) err
 	return writeFileAtomicAt(genFD, capabilitiesCacheFilename, raw)
 }
 
-func (w *Workspace) saveCapabilitiesCacheLocked(genID string, services EnabledServices, signing CachedSigningConfig) error {
-	raw, err := marshalCapabilitiesCache(services, signing)
+func (w *Workspace) saveCapabilitiesCacheLocked(genID string, services EnabledServices) error {
+	raw, err := marshalCapabilitiesCache(services)
 	if err != nil {
 		return err
 	}
@@ -174,14 +138,7 @@ func (s *GatewaySession) syncCapabilitiesWorkspaceState(ctx context.Context, cap
 	}
 	wantExp := caps.EnrollmentExpiresAt.UTC()
 	hasExp := !wantExp.IsZero()
-	var wantCacheRaw []byte
-	signingCfg, cacheMarshalErr := SigningConfigFromCapabilities(caps)
-	if cacheMarshalErr == nil {
-		wantCacheRaw, cacheMarshalErr = marshalCapabilitiesCache(
-			ServicesFromCapabilities(caps),
-			signingCfg,
-		)
-	}
+	wantCacheRaw, cacheMarshalErr := marshalCapabilitiesCache(ServicesFromCapabilities(caps))
 
 	shLock, err := s.Workspace.LockSharedContext(ctx)
 	if err != nil {
@@ -225,9 +182,8 @@ func (s *GatewaySession) syncCapabilitiesWorkspaceState(ctx context.Context, cap
 }
 
 // CacheCapabilitiesBestEffort fetches GET /gw/v1/capabilities for an enrolled
-// workspace and caches the enabled services and signing routing metadata
-// without emitting warnings or failing enrollment when the capabilities route
-// is unavailable.
+// workspace and caches the enabled services without emitting warnings or
+// failing enrollment when the capabilities route is unavailable.
 func CacheCapabilitiesBestEffort(ctx context.Context, cwd string, getenv GetenvFunc, nowFn func() time.Time) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -246,75 +202,6 @@ func CacheCapabilitiesBestEffort(ctx context.Context, cwd string, getenv GetenvF
 	}
 	defer sess.Close()
 	_, _ = sess.GetCapabilities(probeCtx)
-}
-
-type decodedCapabilitiesCache struct {
-	services EnabledServices
-	signing  CachedSigningConfig
-}
-
-func decodeCapabilitiesCache(raw []byte) (decodedCapabilitiesCache, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return decodedCapabilitiesCache{}, false
-	}
-	var rec strictCapabilitiesCacheRecord
-	if err := jsonv2.Unmarshal(trimmed, &rec, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	if rec.Version == nil || *rec.Version != capabilitiesCacheSchemaVersion ||
-		rec.Services == nil ||
-		rec.Services.AWS == nil || rec.Services.SSH == nil || rec.Services.HCloud == nil ||
-		rec.Services.Git == nil || rec.Services.GH == nil ||
-		rec.Signing == nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	out := decodedCapabilitiesCache{
-		services: EnabledServices{
-			AWS:    *rec.Services.AWS,
-			SSH:    *rec.Services.SSH,
-			HCloud: *rec.Services.HCloud,
-			Git:    *rec.Services.Git,
-			GH:     *rec.Services.GH,
-		},
-	}
-	if rec.Signing.PublicKey == nil {
-		out.signing = CachedSigningConfig{}
-		return out, true
-	}
-	pub, err := parseValidatedSigningPublicKey([]byte(*rec.Signing.PublicKey))
-	if err != nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	out.signing = CachedSigningConfig{
-		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
-	}
-	return out, true
-}
-
-func (w *Workspace) loadCapabilitiesCacheLocked(genID string) (decodedCapabilitiesCache, bool) {
-	if err := validateGenerationID(genID); err != nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	genFD, err := w.openGenerationDir(genID)
-	if err != nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	defer syscall.Close(genFD)
-
-	raw, err := readPrivateFileAt(genFD, capabilitiesCacheFilename, maxCapabilitiesCacheBytes)
-	if err != nil {
-		return decodedCapabilitiesCache{}, false
-	}
-	return decodeCapabilitiesCache(raw)
-}
-
-func (w *Workspace) loadCachedSigningConfigLocked(genID string) (CachedSigningConfig, bool) {
-	decoded, ok := w.loadCapabilitiesCacheLocked(genID)
-	if !ok {
-		return CachedSigningConfig{}, false
-	}
-	return decoded.signing, true
 }
 
 // LoadCachedServices reads the cached service-enablement snapshot from the
@@ -345,9 +232,34 @@ func LoadCachedServices(ctx context.Context, cwd string, getenv GetenvFunc) (Ena
 	if err != nil {
 		return EnabledServices{}, false
 	}
-	decoded, ok := ws.loadCapabilitiesCacheLocked(genID)
-	if !ok {
+	genFD, err := ws.openGenerationDir(genID)
+	if err != nil {
 		return EnabledServices{}, false
 	}
-	return decoded.services, true
+	defer syscall.Close(genFD)
+
+	raw, err := readPrivateFileAt(genFD, capabilitiesCacheFilename, maxCapabilitiesCacheBytes)
+	if err != nil {
+		return EnabledServices{}, false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return EnabledServices{}, false
+	}
+	var rec strictCapabilitiesCacheRecord
+	if err := jsonv2.Unmarshal(trimmed, &rec, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return EnabledServices{}, false
+	}
+	if rec.Version == nil || *rec.Version != capabilitiesCacheSchemaVersion || rec.Services == nil ||
+		rec.Services.AWS == nil || rec.Services.SSH == nil || rec.Services.HCloud == nil ||
+		rec.Services.Git == nil || rec.Services.GH == nil {
+		return EnabledServices{}, false
+	}
+	return EnabledServices{
+		AWS:    *rec.Services.AWS,
+		SSH:    *rec.Services.SSH,
+		HCloud: *rec.Services.HCloud,
+		Git:    *rec.Services.Git,
+		GH:     *rec.Services.GH,
+	}, true
 }

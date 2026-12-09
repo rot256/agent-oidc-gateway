@@ -12,6 +12,17 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
+func runDefaultSigningKeyHelper(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "gw: unexpected argument")
+		return exitUsage
+	}
+	if !writeCheckedOutput(stdout, stderr, "gw", []byte("key::"+gwclient.GitSigningKeySentinel+"\n"), "") {
+		return exitError
+	}
+	return exitOK
+}
+
 func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
 	res, err := gwclient.RunSignHelper(ctx, args, gwclient.SignHelperOptions{
 		Getenv:  commandGetenv,
