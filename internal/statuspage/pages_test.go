@@ -1867,3 +1867,119 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 		})
 	})
 }
+
+func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
+	withDefaultMain := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: "main"}, nil
+	})
+
+	runCase := func(t *testing.T, pairs []credservice.PairInput, want, absent []string) {
+		t.Helper()
+		cfg := testStatusConfig()
+		cfg.CredentialGroups["all-github"] = []string{
+			"github:read acme/*",
+			"github:contents:write acme/*@* delete",
+			"github:contents:write acme/*@tag:* delete update",
+			"github:pull-requests:write acme/*",
+		}
+		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 10), withDefaultMain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Close()
+
+		id := newUIIdentity(t, svc)
+		req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: id,
+			Pairs:    pairs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := NewHandler(svc, &stubUIAuth{}, auditlog.New(io.Discard, 10), "gw1", WithBaseURL("https://ui.example"))
+		w := httptest.NewRecorder()
+		if err := h.createSession(w, "https://idp.example", idp.User{Sub: "approver-1", Username: "approver-1"}); err != nil {
+			t.Fatal(err)
+		}
+		cookie := w.Result().Cookies()[0]
+		get := func(path string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodGet, "https://ui.example"+path, nil)
+			r.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			return rec
+		}
+
+		expectPage(t, get("/approve/"+req.RequestID), http.StatusOK, want, absent)
+
+		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), req.RequestID, "approver-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		expectPage(t, get("/"), http.StatusOK, want, absent)
+	}
+
+	t.Run("PR write warns about approval capability", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}},
+			[]string{`<strong>GitHub pull requests write</strong>`, `Can approve pull requests as the gateway's GitHub account.`},
+			[]string{`<span class="pill danger">Dangerous</span>`},
+		)
+	})
+
+	t.Run("wildcard reaching default branch names default branch", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@m*"}},
+			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`},
+			[]string{`Default branch of this repository.`},
+		)
+	})
+
+	t.Run("foreign agent branch names owning agent", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@agent/other-00000002/*"}},
+			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Branch belongs to agent <code><bdi>other-00000002</bdi></code>.`},
+			nil,
+		)
+	})
+
+	t.Run("branch delete option shows delete warning", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@release/* delete"}},
+			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Allows deleting matching branches.`},
+			[]string{`Allows overwriting existing tags.`},
+		)
+	})
+
+	t.Run("tag write shows delete and update options", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@tag:v* delete update"}},
+			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `acme/widgets@tag:v* delete update`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`},
+			[]string{`Default branch of this repository.`},
+		)
+	})
+
+	t.Run("immutable tag create shows neither Dangerous pill nor delete/update warnings", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@tag:v*"}},
+			[]string{`<strong>GitHub contents write</strong>`, `acme/widgets@tag:v*`},
+			[]string{`<span class="pill danger">Dangerous</span>`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`},
+		)
+	})
+
+	t.Run("github:read expands to all four read rows", func(t *testing.T) {
+		runCase(t,
+			[]credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+			[]string{
+				`<strong>GitHub actions read</strong>`,
+				`<strong>GitHub contents read</strong>`,
+				`<strong>GitHub issues read</strong>`,
+				`<strong>GitHub pull requests read</strong>`,
+			},
+			[]string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`},
+		)
+	})
+}
