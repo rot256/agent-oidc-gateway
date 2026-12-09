@@ -14,7 +14,7 @@ import (
 
 const (
 	capabilitiesCacheFilename      = "capabilities.json"
-	capabilitiesCacheSchemaVersion = 2
+	capabilitiesCacheSchemaVersion = 3
 	maxCapabilitiesCacheBytes      = 8 << 10
 	cachedServicesReadTimeout      = 500 * time.Millisecond
 	bestEffortCapsCacheTimeout     = 5 * time.Second
@@ -31,14 +31,14 @@ type EnabledServices struct {
 	GH     bool `json:"gh"`
 }
 
-// CachedSigningConfig holds the gateway's advertised SSH signing availability
-// and public key cached in the active workspace generation so `gw git` can
-// configure transient signing routing locally without contacting the gateway.
-// Commit identity is never cached because `gw git` never injects user.name or
-// user.email.
+// CachedSigningConfig holds the gateway's advertised SSH signing public key
+// cached in the active workspace generation so `gw git` can configure
+// transient signing routing locally without contacting the gateway. An empty
+// PublicKey records that the gateway had no signing key configured; `gw git`
+// still routes signing to `gw` in enrolled workspaces. Commit identity is
+// never cached because `gw git` never injects user.name or user.email.
 type CachedSigningConfig struct {
-	Configured bool   `json:"configured"`
-	PublicKey  string `json:"public_key,omitempty"`
+	PublicKey string `json:"public_key,omitempty"`
 }
 
 type capabilitiesCacheRecord struct {
@@ -56,8 +56,7 @@ type strictCapabilitiesCacheServices struct {
 }
 
 type strictCachedSigningConfig struct {
-	Configured *bool   `json:"configured"`
-	PublicKey  *string `json:"public_key"`
+	PublicKey *string `json:"public_key"`
 }
 
 type strictCapabilitiesCacheRecord struct {
@@ -98,19 +97,20 @@ func ServicesFromCapabilities(caps CapabilitiesResponse) EnabledServices {
 }
 
 // SigningConfigFromCapabilities extracts normalized SSH signing routing
-// metadata from an authenticated GET /gw/v1/capabilities response.
-func SigningConfigFromCapabilities(caps CapabilitiesResponse) CachedSigningConfig {
+// metadata from an authenticated GET /gw/v1/capabilities response. An empty
+// SigningPublicKey returns an empty CachedSigningConfig. A non-empty key that
+// fails to parse or validate returns *InvalidGatewaySigningKeyError.
+func SigningConfigFromCapabilities(caps CapabilitiesResponse) (CachedSigningConfig, error) {
 	if caps.SigningPublicKey == "" {
-		return CachedSigningConfig{Configured: false}
+		return CachedSigningConfig{}, nil
 	}
 	pub, err := parseValidatedSigningPublicKey([]byte(caps.SigningPublicKey))
 	if err != nil {
-		return CachedSigningConfig{Configured: false}
+		return CachedSigningConfig{}, &InvalidGatewaySigningKeyError{Cause: err}
 	}
 	return CachedSigningConfig{
-		Configured: true,
-		PublicKey:  strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
-	}
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
+	}, nil
 }
 
 func marshalCapabilitiesCache(services EnabledServices, signing CachedSigningConfig) ([]byte, error) {
@@ -174,10 +174,14 @@ func (s *GatewaySession) syncCapabilitiesWorkspaceState(ctx context.Context, cap
 	}
 	wantExp := caps.EnrollmentExpiresAt.UTC()
 	hasExp := !wantExp.IsZero()
-	wantCacheRaw, cacheMarshalErr := marshalCapabilitiesCache(
-		ServicesFromCapabilities(caps),
-		SigningConfigFromCapabilities(caps),
-	)
+	var wantCacheRaw []byte
+	signingCfg, cacheMarshalErr := SigningConfigFromCapabilities(caps)
+	if cacheMarshalErr == nil {
+		wantCacheRaw, cacheMarshalErr = marshalCapabilitiesCache(
+			ServicesFromCapabilities(caps),
+			signingCfg,
+		)
+	}
 
 	shLock, err := s.Workspace.LockSharedContext(ctx)
 	if err != nil {
@@ -262,7 +266,7 @@ func decodeCapabilitiesCache(raw []byte) (decodedCapabilitiesCache, bool) {
 		rec.Services == nil ||
 		rec.Services.AWS == nil || rec.Services.SSH == nil || rec.Services.HCloud == nil ||
 		rec.Services.Git == nil || rec.Services.GH == nil ||
-		rec.Signing == nil || rec.Signing.Configured == nil {
+		rec.Signing == nil {
 		return decodedCapabilitiesCache{}, false
 	}
 	out := decodedCapabilitiesCache{
@@ -274,23 +278,16 @@ func decodeCapabilitiesCache(raw []byte) (decodedCapabilitiesCache, bool) {
 			GH:     *rec.Services.GH,
 		},
 	}
-	if !*rec.Signing.Configured {
-		if rec.Signing.PublicKey != nil && *rec.Signing.PublicKey != "" {
-			return decodedCapabilitiesCache{}, false
-		}
-		out.signing = CachedSigningConfig{Configured: false}
-		return out, true
-	}
 	if rec.Signing.PublicKey == nil {
-		return decodedCapabilitiesCache{}, false
+		out.signing = CachedSigningConfig{}
+		return out, true
 	}
 	pub, err := parseValidatedSigningPublicKey([]byte(*rec.Signing.PublicKey))
 	if err != nil {
 		return decodedCapabilitiesCache{}, false
 	}
 	out.signing = CachedSigningConfig{
-		Configured: true,
-		PublicKey:  strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
 	}
 	return out, true
 }

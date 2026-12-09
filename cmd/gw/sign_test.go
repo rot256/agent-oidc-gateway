@@ -846,7 +846,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		},
 	} {
 		// Restore valid cache before each override since capsOverride may have
-		// flipped capabilities.json to configured=false on the previous iteration.
+		// updated capabilities.json on the previous iteration.
 		if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps"); code != 0 {
 			t.Fatalf("refresh caps before %s: %s", tc.name, errOut)
 		}
@@ -948,26 +948,28 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if err := os.Mkdir(expiredWSDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	expiredInitEnv := func(k string) string {
+		switch k {
+		case gwclient.EnvOrigin:
+			return expiredGW.origin
+		case gwclient.EnvServerCert:
+			return expiredGW.pinFile
+		case gwclient.EnvClientToken:
+			return expiredGW.token
+		case gwclient.EnvDir:
+			return filepath.Join(expiredWSDir, ".gw")
+		default:
+			return ""
+		}
+	}
 	if _, err := gwclient.Init(context.Background(), gwclient.InitOptions{
-		Cwd: expiredWSDir,
-		Getenv: func(k string) string {
-			switch k {
-			case gwclient.EnvOrigin:
-				return expiredGW.origin
-			case gwclient.EnvServerCert:
-				return expiredGW.pinFile
-			case gwclient.EnvClientToken:
-				return expiredGW.token
-			case gwclient.EnvDir:
-				return filepath.Join(expiredWSDir, ".gw")
-			default:
-				return ""
-			}
-		},
-		Now: func() time.Time { return expiredNow },
+		Cwd:    expiredWSDir,
+		Getenv: expiredInitEnv,
+		Now:    func() time.Time { return expiredNow },
 	}); err != nil {
 		t.Fatalf("expired workspace Init: %v", err)
 	}
+	gwclient.CacheCapabilitiesBestEffort(context.Background(), expiredWSDir, expiredInitEnv, func() time.Time { return expiredNow })
 	expiredRepo := filepath.Join(expiredWSDir, "repo")
 	expiredPlainEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
 		"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
@@ -1380,6 +1382,112 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	if caps.SigningPublicKey != key2Pub {
 		t.Fatalf("caps signing_public_key = %q, want %q", caps.SigningPublicKey, key2Pub)
+	}
+
+	// 13. Missing/v1 cache priming and always-route behavior when signing is unconfigured:
+	// - Deleting capabilities.json (or writing v1) + `gw git -c push.gpgSign=true push`
+	//   primes the v3 cache once and reports push certificate unsupported (no raw
+	//   ssh-keygen fingerprint error).
+	// - First signed commit on a missing/v1 cache succeeds immediately without a
+	//   stale-cache retry error.
+	// - Tampered or unconfigured v3 cache (`signing:{}`) in an enrolled workspace
+	//   never falls back to the user's personal signing key, returns a typed error
+	//   suggesting --no-gpg-sign when gateway has no signing key, and automatically
+	//   picks up signing when the gateway has a key.
+	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
+
+	// Missing cache -> push.gpgSign=true primes cache once and reports push certificate unsupported.
+	if err := os.Remove(cacheFile); err != nil {
+		t.Fatal(err)
+	}
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, pushSignEnv, nil, gwBin, "git", "push", pushBare, "HEAD:refs/heads/main"); code == 0 {
+		t.Fatal("gw git push with push.gpgSign=true on missing cache unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "push certificate") || strings.Contains(string(errOut), "failed to get the ssh fingerprint") {
+		t.Fatalf("push.gpgSign=true on missing cache: code=%d err=%q", code, errOut)
+	}
+	if sg.capsHits.Load() != 1 {
+		t.Fatalf("push.gpgSign=true on missing cache capsHits = %d, want 1", sg.capsHits.Load())
+	}
+
+	// v1 cache -> first signed commit succeeds immediately without stale-cache retry.
+	if err := os.WriteFile(cacheFile, []byte(`{"version":1,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "v1 cache first try"); code != 0 {
+		t.Fatalf("first signed commit on v1 cache failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+bothSigners, "verify-commit", "HEAD")
+
+	// Missing cache while gateway locked fails with typed fetch error naming locked.
+	if err := os.Remove(cacheFile); err != nil {
+		t.Fatal(err)
+	}
+	sg.failLocked.Store(true)
+	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "status", "--short")
+	sg.failLocked.Store(false)
+	if code == 0 || !strings.Contains(string(errOut), "locked") {
+		t.Fatalf("missing cache while locked: code=%d err=%q", code, errOut)
+	}
+
+	// Unconfigured v3 cache (`signing:{}`) in enrolled workspace with personal
+	// signingKey in gitconfig:
+	// - When gateway has no signing key: never falls back to personal key; fails
+	//   with no signing key + --no-gpg-sign; push.gpgSign=true still reaches gw.
+	// - When gateway DOES have a signing key (operator enabled / tampered cache):
+	//   picks it up automatically and signs with the gateway key (not personal key).
+	unconfiguredV3 := `{"version":3,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true},"signing":{}}`
+	if err := os.WriteFile(cacheFile, []byte(unconfiguredV3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	personalInEnrolledCfg := filepath.Join(homeDir, "personal-enrolled.gitconfig")
+	personalInEnrolledText := "[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = " + personalKeyPath + "\n" +
+		"[gpg]\n\tformat = ssh\n" +
+		"[commit]\n\tgpgSign = true\n"
+	if err := os.WriteFile(personalInEnrolledCfg, []byte(personalInEnrolledText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	personalInEnrolledEnv := signBaseEnv(homeDir, fullPATH, personalInEnrolledCfg,
+		"GW_ORIGIN="+sg.origin,
+		"GW_SERVER_CERT="+sg.pinFile,
+	)
+
+	// Gateway has no signing key configured -> refused with --no-gpg-sign, no personal fallback.
+	headBeforeUnconfigured := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
+	sg.capsOverride.Store(`{"principal_id":"p","name":"n","client":"dev","live_grants":[]}`)
+	code, _, errOut = runSubprocess(t, repo, personalInEnrolledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "should not use personal key")
+	sg.capsOverride.Store("")
+	if code == 0 {
+		t.Fatal("gw git commit unexpectedly fell back to personal signing key when gateway had no signing key")
+	}
+	for _, want := range []string{"no signing key", "--no-gpg-sign"} {
+		if !strings.Contains(string(errOut), want) {
+			t.Fatalf("unconfigured gateway signing stderr missing %q:\n%s", want, errOut)
+		}
+	}
+	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headBeforeUnconfigured {
+		t.Fatalf("HEAD moved when gateway signing was unconfigured: got %s, want %s", got, headBeforeUnconfigured)
+	}
+
+	// push.gpgSign=true with unconfigured v3 cache still reaches gw and reports push certificate unsupported.
+	if code, _, errOut := runSubprocess(t, repo, pushSignEnv, nil, gwBin, "git", "push", pushBare, "HEAD:refs/heads/main"); code == 0 {
+		t.Fatal("gw git push with push.gpgSign=true on unconfigured cache unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "push certificate") || strings.Contains(string(errOut), "failed to get the ssh fingerprint") {
+		t.Fatalf("push.gpgSign=true on unconfigured cache: code=%d err=%q", code, errOut)
+	}
+
+	// Operator enables signing on the gateway -> picked up automatically from
+	// `signing:{}` cache and signed with gateway key2 (not personalKeyPath).
+	if code, _, errOut := runSubprocess(t, repo, personalInEnrolledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "operator enabled signing"); code != 0 {
+		t.Fatalf("gw git commit after operator enabled signing failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+bothSigners, "verify-commit", "HEAD")
+	if code, _, _ := runSubprocess(t, repo, baseEnv, nil, gitBin, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD"); code == 0 {
+		t.Fatal("commit was unexpectedly signed with personal key instead of gateway key")
 	}
 }
 
