@@ -302,16 +302,16 @@ func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 // permissions are accepted for forward compatibility.
 func inspectSignCommitGrant(liveGrants []RequestPairResult) (bool, error) {
 	if liveGrants == nil {
-		return false, errors.New("gateway capabilities response omitted live_grants; check gateway version or contact the gateway operator")
+		return false, withHint(errors.New("gateway capabilities response omitted live_grants; check gateway version or contact the gateway operator"))
 	}
 	hasSign := false
 	for _, g := range liveGrants {
 		if g.Permission == "" || strings.TrimSpace(g.Permission) != g.Permission {
-			return false, errors.New("gateway capabilities response contained a malformed live_grants entry; check gateway version or contact the gateway operator")
+			return false, withHint(errors.New("gateway capabilities response contained a malformed live_grants entry; check gateway version or contact the gateway operator"))
 		}
 		if g.Permission == sshpolicy.PermSignCommit {
 			if g.Target != "" {
-				return false, errors.New("gateway capabilities response contained a malformed sign:commit live_grants entry with a target; check gateway version or contact the gateway operator")
+				return false, withHint(errors.New("gateway capabilities response contained a malformed sign:commit live_grants entry with a target; check gateway version or contact the gateway operator"))
 			}
 			hasSign = true
 		}
@@ -768,7 +768,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			fmt.Errorf("could not fetch gateway signing capabilities: %w; check gateway connectivity or run \"gw status\"", err)
+			withHint(safeWrap(fmt.Sprintf("could not fetch gateway signing capabilities: %s; check gateway connectivity or run \"gw status\"", FormatClientError(err)), err))
 	}
 
 	hasSignCommit, grantErr := inspectSignCommitGrant(caps.LiveGrants)

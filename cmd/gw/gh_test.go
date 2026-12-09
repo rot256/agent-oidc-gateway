@@ -3604,12 +3604,12 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("checked write failure: code=%d stderr=%q", code, failStderr.String())
 	}
 
-	// Checked stdout write failure on offline help sanitizes unsafe writer errors and exits 1.
+	// Checked stdout write failure on offline help prints a fixed message without echoing raw writer errors.
 	for _, argv := range [][]string{{"gh", "--help"}, {"gh", "pr", "view", "--help"}, {"gh", "run", "view", "--help"}} {
 		var helpErr bytes.Buffer
 		unsafe := "broken \x1b[31mpipe"
 		hCode := run(t.Context(), argv, wsDir, h.getenvMap(nil), failingWriter{err: errors.New(unsafe)}, &helpErr, h.Now)
-		if hCode != 1 || strings.Contains(helpErr.String(), "\x1b") || !strings.Contains(helpErr.String(), "broken pipe") {
+		if hCode != 1 || strings.Contains(helpErr.String(), "\x1b") || strings.Contains(helpErr.String(), "broken") || !strings.Contains(helpErr.String(), "could not write output") {
 			t.Fatalf("help checked output %v: code=%d stderr=%q", argv, hCode, helpErr.String())
 		}
 	}

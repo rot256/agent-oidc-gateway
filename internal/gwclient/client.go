@@ -370,7 +370,6 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
-	KnownSecrets       []string  // optional secret values scrubbed from emitted warnings
 	checkWorkspace     func(*Workspace) error
 }
 
@@ -388,7 +387,6 @@ type GatewaySession struct {
 	genMu        sync.RWMutex
 	mode         CallMode
 	warnings     io.Writer
-	knownSecrets []string
 	warnMu       sync.Mutex
 	warnedExpiry bool
 
@@ -465,12 +463,12 @@ func (s *GatewaySession) maybeEmitExpiryWarning(exp time.Time) {
 	if s.warnedExpiry {
 		return
 	}
-	if emitEnrollmentExpiryWarning(s.warnings, exp, s.now(), s.knownSecrets...) {
+	if emitEnrollmentExpiryWarning(s.warnings, exp, s.now()) {
 		s.warnedExpiry = true
 	}
 }
 
-func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time, knownSecrets ...string) bool {
+func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
 	if w == nil || exp.IsZero() {
 		return false
 	}
@@ -481,7 +479,7 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time, knownSecrets .
 			"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"",
 			exp.UTC().Format(time.RFC3339),
 		)
-		fmt.Fprintln(w, FormatSafeDiagnostic(msg, knownSecrets...))
+		fmt.Fprintln(w, SanitizeDisplayText(msg))
 		return true
 	case rem <= enrollmentWarnThreshold:
 		msg := fmt.Sprintf(
@@ -490,7 +488,7 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time, knownSecrets .
 			exp.UTC().Format(time.RFC3339),
 			EnvDir,
 		)
-		fmt.Fprintln(w, FormatSafeDiagnostic(msg, knownSecrets...))
+		fmt.Fprintln(w, SanitizeDisplayText(msg))
 		return true
 	default:
 		return false
@@ -1108,8 +1106,8 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 				return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
-				msg := fmt.Sprintf("gw: warning: certificate renewal failed (%s); continuing with current certificate", advisoryErr.Error())
-				fmt.Fprintln(opts.Warnings, FormatSafeDiagnostic(msg, opts.KnownSecrets...))
+				msg := fmt.Sprintf("gw: warning: certificate renewal failed (%s); continuing with current certificate", FormatClientError(advisoryErr))
+				fmt.Fprintln(opts.Warnings, SanitizeDisplayText(msg))
 			}
 		}
 	}
@@ -1117,7 +1115,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	// Emit <=3d enrollment age warning ONLY on gw's own control verbs.
 	warnedExpiry := false
 	if opts.Mode == CallModeControl && opts.Warnings != nil {
-		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC(), opts.KnownSecrets...)
+		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC())
 	}
 
 	success = true
@@ -1131,7 +1129,6 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		renewPosted:  renewPosted,
 		mode:         opts.Mode,
 		warnings:     opts.Warnings,
-		knownSecrets: append([]string(nil), opts.KnownSecrets...),
 		warnedExpiry: warnedExpiry,
 	}, nil
 }

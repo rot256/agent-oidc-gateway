@@ -51,45 +51,23 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		defer cleanup()
 	}
 	if err := ctx.Err(); err != nil {
-		return launchFailure(opts.stderr, "gw run", err, rawRunValues(parent, env)...)
+		return launchFailure(opts.stderr, "gw run", err)
 	}
 	code = execProgramPaths(paths, code, argv, env)
-	return runExecFailure(opts.stderr, code, rawRunValues(parent, env)...)
+	return runExecFailure(opts.stderr, code)
 }
 
-// Collect the redeemed values for diagnostics only if launch returns.
-func rawRunValues(parent, child []string) []string {
-	names := make(map[string]bool)
-	for _, entry := range parent {
-		name, value, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(value, "gwref:raw/") || strings.HasPrefix(value, "gwref:own/") {
-			names[name] = true
-		}
-	}
-	var values []string
-	for _, entry := range child {
-		name, value, _ := strings.Cut(entry, "=")
-		if names[name] {
-			values = append(values, value)
-		}
-	}
-	return values
-}
-
-func runExecFailure(stderr io.Writer, code int, knownSecrets ...string) int {
+func runExecFailure(stderr io.Writer, code int) int {
 	message := "gw run: could not execute program"
 	if code == 127 {
 		message = "gw run: program not found"
 	}
-	fmt.Fprintln(stderr, scrubLaunchDiagnostic(message, knownSecrets))
+	fmt.Fprintln(stderr, message)
 	return code
 }
 
-func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...string) int {
-	if errors.Is(err, context.Canceled) {
-		err = errors.New("interrupted")
-	}
-	fmt.Fprintln(stderr, scrubLaunchDiagnostic(command+": "+err.Error(), knownSecrets))
+func launchFailure(stderr io.Writer, command string, err error) int {
+	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.FormatClientError(err))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage),
 		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrServiceCAUsage):
@@ -100,8 +78,4 @@ func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...
 	default:
 		return exitError
 	}
-}
-
-func scrubLaunchDiagnostic(message string, knownSecrets []string) string {
-	return gwclient.FormatSafeDiagnostic(message, knownSecrets...)
 }

@@ -68,11 +68,11 @@ func LoadOrigin(getenv GetenvFunc) (tlsutil.CanonicalOrigin, error) {
 	getenv = defaultGetenv(getenv)
 	raw := getenv(EnvOrigin)
 	if raw == "" {
-		return tlsutil.CanonicalOrigin{}, fmt.Errorf("%s is not set", EnvOrigin)
+		return tlsutil.CanonicalOrigin{}, withHint(fmt.Errorf("%s is not set", EnvOrigin))
 	}
 	origin, err := tlsutil.CanonicalizeOrigin(raw)
 	if err != nil {
-		return tlsutil.CanonicalOrigin{}, fmt.Errorf("%s is invalid: %w", EnvOrigin, err)
+		return tlsutil.CanonicalOrigin{}, withHint(fmt.Errorf("%s is invalid", EnvOrigin))
 	}
 	return origin, nil
 }
@@ -87,10 +87,10 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 	}
 	pinPath := getenv(EnvServerCert)
 	if pinPath == "" {
-		return EndpointConfig{}, fmt.Errorf("%s is not set", EnvServerCert)
+		return EndpointConfig{}, withHint(fmt.Errorf("%s is not set", EnvServerCert))
 	}
 	if !filepath.IsAbs(pinPath) || filepath.Clean(pinPath) != pinPath {
-		return EndpointConfig{}, fmt.Errorf("%s must be a clean absolute path", EnvServerCert)
+		return EndpointConfig{}, withHint(fmt.Errorf("%s must be a clean absolute path", EnvServerCert))
 	}
 	pins, err := tlsutil.LoadPinnedServerCerts(pinPath)
 	if err != nil {

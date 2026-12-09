@@ -1474,10 +1474,9 @@ func reportGHError(stderr io.Writer, err error) int {
 func writeCheckedGHOutput(stdout, stderr io.Writer, prefix string, data []byte, committedNote string) bool {
 	if _, err := stdout.Write(data); err != nil {
 		if committedNote != "" {
-			fmt.Fprintf(stderr, "%s: write output: %s (%s)\n",
-				prefix, gwclient.SanitizeDisplayText(err.Error()), committedNote)
+			fmt.Fprintf(stderr, "%s: could not write output (%s)\n", prefix, committedNote)
 		} else {
-			fmt.Fprintf(stderr, "%s: write output: %s\n", prefix, gwclient.SanitizeDisplayText(err.Error()))
+			fmt.Fprintf(stderr, "%s: could not write output\n", prefix)
 		}
 		return false
 	}

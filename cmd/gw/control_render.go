@@ -45,10 +45,10 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 		return
 	}
 	if apiErr != nil && apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
-		fmt.Fprintf(stderr, "%s: %s (retry after %ds)\n", prefix, gwclient.SanitizeDisplayText(apiErr.Error()), apiErr.RetryAfter)
+		fmt.Fprintf(stderr, "%s: %s (retry after %ds)\n", prefix, gwclient.FormatClientError(apiErr), apiErr.RetryAfter)
 		return
 	}
-	fmt.Fprintf(stderr, "%s: %s\n", prefix, gwclient.SanitizeDisplayText(err.Error()))
+	fmt.Fprintf(stderr, "%s: %s\n", prefix, gwclient.FormatClientError(err))
 }
 
 func sanitizeIssueCode(code string) string {

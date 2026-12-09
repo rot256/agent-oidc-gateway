@@ -170,27 +170,26 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 
 	secretValue := string(trimmed)
 	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:          opts.cwd,
-		Mode:         gwclient.CallModeControl,
-		Getenv:       opts.getenv,
-		Now:          opts.nowFn,
-		Warnings:     opts.stderr,
-		KnownSecrets: []string{secretValue},
+		Cwd:      opts.cwd,
+		Mode:     gwclient.CallModeControl,
+		Getenv:   opts.getenv,
+		Now:      opts.nowFn,
+		Warnings: opts.stderr,
 	})
 	if err != nil {
-		printTokenizeError(opts.stderr, err, secretValue)
+		printTokenizeError(opts.stderr, err)
 		return exitError
 	}
 	defer sess.Close()
 
 	res, err := sess.Tokenize(ctx, secretValue)
 	if err != nil {
-		printTokenizeError(opts.stderr, err, secretValue)
+		printTokenizeError(opts.stderr, err)
 		return exitError
 	}
 
 	if _, err := io.WriteString(opts.stdout, res.Ref+"\n"); err != nil {
-		fmt.Fprintf(opts.stderr, "%s\n", scrubLaunchDiagnostic(command+": write output: "+err.Error(), []string{secretValue}))
+		fmt.Fprintf(opts.stderr, "%s: could not write output\n", command)
 		return exitError
 	}
 	return exitOK
@@ -245,16 +244,15 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 	return exitOK
 }
 
-func printTokenizeError(stderr io.Writer, err error, secretValue string) {
+func printTokenizeError(stderr io.Writer, err error) {
 	if errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "gw tokenize: interrupted")
 		return
 	}
 	var apiErr *gwclient.RemoteAPIError
 	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-		msg := fmt.Sprintf("gw tokenize: %s (retry after %ds)", apiErr.Error(), apiErr.RetryAfter)
-		fmt.Fprintln(stderr, scrubLaunchDiagnostic(msg, []string{secretValue}))
+		fmt.Fprintf(stderr, "gw tokenize: %s (retry after %ds)\n", gwclient.FormatClientError(apiErr), apiErr.RetryAfter)
 		return
 	}
-	fmt.Fprintln(stderr, scrubLaunchDiagnostic("gw tokenize: "+err.Error(), []string{secretValue}))
+	fmt.Fprintf(stderr, "gw tokenize: %s\n", gwclient.FormatClientError(err))
 }

@@ -22,8 +22,8 @@ func hasHCloudHelpArg(args []string) bool {
 	return false
 }
 
-func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err error, knownSecrets ...string) int {
-	code := launchFailure(stderr, command, err, knownSecrets...)
+func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err error) int {
+	code := launchFailure(stderr, command, err)
 	if !errors.Is(err, context.Canceled) && hasHCloudHelpArg(args) {
 		fmt.Fprintln(stderr, hcloudHelpHint)
 	}

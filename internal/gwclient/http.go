@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -51,10 +50,34 @@ var errResponseTooLarge = errors.New("gateway response exceeds maximum size")
 
 type rawJSONBody []byte
 
+// TransportError classifies a local HTTP transport or serialization failure
+// when talking to the gateway so agent diagnostics never print raw Go
+// url/net/TLS error strings.
+type TransportError struct {
+	message string
+	cause   error
+}
+
+func (e *TransportError) Error() string { return e.message }
+func (e *TransportError) Unwrap() error { return e.cause }
+
+func wrapTransportError(fallback string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &TransportError{message: "gateway request timed out", cause: err}
+	}
+	return &TransportError{message: fallback, cause: err}
+}
+
 func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read gateway response: %w", err)
+		return nil, wrapTransportError("could not read gateway response", err)
 	}
 	if int64(len(raw)) > maxBytes {
 		return nil, errResponseTooLarge
@@ -74,14 +97,14 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		default:
 			payload, err := json.Marshal(reqBody)
 			if err != nil {
-				return fmt.Errorf("encode request: %w", err)
+				return wrapTransportError("could not encode gateway request", err)
 			}
 			bodyReader = bytes.NewReader(payload)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, urlStr, bodyReader)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return wrapTransportError("could not build gateway request", err)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -124,7 +147,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return "", fmt.Errorf("build request: %w", err)
+		return "", wrapTransportError("could not build gateway request", err)
 	}
 	req.Header.Set("Accept", "text/markdown, application/json;q=0.9")
 
@@ -146,7 +169,11 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 
 func doGatewayRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", "gw/"+buildinfo.Version)
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, wrapTransportError("could not reach gateway", err)
+	}
+	return resp, nil
 }
 
 func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {

@@ -10,9 +10,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io/fs"
 	"math/big"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,37 +163,20 @@ func TestTokenizeDisablesCoreDumpsBeforeReadingStdin(t *testing.T) {
 	}
 }
 
-func TestScrubLaunchDiagnosticControlAndMultilineSecrets(t *testing.T) {
-	cases := []struct {
-		name    string
-		message string
-		secrets []string
-		want    string
-	}{
-		{"trailing newline", "gw tokenize: error mentioning SuperSecret123\n", []string{"SuperSecret123\n"}, "[REDACTED]"},
-		{"crlf vs lf", "gw tokenize: err line1\r\nline2", []string{"line1\nline2"}, "[REDACTED]"},
-		{"tab", "gw run: err tab\there", []string{"tab\there"}, "[REDACTED]"},
-		{"control char", "gw run: err ctrl\x01char", []string{"ctrl\x01char"}, "[REDACTED]"},
-		{"normalized match", "gw run: err line1 line2", []string{"line1\nline2"}, "[REDACTED]"},
-		{"whitespace-only does not mask unrelated", "gw run: program not found", []string{"\t"}, "gw run: program not found"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := scrubLaunchDiagnostic(tc.message, tc.secrets); got != tc.want {
-				t.Fatalf("scrubLaunchDiagnostic = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
+func TestLaunchAndTokenizeErrorsNeverEchoRawTransportText(t *testing.T) {
+	const secretCanary = "super-secret-transport-text-12345"
+	rawTransport := &url.Error{Op: "Post", URL: "https://gw.example/" + secretCanary, Err: errors.New(secretCanary)}
 
-func TestRunExecFailureScrubsOwnValues(t *testing.T) {
 	var stderr bytes.Buffer
-	hex32 := "0123456789abcdef0123456789abcdef"
-	parent := []string{"OWN=gwref:own/" + hex32, "LITERAL=keep"}
-	child := []string{"OWN=could not execute", "LITERAL=program"}
-	values := rawRunValues(parent, child)
-	if code := runExecFailure(&stderr, 126, values...); code != 126 || stderr.String() != "[REDACTED]\n" {
-		t.Fatalf("exec diagnostic did not scrub own value: code=%d stderr=%q", code, stderr.String())
+	printTokenizeError(&stderr, rawTransport)
+	if strings.Contains(stderr.String(), secretCanary) || !strings.Contains(stderr.String(), "could not reach gateway") {
+		t.Fatalf("printTokenizeError = %q, want fixed transport message without canary", stderr.String())
+	}
+
+	stderr.Reset()
+	launchFailure(&stderr, "gw run", &exec.Error{Name: secretCanary, Err: errors.New(secretCanary)})
+	if strings.Contains(stderr.String(), secretCanary) || !strings.Contains(stderr.String(), "could not execute program") {
+		t.Fatalf("launchFailure = %q, want fixed exec message without canary", stderr.String())
 	}
 }
 
@@ -476,18 +461,18 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		}
 	}
 
-	// gw tokenize scrubs the stdin secret value from stderr diagnostics.
+	// gw tokenize emits a safe diagnostic and never echoes the stdin secret value on failure.
 	var scrubErr bytes.Buffer
 	code = runWithOptions(t.Context(), []string{"tokenize"}, cliOptions{
 		cwd:    workA,
-		getenv: func(string) string { return "" }, // triggers GW_ORIGIN is not set
-		stdin:  strings.NewReader("GW_ORIGIN is not set\n"),
+		getenv: func(string) string { return "" },
+		stdin:  strings.NewReader(secretCanary + "\n"),
 		stdout: &bytes.Buffer{},
 		stderr: &scrubErr,
 		nowFn:  time.Now,
 	})
-	if code != exitError || scrubErr.String() != "[REDACTED]\n" {
-		t.Fatalf("gw tokenize error diagnostic not scrubbed: code=%d stderr=%q", code, scrubErr.String())
+	if code != exitError || strings.Contains(scrubErr.String(), secretCanary) || strings.TrimSpace(scrubErr.String()) == "" {
+		t.Fatalf("gw tokenize error diagnostic unsafe: code=%d stderr=%q", code, scrubErr.String())
 	}
 
 	// Scan gateway logs and audit tail: secret and ref must never appear.

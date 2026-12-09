@@ -164,7 +164,7 @@ func FormatGitHubAPIError(err error) string {
 		}
 		return SanitizeDisplayText(msg)
 	}
-	return SanitizeDisplayText(err.Error())
+	return FormatClientError(err)
 }
 
 // EncodeGitHubRequest marshals a typed GitHub operation input to JSON and

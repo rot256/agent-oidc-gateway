@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"syscall"
 	"time"
@@ -171,7 +170,7 @@ func writeFixedBearerCache(fd int, cache map[string]cachedBearer) ([]byte, error
 		err = writeFileAtomicAt(fd, fixedBearerCacheFile, raw)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("save fixed bearer cache: %w", err)
+		return nil, safeWrap("save fixed bearer cache failed", err)
 	}
 	return raw, nil
 }

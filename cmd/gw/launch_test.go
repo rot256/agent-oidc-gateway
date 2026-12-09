@@ -32,16 +32,14 @@ func recordRunChild() {
 	os.Exit(code)
 }
 
-func TestRunExecFailureScrubsRawValues(t *testing.T) {
+func TestRunExecFailurePrintsFixedMessages(t *testing.T) {
 	var stderr bytes.Buffer
-	parent := []string{"RAW=gwref:raw/fixture", "MISSING=gwref:raw/missing", "LITERAL=keep"}
-	child := []string{"RAW=could not execute", "LITERAL=program"}
-	values := rawRunValues(parent, child)
-	for range 40 {
-		values = append(values, "c", "[", "REDACTED")
+	if code := runExecFailure(&stderr, 126); code != 126 || stderr.String() != "gw run: could not execute program\n" {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
-	if code := runExecFailure(&stderr, 126, values...); code != 126 || stderr.String() != "[REDACTED]\n" {
-		t.Fatal("exec diagnostic did not use the shared scrubber with raw values")
+	stderr.Reset()
+	if code := runExecFailure(&stderr, 127); code != 127 || stderr.String() != "gw run: program not found\n" {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
 }
 

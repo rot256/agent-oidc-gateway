@@ -124,7 +124,7 @@ func runMainWithLookup(
 		})
 	}
 	if err := checkGWDirSet(lookupEnv); err != nil {
-		fmt.Fprintf(stderr, "gw: %v\n", err)
+		fmt.Fprintf(stderr, "gw: %s\n", errEmptyGWDir.Error())
 		return exitUsage
 	}
 	if len(argv) == 0 {

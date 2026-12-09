@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -153,51 +154,30 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 	injectRenew503.Store(true)
 	gw.Advance(25 * time.Hour)
 
-	// Multiline+tab secret whose normalized form matches the actual renewal
-	// warning emitted by OpenGatewaySession.
+	// Advisory renewal failure emits a gateway-authored diagnostic without raw transport errors.
 	var warnBuf bytes.Buffer
 	sess, err := OpenGatewaySession(t.Context(), SessionOptions{
-		Cwd:          workDir,
-		Mode:         CallModeControl,
-		Getenv:       makeMapGetenv(map[string]string{EnvOrigin: gw.origin, EnvServerCert: gw.pinFile}),
-		Now:          gw.Now,
-		Warnings:     &warnBuf,
-		KnownSecrets: []string{"certificate\nrenewal\tfailed"},
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   makeMapGetenv(map[string]string{EnvOrigin: gw.origin, EnvServerCert: gw.pinFile}),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
 	})
 	if err != nil {
 		t.Fatalf("OpenGatewaySession advisory renewal: %v", err)
 	}
 	_ = sess.Close()
-	if warnBuf.String() != "[REDACTED]\n" {
-		t.Fatalf("renewal warning leaked multiline secret: %q", warnBuf.String())
+	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (gateway error (503 unavailable): gateway is unavailable)") {
+		t.Fatalf("unexpected renewal warning: %q", warnBuf.String())
 	}
 
-	// Unrelated secret keeps the normal renewal warning intact.
-	var safeBuf bytes.Buffer
-	sess2, err := OpenGatewaySession(t.Context(), SessionOptions{
-		Cwd:          workDir,
-		Mode:         CallModeControl,
-		Getenv:       makeMapGetenv(map[string]string{EnvOrigin: gw.origin, EnvServerCert: gw.pinFile}),
-		Now:          gw.Now,
-		Warnings:     &safeBuf,
-		KnownSecrets: []string{"unrelated\nmultiline\tsecret"},
-	})
-	if err != nil {
-		t.Fatalf("OpenGatewaySession advisory renewal (unrelated secret): %v", err)
+	// FormatClientError never reveals raw transport or syscall error strings.
+	const rawCanary = "secret-url-or-path-canary"
+	if got := FormatClientError(&url.Error{Op: "Get", URL: "https://gw/" + rawCanary, Err: errors.New(rawCanary)}); strings.Contains(got, rawCanary) || got != "could not reach gateway" {
+		t.Fatalf("FormatClientError(url.Error) = %q", got)
 	}
-	_ = sess2.Close()
-	if !strings.Contains(safeBuf.String(), "warning: certificate renewal failed") {
-		t.Fatalf("expected normal renewal warning for unrelated secret, got %q", safeBuf.String())
-	}
-
-	// Direct check that raw multiline/CRLF/control secrets embedded in a
-	// diagnostic are caught before display normalization.
-	const rawSecret = "alpha\nbeta\t\x00gamma"
-	if got := FormatSafeDiagnostic("gw: warning: failed near "+rawSecret+" end", rawSecret); got != "[REDACTED]" {
-		t.Fatalf("FormatSafeDiagnostic leaked raw multiline secret: %q", got)
-	}
-	if got := FormatSafeDiagnostic("gw: warning: failed near alpha\r\nbeta\t\x00gamma end", rawSecret); got != "[REDACTED]" {
-		t.Fatalf("FormatSafeDiagnostic leaked CRLF variant of multiline secret: %q", got)
+	if got := FormatClientError(errors.New("unexpected " + rawCanary)); strings.Contains(got, rawCanary) {
+		t.Fatalf("FormatClientError(raw) leaked canary: %q", got)
 	}
 }
 
