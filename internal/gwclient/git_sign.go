@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,17 +44,61 @@ var (
 	ErrTagSigningUnsupported = errors.New("tag signing is not supported")
 
 	// ErrInvalidGatewaySigningKey indicates the gateway advertised a signing
-	// public key that failed to parse or uses an unsupported algorithm.
+	// public key that failed to parse.
 	ErrInvalidGatewaySigningKey = errors.New("gateway advertised an invalid signing public key")
 
 	// ErrSignatureFileExists indicates the target .sig file already exists.
 	ErrSignatureFileExists = errors.New("signature file already exists (refusing to overwrite)")
 
 	// ErrUnexpectedSignHelperArgs indicates the gw:gateway signing sentinel
-	// appeared in a `gw -Y ...` invocation whose arguments do not match Git's
+	// appeared in a `gw -Y sign ...` invocation whose arguments do not match Git's
 	// expected `-Y sign -n git -f <key> [-U] <file>` form.
 	ErrUnexpectedSignHelperArgs = errors.New("unexpected signing helper arguments for gateway sentinel")
+
+	// ErrSignProgramLookup indicates looking up the user's configured
+	// gpg.ssh.program failed.
+	ErrSignProgramLookup = errors.New("look up user gpg.ssh.program")
 )
+
+// SignProgramLookupError is returned when resolving the user's own
+// gpg.ssh.program fails for a non-sentinel signing helper invocation.
+type SignProgramLookupError struct {
+	Cause    error
+	ExitCode int
+	Stderr   string
+}
+
+func (e *SignProgramLookupError) Error() string {
+	var cause string
+	switch {
+	case errors.Is(e.Cause, context.DeadlineExceeded):
+		cause = "timed out running git config"
+	case errors.Is(e.Cause, context.Canceled):
+		cause = "canceled while running git config"
+	case errors.Is(e.Cause, exec.ErrDot):
+		cause = "git resolved to a relative PATH entry"
+	case errors.Is(e.Cause, exec.ErrNotFound):
+		cause = "git binary not found in PATH"
+	case e.ExitCode > 0:
+		if msg := strings.TrimSpace(SanitizeDisplayText(e.Stderr)); msg != "" {
+			cause = fmt.Sprintf("git config exited with status %d: %s", e.ExitCode, msg)
+		} else {
+			cause = fmt.Sprintf("git config exited with status %d", e.ExitCode)
+		}
+	case e.Cause != nil:
+		cause = SanitizeDisplayText(e.Cause.Error())
+	default:
+		cause = "unknown error"
+	}
+	return fmt.Sprintf("look up user gpg.ssh.program: %s", cause)
+}
+
+func (e *SignProgramLookupError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrSignProgramLookup, e.Cause}
+	}
+	return []error{ErrSignProgramLookup}
+}
 
 // UnexpectedSignHelperArgsError is returned when the gw:gateway signing
 // sentinel is passed to the signing helper with arguments that do not match
@@ -165,16 +210,16 @@ func (e *SigningNotConfiguredError) Unwrap() error            { return sshpolicy
 func (e *SigningNotConfiguredError) hasRemediationHint() bool { return true }
 
 // InvalidGatewaySigningKeyError is returned when the gateway advertises a
-// signing public key that fails to parse or uses an unsupported algorithm.
+// signing public key that fails to parse.
 type InvalidGatewaySigningKeyError struct {
 	Cause error
 }
 
 func (e *InvalidGatewaySigningKeyError) Error() string {
 	if e.Cause != nil {
-		return fmt.Sprintf("gateway advertised an invalid signing public key (%s); ask the gateway operator to configure a supported signing.key", e.Cause.Error())
+		return fmt.Sprintf("gateway advertised an invalid signing public key (%s); ask the gateway operator to check signing.key", e.Cause.Error())
 	}
-	return "gateway advertised an unsupported signing public key; ask the gateway operator to configure a supported signing.key"
+	return "gateway advertised an invalid signing public key; ask the gateway operator to check signing.key"
 }
 
 func (e *InvalidGatewaySigningKeyError) Unwrap() []error {
@@ -422,18 +467,29 @@ func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool
 // Git config in the sign helper's environment (already stripped of gw's own
 // injected entry). Git launches gpg.ssh.program in the repo worktree and
 // exports -c options via GIT_CONFIG_PARAMETERS, so git config sees the exact
-// same config as the parent git.
+// same config as the parent git. Only exit status 1 from `git config --get`
+// means unset; any other failure returns a typed *SignProgramLookupError.
 func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc, env []string) (string, error) {
 	gitBin, err := lookPathExcludingSelf("git", getenv)
 	if err != nil {
-		return "", nil
+		return "", &SignProgramLookupError{Cause: err}
 	}
-	out, _, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
+	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "", &SignProgramLookupError{Cause: err}
 		}
-		return "", nil
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code := exitErr.ExitCode()
+			if code == 1 {
+				return "", nil
+			}
+			if code > 0 {
+				return "", &SignProgramLookupError{Cause: err, ExitCode: code, Stderr: string(errOut)}
+			}
+		}
+		return "", &SignProgramLookupError{Cause: err, Stderr: string(errOut)}
 	}
 	return strings.TrimSuffix(string(out), "\x00"), nil
 }
@@ -537,6 +593,17 @@ func isGatewaySigningKey(keyFile string) bool {
 	return bytes.Equal(bytes.TrimSpace(keyBytes), []byte(GitSigningKeySentinel))
 }
 
+// isSignActionArgs reports whether args invoke ssh-keygen's `-Y sign` action.
+// Only `-Y sign` invocations are scanned for the gateway signing sentinel;
+// verify, find-principals, check-novalidate, match-principals, and other
+// actions pass through without inspecting or reading `-f` files.
+func isSignActionArgs(args []string) bool {
+	if len(args) >= 2 && args[0] == "-Y" && args[1] == "sign" {
+		return true
+	}
+	return len(args) >= 1 && args[0] == "-Ysign"
+}
+
 // argsReferencesGatewaySentinel reports whether args mention GitSigningKeySentinel
 // directly or via any `-f <key>` / `-f<key>` key file argument.
 func argsReferencesGatewaySentinel(args []string) bool {
@@ -595,7 +662,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	inv := ClassifySignHelperArgs(args)
 	if inv.Action == SignHelperActionNative {
-		if argsReferencesGatewaySentinel(args) {
+		if isSignActionArgs(args) && argsReferencesGatewaySentinel(args) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 				&UnexpectedSignHelperArgsError{Args: append([]string(nil), args...)}
 		}
@@ -704,7 +771,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if caps.SigningPublicKey == "" {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningNotConfiguredError{}
 	}
-	gatewayPub, err := parseValidatedSigningPublicKey([]byte(caps.SigningPublicKey))
+	gatewayPub, err := parseSigningPublicKey([]byte(caps.SigningPublicKey))
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			&InvalidGatewaySigningKeyError{Cause: err}
@@ -799,7 +866,7 @@ func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {
 	}
 }
 
-func parseValidatedSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
+func parseSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, errors.New("empty signing public key")
@@ -809,10 +876,7 @@ func parseValidatedSigningPublicKey(raw []byte) (ssh.PublicKey, error) {
 		return nil, errors.New("malformed SSH public key")
 	}
 	if len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("signing key file must contain a single SSH public key")
-	}
-	if err := sshpolicy.ValidateSigningPublicKey(pub); err != nil {
-		return nil, err
+		return nil, errors.New("signing public key must be a single SSH public key")
 	}
 	return pub, nil
 }

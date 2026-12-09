@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1462,8 +1463,7 @@ func TestRunSignHelperUnexpectedSentinelArgsTypedError(t *testing.T) {
 		{"missing-data-file-direct", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel}},
 		{"missing-data-file-file", []string{"-Y", "sign", "-n", "git", "-f", sentinelFile}},
 		{"extra-positional", []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf, buf}},
-		{"verify-action-direct", []string{"-Y", "verify", "-n", "git", "-f", GitSigningKeySentinel, "-I", "a@b", "-s", buf}},
-		{"verify-action-file", []string{"-Y", "verify", "-n", "git", "-f", sentinelFile, "-I", "a@b", "-s", buf}},
+		{"attached-Ysign", []string{"-Ysign", "-n", "git", "-f", GitSigningKeySentinel, buf}},
 		{"attached-f-direct", []string{"-Y", "sign", "-n", "git", "-f" + GitSigningKeySentinel, buf}},
 		{"attached-f-file", []string{"-Y", "sign", "-n", "git", "-f" + sentinelFile, buf}},
 		{"bare-sentinel-without-f", []string{"-Y", "sign", "-n", "git", GitSigningKeySentinel, buf}},
@@ -1492,5 +1492,211 @@ func TestRunSignHelperUnexpectedSentinelArgsTypedError(t *testing.T) {
 				t.Fatalf("err = %q, expected sentinel and args %q", err.Error(), strings.Join(tc.args, " "))
 			}
 		})
+	}
+}
+
+func TestRunSignHelperNonSignActionsPassThroughWithoutReadingF(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not found")
+	}
+	dir := t.TempDir()
+	sentinelFile := filepath.Join(dir, "sentinel.key")
+	if err := os.WriteFile(sentinelFile, []byte(GitSigningKeySentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sig := filepath.Join(dir, "sig")
+	if err := os.WriteFile(sig, []byte("sig\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"PATH=" + filepath.Dir(gitBin) + ":/usr/bin:/bin",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"verify-sentinel-file", []string{"-Y", "verify", "-n", "git", "-f", sentinelFile, "-I", "a@b", "-s", sig}},
+		{"verify-sentinel-literal", []string{"-Y", "verify", "-n", "git", "-f", GitSigningKeySentinel, "-I", "a@b", "-s", sig}},
+		{"find-principals-sentinel-file", []string{"-Y", "find-principals", "-f", sentinelFile, "-s", sig}},
+		{"check-novalidate-sentinel-file", []string{"-Y", "check-novalidate", "-n", "git", "-f", sentinelFile, "-s", sig}},
+		{"match-principals-sentinel-file", []string{"-Y", "match-principals", "-f", sentinelFile, "-I", "a@b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
+				Cwd:     dir,
+				Getenv:  getenv,
+				Environ: env,
+			})
+			if err != nil {
+				t.Fatalf("RunSignHelper(%v) err = %v, want nil passthrough", tc.args, err)
+			}
+			if res.Action != SignHelperActionNative {
+				t.Fatalf("RunSignHelper(%v) action = %v, want SignHelperActionNative", tc.args, res.Action)
+			}
+		})
+	}
+}
+
+func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not found")
+	}
+	dir := t.TempDir()
+	personalKey := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(personalKey, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buf := filepath.Join(dir, "buf")
+	if err := os.WriteFile(buf, []byte("payload\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("exit-1-means-unset", func(t *testing.T) {
+		env := []string{
+			"PATH=" + filepath.Dir(gitBin) + ":/usr/bin:/bin",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+		}
+		prog, err := lookupUserSSHSignProgram(context.Background(), dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		if err != nil || prog != "" {
+			t.Fatalf("lookupUserSSHSignProgram unset = (%q, %v), want (\"\", nil)", prog, err)
+		}
+	})
+
+	t.Run("git-not-found", func(t *testing.T) {
+		emptyBin := filepath.Join(dir, "empty-bin")
+		if err := os.Mkdir(emptyBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"PATH=" + emptyBin}
+		res, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf}, SignHelperOptions{
+			Cwd:     dir,
+			Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+			Environ: env,
+		})
+		if res.Action != SignHelperActionDone || res.ExitCode == 0 {
+			t.Fatalf("res = %+v, want Action=Done ExitCode!=0", res)
+		}
+		var lookupErr *SignProgramLookupError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) || !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("err = %v, want *SignProgramLookupError wrapping exec.ErrNotFound", err)
+		}
+		if !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("err = %q, want cause naming git not found", err.Error())
+		}
+	})
+
+	t.Run("git-relative-path-ErrDot", func(t *testing.T) {
+		relDir := filepath.Join(dir, "rel-path")
+		if err := os.Mkdir(relDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(gitBin, filepath.Join(relDir, "git")); err != nil {
+			t.Fatal(err)
+		}
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(relDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		env := []string{"PATH=."}
+		_, err = lookupUserSSHSignProgram(context.Background(), relDir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		var lookupErr *SignProgramLookupError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) || !errors.Is(err, exec.ErrDot) {
+			t.Fatalf("err = %v, want *SignProgramLookupError wrapping exec.ErrDot", err)
+		}
+		if !strings.Contains(err.Error(), "relative PATH") {
+			t.Fatalf("err = %q, want cause naming relative PATH", err.Error())
+		}
+	})
+
+	t.Run("broken-git-config-exit-128", func(t *testing.T) {
+		brokenCfg := filepath.Join(dir, "broken.gitconfig")
+		if err := os.WriteFile(brokenCfg, []byte("[gpg \"ssh\"\n\tprogram = /bin/true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{
+			"PATH=" + filepath.Dir(gitBin) + ":/usr/bin:/bin",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=" + brokenCfg,
+		}
+		_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf}, SignHelperOptions{
+			Cwd:     dir,
+			Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+			Environ: env,
+		})
+		var lookupErr *SignProgramLookupError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) {
+			t.Fatalf("err = %v, want *SignProgramLookupError", err)
+		}
+		if lookupErr.ExitCode != 128 {
+			t.Fatalf("ExitCode = %d, want 128 (err=%v)", lookupErr.ExitCode, err)
+		}
+		if !strings.Contains(err.Error(), "status 128") {
+			t.Fatalf("err = %q, want exit status 128", err.Error())
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		slowBin := filepath.Join(dir, "slow-bin")
+		if err := os.Mkdir(slowBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slowGit := filepath.Join(slowBin, "git")
+		if err := os.WriteFile(slowGit, []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"PATH=" + slowBin + ":/usr/bin:/bin"}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := lookupUserSSHSignProgram(ctx, dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		var lookupErr *SignProgramLookupError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want *SignProgramLookupError wrapping DeadlineExceeded", err)
+		}
+		if !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("err = %q, want timed out cause", err.Error())
+		}
+	})
+}
+
+func TestParseSigningPublicKeyNoAlgorithmValidation(t *testing.T) {
+	// Parse Ed25519 key.
+	edAuth := testSigningPublicKey(t)
+	if pub, err := parseSigningPublicKey([]byte(edAuth)); err != nil || pub.Type() != ssh.KeyAlgoED25519 {
+		t.Fatalf("parseSigningPublicKey(ed25519) = (%v, %v)", pub, err)
+	}
+
+	// Parse a 2048-bit RSA key (below sshpolicy's 3072-bit server floor) without
+	// client-side algorithm/size rejection.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPub, err := ssh.NewPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaAuth := ssh.MarshalAuthorizedKey(rsaPub)
+	if pub, err := parseSigningPublicKey(rsaAuth); err != nil || pub.Type() != ssh.KeyAlgoRSA {
+		t.Fatalf("parseSigningPublicKey(rsa-2048) = (%v, %v), want parsed ssh-rsa key", pub, err)
+	}
+
+	// Empty, malformed, and multi-key inputs still fail to parse.
+	for _, bad := range []string{"", "   \n", "not-a-key", edAuth + "\n" + edAuth + "\n"} {
+		if pub, err := parseSigningPublicKey([]byte(bad)); err == nil {
+			t.Fatalf("parseSigningPublicKey(%q) = %v, want error", bad, pub)
+		}
 	}
 }

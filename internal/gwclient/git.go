@@ -249,6 +249,9 @@ func runGitConfigCmd(ctx context.Context, gitBin, dir string, environ []string, 
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
+	if err != nil && runCtx.Err() != nil {
+		return outBuf.Bytes(), errBuf.Bytes(), runCtx.Err()
+	}
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
