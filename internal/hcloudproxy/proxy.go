@@ -39,14 +39,26 @@ const (
 	// for policy inspection before dispatching to Hetzner.
 	maxRequestBodyBytes int64 = 64 << 20
 
+	// maxProjectedResponseBytes is the fixed cap on upstream responses buffered
+	// in memory for record-scoped DNS zone projection.
+	maxProjectedResponseBytes int64 = 64 << 20
+
 	// DecisionReasonBodyTooLarge is the audit decision reason logged when a
 	// proxied Hetzner request body exceeds maxRequestBodyBytes.
 	DecisionReasonBodyTooLarge = "body_too_large"
+
+	// DecisionReasonResponseTooLarge is the audit decision reason logged when a
+	// buffered upstream Hetzner response exceeds maxProjectedResponseBytes.
+	DecisionReasonResponseTooLarge = "response_too_large"
 )
 
 // ErrRequestBodyTooLarge indicates a proxied Hetzner request body exceeds the
 // gateway's 64 MiB buffering limit.
 var ErrRequestBodyTooLarge = errors.New("request body exceeds size limit")
+
+// ErrResponseBodyTooLarge indicates a buffered upstream Hetzner response
+// exceeds the gateway's 64 MiB buffering limit.
+var ErrResponseBodyTooLarge = errors.New("upstream response exceeds size limit")
 
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
 type HetznerAuthorizer interface {
@@ -94,13 +106,14 @@ func WithMaxRequestBodyBytes(limit int64) Option {
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
 // /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
-	auth           HetznerAuthorizer
-	log            *auditlog.Logger
-	cloudBaseURL   string
-	hetznerBaseURL string
-	upstreamCA     string
-	matcher        *routeMatcher
-	maxBodyBytes   int64
+	auth                  HetznerAuthorizer
+	log                   *auditlog.Logger
+	cloudBaseURL          string
+	hetznerBaseURL        string
+	upstreamCA            string
+	matcher               *routeMatcher
+	maxBodyBytes          int64
+	maxProjectedRespBytes int64
 
 	mu        sync.Mutex
 	transport *http.Transport
@@ -126,12 +139,13 @@ func (h *Handler) lockProject(ctx context.Context, project string) (func(), erro
 // NewHandler constructs a policy-aware Hetzner API proxy handler.
 func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
-		auth:           auth,
-		log:            log,
-		cloudBaseURL:   DefaultCloudBaseURL,
-		hetznerBaseURL: DefaultHetznerBaseURL,
-		matcher:        defaultRouteMatcher,
-		maxBodyBytes:   maxRequestBodyBytes,
+		auth:                  auth,
+		log:                   log,
+		cloudBaseURL:          DefaultCloudBaseURL,
+		hetznerBaseURL:        DefaultHetznerBaseURL,
+		matcher:               defaultRouteMatcher,
+		maxBodyBytes:          maxRequestBodyBytes,
+		maxProjectedRespBytes: maxProjectedResponseBytes,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -197,6 +211,13 @@ func (h *Handler) RequestBodyLimit() int64 {
 		return h.maxBodyBytes
 	}
 	return maxRequestBodyBytes
+}
+
+func (h *Handler) projectedResponseLimit() int64 {
+	if h.maxProjectedRespBytes > 0 {
+		return h.maxProjectedRespBytes
+	}
+	return maxProjectedResponseBytes
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -426,7 +447,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer preflightWatch.stop()
 
 	// Read the request body for policy inspection, capped at maxRequestBodyBytes.
-	// Upstream responses continue streaming unbounded.
+	// Upstream responses stream unbounded, except record-scoped DNS zone reads
+	// buffered for projection (capped at maxProjectedResponseBytes).
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
@@ -863,6 +885,17 @@ func isZoneRoute(rt Route) bool {
 	return rt.API == APICloud && (rt.Template == "/zones" || strings.HasPrefix(rt.Template, "/zones/"))
 }
 
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, limit)
+	}
+	return data, nil
+}
+
 func (h *Handler) serveProjectedZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
@@ -872,10 +905,15 @@ func (h *Handler) serveProjectedZoneResponse(
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
-	rawResp, readErr := io.ReadAll(body)
+	rawResp, readErr := readLimitedBody(body, h.projectedResponseLimit())
 	if ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if errors.Is(readErr, ErrResponseBodyTooLarge) {
+		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", DecisionReasonResponseTooLarge, http.StatusBadGateway)
+		http.Error(w, ErrResponseBodyTooLarge.Error(), http.StatusBadGateway)
 		return
 	}
 	var filtered []byte

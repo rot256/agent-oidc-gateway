@@ -843,3 +843,88 @@ func TestRequestBodyByteCap(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectedZoneResponseByteCap(t *testing.T) {
+	if maxProjectedResponseBytes != 64<<20 {
+		t.Fatalf("maxProjectedResponseBytes = %d, want %d", maxProjectedResponseBytes, 64<<20)
+	}
+
+	h := newTestHarness(t)
+	if h.proxy.maxProjectedRespBytes != maxProjectedResponseBytes {
+		t.Fatalf("default Handler.maxProjectedRespBytes = %d, want %d", h.proxy.maxProjectedRespBytes, maxProjectedResponseBytes)
+	}
+
+	matched, ok := defaultRouteMatcher.Match(APICloud, http.MethodGet, "/zones/example.com")
+	if !ok {
+		t.Fatal("failed to match GET /zones/example.com")
+	}
+	matched.Params[resolvedZoneParam] = "example.com"
+	authRes := &hetznerpolicy.HetznerAuthResult{
+		Client:    "agent-1",
+		SessionID: "sess-zone-cap",
+		GrantID:   "grant-zone-cap",
+		Project:   "staging",
+	}
+	baseJSON := `{"zone":{"id":200,"name":"example.com","mode":"primary","status":"ok","ttl":3600,"labels":{"env":"dev"},"primary_nameservers":[]},"extra":"hidden"}`
+	noopEnded := func() bool { return false }
+	allowDisclosure := func() bool { return true }
+
+	t.Run("exact_at_cap_projected", func(t *testing.T) {
+		h.proxy.maxProjectedRespBytes = int64(len(baseJSON))
+		rec := httptest.NewRecorder()
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), matched, authRes, "staging", noopEnded, allowDisclosure)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("exact-at-cap projected zone = %d (%q), want 200", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "hidden") || !strings.Contains(rec.Body.String(), `"example.com"`) {
+			t.Fatalf("unexpected projected body: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("cap_plus_one_returns_502_and_logs", func(t *testing.T) {
+		limit := int64(len(baseJSON))
+		h.proxy.maxProjectedRespBytes = limit
+		over := baseJSON + " "
+		if int64(len(over)) != limit+1 {
+			t.Fatalf("len(over) = %d, want %d", len(over), limit+1)
+		}
+		rec := httptest.NewRecorder()
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(over), matched, authRes, "staging", noopEnded, allowDisclosure)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("cap+1 projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+		logs := h.logBuf.String()
+		for _, want := range []string{
+			`"msg":"hcloud_proxy_denied"`,
+			authRes.SessionID,
+			authRes.GrantID,
+			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"status":502`,
+		} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("audit log missing %s:\n%s", want, logs)
+			}
+		}
+	})
+
+	t.Run("oversized_response_not_drained_past_cap_plus_one", func(t *testing.T) {
+		const limit = 512
+		h.proxy.maxProjectedRespBytes = limit
+		huge := baseJSON + strings.Repeat(" ", 4<<20)
+		cr := &countingBodyReader{r: strings.NewReader(huge)}
+		rec := httptest.NewRecorder()
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
+		h.proxy.serveProjectedZoneResponse(rec, resp, cr, matched, authRes, "staging", noopEnded, allowDisclosure)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("huge projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if readN := cr.readN.Load(); readN > limit+1 {
+			t.Fatalf("projected zone read drained %d bytes, exceeds cap+1 (%d)", readN, limit+1)
+		}
+	})
+}
