@@ -599,8 +599,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.user, "gw request ssh:box2:" + target.user + ":exec=box2"},
-			{"box1+other", "gw request ssh:box1:other:exec=box1"},
+			{"box2+" + target.user, "gw request 'ssh:box2:" + target.user + ":exec=box2'"},
+			{"box1+other", "gw request 'ssh:box1:other:exec=box1'"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {
@@ -711,7 +711,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			err = s.Run("echo after-revoke")
 			_ = s.Close()
 			_ = c.Close()
-			if err == nil || !strings.Contains(stderr.String(), "gw request ssh:box1:"+target.user+":exec=box1") {
+			if err == nil || !strings.Contains(stderr.String(), "gw request 'ssh:box1:"+target.user+":exec=box1'") {
 				t.Errorf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 			}
 		}

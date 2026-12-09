@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -325,31 +324,11 @@ func SanitizeMultilineDisplayText(s string) string {
 	return filterDisplayRunes(s, true)
 }
 
-func isInvisibleOrControlDisplayRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (unicode.IsSpace(r) && r != ' ')
-}
-
 // EscapeDisplayName formats an identifier (such as a branch name or grant
 // target) for human-readable terminal output without dropping characters:
 // control characters, Unicode format/BiDi/joiner characters (unicode.Cf, such
 // as ZWJ), and non-ASCII whitespace (such as NBSP) are rendered visibly as
 // \uXXXX (or \UXXXXXXXX above U+FFFF).
 func EscapeDisplayName(s string) string {
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if isInvisibleOrControlDisplayRune(r) {
-			if r <= 0xFFFF {
-				fmt.Fprintf(&b, "\\u%04x", r)
-			} else {
-				fmt.Fprintf(&b, "\\U%08x", r)
-			}
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return termtext.EscapeDisplayName(s)
 }

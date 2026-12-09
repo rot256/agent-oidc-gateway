@@ -1861,7 +1861,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 
 	// Without grant: exit 1 + gw request hint on stderr.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "echo", "ok")
-	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "gw request ssh:box:ops:exec") {
+	if code != 1 || len(out) != 0 || !strings.Contains(string(errOut), "gw request 'ssh:box:ops:exec=box'") {
 		t.Fatalf("without grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 

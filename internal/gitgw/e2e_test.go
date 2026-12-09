@@ -389,7 +389,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected clone without github:contents:read to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw request github:contents:read=acme/widgets") {
+		if !strings.Contains(out, "gw request 'github:contents:read=acme/widgets'") {
 			t.Errorf("clone without grant missing hint, got:\n%s", out)
 		}
 	})
@@ -519,7 +519,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		// Push to main under own-pattern write only is refused with exact-branch request hint.
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil ||
 			!strings.Contains(out, "[remote rejected]") ||
-			!strings.Contains(out, "gw request github:contents:write=acme/widgets@main") {
+			!strings.Contains(out, "gw request 'github:contents:write=acme/widgets@main'") {
 			t.Fatalf("expected push to main without exact grant to fail with hint, got err=%v:\n%s", err, out)
 		}
 

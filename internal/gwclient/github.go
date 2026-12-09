@@ -3,7 +3,6 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,12 +11,11 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 var (
@@ -118,61 +116,18 @@ func IsAuthenticationError(err error) bool {
 	return false
 }
 
-func posixSingleQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
-func isControlOrFormatRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-}
-
-func escapeJSONControlAndFormat(raw []byte) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range string(raw) {
-		if isControlOrFormatRune(r) {
-			if r <= 0xFFFF {
-				fmt.Fprintf(&b, "\\u%04x", r)
-			} else {
-				r1, r2 := utf16.EncodeRune(r)
-				fmt.Fprintf(&b, "\\u%04x\\u%04x", r1, r2)
-			}
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
 func formatGrantHintNeeds(needs []GrantNeed) string {
 	if len(needs) == 0 {
 		return ""
 	}
-	hasUnsafe := false
-	for _, n := range needs {
-		if strings.ContainsFunc(n.Permission, isControlOrFormatRune) || strings.ContainsFunc(n.Target, isControlOrFormatRune) {
-			hasUnsafe = true
-			break
-		}
-	}
-	if !hasUnsafe {
-		parts := make([]string, len(needs))
-		for i, n := range needs {
-			parts[i] = posixSingleQuote(n.Permission + "=" + n.Target)
-		}
-		return "run: gw request " + strings.Join(parts, " ")
-	}
-	escaped := make([]string, len(needs))
+	pairs := make([]grantval.HintPair, len(needs))
 	for i, n := range needs {
-		escaped[i] = EscapeDisplayName(n.Permission + "=" + n.Target)
+		pairs[i] = grantval.HintPair{
+			Permission: n.Permission,
+			Target:     n.Target,
+		}
 	}
-	hint := "target contains invisible characters (no shell command): " + strings.Join(escaped, ", ")
-	if raw, err := strictjson.Marshal(struct {
-		Pairs []GrantNeed `json:"pairs"`
-	}{Pairs: needs}, jsontext.EscapeForHTML(false)); err == nil {
-		hint += "; use gw request --json - with " + escapeJSONControlAndFormat(raw)
-	}
-	return hint
+	return grantval.FormatRequestHint(pairs)
 }
 
 // FormatGrantHint formats a safe `gw request` hint when err is a gateway 403

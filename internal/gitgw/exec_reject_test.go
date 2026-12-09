@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
@@ -290,7 +291,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:contents:read " + repoSlug + "; run: gw request github:contents:read=" + repoSlug,
+			wantStderr: "gateway: access denied: missing github:contents:read " + repoSlug + "; run: gw request 'github:contents:read=" + repoSlug + "'",
 		},
 		{
 			name: "missing_write_grant",
@@ -304,7 +305,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "; run: gw request github:contents:write=" + repoSlug,
+			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "; run: gw request 'github:contents:write=" + repoSlug + "'",
 		},
 		{
 			name: "repo_identity_unverified",
@@ -368,7 +369,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: gw request github:contents:write=" + repoSlug + "@tag:v1.0.0",
+			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: gw request 'github:contents:write=" + repoSlug + "@tag:v1.0.0'",
 		},
 		{
 			name: "push_tag_update_denied",
@@ -425,7 +426,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug + "@main; run: gw request github:contents:write=" + repoSlug + "@main",
+			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug + "@main; run: gw request 'github:contents:write=" + repoSlug + "@main'",
 		},
 		{
 			name: "push_no_report_status_fallback",
@@ -535,4 +536,124 @@ func TestExecRejectionPaths(t *testing.T) {
 	if after := refsOf(t, e.upRepo); len(after) != len(beforeRefs) {
 		t.Fatalf("rejected execs mutated upstream refs: got %v, want %v", after, beforeRefs)
 	}
+}
+
+func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	repoSlug := concOwner + "/" + concRepo
+	repoID := githubrepo.ID(repoSlug)
+	zwjBranch := "a\u200db"
+	wantTarget := repoSlug + "@" + zwjBranch
+	wantEscaped := repoSlug + `@a\u200db`
+
+	makePushCmd := func(caps string) []byte {
+		line := zeroOID + " " + e.mainOID + " refs/heads/" + zwjBranch
+		if caps != "" {
+			line += "\x00" + caps
+		}
+		return []byte(testPktLine(line+"\n") + "0000")
+	}
+
+	newZWJHandler := func(t *testing.T) *Handler {
+		t.Helper()
+		auth := &rejectStubAuth{
+			live:      true,
+			sessDone:  make(chan struct{}),
+			grantDone: make(chan struct{}),
+			repoID:    repoID,
+			prefix:    "alice-00000000",
+			pushRefErr: &credservice.MissingGrantError{
+				Pair: grants.Pair{
+					Permission: "github:contents:write",
+					Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: zwjBranch},
+				},
+			},
+		}
+		h, err := New(Config{
+			SSHKeyPEM:    e.up.ownerPEM,
+			UpstreamAddr: e.up.addr,
+			UpstreamUser: "git",
+			HostKeys:     []string{e.up.hostKey},
+		}, auth, auditlog.New(&sshtest.SyncBuffer{}, 200))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+		return h
+	}
+
+	checkDenialMessage := func(t *testing.T, denial string) {
+		t.Helper()
+		if strings.ContainsRune(denial, '\u200d') {
+			t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
+		}
+		if strings.Contains(denial, "run: gw request") {
+			t.Fatalf("ZWJ branch denial emitted a shell command: %q", denial)
+		}
+		wantMissing := "gateway: access denied: missing github:contents:write " + wantEscaped
+		if !strings.Contains(denial, wantMissing) {
+			t.Fatalf("denial missing escaped display name %q: %q", wantMissing, denial)
+		}
+		wantWarn := "target contains invisible characters (no shell command): github:contents:write=" + wantEscaped
+		if !strings.Contains(denial, wantWarn) {
+			t.Fatalf("denial missing invisible-character hint %q: %q", wantWarn, denial)
+		}
+		const jsonMarker = "use gw request --json - with "
+		idx := strings.Index(denial, jsonMarker)
+		if idx < 0 {
+			t.Fatalf("denial missing JSON fallback marker: %q", denial)
+		}
+		jsonPart := strings.TrimSpace(denial[idx+len(jsonMarker):])
+		if strings.ContainsRune(jsonPart, '\u200d') {
+			t.Fatalf("JSON fallback emitted raw ZWJ instead of \\u200d escape: %q", jsonPart)
+		}
+		if !strings.Contains(jsonPart, `\u200d`) {
+			t.Fatalf("JSON fallback missing \\u200d escape: %q", jsonPart)
+		}
+		var parsed struct {
+			Pairs []struct {
+				Permission string `json:"permission"`
+				Target     string `json:"target"`
+			} `json:"pairs"`
+		}
+		if err := strictjson.Unmarshal([]byte(jsonPart), &parsed); err != nil {
+			t.Fatalf("unmarshal JSON fallback %q: %v", jsonPart, err)
+		}
+		if len(parsed.Pairs) != 1 || parsed.Pairs[0].Permission != "github:contents:write" || parsed.Pairs[0].Target != wantTarget {
+			t.Fatalf("decoded JSON fallback = %+v, want [{github:contents:write %q}]", parsed.Pairs, wantTarget)
+		}
+	}
+
+	t.Run("report_status_v2", func(t *testing.T) {
+		h := newZWJHandler(t)
+		res := runRawExec(t, h, sshgw.GitExecRequest{
+			SessionID: "s1",
+			Command:   "git-receive-pack '" + repoSlug + ".git'",
+		}, true, makePushCmd("report-status-v2"))
+		if res.exitCode != 0 {
+			t.Fatalf("exitCode = %d, want 0 (stdout=%q stderr=%q)", res.exitCode, res.stdout, res.stderr)
+		}
+		ngPrefix := "ng refs/heads/" + zwjBranch + " "
+		idx := strings.Index(res.stdout, ngPrefix)
+		if idx < 0 {
+			t.Fatalf("stdout missing ng line for ZWJ ref: %q", res.stdout)
+		}
+		denial := res.stdout[idx+len(ngPrefix):]
+		if nl := strings.IndexByte(denial, '\n'); nl >= 0 {
+			denial = denial[:nl]
+		}
+		checkDenialMessage(t, denial)
+	})
+
+	t.Run("no_report_status_stderr_fallback", func(t *testing.T) {
+		h := newZWJHandler(t)
+		res := runRawExec(t, h, sshgw.GitExecRequest{
+			SessionID: "s1",
+			Command:   "git-receive-pack '" + repoSlug + ".git'",
+		}, true, makePushCmd(""))
+		if res.exitCode != 1 {
+			t.Fatalf("exitCode = %d, want 1 (stdout=%q stderr=%q)", res.exitCode, res.stdout, res.stderr)
+		}
+		checkDenialMessage(t, res.stderr)
+	})
 }

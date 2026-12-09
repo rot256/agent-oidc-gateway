@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const (
@@ -368,7 +369,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			hintPair.Target.Owner = parsed.Owner
 			hintPair.Target.Repo = parsed.Repo
 		}
-		message := "gateway: access denied: missing " + hintPair.String() + "; run: " + hintPair.RequestHint()
+		message := "gateway: access denied: missing " + termtext.EscapeDisplayName(hintPair.String()) + "; " + hintPair.RequestHint()
 		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
@@ -1152,7 +1153,7 @@ func gitPushAuthFailure(
 					}
 					refKey = "refs/tags/" + pair.Target.Tag
 				}
-				refMsg := "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint()
+				refMsg := "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String()) + "; " + pair.RequestHint()
 				if !firstSet {
 					reason = refReason
 					msg = refMsg

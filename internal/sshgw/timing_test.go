@@ -427,7 +427,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					s.Stderr = &stderr
 					err = s.Run("sign")
 					_ = s.Close()
-					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request sign:commit") {
+					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request 'sign:commit'") {
 						t.Fatalf("sign after grant expiry: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 					}
 				}

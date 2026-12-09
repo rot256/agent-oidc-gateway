@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unicode"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -810,7 +811,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 					t.Fatalf("no-command hint missing visible escape %q: %q", tc.wantEscape, hint)
 				}
 				for _, r := range hint {
-					if isControlOrFormatRune(r) {
+					if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 						t.Fatalf("no-command hint emitted raw control/format rune U+%04X in %q", r, hint)
 					}
 				}

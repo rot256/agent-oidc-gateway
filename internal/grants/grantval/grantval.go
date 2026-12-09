@@ -1,8 +1,8 @@
 // Package grantval holds the canonical (permission, target) value types shared by
 // the grants dispatcher and the credential backends, the PermissionCapability
 // row the backends describe their permissions with, plus the small string
-// helpers their grammars and access rules have in common. It imports no other
-// gateway package except the aws target type, so every backend can use it.
+// helpers their grammars and access rules have in common. It imports only
+// leaf packages (aws, strictjson, termtext) so every backend can use it.
 package grantval
 
 import (
@@ -156,38 +156,13 @@ func (p Pair) String() string {
 	return p.Permission + " " + t
 }
 
-// RequestHint returns the canonical `gw request` command for this pair,
-// POSIX single-quoting the argument whenever it contains whitespace, quotes,
-// shell metacharacters, or non-ASCII bytes.
+// RequestHint returns the canonical `gw request` hint for this pair using
+// FormatRequestHint.
 func (p Pair) RequestHint() string {
-	t := p.Target.String()
-	if t == "" {
-		return "gw request " + shellQuote(p.Permission)
-	}
-	return "gw request " + shellQuote(p.Permission+"="+t)
-}
-
-func shellQuote(s string) string {
-	if isShellSafe(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func isShellSafe(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == '@' || c == '+' || c == ',':
-		default:
-			return false
-		}
-	}
-	return true
+	return FormatRequestHint([]HintPair{{
+		Permission: p.Permission,
+		Target:     p.Target.String(),
+	}})
 }
 
 // PermissionCapability describes one grantable permission class (§5.1a).

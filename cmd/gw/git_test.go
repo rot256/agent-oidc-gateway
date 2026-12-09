@@ -1642,14 +1642,14 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	// with a hint to request the exact branch grant.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gw request github:contents:write=octo/widgets@main"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gw request 'github:contents:write=octo/widgets@main'"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing exact-branch request hint %q:\n%s", wantHint, errOut)
 	}
 
 	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if wantHint := "gw request github:contents:write=octo/widgets@agent/other/feature"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gw request 'github:contents:write=octo/widgets@agent/other/feature'"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to foreign agent prefix missing request hint %q:\n%s", wantHint, errOut)
 	}
 

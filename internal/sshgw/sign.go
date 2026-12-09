@@ -13,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const signExecCommand = "sign"
@@ -246,7 +247,7 @@ func (bc *bastionConn) logRefused(event, reqType string) {
 }
 
 func missingGrantStderr(pair grants.Pair) string {
-	return "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint() + "\n"
+	return "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String()) + "; " + pair.RequestHint() + "\n"
 }
 
 func finishChannelError(ch ssh.Channel, stderrMsg string) {

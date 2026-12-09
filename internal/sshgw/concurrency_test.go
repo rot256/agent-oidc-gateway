@@ -819,7 +819,7 @@ func TestConcurrencyRevokeWithChurningChannels(t *testing.T) {
 				err = s.Run("echo nope")
 				_ = s.Close()
 				_ = c.Close()
-				if err == nil || !strings.Contains(stderr.String(), "gw request ssh:"+concBox+":"+concAccount+":exec="+concBox) {
+				if err == nil || !strings.Contains(stderr.String(), "gw request 'ssh:"+concBox+":"+concAccount+":exec="+concBox+"'") {
 					t.Fatalf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 				}
 			}
@@ -1267,7 +1267,7 @@ func TestConcurrencySignTeardown(t *testing.T) {
 				err = s.Run("sign")
 				_ = s.Close()
 				_ = c.Close()
-				if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw request sign:commit") {
+				if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw request 'sign:commit'") {
 					t.Fatalf("sign after grant revoke: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 				}
 			} else if c, err := env.dialAs("sign", sess); err == nil {
