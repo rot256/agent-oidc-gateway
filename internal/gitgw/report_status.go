@@ -216,6 +216,7 @@ const (
 	RefRejectOther              UpstreamRefRejection = "other"
 )
 
+// Parses upstream git-receive-pack report-status text because the wire protocol has no typed rejection codes.
 func classifyUpstreamRefReason(raw string) UpstreamRefRejection {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	switch {

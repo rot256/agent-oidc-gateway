@@ -125,6 +125,7 @@ const (
 	HTTPServerErrorOther                  HTTPServerErrorKind = "other"
 )
 
+// Parses net/http.Server.ErrorLog text because net/http exposes no typed error form.
 func classifyHTTPServerError(msg string) HTTPServerErrorKind {
 	s := strings.TrimSpace(msg)
 	s = strings.TrimPrefix(s, "http: ")
