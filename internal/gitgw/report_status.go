@@ -2,17 +2,31 @@ package gitgw
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
+	"sync/atomic"
 )
 
 const (
-	// Audit-log bounds for a single git_op entry. These cap only what the
-	// gateway writes to logs and retains in the in-memory ring buffer; they
-	// never limit relayed git traffic.
+	// Audit-log bounds for a single git_op or git_op_refs entry. These cap
+	// only per-entry size written to logs and retained in the in-memory ring
+	// buffer; pushes exceeding maxLoggedRefs emit git_op_refs continuation
+	// entries so every ref, refusal, and upstream status is recorded, and
+	// relayed git traffic is never limited.
 	maxLoggedRefs      = 20
 	maxLoggedRefLen    = 300
 	maxLoggedReasonLen = 256
 )
+
+var fallbackOpSeq atomic.Uint64
+
+func newOpID() string {
+	id, err := randomHex(8)
+	if err != nil {
+		return fmt.Sprintf("op-%016x", fallbackOpSeq.Add(1))
+	}
+	return id
+}
 
 func truncateLogString(s string, maxLen int) string {
 	if len(s) <= maxLen {
@@ -37,46 +51,149 @@ func formatLoggedRefUpdate(u RefUpdate) string {
 	return truncateLogString(u.Ref, maxLoggedRefLen) + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
 }
 
-func appendRefUpdateAuditFields(fields []any, updates []RefUpdate, decisions []pushRefDecision) []any {
+func formatLoggedRefUpdates(updates []RefUpdate) []string {
 	if len(updates) == 0 {
-		return fields
+		return nil
 	}
-	fields = append(fields, "ref_count", len(updates))
+	out := make([]string, len(updates))
+	for i, u := range updates {
+		out[i] = formatLoggedRefUpdate(u)
+	}
+	return out
+}
 
-	nRefs := min(len(updates), maxLoggedRefs)
-	loggedRefs := make([]string, nRefs)
-	for i := range nRefs {
-		loggedRefs[i] = formatLoggedRefUpdate(updates[i])
-	}
-	fields = append(fields, "refs", loggedRefs)
-	if truncated := len(updates) - nRefs; truncated > 0 {
-		fields = append(fields, "refs_truncated", truncated)
-	}
-
-	var (
-		refused      []string
-		refusedTotal int
-	)
+func formatLoggedRefusedRefs(decisions []pushRefDecision) []string {
+	var out []string
 	for _, d := range decisions {
 		if d.Allowed {
 			continue
 		}
-		refusedTotal++
-		if len(refused) < maxLoggedRefs {
-			entry := truncateLogString(d.Ref, maxLoggedRefLen)
-			if d.Reason != "" {
-				entry += ": " + truncateLogString(d.Reason, maxLoggedReasonLen)
-			}
-			refused = append(refused, entry)
+		entry := truncateLogString(d.Ref, maxLoggedRefLen)
+		if d.Reason != "" {
+			entry += ": " + truncateLogString(d.Reason, maxLoggedReasonLen)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func auditChunkCount(lengths ...int) int {
+	maxLen := 0
+	for _, n := range lengths {
+		if n > maxLen {
+			maxLen = n
 		}
 	}
-	if len(refused) > 0 {
-		fields = append(fields, "refused_refs", refused)
+	if maxLen == 0 {
+		return 0
 	}
-	if truncated := refusedTotal - len(refused); truncated > 0 {
-		fields = append(fields, "refused_refs_truncated", truncated)
+	return (maxLen + maxLoggedRefs - 1) / maxLoggedRefs
+}
+
+func auditChunkSlice(items []string, chunkIdx int) []string {
+	start := chunkIdx * maxLoggedRefs
+	if start >= len(items) {
+		return nil
 	}
-	return fields
+	return items[start:min(start+maxLoggedRefs, len(items))]
+}
+
+type pushAuditEntry struct {
+	Client           string
+	SessionID        string
+	GrantID          string
+	Repo             string
+	Updates          []RefUpdate
+	Decisions        []pushRefDecision
+	Result           string
+	Reason           string
+	ExitStatus       int
+	Unpack           string
+	RefStatusOKCount int
+	RefStatus        []string
+	Warn             bool
+}
+
+func (h *Handler) logPushAudit(entry pushAuditEntry) {
+	refs := formatLoggedRefUpdates(entry.Updates)
+	refused := formatLoggedRefusedRefs(entry.Decisions)
+	refStatuses := entry.RefStatus
+
+	totalChunks := auditChunkCount(len(refs), len(refused), len(refStatuses))
+	var opID string
+	if totalChunks > 1 {
+		opID = newOpID()
+	}
+
+	fields := []any{
+		"session", entry.SessionID,
+		"grant", entry.GrantID,
+		"repo", entry.Repo,
+		"direction", DirectionPush,
+	}
+	if totalChunks > 1 {
+		fields = append(fields,
+			"op_id", opID,
+			"chunk", 1,
+			"chunks", totalChunks,
+		)
+	}
+	if len(entry.Updates) > 0 {
+		fields = append(fields, "ref_count", len(entry.Updates))
+	}
+	if chunkRefs := auditChunkSlice(refs, 0); len(chunkRefs) > 0 {
+		fields = append(fields, "refs", chunkRefs)
+	}
+	if chunkRefused := auditChunkSlice(refused, 0); len(chunkRefused) > 0 {
+		fields = append(fields, "refused_refs", chunkRefused)
+	}
+	fields = append(fields,
+		"result", entry.Result,
+		"exit_status", entry.ExitStatus,
+	)
+	if entry.Reason != "" {
+		fields = append(fields, "reason", entry.Reason)
+	}
+	if entry.Unpack != "" {
+		fields = append(fields, "unpack", entry.Unpack)
+	}
+	if entry.RefStatusOKCount > 0 || len(refStatuses) > 0 {
+		fields = append(fields, "ref_status_ok_count", entry.RefStatusOKCount)
+	}
+	if chunkStatuses := auditChunkSlice(refStatuses, 0); len(chunkStatuses) > 0 {
+		fields = append(fields, "ref_status", chunkStatuses)
+	}
+	if entry.Warn {
+		h.logWarn(entry.Client, "git_op", fields...)
+	} else {
+		h.logInfo(entry.Client, "git_op", fields...)
+	}
+
+	for chunkIdx := 1; chunkIdx < totalChunks; chunkIdx++ {
+		cont := []any{
+			"session", entry.SessionID,
+			"grant", entry.GrantID,
+			"repo", entry.Repo,
+			"direction", DirectionPush,
+			"op_id", opID,
+			"chunk", chunkIdx + 1,
+			"chunks", totalChunks,
+		}
+		if chunkRefs := auditChunkSlice(refs, chunkIdx); len(chunkRefs) > 0 {
+			cont = append(cont, "refs", chunkRefs)
+		}
+		if chunkRefused := auditChunkSlice(refused, chunkIdx); len(chunkRefused) > 0 {
+			cont = append(cont, "refused_refs", chunkRefused)
+		}
+		if chunkStatuses := auditChunkSlice(refStatuses, chunkIdx); len(chunkStatuses) > 0 {
+			cont = append(cont, "ref_status", chunkStatuses)
+		}
+		if entry.Warn {
+			h.logWarn(entry.Client, "git_op_refs", cont...)
+		} else {
+			h.logInfo(entry.Client, "git_op_refs", cont...)
+		}
+	}
 }
 
 type refPushStatus struct {
@@ -303,12 +420,11 @@ func (s *reportStatusParser) Summary() reportStatusSummary {
 }
 
 type pushAuditOutcome struct {
-	Result             string
-	Reason             string
-	Unpack             string
-	RefStatusOKCount   int
-	RefStatus          []string
-	RefStatusTruncated int
+	Result           string
+	Reason           string
+	Unpack           string
+	RefStatusOKCount int
+	RefStatus        []string
 }
 
 func classifyPushOutcome(
@@ -334,9 +450,8 @@ func classifyPushOutcome(
 			anyNG        bool
 			duplicate    bool
 			okCount      int
-			nonOKCount   int
-			okSamples    []string
-			nonOKSamples []string
+			okEntries    []string
+			nonOKEntries []string
 			inOrder      []string
 		)
 		seen := make(map[string]bool, len(status.Refs))
@@ -351,24 +466,19 @@ func classifyPushOutcome(
 				}
 				okCount++
 				entry := "ok " + loggedRef
-				if len(okSamples) < maxLoggedRefs {
-					okSamples = append(okSamples, entry)
-				}
-				if len(inOrder) <= maxLoggedRefs {
+				okEntries = append(okEntries, entry)
+				if len(inOrder) < maxLoggedRefs {
 					inOrder = append(inOrder, entry)
 				}
 			} else {
 				anyNG = true
 				seen[rs.Ref] = false
-				nonOKCount++
 				entry := "ng " + loggedRef
 				if rs.Reason != "" {
 					entry += " " + truncateLogString(rs.Reason, maxLoggedReasonLen)
 				}
-				if len(nonOKSamples) < maxLoggedRefs {
-					nonOKSamples = append(nonOKSamples, entry)
-				}
-				if len(inOrder) <= maxLoggedRefs {
+				nonOKEntries = append(nonOKEntries, entry)
+				if len(inOrder) < maxLoggedRefs {
 					inOrder = append(inOrder, entry)
 				}
 			}
@@ -379,12 +489,9 @@ func classifyPushOutcome(
 			for _, u := range updates {
 				if ok, found := seen[u.Ref]; !found {
 					anyMissing = true
-					nonOKCount++
 					entry := "missing " + truncateLogString(u.Ref, maxLoggedRefLen)
-					if len(nonOKSamples) < maxLoggedRefs {
-						nonOKSamples = append(nonOKSamples, entry)
-					}
-					if len(inOrder) <= maxLoggedRefs {
+					nonOKEntries = append(nonOKEntries, entry)
+					if len(inOrder) < maxLoggedRefs {
 						inOrder = append(inOrder, entry)
 					}
 				} else if !ok {
@@ -394,16 +501,13 @@ func classifyPushOutcome(
 		}
 
 		out.RefStatusOKCount = okCount
-		totalStatuses := okCount + nonOKCount
+		totalStatuses := len(okEntries) + len(nonOKEntries)
 		if totalStatuses <= maxLoggedRefs {
 			out.RefStatus = inOrder
 		} else {
-			out.RefStatus = make([]string, 0, maxLoggedRefs)
-			out.RefStatus = append(out.RefStatus, nonOKSamples...)
-			if rem := maxLoggedRefs - len(out.RefStatus); rem > 0 {
-				out.RefStatus = append(out.RefStatus, okSamples[:min(rem, len(okSamples))]...)
-			}
-			out.RefStatusTruncated = totalStatuses - len(out.RefStatus)
+			out.RefStatus = make([]string, 0, totalStatuses)
+			out.RefStatus = append(out.RefStatus, nonOKEntries...)
+			out.RefStatus = append(out.RefStatus, okEntries...)
 		}
 
 		if grantEnded {

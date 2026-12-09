@@ -714,21 +714,18 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		_ = req.Channel.Close()
 		<-drainDone
 
-		fields := []any{
-			"session", req.SessionID,
-			"grant", auth.GrantID,
-			"repo", repoSlug,
-			"direction", DirectionPush,
-		}
-		fields = appendRefUpdateAuditFields(fields, updates, decisions)
-		fields = append(fields,
-			"result", outcome,
-			"exit_status", int(exitCode),
-		)
-		if reason != "" {
-			fields = append(fields, "reason", reason)
-		}
-		h.logWarn(req.Client, "git_op", fields...)
+		h.logPushAudit(pushAuditEntry{
+			Client:     req.Client,
+			SessionID:  req.SessionID,
+			GrantID:    auth.GrantID,
+			Repo:       repoSlug,
+			Updates:    updates,
+			Decisions:  decisions,
+			Result:     outcome,
+			Reason:     reason,
+			ExitStatus: int(exitCode),
+			Warn:       true,
+		})
 	}
 
 	if parseErr != nil {
@@ -864,37 +861,20 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 	outcome := classifyPushOutcome(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush.Updates, statusSummary)
 
-	fields := []any{
-		"session", req.SessionID,
-		"grant", pushAuth.GrantID,
-		"repo", repoSlug,
-		"direction", DirectionPush,
-	}
-	fields = appendRefUpdateAuditFields(fields, parsedPush.Updates, nil)
-	fields = append(fields,
-		"result", outcome.Result,
-		"exit_status", int(exitCode),
-	)
-	if outcome.Reason != "" {
-		fields = append(fields, "reason", outcome.Reason)
-	}
-	if outcome.Unpack != "" {
-		fields = append(fields, "unpack", outcome.Unpack)
-	}
-	if outcome.RefStatusOKCount > 0 || len(outcome.RefStatus) > 0 {
-		fields = append(fields, "ref_status_ok_count", outcome.RefStatusOKCount)
-	}
-	if len(outcome.RefStatus) > 0 {
-		fields = append(fields, "ref_status", outcome.RefStatus)
-	}
-	if outcome.RefStatusTruncated > 0 {
-		fields = append(fields, "ref_status_truncated", outcome.RefStatusTruncated)
-	}
-	if outcome.Result == "ok" {
-		h.logInfo(req.Client, "git_op", fields...)
-	} else {
-		h.logWarn(req.Client, "git_op", fields...)
-	}
+	h.logPushAudit(pushAuditEntry{
+		Client:           req.Client,
+		SessionID:        req.SessionID,
+		GrantID:          pushAuth.GrantID,
+		Repo:             repoSlug,
+		Updates:          parsedPush.Updates,
+		Result:           outcome.Result,
+		Reason:           outcome.Reason,
+		ExitStatus:       int(exitCode),
+		Unpack:           outcome.Unpack,
+		RefStatusOKCount: outcome.RefStatusOKCount,
+		RefStatus:        outcome.RefStatus,
+		Warn:             outcome.Result != "ok",
+	})
 }
 
 func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {

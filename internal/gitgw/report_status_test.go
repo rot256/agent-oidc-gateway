@@ -336,24 +336,28 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 }
 
 type gitOpLogRecord struct {
-	Level                string   `json:"level"`
-	Msg                  string   `json:"msg"`
-	Direction            string   `json:"direction"`
-	Result               string   `json:"result"`
-	Reason               string   `json:"reason"`
-	ExitStatus           int      `json:"exit_status"`
-	Unpack               string   `json:"unpack"`
-	RefCount             int      `json:"ref_count"`
-	Refs                 []string `json:"refs"`
-	RefsTruncated        int      `json:"refs_truncated"`
-	RefusedRefs          []string `json:"refused_refs"`
-	RefusedRefsTruncated int      `json:"refused_refs_truncated"`
-	RefStatusOKCount     int      `json:"ref_status_ok_count"`
-	RefStatus            []string `json:"ref_status"`
-	RefStatusTruncated   int      `json:"ref_status_truncated"`
+	Level            string   `json:"level"`
+	Msg              string   `json:"msg"`
+	Session          string   `json:"session"`
+	Grant            string   `json:"grant"`
+	Repo             string   `json:"repo"`
+	Client           string   `json:"client"`
+	Direction        string   `json:"direction"`
+	OpID             string   `json:"op_id"`
+	Chunk            int      `json:"chunk"`
+	Chunks           int      `json:"chunks"`
+	Result           string   `json:"result"`
+	Reason           string   `json:"reason"`
+	ExitStatus       int      `json:"exit_status"`
+	Unpack           string   `json:"unpack"`
+	RefCount         int      `json:"ref_count"`
+	Refs             []string `json:"refs"`
+	RefusedRefs      []string `json:"refused_refs"`
+	RefStatusOKCount int      `json:"ref_status_ok_count"`
+	RefStatus        []string `json:"ref_status"`
 }
 
-func parseGitOpLogs(t testing.TB, raw string) []gitOpLogRecord {
+func parseAllGitAuditLogs(t testing.TB, raw string) []gitOpLogRecord {
 	t.Helper()
 	var out []gitOpLogRecord
 	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
@@ -365,6 +369,17 @@ func parseGitOpLogs(t testing.TB, raw string) []gitOpLogRecord {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("unmarshal audit log line %q: %v", line, err)
 		}
+		if rec.Msg == "git_op" || rec.Msg == "git_op_refs" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func parseGitOpLogs(t testing.TB, raw string) []gitOpLogRecord {
+	t.Helper()
+	var out []gitOpLogRecord
+	for _, rec := range parseAllGitAuditLogs(t, raw) {
 		if rec.Msg == "git_op" {
 			out = append(out, rec)
 		}
@@ -382,6 +397,113 @@ func lastPushLog(t testing.TB, raw string) gitOpLogRecord {
 	}
 	t.Fatalf("no push git_op record found in:\n%s", raw)
 	return gitOpLogRecord{}
+}
+
+type pushAuditGroup struct {
+	Main          gitOpLogRecord
+	Continuations []gitOpLogRecord
+	AllRefs       []string
+	AllRefused    []string
+	AllRefStatus  []string
+}
+
+// collectPushAuditGroup parses all git_op / git_op_refs lines in raw (typically
+// a slice of logBuf captured for one push), validates chunk numbering, bounds,
+// and correlation metadata, and concatenates the refs, refused_refs, and
+// ref_status entries across the main and continuation records.
+func collectPushAuditGroup(t testing.TB, raw string) pushAuditGroup {
+	t.Helper()
+	recs := parseAllGitAuditLogs(t, raw)
+	var mainIdx = -1
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Msg == "git_op" && recs[i].Direction == DirectionPush {
+			mainIdx = i
+			break
+		}
+	}
+	if mainIdx < 0 {
+		t.Fatalf("no push git_op record found in:\n%s", raw)
+	}
+	main := recs[mainIdx]
+	g := pushAuditGroup{Main: main}
+	checkBounds := func(rec gitOpLogRecord) {
+		if len(rec.Refs) > maxLoggedRefs {
+			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in refs: %d > %d", rec.Msg, rec.Chunk, len(rec.Refs), maxLoggedRefs)
+		}
+		if len(rec.RefusedRefs) > maxLoggedRefs {
+			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in refused_refs: %d > %d", rec.Msg, rec.Chunk, len(rec.RefusedRefs), maxLoggedRefs)
+		}
+		if len(rec.RefStatus) > maxLoggedRefs {
+			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in ref_status: %d > %d", rec.Msg, rec.Chunk, len(rec.RefStatus), maxLoggedRefs)
+		}
+	}
+	checkBounds(main)
+	g.AllRefs = append(g.AllRefs, main.Refs...)
+	g.AllRefused = append(g.AllRefused, main.RefusedRefs...)
+	g.AllRefStatus = append(g.AllRefStatus, main.RefStatus...)
+
+	if main.Chunks <= 1 {
+		if main.OpID != "" || main.Chunk != 0 || main.Chunks != 0 {
+			t.Fatalf("single-chunk git_op should omit op_id/chunk/chunks: %+v", main)
+		}
+		for _, rec := range recs[mainIdx+1:] {
+			if rec.Msg == "git_op_refs" {
+				t.Fatalf("unexpected continuation entry after single-chunk git_op: %+v", rec)
+			}
+		}
+		return g
+	}
+
+	if main.OpID == "" || main.Chunk != 1 {
+		t.Fatalf("multi-chunk git_op missing op_id or chunk=1: %+v", main)
+	}
+	for _, rec := range recs[mainIdx+1:] {
+		if rec.Msg != "git_op_refs" || rec.OpID != main.OpID {
+			continue
+		}
+		checkBounds(rec)
+		if rec.Session != main.Session || rec.Grant != main.Grant || rec.Repo != main.Repo || rec.Client != main.Client || rec.Direction != main.Direction || rec.Level != main.Level {
+			t.Fatalf("continuation metadata mismatch:\nmain: %+v\ncont: %+v", main, rec)
+		}
+		if rec.Chunks != main.Chunks {
+			t.Fatalf("continuation chunks=%d, want %d", rec.Chunks, main.Chunks)
+		}
+		wantChunk := len(g.Continuations) + 2
+		if rec.Chunk != wantChunk {
+			t.Fatalf("continuation chunk=%d, want %d", rec.Chunk, wantChunk)
+		}
+		if len(rec.Refs) == 0 && len(rec.RefusedRefs) == 0 && len(rec.RefStatus) == 0 {
+			t.Fatalf("empty git_op_refs continuation chunk %d", rec.Chunk)
+		}
+		g.Continuations = append(g.Continuations, rec)
+		g.AllRefs = append(g.AllRefs, rec.Refs...)
+		g.AllRefused = append(g.AllRefused, rec.RefusedRefs...)
+		g.AllRefStatus = append(g.AllRefStatus, rec.RefStatus...)
+	}
+	if len(g.Continuations) != main.Chunks-1 {
+		t.Fatalf("got %d continuation entries, want %d (chunks=%d)", len(g.Continuations), main.Chunks-1, main.Chunks)
+	}
+	return g
+}
+
+func assertExactSet(t testing.TB, label string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s count = %d, want %d", label, len(got), len(want))
+	}
+	counts := make(map[string]int, len(got))
+	for _, item := range got {
+		counts[item]++
+	}
+	for _, w := range want {
+		if counts[w] != 1 {
+			t.Fatalf("%s entry %q appeared %d times, want 1", label, w, counts[w])
+		}
+		delete(counts, w)
+	}
+	if len(counts) != 0 {
+		t.Fatalf("%s had unexpected extra entries: %v", label, counts)
+	}
 }
 
 func TestRelayAuditLogUpstreamRejection(t *testing.T) {
@@ -497,7 +619,32 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("ref_status_prioritizes_ng_and_bounds_entries", func(t *testing.T) {
+	t.Run("ref_status_exact_boundary_preserves_wire_order", func(t *testing.T) {
+		const total = maxLoggedRefs
+		updates := make([]RefUpdate, total)
+		refs := make([]refPushStatus, total)
+		oid := strings.Repeat("c", 40)
+		for i := range total {
+			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/exact-%02d", i)
+			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
+			if i == total-1 {
+				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
+			} else {
+				refs[i] = refPushStatus{Ref: ref, OK: true}
+			}
+		}
+		sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Refs: refs, Complete: true}
+		out := classifyPushOutcome(false, 0, updates, &sum)
+		if len(out.RefStatus) != total || out.RefStatusOKCount != total-1 {
+			t.Fatalf("outcome = %+v", out)
+		}
+		wantLast := "ng " + updates[total-1].Ref + " hook declined"
+		if out.RefStatus[total-1] != wantLast {
+			t.Fatalf("exact-boundary ref_status should preserve wire order: last=%q want %q", out.RefStatus[total-1], wantLast)
+		}
+	})
+
+	t.Run("ref_status_prioritizes_ng_and_retains_all_entries", func(t *testing.T) {
 		const total = 100
 		updates := make([]RefUpdate, total)
 		refs := make([]refPushStatus, total)
@@ -524,21 +671,27 @@ func TestAuditLogBounds(t *testing.T) {
 		if out.RefStatusOKCount != total-2 {
 			t.Fatalf("RefStatusOKCount = %d, want %d", out.RefStatusOKCount, total-2)
 		}
-		if len(out.RefStatus) != maxLoggedRefs {
-			t.Fatalf("len(RefStatus) = %d, want %d", len(out.RefStatus), maxLoggedRefs)
+		if len(out.RefStatus) != total {
+			t.Fatalf("len(RefStatus) = %d, want %d", len(out.RefStatus), total)
 		}
-		if out.RefStatusTruncated != total-maxLoggedRefs {
-			t.Fatalf("RefStatusTruncated = %d, want %d", out.RefStatusTruncated, total-maxLoggedRefs)
-		}
+		firstChunk := auditChunkSlice(out.RefStatus, 0)
 		for _, idx := range []int{total - 2, total - 1} {
 			want := "ng " + updates[idx].Ref + " hook declined"
-			if !slices.Contains(out.RefStatus, want) {
-				t.Fatalf("RefStatus missing tail ng %q: %v", want, out.RefStatus)
+			if !slices.Contains(firstChunk, want) {
+				t.Fatalf("first RefStatus chunk missing tail ng %q: %v", want, firstChunk)
 			}
 		}
+		var wantAll []string
+		for i := range total - 2 {
+			wantAll = append(wantAll, "ok "+updates[i].Ref)
+		}
+		for _, idx := range []int{total - 2, total - 1} {
+			wantAll = append(wantAll, "ng "+updates[idx].Ref+" hook declined")
+		}
+		assertExactSet(t, "ref_status", out.RefStatus, wantAll)
 	})
 
-	t.Run("ref_status_caps_many_ng_entries", func(t *testing.T) {
+	t.Run("ref_status_retains_all_when_many_ng_entries", func(t *testing.T) {
 		const total = 40
 		updates := make([]RefUpdate, total)
 		refs := make([]refPushStatus, total)
@@ -554,19 +707,160 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 		sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Refs: refs, Complete: true}
 		out := classifyPushOutcome(false, 0, updates, &sum)
-		if out.RefStatusOKCount != 10 || len(out.RefStatus) != maxLoggedRefs || out.RefStatusTruncated != total-maxLoggedRefs {
+		if out.RefStatusOKCount != 10 || len(out.RefStatus) != total {
 			t.Fatalf("outcome = %+v", out)
 		}
-		for _, entry := range out.RefStatus {
+		for _, entry := range auditChunkSlice(out.RefStatus, 0) {
 			if !strings.HasPrefix(entry, "ng ") {
-				t.Fatalf("expected all %d entries to be ng when 30 ng exist, got %q", maxLoggedRefs, entry)
+				t.Fatalf("expected all %d first-chunk entries to be ng when 30 ng exist, got %q", maxLoggedRefs, entry)
 			}
 		}
+		var wantAll []string
+		for i := range total {
+			if i < 10 {
+				wantAll = append(wantAll, "ok "+updates[i].Ref)
+			} else {
+				wantAll = append(wantAll, "ng "+updates[i].Ref+" denied")
+			}
+		}
+		assertExactSet(t, "ref_status", out.RefStatus, wantAll)
 	})
 }
 
 func TestRelayAuditLogBoundedEntries(t *testing.T) {
-	t.Run("many_forwarded_refs_relayed_fully_and_logged_bounded", func(t *testing.T) {
+	t.Run("padding_forwarded_21st_ref_appears_in_continuation", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		env := e.clientEnv("alice")
+		c1 := e.commit(e.mainOID, "padded forwarded push")
+
+		var sentRefs []string
+		args := []string{"push", e.url()}
+		for i := range maxLoggedRefs {
+			ref := concRef("alice", fmt.Sprintf("pad-%02d", i))
+			sentRefs = append(sentRefs, ref)
+			args = append(args, c1+":"+ref)
+		}
+		interesting := concRef("alice", "INTERESTING")
+		sentRefs = append(sentRefs, interesting)
+		args = append(args, c1+":"+interesting)
+
+		beforeLen := len(e.logBuf.String())
+		if out, err := concGit(e.local, env, args...); err != nil {
+			t.Fatalf("padded push failed: %v\n%s", err, out)
+		}
+		e.assertHandlersReturned()
+
+		upRefs := refsOf(t, e.upRepo)
+		if upRefs[interesting] != c1 {
+			t.Fatalf("expected %s to land upstream, got %q", interesting, upRefs[interesting])
+		}
+
+		g := collectPushAuditGroup(t, e.logBuf.String()[beforeLen:])
+		if g.Main.Result != "ok" || g.Main.RefCount != len(sentRefs) || g.Main.Chunks != 2 || g.Main.RefStatusOKCount != len(sentRefs) {
+			t.Fatalf("main audit = %+v", g.Main)
+		}
+		if len(g.Main.Refs) != maxLoggedRefs || len(g.Continuations) != 1 || len(g.Continuations[0].Refs) != 1 {
+			t.Fatalf("unexpected chunk sizes: main=%d cont=%+v", len(g.Main.Refs), g.Continuations)
+		}
+
+		var wantRefs, wantStatuses []string
+		for _, ref := range sentRefs {
+			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
+			wantStatuses = append(wantStatuses, "ok "+ref)
+		}
+		assertExactSet(t, "refs", g.AllRefs, wantRefs)
+		assertExactSet(t, "ref_status", g.AllRefStatus, wantStatuses)
+	})
+
+	t.Run("padding_refused_21st_ref_appears_in_continuation", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "padded refused push")
+
+		// Case A: 20 refs/junk/* followed by refs/heads/main -> main attempt appears in chunk 2.
+		var cmd bytes.Buffer
+		var sentRefs []string
+		var wantRefused []string
+		for i := range maxLoggedRefs {
+			ref := fmt.Sprintf("refs/junk/pad-%02d", i)
+			sentRefs = append(sentRefs, ref)
+			wantRefused = append(wantRefused, ref+": disallowed_ref")
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			cmd.WriteString(testPktLine(line + "\n"))
+		}
+		sentRefs = append(sentRefs, "refs/heads/main")
+		cmd.WriteString(testPktLine(fmt.Sprintf("%s %s refs/heads/main\n", e.mainOID, c1)))
+		cmd.WriteString("0000")
+
+		beforeLen := len(e.logBuf.String())
+		res := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, cmd.Bytes())
+		if res.exitCode != 0 || !strings.Contains(res.stdout, "ng refs/heads/main") {
+			t.Fatalf("padded refusal res = %+v", res)
+		}
+
+		g := collectPushAuditGroup(t, e.logBuf.String()[beforeLen:])
+		if g.Main.Result != "rejected" || g.Main.RefCount != len(sentRefs) || g.Main.Chunks != 2 {
+			t.Fatalf("main audit = %+v", g.Main)
+		}
+		var wantRefs []string
+		for i, ref := range sentRefs {
+			oldOID := zeroOID
+			if i == len(sentRefs)-1 {
+				oldOID = e.mainOID
+			}
+			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: oldOID, NewOID: c1, Ref: ref}))
+		}
+		assertExactSet(t, "refs", g.AllRefs, wantRefs)
+		assertExactSet(t, "refused_refs", g.AllRefused, wantRefused)
+
+		// Case B: 20 refs/junk/* followed by a refused 21st ref (refs/heads/main deletion) ->
+		// the 21st ref appears in both refs and refused_refs in chunk 2.
+		var cmdDel bytes.Buffer
+		var sentDelRefs []string
+		var wantDelRefused []string
+		for i := range maxLoggedRefs {
+			ref := fmt.Sprintf("refs/junk/delpad-%02d", i)
+			sentDelRefs = append(sentDelRefs, ref)
+			wantDelRefused = append(wantDelRefused, ref+": disallowed_ref")
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			cmdDel.WriteString(testPktLine(line + "\n"))
+		}
+		sentDelRefs = append(sentDelRefs, "refs/heads/main")
+		wantDelRefused = append(wantDelRefused, "refs/heads/main: delete_denied")
+		cmdDel.WriteString(testPktLine(fmt.Sprintf("%s %s refs/heads/main\n", e.mainOID, zeroOID)))
+		cmdDel.WriteString("0000")
+
+		beforeDel := len(e.logBuf.String())
+		_ = runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, cmdDel.Bytes())
+
+		gDel := collectPushAuditGroup(t, e.logBuf.String()[beforeDel:])
+		if gDel.Main.Result != "rejected" || gDel.Main.RefCount != len(sentDelRefs) || gDel.Main.Chunks != 2 {
+			t.Fatalf("delpad main audit = %+v", gDel.Main)
+		}
+		var wantDelRefs []string
+		for i, ref := range sentDelRefs {
+			oldOID, newOID := zeroOID, c1
+			if i == len(sentDelRefs)-1 {
+				oldOID, newOID = e.mainOID, zeroOID
+			}
+			wantDelRefs = append(wantDelRefs, formatLoggedRefUpdate(RefUpdate{OldOID: oldOID, NewOID: newOID, Ref: ref}))
+		}
+		assertExactSet(t, "delpad refs", gDel.AllRefs, wantDelRefs)
+		assertExactSet(t, "delpad refused_refs", gDel.AllRefused, wantDelRefused)
+	})
+
+	t.Run("many_forwarded_refs_relayed_fully_and_logged_in_chunks", func(t *testing.T) {
 		e := newConcEnv(t, "alice")
 		env := e.clientEnv("alice")
 
@@ -581,9 +875,13 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 
 		args := []string{"push", e.url()}
+		var wantRefs []string
 		for i := range total {
-			args = append(args, c1+":"+concRef("alice", fmt.Sprintf("bulk-%02d", i)))
+			ref := concRef("alice", fmt.Sprintf("bulk-%02d", i))
+			args = append(args, c1+":"+ref)
+			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
 		}
+		beforeLen := len(e.logBuf.String())
 		out, err := concGit(e.local, env, args...)
 		if err == nil {
 			t.Fatalf("expected partial upstream rejection, got:\n%s", out)
@@ -599,46 +897,61 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			}
 		}
 
-		rec := lastPushLog(t, e.logBuf.String())
-		if rec.Result != "rejected_upstream" || rec.Reason != "ref_rejected" {
-			t.Fatalf("log = %+v", rec)
+		g := collectPushAuditGroup(t, e.logBuf.String()[beforeLen:])
+		if g.Main.Result != "rejected_upstream" || g.Main.Reason != "ref_rejected" {
+			t.Fatalf("log = %+v", g.Main)
 		}
-		if rec.RefCount != total || len(rec.Refs) != maxLoggedRefs || rec.RefsTruncated != total-maxLoggedRefs {
-			t.Fatalf("refs fields = count:%d len:%d trunc:%d", rec.RefCount, len(rec.Refs), rec.RefsTruncated)
+		if g.Main.RefCount != total || g.Main.Chunks != 2 || len(g.Main.Refs) != maxLoggedRefs {
+			t.Fatalf("refs fields = count:%d chunks:%d main_len:%d", g.Main.RefCount, g.Main.Chunks, len(g.Main.Refs))
 		}
-		if rec.RefStatusOKCount != total-2 || len(rec.RefStatus) != maxLoggedRefs || rec.RefStatusTruncated != total-maxLoggedRefs {
-			t.Fatalf("ref_status fields = ok:%d len:%d trunc:%d", rec.RefStatusOKCount, len(rec.RefStatus), rec.RefStatusTruncated)
+		if g.Main.RefStatusOKCount != total-2 || len(g.Main.RefStatus) != maxLoggedRefs {
+			t.Fatalf("ref_status fields = ok:%d main_len:%d", g.Main.RefStatusOKCount, len(g.Main.RefStatus))
 		}
 		for _, ngRef := range []string{refNG1, refNG2} {
 			found := false
-			for _, rs := range rec.RefStatus {
+			for _, rs := range g.Main.RefStatus {
 				if strings.HasPrefix(rs, "ng "+ngRef+" ") {
 					found = true
 				}
 			}
 			if !found {
-				t.Fatalf("ref_status %v missing ng entry for %s", rec.RefStatus, ngRef)
+				t.Fatalf("main ref_status %v missing ng entry for %s", g.Main.RefStatus, ngRef)
+			}
+		}
+		assertExactSet(t, "refs", g.AllRefs, wantRefs)
+		if len(g.AllRefStatus) != total {
+			t.Fatalf("total ref_status = %d, want %d", len(g.AllRefStatus), total)
+		}
+		for i := range total - 2 {
+			wantOK := "ok " + concRef("alice", fmt.Sprintf("bulk-%02d", i))
+			if !slices.Contains(g.AllRefStatus, wantOK) {
+				t.Fatalf("all ref_status missing %q", wantOK)
 			}
 		}
 	})
 
-	t.Run("many_gateway_refused_refs_logged_bounded", func(t *testing.T) {
+	t.Run("many_gateway_refused_refs_logged_in_chunks", func(t *testing.T) {
 		e := newConcEnv(t, "alice")
 		c1 := e.commit(e.mainOID, "many refused")
 		const total = 35
 
-		// Case 1: 34 allowed branches + 1 refused tag at the end -> refused_refs includes the tail tag.
+		// Case 1: 34 allowed branches + 1 refused tag at the end -> all 35 refs across 2 chunks, refused tag in main.
 		var cmdTail bytes.Buffer
+		var wantTailRefs []string
 		for i := range total - 1 {
-			line := fmt.Sprintf("%s %s %s", zeroOID, c1, concRef("alice", fmt.Sprintf("ok-%02d", i)))
+			ref := concRef("alice", fmt.Sprintf("ok-%02d", i))
+			wantTailRefs = append(wantTailRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
 			}
 			cmdTail.WriteString(testPktLine(line + "\n"))
 		}
+		wantTailRefs = append(wantTailRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: "refs/tags/v-tail"}))
 		cmdTail.WriteString(testPktLine(fmt.Sprintf("%s %s refs/tags/v-tail\n", zeroOID, c1)))
 		cmdTail.WriteString("0000")
 
+		beforeTail := len(e.logBuf.String())
 		res := runRawExec(t, e.h, sshgw.GitExecRequest{
 			SessionID: "alice",
 			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
@@ -646,18 +959,21 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if res.exitCode != 0 || !strings.Contains(res.stdout, "ng refs/tags/v-tail") {
 			t.Fatalf("tail refusal res = %+v", res)
 		}
-		rec := lastPushLog(t, e.logBuf.String())
-		if rec.RefCount != total || len(rec.Refs) != maxLoggedRefs || rec.RefsTruncated != total-maxLoggedRefs {
-			t.Fatalf("tail refusal refs = count:%d len:%d trunc:%d", rec.RefCount, len(rec.Refs), rec.RefsTruncated)
+		gTail := collectPushAuditGroup(t, e.logBuf.String()[beforeTail:])
+		if gTail.Main.RefCount != total || gTail.Main.Chunks != 2 || len(gTail.Main.Refs) != maxLoggedRefs {
+			t.Fatalf("tail refusal main = %+v", gTail.Main)
 		}
-		if !slices.Equal(rec.RefusedRefs, []string{"refs/tags/v-tail: tag_denied"}) || rec.RefusedRefsTruncated != 0 {
-			t.Fatalf("tail refusal refused_refs = %v trunc=%d", rec.RefusedRefs, rec.RefusedRefsTruncated)
-		}
+		assertExactSet(t, "tail refs", gTail.AllRefs, wantTailRefs)
+		assertExactSet(t, "tail refused_refs", gTail.AllRefused, []string{"refs/tags/v-tail: tag_denied"})
 
-		// Case 2: all 35 refs are refused tags -> refused_refs capped at maxLoggedRefs.
+		// Case 2: all 35 refs are refused tags -> all 35 refs and all 35 refusals logged across 2 bounded chunks.
 		var cmdAll bytes.Buffer
+		var wantAllRefs, wantAllRefused []string
 		for i := range total {
-			line := fmt.Sprintf("%s %s refs/tags/v-%02d", zeroOID, c1, i)
+			ref := fmt.Sprintf("refs/tags/v-%02d", i)
+			wantAllRefs = append(wantAllRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
+			wantAllRefused = append(wantAllRefused, ref+": tag_denied")
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
 			}
@@ -665,17 +981,17 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 		cmdAll.WriteString("0000")
 
+		beforeAll := len(e.logBuf.String())
 		_ = runRawExec(t, e.h, sshgw.GitExecRequest{
 			SessionID: "alice",
 			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
 		}, true, cmdAll.Bytes())
-		recAll := lastPushLog(t, e.logBuf.String())
-		if recAll.RefCount != total || len(recAll.Refs) != maxLoggedRefs || recAll.RefsTruncated != total-maxLoggedRefs {
-			t.Fatalf("all refused refs = count:%d len:%d trunc:%d", recAll.RefCount, len(recAll.Refs), recAll.RefsTruncated)
+		gAll := collectPushAuditGroup(t, e.logBuf.String()[beforeAll:])
+		if gAll.Main.RefCount != total || gAll.Main.Chunks != 2 || len(gAll.Main.Refs) != maxLoggedRefs || len(gAll.Main.RefusedRefs) != maxLoggedRefs {
+			t.Fatalf("all refused main = %+v", gAll.Main)
 		}
-		if len(recAll.RefusedRefs) != maxLoggedRefs || recAll.RefusedRefsTruncated != total-maxLoggedRefs {
-			t.Fatalf("all refused refused_refs len=%d trunc=%d", len(recAll.RefusedRefs), recAll.RefusedRefsTruncated)
-		}
+		assertExactSet(t, "all refs", gAll.AllRefs, wantAllRefs)
+		assertExactSet(t, "all refused_refs", gAll.AllRefused, wantAllRefused)
 
 		// Case 3: single huge invalid ref name (20 KiB) -> audit JSON line stays compact.
 		hugeRef := "refs/heads/" + strings.Repeat("x", 20*1024)
@@ -689,9 +1005,89 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if len(newLine) > 4096 {
 			t.Fatalf("huge ref produced oversized audit log line: %d bytes", len(newLine))
 		}
-		recHuge := lastPushLog(t, newLine)
-		if recHuge.RefCount != 1 || len(recHuge.RefusedRefs) != 1 || !strings.Contains(recHuge.RefusedRefs[0], "...") {
-			t.Fatalf("huge ref audit record = %+v", recHuge)
+		gHuge := collectPushAuditGroup(t, newLine)
+		if gHuge.Main.RefCount != 1 || len(gHuge.Main.RefusedRefs) != 1 || !strings.Contains(gHuge.Main.RefusedRefs[0], "...") {
+			t.Fatalf("huge ref audit record = %+v", gHuge.Main)
 		}
+	})
+
+	t.Run("large_push_1000_refs_chunk_count_and_bounds", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "thousand refs commit")
+
+		packCmd := exec.Command("git", "pack-objects", "--revs", "--stdout", "--quiet")
+		packCmd.Dir = e.local
+		packCmd.Env = concGitEnv()
+		packCmd.Stdin = strings.NewReader(c1 + "\n^" + e.mainOID + "\n")
+		packBytes, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("git pack-objects: %v", err)
+		}
+
+		const total = 1000
+		const wantChunks = total / maxLoggedRefs
+
+		// 1. 1000 forwarded refs accepted upstream.
+		var fwdCmd bytes.Buffer
+		wantFwdRefs := make([]string, total)
+		wantFwdStatuses := make([]string, total)
+		for i := range total {
+			ref := concRef("alice", fmt.Sprintf("bulk-%04d", i))
+			wantFwdRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
+			wantFwdStatuses[i] = "ok " + ref
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
+			if i == 0 {
+				line += "\x00report-status side-band-64k"
+			}
+			fwdCmd.WriteString(testPktLine(line + "\n"))
+		}
+		fwdCmd.WriteString("0000")
+		fwdCmd.Write(packBytes)
+
+		beforeFwd := len(e.logBuf.String())
+		resFwd := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, fwdCmd.Bytes())
+		if resFwd.exitCode != 0 {
+			t.Fatalf("1000-ref forwarded push failed: exit=%d stderr=%q", resFwd.exitCode, resFwd.stderr)
+		}
+		gFwd := collectPushAuditGroup(t, e.logBuf.String()[beforeFwd:])
+		if gFwd.Main.Result != "ok" || gFwd.Main.RefCount != total || gFwd.Main.Chunks != wantChunks || gFwd.Main.RefStatusOKCount != total {
+			t.Fatalf("1000-ref forwarded main = %+v", gFwd.Main)
+		}
+		assertExactSet(t, "1000 forwarded refs", gFwd.AllRefs, wantFwdRefs)
+		assertExactSet(t, "1000 forwarded ref_status", gFwd.AllRefStatus, wantFwdStatuses)
+
+		// 2. 1000 refused refs.
+		var refCmd bytes.Buffer
+		wantRefusedRefs := make([]string, total)
+		wantRefusedReasons := make([]string, total)
+		for i := range total {
+			ref := fmt.Sprintf("refs/tags/bulk-%04d", i)
+			wantRefusedRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
+			wantRefusedReasons[i] = ref + ": tag_denied"
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			refCmd.WriteString(testPktLine(line + "\n"))
+		}
+		refCmd.WriteString("0000")
+
+		beforeRef := len(e.logBuf.String())
+		resRef := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, refCmd.Bytes())
+		if resRef.exitCode != 0 {
+			t.Fatalf("1000-ref refused push failed: exit=%d stderr=%q", resRef.exitCode, resRef.stderr)
+		}
+		gRef := collectPushAuditGroup(t, e.logBuf.String()[beforeRef:])
+		if gRef.Main.Result != "rejected" || gRef.Main.RefCount != total || gRef.Main.Chunks != wantChunks {
+			t.Fatalf("1000-ref refused main = %+v", gRef.Main)
+		}
+		assertExactSet(t, "1000 refused refs", gRef.AllRefs, wantRefusedRefs)
+		assertExactSet(t, "1000 refused_refs", gRef.AllRefused, wantRefusedReasons)
 	})
 }
