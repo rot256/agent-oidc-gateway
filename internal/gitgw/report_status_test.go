@@ -825,7 +825,8 @@ func TestAuditLogBounds(t *testing.T) {
 			t.Fatalf("formatLoggedRef(%q) = %q, want %q", shortForgedTrunc, got, wantShortForged)
 		}
 
-		// Truncated reason marker "\..." is also unforgeable by literal "\...".
+		// Truncated reason marker "\..." and redacted reason marker "\[REDACTED]"
+		// are also unforgeable by literal upstream reasons.
 		longReason := strings.Repeat("r", maxLoggedReasonLen+20)
 		truncReason := formatLoggedReason(longReason)
 		if !strings.HasSuffix(truncReason, `\...`) {
@@ -833,6 +834,33 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 		if got := formatLoggedReason(`short\...`); got != `short\\...` {
 			t.Fatalf("formatLoggedReason(literal) = %q, want %q", got, `short\\...`)
+		}
+		if got := formatLoggedReason("ghp_" + strings.Repeat("a", 36)); got != `\[REDACTED]` {
+			t.Fatalf("formatLoggedReason(secret) = %q, want %q", got, `\[REDACTED]`)
+		}
+		if got := formatLoggedReason("[REDACTED]"); got != "[REDACTED]" {
+			t.Fatalf("formatLoggedReason(literal plain) = %q, want %q", got, "[REDACTED]")
+		}
+		if got := formatLoggedReason(`\[REDACTED]`); got != `\\[REDACTED]` {
+			t.Fatalf("formatLoggedReason(literal backslash) = %q, want %q", got, `\\[REDACTED]`)
+		}
+
+		// Verify reportStatusParser + classifyPushOutcome cannot have literal
+		// "[REDACTED]" or "\[REDACTED]" unpack/ng reasons forge "\[REDACTED]".
+		forgedRef := "refs/heads/agent/alice-00000000/a"
+		forgedUpdates := []RefUpdate{{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: forgedRef}}
+		forgedRaw := testPktLine("unpack [REDACTED]\n") +
+			testPktLine(`ng `+forgedRef+` \[REDACTED]`+"\n") +
+			"0000"
+		fp := newReportStatusParser(pushCapabilities{ReportStatus: true}, 2)
+		_, _ = fp.Write([]byte(forgedRaw))
+		fsum := fp.Summary()
+		fout := classifyPushOutcome(false, 1, forgedUpdates, &fsum)
+		if fout.Unpack != "[REDACTED]" {
+			t.Fatalf("forged plain unpack = %q, want literal [REDACTED]", fout.Unpack)
+		}
+		if want := "ng " + forgedRef + ` \\[REDACTED]`; !slices.Equal(fout.RefStatus, []string{want}) {
+			t.Fatalf("forged backslash ng = %v, want [%q]", fout.RefStatus, want)
 		}
 	})
 
@@ -1473,14 +1501,14 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updates, &sum)
 
-		if out.Unpack != "[REDACTED]" {
-			t.Fatalf("out.Unpack = %q, want [REDACTED]", out.Unpack)
+		if out.Unpack != `\[REDACTED]` {
+			t.Fatalf("out.Unpack = %q, want \\[REDACTED]", out.Unpack)
 		}
-		wantCrossStatus := "ng " + crossRef + " [REDACTED]"
+		wantCrossStatus := "ng " + crossRef + ` \[REDACTED]`
 		if !slices.Contains(out.RefStatus, wantCrossStatus) {
 			t.Fatalf("cross-boundary PEM status = %v, want entry %q", out.RefStatus, wantCrossStatus)
 		}
-		wantNGSecretStatus := `ng \[REDACTED]#` + loggedRefHash(ghpA) + " [REDACTED]"
+		wantNGSecretStatus := `ng \[REDACTED]#` + loggedRefHash(ghpA) + ` \[REDACTED]`
 		if !slices.Contains(out.RefStatus, wantNGSecretStatus) {
 			t.Fatalf("secret ng status = %v, want entry %q", out.RefStatus, wantNGSecretStatus)
 		}

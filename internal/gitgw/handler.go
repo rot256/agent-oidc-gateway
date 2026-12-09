@@ -873,6 +873,11 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 // asyncRelay drains src independently of writes to dst so a peer that stops
 // reading cannot stall upstream reads or delay audit logging. When tap is
 // non-nil, every chunk read from src is written to tap immediately on read.
+//
+// In push handling, asyncRelay buffers only GitHub's post-advertisement
+// receive-pack reply (report-status plus remote progress/error lines), which is
+// proportional to the push command list rather than pack size, so the queue is
+// naturally bounded by GitHub's reply without adding a gateway byte limit.
 type asyncRelay struct {
 	readDone    chan struct{}
 	deliverDone chan struct{}

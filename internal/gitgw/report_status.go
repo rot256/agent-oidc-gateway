@@ -237,10 +237,14 @@ func capRawReason(s string, maxLen int) string {
 	return s[:cut]
 }
 
-// redactedRefPrefix starts with a single backslash so a literal ref named
-// "[REDACTED]#<hash>" or "\[REDACTED]#<hash>" cannot forge a redacted entry
-// (escaping leaves the former unprefixed and doubles the backslash in the latter).
-const redactedRefPrefix = `\[REDACTED]#`
+// redactedRefPrefix and redactedReasonMarker start with a single backslash so
+// literal values named "[REDACTED]..." or "\[REDACTED]..." cannot forge a
+// redacted entry (escaping leaves the former unprefixed and doubles the
+// backslash in the latter).
+const (
+	redactedRefPrefix    = `\[REDACTED]#`
+	redactedReasonMarker = `\[REDACTED]`
+)
 
 func formatLoggedRef(ref string) string {
 	if refContainsSecret(ref) {
@@ -255,11 +259,11 @@ func formatLoggedRef(ref string) string {
 
 func formatLoggedReason(reason string) string {
 	if reasonContainsSecret(reason) {
-		return "[REDACTED]"
+		return redactedReasonMarker
 	}
 	out := truncateLogString(reason, maxLoggedReasonLen)
 	if logscrub.ContainsSecret(out) {
-		return "[REDACTED]"
+		return redactedReasonMarker
 	}
 	return out
 }
@@ -414,19 +418,21 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 }
 
 type refPushStatus struct {
-	Ref    string
-	OK     bool
-	Reason string
+	Ref            string
+	OK             bool
+	Reason         string
+	ReasonRedacted bool
 }
 
 type reportStatusSummary struct {
-	UnpackSeen      bool
-	UnpackOK        bool
-	UnpackReason    string
-	Refs            []refPushStatus
-	Complete        bool
-	Malformed       bool
-	SideBandErrSeen bool
+	UnpackSeen           bool
+	UnpackOK             bool
+	UnpackReason         string
+	UnpackReasonRedacted bool
+	Refs                 []refPushStatus
+	Complete             bool
+	Malformed            bool
+	SideBandErrSeen      bool
 }
 
 // reportStatusParser passively parses git-receive-pack's report-status or
@@ -456,12 +462,13 @@ type reportStatusParser struct {
 	innerDone   bool
 
 	// Parsed summary state.
-	unpackSeen      bool
-	unpackOK        bool
-	unpackReason    string
-	refs            []refPushStatus
-	malformed       bool
-	sideBandErrSeen bool
+	unpackSeen           bool
+	unpackOK             bool
+	unpackReason         string
+	unpackReasonRedacted bool
+	refs                 []refPushStatus
+	malformed            bool
+	sideBandErrSeen      bool
 }
 
 func newReportStatusParser(caps pushCapabilities, maxRefs int) *reportStatusParser {
@@ -586,7 +593,7 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 		} else {
 			s.unpackOK = false
 			if reasonContainsSecret(rest) {
-				s.unpackReason = "[REDACTED]"
+				s.unpackReasonRedacted = true
 			} else {
 				s.unpackReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(rest)), maxLoggedReasonLen)
 			}
@@ -609,16 +616,20 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 			s.malformed = true
 			return
 		}
-		loggedReason := ""
+		var (
+			loggedReason   string
+			reasonRedacted bool
+		)
 		if reasonContainsSecret(reason) {
-			loggedReason = "[REDACTED]"
+			reasonRedacted = true
 		} else {
 			loggedReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(reason)), maxLoggedReasonLen)
 		}
 		s.refs = append(s.refs, refPushStatus{
-			Ref:    ref,
-			OK:     false,
-			Reason: loggedReason,
+			Ref:            ref,
+			OK:             false,
+			Reason:         loggedReason,
+			ReasonRedacted: reasonRedacted,
 		})
 		return
 	}
@@ -636,13 +647,14 @@ func (s *reportStatusParser) Summary() reportStatusSummary {
 		complete = complete && s.outerDone && s.outerRem == 0 && s.outerLenPos == 0
 	}
 	return reportStatusSummary{
-		UnpackSeen:      s.unpackSeen,
-		UnpackOK:        s.unpackOK,
-		UnpackReason:    s.unpackReason,
-		Refs:            s.refs,
-		Complete:        complete,
-		Malformed:       s.malformed,
-		SideBandErrSeen: s.sideBandErrSeen,
+		UnpackSeen:           s.unpackSeen,
+		UnpackOK:             s.unpackOK,
+		UnpackReason:         s.unpackReason,
+		UnpackReasonRedacted: s.unpackReasonRedacted,
+		Refs:                 s.refs,
+		Complete:             complete,
+		Malformed:            s.malformed,
+		SideBandErrSeen:      s.sideBandErrSeen,
 	}
 }
 
@@ -666,6 +678,8 @@ func classifyPushOutcome(
 		if status.UnpackSeen {
 			if status.UnpackOK {
 				out.Unpack = "ok"
+			} else if status.UnpackReasonRedacted {
+				out.Unpack = redactedReasonMarker
 			} else if status.UnpackReason != "" {
 				out.Unpack = formatLoggedReason(status.UnpackReason)
 			} else {
@@ -701,10 +715,12 @@ func classifyPushOutcome(
 				anyNG = true
 				seen[rs.Ref] = false
 				entry := "ng " + loggedRef
-				if rs.Reason != "" {
+				if rs.ReasonRedacted {
+					entry += " " + redactedReasonMarker
+				} else if rs.Reason != "" {
 					candidate := entry + " " + formatLoggedReason(rs.Reason)
 					if logscrub.ContainsSecret(candidate) {
-						candidate = entry + " [REDACTED]"
+						candidate = entry + " " + redactedReasonMarker
 					}
 					entry = candidate
 				}
