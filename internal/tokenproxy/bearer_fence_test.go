@@ -243,27 +243,6 @@ func awaitFence(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func TestForwardingRejectsOtherBearerInBody(t *testing.T) {
-	var dispatched atomic.Bool
-	_, origin, ca := startTLSServerWithCA(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		dispatched.Store(true)
-	}))
-	auth := forwardingAuth(func(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
-		return forwardingResult(origin, ca), nil
-	})
-	h := NewHandler(auth, nil)
-	defer h.CloseIdleConnections()
-	r := bearerRequest(origin)
-	r.Method = http.MethodPost
-	r.Body = io.NopCloser(strings.NewReader("gwh_" + strings.Repeat("z", 60)))
-	r.ContentLength = 64
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusForbidden || dispatched.Load() {
-		t.Fatalf("status=%d, dispatched=%t", w.Code, dispatched.Load())
-	}
-}
-
 func TestConcurrencyForwardStreamUsesDispatchDeadline(t *testing.T) {
 	started, upstreamClosed := make(chan struct{}), make(chan struct{})
 	_, origin, ca := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

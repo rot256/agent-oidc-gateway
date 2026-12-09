@@ -39,7 +39,7 @@ func TestDerivedBearerPlacement(t *testing.T) {
 		})
 	}
 	for _, v := range []string{token[:len(token)-1], token[:len(token)-1] + "+", token[:len(token)-1] + "="} {
-		if Contains([]byte(v)) {
+		if contains(v) {
 			t.Errorf("matched invalid format %q", v)
 		}
 	}

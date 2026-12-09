@@ -72,33 +72,6 @@ func TestHetznerPeerGateAndFallbackBacking(t *testing.T) {
 	}
 }
 
-func TestHetznerRejectsEscapedCredentialBeforePolicy(t *testing.T) {
-	h := newTestHarness(t)
-	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
-	escaped := `\u0067` + tok[1:]
-	for _, body := range []string{
-		`{"name":"` + escaped + `"}`,
-		`{"` + escaped + `":"unexpected field"}`,
-		`{"labels":{"` + escaped + `":true,"` + escaped + `":false}}`,
-	} {
-		rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, body)
-		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), tok) || len(h.api.requests()) != 0 {
-			t.Fatalf("status=%d, response=%s, upstream calls=%d", rec.Code, rec.Body, len(h.api.requests()))
-		}
-	}
-}
-
-func TestHetznerRejectsCredentialFormedByRewrite(t *testing.T) {
-	h := newTestHarness(t)
-	name := "gwd_" + strings.Repeat("a", 43)
-	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/" + name})
-	body := `{"name":"` + strings.ToUpper(name) + `","type":"TXT","records":[{"value":"text"}]}`
-	rec := h.do(http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", tok, body)
-	if rec.Code != http.StatusForbidden || len(h.api.requests()) == 0 || len(h.api.nonPreflightRequests()) != 0 {
-		t.Fatalf("status=%d, response=%s, upstream calls=%+v", rec.Code, rec.Body, h.api.requests())
-	}
-}
-
 func TestConcurrencyHetznerSelectedGrantFencesBufferedResponse(t *testing.T) {
 	for _, revoke := range []string{"selected", "unselected"} {
 		t.Run(revoke, func(t *testing.T) {

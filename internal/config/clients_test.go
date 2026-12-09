@@ -134,8 +134,8 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 func TestAuthenticateClientRequiresGeneratedBootstrapFormat(t *testing.T) {
 	// Match the deployment command's encoding of 32 bytes.
 	generated := bearer.BootstrapPrefix + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xfc}, 32))
-	if len(generated) != bearer.BootstrapLength || !bearer.Contains([]byte(generated)) {
-		t.Fatal("generated bootstrap is outside the proxy matcher")
+	if len(generated) != bearer.BootstrapLength || !bearer.ValidBootstrap(generated) {
+		t.Fatal("generated bootstrap failed format validation")
 	}
 	for _, test := range []struct {
 		name, token string

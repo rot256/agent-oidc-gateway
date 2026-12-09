@@ -639,10 +639,7 @@ func TestUnknownRoutesDuplicateJSONAndProjectIsolation(t *testing.T) {
 		t.Errorf("cross-project or wrong-kind token requests reached upstream")
 	}
 
-	// Token echoed in body or query is rejected.
-	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", stagingTok, `{"name":"`+stagingTok+`"}`); rec.Code != http.StatusForbidden {
-		t.Errorf("token in body = %d, want 403", rec.Code)
-	}
+	// Token echoed in query is rejected.
 	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers?leak="+stagingTok, stagingTok, ""); rec.Code != http.StatusForbidden {
 		t.Errorf("token in query = %d, want 403", rec.Code)
 	}

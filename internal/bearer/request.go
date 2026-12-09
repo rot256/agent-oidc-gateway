@@ -23,7 +23,6 @@ const (
 	bootstrapBytes  = 32
 	BootstrapPrefix = "gwc_"
 	BootstrapLength = len(BootstrapPrefix) + (bootstrapBytes*8+5)/6
-	MaxLength       = HetznerLength
 )
 
 // ValidBootstrap reports whether token is the canonical encoding of a
@@ -43,9 +42,6 @@ func pattern(prefix string, length int) string {
 
 var credential = regexp.MustCompile(pattern(BootstrapPrefix, BootstrapLength) + "|" +
 	pattern(ForwardPrefix, ForwardLength) + "|" + pattern(HetznerPrefix, HetznerLength))
-
-// Contains reports whether data contains a gateway credential in wire form.
-func Contains(data []byte) bool { return credential.Match(data) }
 
 func contains(s string) bool { return credential.MatchString(s) }
 

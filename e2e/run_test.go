@@ -153,7 +153,9 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		t.Helper()
 		result := run([]string{envRef, cloudRef}, "run", "/bin/sh", "-c", `printf '%s\n' "$V" "$CF"`)
 		values := strings.Fields(result.out)
-		if result.code != 0 || len(values) != 2 || !bearer.Contains([]byte(values[0])) || !bearer.Contains([]byte(values[1])) {
+		if result.code != 0 || len(values) != 2 ||
+			!strings.HasPrefix(values[0], bearer.ForwardPrefix) || len(values[0]) != bearer.ForwardLength ||
+			!strings.HasPrefix(values[1], bearer.ForwardPrefix) || len(values[1]) != bearer.ForwardLength {
 			t.Fatal("expected two forwarding bearers")
 		}
 		return values

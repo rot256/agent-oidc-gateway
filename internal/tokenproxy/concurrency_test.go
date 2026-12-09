@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -1202,13 +1201,10 @@ func TestStreamAbortsOnUpstreamTruncation(t *testing.T) {
 	}
 }
 
-// Upload sizes for tests that stall a client's upload past the pre-scan
-// window.
+// Upload sizes for tests that stall a client's upload mid-stream.
 const (
-	stalledSent = preScanLimit + 8<<10
-	// The scanner holds back len(token)-1 bytes until it knows they do not
-	// start the token, so upstream sees the rest.
-	stalledForwarded = stalledSent - (bearer.MaxLength - 1)
+	stalledSent      = 40 << 10
+	stalledForwarded = stalledSent
 	// Far more than is ever sent, and more than net/http's HTTP/1 server
 	// would try to drain before writing a response.
 	stalledDeclared = 1 << 20

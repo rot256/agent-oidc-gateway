@@ -28,9 +28,29 @@ import (
 const (
 	forwardPrefix = "/fwd/https/"
 
-	preScanLimit           = 32 << 10
 	defaultRecheckInterval = 60 * time.Second
 )
+
+// trackedBody wraps a request body so the handler knows whether the client's
+// upload stream has finished (EOF/error/closed) before unblocking a stalled
+// upload on early response completion.
+type trackedBody struct {
+	rc   io.ReadCloser
+	done atomic.Bool
+}
+
+func (b *trackedBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if err != nil {
+		b.done.Store(true)
+	}
+	return n, err
+}
+
+func (b *trackedBody) Close() error {
+	b.done.Store(true)
+	return b.rc.Close()
+}
 
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
 type TokenAuthorizer interface {
@@ -330,35 +350,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		outBody io.Reader = http.NoBody
-		scanner *tokenScanReader
+		reqBody *trackedBody
 	)
 	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
 	if hasBody {
-		scanner = newTokenScanReader(r.Body, bearer.MaxLength, bearer.Contains, cancelUpstream)
-		defer scanner.Close()
-		// The hook stays armed past PreScan: the transport keeps reading
-		// the body through the scanner while it streams it upstream. A
-		// blocked net/http body Read holds the body's lock, so closing
-		// the scanner (and writing the response) would otherwise wait
-		// for the client to send more bytes; the deadline breaks that.
+		reqBody = &trackedBody{rc: r.Body}
+		defer reqBody.Close()
+		// The transport reads the body while streaming it upstream. A blocked
+		// net/http body Read holds the body's lock, so closing the body (and
+		// writing the response) would otherwise wait for the client to send
+		// more bytes; the deadline breaks that.
 		setOnRevoke(func(string) {
 			_ = rc.SetReadDeadline(time.Now())
-			_ = scanner.Close()
+			_ = reqBody.Close()
 		})
-		preScanErr := scanner.PreScan(preScanLimit)
-		if preScanErr != nil {
-			if errors.Is(preScanErr, errTokenInBody) {
-				deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
-				return
-			}
-			if grantRevoked.Load() || h.useEnded(authRes) {
-				deny("grant_ended", http.StatusForbidden, "access denied")
-				return
-			}
-			deny("body_read_error", http.StatusBadRequest, "failed to read request body")
-			return
-		}
-		outBody = scanner
+		outBody = reqBody
 	}
 
 	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
@@ -378,7 +384,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Re-verify authorization immediately before dialing upstream so a grant
-	// revoked or expired during body pre-scan never initiates upstream work.
+	// revoked or expired before dispatch never initiates upstream work.
 	recheckRes, recheckErr := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(upstreamCtx), rawToken, destOrigin, authRes)
 	if recheckErr != nil {
 		switch {
@@ -507,10 +513,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		if (scanner != nil && scanner.Found()) || errors.Is(err, errTokenInBody) {
-			deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
-			return
-		}
 		if errors.Is(err, errPrivateAddress) {
 			deny("private_address", http.StatusForbidden, "destination address is not public")
 			return
@@ -526,22 +528,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	if scanner != nil {
+	if reqBody != nil {
 		// Once the response is over the rest of the upload is moot, but the
 		// transport may still be waiting for it while holding the request
-		// body's lock; unblock that read before the deferred scanner.Close,
+		// body's lock; unblock that read before the deferred body Close,
 		// or the client would not see the end of the response until it
 		// sent more bytes.
 		defer func() {
-			if !scanner.SrcDone() {
+			if !reqBody.done.Load() {
 				_ = rc.SetReadDeadline(time.Now())
 			}
 		}()
-	}
-
-	if scanner != nil && scanner.Found() {
-		deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
-		return
 	}
 
 	if authRes.OnUpstreamStatus != nil {
@@ -581,14 +578,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The transport may still be reading the client's upload, holding the
 	// request body's lock while it waits for more bytes. Interrupt that read
-	// too, or the abort would wait for the client in the deferred
-	// scanner.Close.
+	// too, or the abort would wait for the client in the deferred body Close.
 	setOnRevoke(func(string) {
 		_ = rc.SetWriteDeadline(time.Now())
 		_ = resp.Body.Close()
-		if scanner != nil {
+		if reqBody != nil {
 			_ = rc.SetReadDeadline(time.Now())
-			_ = scanner.Close()
+			_ = reqBody.Close()
 		}
 	})
 	defer setOnRevoke(nil)

@@ -398,9 +398,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	preflightWatch := startPreflightGrantWatch(authRes, buildPreflightRequirements(project, matched, nil), triggerGrantEnd)
 	defer preflightWatch.stop()
 
-	// Read the request body for policy inspection and ensure the credential is
-	// never smuggled in it. No arbitrary gateway size cap is imposed; Hetzner's
-	// own API limits apply.
+	// Read the request body for policy inspection. No arbitrary gateway size cap
+	// is imposed; Hetzner's own API limits apply.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
@@ -414,11 +413,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
-			return
-		}
-		if containsRequestCredential(bodyBytes) {
-			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
-			http.Error(w, "token not allowed in request body", http.StatusForbidden)
 			return
 		}
 		rawBody = bodyBytes
@@ -506,11 +500,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		http.Error(w, pErr.message, pErr.status)
-		return
-	}
-	if containsRequestCredential(forwardBody) {
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
-		http.Error(w, "token not allowed in request body", http.StatusForbidden)
 		return
 	}
 
@@ -817,25 +806,6 @@ func writeBufferedResponse(w http.ResponseWriter, method string, status int, bod
 			onAbort()
 		}
 		panic(http.ErrAbortHandler)
-	}
-}
-
-// Read raw and decoded JSON tokens. Decoder.Token includes object keys and
-// finds escaped credentials even when policy later rejects a duplicate key.
-func containsRequestCredential(raw []byte) bool {
-	if bearer.Contains(raw) {
-		return true
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		if value, ok := token.(string); ok && bearer.Contains([]byte(value)) {
-			return true
-		}
 	}
 }
 

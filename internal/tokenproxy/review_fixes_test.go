@@ -2,14 +2,12 @@ package tokenproxy
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,159 +399,5 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 	close(release)
 	if !strings.Contains(logBuf.String(), `"msg":"token_proxy_stream_aborted"`) {
 		t.Fatalf("expected token_proxy_stream_aborted log:\n%s", logBuf.String())
-	}
-}
-
-// TestRevocationDuringPreScanPreventsUpstreamDial verifies Astra #2:
-// if a grant is revoked while body PreScan is blocked waiting on client upload
-// bytes, the read unblocks promptly and upstream is NEVER dialed.
-func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
-	var upstreamHits atomic.Int32
-	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamHits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	cfg := &config.Config{
-		Instance: "gw1",
-		StatusPage: config.StatusPageConfig{
-			Addr:    "127.0.0.1:8444",
-			Cert:    "/tmp/status.crt",
-			Key:     "/tmp/status.key",
-			BaseURL: "https://ui.example.internal",
-		},
-		IDP: config.IDPConfig{
-			Issuer:   "https://idp.example.com",
-			ClientID: "gateway-gw1-ui",
-		},
-		CredentialGroups: map[string][]string{
-			"upload-apis": {"token:use upload-api"},
-		},
-		Access: map[string]*config.AccessEntry{
-			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
-			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
-			"upload-apis":              {None: true},
-		},
-		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
-		},
-		Secrets: map[string]secretpolicy.SecretConfig{
-			"upload-api": {
-				Value:          secret.New(reviewSecret),
-				Destinations:   []string{origin},
-				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
-			},
-		},
-		LoadedAt: time.Now().UTC(),
-	}
-
-	var logBuf syncBuffer
-	log := auditlog.New(&logBuf, 50)
-	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Close()
-
-	ctx := context.Background()
-	auth := &fixtureAuthority{svc: svc}
-	identity := auth.admit(t)
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
-		Pairs: []credservice.PairInput{{Permission: "token:use", Target: "upload-api@" + origin}},
-	})
-	if err != nil || !reqRes.GrantedImmediately {
-		t.Fatalf("RequestAccess: err=%v res=%+v", err, reqRes)
-	}
-	tok := auth.bind(identity, "upload-api", origin)
-	proxy := NewHandler(auth, log)
-	defer proxy.CloseIdleConnections()
-	front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
-	defer front.Close()
-	host := strings.TrimPrefix(origin, "https://")
-
-	// Start a chunked POST that sends 5 bytes then stalls during PreScan.
-	pr, pw := io.Pipe()
-	defer pw.Close()
-	firstChunkSent := make(chan struct{})
-	go func() {
-		_, _ = pw.Write([]byte("hello"))
-		close(firstChunkSent)
-	}()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+"/fwd/https/"+host+"/upload", pr)
-	req.Header.Set("Authorization", "Bearer "+tok)
-
-	respCh := make(chan *http.Response, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		r, e := front.Client().Do(req)
-		if e != nil {
-			errCh <- e
-			return
-		}
-		respCh <- r
-	}()
-
-	<-firstChunkSent
-	// Allow PreScan to block on the next Read, then revoke the grant.
-	time.Sleep(40 * time.Millisecond)
-	if err := svc.RevokeGrant(ctx, reqRes.SessionID, reqRes.GrantID, "approver-1", nil); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
-	}
-
-	select {
-	case resp := <-respCh:
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("status after pre-scan revocation = %d, want 403", resp.StatusCode)
-		}
-	case err := <-errCh:
-		// Server closing the stalled upload connection on revoke is also acceptable
-		// as long as upstream was never dialed.
-		t.Logf("client saw connection error on revoke: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatalf("stalled PreScan did not abort promptly on grant revocation")
-	}
-	if upstreamHits.Load() != 0 {
-		t.Fatalf("upstream was dialed %d times after revocation during PreScan", upstreamHits.Load())
-	}
-}
-
-// TestTokenScanReader_ConcurrentReadAndClose exercises Astra #9 under -race:
-// concurrent Close() while Read() is manipulating buffers or blocked on src.Read()
-// must not race, panic, or deadlock.
-func TestTokenScanReader_ConcurrentReadAndClose(t *testing.T) {
-	needle := []byte(reviewTok)
-	for i := 0; i < 64; i++ {
-		pr, pw := io.Pipe()
-		sr := newTokenScanReader(pr, len(needle), func(b []byte) bool { return bytes.Contains(b, needle) }, nil)
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			chunk := bytes.Repeat([]byte("a"), 1024)
-			for j := 0; j < 8; j++ {
-				if _, err := pw.Write(chunk); err != nil {
-					return
-				}
-			}
-			_ = pw.Close()
-		}()
-		go func() {
-			defer wg.Done()
-			buf := make([]byte, 256)
-			for {
-				if _, err := sr.Read(buf); err != nil {
-					return
-				}
-			}
-		}()
-
-		time.Sleep(time.Duration(i%5) * time.Millisecond)
-		_ = sr.Close()
-		_ = pw.Close()
-		wg.Wait()
 	}
 }
