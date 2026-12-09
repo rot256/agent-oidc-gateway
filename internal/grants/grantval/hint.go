@@ -51,16 +51,48 @@ func escapeJSONUnsafeRunes(raw []byte) string {
 	return b.String()
 }
 
+func invalidUTF8HintPrefix(pairs []HintPair) string {
+	hasBranch := false
+	hasTag := false
+	hasOther := false
+	for _, p := range pairs {
+		if utf8.ValidString(p.Permission) && utf8.ValidString(p.Target) {
+			continue
+		}
+		if p.Permission == "github:contents:write" {
+			if _, ref, ok := strings.Cut(p.Target, "@"); ok {
+				if strings.HasPrefix(ref, "tag:") {
+					hasTag = true
+				} else {
+					hasBranch = true
+				}
+				continue
+			}
+		}
+		hasOther = true
+	}
+	switch {
+	case hasTag && !hasBranch && !hasOther:
+		return "tag name is not valid UTF-8 and cannot be requested through gw; rename the tag: "
+	case hasBranch && !hasTag && !hasOther:
+		return "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: "
+	case hasBranch && hasTag && !hasOther:
+		return "ref name is not valid UTF-8 and cannot be requested through gw; rename the ref: "
+	default:
+		return "target is not valid UTF-8 and cannot be requested through gw: "
+	}
+}
+
 // FormatRequestHint formats a safe `gw request` hint for one or more missing
 // (permission, target) selectors. Targets that are not valid UTF-8 cannot be
 // requested through `gw`, so they omit both shell commands and JSON payloads,
-// render invalid bytes unambiguously as \xNN, and suggest renaming the branch.
-// Valid printable targets use POSIX single-quote quoting (escaping embedded
-// single quotes) so the command is byte-exact in every POSIX shell regardless
-// of locale. Valid targets containing control, Unicode format, or U+2028/U+2029
-// line/paragraph separator runes omit the shell command, render visible
-// escapes, warn about invisible characters, and provide the exact JSON payload
-// for `gw request --json -`.
+// render invalid bytes unambiguously as \xNN, and suggest renaming the branch
+// or tag. Valid printable targets use POSIX single-quote quoting (escaping
+// embedded single quotes) so the command is byte-exact in every POSIX shell
+// regardless of locale. Valid targets containing control, Unicode format, or
+// U+2028/U+2029 line/paragraph separator runes omit the shell command, render
+// visible escapes, warn about invisible characters, and provide the exact JSON
+// payload for `gw request --json -`.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
@@ -77,7 +109,7 @@ func FormatRequestHint(pairs []HintPair) string {
 		for i, p := range pairs {
 			escaped[i] = termtext.EscapeDisplayName(p.arg())
 		}
-		return "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: " + strings.Join(escaped, ", ")
+		return invalidUTF8HintPrefix(pairs) + strings.Join(escaped, ", ")
 	}
 	hasUnsafe := false
 	for _, p := range pairs {

@@ -125,20 +125,54 @@ func TestPairRequestHintControlAndFormatFallback(t *testing.T) {
 
 func TestPairRequestHintInvalidUTF8(t *testing.T) {
 	cases := []struct {
-		name   string
-		branch string
-		escape string
+		name string
+		pair Pair
+		want string
 	}{
-		{name: "raw_0xff", branch: "topic/\xff", escape: `topic/\xff`},
-		{name: "raw_0xff_and_zwj", branch: "topic/\xff\u200d", escape: `topic/\xff\u200d`},
+		{
+			name: "branch_raw_0xff",
+			pair: Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "topic/\xff"},
+			},
+			want: `branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=acme/widgets@topic/\xff`,
+		},
+		{
+			name: "branch_raw_0xff_and_zwj",
+			pair: Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "topic/\xff\u200d"},
+			},
+			want: `branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=acme/widgets@topic/\xff\u200d`,
+		},
+		{
+			name: "tag_raw_0xff",
+			pair: Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "v1/\xff"},
+			},
+			want: `tag name is not valid UTF-8 and cannot be requested through gw; rename the tag: github:contents:write=acme/widgets@tag:v1/\xff`,
+		},
+		{
+			name: "tag_raw_0xff_with_options_and_zwj",
+			pair: Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "v1/\xff\u200d", AllowDelete: true, AllowUpdate: true},
+			},
+			want: `tag name is not valid UTF-8 and cannot be requested through gw; rename the tag: github:contents:write=acme/widgets@tag:v1/\xff\u200d delete update`,
+		},
+		{
+			name: "non_ref_target_raw_0xff",
+			pair: Pair{
+				Permission: "box:ssh",
+				Target:     Target{Kind: TargetBox, Box: "boxes.dev\xff"},
+			},
+			want: `target is not valid UTF-8 and cannot be requested through gw: box:ssh=boxes.dev\xff`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := Pair{
-				Permission: "github:contents:write",
-				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: tc.branch},
-			}
-			got := p.RequestHint()
+			got := tc.pair.RequestHint()
 			if !utf8.ValidString(got) {
 				t.Fatalf("RequestHint(%s) emitted invalid UTF-8: %q", tc.name, got)
 			}
@@ -151,10 +185,20 @@ func TestPairRequestHintInvalidUTF8(t *testing.T) {
 			if strings.Contains(got, "run: gw request") || strings.Contains(got, "gw request --json") || strings.Contains(got, "{") {
 				t.Fatalf("RequestHint(%s) unexpectedly emitted command or JSON: %q", tc.name, got)
 			}
-			want := `branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=acme/widgets@` + tc.escape
-			if got != want {
-				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, want)
+			if got != tc.want {
+				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, tc.want)
 			}
 		})
 	}
+
+	t.Run("mixed_branch_and_tag", func(t *testing.T) {
+		got := FormatRequestHint([]HintPair{
+			{Permission: "github:contents:write", Target: "acme/widgets@topic/\xff"},
+			{Permission: "github:contents:write", Target: "acme/widgets@tag:v1/\xff"},
+		})
+		want := `ref name is not valid UTF-8 and cannot be requested through gw; rename the ref: github:contents:write=acme/widgets@topic/\xff, github:contents:write=acme/widgets@tag:v1/\xff`
+		if got != want {
+			t.Fatalf("FormatRequestHint(mixed) =\n got: %q\nwant: %q", got, want)
+		}
+	})
 }
