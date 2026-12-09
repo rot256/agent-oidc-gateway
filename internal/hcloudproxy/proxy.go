@@ -32,12 +32,10 @@ const (
 
 	cloudPrefix          = "/hcloud/"
 	hetznerPrefix        = "/hetzner/"
-	maxRequestBodyBytes  = 4 << 20  // 4 MiB cap for JSON API bodies
-	maxPreflightBytes    = 4 << 20  // 4 MiB cap for pre-flight GET responses
-	maxResponseBytes     = 16 << 20 // decoded Cloud and Storage Box API responses
 	defaultPreflightWait = 15 * time.Second
 	// defaultDispatchTimeout bounds the wait for upstream response headers
 	// while a mutation holds its project's lock (hetzner.dispatch_timeout).
+	// Reads do not acquire the project lock and have no gateway-added timeout.
 	defaultDispatchTimeout = 2 * time.Minute
 )
 
@@ -337,21 +335,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}(authRes)
 	defer stopGrantWatch()
 
-	// Read bounded request body and ensure the credential is never smuggled in it.
+	// Read the request body for policy inspection and ensure the credential is
+	// never smuggled in it. No arbitrary gateway size cap is imposed; Hetzner's
+	// own API limits apply.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
-		limited := io.LimitReader(r.Body, maxRequestBodyBytes+1)
-		bodyBytes, readErr := io.ReadAll(limited)
+		bodyBytes, readErr := io.ReadAll(r.Body)
 		setOnRevoke(nil)
 		if readErr != nil {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
-			return
-		}
-		if len(bodyBytes) > maxRequestBodyBytes {
-			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_too_large", http.StatusRequestEntityTooLarge)
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		if containsRequestCredential(bodyBytes) {
@@ -389,7 +383,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// dispatch. Writers outside the gateway are not covered; the post-dispatch
 	// check below detects those.
 	unlockProject := func() {}
-	if r.Method != http.MethodGet {
+	holdsProjectLock := r.Method != http.MethodGet
+	if holdsProjectLock {
 		unlock, lockErr := h.lockProject(upstreamCtx, project)
 		if lockErr != nil {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
@@ -443,21 +438,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(forwardBody) > 0 {
 		outBodyReader = bytes.NewReader(forwardBody)
 	}
-	// The wait for response headers has its own deadline, so a hung upstream
-	// cannot hold the project lock indefinitely. It is a hang guard, not a
-	// rate limit; the response body is read under the request context.
+	// Only mutations that hold the per-project lock apply dispatch_timeout so a
+	// hung upstream releases the lock instead of stalling every other mutation
+	// on that project indefinitely. Reads do not hold the lock and wait under
+	// the request and grant context without an added gateway timeout.
 	dispatchCtx, cancelDispatch := context.WithCancel(upstreamCtx)
 	defer cancelDispatch()
-	dispatchTimeout := authRes.DispatchTimeout
-	if dispatchTimeout <= 0 {
-		dispatchTimeout = defaultDispatchTimeout
+	var (
+		dispatchTimedOut atomic.Bool
+		dispatchTimer    *time.Timer
+	)
+	if holdsProjectLock {
+		dispatchTimeout := authRes.DispatchTimeout
+		if dispatchTimeout <= 0 {
+			dispatchTimeout = defaultDispatchTimeout
+		}
+		dispatchTimer = time.AfterFunc(dispatchTimeout, func() {
+			dispatchTimedOut.Store(true)
+			cancelDispatch()
+		})
+		defer dispatchTimer.Stop()
 	}
-	var dispatchTimedOut atomic.Bool
-	dispatchTimer := time.AfterFunc(dispatchTimeout, func() {
-		dispatchTimedOut.Store(true)
-		cancelDispatch()
-	})
-	defer dispatchTimer.Stop()
 	outReq, err := http.NewRequestWithContext(dispatchCtx, r.Method, outURL.String(), outBodyReader)
 	if err != nil {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
@@ -471,9 +472,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Forward only an explicit minimal header allowlist so method-override or
 	// custom proxy headers can never reach upstream. Zone responses must be
-	// parsed as JSON for TSIG filtering and record-scoped projection.
-	copyAllowedRequestHeaders(outReq.Header, r.Header)
-	if isZoneRoute(matched.Route) {
+	// parsed as complete JSON for TSIG filtering and record-scoped projection,
+	// so Range/If-Range and non-identity encodings are withheld on zone routes.
+	zoneRoute := isZoneRoute(matched.Route)
+	copyAllowedRequestHeaders(outReq.Header, r.Header, !zoneRoute)
+	if zoneRoute {
 		outReq.Header.Set("Accept-Encoding", "identity")
 	}
 	if len(forwardBody) > 0 {
@@ -544,7 +547,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue.Reveal())
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
-	dispatchTimer.Stop()
+	if dispatchTimer != nil {
+		dispatchTimer.Stop()
+	}
 	unlockProject()
 	if err != nil && dispatchTimedOut.Load() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "dispatch_timeout", http.StatusGatewayTimeout)
@@ -594,7 +599,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ended() {
 			return false
 		}
-		setOnRevoke(func() { _ = rc.SetWriteDeadline(time.Now()) })
+		setOnRevoke(func() {
+			_ = rc.SetWriteDeadline(time.Now())
+			_ = resp.Body.Close()
+		})
 		if authRes.FinishUse != nil {
 			end, ok := authRes.FinishUse(upstreamCtx, resp.StatusCode >= 200 && resp.StatusCode < 300)
 			if !ok || !applyOperationDeadline(end) {
@@ -604,41 +612,102 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return !ended()
 	}
 
-	// Every DNS zone response, for every method and status, is buffered and
-	// rewritten before any header is sent: TSIG keys are redacted wherever
-	// they appear and record-scoped grants get minimal zone metadata. A body
-	// that cannot be parsed is refused rather than passed through (N3).
-	if isZoneRoute(matched.Route) {
+	// Only DNS zone routes (/zones and /zones/...) buffer and rewrite the full
+	// response before sending headers: TSIG keys must be redacted wherever they
+	// appear and record-scoped grants receive minimal zone metadata, failing
+	// closed if the JSON body cannot be parsed (N3). All other routes stream
+	// directly with revocation cut-off; post-dispatch scope checks re-read
+	// affected resources via fresh GETs and do not inspect the response body.
+	if zoneRoute {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
 		h.serveZoneResponse(w, resp, resp.Body, matched, authRes, project, ended, beginDisclosure)
 		return
 	}
 
-	var raw []byte
-	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	}
-	valid := err == nil && len(raw) <= maxResponseBytes
-	if ended() {
+	copyResponseHeaders(w.Header(), resp.Header)
+	if !beginDisclosure() {
+		clear(w.Header())
+		w.Header().Set("Cache-Control", "no-store")
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	if !valid {
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_response", http.StatusBadGateway)
-		http.Error(w, "upstream returned an invalid response", http.StatusBadGateway)
+	h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
+	h.streamResponse(w, rc, r.Method, resp, authRes, project, matched, ended)
+}
+
+func (h *Handler) streamResponse(
+	w http.ResponseWriter,
+	rc *http.ResponseController,
+	method string,
+	resp *http.Response,
+	authRes *hetznerpolicy.HetznerAuthResult,
+	project string,
+	matched *MatchedRoute,
+	ended func() bool,
+) {
+	logAborted := func() {
+		h.logWarn("hcloud_proxy_stream_aborted",
+			appendClientAttr(authRes.Client, []any{
+				"reason", "grant_ended",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"project", project,
+				"method", method,
+				"route", matched.Route.Template,
+				"resource_id", matched.PrimaryID,
+			})...,
+		)
+	}
+	flush := func() {
+		if ended() {
+			logAborted()
+			abortResponse()
+		}
+		if err := rc.Flush(); err != nil {
+			abortResponse()
+		}
+	}
+
+	w.WriteHeader(resp.StatusCode)
+	flush()
+	if method == http.MethodHead || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
 		return
 	}
 
-	copyResponseHeaders(w.Header(), resp.Header)
-	h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-	if !beginDisclosure() {
-		clear(w.Header())
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "access denied", http.StatusForbidden)
-		return
+	buf := make([]byte, 32<<10)
+	for {
+		if ended() {
+			logAborted()
+			abortResponse()
+		}
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if ended() {
+				logAborted()
+				abortResponse()
+			}
+			if written, writeErr := w.Write(buf[:n]); writeErr != nil || written != n {
+				abortResponse()
+			}
+			flush()
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			if ended() {
+				logAborted()
+			}
+			abortResponse()
+		}
 	}
-	writeBufferedResponse(w, r.Method, resp.StatusCode, raw)
+}
+
+// abortResponse aborts a response whose headers have already been sent so
+// net/http resets the stream or closes the connection instead of ending cleanly.
+func abortResponse() {
+	panic(http.ErrAbortHandler)
 }
 
 func writeBufferedResponse(w http.ResponseWriter, method string, status int, body []byte) {
@@ -706,7 +775,7 @@ func (h *Handler) serveZoneResponse(
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
-	rawResp, readErr := io.ReadAll(io.LimitReader(body, maxPreflightBytes+1))
+	rawResp, readErr := io.ReadAll(body)
 	if ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -715,9 +784,6 @@ func (h *Handler) serveZoneResponse(
 	caps := summarizeGrantCapabilities(authRes.Pairs, project, APICloud)
 	var filtered []byte
 	err := readErr
-	if err == nil && len(rawResp) > maxPreflightBytes {
-		err = errors.New("zone response too large")
-	}
 	if err == nil {
 		filtered, err = filterZoneResponse(matched, caps, resp.StatusCode, rawResp)
 	}
@@ -763,8 +829,12 @@ func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPat
 	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query)
 }
 
-func copyAllowedRequestHeaders(dst, src http.Header) {
-	for _, key := range []string{"Accept", "Accept-Encoding", "User-Agent"} {
+func copyAllowedRequestHeaders(dst, src http.Header, allowRange bool) {
+	keys := []string{"Accept", "Accept-Encoding", "User-Agent"}
+	if allowRange {
+		keys = append(keys, "Range", "If-Range")
+	}
+	for _, key := range keys {
 		for _, v := range src.Values(key) {
 			if strings.ContainsAny(v, "\r\n") {
 				continue
@@ -826,11 +896,11 @@ func (h *Handler) listResources(
 			}
 			return nil, errUpstreamFailed
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
 
-		if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > maxPreflightBytes {
+		if resp.StatusCode != http.StatusOK || readErr != nil {
 			return nil, errUpstreamFailed
 		}
 
@@ -966,8 +1036,8 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
-	if err != nil || len(body) > maxPreflightBytes {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, errUpstreamFailed
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))

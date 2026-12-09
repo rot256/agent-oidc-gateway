@@ -130,20 +130,25 @@ func TestConcurrencyHetznerSelectedGrantFencesBufferedResponse(t *testing.T) {
 				}
 			}
 			retired := selected
-			status := http.StatusForbidden
 			if revoke == "unselected" {
-				retired, status = unselected, http.StatusOK
+				retired = unselected
 			}
 			if err := h.svc.RevokeGrant(t.Context(), retired.SessionID, retired.GrantID, "approver", nil); err != nil {
 				t.Fatal(err)
 			}
 			if revoke == "unselected" {
 				close(up.release)
+			} else {
+				defer close(up.release)
 			}
 			select {
 			case res := <-done:
-				if res.err != nil || res.status != status {
-					t.Fatalf("response after %s revoke: %+v", revoke, res)
+				if revoke == "selected" {
+					if res.err == nil || strings.Contains(string(res.body), streamSecondChunk) {
+						t.Fatalf("response after selected revoke: %+v, want aborted stream without post-revoke bytes", res)
+					}
+				} else if res.err != nil || res.status != http.StatusOK {
+					t.Fatalf("response after unselected revoke: %+v, want 200", res)
 				}
 			case <-time.After(4 * time.Second):
 				t.Fatal("handler did not finish")
@@ -225,6 +230,7 @@ type socketHetznerWriter struct {
 	*httptest.ResponseRecorder
 	conn                        net.Conn
 	flushing                    chan struct{}
+	flushOnce                   sync.Once
 	readDeadline, writeDeadline time.Time
 	err                         error
 }
@@ -240,7 +246,10 @@ func (w *socketHetznerWriter) SetWriteDeadline(end time.Time) error {
 }
 
 func (w *socketHetznerWriter) FlushError() error {
-	close(w.flushing)
+	if w.Body.Len() == 0 {
+		return nil
+	}
+	w.flushOnce.Do(func() { close(w.flushing) })
 	_, w.err = w.conn.Write(w.Body.Bytes())
 	return w.err
 }
@@ -368,6 +377,11 @@ func TestConcurrencyHetznerJoinsSelectedGrantCallback(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if p := recover(); p != nil && p != http.ErrAbortHandler {
+				panic(p)
+			}
+		}()
 		proxy.ServeHTTP(w, r)
 	}()
 	awaitHetznerFence(t, w.flushReturned, "flush with a selected-grant callback in progress")

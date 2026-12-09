@@ -518,6 +518,27 @@ func TestDispatchTimeoutReleasesProjectLock(t *testing.T) {
 	}
 }
 
+// Slow GET reads do not hold the per-project lock and are not cut off by
+// hetzner.dispatch_timeout.
+func TestSlowReadNotCutOffByDispatchTimeout(t *testing.T) {
+	h := newTestHarnessWithConfig(t, nil, func(c *config.Config) {
+		c.Hetzner.DispatchTimeout = config.Duration(80 * time.Millisecond)
+	})
+	tok, _, _ := h.grantToken(pi("hcloud:read", "staging"))
+	h.api.mu.Lock()
+	h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/servers/10") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	h.api.mu.Unlock()
+
+	rec := h.doCtx(t.Context(), http.MethodGet, cl+"/servers/10", tok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("slow GET cut off: got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func (h *testHarness) doCtx(ctx context.Context, method, path, token, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, "https://gateway.internal"+path, nil)
 	if body != "" {

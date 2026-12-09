@@ -1,11 +1,14 @@
 package hcloudproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +17,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-// streamingUpstream is a Hetzner Cloud API stand-in whose GET /v1/servers
-// writes a first chunk and then lets the test decide how the body ends.
+// streamingUpstream is a Hetzner Cloud API stand-in whose GET endpoints write
+// a first chunk and then let the test decide how the body ends.
 type streamingUpstream struct {
 	srv       *httptest.Server
 	caPEM     string
@@ -26,7 +29,10 @@ type streamingUpstream struct {
 	truncate bool
 }
 
-const streamFirstChunk = `{"servers":[{"id":10,"name":"dev-srv"}`
+const (
+	streamFirstChunk  = `{"servers":[{"id":10,"name":"dev-srv"}`
+	streamSecondChunk = `]}`
+)
 
 func startStreamingUpstream(t *testing.T, truncate bool) *streamingUpstream {
 	t.Helper()
@@ -35,6 +41,7 @@ func startStreamingUpstream(t *testing.T, truncate bool) *streamingUpstream {
 		release:   make(chan struct{}),
 		truncate:  truncate,
 	}
+	var closeFirst sync.Once
 	u.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if u.truncate {
@@ -43,7 +50,7 @@ func startStreamingUpstream(t *testing.T, truncate bool) *streamingUpstream {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, streamFirstChunk)
 		_ = http.NewResponseController(w).Flush()
-		close(u.firstSent)
+		closeFirst.Do(func() { close(u.firstSent) })
 		if u.truncate {
 			panic(http.ErrAbortHandler)
 		}
@@ -52,17 +59,42 @@ func startStreamingUpstream(t *testing.T, truncate bool) *streamingUpstream {
 		case <-r.Context().Done():
 			return
 		}
-		_, _ = io.WriteString(w, `]}`)
+		_, _ = io.WriteString(w, streamSecondChunk)
 	}))
 	t.Cleanup(u.srv.Close)
 	u.caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: u.srv.Certificate().Raw}))
 	return u
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // newStreamingFront serves the proxy over real HTTP/1.
 func newStreamingFront(t *testing.T, h *testHarness, up *streamingUpstream) *httptest.Server {
 	t.Helper()
-	proxy := NewHandler(h.auth, auditlog.New(io.Discard, 100),
+	return newStreamingFrontWithLog(t, h, up, nil)
+}
+
+func newStreamingFrontWithLog(t *testing.T, h *testHarness, up *streamingUpstream, logOut io.Writer) *httptest.Server {
+	t.Helper()
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	proxy := NewHandler(h.auth, auditlog.New(logOut, 100),
 		WithCloudBaseURL(up.srv.URL+"/v1"),
 		WithUpstreamCA(up.caPEM),
 	)
@@ -79,9 +111,13 @@ type streamResult struct {
 }
 
 func fetchResponse(front *httptest.Server, token string) streamResult {
+	return fetchResponsePath(front, "/hcloud/staging/v1/servers", token)
+}
+
+func fetchResponsePath(front *httptest.Server, path, token string) streamResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/hcloud/staging/v1/servers", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+path, nil)
 	if err != nil {
 		return streamResult{err: err}
 	}
@@ -95,46 +131,71 @@ func fetchResponse(front *httptest.Server, token string) streamResult {
 	return streamResult{status: resp.StatusCode, body: body, err: err}
 }
 
-// TestConcurrencyRevokeDeniesBufferedResponse revokes the grant while the
-// upstream body is incomplete. No upstream headers or body may reach the client.
-func TestConcurrencyRevokeDeniesBufferedResponse(t *testing.T) {
+// TestConcurrencyRevokeCutsOffStream verifies that ordinary routes stream
+// chunks to the client before upstream EOF and abort the stream promptly when
+// the grant or session is revoked.
+func TestConcurrencyRevokeCutsOffStream(t *testing.T) {
 	for _, revoke := range []string{"grant", "session"} {
 		t.Run(revoke, func(t *testing.T) {
 			h := newTestHarness(t)
 			up := startStreamingUpstream(t, false)
-			front := newStreamingFront(t, h, up)
+			var logBuf syncBuffer
+			front := newStreamingFrontWithLog(t, h, up, &logBuf)
 			tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
-			done := make(chan streamResult, 1)
-			go func() { done <- fetchResponse(front, tok) }()
-			select {
-			case <-up.firstSent:
-			case <-time.After(5 * time.Second):
-				t.Fatal("upstream did not produce first chunk")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/hcloud/staging/v1/servers", nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-			select {
-			case res := <-done:
-				t.Fatalf("response committed before validation: %+v", res)
-			default:
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := front.Client().Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
 			}
 
-			ctx := context.Background()
-			var err error
+			// First chunk must arrive while upstream is still holding the stream open.
+			first := make([]byte, len(streamFirstChunk))
+			if _, err := io.ReadFull(resp.Body, first); err != nil {
+				t.Fatalf("read first chunk before upstream EOF: %v", err)
+			}
+			if string(first) != streamFirstChunk {
+				t.Fatalf("first chunk = %q, want %q", first, streamFirstChunk)
+			}
+
 			switch revoke {
 			case "grant":
-				err = h.svc.RevokeGrant(ctx, sessID, grantID, "approver", nil)
+				err = h.svc.RevokeGrant(context.Background(), sessID, grantID, "approver", nil)
 			case "session":
-				err = h.svc.RevokeSession(ctx, sessID, "approver", nil)
+				err = h.svc.RevokeSession(context.Background(), sessID, "approver", nil)
 			}
 			if err != nil {
 				t.Fatalf("revoke %s: %v", revoke, err)
 			}
 			revokedAt := time.Now()
 
+			type tailResult struct {
+				data []byte
+				err  error
+			}
+			tailCh := make(chan tailResult, 1)
+			go func() {
+				b, rerr := io.ReadAll(resp.Body)
+				tailCh <- tailResult{data: b, err: rerr}
+			}()
+
 			select {
-			case res := <-done:
-				if res.err != nil || res.status != http.StatusForbidden || string(res.body) != "access denied\n" {
-					t.Fatalf("revoked buffered response = %+v, want 403", res)
+			case tail := <-tailCh:
+				if tail.err == nil {
+					t.Fatalf("revoked stream ended cleanly (tail=%q); want aborted read error", tail.data)
+				}
+				if strings.Contains(string(tail.data), streamSecondChunk) {
+					t.Fatalf("received post-revocation data: %q", tail.data)
 				}
 				if took := time.Since(revokedAt); took > 2*time.Second {
 					t.Fatalf("stream ended %v after revoke; want < 2s", took)
@@ -143,25 +204,79 @@ func TestConcurrencyRevokeDeniesBufferedResponse(t *testing.T) {
 				close(up.release)
 				t.Fatal("revoked stream still open after 5s")
 			}
+			close(up.release)
+			if !strings.Contains(logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+				t.Fatalf("expected hcloud_proxy_stream_aborted log:\n%s", logBuf.String())
+			}
 		})
 	}
 }
 
-func TestConcurrencyTruncatedUpstreamBodyDenied(t *testing.T) {
+// TestConcurrencyRevokeDeniesBufferedZoneResponse verifies that DNS zone
+// routes (which must buffer for TSIG redaction) deny with 403 and disclose no
+// upstream headers or bytes when revoked mid-body.
+func TestConcurrencyRevokeDeniesBufferedZoneResponse(t *testing.T) {
 	h := newTestHarness(t)
-	up := startStreamingUpstream(t, true)
+	up := startStreamingUpstream(t, false)
 	front := newStreamingFront(t, h, up)
-	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
-	res := fetchResponse(front, tok)
-	if res.err != nil || res.status != http.StatusBadGateway || string(res.body) != "upstream returned an invalid response\n" {
-		t.Fatalf("truncated response = %+v, want 502", res)
+	done := make(chan streamResult, 1)
+	go func() { done <- fetchResponsePath(front, "/hcloud/staging/v1/zones", tok) }()
+	select {
+	case <-up.firstSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream did not produce first chunk")
+	}
+
+	if err := h.svc.RevokeGrant(context.Background(), sessID, grantID, "approver", nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	revokedAt := time.Now()
+
+	select {
+	case res := <-done:
+		if res.err != nil || res.status != http.StatusForbidden || string(res.body) != "access denied\n" {
+			t.Fatalf("revoked buffered zone response = %+v, want 403", res)
+		}
+		if took := time.Since(revokedAt); took > 2*time.Second {
+			t.Fatalf("zone response ended %v after revoke; want < 2s", took)
+		}
+	case <-time.After(5 * time.Second):
+		close(up.release)
+		t.Fatal("revoked zone response still open after 5s")
 	}
 }
 
-// TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked verifies that
-// revocation during buffering does not affect unrelated grants.
-func TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked(t *testing.T) {
+func TestConcurrencyTruncatedUpstreamBody(t *testing.T) {
+	t.Run("ordinary_stream_aborts_client", func(t *testing.T) {
+		h := newTestHarness(t)
+		up := startStreamingUpstream(t, true)
+		front := newStreamingFront(t, h, up)
+		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+		res := fetchResponsePath(front, "/hcloud/staging/v1/servers", tok)
+		if res.status != http.StatusOK || res.err == nil {
+			t.Fatalf("truncated streamed response = %+v, want 200 with read error", res)
+		}
+	})
+
+	t.Run("zone_buffered_fails_closed_502", func(t *testing.T) {
+		h := newTestHarness(t)
+		up := startStreamingUpstream(t, true)
+		front := newStreamingFront(t, h, up)
+		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+		res := fetchResponsePath(front, "/hcloud/staging/v1/zones", tok)
+		if res.err != nil || res.status != http.StatusBadGateway || string(res.body) != "upstream returned an invalid zone response\n" {
+			t.Fatalf("truncated zone response = %+v, want 502", res)
+		}
+	})
+}
+
+// TestConcurrencyStreamsCompleteWhileOthersRevoked verifies that revoking one
+// grant cuts off only its stream while unrelated grants finish cleanly.
+func TestConcurrencyStreamsCompleteWhileOthersRevoked(t *testing.T) {
 	n := 8
 	if testing.Short() {
 		n = 4
@@ -169,13 +284,14 @@ func TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked(t *testing.T) {
 	h := newTestHarness(t)
 
 	type stream struct {
-		up      *streamingUpstream
-		front   *httptest.Server
-		tok     string
-		sessID  string
-		grantID string
-		revoke  bool
-		done    chan streamResult
+		up       *streamingUpstream
+		front    *httptest.Server
+		tok      string
+		sessID   string
+		grantID  string
+		revoke   bool
+		firstGot chan struct{}
+		done     chan streamResult
 	}
 	streams := make([]*stream, n)
 	for i := range streams {
@@ -184,18 +300,42 @@ func TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked(t *testing.T) {
 		streams[i] = &stream{
 			up: up, front: newStreamingFront(t, h, up),
 			tok: tok, sessID: sessID, grantID: grantID,
-			revoke: i%2 == 0,
-			done:   make(chan streamResult, 1),
+			revoke:   i%2 == 0,
+			firstGot: make(chan struct{}),
+			done:     make(chan streamResult, 1),
 		}
 	}
 	for _, s := range streams {
-		go func() { s.done <- fetchResponse(s.front, s.tok) }()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.front.URL+"/hcloud/staging/v1/servers", nil)
+			if err != nil {
+				s.done <- streamResult{err: err}
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+s.tok)
+			resp, err := s.front.Client().Do(req)
+			if err != nil {
+				s.done <- streamResult{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			first := make([]byte, len(streamFirstChunk))
+			if _, err := io.ReadFull(resp.Body, first); err != nil {
+				s.done <- streamResult{status: resp.StatusCode, err: err}
+				return
+			}
+			close(s.firstGot)
+			rest, err := io.ReadAll(resp.Body)
+			s.done <- streamResult{status: resp.StatusCode, body: append(first, rest...), err: err}
+		}()
 	}
 	for i, s := range streams {
 		select {
-		case <-s.up.firstSent:
+		case <-s.firstGot:
 		case <-time.After(5 * time.Second):
-			t.Fatalf("stream %d: upstream first chunk not sent", i)
+			t.Fatalf("stream %d: client did not receive first chunk", i)
 		}
 	}
 	for i, s := range streams {
@@ -210,13 +350,13 @@ func TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked(t *testing.T) {
 			close(s.up.release)
 		}
 	}
-	want := streamFirstChunk + `]}`
+	want := streamFirstChunk + streamSecondChunk
 	for i, s := range streams {
 		select {
 		case res := <-s.done:
 			switch {
-			case s.revoke && (res.err != nil || res.status != http.StatusForbidden || string(res.body) != "access denied\n"):
-				t.Errorf("stream %d: revoked stream returned %+v, want 403", i, res)
+			case s.revoke && (res.err == nil || strings.Contains(string(res.body), streamSecondChunk)):
+				t.Errorf("stream %d: revoked stream returned %+v, want read error without post-revoke bytes", i, res)
 			case !s.revoke && (res.err != nil || res.status != http.StatusOK):
 				t.Errorf("stream %d: live stream failed: %v (body %q)", i, res.err, res.body)
 			case !s.revoke && string(res.body) != want:
@@ -227,6 +367,11 @@ func TestConcurrencyBufferedResponsesCompleteWhileOthersRevoked(t *testing.T) {
 				close(s.up.release)
 			}
 			t.Fatalf("stream %d did not finish", i)
+		}
+	}
+	for _, s := range streams {
+		if s.revoke {
+			close(s.up.release)
 		}
 	}
 }
