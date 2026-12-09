@@ -418,8 +418,9 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 // When an enrolled workspace has no valid current-version capabilities cache
 // (missing, old schema, or corrupt), `gw git` makes zero network calls and
 // routes signing with `unconfiguredSigningPublicKey`. The cache is an
-// optimization populated by `gw init`, `gw caps`, `gw status`, or by
-// `RunSignHelper` on the first actual signing attempt. Local workspace errors
+// optimization refreshed by every capabilities fetch
+// (syncCapabilitiesWorkspaceState: gw init, caps, status, ssh, run, ...) and
+// by `RunSignHelper` on the first actual signing attempt. Local workspace errors
 // (empty/missing/invalid explicit GW_DIR, a discovered .gw that disappears or
 // cannot be opened/validated, an existing .gw with no active enrollment or
 // damaged state) still stop before git starts, with zero network calls.

@@ -67,8 +67,9 @@ gw git -C REPO push -u origin HEAD
 
 In an enrolled workspace, `gw git` prepares routing strictly locally (never
 contacting the gateway) using locally cached gateway capabilities when present
-(populated by `gw init`, `gw caps`, `gw status`, or on the first signing
-attempt) and adds only transient routing settings per invocation via
+(refreshed by any gw command that fetches gateway capabilities, such as
+`gw init`, `gw caps`, `gw status`, `gw ssh` or `gw run`, and by the first
+signing attempt) and adds only transient routing settings per invocation via
 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
 `GIT_SSH_COMMAND` without writing any Git config file (no one-time setup step):
 
