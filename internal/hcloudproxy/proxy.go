@@ -222,7 +222,6 @@ func (h *Handler) bufferedResponseLimit() int64 {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	origW := w
 	tw := auditlog.NewResponseTracker(w)
 	w = tw
 	logMethod := safeLogMethod(r.Method)
@@ -447,14 +446,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	preflightWatch := startPreflightGrantWatch(authRes, buildPreflightRequirements(project, matched, nil), triggerGrantEnd)
 	defer preflightWatch.stop()
 
-	// Read the request body for policy inspection, capped at maxRequestBodyBytes.
+	// Read the request body for policy inspection. The agenthttp router applies
+	// http.MaxBytesReader at h.RequestBodyLimit() with the unwrapped
+	// http.ResponseWriter so net/http stops draining past cap+1; this handler
+	// relies on that wrapper and maps *http.MaxBytesError to HTTP 413.
 	// Upstream responses buffered in memory (pre-flight policy lookups and
 	// record-scoped DNS zone projection) are capped at maxBufferedResponseBytes;
 	// all other upstream responses stream unbounded.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
-		r.Body = http.MaxBytesReader(origW, r.Body, h.RequestBodyLimit())
 		bodyBytes, readErr := io.ReadAll(r.Body)
 		setOnRevoke(nil)
 		if readErr != nil {

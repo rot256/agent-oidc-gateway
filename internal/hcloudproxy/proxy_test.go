@@ -207,6 +207,17 @@ func (h *testHarness) grantToken(pairs ...credservice.PairInput) (token, session
 	return h.auth.bind(identity, pairs[0]), res.SessionID, res.GrantID
 }
 
+// withRouterBodyCap mirrors agenthttp.Handler's single http.MaxBytesReader
+// wrapper for tests that invoke hcloudproxy.Handler directly.
+func withRouterBodyCap(h *Handler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, h.RequestBodyLimit())
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var bodyReader io.Reader
@@ -221,7 +232,7 @@ func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRec
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
-	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+	withRouterBodyCap(h.proxy, enrolled.WithTLSPeer(h.proxy)).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -820,7 +831,7 @@ func TestRequestBodyByteCap(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+		withRouterBodyCap(h.proxy, enrolled.WithTLSPeer(h.proxy)).ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("huge POST = %d (%s), want 413", rec.Code, rec.Body.String())
@@ -843,6 +854,29 @@ func TestRequestBodyByteCap(t *testing.T) {
 			t.Fatalf("expected response body > 64 bytes, got %d", rec.Body.Len())
 		}
 	})
+}
+
+func TestHandlerDoesNotDoubleWrapMaxBytesReader(t *testing.T) {
+	h := newTestHarness(t)
+	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+
+	// Simulate the router owning the sole http.MaxBytesReader with a limit
+	// higher than h.proxy.maxBodyBytes. If ServeHTTP wrapped r.Body a second
+	// time at h.proxy.RequestBodyLimit(), this request would be rejected with 413.
+	h.proxy.maxBodyBytes = 64
+	body := `{"name":"single-wrap-srv"}` + strings.Repeat(" ", 54)
+	if len(body) != 80 {
+		t.Fatalf("body len = %d, want 80", len(body))
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://gateway.internal/hcloud/staging/v1/servers", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	req.Body = http.MaxBytesReader(rec, req.Body, 128)
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("direct handler call with router-provided MaxBytesReader = %d (%q), want 201", rec.Code, rec.Body.String())
+	}
 }
 
 func TestProjectedZoneResponseByteCap(t *testing.T) {
