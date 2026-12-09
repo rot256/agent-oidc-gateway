@@ -1418,3 +1418,34 @@ func TestParseStrictEmptyAllowedBasesRejected(t *testing.T) {
 		t.Fatalf("AllowedBases = %#v, want nil", cfg.GitHub.Repos["acme/infra"].AllowedBases)
 	}
 }
+
+func TestParseStrictInvalidGitHubRepoKeysRejected(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{name: "dot_git_suffix", key: "acme/infra.git"},
+		{name: "wildcard", key: "acme/*"},
+		{name: "zwj_rune", key: "acme/in\u200dfra"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replacement := "    \"" + tc.key + "\":\n      allowed_bases: [main]\n"
+			mutated := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", replacement, 1)
+			if mutated == base {
+				t.Fatal("mutation did not change base config")
+			}
+			_, err := ParseStrict([]byte(mutated))
+			var keyErr *githubpolicy.InvalidRepoKeyError
+			if !errors.As(err, &keyErr) || !errors.Is(err, githubpolicy.ErrInvalidRepoKey) {
+				t.Fatalf("ParseStrict(%q) = %v, want *githubpolicy.InvalidRepoKeyError", tc.key, err)
+			}
+			if keyErr.Key != tc.key {
+				t.Fatalf("InvalidRepoKeyError.Key = %q, want %q", keyErr.Key, tc.key)
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package githubpolicy
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -44,6 +45,52 @@ type RepoPolicy struct {
 	AllowedBases []string `yaml:"allowed_bases"`
 }
 
+var (
+	// ErrInvalidRepoKey is unwrapped by *InvalidRepoKeyError when a github.repos
+	// key does not satisfy the exact owner/repo grammar used by requests.
+	ErrInvalidRepoKey = errors.New("invalid github.repos key")
+	// ErrDuplicateRepoPolicy is unwrapped by *DuplicateRepoPolicyError when two
+	// github.repos keys canonicalize to the same lowercase owner/repo.
+	ErrDuplicateRepoPolicy = errors.New("duplicate github.repos policy")
+	// ErrEmptyAllowedBases is unwrapped by *EmptyAllowedBasesError.
+	ErrEmptyAllowedBases = errors.New("empty github.repos allowed_bases")
+)
+
+// InvalidRepoKeyError reports a github.repos key that does not satisfy the
+// exact owner/repo grammar used by GitHub requests.
+type InvalidRepoKeyError struct {
+	Key string
+	Err error
+}
+
+func (e *InvalidRepoKeyError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("config: invalid github.repos key %q: %v", e.Key, e.Err)
+	}
+	return fmt.Sprintf("config: invalid github.repos key %q", e.Key)
+}
+
+func (e *InvalidRepoKeyError) Unwrap() []error {
+	if e.Err != nil {
+		return []error{ErrInvalidRepoKey, e.Err}
+	}
+	return []error{ErrInvalidRepoKey}
+}
+
+// DuplicateRepoPolicyError reports two github.repos keys that normalize to the
+// same lowercase owner/repo.
+type DuplicateRepoPolicyError struct {
+	Repo string
+}
+
+func (e *DuplicateRepoPolicyError) Error() string {
+	return fmt.Sprintf("config: duplicate github.repos policy for %q", e.Repo)
+}
+
+func (e *DuplicateRepoPolicyError) Unwrap() error {
+	return ErrDuplicateRepoPolicy
+}
+
 // EmptyAllowedBasesError reports a github.repos entry that explicitly sets
 // allowed_bases to an empty list instead of omitting it.
 type EmptyAllowedBasesError struct {
@@ -52,6 +99,10 @@ type EmptyAllowedBasesError struct {
 
 func (e *EmptyAllowedBasesError) Error() string {
 	return fmt.Sprintf("config: github.repos.%s.allowed_bases must not be empty; omit allowed_bases to allow any valid base branch", e.Repo)
+}
+
+func (e *EmptyAllowedBasesError) Unwrap() error {
+	return ErrEmptyAllowedBases
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
@@ -71,7 +122,7 @@ func ValidateCommitIdentity(id GitIdentity) error {
 }
 
 // ValidateGitHub validates the `github` configuration and rewrites its repos
-// map in place with lowercased, trimmed owner/name keys. Errors carry the
+// map in place with lowercased canonical owner/name keys. Errors carry the
 // "config: github..." text config.Validate reports.
 func ValidateGitHub(g *GitHubConfig) error {
 	if strings.TrimSpace(g.Token.Reveal()) == "" {
@@ -100,13 +151,13 @@ func ValidateGitHub(g *GitHubConfig) error {
 	if len(g.Repos) > 0 {
 		normalizedRepos := make(map[string]RepoPolicy, len(g.Repos))
 		for repo, policy := range g.Repos {
-			canon := strings.ToLower(strings.TrimSpace(repo))
-			parts := strings.Split(canon, "/")
-			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				return fmt.Errorf("config: invalid github.repos key %q", repo)
+			target, err := ParseRepoTarget(repo)
+			if err != nil {
+				return &InvalidRepoKeyError{Key: repo, Err: err}
 			}
+			canon := target.Owner + "/" + target.Repo
 			if _, dup := normalizedRepos[canon]; dup {
-				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
+				return &DuplicateRepoPolicyError{Repo: canon}
 			}
 			if policy.AllowedBases != nil && len(policy.AllowedBases) == 0 {
 				return &EmptyAllowedBasesError{Repo: canon}
