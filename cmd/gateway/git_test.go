@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -63,12 +62,6 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	h, err := gw.newGitHandler(cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "github.ssh_upstream_addr") || h != nil {
 		t.Fatalf("expected custom API to be refused before git setup, got %v", err)
-	}
-}
-
-func TestRemovedDataDirFlagRefused(t *testing.T) {
-	if err := (removedDataDirFlag{}).Set("/var/lib/gateway"); !errors.Is(err, errRemovedDataDirFlag) {
-		t.Fatalf("removedDataDirFlag.Set() = %v, want %v", err, errRemovedDataDirFlag)
 	}
 }
 

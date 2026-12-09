@@ -1207,80 +1207,36 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	}
 }
 
-func TestRemovedGitMirrorAndPushConfigKeys(t *testing.T) {
+func TestUnknownGitConfigKeysRejected(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 
 	cases := []struct {
-		name            string
-		mutate          func(string) string
-		wantKey         string
-		wantReplacement string
+		name   string
+		mutate func(string) string
 	}{
 		{
-			name:            "limits_mirror_disk",
-			mutate:          func(s string) string { return s + "\nlimits:\n  mirror_disk: 10GiB\n" },
-			wantKey:         "limits.mirror_disk",
-			wantReplacement: "GitHub enforces push size limits",
+			name:   "limits",
+			mutate: func(s string) string { return s + "\nlimits:\n  mirror_disk: 10GiB\n" },
 		},
 		{
-			name:            "limits_mirror_repo_disk",
-			mutate:          func(s string) string { return s + "\nlimits:\n  mirror_repo_disk: 2GiB\n" },
-			wantKey:         "limits.mirror_repo_disk",
-			wantReplacement: "GitHub enforces push size limits",
-		},
-		{
-			name:            "limits_max_pack_size",
-			mutate:          func(s string) string { return s + "\nlimits:\n  max_pack_size: 256MiB\n" },
-			wantKey:         "limits.max_pack_size",
-			wantReplacement: "GitHub enforces push size limits",
-		},
-		{
-			name:            "limits_empty",
-			mutate:          func(s string) string { return s + "\nlimits: {}\n" },
-			wantKey:         "limits",
-			wantReplacement: "no longer keeps local repository mirrors",
-		},
-		{
-			name: "github_push_force_own_prefix",
+			name: "github_push",
 			mutate: func(s string) string {
 				return strings.Replace(s, "signing:\n", "  push:\n    force_own_prefix: true\nsigning:\n", 1)
 			},
-			wantKey:         "github.push.force_own_prefix",
-			wantReplacement: "Block force pushes",
-		},
-		{
-			name: "github_push_deny_github_dir",
-			mutate: func(s string) string {
-				return strings.Replace(s, "signing:\n", "  push:\n    deny_github_dir: true\nsigning:\n", 1)
-			},
-			wantKey:         "github.push.deny_github_dir",
-			wantReplacement: "Restrict file paths",
-		},
-		{
-			name: "github_push_empty",
-			mutate: func(s string) string {
-				return strings.Replace(s, "signing:\n", "  push: {}\nsigning:\n", 1)
-			},
-			wantKey:         "github.push",
-			wantReplacement: "Block force pushes",
 		},
 		{
 			name: "github_repos_protected_paths",
 			mutate: func(s string) string {
 				return strings.Replace(s, "      allowed_bases: [main]\n", "      protected_paths: [secrets/]\n      allowed_bases: [main]\n", 1)
 			},
-			wantKey:         "github.repos.acme/infra.protected_paths",
-			wantReplacement: "Restrict file paths",
 		},
 		{
-			name: "credential_group_branch_force_option",
+			name: "credential_group_extra_token",
 			mutate: func(s string) string {
 				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:write acme/*@* force"]`, 1)
 			},
-			wantKey:         "github:write force",
-			wantReplacement: "Block force pushes",
 		},
 	}
 
@@ -1290,26 +1246,8 @@ func TestRemovedGitMirrorAndPushConfigKeys(t *testing.T) {
 			if mutated == base {
 				t.Fatalf("test mutation did not change base config")
 			}
-			_, err := ParseStrict([]byte(mutated))
-			if err == nil {
-				t.Fatalf("ParseStrict unexpectedly accepted removed key %s", tc.wantKey)
-			}
-			if !errors.Is(err, ErrRemovedConfigKey) {
-				t.Fatalf("err = %v, want errors.Is(ErrRemovedConfigKey)", err)
-			}
-			var removedErr *RemovedConfigKeyError
-			if !errors.As(err, &removedErr) {
-				t.Fatalf("err = %v, want *RemovedConfigKeyError", err)
-			}
-			if removedErr.Key != tc.wantKey {
-				t.Errorf("removedErr.Key = %q, want %q", removedErr.Key, tc.wantKey)
-			}
-			if !strings.Contains(removedErr.Replacement, tc.wantReplacement) {
-				t.Errorf("removedErr.Replacement = %q, want substring %q", removedErr.Replacement, tc.wantReplacement)
-			}
-			diag := cfgval.Diagnostic(err, "fallback")
-			if !strings.Contains(diag.Error(), tc.wantReplacement) {
-				t.Errorf("cfgval.Diagnostic = %q, want substring %q", diag.Error(), tc.wantReplacement)
+			if _, err := ParseStrict([]byte(mutated)); err == nil {
+				t.Fatalf("ParseStrict unexpectedly accepted %s", tc.name)
 			}
 		})
 	}

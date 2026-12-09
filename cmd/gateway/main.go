@@ -49,17 +49,6 @@ func init() {
 	config.SilenceSOPSLogging()
 }
 
-// removedDataDirFlag rejects the removed -data-dir flag with a typed error
-// explaining that the git gateway no longer keeps local repository mirrors.
-type removedDataDirFlag struct{}
-
-var errRemovedDataDirFlag = errors.New("-data-dir was removed; the git gateway no longer keeps local repository mirrors")
-
-func (removedDataDirFlag) String() string { return "" }
-func (removedDataDirFlag) Set(string) error {
-	return errRemovedDataDirFlag
-}
-
 var disableCoreDumps = procutil.DisableCoreDumps
 
 type stringSliceFlag []string
@@ -270,7 +259,6 @@ func main() {
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
 		ageKeyFiles    stringSliceFlag
 	)
-	flag.Var(removedDataDirFlag{}, "data-dir", "removed: git gateway is stateless and no longer stores local mirrors")
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
 	flag.Parse()
 	if *showVersion {
