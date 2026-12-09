@@ -3,6 +3,8 @@ package gitgw
 import (
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -619,6 +621,143 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 	})
 
+	t.Run("truncated_refs_append_distinct_sha256_suffix", func(t *testing.T) {
+		prefix := "refs/heads/agent/alice-00000000/" + strings.Repeat("a", maxLoggedRefLen)
+		ref1 := prefix + "-one"
+		ref2 := prefix + "-two"
+
+		sum1 := sha256.Sum256([]byte(ref1))
+		sum2 := sha256.Sum256([]byte(ref2))
+		wantSuffix1 := "...#" + hex.EncodeToString(sum1[:4])
+		wantSuffix2 := "...#" + hex.EncodeToString(sum2[:4])
+
+		got1 := formatLoggedRef(ref1)
+		got2 := formatLoggedRef(ref2)
+		if len(got1) > maxLoggedRefLen || len(got2) > maxLoggedRefLen {
+			t.Fatalf("truncated refs exceeded maxLoggedRefLen: %d, %d", len(got1), len(got2))
+		}
+		if !strings.HasSuffix(got1, wantSuffix1) || !strings.HasSuffix(got2, wantSuffix2) {
+			t.Fatalf("unexpected hash suffixes:\n  got1=%q (want suffix %q)\n  got2=%q (want suffix %q)", got1, wantSuffix1, got2, wantSuffix2)
+		}
+		if got1 == got2 {
+			t.Fatalf("distinct long refs logged identically: %q", got1)
+		}
+
+		// Same truncated ref formatting applies consistently to refs, refused_refs, and ref_status.
+		oid := strings.Repeat("1", 40)
+		upd1 := formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref1})
+		upd2 := formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref2})
+		if upd1 == upd2 || !strings.HasPrefix(upd1, got1+":") || !strings.HasPrefix(upd2, got2+":") {
+			t.Fatalf("formatLoggedRefUpdate mismatch: %q vs %q", upd1, upd2)
+		}
+		refused := formatLoggedRefusedRefs([]pushRefDecision{
+			{Ref: ref1, Allowed: false, Reason: "disallowed_ref"},
+			{Ref: ref2, Allowed: false, Reason: "disallowed_ref"},
+		})
+		if len(refused) != 2 || refused[0] == refused[1] || !strings.HasPrefix(refused[0], got1+": ") || !strings.HasPrefix(refused[1], got2+": ") {
+			t.Fatalf("formatLoggedRefusedRefs mismatch: %v", refused)
+		}
+		sum := reportStatusSummary{
+			UnpackSeen: true,
+			UnpackOK:   true,
+			Refs: []refPushStatus{
+				{Ref: ref1, OK: true},
+				{Ref: ref2, OK: false, Reason: "hook declined"},
+			},
+			Complete: true,
+		}
+		out := classifyPushOutcome(false, 0, []RefUpdate{
+			{OldOID: zeroOID, NewOID: oid, Ref: ref1},
+			{OldOID: zeroOID, NewOID: oid, Ref: ref2},
+		}, &sum)
+		if !slices.Equal(out.RefStatus, []string{"ok " + got1, "ng " + got2 + " hook declined"}) {
+			t.Fatalf("ref_status = %v, want distinct hashed refs", out.RefStatus)
+		}
+
+		// Short clean ref must not gain a hash suffix.
+		short := "refs/heads/agent/alice-00000000/ok"
+		if got := formatLoggedRef(short); got != short {
+			t.Fatalf("short ref altered: got %q, want %q", got, short)
+		}
+	})
+
+	t.Run("escaped_form_bound_holds_in_json_for_hostile_inputs", func(t *testing.T) {
+		inputs := []struct {
+			name string
+			raw  string
+		}{
+			{name: "c0_controls", raw: "refs/heads/" + strings.Repeat("\x01\x02\x1b", 200)},
+			{name: "del_and_quotes", raw: "refs/heads/" + strings.Repeat("\x7f\"", 200)},
+			{name: "backslashes", raw: "refs/heads/" + strings.Repeat(`\`, 300)},
+			{name: "invalid_utf8", raw: "refs/heads/" + strings.Repeat("\xff\xfe", 200)},
+			{name: "line_sep_and_bidi", raw: "refs/heads/" + strings.Repeat("\u2028\u2029\u202e", 100)},
+		}
+		for _, tc := range inputs {
+			t.Run(tc.name, func(t *testing.T) {
+				gotRef := formatLoggedRef(tc.raw)
+				if !utf8.ValidString(gotRef) {
+					t.Fatalf("formatLoggedRef returned invalid UTF-8: %q", gotRef)
+				}
+				var refBuf bytes.Buffer
+				enc := json.NewEncoder(&refBuf)
+				enc.SetEscapeHTML(false)
+				if err := enc.Encode(gotRef); err != nil {
+					t.Fatal(err)
+				}
+				// Strip quotes and trailing newline from JSON encoding.
+				jsonBodyLen := refBuf.Len() - 3
+				if jsonBodyLen > maxLoggedRefLen {
+					t.Fatalf("JSON-encoded ref len = %d > %d: %s", jsonBodyLen, maxLoggedRefLen, refBuf.String())
+				}
+				if !strings.Contains(gotRef, "...#") {
+					t.Fatalf("expected truncated hash suffix, got %q", gotRef)
+				}
+
+				gotReason := truncateLogString(tc.raw, maxLoggedReasonLen)
+				if !utf8.ValidString(gotReason) {
+					t.Fatalf("truncateLogString returned invalid UTF-8: %q", gotReason)
+				}
+				var reasonBuf bytes.Buffer
+				rEnc := json.NewEncoder(&reasonBuf)
+				rEnc.SetEscapeHTML(false)
+				if err := rEnc.Encode(gotReason); err != nil {
+					t.Fatal(err)
+				}
+				reasonJSONLen := reasonBuf.Len() - 3
+				if reasonJSONLen > maxLoggedReasonLen {
+					t.Fatalf("JSON-encoded reason len = %d > %d: %s", reasonJSONLen, maxLoggedReasonLen, reasonBuf.String())
+				}
+			})
+		}
+
+		// Two short refs with control bytes that differ only after the escaped
+		// bound must still hash distinctly and escape cleanly without splitting \xNN.
+		a := strings.Repeat("\x01", 80) + "A"
+		b := strings.Repeat("\x01", 80) + "B"
+		fa, fb := formatLoggedRef(a), formatLoggedRef(b)
+		if fa == fb {
+			t.Fatalf("distinct control-byte refs collided: %q", fa)
+		}
+		if strings.Contains(fa, "\x01") || !strings.HasPrefix(fa, `\x01`) {
+			t.Fatalf("control byte not escaped cleanly: %q", fa)
+		}
+
+		// Upstream report-status reasons with control bytes must not double-escape.
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true}, 1)
+		raw := testPktLine("unpack \x01"+strings.Repeat("x", 400)+"\n") +
+			testPktLine("ng refs/heads/a \x02bad\n") +
+			"0000"
+		_, _ = p.Write([]byte(raw))
+		sum := p.Summary()
+		out := classifyPushOutcome(false, 0, []RefUpdate{{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: "refs/heads/a"}}, &sum)
+		if !strings.HasPrefix(out.Unpack, `\x01`) || strings.HasPrefix(out.Unpack, `\\x01`) {
+			t.Fatalf("unpack reason escaping wrong (possible double-escape): %q", out.Unpack)
+		}
+		if len(out.RefStatus) != 1 || out.RefStatus[0] != `ng refs/heads/a \x02bad` {
+			t.Fatalf("ref_status = %v, want single-escaped reason", out.RefStatus)
+		}
+	})
+
 	t.Run("ref_status_exact_boundary_preserves_wire_order", func(t *testing.T) {
 		const total = maxLoggedRefs
 		updates := make([]RefUpdate, total)
@@ -1089,5 +1228,99 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 		assertExactSet(t, "1000 refused refs", gRef.AllRefs, wantRefusedRefs)
 		assertExactSet(t, "1000 refused_refs", gRef.AllRefused, wantRefusedReasons)
+	})
+
+	t.Run("hostile_control_byte_refs_stay_compact_and_distinct_in_json", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "hostile control refs")
+
+		// Push 25 hostile refused refs (2 chunks: 20 + 5) packed with control
+		// bytes, quotes, backslashes, invalid UTF-8, and U+2028/U+2029, sharing
+		// a long prefix so both escaping bounds and hash disambiguation apply.
+		const total = maxLoggedRefs + 5
+		sharedCtrlPrefix := "refs/heads/" + strings.Repeat("\x01\x02\x1b\x7f", 100)
+		var cmd bytes.Buffer
+		wantRefs := make([]string, total)
+		wantRefused := make([]string, total)
+		for i := range total {
+			var ref string
+			switch i % 4 {
+			case 0:
+				ref = fmt.Sprintf("%s-ctrl-%02d", sharedCtrlPrefix, i)
+			case 1:
+				ref = fmt.Sprintf("refs/heads/%s-quote-%02d", strings.Repeat(`"\`, 250), i)
+			case 2:
+				ref = fmt.Sprintf("refs/heads/%s-badutf8-%02d", strings.Repeat("\xff\xfe", 200), i)
+			default:
+				ref = fmt.Sprintf("refs/heads/%s-sep-%02d", strings.Repeat("\u2028\u2029", 150), i)
+			}
+			wantRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
+			wantRefused[i] = formatLoggedRef(ref) + ": disallowed_ref"
+			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			cmd.WriteString(testPktLine(line + "\n"))
+		}
+		cmd.WriteString("0000")
+
+		beforeLen := len(e.logBuf.String())
+		res := runRawExec(t, e.h, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+		}, true, cmd.Bytes())
+		if res.exitCode != 0 {
+			t.Fatalf("hostile refused push exit = %d, stderr = %q", res.exitCode, res.stderr)
+		}
+
+		rawChunk := strings.TrimSpace(e.logBuf.String()[beforeLen:])
+		lines := strings.Split(rawChunk, "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 JSON audit lines (main + 1 continuation), got %d", len(lines))
+		}
+		// Previously 20 control-byte refs expanded ~6x in JSON to ~73 KB; with
+		// escaping bounded before truncation, every serialized JSON line stays
+		// well under 16 KiB (matching ordinary 300-byte ASCII refs).
+		const maxSerializedLineBytes = 16 * 1024
+		for idx, line := range lines {
+			if len(line) > maxSerializedLineBytes {
+				t.Fatalf("audit JSON line %d size = %d bytes > %d", idx, len(line), maxSerializedLineBytes)
+			}
+		}
+
+		g := collectPushAuditGroup(t, rawChunk)
+		if g.Main.Result != "rejected" || g.Main.RefCount != total || g.Main.Chunks != 2 {
+			t.Fatalf("hostile push main audit = %+v", g.Main)
+		}
+		assertExactSet(t, "hostile refs", g.AllRefs, wantRefs)
+		assertExactSet(t, "hostile refused_refs", g.AllRefused, wantRefused)
+	})
+
+	t.Run("secret_like_branch_name_keeps_ref_prefix_and_oids", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		env := e.clientEnv("alice")
+		c1 := e.commit(e.mainOID, "secret-shaped branch")
+
+		const secret = "ghp_ABCDEFGH12345678"
+		ref := concRef("alice", secret)
+		beforeLen := len(e.logBuf.String())
+		if out, err := concGit(e.local, env, "push", e.url(), c1+":"+ref); err != nil {
+			t.Fatalf("push failed: %v\n%s", err, out)
+		}
+		e.assertHandlersReturned()
+
+		rawLog := e.logBuf.String()[beforeLen:]
+		if strings.Contains(rawLog, secret) || strings.Contains(rawLog, "ABCDEFGH12345678") {
+			t.Fatalf("secret-shaped branch token leaked in audit log:\n%s", rawLog)
+		}
+		rec := lastPushLog(t, rawLog)
+		wantRef := concRef("alice", "[REDACTED]") + ":" + shortOID(zeroOID) + "->" + shortOID(c1)
+		if !slices.Equal(rec.Refs, []string{wantRef}) {
+			t.Fatalf("logged refs = %v, want [%q]", rec.Refs, wantRef)
+		}
+		wantStatus := "ok " + concRef("alice", "[REDACTED]")
+		if !slices.Equal(rec.RefStatus, []string{wantStatus}) {
+			t.Fatalf("logged ref_status = %v, want [%q]", rec.RefStatus, wantStatus)
+		}
 	})
 }

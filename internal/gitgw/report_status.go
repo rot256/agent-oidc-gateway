@@ -2,9 +2,13 @@ package gitgw
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -28,27 +32,170 @@ func newOpID() string {
 	return id
 }
 
+const hexDigits = "0123456789abcdef"
+
+// nextEscapedLogUnit returns the logged representation of the next rune or
+// invalid byte starting at s[i], its serialized byte length in slog's JSON
+// string encoding (where '"' and '\' expand to 2 bytes), and the number of
+// input bytes consumed from s.
+//
+// Printable ASCII (except '\') and valid printable UTF-8 runes pass through
+// unchanged. Literal '\' is escaped as "\\" and ASCII control bytes, DEL,
+// invalid UTF-8 bytes, and non-printable Unicode runes (including C1 controls,
+// U+2028/U+2029, and format/bidi controls) are rendered as \xNN per raw byte so
+// every logged item is single-line, printable, valid UTF-8, and strictly
+// bounded in serialized JSON size.
+func nextEscapedLogUnit(s string, i int) (unit string, jsonLen int, consumed int) {
+	b := s[i]
+	if b < utf8.RuneSelf {
+		switch {
+		case b == '\\':
+			return `\\`, 4, 1
+		case b == '"':
+			return `"`, 2, 1
+		case b >= 0x20 && b <= 0x7e:
+			return s[i : i+1], 1, 1
+		default:
+			var esc [4]byte
+			esc[0] = '\\'
+			esc[1] = 'x'
+			esc[2] = hexDigits[b>>4]
+			esc[3] = hexDigits[b&0x0f]
+			return string(esc[:]), 5, 1
+		}
+	}
+	r, size := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && size == 1 {
+		var esc [4]byte
+		esc[0] = '\\'
+		esc[1] = 'x'
+		esc[2] = hexDigits[b>>4]
+		esc[3] = hexDigits[b&0x0f]
+		return string(esc[:]), 5, 1
+	}
+	if !unicode.IsPrint(r) {
+		var esc [4 * utf8.UTFMax]byte
+		n := 0
+		for k := 0; k < size; k++ {
+			c := s[i+k]
+			esc[n] = '\\'
+			esc[n+1] = 'x'
+			esc[n+2] = hexDigits[c>>4]
+			esc[n+3] = hexDigits[c&0x0f]
+			n += 4
+		}
+		return string(esc[:n]), size * 5, size
+	}
+	return s[i : i+size], size, size
+}
+
+func truncateEscapedLogString(s string, maxLen int, withHash bool) string {
+	if maxLen <= 0 {
+		return ""
+	}
+	// Fast path for ordinary clean strings that fit within maxLen JSON bytes.
+	if len(s) <= maxLen {
+		clean := true
+		jsonTotal := 0
+		for i := 0; i < len(s); {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if b == '\\' || b < 0x20 || b == 0x7f {
+					clean = false
+					break
+				}
+				if b == '"' {
+					jsonTotal += 2
+				} else {
+					jsonTotal++
+				}
+				i++
+				continue
+			}
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if (r == utf8.RuneError && size == 1) || !unicode.IsPrint(r) {
+				clean = false
+				break
+			}
+			jsonTotal += size
+			i += size
+		}
+		if clean && jsonTotal <= maxLen {
+			return s
+		}
+	}
+
+	const ellipsis = "..."
+	suffixLen := len(ellipsis)
+	if withHash {
+		suffixLen = len("...#00000000")
+	}
+	if maxLen <= suffixLen {
+		suffix := ellipsis
+		if withHash {
+			sum := sha256.Sum256([]byte(s))
+			suffix = ellipsis + "#" + hex.EncodeToString(sum[:4])
+		}
+		return suffix[:maxLen]
+	}
+	prefixLimit := maxLen - suffixLen
+
+	var b strings.Builder
+	b.Grow(min(len(s), maxLen))
+	totalJSON := 0
+	prefixCut := 0
+	truncated := false
+
+	for i := 0; i < len(s); {
+		unit, uJSON, consumed := nextEscapedLogUnit(s, i)
+		if totalJSON+uJSON > maxLen {
+			truncated = true
+			break
+		}
+		b.WriteString(unit)
+		totalJSON += uJSON
+		if totalJSON <= prefixLimit {
+			prefixCut = b.Len()
+		}
+		i += consumed
+	}
+
+	if !truncated {
+		return b.String()
+	}
+
+	out := b.String()[:prefixCut]
+	if withHash {
+		sum := sha256.Sum256([]byte(s))
+		return out + ellipsis + "#" + hex.EncodeToString(sum[:4])
+	}
+	return out + ellipsis
+}
+
 func truncateLogString(s string, maxLen int) string {
+	return truncateEscapedLogString(s, maxLen, false)
+}
+
+// capRawReason bounds an unescaped upstream reason buffered inside
+// reportStatusParser while preserving at least one unit past maxLen so
+// truncateLogString still observes truncation without double-escaping.
+func capRawReason(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	const ellipsis = "..."
-	limit := maxLen - len(ellipsis)
-	if limit <= 0 {
-		return ellipsis[:maxLen]
+	cut := maxLen + 1
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
 	}
-	cut := 0
-	for i := range s {
-		if i > limit {
-			break
-		}
-		cut = i
-	}
-	return s[:cut] + ellipsis
+	return s[:cut]
+}
+
+func formatLoggedRef(ref string) string {
+	return truncateEscapedLogString(ref, maxLoggedRefLen, true)
 }
 
 func formatLoggedRefUpdate(u RefUpdate) string {
-	return truncateLogString(u.Ref, maxLoggedRefLen) + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
+	return formatLoggedRef(u.Ref) + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
 }
 
 func formatLoggedRefUpdates(updates []RefUpdate) []string {
@@ -68,7 +215,7 @@ func formatLoggedRefusedRefs(decisions []pushRefDecision) []string {
 		if d.Allowed {
 			continue
 		}
-		entry := truncateLogString(d.Ref, maxLoggedRefLen)
+		entry := formatLoggedRef(d.Ref)
 		if d.Reason != "" {
 			entry += ": " + truncateLogString(d.Reason, maxLoggedReasonLen)
 		}
@@ -368,7 +515,7 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 			s.unpackOK = true
 		} else {
 			s.unpackOK = false
-			s.unpackReason = truncateLogString(strings.TrimSpace(sanitizeStatusMessage(rest)), maxLoggedReasonLen)
+			s.unpackReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(rest)), maxLoggedReasonLen)
 		}
 		return
 	}
@@ -391,7 +538,7 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 		s.refs = append(s.refs, refPushStatus{
 			Ref:    ref,
 			OK:     false,
-			Reason: truncateLogString(strings.TrimSpace(sanitizeStatusMessage(reason)), maxLoggedReasonLen),
+			Reason: capRawReason(strings.TrimSpace(sanitizeStatusMessage(reason)), maxLoggedReasonLen),
 		})
 		return
 	}
@@ -459,7 +606,7 @@ func classifyPushOutcome(
 			if _, dup := seen[rs.Ref]; dup {
 				duplicate = true
 			}
-			loggedRef := truncateLogString(rs.Ref, maxLoggedRefLen)
+			loggedRef := formatLoggedRef(rs.Ref)
 			if rs.OK {
 				if _, exists := seen[rs.Ref]; !exists {
 					seen[rs.Ref] = true
@@ -489,7 +636,7 @@ func classifyPushOutcome(
 			for _, u := range updates {
 				if ok, found := seen[u.Ref]; !found {
 					anyMissing = true
-					entry := "missing " + truncateLogString(u.Ref, maxLoggedRefLen)
+					entry := "missing " + formatLoggedRef(u.Ref)
 					nonOKEntries = append(nonOKEntries, entry)
 					if len(inOrder) < maxLoggedRefs {
 						inOrder = append(inOrder, entry)
