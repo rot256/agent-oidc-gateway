@@ -195,7 +195,8 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	catalog := buildCatalog(cfg)
 	providerLog := c.audit.asyncLogger()
-	if m.opts.repoResolver == nil && !old.GitHub.Token.Equal(cfg.GitHub.Token) {
+	if m.opts.repoResolver == nil &&
+		(!old.GitHub.Token.Equal(cfg.GitHub.Token) || old.GitHub.EffectiveAPIBaseURL() != cfg.GitHub.EffectiveAPIBaseURL()) {
 		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
 	}
 	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
@@ -268,8 +269,6 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age_identity change requires restart")
-	case old.GitHub.EffectiveAPIBaseURL() != next.GitHub.EffectiveAPIBaseURL():
-		return errors.New("github.api_base_url change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
 		return errors.New("github.ssh_upstream_addr change requires restart")
 	case old.SSH.Addr != "" && (strings.TrimSpace(old.GitHub.SSHKey.Reveal()) != "") != (strings.TrimSpace(next.GitHub.SSHKey.Reveal()) != ""):
@@ -284,7 +283,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		before, after := old.GitHub, next.GitHub
-		if !before.Token.Equal(after.Token) {
+		if !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL() {
 			return true
 		}
 		repo := repoSlug(pair)

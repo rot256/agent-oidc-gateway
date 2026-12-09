@@ -10,9 +10,11 @@ import (
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"io"
 	"maps"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -596,5 +598,66 @@ func TestReloadFailureLogsEnumAndGatewayMessage(t *testing.T) {
 	if !strings.Contains(out, `"reason":"read_failed"`) ||
 		!strings.Contains(out, `"message":"`+ReloadFailureRead.Message()+`"`) {
 		t.Fatalf("expected read_failed enum and fallback message in log, got:\n%s", out)
+	}
+}
+
+func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
+	listenHit := func() (string, *atomic.Int32) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hits atomic.Int32
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				hits.Add(1)
+				_ = conn.Close()
+			}
+		}()
+		t.Cleanup(func() { _ = ln.Close() })
+		return "https://" + ln.Addr().String(), &hits
+	}
+
+	urlA, hitsA := listenHit()
+	urlB, hitsB := listenHit()
+
+	cfg := testConfig()
+	cfg.GitHub.Token = secret.New("ghp_test_token")
+	cfg.GitHub.APIBaseURL = urlA
+	mgr, core := reloadTestCore(t, cfg)
+
+	core.mu.RLock()
+	resolverA := core.repoResolver
+	core.mu.RUnlock()
+	_, _ = resolverA(t.Context(), "acme/widgets")
+	if hitsA.Load() != 1 || hitsB.Load() != 0 {
+		t.Fatalf("before reload hits = (A:%d, B:%d), want (1, 0)", hitsA.Load(), hitsB.Load())
+	}
+
+	next := *core.cfg
+	next.GitHub.APIBaseURL = urlB
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatalf("applyConfig changing only github.api_base_url: %v", err)
+	}
+
+	core.mu.RLock()
+	resolverB := core.repoResolver
+	core.mu.RUnlock()
+	_, _ = resolverB(t.Context(), "acme/widgets")
+	if hitsA.Load() != 1 || hitsB.Load() != 1 {
+		t.Fatalf("after reload hits = (A:%d, B:%d), want (1, 1)", hitsA.Load(), hitsB.Load())
+	}
+
+	pair, err := grants.ParsePair("github:contents:read", "acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pairBackingChanged(pair, cfg, &next) {
+		t.Fatal("pairBackingChanged did not flag github.api_base_url change")
 	}
 }

@@ -227,7 +227,6 @@ func TestReloadRejectsRestartOnlyFields(t *testing.T) {
 	f := startReloadFixture(t, false)
 	for _, tc := range []struct{ field, old, next string }{
 		{"unlock principals", "unlock:\n  - \"user:approver-1\"", "unlock:\n  - \"user:other\""},
-		{"github.api_base_url", "\ngithub:", "\ngithub:\n  api_base_url: https://example.net"},
 		{"listen address", "listen:\n  addr: 127.0.0.1:0", "listen:\n  addr: 127.0.0.1:1234"},
 		{"status_page", "status_page:\n  addr: 127.0.0.1:0", "status_page:\n  addr: 127.0.0.1:1234"},
 		{"idp", "client_id: gateway-gw1", "client_id: other-gateway"},
