@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -32,8 +31,7 @@ const (
 	// DefaultUsernameClaim is the default ID-token claim name for user identity.
 	DefaultUsernameClaim = "sub"
 
-	jwksCacheTTL = 10 * time.Minute
-	clockLeeway  = 30 * time.Second
+	clockLeeway = 30 * time.Second
 )
 
 var (
@@ -90,15 +88,11 @@ type Client struct {
 	usernameClaim string
 	httpClient    *http.Client
 	now           func() time.Time
-
-	jwksMu        sync.RWMutex
-	jwks          jose.JSONWebKeySet
-	jwksFetchedAt time.Time
 }
 
 // NewClient constructs a validated generic OIDC login client.
 func NewClient(cfg Config) (*Client, error) {
-	disc, err := newDiscoverer(cfg.Issuer, cfg.HTTPClient, cfg.Now)
+	disc, err := newDiscoverer(cfg.Issuer, cfg.HTTPClient)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +111,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if usernameClaim != DefaultUsernameClaim && !cfg.UsernameClaimUnique {
 		return nil, fmt.Errorf("idp: username_claim %q requires username_claim_unique: true", usernameClaim)
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Client{
 		disc:          disc,
 		clientID:      clientID,
@@ -125,7 +123,7 @@ func NewClient(cfg Config) (*Client, error) {
 		groupsScope:   strings.TrimSpace(cfg.GroupsScope),
 		usernameClaim: usernameClaim,
 		httpClient:    disc.httpClient,
-		now:           disc.now,
+		now:           now,
 	}, nil
 }
 
@@ -217,7 +215,7 @@ func (c *Client) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, c
 	if tok.IDToken.IsEmpty() {
 		return User{}, fmt.Errorf("%w: response missing id_token", ErrIDTokenInvalid)
 	}
-	return c.VerifyIDTokenUser(ctx, tok.IDToken.Reveal(), expectedNonce)
+	return c.verifyIDTokenUser(ctx, meta.JWKSURI, tok.IDToken.Reveal(), expectedNonce)
 }
 
 type standardIDTokenClaims struct {
@@ -238,6 +236,17 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 	if strings.TrimSpace(expectedNonce) == "" {
 		return User{}, fmt.Errorf("%w: expected nonce is required", ErrIDTokenInvalid)
 	}
+	meta, err := c.disc.discover(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("%w: fetch jwks: %v", ErrIDTokenInvalid, err)
+	}
+	return c.verifyIDTokenUser(ctx, meta.JWKSURI, rawIDToken, expectedNonce)
+}
+
+func (c *Client) verifyIDTokenUser(ctx context.Context, jwksURI, rawIDToken, expectedNonce string) (User, error) {
+	if strings.TrimSpace(expectedNonce) == "" {
+		return User{}, fmt.Errorf("%w: expected nonce is required", ErrIDTokenInvalid)
+	}
 	parsed, err := jwt.ParseSigned(rawIDToken, allowedIDTokenAlgs)
 	if err != nil {
 		return User{}, fmt.Errorf("%w: parse jwt: %v", ErrIDTokenInvalid, err)
@@ -248,20 +257,13 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 	hdr := parsed.Headers[0]
 	kid := hdr.KeyID
 
-	keys, err := c.lookupKeys(ctx, kid, false)
+	keys, err := c.fetchKeys(ctx, jwksURI, kid)
 	if err != nil {
 		return User{}, fmt.Errorf("%w: fetch jwks: %v", ErrIDTokenInvalid, err)
 	}
 	stdClaims, rawClaims, verified := verifyWithKeys(parsed, hdr.Algorithm, keys)
 	if !verified {
-		keys, err = c.lookupKeys(ctx, kid, true)
-		if err != nil {
-			return User{}, fmt.Errorf("%w: refresh jwks: %v", ErrIDTokenInvalid, err)
-		}
-		stdClaims, rawClaims, verified = verifyWithKeys(parsed, hdr.Algorithm, keys)
-		if !verified {
-			return User{}, fmt.Errorf("%w: signature verification failed", ErrIDTokenInvalid)
-		}
+		return User{}, fmt.Errorf("%w: signature verification failed", ErrIDTokenInvalid)
 	}
 
 	now := c.now().UTC()
@@ -384,26 +386,8 @@ func extractGroupsClaim(raw map[string]any, claimName string) []string {
 	return out
 }
 
-func (c *Client) lookupKeys(ctx context.Context, kid string, forceRefresh bool) ([]jose.JSONWebKey, error) {
-	now := c.now()
-	if !forceRefresh {
-		c.jwksMu.RLock()
-		fresh := len(c.jwks.Keys) > 0 && now.Sub(c.jwksFetchedAt) < jwksCacheTTL
-		jwks := c.jwks
-		c.jwksMu.RUnlock()
-		if fresh {
-			if matched := filterKeys(jwks, kid); len(matched) > 0 {
-				return matched, nil
-			}
-		}
-	}
-
-	meta, err := c.disc.discover(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, meta.JWKSURI, nil)
+func (c *Client) fetchKeys(ctx context.Context, jwksURI, kid string) ([]jose.JSONWebKey, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURI, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -428,12 +412,6 @@ func (c *Client) lookupKeys(ctx context.Context, kid string, forceRefresh bool) 
 	if err := json.Unmarshal(body, &set); err != nil {
 		return nil, fmt.Errorf("decode jwks: %w", err)
 	}
-
-	c.jwksMu.Lock()
-	c.jwks = set
-	c.jwksFetchedAt = now
-	c.jwksMu.Unlock()
-
 	return filterKeys(set, kid), nil
 }
 

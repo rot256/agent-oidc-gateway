@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 )
 
 // DiscoveryFailureClass classifies OIDC discovery failures using fixed
@@ -103,7 +102,6 @@ func classifyDiscoveryTransportError(err, tlsHandshakeErr error) (DiscoveryFailu
 
 const (
 	discoveryWellKnownPath = "/.well-known/openid-configuration"
-	discoveryCacheTTL      = 10 * time.Minute
 	maxResponseBodyBytes   = 1 << 20 // 1 MiB
 )
 
@@ -123,26 +121,17 @@ type discoverer struct {
 	issuer       string
 	discoveryURL string
 	httpClient   *http.Client
-	now          func() time.Time
-
-	mu        sync.RWMutex
-	cached    DiscoveryMetadata
-	fetchedAt time.Time
 }
 
-func newDiscoverer(issuer string, httpClient *http.Client, now func() time.Time) (*discoverer, error) {
+func newDiscoverer(issuer string, httpClient *http.Client) (*discoverer, error) {
 	exactIssuer, discURL, err := validateIssuerURL(issuer)
 	if err != nil {
 		return nil, err
-	}
-	if now == nil {
-		now = time.Now
 	}
 	return &discoverer{
 		issuer:       exactIssuer,
 		discoveryURL: discURL,
 		httpClient:   cloneWithNoRedirects(httpClient),
-		now:          now,
 	}, nil
 }
 
@@ -174,15 +163,6 @@ func (d *discoverer) validateEndpointURL(name, raw string) error {
 }
 
 func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
-	now := d.now()
-	d.mu.RLock()
-	if d.cached.Issuer != "" && now.Sub(d.fetchedAt) < discoveryCacheTTL {
-		meta := d.cached
-		d.mu.RUnlock()
-		return meta, nil
-	}
-	d.mu.RUnlock()
-
 	var (
 		tlsErrMu sync.Mutex
 		tlsErr   error
@@ -259,10 +239,6 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 		}
 	}
 
-	d.mu.Lock()
-	d.cached = meta
-	d.fetchedAt = now
-	d.mu.Unlock()
 	return meta, nil
 }
 

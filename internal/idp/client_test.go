@@ -47,6 +47,7 @@ type fakeOIDC struct {
 	lastAuthPass    string
 	hasBasicAuth    bool
 	nextIDToken     string
+	discoveryCount  atomic.Int64
 	jwksCount       atomic.Int64
 }
 
@@ -74,6 +75,7 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		f.discoveryCount.Add(1)
 		f.mu.Lock()
 		iss := f.srv.URL
 		if f.issuerOverride != "" {
@@ -418,6 +420,60 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 	}
 	if f.jwksCount.Load() < 2 {
 		t.Fatalf("expected JWKS refresh, got %d", f.jwksCount.Load())
+	}
+}
+
+func TestDiscoveryAndJWKSFetchedPerLogin(t *testing.T) {
+	f := newFakeOIDC(t)
+	c, err := NewClient(Config{
+		Issuer:     f.srv.URL,
+		ClientID:   "gw-ui",
+		HTTPClient: f.srv.Client(),
+		Now:        f.nowFunc(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.CheckCapabilities(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LoginAuthorizeURL(t.Context(), "https://ui.example/cb", "s1", "n1", "ch1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.discoveryCount.Load(); got != 2 {
+		t.Fatalf("discoveryCount after 2 calls = %d, want 2 (no cache)", got)
+	}
+
+	tok := f.signIDToken(t, map[string]any{
+		"iss": f.srv.URL, "sub": "alice", "aud": "gw-ui", "nonce": "n1",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(t.Context(), tok, "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyIDTokenUser(t.Context(), tok, "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.jwksCount.Load(); got != 2 {
+		t.Fatalf("jwksCount after 2 verifications = %d, want 2 (no cache)", got)
+	}
+
+	// An unknown signing key must fail without a redundant second JWKS fetch.
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTok := signWithKey(t, jose.ES256, otherKey, "unknown-kid", map[string]any{
+		"iss": f.srv.URL, "sub": "alice", "aud": "gw-ui", "nonce": "n1",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	before := f.jwksCount.Load()
+	if _, err := c.VerifyIDTokenUser(t.Context(), badTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("unknown kid error = %v, want ErrIDTokenInvalid", err)
+	}
+	if got := f.jwksCount.Load() - before; got != 1 {
+		t.Fatalf("jwks fetches on unknown kid = %d, want 1", got)
 	}
 }
 
