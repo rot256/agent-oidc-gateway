@@ -227,7 +227,7 @@ func testTokenForPrefix(prefix string) (secret, suffix string) {
 		suffix = strings.Repeat("a", 41) + "-_"
 	case "gwh_":
 		suffix = strings.Repeat("b", 58) + "-_"
-	case "cfat_", "cfut_", "cfk_":
+	case "cfat_", "cfut_", "cfoat_", "cfk_":
 		suffix = strings.Repeat("c", 40) + "01234567"
 	case "ghp_", "gho_", "ghu_", "ghr_":
 		suffix = "0123456789abcdefghijklmnopqrstuvwxyz"

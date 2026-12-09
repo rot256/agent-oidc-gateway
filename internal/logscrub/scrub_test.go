@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScrubWrappedGatewayCredentials(t *testing.T) {
@@ -53,7 +54,7 @@ func sampleTokenForPrefix(prefix string) string {
 		return prefix + strings.Repeat("a", 41) + "-_"
 	case "gwh_":
 		return prefix + strings.Repeat("b", 58) + "-_"
-	case "cfat_", "cfut_", "cfk_":
+	case "cfat_", "cfut_", "cfoat_", "cfk_":
 		return prefix + strings.Repeat("c", 40) + "01234567"
 	case "ghp_", "gho_", "ghu_", "ghr_":
 		return prefix + "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -79,6 +80,7 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 		"gwh_",
 		"cfat_",
 		"cfut_",
+		"cfoat_",
 		"cfk_",
 		"ghp_",
 		"gho_",
@@ -133,8 +135,9 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				}
 			}
 
-			// Accidental-leak line wraps (LF, CRLF, CR, with optional log indentation)
-			// must be detected by ContainsSecret AND masked completely by Scrub.
+			// Accidental-leak line wraps (LF, CRLF, CR, with optional log indentation,
+			// 1 wrap and 2 wraps) must be detected by ContainsSecret AND masked
+			// completely by Scrub without swallowing subsequent lines.
 			split := len(prefix) + 5
 			for _, sep := range []string{"\n", "\r\n", "\r", "\n  ", "\r\n\t"} {
 				wrapped := tok[:split] + sep + tok[split:]
@@ -147,6 +150,19 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 					t.Fatalf("Scrub(wrapped %q) = %q, want %q", raw, got, want)
 				} else if ContainsSecret(got) {
 					t.Fatalf("ContainsSecret(Scrub(wrapped)) = true on %q", got)
+				}
+			}
+			// Two line wraps inside one token are also caught cleanly.
+			split2 := len(prefix) + 20
+			if split2 < len(tok)-2 {
+				wrapped2 := tok[:split] + "\n" + tok[split:split2] + "\r\n  " + tok[split2:]
+				if !ContainsSecret(wrapped2) {
+					t.Fatalf("ContainsSecret(2-wrap %q) = false, want true", wrapped2)
+				}
+				raw2 := "before " + wrapped2 + "\nafter next-event"
+				want2 := "before " + wantToken + "\nafter next-event"
+				if got := Scrub(raw2); got != want2 {
+					t.Fatalf("Scrub(2-wrap %q) = %q, want %q", raw2, got, want2)
 				}
 			}
 
@@ -192,8 +208,8 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 		{"trailing_period", "leaked " + realisticGHS + ".", "leaked ghs_[REDACTED]."},
 		{"after_letter_newline", "token\n" + realisticGHS[:40] + "\n  " + realisticGHS[40:] + "\nstatus=failed", "token\nghs_[REDACTED]\nstatus=failed"},
 		{
-			"wrapped_80col",
-			"tok=" + realisticGHS[:80] + "\n" + realisticGHS[80:160] + "\n" + realisticGHS[160:240] + "\n" + realisticGHS[240:320] + "\n" + realisticGHS[320:400] + "\n" + realisticGHS[400:] + "\nafter next-event",
+			"wrapped_two_breaks",
+			"tok=" + realisticGHS[:80] + "\n" + realisticGHS[80:160] + "\n  " + realisticGHS[160:] + "\nafter next-event",
 			"tok=ghs_[REDACTED]\nafter next-event",
 		},
 	} {
@@ -209,6 +225,19 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 				t.Fatalf("ContainsSecret(Scrub()) = true on %q", got)
 			}
 		})
+	}
+	// Multi-line 80-col wrapped RS256 token (>2 wraps): prefix, header, payload,
+	// and initial signature segment are redacted without swallowing following lines.
+	wrapped80 := "tok=" + realisticGHS[:80] + "\n" + realisticGHS[80:160] + "\n" + realisticGHS[160:240] + "\n" + realisticGHS[240:320] + "\n" + realisticGHS[320:400] + "\n" + realisticGHS[400:] + "\nafter next-event"
+	if !ContainsSecret(wrapped80) {
+		t.Fatalf("ContainsSecret(wrapped80) = false, want true")
+	}
+	got80 := Scrub(wrapped80)
+	if !strings.HasPrefix(got80, "tok=ghs_[REDACTED]") || !strings.HasSuffix(got80, "\nafter next-event") {
+		t.Fatalf("Scrub(wrapped80) = %q, want prefix tok=ghs_[REDACTED] and preserved trailing line", got80)
+	}
+	if ContainsSecret(got80) {
+		t.Fatalf("ContainsSecret(Scrub(wrapped80)) = true on %q", got80)
 	}
 
 	// Wrapped ghp_ token split at every index (including inside prefix) must be
@@ -278,7 +307,12 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"my_cfat_column",
 		"octo/cfat_metrics_exporter",
 		"my_cfut_token",
+		"my_cfoat_token",
 		"my_cfk_key",
+		"refs/heads/ghs_cleanup-of-the-old-installation-token-handling-code",
+		"ghs_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
+		"gho_" + strings.Repeat("a", 20) + "-" + strings.Repeat("b", 20),
+		"ghp_" + strings.Repeat("a", 20) + "." + strings.Repeat("b", 20),
 		"refs/heads/laughs_" + strings.Repeat("a1", 20),
 		"refs/heads/agent/highs_" + strings.Repeat("0123456789abcdef", 3),
 		"octo/boroughs_" + strings.Repeat("a", 40),
@@ -294,6 +328,7 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"gwh_",
 		"cfat_",
 		"cfut_",
+		"cfoat_",
 		"cfk_",
 		"ghp_",
 		"gho_",
@@ -307,8 +342,17 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 		"gwh_" + strings.Repeat("a", 59),
 		"cfat_" + strings.Repeat("a", 39),
 		"cfut_" + strings.Repeat("a", 39),
+		"cfoat_" + strings.Repeat("a", 39),
 		"cfk_" + strings.Repeat("a", 39),
 		"cfat_" + strings.Repeat("a", 20) + "_" + strings.Repeat("b", 20),
+		// Prefix-shaped words must not stitch many short lines together.
+		"gwd_short\nline1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10",
+		"gwc_word\naaaa\nbbbb\ncccc\ndddd\neeee\nffff\ngggg\nhhhh\niiii\njjjj\nkkkk",
+		"gwh_word\n" + strings.Repeat("short\n", 15),
+		"ghp_word\n" + strings.Repeat("short\n", 10),
+		"cfat_word\n" + strings.Repeat("short\n", 10),
+		"github_pat_word\n" + strings.Repeat("short\n", 20),
+		"AGE-SECRET-KEY-1SHORT\n" + strings.Repeat("QQQQQ\n", 15),
 		"ghp_" + strings.Repeat("a", 35),
 		"ghs_1234567_short",
 		"ghs_" + strings.Repeat("a", 35),
@@ -376,6 +420,21 @@ func TestGatewayCredentialShapes(t *testing.T) {
 			name: "authorization_bearer_equals",
 			in:   `Authorization="Bearer abcdef0123456789"`,
 			want: `Authorization="Bearer [REDACTED]"`,
+		},
+		{
+			name: "http_authorization_env_bearer",
+			in:   "HTTP_AUTHORIZATION=Bearer secret-token-12345678",
+			want: "HTTP_AUTHORIZATION=Bearer [REDACTED]",
+		},
+		{
+			name: "http_authorization_env_quoted_bearer",
+			in:   `HTTP_AUTHORIZATION="Bearer secret-token-12345678"`,
+			want: `HTTP_AUTHORIZATION="Bearer [REDACTED]"`,
+		},
+		{
+			name: "proxy_authorization_env_basic",
+			in:   "PROXY_AUTHORIZATION=Basic dXNlcjpwYXNz",
+			want: "PROXY_AUTHORIZATION=Basic [REDACTED]",
 		},
 		{
 			name: "authorization_token_40hex",
@@ -462,6 +521,26 @@ func TestGatewayCredentialShapes(t *testing.T) {
 			in:   "http://user:p@ssw0rd@[::1]:8080/api",
 			want: "http://user:[REDACTED]@[::1]:8080/api",
 		},
+		{
+			name: "url_userinfo_password_with_equals",
+			in:   "https://user:pass=123@github.com/octo/repo.git",
+			want: "https://user:[REDACTED]@github.com/octo/repo.git",
+		},
+		{
+			name: "url_userinfo_password_with_base64_padding",
+			in:   "https://user:dG9rZW4==@github.com/octo/repo.git",
+			want: "https://user:[REDACTED]@github.com/octo/repo.git",
+		},
+		{
+			name: "url_userinfo_password_with_comma",
+			in:   "https://user:p,ass@github.com/octo/repo.git",
+			want: "https://user:[REDACTED]@github.com/octo/repo.git",
+		},
+		{
+			name: "url_userinfo_password_with_equals_and_comma",
+			in:   "https://user:a=1,b=2@host.example.com:8443/v1",
+			want: "https://user:[REDACTED]@host.example.com:8443/v1",
+		},
 	}
 
 	for _, tc := range truePositives {
@@ -479,24 +558,54 @@ func TestGatewayCredentialShapes(t *testing.T) {
 		})
 	}
 
-	// Line-wrapped JWTs (including after a letter + newline and split at every
-	// index across header, payload, and signature) must match ContainsSecret
-	// AND be scrubbed completely without swallowing subsequent lines.
+	// Line-wrapped JWTs (including after a letter + newline, 1 wrap across
+	// header/payload/initial signature, and 2 wraps) must match ContainsSecret
+	// and be scrubbed without ever swallowing subsequent log lines.
+	sigStart := strings.LastIndexByte(sampleJWT, '.') + 1
 	for i := 1; i < len(sampleJWT); i++ {
 		wrapped := "token\n" + sampleJWT[:i] + "\n  " + sampleJWT[i:] + "\nafter next-event"
-		want := "token\n[REDACTED]\nafter next-event"
 		if !ContainsSecret(wrapped) {
 			t.Fatalf("ContainsSecret(wrappedJWT split at %d) = false, want true", i)
 		}
-		if got := Scrub(wrapped); got != want {
-			t.Fatalf("Scrub(wrappedJWT split at %d) =\n  %q\nwant:\n  %q", i, got, want)
+		got := Scrub(wrapped)
+		if i < sigStart+16 {
+			want := "token\n[REDACTED]\nafter next-event"
+			if got != want {
+				t.Fatalf("Scrub(wrappedJWT split at %d) =\n  %q\nwant:\n  %q", i, got, want)
+			}
+		} else {
+			if !strings.HasPrefix(got, "token\n[REDACTED]") || !strings.HasSuffix(got, "\nafter next-event") {
+				t.Fatalf("Scrub(wrappedJWT split at %d) = %q, want prefix redacted and trailing line preserved", i, got)
+			}
+			if ContainsSecret(got) {
+				t.Fatalf("ContainsSecret(Scrub(wrappedJWT split at %d)) = true on %q", i, got)
+			}
 		}
 	}
-	if got, want := Scrub("token="+sampleJWT+"\nstatus=failed"), "token=[REDACTED]\nstatus=failed"; got != want {
-		t.Fatalf("Scrub(unwrapped JWT + next line) = %q, want %q", got, want)
+	// Two wraps across header and payload are scrubbed completely.
+	twoWrapJWT := "token\n" + sampleJWT[:20] + "\n  " + sampleJWT[20:70] + "\r\n\t" + sampleJWT[70:] + "\nafter next-event"
+	if !ContainsSecret(twoWrapJWT) {
+		t.Fatalf("ContainsSecret(twoWrapJWT) = false, want true")
 	}
-	if got, want := Scrub("before "+sampleJWT[:130]+"\n  "+sampleJWT[130:]+" trailing"), "before [REDACTED] trailing"; got != want {
-		t.Fatalf("Scrub(wrapped JWT + trailing word) = %q, want %q", got, want)
+	if got, want := Scrub(twoWrapJWT), "token\n[REDACTED]\nafter next-event"; got != want {
+		t.Fatalf("Scrub(twoWrapJWT) = %q, want %q", got, want)
+	}
+	// Complete JWTs must never swallow following log lines (even base64-like ones).
+	shortSigJWT := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.0123456789abcdef0123"
+	for _, nextLine := range []string{
+		"status=failed",
+		"HTTP_200=ok",
+		"2026-12-09T14:00:00Z INFO request completed",
+		"req-12345678 failed",
+		"  AbCdEf123456 next-event",
+	} {
+		for _, jwt := range []string{sampleJWT, shortSigJWT} {
+			in := "token=" + jwt + "\n" + nextLine
+			want := "token=[REDACTED]\n" + nextLine
+			if got := Scrub(in); got != want {
+				t.Fatalf("Scrub(%q) =\n  %q\nwant:\n  %q", in, got, want)
+			}
+		}
 	}
 
 	falsePositives := []string{
@@ -705,5 +814,111 @@ func TestRedactPrivateKeyFromFirstHeaderAndCancelCSI(t *testing.T) {
 		if got := StripTerminalEscapes(esc); got != "Error" {
 			t.Fatalf("StripTerminalEscapes(%q) = %q, want %q", esc, got, "Error")
 		}
+	}
+}
+
+func repeatToSize(pattern string, size int) string {
+	n := (size + len(pattern) - 1) / len(pattern)
+	return strings.Repeat(pattern, n)[:size]
+}
+
+var adversarialInputs = []struct {
+	name    string
+	pattern string
+}{
+	{"eyJ_lines", "eyJaaaaaaaaaaaaa\n"},
+	{"eyJ_dot_lines", "eyJaaaaaaaaaaaaa.short\n"},
+	{"eyJ_split_lines", "e\ny\nJ\n"},
+	{"eyJ_split_dot_lines", "e\ny\nJ.\n"},
+	{"ghs_stateless_lines", "ghs_1_eyJaaaaaaaaaaaaa\n"},
+	{"ghs_stateless_dot_lines", "ghs_1_eyJaaaaaaaaaa.short\n"},
+	{"prefix_word_lines", "gwd_shortword\nghp_shortword\ncfat_shortword\ncfoat_shortword\ngithub_pat_short\n"},
+	{"long_prefix_word_lines", "gwd_" + strings.Repeat("shortword ", 10) + "ghp_" + strings.Repeat("word ", 10) + "\n"},
+}
+
+func medianDuration(fn func()) time.Duration {
+	var d [3]time.Duration
+	for i := range d {
+		start := time.Now()
+		fn()
+		d[i] = time.Since(start)
+	}
+	slices.Sort(d[:])
+	return d[1]
+}
+
+func TestScrubAndContainsSecretAdversarialLinear(t *testing.T) {
+	const (
+		halfSize = 512 * 1024
+		fullSize = 1024 * 1024
+	)
+	for _, tc := range adversarialInputs {
+		t.Run(tc.name, func(t *testing.T) {
+			half := repeatToSize(tc.pattern, halfSize)
+			full := repeatToSize(tc.pattern, fullSize)
+
+			// Warm up on a small slice so first-call effects do not skew the ratio.
+			_ = Scrub(half[:16*1024])
+			_ = ContainsSecret(half[:16*1024])
+
+			scrubHalf := medianDuration(func() { _ = Scrub(half) })
+			var got string
+			scrubFull := medianDuration(func() { got = Scrub(full) })
+			if len(got) == 0 {
+				t.Fatalf("Scrub returned empty output")
+			}
+
+			containsHalf := medianDuration(func() { _ = ContainsSecret(half) })
+			containsFull := medianDuration(func() { _ = ContainsSecret(full) })
+
+			t.Logf("Scrub: 512KiB=%v 1MiB=%v | ContainsSecret: 512KiB=%v 1MiB=%v",
+				scrubHalf, scrubFull, containsHalf, containsFull)
+
+			if scrubFull >= time.Second {
+				t.Errorf("Scrub(1MiB %s) took %v, want < 1s", tc.name, scrubFull)
+			}
+			if containsFull >= time.Second {
+				t.Errorf("ContainsSecret(1MiB %s) took %v, want < 1s", tc.name, containsFull)
+			}
+			// Guard linearity: 2x input must take at most ~3x time (with a small floor
+			// for sub-millisecond fast paths where scheduler noise dominates).
+			const floor = 25 * time.Millisecond
+			if scrubFull > floor && scrubFull > 3*scrubHalf {
+				t.Errorf("Scrub(%s) scaled super-linearly: 512KiB=%v, 1MiB=%v (ratio %.2f)",
+					tc.name, scrubHalf, scrubFull, float64(scrubFull)/float64(max(scrubHalf, 1)))
+			}
+			if containsFull > floor && containsFull > 3*containsHalf {
+				t.Errorf("ContainsSecret(%s) scaled super-linearly: 512KiB=%v, 1MiB=%v (ratio %.2f)",
+					tc.name, containsHalf, containsFull, float64(containsFull)/float64(max(containsHalf, 1)))
+			}
+		})
+	}
+}
+
+func BenchmarkScrubAdversarial1MiB(b *testing.B) {
+	const size = 1024 * 1024
+	for _, tc := range adversarialInputs {
+		in := repeatToSize(tc.pattern, size)
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(size)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = Scrub(in)
+			}
+		})
+	}
+}
+
+func BenchmarkContainsSecretAdversarial1MiB(b *testing.B) {
+	const size = 1024 * 1024
+	for _, tc := range adversarialInputs {
+		in := repeatToSize(tc.pattern, size)
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(size)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_ = ContainsSecret(in)
+			}
+		})
 	}
 }

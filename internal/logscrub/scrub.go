@@ -14,38 +14,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
 
-const wrap = `(?:(?:\r\n|\r|\n)[ \t]{0,8})?`
-const alphabet = `(?:[A-Za-z0-9_-]|%5[fF])`
-
-type format struct {
-	prefix  string
-	wrapped *regexp.Regexp
-}
-
-func wrappedFormat(prefix string, length int) format {
-	// Bound the match by the known credential length so adjacent log fields
-	// are preserved. Each break may include indentation from the log writer.
-	pattern := strings.Join(strings.Split(strings.TrimSuffix(prefix, "_"), ""), wrap)
-	pattern += wrap + "(?:_|%5[fF])" + wrap
-	pattern += "(?:" + alphabet + wrap + "){" + strconv.Itoa(length-len(prefix)-1) + "}" + alphabet + "+"
-	return format{prefix, regexp.MustCompile(pattern)}
-}
-
-const pemWS = `[\t\n\v\f\r \p{Z}]*`
-
-func flexPEMWord(word string) string {
-	parts := make([]string, len(word))
-	for i := 0; i < len(word); i++ {
-		parts[i] = regexp.QuoteMeta(word[i : i+1])
-	}
-	return strings.Join(parts, pemWS)
-}
-
-var gateway = []format{
-	wrappedFormat(bearer.BootstrapPrefix, bearer.BootstrapLength),
-	wrappedFormat(bearer.ForwardPrefix, bearer.ForwardLength),
-	wrappedFormat(bearer.HetznerPrefix, bearer.HetznerLength),
-}
+const (
+	wrapSep       = `(?:\r\n|\r|\n)[ \t]{0,8}`
+	base64URLChar = `[A-Za-z0-9_-]`
+	patBodyChar   = `[A-Za-z0-9_]`
+	alnumChar     = `[A-Za-z0-9]`
+	bech32Upper   = `[023456789ACDEFGHJKLMNPQRSTUVWXYZ]`
+)
 
 // SecretPrefixes is the canonical list of credential prefixes recognized by
 // both upstream text scrubbing (Scrub) and structured audit log redaction
@@ -58,6 +33,7 @@ var SecretPrefixes = []string{
 	bearer.HetznerPrefix,
 	"cfat_",
 	"cfut_",
+	"cfoat_",
 	"cfk_",
 	"ghp_",
 	"gho_",
@@ -68,33 +44,143 @@ var SecretPrefixes = []string{
 	"AGE-SECRET-KEY-",
 }
 
+type fixedTokenRule struct {
+	hint           string         // literal prefix stem for SIMD strings.Index
+	firstByte      byte           // first byte of prefix (for split-prefix scan)
+	maxPreLen      int            // max bytes in prefix before a wrap inside prefix
+	fixedPrefix    string         // non-empty when all matches share one canonical prefix
+	minBody        int            // minimum body chars
+	maxUnderscores int            // max '_' in entire token (1 for alnum-body rules, -1 unlimited)
+	hasLeftBound   bool           // require non-alphanumeric left boundary (gh[pousr]_)
+	unwrapped      *regexp.Regexp // anchored ^ 0-wrap exact match
+	wrappedBody    *regexp.Regexp // anchored ^ intact prefix + 1..2 wraps in body
+	wrappedPre     *regexp.Regexp // anchored ^ 1 wrap inside prefix + 0..1 wrap in body
+	prefixRe       *regexp.Regexp // anchored ^ prefix matcher
+}
+
+func buildSplitLiteral(lit string) (string, string) {
+	unwrapped := regexp.QuoteMeta(lit)
+	if len(lit) < 2 {
+		return unwrapped, ""
+	}
+	splits := make([]string, 0, len(lit)-1)
+	for i := 1; i < len(lit); i++ {
+		splits = append(splits, regexp.QuoteMeta(lit[:i])+wrapSep+regexp.QuoteMeta(lit[i:]))
+	}
+	return unwrapped, "(?:" + strings.Join(splits, "|") + ")"
+}
+
+func buildSplitLiterals(lits []string) (string, string) {
+	u, w := make([]string, 0, len(lits)), make([]string, 0, len(lits))
+	for _, lit := range lits {
+		uPart, wPart := buildSplitLiteral(lit)
+		u = append(u, uPart)
+		if wPart != "" {
+			w = append(w, wPart)
+		}
+	}
+	return "(?:" + strings.Join(u, "|") + ")", "(?:" + strings.Join(w, "|") + ")"
+}
+
+// newFixedTokenRule builds anchored, capture-free RE2 patterns for a prefixed
+// token: unwrapped (0 wraps), wrappedBody (intact prefix + 1..2 body wraps),
+// and wrappedPre (1 prefix wrap + 0..1 body wrap).
+func newFixedTokenRule(hint string, firstByte byte, maxPreLen int, fixedPrefix, pre0, pre1, bodyAtom string, minBody, maxUnderscores int, hasLeftBound bool) fixedTokenRule {
+	return fixedTokenRule{
+		hint:           hint,
+		firstByte:      firstByte,
+		maxPreLen:      maxPreLen,
+		fixedPrefix:    fixedPrefix,
+		minBody:        minBody,
+		maxUnderscores: maxUnderscores,
+		hasLeftBound:   hasLeftBound,
+		unwrapped:      regexp.MustCompile(`^` + pre0 + bodyAtom + `{` + strconv.Itoa(minBody) + `,}`),
+		wrappedBody:    regexp.MustCompile(`^` + pre0 + bodyAtom + `*(?:` + wrapSep + bodyAtom + `+){1,2}`),
+		wrappedPre:     regexp.MustCompile(`^` + pre1 + bodyAtom + `*(?:` + wrapSep + bodyAtom + `+)?`),
+		prefixRe:       regexp.MustCompile(`^(?:` + pre0 + `|` + pre1 + `)`),
+	}
+}
+
+// buildJWTRegexes returns anchored, capture-free RE2 patterns for standalone
+// JWTs and stateless GitHub App tokens (gh[pousr]_<digits>_<JWT>), both
+// unwrapped (0 wraps) and wrapped (1..2 CR/LF wraps total). Signature wrapping
+// only occurs before 16 signature chars so following log lines are never swallowed.
+func buildJWTRegexes() (jwt0Re, jwt12Re, jwtSplitRe, gh0Re, gh12Re, ghSplitRe *regexp.Regexp) {
+	c := base64URLChar
+	h0, p0, s0 := `eyJ`+c+`{10,}`, c+`{10,}`, c+`{16,}`
+	eyJ1 := `(?:e` + wrapSep + `yJ|ey` + wrapSep + `J)`
+	seg1 := c + `*` + wrapSep + c + `*`
+	seg2 := c + `*` + wrapSep + c + `+` + wrapSep + c + `*`
+	s1 := c + `{0,15}` + wrapSep + c + `+`
+
+	h1Intact, h2Intact := `eyJ`+seg1, `eyJ`+seg2
+	h1Split, h2Split := eyJ1+c+`{10,}`, eyJ1+seg1
+
+	jwt0 := h0 + `\.` + p0 + `\.` + s0
+	jwt1All := `(?:` + h0 + `\.(?:` + p0 + `\.` + s1 + `|` + seg1 + `\.` + s0 + `)|(?:` + h1Intact + `|` + h1Split + `)\.` + p0 + `\.` + s0 + `)`
+	jwt12Intact := `(?:` +
+		h0 + `\.(?:` + p0 + `\.` + s1 + `|` + seg1 + `\.(?:` + s0 + `|` + s1 + `)|` + seg2 + `\.` + s0 + `)|` +
+		h1Intact + `\.(?:` + p0 + `\.(?:` + s0 + `|` + s1 + `)|` + seg1 + `\.` + s0 + `)|` +
+		h2Intact + `\.` + p0 + `\.` + s0 + `)`
+	jwt12Split := `(?:` +
+		h1Split + `\.(?:` + p0 + `\.(?:` + s0 + `|` + s1 + `)|` + seg1 + `\.` + s0 + `)|` +
+		h2Split + `\.` + p0 + `\.` + s0 + `)`
+
+	ghPre0 := `gh[pousr]_[0-9]+_`
+	ghPre1 := `(?:(?:g` + wrapSep + `h[pousr]|gh` + wrapSep + `[pousr]|gh[pousr]` + wrapSep + `)_[0-9]+_|gh[pousr]_(?:` + wrapSep + `[0-9]+|[0-9]+` + wrapSep + `[0-9]*)_|gh[pousr]_[0-9]+_` + wrapSep + `)`
+
+	return regexp.MustCompile(`^` + jwt0),
+		regexp.MustCompile(`^` + jwt12Intact),
+		regexp.MustCompile(`^` + jwt12Split),
+		regexp.MustCompile(`^` + ghPre0 + jwt0),
+		regexp.MustCompile(`^` + ghPre0 + jwt12Intact),
+		regexp.MustCompile(`^(?:` + ghPre0 + jwt12Split + `|` + ghPre1 + `(?:` + jwt0 + `|` + jwt1All + `))`)
+}
+
+const pemWS = `[\t\n\v\f\r \p{Z}]*`
+
+func flexPEMWord(word string) string {
+	parts := make([]string, len(word))
+	for i := 0; i < len(word); i++ {
+		parts[i] = regexp.QuoteMeta(word[i : i+1])
+	}
+	return strings.Join(parts, pemWS)
+}
+
 var (
 	pctUnderscore = strings.NewReplacer("%5F", "_", "%5f", "_")
 
+	fixedRules = func() []fixedTokenRule {
+		gw43Pre1 := `(?:g` + wrapSep + `w[cd]_|gw` + wrapSep + `[cd]_|gw[cd]` + wrapSep + `_)`
+		gwhPre0, gwhPre1 := buildSplitLiteral(bearer.HetznerPrefix)
+		ghPre1 := `(?:g` + wrapSep + `h[pousr]_|gh` + wrapSep + `[pousr]_|gh[pousr]` + wrapSep + `_)`
+		patPre0, patPre1 := buildSplitLiteral("github_pat_")
+		cfPre0, cfPre1 := buildSplitLiterals([]string{"cfat_", "cfut_", "cfoat_", "cfk_"})
+		agePre0, agePre1 := buildSplitLiterals([]string{"AGE-SECRET-KEY-1", "AGE-SECRET-KEY-PQ-1"})
+
+		return []fixedTokenRule{
+			newFixedTokenRule("gw", 'g', 4, "", `gw[cd]_`, gw43Pre1, base64URLChar, bearer.BootstrapLength-len(bearer.BootstrapPrefix), -1, false),
+			newFixedTokenRule("gwh_", 'g', 4, bearer.HetznerPrefix, gwhPre0, gwhPre1, base64URLChar, bearer.HetznerLength-len(bearer.HetznerPrefix), -1, false),
+			newFixedTokenRule("gh", 'g', 4, "", `gh[pousr]_`, ghPre1, alnumChar, 36, 1, true),
+			newFixedTokenRule("github_pat_", 'g', 11, "github_pat_", patPre0, patPre1, patBodyChar, 80, -1, false),
+			newFixedTokenRule("cf", 'c', 6, "", cfPre0, cfPre1, alnumChar, 40, 1, false),
+			newFixedTokenRule("AGE-SECRET-KEY-", 'A', 19, "AGE-SECRET-KEY-", agePre0, agePre1, bech32Upper, 58, 0, false),
+		}
+	}()
+
+	jwtUnwrappedRe, jwtWrappedRe, jwtWrappedSplitRe, ghStatelessUnwrappedRe, ghStatelessWrappedRe, ghStatelessSplitRe = buildJWTRegexes()
+
 	// Shape-based detectors for additional credentials handled by the gateway:
 	//   - HTTP Authorization / Proxy-Authorization headers (including JSON, Go map,
-	//     and key=value forms) with Bearer, Basic, or token credentials.
+	//     and env/key=value forms such as HTTP_AUTHORIZATION=Bearer ...) with
+	//     Bearer, Basic, or token credentials.
 	//   - AWS access key IDs (AKIA/ASIA + 16 chars) paired with a following 40-char secret.
-	//   - URL userinfo credentials (scheme://user:pass@host, extending pass to the
-	//     last '@' in the authority before '/', whitespace, ',', or '=').
-	//
-	// Documented token shapes (handled by the line-wrap-aware scanners below so
-	// both ContainsSecret and Scrub catch accidental CR/LF wraps and %5F encoding):
-	//   - Gateway bearers: gwc_/gwd_ (43 base64url chars), gwh_ (60 base64url chars).
-	//   - GitHub tokens: gh[pousr]_ with a non-alphanumeric left boundary and either
-	//     stateless App installation form gh<kind>_<digits>_<JWT> or >=36 chars in
-	//     [A-Za-z0-9._-].
-	//   - GitHub fine-grained PATs: github_pat_ + >=80 chars ([A-Za-z0-9_]).
-	//   - Cloudflare prefixed credentials (developers.cloudflare.com/fundamentals/api/get-started/token-formats):
-	//     cfat_ (Account API Token), cfut_ (User API Token), cfk_ (Global API Key)
-	//     followed by 40 alphanumeric chars + checksum (>=40 alnum).
-	//   - age secret keys (X25519 / PQ hybrid): AGE-SECRET-KEY-[PQ-]1 + >=58 uppercase Bech32 chars.
-	//   - JWTs: three base64url segments beginning with JSON-object header "eyJ"
-	//     after a non-token left boundary (including a line break).
-	authHeaderPattern  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])authorization[ \t"'\\\]]*[:=][ \t"'\\\[]*(bearer|basic|token)[ \t]+([A-Za-z0-9._~+/=-]+)`)
+	//   - URL userinfo credentials (scheme://user:pass@host; commas/equals are
+	//     excluded from user and host parts while permitted in passwords).
+	authHeaderPattern  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])authorization[ \t"'\\\]]*[:=][ \t"'\\\[]*(bearer|basic|token)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	awsAccessKeyIDRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})(?:$|[^A-Za-z0-9])`)
 	awsSecretTokenRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9/+])([A-Za-z0-9/+][A-Za-z0-9/+=]{39})(?:$|[^A-Za-z0-9/+=])`)
-	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s?#\[\]{}<>"',=]*:)([^/\s?#\[\]{}<>"',=]+)(@(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]))`)
+	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s?#\[\]{}<>"',;=]*:)([^/\s?#\[\]{}<>"']+)(@(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]))`)
 
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
@@ -124,32 +210,53 @@ func applyReplacements(s string, reps []textReplacement) string {
 	return b.String()
 }
 
+func hasPctUnderscore(s string) bool {
+	return strings.Contains(s, "%5F") || strings.Contains(s, "%5f")
+}
+
+func normalizePctUnderscoreMapped(s string) (string, []int, []int) {
+	var b strings.Builder
+	b.Grow(len(s))
+	origStart := make([]int, 0, len(s))
+	origEnd := make([]int, 0, len(s))
+	for i := 0; i < len(s); {
+		if i+2 < len(s) && s[i] == '%' && s[i+1] == '5' && (s[i+2] == 'F' || s[i+2] == 'f') {
+			b.WriteByte('_')
+			origStart = append(origStart, i)
+			origEnd = append(origEnd, i+3)
+			i += 3
+			continue
+		}
+		b.WriteByte(s[i])
+		origStart = append(origStart, i)
+		origEnd = append(origEnd, i+1)
+		i++
+	}
+	return b.String(), origStart, origEnd
+}
+
+func applyMappedPass(raw string, find func(s string) []textReplacement) string {
+	if !hasPctUnderscore(raw) {
+		return applyReplacements(raw, find(raw))
+	}
+	norm, origStart, origEnd := normalizePctUnderscoreMapped(raw)
+	reps := find(norm)
+	for i := range reps {
+		reps[i].start = origStart[reps[i].start]
+		reps[i].end = origEnd[reps[i].end-1]
+	}
+	return applyReplacements(raw, reps)
+}
+
 func isASCIIAlnum(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
-}
-
-func isGHBodyChar(b byte) bool {
-	return isASCIIAlnum(b) || b == '.' || b == '_' || b == '-'
-}
-
-func isGithubPATChar(b byte) bool {
-	return isASCIIAlnum(b) || b == '_'
 }
 
 func isJWTChar(b byte) bool {
 	return isASCIIAlnum(b) || b == '_' || b == '-'
 }
 
-func isUpperBech32(b byte) bool {
-	if b >= '2' && b <= '9' || b == '0' {
-		return true
-	}
-	return b >= 'A' && b <= 'Z' && b != 'B' && b != 'I' && b != 'O'
-}
-
-// skipLineWrap advances past one accidental CR/LF line wrap with up to 8 bytes
-// of horizontal indentation.
-func skipLineWrap(s string, pos int) (int, bool) {
+func skipWrapAt(s string, pos int) (int, bool) {
 	if pos >= len(s) {
 		return pos, false
 	}
@@ -170,570 +277,285 @@ func skipLineWrap(s string, pos int) (int, bool) {
 	return pos, true
 }
 
-func matchUnderscore(s string, pos int) (int, bool) {
-	if pos < len(s) && s[pos] == '_' {
-		return pos + 1, true
-	}
-	if pos+2 < len(s) && s[pos] == '%' && s[pos+1] == '5' && (s[pos+2] == 'F' || s[pos+2] == 'f') {
-		return pos + 3, true
-	}
-	return pos, false
-}
-
-func matchWrappedLiteral(s string, pos int, lit string, allowWrap, pctUnderscore bool) (int, bool) {
-	for i := 0; i < len(lit); i++ {
-		if i > 0 && allowWrap {
-			if next, ok := skipLineWrap(s, pos); ok {
-				pos = next
+// sliceTokenCandidate returns the prefix of s[start:] that can participate in a
+// token with at most maxWraps CR/LF line wraps (and at most maxUnderscores '_'
+// bytes when maxUnderscores >= 0).
+func sliceTokenCandidate(s string, start, maxWraps, maxUnderscores int) string {
+	wraps, indent, underscores := 0, 0, 0
+	inIndent := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if c == '\r' || c == '\n' {
+			if wraps == maxWraps {
+				return s[start:i]
 			}
-		}
-		if pctUnderscore && lit[i] == '_' {
-			next, ok := matchUnderscore(s, pos)
-			if !ok {
-				return pos, false
+			wraps++
+			if c == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				i++
 			}
-			pos = next
+			inIndent, indent = true, 0
 			continue
 		}
-		if pos >= len(s) || s[pos] != lit[i] {
-			return pos, false
-		}
-		pos++
-	}
-	return pos, true
-}
-
-// scanFixedBody consumes at least minChars bytes matching pred (plus %5F/%5f
-// when pctUnderscore is true). When allowWrap is true, line wraps are crossed
-// while count < minChars; once minChars is reached, only contiguous same-line
-// characters are consumed so subsequent log lines are never swallowed.
-func scanFixedBody(s string, pos, minChars int, allowWrap, pctUnderscore bool, pred func(byte) bool) (int, int) {
-	if allowWrap {
-		if next, ok := skipLineWrap(s, pos); ok {
-			pos = next
-		}
-	}
-	count := 0
-	for pos < len(s) {
-		p := pos
-		if allowWrap && count < minChars {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		if pctUnderscore {
-			if next, ok := matchUnderscore(s, p); ok {
-				pos = next
-				count++
+		if c == ' ' || c == '\t' {
+			if inIndent && indent < 8 {
+				indent++
 				continue
 			}
+			return s[start:i]
 		}
-		if p < len(s) && pred(s[p]) {
-			pos = p + 1
-			count++
-			continue
-		}
-		break
-	}
-	return pos, count
-}
-
-func isJWTContTerm(s string, pos int) bool {
-	if pos >= len(s) {
-		return true
-	}
-	switch s[pos] {
-	case '\r', '\n', '"', '\'', '}', ']', ')', ',', ';', '&', '?', '#':
-		return true
-	default:
-		return false
-	}
-}
-
-func looksLikeBase64Chunk(chunk string) bool {
-	var hasUpper, hasLower, hasDigit, hasSym bool
-	for i := 0; i < len(chunk); i++ {
-		c := chunk[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			hasUpper = true
-		case c >= 'a' && c <= 'z':
-			hasLower = true
-		case c >= '0' && c <= '9':
-			hasDigit = true
-		case c == '_' || c == '-':
-			hasSym = true
-		}
-	}
-	if !hasUpper && !hasLower {
-		return false
-	}
-	if hasDigit {
-		return true
-	}
-	if hasUpper && hasLower {
-		if hasSym {
-			return true
-		}
-		// Reject Title-case English words like "Done", "Error", "Failed".
-		for i := 1; i < len(chunk); i++ {
-			if chunk[i] >= 'A' && chunk[i] <= 'Z' {
-				return true
+		if c == '_' && maxUnderscores >= 0 {
+			underscores++
+			if underscores > maxUnderscores {
+				return s[start:i]
 			}
+		}
+		inIndent = false
+	}
+	return s[start:]
+}
+
+func hasWrapWithin(s string, start, maxLen int) bool {
+	end := min(len(s), start+maxLen)
+	for i := start + 1; i < end; i++ {
+		if s[i] == '\n' || s[i] == '\r' {
+			return true
 		}
 	}
 	return false
 }
 
-func scanJWTAt(s string, pos int, allowWrap bool) (int, bool) {
-	p, ok := matchWrappedLiteral(s, pos, "eyJ", allowWrap, false)
-	if !ok {
-		return pos, false
+func stripWraps(s string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
 	}
-	seg1Len := 0
-	for p < len(s) {
-		q := p
-		if allowWrap {
-			if next, w := skipLineWrap(s, q); w {
-				q = next
-			}
-		}
-		if next, ok := matchUnderscore(s, q); ok {
-			p = next
-			seg1Len++
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if next, ok := skipWrapAt(s, i); ok {
+			i = next
 			continue
 		}
-		if q < len(s) && isJWTChar(s[q]) {
-			p = q + 1
-			seg1Len++
-			continue
-		}
-		break
+		b.WriteByte(s[i])
+		i++
 	}
-	if seg1Len < 10 {
-		return pos, false
-	}
-	if allowWrap {
-		if next, w := skipLineWrap(s, p); w {
-			p = next
-		}
-	}
-	if p >= len(s) || s[p] != '.' {
-		return pos, false
-	}
-	p++
+	return b.String()
+}
 
-	seg2Len := 0
-	for p < len(s) {
-		q := p
-		if allowWrap {
-			if next, w := skipLineWrap(s, q); w {
-				q = next
-			}
-		}
-		if next, ok := matchUnderscore(s, q); ok {
-			p = next
-			seg2Len++
-			continue
-		}
-		if q < len(s) && isJWTChar(s[q]) {
-			p = q + 1
-			seg2Len++
-			continue
-		}
-		break
+// matchTrimmedWrapped matches cand at offset 0 with re and trims the match to
+// the earliest wrap boundary where the body reaches r.minBody chars so
+// subsequent log lines are never swallowed.
+func matchTrimmedWrapped(cand string, r *fixedTokenRule, re *regexp.Regexp) (end, preEnd int, ok bool) {
+	m := re.FindStringIndex(cand)
+	if m == nil {
+		return 0, 0, false
 	}
-	if seg2Len < 10 {
-		return pos, false
+	preLoc := r.prefixRe.FindStringIndex(cand[:m[1]])
+	if preLoc == nil {
+		return 0, 0, false
 	}
-	if allowWrap {
-		if next, w := skipLineWrap(s, p); w {
-			p = next
+	prefixEnd := preLoc[1]
+	body := cand[prefixEnd:m[1]]
+	total := 0
+	for i := 0; i < len(body); {
+		segStart := i
+		for i < len(body) && body[i] != '\r' && body[i] != '\n' {
+			i++
+		}
+		total += i - segStart
+		if total >= r.minBody {
+			return prefixEnd + i, prefixEnd, true
+		}
+		if next, hasWrap := skipWrapAt(body, i); hasWrap {
+			i = next
+		} else {
+			break
 		}
 	}
-	if p >= len(s) || s[p] != '.' {
-		return pos, false
-	}
-	p++
+	return 0, 0, false
+}
 
-	if allowWrap {
-		if next, w := skipLineWrap(s, p); w {
-			p = next
+func findFixedSpans(s string, r *fixedTokenRule, allowWrap, splitPrefix, stopFirst bool) []textReplacement {
+	var reps []textReplacement
+	for pos := 0; pos < len(s); {
+		var idx, step int
+		if splitPrefix {
+			idx, step = strings.IndexByte(s[pos:], r.firstByte), 1
+		} else {
+			idx, step = strings.Index(s[pos:], r.hint), len(r.hint)
 		}
-	}
-	sigLen := 0
-	for p < len(s) {
-		if next, ok := matchUnderscore(s, p); ok {
-			p = next
-			sigLen++
+		if idx < 0 {
+			break
+		}
+		start := pos + idx
+		if (splitPrefix && !hasWrapWithin(s, start, r.maxPreLen)) ||
+			(r.hasLeftBound && start > 0 && isASCIIAlnum(s[start-1])) {
+			pos = start + step
 			continue
 		}
-		if isJWTChar(s[p]) {
-			p++
-			sigLen++
-			continue
-		}
-		break
-	}
-	if allowWrap {
-		for p < len(s) {
-			next, w := skipLineWrap(s, p)
-			if !w {
-				break
-			}
-			runStart := next
-			runEnd := runStart
-			runChars := 0
-			for runEnd < len(s) {
-				if u, ok := matchUnderscore(s, runEnd); ok {
-					runEnd = u
-					runChars++
+		if !splitPrefix {
+			if cand := sliceTokenCandidate(s, start, 0, r.maxUnderscores); len(cand) >= len(r.hint)+r.minBody {
+				if m := r.unwrapped.FindStringIndex(cand); m != nil {
+					prefix := r.fixedPrefix
+					if prefix == "" {
+						pre := r.prefixRe.FindStringIndex(cand[:m[1]])
+						prefix = cand[:pre[1]]
+					}
+					reps = append(reps, textReplacement{start: start, end: start + m[1], repl: prefix + "[REDACTED]"})
+					if stopFirst {
+						return reps
+					}
+					pos = start + m[1]
 					continue
 				}
-				if isJWTChar(s[runEnd]) {
-					runEnd++
-					runChars++
+			}
+		}
+		if allowWrap || splitPrefix {
+			cand := sliceTokenCandidate(s, start, 2, r.maxUnderscores)
+			if len(cand) >= r.minBody+4 && strings.ContainsAny(cand, "\r\n") {
+				re := r.wrappedBody
+				if splitPrefix {
+					re = r.wrappedPre
+				}
+				if end, preEnd, ok := matchTrimmedWrapped(cand, r, re); ok {
+					prefix := r.fixedPrefix
+					if prefix == "" {
+						prefix = stripWraps(cand[:preEnd])
+					}
+					reps = append(reps, textReplacement{start: start, end: start + end, repl: prefix + "[REDACTED]"})
+					if stopFirst {
+						return reps
+					}
+					pos = start + end
 					continue
 				}
-				break
-			}
-			if runChars == 0 {
-				break
-			}
-			run := s[runStart:runEnd]
-			switch {
-			case sigLen < 16:
-				p = runEnd
-				sigLen += runChars
-			case isJWTContTerm(s, runEnd) && (sigLen < 43 || looksLikeBase64Chunk(run)):
-				p = runEnd
-				sigLen += runChars
-			case runEnd < len(s) && (s[runEnd] == ' ' || s[runEnd] == '\t') && looksLikeBase64Chunk(run) && (sigLen < 43 || runChars >= 8):
-				p = runEnd
-				sigLen += runChars
-			default:
-				goto doneSig
 			}
 		}
-	}
-doneSig:
-	if sigLen < 16 {
-		return pos, false
-	}
-	return p, true
-}
-
-func findJWTSpans(s string, allowWrap bool) []textReplacement {
-	if !allowWrap && !strings.Contains(s, "eyJ") {
-		return nil
-	}
-	if strings.IndexByte(s, 'e') < 0 || strings.IndexByte(s, 'J') < 0 {
-		return nil
-	}
-	var reps []textReplacement
-	for i := 0; i < len(s); {
-		idx := strings.IndexByte(s[i:], 'e')
-		if idx < 0 {
-			break
-		}
-		start := i + idx
-		if start > 0 && isJWTChar(s[start-1]) {
-			i = start + 1
-			continue
-		}
-		if end, ok := scanJWTAt(s, start, allowWrap); ok {
-			reps = append(reps, textReplacement{start: start, end: end, repl: "[REDACTED]"})
-			i = end
-			continue
-		}
-		i = start + 1
+		pos = start + step
 	}
 	return reps
 }
 
-func scanGHAppJWTTail(s string, pos int, allowWrap bool) (int, bool) {
-	p := pos
-	if allowWrap {
-		if next, ok := skipLineWrap(s, p); ok {
-			p = next
-		}
+func validWrappedJWT(cand string) bool {
+	dot1 := strings.IndexByte(cand, '.')
+	if dot1 < 0 {
+		return false
 	}
-	digits := 0
-	for p < len(s) {
-		q := p
-		if allowWrap && digits > 0 {
-			if next, ok := skipLineWrap(s, q); ok {
-				q = next
-			}
-		}
-		if q < len(s) && s[q] >= '0' && s[q] <= '9' {
-			p = q + 1
-			digits++
-			continue
-		}
-		break
+	rest := cand[dot1+1:]
+	dot2 := strings.IndexByte(rest, '.')
+	if dot2 < 0 {
+		return false
 	}
-	if digits == 0 {
-		return pos, false
-	}
-	if allowWrap {
-		if next, ok := skipLineWrap(s, p); ok {
-			p = next
-		}
-	}
-	p, ok := matchUnderscore(s, p)
-	if !ok {
-		return pos, false
-	}
-	if allowWrap {
-		if next, ok := skipLineWrap(s, p); ok {
-			p = next
-		}
-	}
-	return scanJWTAt(s, p, allowWrap)
+	return len(stripWraps(cand[:dot1])) >= 13 &&
+		len(stripWraps(rest[:dot2])) >= 10 &&
+		len(stripWraps(rest[dot2+1:])) >= 16
 }
 
-func findGHTokenSpans(s string, allowWrap bool) []textReplacement {
-	if strings.IndexByte(s, 'g') < 0 {
+func extractGHKind(match string) byte {
+	seen := 0
+	for i := 0; i < len(match); i++ {
+		if c := match[i]; c >= 'a' && c <= 'z' {
+			seen++
+			if seen == 3 {
+				return c
+			}
+		}
+	}
+	return 's'
+}
+
+func findAnchoredJWTSpans(s string, stateless, allowWrap, splitPrefix, stopFirst bool) []textReplacement {
+	if strings.IndexByte(s, '.') < 0 || (splitPrefix && strings.IndexByte(s, 'J') < 0) {
 		return nil
 	}
 	var reps []textReplacement
-	for i := 0; i < len(s); {
-		idx := strings.IndexByte(s[i:], 'g')
-		if idx < 0 {
-			break
-		}
-		start := i + idx
-		if start > 0 && isASCIIAlnum(s[start-1]) {
-			i = start + 1
-			continue
-		}
-		p := start + 1
-		if allowWrap {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		if p >= len(s) || s[p] != 'h' {
-			i = start + 1
-			continue
-		}
-		p++
-		if allowWrap {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		if p >= len(s) {
-			break
-		}
-		kind := s[p]
-		if kind != 'p' && kind != 'o' && kind != 'u' && kind != 's' && kind != 'r' {
-			i = start + 1
-			continue
-		}
-		p++
-		if allowWrap {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		afterPrefix, ok := matchUnderscore(s, p)
-		if !ok {
-			i = start + 1
-			continue
-		}
-
-		// Stateless GitHub App installation tokens: gh<kind>_<APPID>_<JWT>.
-		if end, matched := scanGHAppJWTTail(s, afterPrefix, allowWrap); matched {
-			reps = append(reps, textReplacement{
-				start: start,
-				end:   end,
-				repl:  "gh" + string(kind) + "_[REDACTED]",
-			})
-			i = end
-			continue
-		}
-
-		end, count := scanFixedBody(s, afterPrefix, 36, allowWrap, true, isGHBodyChar)
-		for end > afterPrefix && s[end-1] == '.' {
-			end--
-			count--
-		}
-		if count >= 36 {
-			reps = append(reps, textReplacement{
-				start: start,
-				end:   end,
-				repl:  "gh" + string(kind) + "_[REDACTED]",
-			})
-			i = end
-			continue
-		}
-		i = start + 1
+	minLen := 41
+	if stateless {
+		minLen = 47
 	}
-	return reps
-}
-
-func findGithubPATSpans(s string, allowWrap bool) []textReplacement {
-	if !allowWrap && !strings.Contains(s, "github") {
-		return nil
-	}
-	if strings.IndexByte(s, 'g') < 0 {
-		return nil
-	}
-	var reps []textReplacement
-	for i := 0; i < len(s); {
-		idx := strings.IndexByte(s[i:], 'g')
-		if idx < 0 {
-			break
-		}
-		start := i + idx
-		afterPrefix, ok := matchWrappedLiteral(s, start, "github_pat_", allowWrap, true)
-		if !ok {
-			i = start + 1
-			continue
-		}
-		end, count := scanFixedBody(s, afterPrefix, 80, allowWrap, true, isGithubPATChar)
-		if count >= 80 {
-			reps = append(reps, textReplacement{
-				start: start,
-				end:   end,
-				repl:  "github_pat_[REDACTED]",
-			})
-			i = end
-			continue
-		}
-		i = start + 1
-	}
-	return reps
-}
-
-func findCloudflareSpans(s string, allowWrap bool) []textReplacement {
-	if !allowWrap && !strings.Contains(s, "cf") {
-		return nil
-	}
-	if strings.IndexByte(s, 'c') < 0 {
-		return nil
-	}
-	var reps []textReplacement
-	for i := 0; i < len(s); {
-		idx := strings.IndexByte(s[i:], 'c')
-		if idx < 0 {
-			break
-		}
-		start := i + idx
-		p := start + 1
-		if allowWrap {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		if p >= len(s) || s[p] != 'f' {
-			i = start + 1
-			continue
-		}
-		p++
-		if allowWrap {
-			if next, ok := skipLineWrap(s, p); ok {
-				p = next
-			}
-		}
-		var prefix string
-		var afterKind int
+	for pos := 0; pos < len(s); {
+		var idx, step int
 		switch {
-		case p < len(s) && s[p] == 'k':
-			prefix = "cfk_"
-			afterKind = p + 1
-		case p < len(s) && (s[p] == 'a' || s[p] == 'u'):
-			mid := s[p]
-			q := p + 1
-			if allowWrap {
-				if next, ok := skipLineWrap(s, q); ok {
-					q = next
-				}
-			}
-			if q < len(s) && s[q] == 't' {
-				prefix = "cf" + string(mid) + "t_"
-				afterKind = q + 1
-			}
+		case splitPrefix && stateless:
+			idx, step = strings.IndexByte(s[pos:], 'g'), 1
+		case splitPrefix:
+			idx, step = strings.IndexByte(s[pos:], 'e'), 1
+		case stateless:
+			idx, step = strings.Index(s[pos:], "gh"), 2
+		default:
+			idx, step = strings.Index(s[pos:], "eyJ"), 3
 		}
-		if prefix == "" {
-			i = start + 1
-			continue
-		}
-		if allowWrap {
-			if next, ok := skipLineWrap(s, afterKind); ok {
-				afterKind = next
-			}
-		}
-		afterPrefix, ok := matchUnderscore(s, afterKind)
-		if !ok {
-			i = start + 1
-			continue
-		}
-		end, count := scanFixedBody(s, afterPrefix, 40, allowWrap, false, isASCIIAlnum)
-		if count >= 40 {
-			reps = append(reps, textReplacement{
-				start: start,
-				end:   end,
-				repl:  prefix + "[REDACTED]",
-			})
-			i = end
-			continue
-		}
-		i = start + 1
-	}
-	return reps
-}
-
-func findAgeKeySpans(s string, allowWrap bool) []textReplacement {
-	if !allowWrap && !strings.Contains(s, "AGE-SECRET-KEY-") {
-		return nil
-	}
-	if strings.IndexByte(s, 'A') < 0 {
-		return nil
-	}
-	var reps []textReplacement
-	for i := 0; i < len(s); {
-		idx := strings.IndexByte(s[i:], 'A')
 		if idx < 0 {
 			break
 		}
-		start := i + idx
-		p, ok := matchWrappedLiteral(s, start, "AGE-SECRET-KEY-", allowWrap, false)
-		if !ok {
-			i = start + 1
+		start := pos + idx
+		if start > 0 && ((stateless && isASCIIAlnum(s[start-1])) || (!stateless && isJWTChar(s[start-1]))) {
+			pos = start + step
 			continue
 		}
-		if allowWrap {
-			if next, w := skipLineWrap(s, p); w {
-				p = next
-			}
+		if splitPrefix && !stateless && !hasWrapWithin(s, start, 3) {
+			pos = start + 1
+			continue
 		}
-		if pqEnd, ok := matchWrappedLiteral(s, p, "PQ-", allowWrap, false); ok {
-			p = pqEnd
-			if allowWrap {
-				if next, w := skipLineWrap(s, p); w {
-					p = next
+		if !splitPrefix {
+			if cand0 := sliceTokenCandidate(s, start, 0, -1); len(cand0) >= minLen && strings.IndexByte(cand0, '.') >= 13 {
+				re := jwtUnwrappedRe
+				if stateless {
+					re = ghStatelessUnwrappedRe
+				}
+				if m := re.FindStringIndex(cand0); m != nil {
+					repl := "[REDACTED]"
+					if stateless {
+						repl = "gh" + string(s[start+2]) + "_[REDACTED]"
+					}
+					reps = append(reps, textReplacement{start: start, end: start + m[1], repl: repl})
+					if stopFirst {
+						return reps
+					}
+					pos = start + m[1]
+					continue
 				}
 			}
 		}
-		if p >= len(s) || s[p] != '1' {
-			i = start + 1
-			continue
+		if allowWrap || splitPrefix {
+			cand := sliceTokenCandidate(s, start, 2, -1)
+			dot := strings.IndexByte(cand, '.')
+			if len(cand) >= minLen+1 && dot >= 0 && strings.ContainsAny(cand, "\r\n") &&
+				(!splitPrefix || !stateless || strings.ContainsAny(cand[:dot], "\r\n")) {
+				re := jwtWrappedRe
+				switch {
+				case stateless && splitPrefix:
+					re = ghStatelessSplitRe
+				case stateless:
+					re = ghStatelessWrappedRe
+				case splitPrefix:
+					re = jwtWrappedSplitRe
+				}
+				if m := re.FindStringIndex(cand); m != nil {
+					matched := cand[:m[1]]
+					jwtPart := matched
+					if stateless {
+						if j := strings.IndexByte(matched, 'e'); j >= 0 {
+							jwtPart = matched[j:]
+						} else {
+							jwtPart = ""
+						}
+					}
+					if validWrappedJWT(jwtPart) {
+						repl := "[REDACTED]"
+						if stateless {
+							repl = "gh" + string(extractGHKind(matched)) + "_[REDACTED]"
+						}
+						reps = append(reps, textReplacement{start: start, end: start + m[1], repl: repl})
+						if stopFirst {
+							return reps
+						}
+						pos = start + m[1]
+						continue
+					}
+				}
+			}
 		}
-		p++
-		end, count := scanFixedBody(s, p, 58, allowWrap, false, isUpperBech32)
-		if count >= 58 {
-			reps = append(reps, textReplacement{
-				start: start,
-				end:   end,
-				repl:  "AGE-SECRET-KEY-[REDACTED]",
-			})
-			i = end
-			continue
-		}
-		i = start + 1
+		pos = start + step
 	}
 	return reps
 }
@@ -791,31 +613,31 @@ func looksLikeAWSSecret(tok string) bool {
 // findAWSSecretSpans returns byte [start, end] spans of 40-char AWS secret
 // access keys appearing within awsSecretPairWindow bytes after an AKIA/ASIA
 // access key ID.
-func findAWSSecretSpans(s string) [][2]int {
+func findAWSSecretSpans(s string) []textReplacement {
 	if !strings.Contains(s, "AKIA") && !strings.Contains(s, "ASIA") {
 		return nil
 	}
-	var spans [][2]int
-	pos := 0
-	for pos < len(s) {
+	var reps []textReplacement
+	for pos := 0; pos < len(s); {
 		m := awsAccessKeyIDRe.FindStringSubmatchIndex(s[pos:])
 		if m == nil {
 			break
 		}
-		keyEnd := pos + m[3]
-		winEnd := min(len(s), keyEnd+awsSecretPairWindow)
-		window := s[keyEnd:winEnd]
-		wpos := 0
-		for wpos < len(window) {
+		keyStart, keyEnd := pos+m[2], pos+m[3]
+		if keyStart > 0 && isASCIIAlnum(s[keyStart-1]) {
+			pos = keyStart + 1
+			continue
+		}
+		window := s[keyEnd:min(len(s), keyEnd+awsSecretPairWindow)]
+		for wpos := 0; wpos < len(window); {
 			sm := awsSecretTokenRe.FindStringSubmatchIndex(window[wpos:])
 			if sm == nil {
 				break
 			}
-			secStart := keyEnd + wpos + sm[2]
-			secEnd := keyEnd + wpos + sm[3]
+			secStart, secEnd := keyEnd+wpos+sm[2], keyEnd+wpos+sm[3]
 			if looksLikeAWSSecret(s[secStart:secEnd]) {
-				if len(spans) == 0 || secStart >= spans[len(spans)-1][1] {
-					spans = append(spans, [2]int{secStart, secEnd})
+				if len(reps) == 0 || secStart >= reps[len(reps)-1].end {
+					reps = append(reps, textReplacement{start: secStart, end: secEnd, repl: "[REDACTED]"})
 				}
 				break
 			}
@@ -823,24 +645,7 @@ func findAWSSecretSpans(s string) [][2]int {
 		}
 		pos = keyEnd
 	}
-	return spans
-}
-
-func scrubAWSSecrets(s string) string {
-	spans := findAWSSecretSpans(s)
-	if len(spans) == 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	prev := 0
-	for _, sp := range spans {
-		b.WriteString(s[prev:sp[0]])
-		b.WriteString("[REDACTED]")
-		prev = sp[1]
-	}
-	b.WriteString(s[prev:])
-	return b.String()
+	return reps
 }
 
 func isValidBasicCredential(cred string) bool {
@@ -887,92 +692,99 @@ func findAuthHeaderSpans(s string) []textReplacement {
 	if !hasASCIIFold(s, "authorization") || !strings.ContainsAny(s, ":=") {
 		return nil
 	}
-	matches := authHeaderPattern.FindAllStringSubmatchIndex(s, -1)
-	if len(matches) == 0 {
-		return nil
-	}
 	var reps []textReplacement
-	for _, m := range matches {
-		scheme := s[m[2]:m[3]]
-		credStart, credEnd := m[4], m[5]
-		if looksLikeAuthCredential(scheme, s[credStart:credEnd]) {
-			reps = append(reps, textReplacement{start: credStart, end: credEnd, repl: "[REDACTED]"})
+	for _, m := range authHeaderPattern.FindAllStringSubmatchIndex(s, -1) {
+		if looksLikeAuthCredential(s[m[2]:m[3]], s[m[4]:m[5]]) {
+			reps = append(reps, textReplacement{start: m[4], end: m[5], repl: "[REDACTED]"})
 		}
 	}
 	return reps
 }
 
-func containsAuthHeader(s string) bool {
-	return len(findAuthHeaderSpans(s)) > 0
+// isPortDelimitedPass reports whether pass starts like a URL port immediately
+// followed by a record separator (e.g. "8080,owner=bob" in
+// "url=https://example.com:8080,owner=bob@example.com").
+func isPortDelimitedPass(pass string) bool {
+	i := 0
+	for i < len(pass) && i < 5 && pass[i] >= '0' && pass[i] <= '9' {
+		i++
+	}
+	return i > 0 && i < len(pass) && (pass[i] == ',' || pass[i] == ';')
 }
 
-func containsURLUserinfo(s string) bool {
-	return strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") && urlUserinfoPattern.MatchString(s)
+func findURLUserinfoSpans(s string) []textReplacement {
+	if strings.IndexByte(s, '@') < 0 || !strings.Contains(s, "://") {
+		return nil
+	}
+	var reps []textReplacement
+	for _, m := range urlUserinfoPattern.FindAllStringSubmatchIndex(s, -1) {
+		if !isPortDelimitedPass(s[m[4]:m[5]]) {
+			reps = append(reps, textReplacement{start: m[4], end: m[5], repl: "[REDACTED]"})
+		}
+	}
+	return reps
 }
 
 func containsTokenShape(s string, allowWrap bool) bool {
 	if findPrivateKeyStartIn(s) >= 0 {
 		return true
 	}
-	if strings.IndexByte(s, 'g') >= 0 {
-		if bearer.Contains([]byte(s)) {
+	for i := range fixedRules {
+		r := &fixedRules[i]
+		if len(findFixedSpans(s, r, allowWrap, false, true)) > 0 {
 			return true
 		}
-		for _, f := range gateway {
-			if f.wrapped.MatchString(s) {
+		if allowWrap && len(findFixedSpans(s, r, true, true, true)) > 0 {
+			return true
+		}
+	}
+	if strings.IndexByte(s, '.') >= 0 {
+		for _, stateless := range []bool{true, false} {
+			if len(findAnchoredJWTSpans(s, stateless, allowWrap, false, true)) > 0 {
+				return true
+			}
+			if allowWrap && len(findAnchoredJWTSpans(s, stateless, true, true, true)) > 0 {
 				return true
 			}
 		}
-		if len(findGHTokenSpans(s, allowWrap)) > 0 || len(findGithubPATSpans(s, allowWrap)) > 0 {
-			return true
-		}
-	}
-	if strings.IndexByte(s, 'e') >= 0 && len(findJWTSpans(s, allowWrap)) > 0 {
-		return true
-	}
-	if strings.IndexByte(s, 'c') >= 0 && len(findCloudflareSpans(s, allowWrap)) > 0 {
-		return true
-	}
-	if strings.IndexByte(s, 'A') >= 0 && len(findAgeKeySpans(s, allowWrap)) > 0 {
-		return true
 	}
 	return false
 }
 
-func containsStructuredSecret(s string) bool {
-	return containsAuthHeader(s) || containsURLUserinfo(s) || len(findAWSSecretSpans(s)) > 0
-}
-
 // ContainsSecret reports whether s (or its accidental-leak projections)
 // contains a gateway bearer, a third-party credential matching a documented
-// token shape, a JWT, an Authorization Bearer/Basic header, an AWS access key
-// paired with a 40-char secret, a URL with userinfo credentials, or a PEM
+// token shape, a JWT, an Authorization Bearer/Basic/token header, an AWS access
+// key paired with a 40-char secret, a URL with userinfo credentials, or a PEM
 // private-key header.
 //
-// Only accidental-leak projections (CR/LF line wraps with optional indentation,
-// and %5F/%5f URL-encoded underscores) are checked. Deliberate-obfuscation
-// projections (zero-width runes, NUL/control bytes, ANSI escapes) are
-// intentionally omitted: an agent that wants to plant a secret in logs can
-// always encode it (hex, base64, reversal, etc.), so chasing obfuscation adds
-// complexity without security value.
+// Only accidental-leak projections (up to two CR/LF line wraps with optional
+// indentation, and %5F/%5f URL-encoded underscores) are checked.
+// Deliberate-obfuscation projections (zero-width runes, NUL/control bytes, ANSI
+// escapes) are intentionally omitted.
 func ContainsSecret(s string) bool {
 	if s == "" {
 		return false
 	}
 	allowWrap := strings.ContainsAny(s, "\r\n")
-	if containsTokenShape(s, allowWrap) || containsStructuredSecret(s) {
+	check := func(v string) bool {
+		return containsTokenShape(v, allowWrap) ||
+			len(findAuthHeaderSpans(v)) > 0 ||
+			len(findURLUserinfoSpans(v)) > 0 ||
+			len(findAWSSecretSpans(v)) > 0
+	}
+	if check(s) {
 		return true
 	}
-	if strings.Contains(s, "%5F") || strings.Contains(s, "%5f") {
-		normalized := pctUnderscore.Replace(s)
-		if containsTokenShape(normalized, allowWrap) || containsStructuredSecret(normalized) {
-			return true
-		}
+	if hasPctUnderscore(s) {
+		return check(pctUnderscore.Replace(s))
 	}
 	return false
 }
 
 func findPrivateKeyStartIn(p string) int {
+	if strings.IndexByte(p, 'P') < 0 || strings.IndexByte(p, '-') < 0 {
+		return -1
+	}
 	m := pemAnchorPattern.FindStringIndex(p)
 	if m == nil {
 		return -1
@@ -991,12 +803,6 @@ func findPrivateKeyStartIn(p string) int {
 // FindPrivateKeyStart returns the starting byte offset in s of the first
 // private-key PEM header (or bare "PRIVATE KEY-----" anchor) across s and its
 // control/format/escape-stripped projections, or -1 if none is present.
-//
-// In each projection, detection anchors on the first occurrence of
-// "PRIVATE KEY" immediately followed by "-----" without imposing a label
-// grammar. Redaction begins at the nearest preceding "-----BEGIN" when no
-// "-----" boundary intervenes between that opener and the anchor, or at the
-// "PRIVATE KEY" anchor itself otherwise.
 func FindPrivateKeyStart(s string) int {
 	if s == "" {
 		return -1
@@ -1041,28 +847,33 @@ func RedactPrivateKey(s string) string {
 
 func Scrub(raw string) string {
 	raw = RedactPrivateKey(raw)
-	if strings.IndexByte(raw, '@') >= 0 && strings.Contains(raw, "://") {
-		raw = urlUserinfoPattern.ReplaceAllString(raw, "${1}[REDACTED]${3}")
-	}
+	raw = applyReplacements(raw, findURLUserinfoSpans(raw))
 	allowWrap := strings.ContainsAny(raw, "\r\n")
-	if strings.IndexByte(raw, 'g') >= 0 {
-		for _, f := range gateway {
-			raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
+
+	// Scrub stateless GitHub App tokens (gh[pousr]_<digits>_<JWT>) before
+	// standalone JWTs so the gh<kind>_ prefix is preserved.
+	if strings.IndexByte(raw, '.') >= 0 {
+		raw = applyMappedPass(raw, func(s string) []textReplacement { return findAnchoredJWTSpans(s, true, allowWrap, false, false) })
+		if allowWrap {
+			raw = applyMappedPass(raw, func(s string) []textReplacement { return findAnchoredJWTSpans(s, true, true, true, false) })
 		}
-		raw = applyReplacements(raw, findGHTokenSpans(raw, allowWrap))
-		raw = applyReplacements(raw, findGithubPATSpans(raw, allowWrap))
 	}
-	if strings.IndexByte(raw, 'c') >= 0 {
-		raw = applyReplacements(raw, findCloudflareSpans(raw, allowWrap))
+	for i := range fixedRules {
+		r := &fixedRules[i]
+		raw = applyMappedPass(raw, func(s string) []textReplacement { return findFixedSpans(s, r, allowWrap, false, false) })
+		if allowWrap {
+			raw = applyMappedPass(raw, func(s string) []textReplacement { return findFixedSpans(s, r, true, true, false) })
+		}
 	}
-	if strings.IndexByte(raw, 'A') >= 0 {
-		raw = applyReplacements(raw, findAgeKeySpans(raw, allowWrap))
+	if strings.IndexByte(raw, '.') >= 0 {
+		raw = applyMappedPass(raw, func(s string) []textReplacement { return findAnchoredJWTSpans(s, false, allowWrap, false, false) })
+		if allowWrap {
+			raw = applyMappedPass(raw, func(s string) []textReplacement { return findAnchoredJWTSpans(s, false, true, true, false) })
+		}
 	}
-	if strings.IndexByte(raw, 'e') >= 0 {
-		raw = applyReplacements(raw, findJWTSpans(raw, allowWrap))
-	}
+
 	raw = applyReplacements(raw, findAuthHeaderSpans(raw))
-	raw = scrubAWSSecrets(raw)
+	raw = applyReplacements(raw, findAWSSecretSpans(raw))
 	if strings.Contains(raw, "e2e-") {
 		raw = fixture.ReplaceAllString(raw, "[REDACTED]")
 	}
@@ -1087,6 +898,17 @@ func IsObfuscatingRune(s string, i int, r rune, width int) bool {
 // IsObfuscatingRune.
 func HasObfuscatingRunes(s string) bool {
 	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if (b >= 0x20 && b < 0x7f) || b == '\n' || b == '\t' {
+				i++
+				continue
+			}
+			if b == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			return true
+		}
 		r, width := utf8.DecodeRuneInString(s[i:])
 		if IsObfuscatingRune(s, i, r, width) {
 			return true
