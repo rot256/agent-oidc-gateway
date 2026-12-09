@@ -2802,3 +2802,98 @@ func TestUILoginDeletesOtherSessionsWithDifferentGroups(t *testing.T) {
 		t.Fatal("another user's session was disrupted by Alice's re-login")
 	}
 }
+
+type deadlineCaptureAuth struct {
+	issuer        string
+	startDeadline time.Time
+	startOK       bool
+	cbDeadline    time.Time
+	cbOK          bool
+}
+
+func (a *deadlineCaptureAuth) Issuer() string { return a.issuer }
+
+func (a *deadlineCaptureAuth) LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
+	a.startDeadline, a.startOK = ctx.Deadline()
+	return a.issuer + "/authorize?state=" + url.QueryEscape(state), nil
+}
+
+func (a *deadlineCaptureAuth) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error) {
+	a.cbDeadline, a.cbOK = ctx.Deadline()
+	return idp.User{Sub: "approver-1", Username: "approver-1"}, nil
+}
+
+func TestLoginHandlersEnforceSharedAuthDeadline(t *testing.T) {
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, testStatusConfig(), time.Now()), auditlog.New(&bytes.Buffer{}, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	auth := &deadlineCaptureAuth{issuer: "https://idp.example.com"}
+	h := NewHandler(svc, auth, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
+
+	// GET /login -> obtain login CSRF cookie & token.
+	getLogin := httptest.NewRequest(http.MethodGet, "https://ui.example.com/login", nil)
+	wGet := httptest.NewRecorder()
+	h.ServeHTTP(wGet, getLogin)
+	if wGet.Code != http.StatusOK {
+		t.Fatalf("GET /login = %d", wGet.Code)
+	}
+	var csrfCookie *http.Cookie
+	for _, c := range wGet.Result().Cookies() {
+		if c.Name == loginCSRFCookieName {
+			csrfCookie = c
+		}
+	}
+	if csrfCookie == nil {
+		t.Fatal("missing login CSRF cookie")
+	}
+
+	// POST /login -> LoginAuthorizeURL must receive a deadline <= LoginAuthTimeout (< 30s WriteTimeout).
+	beforeStart := time.Now()
+	postLogin := httptest.NewRequest(http.MethodPost, "https://ui.example.com/login",
+		strings.NewReader(url.Values{"csrf_token": {csrfCookie.Value}}.Encode()))
+	postLogin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postLogin.Header.Set("Origin", "https://ui.example.com")
+	postLogin.AddCookie(csrfCookie)
+	wPost := httptest.NewRecorder()
+	h.ServeHTTP(wPost, postLogin)
+	if wPost.Code != http.StatusSeeOther {
+		t.Fatalf("POST /login = %d: %s", wPost.Code, wPost.Body.String())
+	}
+	if !auth.startOK {
+		t.Fatal("LoginAuthorizeURL context had no deadline")
+	}
+	if rem := auth.startDeadline.Sub(beforeStart); rem <= 0 || rem > LoginAuthTimeout+time.Second {
+		t.Fatalf("LoginAuthorizeURL deadline offset = %v, want (0, %v]", rem, LoginAuthTimeout)
+	}
+
+	var txCookie *http.Cookie
+	for _, c := range wPost.Result().Cookies() {
+		if c.Name == loginTxCookieName {
+			txCookie = c
+		}
+	}
+	loc, err := url.Parse(wPost.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := loc.Query().Get("state")
+
+	// GET /login/callback -> ExchangeAndVerifyUser must receive one shared deadline <= LoginAuthTimeout (< 30s WriteTimeout).
+	beforeCB := time.Now()
+	cbReq := httptest.NewRequest(http.MethodGet, "https://ui.example.com/login/callback?code=ok&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(txCookie)
+	wCB := httptest.NewRecorder()
+	h.ServeHTTP(wCB, cbReq)
+	if wCB.Code != http.StatusSeeOther {
+		t.Fatalf("GET /login/callback = %d: %s", wCB.Code, wCB.Body.String())
+	}
+	if !auth.cbOK {
+		t.Fatal("ExchangeAndVerifyUser context had no deadline")
+	}
+	if rem := auth.cbDeadline.Sub(beforeCB); rem <= 0 || rem > LoginAuthTimeout+time.Second {
+		t.Fatalf("ExchangeAndVerifyUser deadline offset = %v, want (0, %v]", rem, LoginAuthTimeout)
+	}
+}

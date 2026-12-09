@@ -748,6 +748,141 @@ func TestDiscoveryErrorsUseFixedCategories(t *testing.T) {
 	}
 }
 
+func TestDiscoverCoalescesConcurrentFetchesWithoutCaching(t *testing.T) {
+	var hits atomic.Int32
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != discoveryWellKnownPath {
+			http.NotFound(w, r)
+			return
+		}
+		n := hits.Add(1)
+		if n == 1 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		_ = json.NewEncoder(w).Encode(DiscoveryMetadata{
+			Issuer:                        srv.URL,
+			AuthorizationEndpoint:         srv.URL + "/authorize",
+			TokenEndpoint:                 srv.URL + "/token",
+			JWKSURI:                       srv.URL + "/jwks",
+			CodeChallengeMethodsSupported: []string{"S256"},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(Config{
+		Issuer:     srv.URL,
+		ClientID:   "gw-ui",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 8
+	errs := make(chan error, workers)
+	// Start the first caller and wait until its HTTP request is in flight.
+	go func() {
+		errs <- c.CheckCapabilities(context.Background())
+	}()
+	<-firstEntered
+
+	// Start the remaining concurrent callers while the first fetch is still in flight.
+	var joined sync.WaitGroup
+	for i := 1; i < workers; i++ {
+		joined.Add(1)
+		go func() {
+			joined.Done()
+			errs <- c.CheckCapabilities(context.Background())
+		}()
+	}
+	joined.Wait()
+	// Give the newly spawned goroutines a moment to enter discover() before releasing.
+	time.Sleep(25 * time.Millisecond)
+	close(releaseFirst)
+
+	for i := 0; i < workers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent CheckCapabilities[%d]: %v", i, err)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("concurrent discovery hits = %d, want 1", got)
+	}
+
+	// A subsequent call after the flight completes must fetch fresh metadata (no caching).
+	if err := c.CheckCapabilities(context.Background()); err != nil {
+		t.Fatalf("second sequential CheckCapabilities: %v", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("total discovery hits after second call = %d, want 2", got)
+	}
+}
+
+func TestExchangeAndVerifyUserSharesSingleDeadline(t *testing.T) {
+	f := newFakeOIDC(t)
+	perHopDelay := 120 * time.Millisecond
+	var delayEnabled atomic.Bool
+	httpClient := f.srv.Client()
+	// Each individual hop (120ms) fits within 250ms, but all three hops (360ms)
+	// exceed the shared 250ms deadline.
+	httpClient.Timeout = 250 * time.Millisecond
+
+	slowTransport := httpClient.Transport
+	httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if delayEnabled.Load() {
+			select {
+			case <-time.After(perHopDelay):
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		}
+		return slowTransport.RoundTrip(req)
+	})
+
+	c, err := NewClient(Config{
+		Issuer:     f.srv.URL,
+		ClientID:   "gw-ui",
+		HTTPClient: httpClient,
+		Now:        f.nowFunc(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier, challenge, err := GeneratePKCE()
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirectURI := "https://ui.example.com/login/callback"
+	authURL, err := c.LoginAuthorizeURL(context.Background(), redirectURI, "state-1", "nonce-1", challenge)
+	if err != nil {
+		t.Fatalf("LoginAuthorizeURL: %v", err)
+	}
+	f.registerCode("good-code", authURL)
+	idTok := f.signIDToken(t, map[string]any{
+		"iss":   f.srv.URL,
+		"sub":   "user-1",
+		"aud":   "gw-ui",
+		"nonce": "nonce-1",
+		"iat":   f.now.Unix(),
+		"exp":   f.now.Add(10 * time.Minute).Unix(),
+	})
+	f.mu.Lock()
+	f.nextIDToken = idTok
+	f.mu.Unlock()
+
+	delayEnabled.Store(true)
+	_, err = c.ExchangeAndVerifyUser(context.Background(), "good-code", redirectURI, verifier, "nonce-1")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ExchangeAndVerifyUser across 3 slow hops = %v, want context.DeadlineExceeded", err)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

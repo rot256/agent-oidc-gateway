@@ -48,6 +48,11 @@ const (
 	maxConsumedLoginStates = 1024
 	maxUISessions          = 256
 	maxSessionsPerSubject  = 32
+
+	// LoginAuthTimeout bounds the combined OIDC round-trips during login start
+	// or callback below the UI server's 30s WriteTimeout so a slow IdP still
+	// produces an error page instead of a dropped connection.
+	LoginAuthTimeout = 20 * time.Second
 )
 
 var errSessionCapacity = errors.New("statuspage: session store at capacity")
@@ -913,7 +918,9 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	authURL, err := h.auth.LoginAuthorizeURL(r.Context(), redirectURI, state, nonce, challenge)
+	authCtx, cancel := context.WithTimeout(r.Context(), LoginAuthTimeout)
+	defer cancel()
+	authURL, err := h.auth.LoginAuthorizeURL(authCtx, redirectURI, state, nonce, challenge)
 	if err != nil {
 		if h.log != nil {
 			h.log.Warn("ui_login_start_failed", "code", "discovery_failed")
@@ -1003,7 +1010,9 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.RedirectURI, pl.CodeVerifier.Reveal(), pl.Nonce)
+	authCtx, cancel := context.WithTimeout(r.Context(), LoginAuthTimeout)
+	defer cancel()
+	user, err := h.auth.ExchangeAndVerifyUser(authCtx, q.Get("code"), pl.RedirectURI, pl.CodeVerifier.Reveal(), pl.Nonce)
 	if err != nil {
 		if h.log != nil {
 			h.log.Warn("ui_login_failed", "code", "exchange_failed")

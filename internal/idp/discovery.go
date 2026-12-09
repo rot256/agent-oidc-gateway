@@ -117,10 +117,21 @@ type DiscoveryMetadata struct {
 	ScopesSupported               []string `json:"scopes_supported"`
 }
 
+type discoveryFlight struct {
+	done    chan struct{}
+	meta    DiscoveryMetadata
+	err     error
+	cancel  context.CancelFunc
+	waiters int
+}
+
 type discoverer struct {
 	issuer       string
 	discoveryURL string
 	httpClient   *http.Client
+
+	mu       sync.Mutex
+	inFlight *discoveryFlight
 }
 
 func newDiscoverer(issuer string, httpClient *http.Client) (*discoverer, error) {
@@ -163,6 +174,56 @@ func (d *discoverer) validateEndpointURL(name, raw string) error {
 }
 
 func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
+	if err := ctx.Err(); err != nil {
+		return DiscoveryMetadata{}, fmt.Errorf("%w: request error: %w", ErrDiscoveryFailed, err)
+	}
+
+	d.mu.Lock()
+	flight := d.inFlight
+	if flight == nil {
+		flightCtx, cancel := context.WithCancel(context.Background())
+		flight = &discoveryFlight{
+			done:    make(chan struct{}),
+			cancel:  cancel,
+			waiters: 1,
+		}
+		d.inFlight = flight
+		d.mu.Unlock()
+
+		go func() {
+			meta, err := d.fetch(flightCtx)
+			d.mu.Lock()
+			flight.meta, flight.err = meta, err
+			if d.inFlight == flight {
+				d.inFlight = nil
+			}
+			d.mu.Unlock()
+			cancel()
+			close(flight.done)
+		}()
+	} else {
+		flight.waiters++
+		d.mu.Unlock()
+	}
+
+	select {
+	case <-flight.done:
+		return flight.meta, flight.err
+	case <-ctx.Done():
+		d.mu.Lock()
+		flight.waiters--
+		if flight.waiters == 0 {
+			if d.inFlight == flight {
+				d.inFlight = nil
+			}
+			flight.cancel()
+		}
+		d.mu.Unlock()
+		return DiscoveryMetadata{}, fmt.Errorf("%w: request error: %w", ErrDiscoveryFailed, ctx.Err())
+	}
+}
+
+func (d *discoverer) fetch(ctx context.Context) (DiscoveryMetadata, error) {
 	var (
 		tlsErrMu sync.Mutex
 		tlsErr   error

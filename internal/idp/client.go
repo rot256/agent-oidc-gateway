@@ -31,7 +31,8 @@ const (
 	// DefaultUsernameClaim is the default ID-token claim name for user identity.
 	DefaultUsernameClaim = "sub"
 
-	clockLeeway = 30 * time.Second
+	clockLeeway         = 30 * time.Second
+	defaultLoginTimeout = 20 * time.Second
 )
 
 var (
@@ -188,6 +189,16 @@ func (c *Client) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, c
 		return User{}, fmt.Errorf("%w: missing pkce or nonce parameters", ErrIDTokenInvalid)
 	}
 
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		timeout := defaultLoginTimeout
+		if c.httpClient.Timeout > 0 && c.httpClient.Timeout < timeout {
+			timeout = c.httpClient.Timeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	meta, err := c.disc.discover(ctx)
 	if err != nil {
 		return User{}, err
@@ -245,7 +256,7 @@ func (c *Client) verifyIDTokenUser(ctx context.Context, jwksURI, rawIDToken, exp
 
 	keys, err := c.fetchKeys(ctx, jwksURI, kid)
 	if err != nil {
-		return User{}, fmt.Errorf("%w: fetch jwks: %v", ErrIDTokenInvalid, err)
+		return User{}, fmt.Errorf("%w: fetch jwks: %w", ErrIDTokenInvalid, err)
 	}
 	stdClaims, rawClaims, verified := verifyWithKeys(parsed, hdr.Algorithm, keys)
 	if !verified {

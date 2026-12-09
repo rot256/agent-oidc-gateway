@@ -553,9 +553,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		ErrorLog:          log.HTTPServerErrorLogger("status"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    64 << 10,
+		// Keep WriteTimeout above statuspage.LoginAuthTimeout (20s) so timed-out
+		// OIDC login callbacks still write an error response cleanly.
+		WriteTimeout:   30 * time.Second,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 
 	agentHandler := agenthttp.New(svc, log)
