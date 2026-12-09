@@ -10,8 +10,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
+//go:generate sh ts/build.sh
+
 //go:embed style.css
 var statusCSS string
+
+//go:embed countdown.js
+var countdownJS []byte
 
 //go:embed icon.svg
 var iconSVG []byte
@@ -32,6 +37,7 @@ type staticAsset struct {
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
 	"/static/style.css":     {"text/css; charset=utf-8", []byte(statusCSS)},
+	"/static/countdown.js":  {"text/javascript; charset=utf-8", countdownJS},
 	"/static/icon.svg":      {"image/svg+xml", iconSVG},
 	"/favicon.ico":          {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png": {"image/png", appleTouchIconPNG},
@@ -148,6 +154,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
+  {{if .Script}}<script defer src="{{.Script}}"></script>{{end}}
 </head>
 <body>
 {{end}}
@@ -286,7 +293,7 @@ const approvePageHTML = `
   <div class="page-heading">
     <h1>{{.Title}}</h1>
     {{if eq .View.State "pending"}}
-    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}">Request expires in {{remaining .View.ExpiresIn}}</span>
+    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}"{{if .ExpiresAt}} data-expires-at="{{.ExpiresAt}}"{{end}} aria-label="Request expires in {{remaining .View.ExpiresIn}}">Request expires in <time class="countdown-clock"{{if .ExpiresAt}} datetime="{{.ExpiresAt}}"{{end}}>{{remaining .View.ExpiresIn}}</time></span>
     {{end}}
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}

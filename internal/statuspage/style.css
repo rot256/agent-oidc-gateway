@@ -69,6 +69,7 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 }
 .page-heading { margin-bottom: 1rem; }
 .page-heading span { font-size: .875rem; }
+.countdown-clock { font-variant-numeric: tabular-nums; }
 .page-heading .count { font-size: .7em; font-weight: 450; }
 .wrap > h1 + p { margin-top: 1rem; }
 .card { border: 1px solid var(--line); border-radius: 6px; background: var(--card); }

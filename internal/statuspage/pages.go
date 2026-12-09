@@ -44,6 +44,7 @@ type pageData struct {
 	CSRFToken       string
 	CanViewSessions bool
 	Navigation      string
+	Script          string
 }
 
 type errorViewData struct {
@@ -308,6 +309,7 @@ type approveViewData struct {
 	Rows           []permissionRow
 	Entries        []permissionEntry
 	SharedLifetime *lifetimeView
+	ExpiresAt      string
 	AllVerified    bool
 	Notice         string
 	NoticeClass    string
@@ -566,6 +568,16 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	}
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {
+		if data.View.State == credservice.RequestPending {
+			page.Script = "/static/countdown.js"
+			deadline := data.View.ExpiresAt
+			if deadline.IsZero() && data.View.ExpiresIn > 0 {
+				deadline = h.now().UTC().Add(data.View.ExpiresIn)
+			}
+			if !deadline.IsZero() {
+				data.ExpiresAt = deadline.UTC().Format(time.RFC3339)
+			}
+		}
 		data.pageData = page
 		renderPage(w, status, h.approveTmpl, data)
 	}

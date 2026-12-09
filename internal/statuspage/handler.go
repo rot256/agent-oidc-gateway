@@ -183,6 +183,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if asset, ok := staticAssets[r.URL.Path]; ok && r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", asset.contentType)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(asset.body)
 		return
 	}

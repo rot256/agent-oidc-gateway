@@ -354,8 +354,12 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
 		t.Errorf("missing CSP header: %q", csp)
 	}
-	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
-		t.Errorf("approve page must not contain inline styles or scripts")
+	if strings.Contains(apHTML, "style=") {
+		t.Errorf("approve page must not contain inline styles")
+	}
+	const wantScript = `<script defer src="/static/countdown.js"></script>`
+	if strings.Count(apHTML, "<script") != 1 || !strings.Contains(apHTML, wantScript) {
+		t.Errorf("approve page must load only the deferred countdown script, no inline scripts")
 	}
 	for _, want := range []string{"<h1>Approve Access</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
