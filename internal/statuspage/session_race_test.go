@@ -2,15 +2,22 @@ package statuspage
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // raceHookService wraps a Service and runs a one-shot hook inside IsLocked
@@ -154,4 +161,120 @@ func TestTimingPageRenderRacesSessionSweep(t *testing.T) {
 			t.Fatalf("session table has %d entries, want only the new login", got)
 		}
 	})
+}
+
+type groupSwitchAuth struct {
+	mu   sync.Mutex
+	base *concUIAuth
+	user idp.User
+}
+
+func newGroupSwitchAuth(user idp.User) *groupSwitchAuth {
+	return &groupSwitchAuth{base: newConcUIAuth(), user: user}
+}
+
+func (a *groupSwitchAuth) setGroups(groups []string) {
+	a.mu.Lock()
+	a.user.Groups = append([]string(nil), groups...)
+	a.mu.Unlock()
+}
+
+func (a *groupSwitchAuth) Issuer() string { return a.base.Issuer() }
+
+func (a *groupSwitchAuth) LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
+	return a.base.LoginAuthorizeURL(ctx, redirectURI, state, nonce, codeChallenge)
+}
+
+func (a *groupSwitchAuth) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error) {
+	if _, err := a.base.ExchangeAndVerifyUser(ctx, code, redirectURI, codeVerifier, expectedNonce); err != nil {
+		return idp.User{}, err
+	}
+	a.mu.Lock()
+	u := a.user
+	u.Groups = append([]string(nil), a.user.Groups...)
+	a.mu.Unlock()
+	return u, nil
+}
+
+// TestApproveEvictedSessionDuringLookup blocks the approval POST's provider
+// lookup while the approver logs in again with the approval group removed
+// (evicting the earlier UI session). Releasing the lookup must refuse the
+// approval with 401 and install no grant.
+func TestApproveEvictedSessionDuringLookup(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"idp:viewers"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"idp:approvers"}},
+		"all-github":               {Principals: []string{"idp:approvers"}},
+	}
+
+	var blockNext atomic.Bool
+	lookupEntered := make(chan struct{})
+	lookupRelease := make(chan struct{})
+	resolver := func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		if blockNext.CompareAndSwap(true, false) {
+			close(lookupEntered)
+			select {
+			case <-lookupRelease:
+			case <-ctx.Done():
+				return githubpolicy.RepoIdentity{}, ctx.Err()
+			}
+		}
+		return githubpolicy.RepoIdentity{ID: 42, DefaultBranch: "main"}, nil
+	}
+
+	log := auditlog.New(io.Discard, 200)
+	svc, err := credservice.NewUnlocked(
+		enrolled.Config(t, cfg, time.Now()),
+		log,
+		credservice.WithGitHubRepoIdentityResolver(resolver),
+	)
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	auth := newGroupSwitchAuth(idp.User{
+		Sub:      "sub-alice",
+		Username: "alice",
+		Groups:   []string{"viewers", "approvers"},
+	})
+	h := NewHandler(svc, auth, log, "gw1", WithBaseURL(concOrigin))
+	c := &concHarness{h: h, auth: auth.base}
+
+	sess1 := c.mustLogin(t)
+	res := newPendingRequest(t, svc)
+	path := "/approve/" + res.RequestID
+	form := c.approvalForms(t, sess1, path, 1)[0]
+
+	blockNext.Store(true)
+	respCh := make(chan concResp, 1)
+	go func() {
+		respCh <- c.do(http.MethodPost, path+"/continue", sess1, form)
+	}()
+
+	<-lookupEntered
+
+	// Approver logs in again after losing the approvers group; this evicts sess1.
+	auth.setGroups([]string{"viewers"})
+	if _, err := c.login(); err != nil {
+		close(lookupRelease)
+		t.Fatalf("second login: %v", err)
+	}
+
+	close(lookupRelease)
+	resp := <-respCh
+
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("POST approve after session eviction = %d %q, want 401", resp.Code, resp.Body)
+	}
+	if !strings.Contains(resp.Body, "Sign in again and reopen the page to continue.") {
+		t.Fatalf("POST approve body = %q, want normal session-ended message", resp.Body)
+	}
+	if n := countAudit(log, "grant_approved", res.RequestID); n != 0 {
+		t.Fatalf("grant_approved logged %d times, want 0", n)
+	}
+	if _, err := svc.AuthorizeSession(context.Background(), res.SessionID, res.Pairs[0]); err == nil {
+		t.Fatalf("AuthorizeSession succeeded; evicted session must not install a grant")
+	}
 }

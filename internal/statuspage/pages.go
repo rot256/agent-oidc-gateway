@@ -453,6 +453,8 @@ type approveViewData struct {
 func (h *Handler) approvalView(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string) (*credservice.ApprovePageView, bool) {
 	view, err := h.svc.ReviewRequest(ctx, id, sess.sub, sess.groups)
 	switch {
+	case errors.Is(err, credservice.ErrApproverSessionEnded):
+		h.rejectUnauthenticated(w, r)
 	case errors.Is(err, credservice.ErrRequestReplaced):
 		// The form was for an earlier request; never show the new one in its place.
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -824,6 +826,8 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	switch {
 	case err == nil:
 		h.renderApproveDecision(ctx, w, r, sess, id, http.StatusOK)
+	case errors.Is(err, credservice.ErrApproverSessionEnded):
+		h.rejectUnauthenticated(w, r)
 	case errors.As(err, &failed):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "", "", failed)
 	case errors.Is(err, credservice.ErrRequestReplaced):

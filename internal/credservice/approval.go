@@ -70,6 +70,37 @@ func WithRequestNonce(ctx context.Context, nonce string) context.Context {
 	return context.WithValue(ctx, requestNonceCtxKey{}, nonce)
 }
 
+// ApproverSessionCheck verifies that the UI session performing a review or
+// decision is still live and returns its current verified groups. Returning
+// ok=false causes the operation to fail with ErrApproverSessionEnded.
+type ApproverSessionCheck func() (groups []string, ok bool)
+
+type approverSessionCheckCtxKey struct{}
+
+// WithApproverSessionCheck binds a review or approval decision to a live UI
+// session check invoked under the core lock before returning or committing.
+func WithApproverSessionCheck(ctx context.Context, check ApproverSessionCheck) context.Context {
+	if check == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, approverSessionCheckCtxKey{}, check)
+}
+
+func currentActorGroups(ctx context.Context, fallback []string) ([]string, error) {
+	if ctx == nil {
+		return fallback, nil
+	}
+	check, ok := ctx.Value(approverSessionCheckCtxKey{}).(ApproverSessionCheck)
+	if !ok || check == nil {
+		return fallback, nil
+	}
+	liveGroups, live := check()
+	if !live {
+		return nil, ErrApproverSessionEnded
+	}
+	return liveGroups, nil
+}
+
 // RequestNonceFromContext returns the request nonce attached via
 // WithRequestNonce and reports whether one was attached.
 func RequestNonceFromContext(ctx context.Context) (string, bool) {
@@ -226,7 +257,7 @@ func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*Ap
 	return c.approvePageView(ctx, requestID, nil)
 }
 
-func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
+func (c *memoryCore) approvePageView(ctx context.Context, requestID string, checkAccess func([]pairWithSpec) error) (*ApprovePageView, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.unlock()
@@ -244,9 +275,11 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 			return nil, err
 		}
 	}
-	if allowed != nil && !allowed(pr.pairSpecs) {
-		c.unlock()
-		return nil, ErrNotAuthorized
+	if checkAccess != nil {
+		if err := checkAccess(pr.pairSpecs); err != nil {
+			c.unlock()
+			return nil, err
+		}
 	}
 	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
 	resolver := c.repoResolver
@@ -272,9 +305,11 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 				return nil, err
 			}
 		}
-		if allowed != nil && !allowed(pr.pairSpecs) {
-			c.unlock()
-			return nil, ErrNotAuthorized
+		if checkAccess != nil {
+			if err := checkAccess(pr.pairSpecs); err != nil {
+				c.unlock()
+				return nil, err
+			}
 		}
 	}
 	defer c.unlock()
@@ -405,6 +440,11 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
 		return nil, ErrInvalidSession
 	}
+	liveGroups, err := currentActorGroups(ctx, actorGroups)
+	if err != nil {
+		return nil, err
+	}
+	actorGroups = liveGroups
 	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
 		return &ApproveRequestResult{
@@ -425,14 +465,14 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	if len(pr.repoBindings) > 0 || hasCloudflare {
 		resolver, cf, specs, bindings := c.repoResolver, c.cf, pr.pairSpecs, pr.repoBindings
 		c.unlock()
-		var err error
-		defaultBranches, err = c.approveRepoBindings(ctx, bindings, resolver)
-		if err == nil && hasCloudflare {
+		var lookupErr error
+		defaultBranches, lookupErr = c.approveRepoBindings(ctx, bindings, resolver)
+		if lookupErr == nil && hasCloudflare {
 			for _, ps := range specs {
 				if ps.cloudflareResource != "" {
-					resource, lookupErr := cf.ResolveGrantTarget(ctx, ps.pair)
-					if lookupErr != nil || resource != ps.cloudflareResource {
-						err = &ApprovalEvidenceError{Pair: ps.pair, Cause: ErrApprovalTermsChanged}
+					resource, cfErr := cf.ResolveGrantTarget(ctx, ps.pair)
+					if cfErr != nil || resource != ps.cloudflareResource {
+						lookupErr = &ApprovalEvidenceError{Pair: ps.pair, Cause: ErrApprovalTermsChanged}
 						break
 					}
 				}
@@ -443,19 +483,26 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		if c.isClosedLocked() {
 			return nil, ErrClosed
 		}
+		// Recheck the approver's UI session before surfacing lookup results or
+		// proceeding to install grants.
+		liveGroups, err = currentActorGroups(ctx, actorGroups)
+		if err != nil {
+			return nil, err
+		}
+		actorGroups = liveGroups
 		c.expirePendingIfDueLocked(pr, now)
 		if pr.state != RequestPending {
 			return &ApproveRequestResult{
 				RequestID: pr.id, Status: pr.state, Pairs: append([]grants.Pair(nil), pr.pairs...), Reason: pr.reason,
 			}, ErrRequestNotPending
 		}
-		if err != nil {
-			return nil, err
+		if lookupErr != nil {
+			return nil, lookupErr
 		}
 		if hasCloudflare && cf != c.cf {
 			return nil, ErrApprovalTermsChanged
 		}
-		// Recheck approval eligibility in case config reloaded during the lookup.
+		// Recheck approval eligibility in case config or session groups changed during the lookup.
 		if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 			return nil, ErrNotAuthorized
 		}
@@ -488,6 +535,14 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 	if !c.pruneSessionLocked(s, now) {
 		return nil, ErrInvalidSession
+	}
+	liveGroups, err = currentActorGroups(ctx, actorGroups)
+	if err != nil {
+		return nil, err
+	}
+	actorGroups = liveGroups
+	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+		return nil, ErrNotAuthorized
 	}
 	specs := c.approvalSpecsLocked(pr, s, now)
 	if len(s.grants)+len(specs) > maxLiveGrantsPerIdentity {
@@ -586,6 +641,11 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
+	liveGroups, err := currentActorGroups(ctx, actorGroups)
+	if err != nil {
+		return err
+	}
+	actorGroups = liveGroups
 	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized

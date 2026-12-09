@@ -633,8 +633,15 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 	if err != nil {
 		return nil, err
 	}
-	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) bool {
-		return c.canApproveAllPairs(actor, groups, pairs)
+	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) error {
+		liveGroups, err := currentActorGroups(ctx, groups)
+		if err != nil {
+			return err
+		}
+		if !c.canApproveAllPairs(actor, liveGroups, pairs) {
+			return ErrNotAuthorized
+		}
+		return nil
 	})
 }
 

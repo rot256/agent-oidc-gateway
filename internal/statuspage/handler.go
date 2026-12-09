@@ -401,8 +401,29 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	return &cp, true
 }
 
+func (h *Handler) liveSessionGroups(sess *uiSession) ([]string, bool) {
+	if sess == nil {
+		return nil, false
+	}
+	now := h.now().UTC()
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	live, ok := h.sessions[sess.key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(live.expiresAt) {
+		delete(h.sessions, sess.key)
+		return nil, false
+	}
+	return slices.Clone(live.groups), true
+}
+
 func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
-	return credservice.WithActorIdentity(r.Context(), sess.issuer, sess.rawSub)
+	ctx := credservice.WithActorIdentity(r.Context(), sess.issuer, sess.rawSub)
+	return credservice.WithApproverSessionCheck(ctx, func() ([]string, bool) {
+		return h.liveSessionGroups(sess)
+	})
 }
 
 func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.User) error {
@@ -425,8 +446,8 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	slices.Sort(groups)
 	groups = slices.Compact(groups)
 
-	h.sessMu.Lock()
 	allowed := h.svc.CanAccessUI(principal, groups)
+	h.sessMu.Lock()
 	for k, s := range h.sessions {
 		sameUser := s.issuer == issuer && s.rawSub == rawSub
 		if (sameUser && (!allowed || s.sub != principal || !slices.Equal(s.groups, groups))) || !now.Before(s.expiresAt) {
