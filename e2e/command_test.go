@@ -73,6 +73,6 @@ func requireCommandResult(t *testing.T, got, want commandResult) {
 	t.Helper()
 	if got != want {
 		t.Fatalf("wrapped code %d, stdout %q, stderr %q\nnative code %d, stdout %q, stderr %q",
-			got.code, scrubSecrets(got.out), scrubSecrets(got.err), want.code, scrubSecrets(want.out), scrubSecrets(want.err))
+			got.code, got.out, got.err, want.code, want.out, want.err)
 	}
 }

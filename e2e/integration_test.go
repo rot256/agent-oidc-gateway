@@ -251,7 +251,7 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 	write(plain(ca, token, ""))
-	proc := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "", token, lifecyclePassphrase)
+	proc := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "")
 	f.wait(t)
 	bootstrap := f.agent(t, nil)
 	check := enroll.CheckRequest{Origin: f.agentOrigin}
@@ -430,7 +430,7 @@ func TestIntegration(t *testing.T) {
 	}
 	proc.stop()
 	verifyNamespaceRecovery(t, bin, ca.NameStateDir)
-	restarted := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "", finalBearer, lifecyclePassphrase)
+	restarted := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "")
 	defer restarted.stop()
 	f.wait(t)
 	ui = pki.httpClient(t, "localhost")
@@ -795,7 +795,7 @@ func submitForm(t *testing.T, client *http.Client, origin string, form uiForm, w
 		t.Fatal(err)
 	}
 	if resp.StatusCode != want {
-		t.Fatalf("UI form %s returned %d, want %d: %s", form.Action, resp.StatusCode, want, scrubSecrets(string(raw), lifecyclePassphrase))
+		t.Fatalf("UI form %s returned %d, want %d: %s", form.Action, resp.StatusCode, want, string(raw))
 	}
 	return string(raw)
 }

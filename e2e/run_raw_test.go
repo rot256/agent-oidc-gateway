@@ -181,7 +181,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		t.Helper()
 		got := run(extra, args...)
 		if got.code != 0 || got.err != "" {
-			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
+			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
 		}
 		return got.out
 	}
@@ -189,7 +189,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 		t.Helper()
 		got := run(extra, append([]string{"run"}, args...)...)
 		if got.code != code || got.out != "" || !strings.Contains(got.err, diagnostic) {
-			t.Fatalf("wanted exit %d and %q, got %d and %q", code, diagnostic, got.code, scrubSecrets(got.err))
+			t.Fatalf("wanted exit %d and %q, got %d and %q", code, diagnostic, got.code, got.err)
 		}
 	}
 	target := []string{"/bin/sh", "-c", "echo launched"}
@@ -352,7 +352,7 @@ exit 42
 		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||
 			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
-			t.Fatalf("mixed run with ambiguous Hetzner projects and %s: %d %q", helpArg, got.code, scrubSecrets(got.err))
+			t.Fatalf("mixed run with ambiguous Hetzner projects and %s: %d %q", helpArg, got.code, got.err)
 		}
 	}
 	requireEvents()

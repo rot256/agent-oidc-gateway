@@ -285,8 +285,6 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 		return "workflow run is still in progress; logs will be available when it is complete", true, true
 	case status == http.StatusConflict && code == "job_in_progress":
 		return "workflow job is still in progress; logs will be available when it is complete", true, true
-	case status == http.StatusUnprocessableEntity && code == "diff_contains_credentials":
-		return "pull request diff contains credentials and cannot be returned", false, true
 	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
 		return "request body exceeds size limit", false, true
 	case status == http.StatusRequestEntityTooLarge && code == "value_too_large":

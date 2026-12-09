@@ -71,7 +71,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		t.Helper()
 		got := run(extra, args...)
 		if got.code != 0 || got.err != "" {
-			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
+			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
 		}
 	}
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "run")
@@ -102,7 +102,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	} {
 		got := run(tc.extra, "run", "/bin/sh", "-c", "echo launched")
 		if got.code != tc.code || got.out != "" || !strings.Contains(got.err, tc.text) || strings.Contains(got.err, "SECRET_SENTINEL") {
-			t.Fatalf("reference error: got %d %q %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
+			t.Fatalf("reference error: got %d %q %q", got.code, got.out, got.err)
 		}
 	}
 	if mints.Load() != 1 {
@@ -199,7 +199,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
 	if consumer.code != 0 || f.calls.Load() != 3 || mints.Load() != start {
 		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d)",
-			consumer.code, scrubSecrets(consumer.out), scrubSecrets(consumer.err), f.calls.Load(), mints.Load())
+			consumer.code, consumer.out, consumer.err, f.calls.Load(), mints.Load())
 	}
 	must(nil, "release", "token:use="+selector)
 	denied := run([]string{envRef}, "run", "/bin/true")
@@ -213,7 +213,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 				t.Parallel()
 				result := runCommand(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
-					t.Fatalf("parallel cache miss: exit %d, stderr %q", result.code, scrubSecrets(result.err))
+					t.Fatalf("parallel cache miss: exit %d, stderr %q", result.code, result.err)
 				}
 			})
 		}
@@ -264,7 +264,7 @@ func checkRunForwardRequest(t *testing.T, name, path, body string) {
 	client := pki.httpClient(t, "")
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
 	if err != nil {
-		t.Fatal(scrubSecrets(err.Error()))
+		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 	resp, err := openBearerRequest(client, req)

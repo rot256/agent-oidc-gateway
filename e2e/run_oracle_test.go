@@ -124,7 +124,7 @@ func TestRunProviderOracle(t *testing.T) {
 		t.Helper()
 		got := runCommand(t, work, env, gw, args...)
 		if got.code != 0 || got.err != "" {
-			t.Fatalf("control command %v failed: %d %q %q", args, got.code, scrubSecrets(got.out), scrubSecrets(got.err))
+			t.Fatalf("control command %v failed: %d %q %q", args, got.code, got.out, got.err)
 		}
 	}
 	hostileLocal := append(slices.Clone(base), "AWS_ACCESS_KEY_ID=ambient-key", "AWS_SECRET_ACCESS_KEY=ambient-secret",
@@ -152,7 +152,7 @@ func TestRunProviderOracle(t *testing.T) {
 		got = runCommand(t, work, hostileLocal, gw, append(slices.Clone(prefix), "server", "ssh", "--help")...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "GW_SERVER_CERT") ||
 			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
-			t.Fatalf("%v server ssh --help with broken pin: %d %q", prefix, got.code, scrubSecrets(got.err))
+			t.Fatalf("%v server ssh --help with broken pin: %d %q", prefix, got.code, got.err)
 		}
 	}
 
@@ -160,7 +160,7 @@ func TestRunProviderOracle(t *testing.T) {
 	for _, prefix := range [][]string{{"aws"}, {"run", "aws"}} {
 		got := runCommand(t, work, noGrant, gw, append(prefix, "sts", "get-caller-identity")...)
 		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant") || !strings.Contains(got.err, "gw request") {
-			t.Fatalf("AWS helper did not explain its missing grant: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("AWS helper did not explain its missing grant: %d %q", got.code, got.err)
 		}
 	}
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
@@ -182,12 +182,12 @@ func TestRunProviderOracle(t *testing.T) {
 	} {
 		args := []string{"run", tc.tool, tc.version}
 		if got := runCommand(t, work, hostileLocal, gw, args...); got.code != 0 || got.out == "" || got.err != "" {
-			t.Fatalf("%s version without selector did not run offline: %d %q", tc.tool, got.code, scrubSecrets(got.err))
+			t.Fatalf("%s version without selector did not run offline: %d %q", tc.tool, got.code, got.err)
 		}
 		withSelector := append(slices.Clone(hostileLocal), tc.selector)
 		if got := runCommand(t, work, withSelector, gw, args...); got.code != 1 || got.out != "" ||
 			!strings.Contains(got.err, "GW_SERVER_CERT") {
-			t.Fatalf("%s version with %s did not require gateway setup: %d %q", tc.tool, tc.selector, got.code, scrubSecrets(got.err))
+			t.Fatalf("%s version with %s did not require gateway setup: %d %q", tc.tool, tc.selector, got.code, got.err)
 		}
 	}
 
@@ -224,7 +224,7 @@ func TestRunProviderOracle(t *testing.T) {
 	chdir := "-chdir=" + project
 	init := runCommand(t, work, native, terraform, chdir, "init", "-lockfile=readonly")
 	if init.code != 0 {
-		t.Fatalf("init failed: %q %q", scrubSecrets(init.out), scrubSecrets(init.err))
+		t.Fatalf("init failed: %q %q", init.out, init.err)
 	}
 	_ = s3Trace.take() // Compare plans from the initialized backend.
 	const script = `

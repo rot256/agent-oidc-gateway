@@ -137,8 +137,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case githubIDPath + "/pulls/42":
 				_, _ = io.WriteString(w, "diff --git a/main.go b/main.go\n+widget\n")
-			case githubIDPath + "/pulls/43":
-				_, _ = io.WriteString(w, "diff --git a/main.go b/main.go\n+"+githubToken+"\n")
 			default:
 				gh.t.Errorf("unexpected diff route %s", r.URL.Path)
 			}
@@ -488,7 +486,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	cipher := encryptSOPSConfig(t, []byte(plain), []string{testSymRecipient}, map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, path, cipher)
 	start := func() *gatewayProc {
-		p := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "", githubToken, enrolled.Token, lifecyclePassphrase)
+		p := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "")
 		f.wait(t)
 		unlockGatewayUI(t, f, lifecyclePassphrase)
 		return p
@@ -684,7 +682,6 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		if diff.Diff == nil || *diff.Diff != "diff --git a/main.go b/main.go\n+widget\n" {
 			t.Fatalf("unexpected diff: %+v", diff)
 		}
-		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 43}, http.StatusUnprocessableEntity, nil)
 		diff = api.PRDiffResult{}
 		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 42, NameOnly: true}, http.StatusOK, &diff)
 		if diff.Diff != nil || diff.Files == nil || strings.Join(*diff.Files, ",") != "main.go" {

@@ -440,7 +440,7 @@ clients:
 			"-allowed-key-types", "age",
 			"-allowed-recipients", testSymRecipient,
 		}
-		return runGatewayProcess(t, bin, pki, args, secrets, strings.ReplaceAll(t.Name(), "/", "_")+"_"+logSuffix)
+		return runGatewayProcess(t, bin, pki, args, strings.ReplaceAll(t.Name(), "/", "_")+"_"+logSuffix)
 	}
 
 	proc1 := startProc("run1")

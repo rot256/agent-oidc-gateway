@@ -44,8 +44,6 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
 
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -356,59 +354,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func scrubSecrets(raw string, extras ...string) string {
-	out := logscrub.Scrub(raw)
-	for _, secret := range extras {
-		for _, line := range strings.Split(strings.TrimSpace(secret), "\n") {
-			if line != "" {
-				out = strings.ReplaceAll(out, line, "[REDACTED]")
-			}
-		}
-	}
-	return out
-}
-
-func TestScrubSecretsRedactsDerivedBearers(t *testing.T) {
-	for prefix, size := range map[string]int{"gwd_": 43, "gwh_": 60} {
-		token := prefix + strings.Repeat("a", size-2) + "-_"
-		raw := "header=Bearer " + token + " path=/" + token + " body=\"" + token + "\""
-		want := strings.ReplaceAll(raw, token, prefix+"[REDACTED]")
-		if got := scrubSecrets(raw); got != want {
-			t.Errorf("%s fixture was not scrubbed: %q", prefix, got)
-		}
-	}
-}
-
-func TestScrubSecretsRedactsWrappedCapture(t *testing.T) {
-	for _, token := range []string{enrolled.Token, "gwh_" + strings.Repeat("m", 59) + "_"} {
-		var capture syncBuffer
-		for _, chunk := range []string{"before ", token[:2], "\n", token[2:6], "\n ", token[6:7], token[7:], "\nafter"} {
-			_, _ = io.WriteString(&capture, chunk)
-		}
-		if got, want := scrubSecrets(capture.String()), "before "+token[:4]+"[REDACTED]\nafter"; got != want {
-			t.Fatalf("scrubbed capture = %q", got)
-		}
-	}
-}
-
-func TestScrubSecretsRedactsPrivateKeyPEM(t *testing.T) {
-	for _, label := range []string{
-		"PRIVATE KEY",
-		"RSA PRIVATE KEY",
-		"EC PRIVATE KEY",
-		"DSA PRIVATE KEY",
-		"OPENSSH PRIVATE KEY",
-		"ENCRYPTED PRIVATE KEY",
-		"-Custom-Mixed----Key- PRIVATE KEY",
-	} {
-		input := "before\n-----BEGIN " + label + "-----\nsentinel-only\n-----END " + label + "-----\nafter"
-		if got := scrubSecrets(input); got != "before\n[REDACTED PRIVATE KEY]" {
-			t.Errorf("%s fixture was not scrubbed: %q", label, got)
-		}
-	}
-}
-
-func writeScrubbedLogOnFailure(t *testing.T, name string, raw string, secrets ...string) {
+func writeLogOnFailure(t *testing.T, name string, raw string) {
 	t.Helper()
 	if !t.Failed() {
 		return
@@ -418,8 +364,7 @@ func writeScrubbedLogOnFailure(t *testing.T, name string, raw string, secrets ..
 		return
 	}
 	_ = os.MkdirAll(logDir, 0o755)
-	scrubbed := scrubSecrets(raw, secrets...)
-	_ = os.WriteFile(filepath.Join(logDir, name+".log"), []byte(scrubbed), 0o644)
+	_ = os.WriteFile(filepath.Join(logDir, name+".log"), []byte(raw), 0o644)
 }
 
 type gatewayProc struct {
@@ -428,7 +373,7 @@ type gatewayProc struct {
 	stop   func()
 }
 
-func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath string, allowedRecips []string, ageKeyFile string, extraSecrets ...string) *gatewayProc {
+func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
 		"-config", cfgPath,
@@ -438,10 +383,10 @@ func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath stri
 	if ageKeyFile != "" {
 		args = append(args, "-age-key-file", ageKeyFile)
 	}
-	return runGatewayProcess(t, binPath, pki, args, extraSecrets, strings.ReplaceAll(t.Name(), "/", "_"))
+	return runGatewayProcess(t, binPath, pki, args, strings.ReplaceAll(t.Name(), "/", "_"))
 }
 
-func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args, secrets []string, logName string) *gatewayProc {
+func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args []string, logName string) *gatewayProc {
 	t.Helper()
 	logs := &syncBuffer{}
 	cmd := exec.Command(binPath, args...)
@@ -471,7 +416,7 @@ func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args, secrets 
 	})
 	t.Cleanup(func() {
 		stop()
-		writeScrubbedLogOnFailure(t, logName, logs.String(), secrets...)
+		writeLogOnFailure(t, logName, logs.String())
 	})
 	return &gatewayProc{logs: logs, stop: stop, signal: cmd.Process.Signal}
 }

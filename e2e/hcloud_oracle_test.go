@@ -93,7 +93,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 			}
 			body, ok := responses[r.URL.Path]
 			if !ok {
-				t.Errorf("unexpected provider path %q", scrubSecrets(r.URL.Path))
+				t.Errorf("unexpected provider path %q", r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -237,7 +237,7 @@ output "resources" {
 	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		external.Add(1)
 		if r.Method != http.MethodConnect || r.Host != "api.hetzner.com:443" {
-			t.Errorf("unexpected Terraform egress attempt: %s %s", scrubSecrets(r.Method), scrubSecrets(r.Host))
+			t.Errorf("unexpected Terraform egress attempt: %s %s", r.Method, r.Host)
 		}
 		w.WriteHeader(http.StatusForbidden)
 	}))
@@ -253,7 +253,7 @@ output "resources" {
 	chdir := "-chdir=" + project
 	init := runCommand(t, work, native, terraform, chdir, "init", "-no-color", "-lockfile=readonly")
 	if init.code != 0 || !strings.Contains(init.out, "Installed hetznercloud/hcloud v1.71.0") {
-		t.Fatalf("pinned provider init failed (%d): %s\n%s", init.code, scrubSecrets(init.out), scrubSecrets(init.err))
+		t.Fatalf("pinned provider init failed (%d): %s\n%s", init.code, init.out, init.err)
 	}
 	gwTerraform := []string{"run", terraform}
 	for _, tc := range []struct {
@@ -315,7 +315,7 @@ output "resources" {
 					t.Fatal("Terraform did not report the interrupt")
 				}
 			} else if want.code != tc.code {
-				t.Fatalf("expected status %d, got %d: %s\n%s", tc.code, want.code, scrubSecrets(want.out), scrubSecrets(want.err))
+				t.Fatalf("expected status %d, got %d: %s\n%s", tc.code, want.code, want.out, want.err)
 			}
 			if tc.code == 2 {
 				pathOnly := make([]string, len(directGateway))
@@ -352,7 +352,7 @@ output "resources" {
 		mintsBefore := f.mints.Load()
 		got := runCommand(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
 		if got.code != 2 || f.mints.Load() != mintsBefore+1 || len(f.data.take()) != 2 || len(f.cloud.take()) != 1 || len(f.storage.take()) != 1 {
-			t.Fatalf("gw run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, scrubSecrets(got.err))
+			t.Fatalf("gw run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, got.err)
 		}
 	})
 }
@@ -427,7 +427,7 @@ func (f *hcloudOracleGateway) runInterruptedTerraform(t *testing.T, work string,
 	select {
 	case <-ready:
 	case err := <-done:
-		t.Fatalf("Terraform exited before contacting the interrupt fixture: %v %q", err, scrubSecrets(stderr.String()))
+		t.Fatalf("Terraform exited before contacting the interrupt fixture: %v %q", err, stderr.String())
 	case <-ctx.Done():
 		<-done
 		t.Fatal("Terraform did not reach the interrupt fixture")
@@ -438,7 +438,7 @@ func (f *hcloudOracleGateway) runInterruptedTerraform(t *testing.T, work string,
 		t.Fatal(err)
 	}
 	if err := <-done; ctx.Err() != nil || cmd.ProcessState.ExitCode() < 0 {
-		t.Fatalf("Terraform did not handle SIGINT: %v %q", err, scrubSecrets(stderr.String()))
+		t.Fatalf("Terraform did not handle SIGINT: %v %q", err, stderr.String())
 	}
 	return commandResult{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
@@ -478,7 +478,7 @@ func TestHCloudOracle(t *testing.T) {
 	checkOK := func(result commandResult) {
 		t.Helper()
 		if result.code != 0 || result.err != "" {
-			t.Fatalf("code %d, stdout %q, stderr %q", result.code, scrubSecrets(result.out), scrubSecrets(result.err))
+			t.Fatalf("code %d, stdout %q, stderr %q", result.code, result.out, result.err)
 		}
 	}
 	if native := runCommand(t, work, base, hcloud, "version"); native != (commandResult{out: "hcloud 1.72.1\n"}) {
@@ -538,7 +538,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		requireCommandResult(t, got, wantNoGrant)
 		got = gwRun(ungranted, append(prefix, "server", "list")...)
 		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") || strings.Contains(got.err, wantHelpHint) {
-			t.Fatalf("explicit missing project grant: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("explicit missing project grant: %d %q", got.code, got.err)
 		}
 		for _, helpArgs := range [][]string{
 			{"server", "ssh", "--help"},
@@ -547,7 +547,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		} {
 			got = gwRun(ungranted, append(slices.Clone(prefix), helpArgs...)...)
 			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") || !strings.Contains(got.err, wantHelpHint) {
-				t.Fatalf("explicit missing project grant with help arg %v: %d %q", helpArgs, got.code, scrubSecrets(got.err))
+				t.Fatalf("explicit missing project grant with help arg %v: %d %q", helpArgs, got.code, got.err)
 			}
 		}
 	}
@@ -568,7 +568,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		writeHCloudOracleFile(t, filepath.Join(brokenBin, "hcloud"), "invalid executable format", 0o700)
 		if got := gwRun(append(slices.Clone(wrapped), "PATH="+brokenBin+":/usr/bin:/bin"), "hcloud", "server", "list"); got.code != 126 || got.out != "" {
-			t.Fatalf("expected exec failure: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("expected exec failure: %d %q", got.code, got.err)
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -606,7 +606,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		for i, cmd := range commands {
 			if err := cmd.Wait(); err != nil {
-				t.Errorf("parallel run %d failed: %v %q", i, err, scrubSecrets(stderr[i].String()))
+				t.Errorf("parallel run %d failed: %v %q", i, err, stderr[i].String())
 			}
 		}
 		if mints.Load() != mintsBefore+1 || f.deletes.Load() != 2 {
@@ -643,7 +643,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
 			requireCommandResult(t, got, want)
 			if want.code != tc.code {
-				t.Fatalf("expected status %d, got %d: %s", tc.code, want.code, scrubSecrets(want.err))
+				t.Fatalf("expected status %d, got %d: %s", tc.code, want.code, want.err)
 			}
 			if tc.path != "" {
 				if len(directGateway) != 1 || strings.SplitN(directGateway[0], "?", 2)[0] != "GET "+tc.path {
@@ -711,11 +711,11 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 
 	checkOK(gwRun(controlEnv, "request", "hcloud:read=other"))
 	if got := gwRun(wrapped, "hcloud", "server", "list"); got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") {
-		t.Fatalf("direct wrapper did not report ambiguous project: %d %q", got.code, scrubSecrets(got.err))
+		t.Fatalf("direct wrapper did not report ambiguous project: %d %q", got.code, got.err)
 	}
 	if got := gwRun(wrapped, "run", "hcloud", "server", "list"); got.code != 2 || got.out != "" ||
 		!strings.Contains(got.err, "GW_HCLOUD_PROJECT") || !strings.Contains(got.err, "fixture, other") {
-		t.Fatalf("generic launch did not report ambiguous project: %d %q", got.code, scrubSecrets(got.err))
+		t.Fatalf("generic launch did not report ambiguous project: %d %q", got.code, got.err)
 	}
 	var foreignHits atomic.Int32
 	foreignAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -730,16 +730,16 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := gwRun(wrapped, append(slices.Clone(prefix), "server", "ssh", "--help")...)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") || !strings.Contains(got.err, wantHelpHint) {
-			t.Fatalf("ambiguous project with help arg: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("ambiguous project with help arg: %d %q", got.code, got.err)
 		}
 		got = gwRun(wrapped, append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") || !strings.Contains(got.err, wantHelpHint) {
-			t.Fatalf("ambiguous project with --config and --help=false: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("ambiguous project with --config and --help=false: %d %q", got.code, got.err)
 		}
 		got = gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"),
 			append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
 		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=ungranted") || !strings.Contains(got.err, wantHelpHint) {
-			t.Fatalf("ungranted project with --config and --help=false: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("ungranted project with --config and --help=false: %d %q", got.code, got.err)
 		}
 	}
 	if foreignHits.Load() != 0 || len(gateway.take()) != 0 {
@@ -781,7 +781,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=other"), verb...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "live bearer limit reached; retry in ") {
-			t.Fatalf("expected bearer limit and retry hint: %d %q", got.code, scrubSecrets(got.err))
+			t.Fatalf("expected bearer limit and retry hint: %d %q", got.code, got.err)
 		}
 	}
 
@@ -841,7 +841,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
 			if got.code != 1 || got.out != "" || !strings.Contains(got.err, "check cached bearer") {
-				t.Fatalf("a failed liveness check did not stop the handoff: %d %q", got.code, scrubSecrets(got.err))
+				t.Fatalf("a failed liveness check did not stop the handoff: %d %q", got.code, got.err)
 			}
 		}
 		f.failStatus.Store(false)
@@ -873,7 +873,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
 			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
-				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, scrubSecrets(got.err))
+				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, got.err)
 			}
 		}
 		if mints.Load() != before || len(gateway.take()) != 0 {

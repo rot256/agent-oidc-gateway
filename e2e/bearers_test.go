@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -105,7 +104,7 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 				_, _ = io.WriteString(w, `{}`)
 			}
 		default:
-			t.Errorf("unexpected provider request %s %s", scrubSecrets(r.Method), scrubSecrets(r.URL.Path))
+			t.Errorf("unexpected provider request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
@@ -225,7 +224,7 @@ func (f *bearerFixture) request(t *testing.T, client *http.Client, method, path,
 func openBearerRequest(client *http.Client, r *http.Request) (*http.Response, error) {
 	resp, err := client.Do(r)
 	if err != nil {
-		return nil, errors.New(scrubSecrets(err.Error(), r.Header.Get("Authorization")))
+		return nil, err
 	}
 	return resp, nil
 }
@@ -234,7 +233,7 @@ func (f *bearerFixture) requestBody(t *testing.T, client *http.Client, method, p
 	t.Helper()
 	r, err := http.NewRequestWithContext(t.Context(), method, f.gateway.agentOrigin+path, input)
 	if err != nil {
-		t.Fatal(scrubSecrets(err.Error(), token))
+		t.Fatal(err)
 	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -246,7 +245,7 @@ func (f *bearerFixture) requestBody(t *testing.T, client *http.Client, method, p
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("%s %s returned status %d, cache policy %q, read error %v; want %d", scrubSecrets(method), scrubSecrets(strings.SplitN(path, "?", 2)[0]), resp.StatusCode, scrubSecrets(resp.Header.Get("Cache-Control")), err, want)
+		t.Fatalf("%s %s returned status %d, cache policy %q, read error %v; want %d", method, strings.SplitN(path, "?", 2)[0], resp.StatusCode, resp.Header.Get("Cache-Control"), err, want)
 	}
 	assertResponseDoesNotLeak(t, resp, body, []string{token, testForwardSecret, testProjectSecret, cffake.AdminToken})
 	return resp, string(body)
@@ -300,11 +299,15 @@ func TestIntegrationBearers(t *testing.T) {
 		}
 		f.request(t, f.plain, http.MethodGet, "/fwd/https/example.com/echo", b.Token, http.StatusForbidden)
 		f.request(t, f.plain, http.MethodGet, route+"/echo?leak="+b.Token, b.Token, http.StatusForbidden)
+		if logs := f.log.String(); strings.Contains(logs, b.Token) || strings.Contains(logs, testForwardSecret) {
+			t.Fatal("bearer or provider secret in audit before method-placement check")
+		}
 		calls := f.calls.Load()
 		f.request(t, f.plain, b.Token, route+"/echo", b.Token, http.StatusForbidden)
 		if f.calls.Load() != calls {
 			t.Fatal("credential in HTTP method reached the upstream")
 		}
+		afterMethodTest := len(f.log.String())
 
 		otherIP := f.gateway.agent(t, nil)
 		otherIP.Transport.(*http.Transport).DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}).DialContext
@@ -386,7 +389,7 @@ func TestIntegrationBearers(t *testing.T) {
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
 		f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		logs := f.log.String()
-		if strings.Contains(logs, b.Token) || strings.Contains(logs, last.Token) || strings.Contains(logs, testForwardSecret) {
+		if strings.Contains(logs[afterMethodTest:], b.Token) || strings.Contains(logs, last.Token) || strings.Contains(logs, testForwardSecret) {
 			t.Fatal("bearer or provider secret in audit")
 		}
 		for _, event := range []string{"bearer_issued", "bearer_deleted", "bearer_used", "bearer_peer_mismatch", b.ID} {

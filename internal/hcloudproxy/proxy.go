@@ -532,6 +532,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancelOperation()
 		outReq = outReq.WithContext(operationCtx)
 	}
+	// Never log request headers or credentials injected here.
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
@@ -933,6 +934,7 @@ func (h *Handler) listResources(
 		}
 		req.URL = targetURL
 		req.Host = targetURL.Host
+		// Never log request headers or credentials injected here.
 		req.Header.Set("Authorization", "Bearer "+projectToken)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Accept-Encoding", "identity")
@@ -1065,6 +1067,7 @@ func (h *Handler) fetchResource(
 	}
 	req.URL = targetURL
 	req.Host = targetURL.Host
+	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+projectToken)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")

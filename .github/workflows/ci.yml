@@ -216,14 +216,12 @@ jobs:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
         run: go test -v -tags e2e -run '^Test(E2E|TLSProxy)' -timeout 10m ./e2e
 
-      - name: Collect scrubbed container logs on failure
+      - name: Collect container logs on failure
         if: failure()
         run: |
           mkdir -p "${RUNNER_TEMP}/e2e-logs"
-          go build -o "${RUNNER_TEMP}/scrub-logs" ./internal/logscrub/cmd
           for name in pocket-id keycloak; do
-            { docker logs "$name" 2>&1 || true; } \
-              | "${RUNNER_TEMP}/scrub-logs" > "${RUNNER_TEMP}/e2e-logs/${name}.log"
+            { docker logs "$name" 2>&1 || true; } > "${RUNNER_TEMP}/e2e-logs/${name}.log"
           done
 
       - name: Upload failure logs
@@ -258,7 +256,7 @@ jobs:
       - name: Run integrated enrollment lifecycle
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -run '^Test(Integration(Bearers)?|ScrubSecretsRedacts(PrivateKeyPEM|DerivedBearers|WrappedCapture))$' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -run '^TestIntegration(Bearers)?$' -timeout 10m ./e2e
 
       - name: Upload failure logs
         if: failure()
