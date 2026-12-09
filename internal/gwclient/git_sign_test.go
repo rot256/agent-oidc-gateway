@@ -380,25 +380,32 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	}
 }
 
-func TestBuildRoutedGitEnvPropagatesSigningConfigError(t *testing.T) {
+func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	signEntries := []GitConfigEntry{
 		{Key: "gpg.format", Value: "ssh"},
-		{Key: "commit.gpgSign", Value: "true"},
+		{Key: "gpg.ssh.program", Value: "/usr/bin/gw"},
+		{Key: "user.signingKey", Value: "key::ssh-ed25519 AAAA"},
 	}
-	for _, badCount := range []string{"bogus", "-1", "2147483647"} {
+	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		_, err := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", signEntries, "gen1")
-		if err == nil {
-			t.Fatalf("buildRoutedGitEnv with signEntries and GIT_CONFIG_COUNT=%q unexpectedly succeeded", badCount)
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", signEntries, "gen1")
+		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
+			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
 		}
-		if !strings.Contains(err.Error(), "GIT_CONFIG_COUNT") || !strings.Contains(err.Error(), "fix or unset GIT_CONFIG_COUNT") {
-			t.Fatalf("GIT_CONFIG_COUNT=%q err = %q, want GIT_CONFIG_COUNT and remedy", badCount, err.Error())
+		if _, ok := lookupEnvSlice(out, envGitSignGen); ok {
+			t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly set %s", badCount, envGitSignGen)
+		}
+		for _, kv := range out {
+			if strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
+				t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly added config entry %q", badCount, kv)
+			}
 		}
 	}
 
-	// Without signing entries, invalid GIT_CONFIG_COUNT still passes through for native Git.
-	if _, err := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", nil, ""); err != nil {
-		t.Fatalf("buildRoutedGitEnv without signEntries unexpectedly failed: %v", err)
+	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", nil, "")
+	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
+		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
 }
 

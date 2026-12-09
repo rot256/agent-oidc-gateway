@@ -865,17 +865,20 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", headBefore503)
 
-	// Invalid or overflowing GIT_CONFIG_COUNT while sign:commit is held must
-	// stop before git starts (even for --version) and give a clear remedy.
+	// Invalid or overflowing GIT_CONFIG_COUNT in an enrolled workspace leaves
+	// the caller's value untouched (adding nothing) so native git runs or
+	// reports its own error identically to plain git.
 	for _, badCount := range []string{"bogus", "-1", "2147483647"} {
 		badCountEnv := append(slices.Clone(plainAuthorEnv), "GIT_CONFIG_COUNT="+badCount)
 		for _, gitArgs := range [][]string{
 			{"--version"},
 			{"commit", "--allow-empty", "-m", "bad count " + badCount},
 		} {
-			code, _, errOut := runSubprocess(t, repo, badCountEnv, nil, gwBin, append([]string{"git"}, gitArgs...)...)
-			if code == 0 || !strings.Contains(string(errOut), "GIT_CONFIG_COUNT") || !strings.Contains(string(errOut), "fix or unset GIT_CONFIG_COUNT") {
-				t.Fatalf("bad GIT_CONFIG_COUNT=%q %v: code=%d err=%q", badCount, gitArgs, code, errOut)
+			nCode, nOut, nErr := runSubprocess(t, repo, badCountEnv, nil, gitBin, gitArgs...)
+			gCode, gOut, gErr := runSubprocess(t, repo, badCountEnv, nil, gwBin, append([]string{"git"}, gitArgs...)...)
+			if gCode != nCode || !bytes.Equal(gOut, nOut) || !bytes.Equal(gErr, nErr) {
+				t.Fatalf("bad GIT_CONFIG_COUNT=%q %v mismatch:\nnative: code=%d out=%q err=%q\ngw git: code=%d out=%q err=%q",
+					badCount, gitArgs, nCode, nOut, nErr, gCode, gOut, gErr)
 			}
 		}
 		if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headBefore503 {

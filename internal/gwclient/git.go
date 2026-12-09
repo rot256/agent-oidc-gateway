@@ -143,10 +143,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	env, err := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signEntries, signGenID)
-	if err != nil {
-		return GitExecPlan{}, err
-	}
+	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signEntries, signGenID)
 	return GitExecPlan{
 		Args: append([]string(nil), args...),
 		Env:  env,
@@ -160,31 +157,38 @@ func buildRoutedGitEnv(
 	shimCmd string,
 	signEntries []GitConfigEntry,
 	signGenID string,
-) ([]string, error) {
+) []string {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
 	env = unsetEnvVars(env, envGitSignGen)
 
 	// Prepend transient signing config before caller GIT_CONFIG_COUNT entries so
 	// gateway signing settings override file-scope config while caller
-	// GIT_CONFIG_COUNT and -c flags still take precedence. Any error installing
-	// required signing config fails closed before git starts.
+	// GIT_CONFIG_COUNT and -c flags still take precedence, then append host-wide
+	// GitHub rewrites. If the caller supplied an invalid or overflowing
+	// GIT_CONFIG_COUNT, leave it untouched without adding any config entries so
+	// native git reports its own error (or runs commands that ignore config).
+	cfgEnv := env
+	cfgOK := true
 	if len(signEntries) > 0 {
-		prepended, err := PrependGitConfigEnv(env, signEntries)
-		if err != nil {
-			return nil, fmt.Errorf("apply transient signing git config: %w; fix or unset GIT_CONFIG_COUNT", err)
-		}
-		env = prepended
-		if signGenID != "" {
-			env = setEnvVar(env, envGitSignGen, signGenID)
+		if prepended, err := PrependGitConfigEnv(cfgEnv, signEntries); err == nil {
+			cfgEnv = prepended
+		} else {
+			cfgOK = false
 		}
 	}
-
-	// Append host-wide GitHub rewrites preserving caller GIT_CONFIG_COUNT entries.
-	// If the caller supplied an invalid GIT_CONFIG_COUNT, leave it untouched so
-	// native git reports its own error.
-	if appended, err := AppendGitConfigEnv(env, TransientHostConfigEntries()); err == nil {
-		env = appended
+	if cfgOK {
+		if appended, err := AppendGitConfigEnv(cfgEnv, TransientHostConfigEntries()); err == nil {
+			cfgEnv = appended
+		} else {
+			cfgOK = false
+		}
+	}
+	if cfgOK {
+		env = cfgEnv
+		if len(signEntries) > 0 && signGenID != "" {
+			env = setEnvVar(env, envGitSignGen, signGenID)
+		}
 	}
 
 	// Preserve displaced caller SSH settings in process-only env vars (never on
@@ -224,7 +228,7 @@ func buildRoutedGitEnv(
 	env = setEnvVar(env, envGitRouted, "1")
 	env = setEnvVar(env, "GIT_SSH_COMMAND", shimCmd)
 	env = setEnvVar(env, "GIT_SSH_VARIANT", "ssh")
-	return env, nil
+	return env
 }
 
 func runGitConfigCmd(ctx context.Context, gitBin, dir string, environ []string, args ...string) ([]byte, []byte, error) {

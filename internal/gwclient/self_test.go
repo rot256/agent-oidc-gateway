@@ -167,10 +167,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		{Key: "push.gpgSign", Value: "false"},
 	}
 
-	routed, err := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, signEntries, "gen-1")
-	if err != nil {
-		t.Fatalf("buildRoutedGitEnv: %v", err)
-	}
+	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, signEntries, "gen-1")
 
 	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing
 	// bootstrap credentials.
