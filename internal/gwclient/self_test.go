@@ -156,20 +156,9 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		"GIT_CONFIG_KEY_0=user.name",
 		"GIT_CONFIG_VALUE_0=Caller Override",
 	}
-	signEntries := []GitConfigEntry{
-		{Key: "gpg.format", Value: "ssh"},
-		{Key: "gpg.ssh.program", Value: "/usr/local/bin/gw"},
-		{Key: "user.signingKey", Value: "key::ssh-ed25519 AAAA_KEY_ONE"},
-		{Key: "user.name", Value: "Signer One"},
-		{Key: "user.email", Value: "one@example.com"},
-		{Key: "commit.gpgSign", Value: "true"},
-		{Key: "tag.gpgSign", Value: "false"},
-		{Key: "push.gpgSign", Value: "false"},
-	}
-
 	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, transientSigningConfig{
-		prependEntries: signEntries,
-		genID:          "gen-1",
+		program: "/usr/local/bin/gw",
+		genID:   "gen-1",
 	})
 
 	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing

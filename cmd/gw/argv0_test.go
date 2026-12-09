@@ -329,6 +329,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.name", sg.signName)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.email", sg.signEmail)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "gpg.format", "ssh")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "commit.gpgSign", "true")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -381,10 +383,11 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	}
 
 	// Alias re-entry through the git symlink inherits the outer invocation's
-	// transient config unchanged: exactly one gpg.ssh.defaultKeyCommand, no
-	// injected user.signingKey, identical GIT_CONFIG_* to the outer call, caller
-	// override preserved, and no extra capabilities preflight on re-entry.
-	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-keys", "!PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.defaultKeyCommand")
+	// transient config unchanged: exactly one gpg.ssh.program, no injected
+	// gpg.format/gpg.ssh.defaultKeyCommand/user.signingKey, identical
+	// GIT_CONFIG_* to the outer call, caller override preserved, and no extra
+	// capabilities preflight on re-entry.
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-prog", "!PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.program")
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-list", "!PATH="+strconv.Quote(fullPATH)+" git config --list --show-origin")
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-commit", "!PATH="+strconv.Quote(fullPATH)+" git commit -m 'alias signed'")
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-caller", "!PATH="+strconv.Quote(fullPATH)+" git config --get test.caller")
@@ -398,8 +401,10 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("outer git config --list failed: code=%d err=%q", code, errOut)
 	}
-	if strings.Contains(string(outerList), "user.signingkey=") {
-		t.Fatalf("gw git unexpectedly injected user.signingKey:\n%s", outerList)
+	for _, forbidden := range []string{"command line:\tuser.signingkey=", "command line:\tgpg.format=", "command line:\tgpg.ssh.defaultkeycommand="} {
+		if strings.Contains(string(outerList), forbidden) {
+			t.Fatalf("gw git unexpectedly injected %q:\n%s", forbidden, outerList)
+		}
 	}
 	sg.resetCounts()
 	code, nestedList, errOut := runSubprocess(t, repo, envWithCallerCfg, nil, gitLink, "reenter-list")
@@ -413,14 +418,13 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 		t.Fatalf("alias re-entry made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())
 	}
 
-	wantDefaultKeyCmd := "'" + gwBin + "' " + gwclient.GitDefaultSigningKeyInternalFlag
-	code, out, errOut = runSubprocess(t, repo, envWithCallerCfg, nil, gitLink, "reenter-keys")
+	code, out, errOut = runSubprocess(t, repo, envWithCallerCfg, nil, gitLink, "reenter-prog")
 	if code != 0 {
-		t.Fatalf("alias reenter-keys failed: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("alias reenter-prog failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	keyLines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(keyLines) != 1 || keyLines[0] != wantDefaultKeyCmd {
-		t.Fatalf("alias reenter-keys got %q, want single defaultKeyCommand %q", keyLines, wantDefaultKeyCmd)
+	progLines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(progLines) != 1 || progLines[0] != gwBin {
+		t.Fatalf("alias reenter-prog got %q, want single gpg.ssh.program %q", progLines, gwBin)
 	}
 	code, out, errOut = runSubprocess(t, repo, envWithCallerCfg, nil, gitLink, "reenter-caller")
 	if code != 0 || strings.TrimSpace(string(out)) != "preserved" {
@@ -445,6 +449,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	mustRunGitBin(t, gitBin, root, baseEnv, "init", "-b", "main", outsideRepo)
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "user.name", sg.signName)
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "user.email", sg.signEmail)
+	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "gpg.format", "ssh")
+	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "commit.gpgSign", "true")
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "alias.reenter-commit", "!PATH="+strconv.Quote(fullPATH)+" git commit -m 'outside signed'")
 	if err := os.WriteFile(filepath.Join(outsideRepo, "o.txt"), []byte("outside\n"), 0o600); err != nil {
@@ -461,30 +467,30 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	}
 
 	// Empty GW_INTERNAL_GIT_ROUTED still counts as present -> pure passthrough.
-	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-emptymarker", "!GW_INTERNAL_GIT_ROUTED='' PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.defaultKeyCommand")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.reenter-emptymarker", "!GW_INTERNAL_GIT_ROUTED='' PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.program")
 	sg.resetCounts()
 	code, out, errOut = runSubprocess(t, repo, baseEnv, nil, gitLink, "reenter-emptymarker")
 	if code != 0 {
 		t.Fatalf("alias reenter-emptymarker failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	keyLines = strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(keyLines) != 1 || keyLines[0] != wantDefaultKeyCmd {
-		t.Fatalf("alias reenter-emptymarker got %q, want single defaultKeyCommand %q", keyLines, wantDefaultKeyCmd)
+	progLines = strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(progLines) != 1 || progLines[0] != gwBin {
+		t.Fatalf("alias reenter-emptymarker got %q, want single gpg.ssh.program %q", progLines, gwBin)
 	}
 	if sg.capsHits.Load() != 0 {
 		t.Fatalf("empty-marker re-entry made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())
 	}
 
 	// Marker absent (unset) -> fresh outer invocation, still offline (0 caps calls).
-	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.fresh-keys", "!unset GW_INTERNAL_GIT_ROUTED GIT_CONFIG_COUNT; PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.defaultKeyCommand")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "alias.fresh-prog", "!unset GW_INTERNAL_GIT_ROUTED GIT_CONFIG_COUNT; PATH="+strconv.Quote(fullPATH)+" git config --get-all gpg.ssh.program")
 	sg.resetCounts()
-	code, out, errOut = runSubprocess(t, repo, baseEnv, nil, gitLink, "fresh-keys")
+	code, out, errOut = runSubprocess(t, repo, baseEnv, nil, gitLink, "fresh-prog")
 	if code != 0 {
-		t.Fatalf("alias fresh-keys failed: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("alias fresh-prog failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	keyLines = strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(keyLines) != 1 || keyLines[0] != wantDefaultKeyCmd {
-		t.Fatalf("alias fresh-keys got %q, want single defaultKeyCommand %q", keyLines, wantDefaultKeyCmd)
+	progLines = strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(progLines) != 1 || progLines[0] != gwBin {
+		t.Fatalf("alias fresh-prog got %q, want single gpg.ssh.program %q", progLines, gwBin)
 	}
 	if sg.capsHits.Load() != 0 {
 		t.Fatalf("fresh invocation with marker absent made %d capabilities calls, want 0 (lazy signing)", sg.capsHits.Load())

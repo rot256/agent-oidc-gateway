@@ -59,7 +59,6 @@ type GitExecOptions struct {
 	Getenv  GetenvFunc
 	Environ []string
 	Now     func() time.Time
-	GitBin  string
 }
 
 // GitExecPlan is the resulting argv and environment for execing git.
@@ -140,7 +139,7 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	signCfg, err := resolveTransientSigningConfig(ctx, args, opts)
+	signCfg, err := resolveTransientSigningConfig(ctx, opts)
 	if err != nil {
 		return GitExecPlan{}, err
 	}
@@ -160,43 +159,31 @@ func buildRoutedGitEnv(
 ) []string {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
-	env = unsetEnvVars(env, envGitSignGen, envGitOrigSSHProgram)
+	env = unsetEnvVars(env, envGitSignGen, envGitSignProgramIndex)
 
-	// Prepend unset default signing entries (gpg.format, gpg.ssh.defaultKeyCommand)
-	// before caller GIT_CONFIG_COUNT entries, then append gpg.ssh.program (so gw
-	// intercepts gw:gateway while forwarding everything else to the user's
-	// configured gpg.ssh.program) and host-wide GitHub rewrites (after caller
-	// insteadOf rules so caller equal-length ties keep precedence). If the caller
-	// supplied an invalid or overflowing GIT_CONFIG_COUNT, leave it untouched
-	// without adding any config entries so native git reports its own error (or
-	// runs commands that ignore config).
-	cfgEnv := env
-	cfgOK := true
-	if len(signCfg.prependEntries) > 0 {
-		if prepended, err := PrependGitConfigEnv(cfgEnv, signCfg.prependEntries); err == nil {
-			cfgEnv = prepended
-		} else {
-			cfgOK = false
-		}
+	// Append host-wide GitHub rewrites (after caller insteadOf rules so caller
+	// equal-length ties keep precedence) and, in an enrolled workspace,
+	// gpg.ssh.program=<gw> so gw intercepts gw:gateway while forwarding
+	// everything else to the user's configured gpg.ssh.program (or ssh-keygen).
+	// If the caller supplied an invalid or overflowing GIT_CONFIG_COUNT, leave
+	// it untouched without adding any config entries so native git reports its
+	// own error (or runs commands that ignore config).
+	entries := TransientHostConfigEntries()
+	hasSigning := signCfg.program != ""
+	if hasSigning {
+		entries = append(entries, GitConfigEntry{Key: "gpg.ssh.program", Value: signCfg.program})
 	}
-	if cfgOK {
-		appendEntries := make([]GitConfigEntry, 0, len(signCfg.appendEntries)+len(GitHubHostPrefixes))
-		appendEntries = append(appendEntries, signCfg.appendEntries...)
-		appendEntries = append(appendEntries, TransientHostConfigEntries()...)
-		if appended, err := AppendGitConfigEnv(cfgEnv, appendEntries); err == nil {
-			cfgEnv = appended
-		} else {
-			cfgOK = false
-		}
-	}
-	if cfgOK {
-		env = cfgEnv
-		hasSigning := len(signCfg.prependEntries) > 0 || len(signCfg.appendEntries) > 0
-		if hasSigning && signCfg.genID != "" {
-			env = setEnvVar(env, envGitSignGen, signCfg.genID)
-		}
-		if hasSigning && signCfg.origSSHProgram != "" {
-			env = setEnvVar(env, envGitOrigSSHProgram, signCfg.origSSHProgram)
+	if appended, err := AppendGitConfigEnv(env, entries); err == nil {
+		env = appended
+		if hasSigning {
+			if signCfg.genID != "" {
+				env = setEnvVar(env, envGitSignGen, signCfg.genID)
+			}
+			if cntStr, ok := lookupEnvSlice(env, "GIT_CONFIG_COUNT"); ok {
+				if cnt, err := parseGitConfigCount(cntStr); err == nil && cnt > 0 {
+					env = setEnvVar(env, envGitSignProgramIndex, strconv.Itoa(cnt-1))
+				}
+			}
 		}
 	}
 

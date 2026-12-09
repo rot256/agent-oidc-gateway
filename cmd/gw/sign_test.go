@@ -428,7 +428,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 
 	userGlobalCfg := filepath.Join(homeDir, "user.gitconfig")
-	if err := os.WriteFile(userGlobalCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
+	if err := os.WriteFile(userGlobalCfg, []byte(
+		"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	baseEnv := signBaseEnv(homeDir, fullPATH, userGlobalCfg,
@@ -502,7 +504,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// fails with both remedies and leaves HEAD unchanged (no silent fallback).
 	headNoGrant := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	signGlobalCfg := filepath.Join(homeDir, "sign.gitconfig")
-	if err := os.WriteFile(signGlobalCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(signGlobalCfg, []byte(
+		"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	signEnabledEnv := signBaseEnv(homeDir, fullPATH, signGlobalCfg,
@@ -615,7 +619,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 	}
 
-	// Explicit -S also signs when commit.gpgSign=false (via defaultKeyCommand).
+	// Explicit -S also signs when commit.gpgSign=false (with user.signingKey=gw:gateway).
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S"); code != 0 {
 		t.Fatalf("gw git commit -S failed: code=%d err=%s", code, errOut)
 	}
@@ -670,7 +674,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// 3. Git alias (`[alias] ci = commit`) signs when commit.gpgSign=true without argv parsing.
 	aliasCfg := filepath.Join(homeDir, "alias.gitconfig")
-	if err := os.WriteFile(aliasCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(aliasCfg, []byte(
+		"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	aliasEnv := signBaseEnv(homeDir, fullPATH, aliasCfg,
@@ -708,7 +714,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	// tag.gpgSign=true must fail locally with tag-signing message (not silently forced false).
 	tagSignCfg := filepath.Join(homeDir, "tagsign.gitconfig")
-	if err := os.WriteFile(tagSignCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(tagSignCfg, []byte(
+		"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
+			"[gpg]\n\tformat = ssh\n[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tagSignEnv := signBaseEnv(homeDir, fullPATH, tagSignCfg,
@@ -979,7 +987,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
 		t.Fatalf("gw git status with expired cert unexpectedly failed: code=%d err=%s", code, errOut)
 	}
-	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "expired commit"); code == 0 {
+	if code, _, errOut := runSubprocess(t, expiredRepo, expiredGWEnv, nil, gwBin, "git",
+		"-c", "gpg.format=ssh", "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+		"commit", "-S", "--allow-empty", "-m", "expired commit"); code == 0 {
 		t.Fatal("gw git commit -S unexpectedly succeeded with an expired client certificate")
 	} else if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "gw init") {
 		t.Fatalf("expired cert error missing re-enroll diagnostic:\n%s", errOut)
@@ -1449,7 +1459,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	for _, want := range []string{
 		"signing_public_key: " + key2Pub,
-		"git_signing_config: git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
+		"git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
 	} {
 		if !strings.Contains(string(capsTextOut), want) {
 			t.Fatalf("gw caps text missing %q:\n%s", want, capsTextOut)
@@ -1471,7 +1481,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// 13. Offline no-cache routing and unconfigured-gateway behavior:
 	// - With no capabilities cache, `gw git status` and `gw git diff` succeed
 	//   even when the gateway is locked or unreachable and make ZERO gateway calls.
-	// - When gateway has no signing key configured, signing via defaultKeyCommand
+	// - When gateway has no signing key configured, signing via gw:gateway
 	//   fails with a typed error suggesting --no-gpg-sign; once re-enabled, the
 	//   next commit signs immediately.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
@@ -1529,11 +1539,12 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+bothSigners, "verify-commit", "HEAD")
 }
 
-// TestGitCommitSigningPreservesUserSigningConfig verifies that gw git fills in
-// gpg.format=ssh and gpg.ssh.defaultKeyCommand only when unset, preserves the
-// user's own gpg.ssh.program (e.g. op-ssh-sign) for non-sentinel invocations
-// without recursion when pointing at gw, and leaves gpg.format=openpgp/x509
-// intact so OpenPGP and X.509 signing work identically to plain git.
+// TestGitCommitSigningPreservesUserSigningConfig verifies that gw git injects
+// only gpg.ssh.program=<gw> (never gpg.format or gpg.ssh.defaultKeyCommand),
+// resolves the user's own gpg.ssh.program at sign time across global config,
+// repo-local config, `git -C <repo>` from another cwd, and `git -c` without
+// recursion when pointing at gw, and leaves gpg.format=openpgp/x509 intact so
+// OpenPGP and X.509 signing work identically to plain git.
 func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	gitBin, _ := requireGitBinary(t)
 	sshKeygen := requireSSHKeygenBinary(t)
@@ -1584,17 +1595,28 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Default case (none of gpg.format / gpg.ssh.defaultKeyCommand / gpg.ssh.program set):
-	//    gw fills in defaults and signs with the gateway key.
-	t.Run("default-gateway-signing", func(t *testing.T) {
-		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "default gw sign"); code != 0 {
-			t.Fatalf("default gw git commit -S failed: code=%d err=%s", code, errOut)
+	// 1. Without user opt-in, gw git does not inject gpg.format or
+	//    gpg.ssh.defaultKeyCommand — only gpg.ssh.program=<gw>.
+	t.Run("no-opt-in-leaves-format-and-defaultKeyCommand-unset", func(t *testing.T) {
+		for _, key := range []string{"gpg.format", "gpg.ssh.defaultKeyCommand", "user.signingKey"} {
+			if code, out, _ := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "config", "--get", key); code == 0 {
+				t.Fatalf("gw git unexpectedly injected %s=%q", key, out)
+			}
+		}
+		code, out, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "config", "--get", "gpg.ssh.program")
+		if code != 0 || strings.TrimSpace(string(out)) != gwBin {
+			t.Fatalf("gpg.ssh.program = (%d, %q, %q), want %q", code, out, errOut, gwBin)
+		}
+		// Opting in via gpg.format=ssh and user.signingKey=gw:gateway signs via gateway.
+		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git",
+			"-c", "gpg.format=ssh", "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "-S", "--allow-empty", "-m", "opt-in gw sign"); code != 0 {
+			t.Fatalf("opt-in gw git commit -S failed: code=%d err=%s", code, errOut)
 		}
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+gwAllowed, "verify-commit", "HEAD")
 	})
 
-	// 2. User's own gpg.ssh.defaultKeyCommand is preserved (never replaced by gw's sentinel):
-	//    commit signs with the user's key from their ssh-agent, 0 gateway calls even while locked.
+	// 2. User's own gpg.ssh.defaultKeyCommand works unchanged (0 gateway calls even while locked).
 	t.Run("user-defaultKeyCommand-preserved", func(t *testing.T) {
 		_, agentPEM, agentPub := sshTestKeyPair(t)
 		sock := startTestSSHAgentWithKey(t, agentPEM)
@@ -1609,6 +1631,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		dkcCfg := filepath.Join(homeDir, "dkc.gitconfig")
 		if err := os.WriteFile(dkcCfg, []byte(
 			"[user]\n\tname = DKC Dev\n\temail = dkc@example.com\n"+
+				"[gpg]\n\tformat = ssh\n"+
 				"[gpg \"ssh\"]\n\tdefaultKeyCommand = "+dkcScript+"\n"+
 				"[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -1631,20 +1654,29 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+agentAllowed, "verify-commit", "HEAD")
 	})
 
-	// 3. User's own gpg.ssh.program (e.g. op-ssh-sign, including path with space) is used
-	//    for all non-sentinel requests (personal signing & verify-commit) while gw:gateway
-	//    still routes to the gateway; pointing gpg.ssh.program at gw avoids recursion.
+	// 3. User's own gpg.ssh.program (global config, repo-local config, git -C
+	//    from another cwd, and git -c) is used for all non-sentinel requests
+	//    while gw:gateway still routes to the gateway; pointing gpg.ssh.program
+	//    at gw avoids recursion.
 	t.Run("user-gpg-ssh-program-preserved-and-no-recursion", func(t *testing.T) {
 		customDir := filepath.Join(root, "1password bin")
 		if err := os.Mkdir(customDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		customLog := filepath.Join(root, "custom-ssh-sign.log")
-		customProg := filepath.Join(customDir, "op-ssh-sign")
-		script := "#!/bin/sh\nprintf 'CALLED:%s|ORIG=%s\\n' \"$*\" \"${GW_INTERNAL_ORIG_GPG_SSH_PROGRAM:-UNSET}\" >> '" + customLog + "'\nexec '" + sshKeygen + "' \"$@\"\n"
-		if err := os.WriteFile(customProg, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
+		makeRecorder := func(name, logPath string) string {
+			p := filepath.Join(customDir, name)
+			script := "#!/bin/sh\n" +
+				"seen_prog=\"$(git config --get gpg.ssh.program 2>/dev/null || echo UNSET)\"\n" +
+				"printf 'CALLED:%s|IDX=%s|SEEN=%s\\n' \"$*\" \"${GW_INTERNAL_SIGN_PROGRAM_INDEX:-UNSET}\" \"$seen_prog\" >> '" + logPath + "'\n" +
+				"exec '" + sshKeygen + "' \"$@\"\n"
+			if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return p
 		}
+
+		customLog := filepath.Join(root, "custom-ssh-sign.log")
+		customProg := makeRecorder("op-ssh-sign", customLog)
 
 		progCfg := filepath.Join(homeDir, "custom-prog.gitconfig")
 		if err := os.WriteFile(progCfg, []byte(
@@ -1687,9 +1719,60 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		if !strings.Contains(logText, "CALLED:-Y verify") {
 			t.Fatalf("custom gpg.ssh.program was not invoked for verify:\n%s", logText)
 		}
-		if !strings.Contains(logText, "|ORIG=UNSET") {
-			t.Fatalf("internal orig program env leaked to custom gpg.ssh.program:\n%s", logText)
+		if !strings.Contains(logText, "|IDX=UNSET|SEEN="+customProg) {
+			t.Fatalf("custom gpg.ssh.program saw gw's injected config or internal marker:\n%s", logText)
 		}
+
+		// Repo-local gpg.ssh.program overrides global config, both from inside the
+		// repo and via `gw git -C <repo>` from a completely different cwd.
+		localRepo := filepath.Join(root, "local-prog-repo")
+		mustRunGitBin(t, gitBin, root, baseEnv, "init", "-b", "main", localRepo)
+		localProgLog := filepath.Join(root, "repo-local-sign.log")
+		localProg := makeRecorder("repo-local-sign", localProgLog)
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "user.name", "Personal Dev")
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "user.email", "personal@example.com")
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "user.signingKey", personalKeyPath)
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "gpg.format", "ssh")
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "gpg.ssh.program", localProg)
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "config", "--local", "commit.gpgSign", "true")
+
+		gwDirEnv := signBaseEnv(homeDir, fullPATH, progCfg,
+			"GW_DIR="+filepath.Join(wsDir, ".gw"),
+			"GW_ORIGIN="+sg.origin,
+			"GW_SERVER_CERT="+sg.pinFile,
+		)
+		sg.resetCounts()
+		sg.failLocked.Store(true)
+		if code, _, errOut := runSubprocess(t, localRepo, gwDirEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "repo-local prog"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("commit with repo-local gpg.ssh.program failed: code=%d err=%s", code, errOut)
+		}
+		// Run from wsDir (different cwd) via `git -C localRepo`.
+		if code, _, errOut := runSubprocess(t, wsDir, gwDirEnv, nil, gwBin, "git", "-C", localRepo, "commit", "--allow-empty", "-m", "repo-local prog via -C"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("git -C commit with repo-local gpg.ssh.program failed: code=%d err=%s", code, errOut)
+		}
+		// Override via `git -c gpg.ssh.program=...`.
+		dashCLog := filepath.Join(root, "dash-c-sign.log")
+		dashCProg := makeRecorder("dash-c-sign", dashCLog)
+		if code, _, errOut := runSubprocess(t, wsDir, gwDirEnv, nil, gwBin, "git", "-C", localRepo,
+			"-c", "gpg.ssh.program="+dashCProg,
+			"commit", "--allow-empty", "-m", "dash-c prog"); code != 0 {
+			sg.failLocked.Store(false)
+			t.Fatalf("git -c gpg.ssh.program commit failed: code=%d err=%s", code, errOut)
+		}
+		sg.failLocked.Store(false)
+		if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+			t.Fatalf("repo-local/-C/-c gpg.ssh.program contacted gateway: caps=%d mints=%d dials=%d",
+				sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+		}
+		if localData, err := os.ReadFile(localProgLog); err != nil || strings.Count(string(localData), "CALLED:-Y sign -n git -f "+personalKeyPath) != 2 {
+			t.Fatalf("repo-local gpg.ssh.program expected 2 sign calls (cwd + -C), err=%v log:\n%s", err, localData)
+		}
+		if dashCData, err := os.ReadFile(dashCLog); err != nil || !strings.Contains(string(dashCData), "CALLED:-Y sign -n git -f "+personalKeyPath) {
+			t.Fatalf("-c gpg.ssh.program was not invoked, err=%v log:\n%s", err, dashCData)
+		}
+		mustRunGitBin(t, gitBin, localRepo, baseEnv, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD")
 
 		// With user.signingKey=gw:gateway, gateway signing still works even when
 		// user's gitconfig sets gpg.ssh.program=customProg.

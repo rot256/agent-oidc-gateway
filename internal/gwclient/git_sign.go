@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,18 +26,14 @@ const (
 	// Git SSH commit signing to the gateway.
 	GitSigningKeySentinel = "gw:gateway"
 
-	// GitDefaultSigningKeyInternalFlag is the internal flag used when gw
-	// invokes itself via gpg.ssh.defaultKeyCommand (`'<abs path to gw>' --gw-signing-key`).
-	GitDefaultSigningKeyInternalFlag = "--gw-signing-key"
-
 	// envGitSignGen carries the active workspace generation ID from `gw git`
 	// into `gw -Y sign ...` so a retired generation is never silently adopted.
 	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
 
-	// envGitOrigSSHProgram carries the user's effective gpg.ssh.program (when
-	// set and not gw itself) from `gw git` into `gw -Y ...` so non-sentinel
-	// invocations pass through to the user's configured signing program.
-	envGitOrigSSHProgram = "GW_INTERNAL_ORIG_GPG_SSH_PROGRAM"
+	// envGitSignProgramIndex records the GIT_CONFIG_* index where `gw git`
+	// injected `gpg.ssh.program=<gw>` so `gw -Y ...` can strip only that entry
+	// when reading the user's own `gpg.ssh.program` and execing it.
+	envGitSignProgramIndex = "GW_INTERNAL_SIGN_PROGRAM_INDEX"
 
 	maxSignKeyFileBytes  = 64 << 10
 	maxSignStderrBytes   = 16 << 10
@@ -237,78 +232,8 @@ type SignHelperResult struct {
 }
 
 type transientSigningConfig struct {
-	prependEntries []GitConfigEntry
-	appendEntries  []GitConfigEntry
-	genID          string
-	origSSHProgram string
-}
-
-type userGitSigningConfig struct {
-	hasFormat            bool
-	format               string
-	hasDefaultKeyCommand bool
-	defaultKeyCommand    string
-	hasSSHProgram        bool
-	sshProgram           string
-}
-
-// PrependGitConfigEnv prepends entries at indices 0..len(entries)-1 of
-// GIT_CONFIG_COUNT/KEY/VALUE in environ, shifting only caller entries that
-// actually exist in environ so work and memory stay O(len(environ)+len(entries))
-// even when GIT_CONFIG_COUNT is malformed or huge, while preserving holes for
-// Git to diagnose and keeping caller GIT_CONFIG_COUNT and -c precedence.
-func PrependGitConfigEnv(environ []string, entries []GitConfigEntry) ([]string, error) {
-	if len(entries) == 0 {
-		out := make([]string, len(environ))
-		copy(out, environ)
-		return out, nil
-	}
-
-	existing := 0
-	if raw, ok := lookupEnvSlice(environ, "GIT_CONFIG_COUNT"); ok {
-		n, err := parseGitConfigCount(raw)
-		if err != nil {
-			return nil, err
-		}
-		existing = n
-	}
-	if existing > math.MaxInt32-len(entries) {
-		return nil, fmt.Errorf("GIT_CONFIG_COUNT %d overflows INT_MAX when prepending %d entries", existing, len(entries))
-	}
-
-	offset := len(entries)
-	total := existing + offset
-	out := make([]string, 0, len(environ)+2*offset+1)
-	for _, kv := range environ {
-		k, v, hasEq := strings.Cut(kv, "=")
-		if !hasEq {
-			out = append(out, kv)
-			continue
-		}
-		if k == "GIT_CONFIG_COUNT" {
-			continue
-		}
-		if prefix, idx, ok := parseGitConfigIndexedVar(k); ok {
-			if idx < existing {
-				out = append(out, prefix+strconv.Itoa(idx+offset)+"="+v)
-				continue
-			}
-			if idx < total {
-				// Drop unreferenced entries beyond caller's GIT_CONFIG_COUNT that
-				// would collide with shifted or prepended indices.
-				continue
-			}
-		}
-		out = append(out, kv)
-	}
-
-	for i, e := range entries {
-		idx := strconv.Itoa(i)
-		out = append(out, "GIT_CONFIG_KEY_"+idx+"="+e.Key)
-		out = append(out, "GIT_CONFIG_VALUE_"+idx+"="+e.Value)
-	}
-	out = append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(total))
-	return out, nil
+	program string
+	genID   string
 }
 
 func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
@@ -384,48 +309,6 @@ func lookupExplicitGWDir(opts GitExecOptions, getenv GetenvFunc) (val string, pr
 	return "", false
 }
 
-// extractGitConfigFlags extracts Git global options before the subcommand that
-// affect config resolution (-C, -c, --config-env, --git-dir, --work-tree, --bare).
-func extractGitConfigFlags(args []string) []string {
-	var flags []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
-			break
-		}
-		switch {
-		case a == "-C" || a == "-c" || a == "--config-env" || a == "--git-dir" || a == "--work-tree":
-			if i+1 >= len(args) {
-				return flags
-			}
-			flags = append(flags, a, args[i+1])
-			i++
-		case strings.HasPrefix(a, "--config-env=") || strings.HasPrefix(a, "--git-dir=") || strings.HasPrefix(a, "--work-tree="):
-			flags = append(flags, a)
-		case a == "--bare":
-			flags = append(flags, a)
-		case a == "-p" || a == "--paginate" || a == "-P" || a == "--no-pager" ||
-			a == "--no-replace-objects" || a == "--no-lazy-fetch" ||
-			a == "--no-optional-locks" || a == "--no-advice" ||
-			a == "--literal-pathspecs" || a == "--glob-pathspecs" ||
-			a == "--noglob-pathspecs" || a == "--icase-pathspecs" ||
-			strings.HasPrefix(a, "--exec-path=") ||
-			strings.HasPrefix(a, "--namespace=") ||
-			strings.HasPrefix(a, "--super-prefix=") ||
-			strings.HasPrefix(a, "--attr-source="):
-			continue
-		case a == "--namespace" || a == "--super-prefix" || a == "--attr-source":
-			if i+1 >= len(args) {
-				return flags
-			}
-			i++
-		default:
-			return flags
-		}
-	}
-	return flags
-}
-
 // isSelfSignProgram reports whether program resolves to the running gw
 // executable so non-sentinel passthrough never recurses into gw.
 func isSelfSignProgram(program, cwd string, getenv GetenvFunc) bool {
@@ -448,6 +331,8 @@ func isSelfSignProgram(program, cwd string, getenv GetenvFunc) bool {
 		candidate := program
 		if dir != "" {
 			candidate = dir + "/" + program
+		} else if cwd != "" {
+			candidate = filepath.Join(cwd, program)
 		}
 		st, err := os.Stat(candidate)
 		if err != nil || !st.Mode().IsRegular() ||
@@ -459,167 +344,92 @@ func isSelfSignProgram(program, cwd string, getenv GetenvFunc) bool {
 	return false
 }
 
-// stripOwnGitConfigEnv returns a copy of environ with gw's own injected
-// GIT_CONFIG_* entries removed, leaving caller entries intact.
-func stripOwnGitConfigEnv(environ []string, defaultKeyCmd, cwd string, getenv GetenvFunc) []string {
-	rawCount, ok := lookupEnvSlice(environ, "GIT_CONFIG_COUNT")
-	if !ok {
-		return environ
+// stripInjectedSignProgramEnv returns a copy of environ with bootstrap
+// credentials, internal signing markers, and gw's own injected
+// `gpg.ssh.program` GIT_CONFIG_* entry (marked by GW_INTERNAL_SIGN_PROGRAM_INDEX)
+// removed, shifting any higher GIT_CONFIG_* indices down by 1 and decrementing
+// (or omitting when zero) GIT_CONFIG_COUNT.
+func stripInjectedSignProgramEnv(environ []string) []string {
+	rawIdx, hasIdx := lookupEnvSlice(environ, envGitSignProgramIndex)
+	base := unsetEnvVars(StripBootstrapEnv(environ), envGitSignProgramIndex, envGitSignGen)
+	if !hasIdx {
+		return base
+	}
+	dropIdx, err := strconv.Atoi(rawIdx)
+	if err != nil || dropIdx < 0 {
+		return base
+	}
+	rawCount, hasCount := lookupEnvSlice(base, "GIT_CONFIG_COUNT")
+	if !hasCount {
+		return base
 	}
 	count, err := parseGitConfigCount(rawCount)
-	if err != nil || count == 0 {
-		return environ
+	if err != nil || dropIdx >= count {
+		return base
+	}
+	keyAtIdx, hasKey := lookupEnvSlice(base, "GIT_CONFIG_KEY_"+strconv.Itoa(dropIdx))
+	if !hasKey || !strings.EqualFold(keyAtIdx, "gpg.ssh.program") {
+		return base
 	}
 
-	keys := make(map[int]string)
-	vals := make(map[int]string)
-	for _, kv := range environ {
+	newCount := count - 1
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
 		k, v, hasEq := strings.Cut(kv, "=")
 		if !hasEq {
+			out = append(out, kv)
 			continue
 		}
-		prefix, idx, ok := parseGitConfigIndexedVar(k)
-		if !ok || idx >= count {
-			continue
-		}
-		if prefix == "GIT_CONFIG_KEY_" {
-			keys[idx] = v
-		} else {
-			vals[idx] = v
-		}
-	}
-
-	aliasInsteadOf := "url." + GitGatewayAliasPrefix + ".insteadOf"
-	var kept []GitConfigEntry
-	dropped := false
-	for i := range count {
-		k, hasK := keys[i]
-		v, hasV := vals[i]
-		if !hasK || !hasV {
-			// Preserve malformed/sparse GIT_CONFIG_* untouched for native git.
-			return environ
-		}
-		switch {
-		case strings.EqualFold(k, "gpg.ssh.program") && isSelfSignProgram(v, cwd, getenv):
-			dropped = true
-		case strings.EqualFold(k, "gpg.ssh.defaultKeyCommand") && v == defaultKeyCmd:
-			dropped = true
-		case strings.EqualFold(k, aliasInsteadOf):
-			dropped = true
-		default:
-			kept = append(kept, GitConfigEntry{Key: k, Value: v})
-		}
-	}
-	if !dropped {
-		return environ
-	}
-
-	out := make([]string, 0, len(environ))
-	for _, kv := range environ {
-		k, _, _ := strings.Cut(kv, "=")
 		if k == "GIT_CONFIG_COUNT" {
 			continue
 		}
-		if _, idx, ok := parseGitConfigIndexedVar(k); ok && idx < count {
-			continue
+		if prefix, idx, ok := parseGitConfigIndexedVar(k); ok && idx < count {
+			if idx == dropIdx {
+				continue
+			}
+			if idx > dropIdx {
+				out = append(out, prefix+strconv.Itoa(idx-1)+"="+v)
+				continue
+			}
 		}
 		out = append(out, kv)
 	}
-	for i, e := range kept {
-		idx := strconv.Itoa(i)
-		out = append(out, "GIT_CONFIG_KEY_"+idx+"="+e.Key)
-		out = append(out, "GIT_CONFIG_VALUE_"+idx+"="+e.Value)
+	if newCount > 0 {
+		out = append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(newCount))
 	}
-	out = append(out, "GIT_CONFIG_COUNT="+strconv.Itoa(len(kept)))
 	return out
 }
 
-func parseGitConfigRegexpNull(out []byte) userGitSigningConfig {
-	var cfg userGitSigningConfig
-	for len(out) > 0 {
-		nul := bytes.IndexByte(out, 0)
-		var rec []byte
-		if nul < 0 {
-			rec = out
-			out = nil
-		} else {
-			rec = out[:nul]
-			out = out[nul+1:]
-		}
-		if len(rec) == 0 {
-			continue
-		}
-		key, val, _ := strings.Cut(string(rec), "\n")
-		switch strings.ToLower(key) {
-		case "gpg.format":
-			cfg.hasFormat = true
-			cfg.format = val
-		case "gpg.ssh.defaultkeycommand":
-			cfg.hasDefaultKeyCommand = true
-			cfg.defaultKeyCommand = val
-		case "gpg.ssh.program":
-			cfg.hasSSHProgram = true
-			cfg.sshProgram = val
-		}
+// lookupUserSSHSignProgram queries the user's effective gpg.ssh.program from
+// Git config in the sign helper's environment (already stripped of gw's own
+// injected entry). Git launches gpg.ssh.program in the repo worktree and
+// exports -c options via GIT_CONFIG_PARAMETERS, so git config sees the exact
+// same config as the parent git.
+func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc, env []string) (string, error) {
+	gitBin, err := lookPathExcludingSelf("git", getenv)
+	if err != nil {
+		return "", nil
 	}
-	return cfg
-}
-
-// readUserGitSigningConfig queries the user's effective gpg.format,
-// gpg.ssh.defaultKeyCommand, and gpg.ssh.program locally using git config with
-// the same cwd, environment (minus gw's own entries), and global flags git will
-// see. Never contacts the gateway or writes any file.
-func readUserGitSigningConfig(
-	ctx context.Context,
-	gitArgs []string,
-	opts GitExecOptions,
-	defaultKeyCmd string,
-) (userGitSigningConfig, error) {
-	getenv := defaultGetenv(opts.Getenv)
-	gitBin := opts.GitBin
-	if gitBin == "" {
-		var err error
-		gitBin, err = lookPathExcludingSelf("git", getenv)
-		if err != nil {
-			return userGitSigningConfig{}, nil
-		}
-	}
-
-	probeEnv := stripOwnGitConfigEnv(opts.Environ, defaultKeyCmd, opts.Cwd, getenv)
-	cfgFlags := extractGitConfigFlags(gitArgs)
-	cmdArgs := make([]string, 0, len(cfgFlags)+4)
-	cmdArgs = append(cmdArgs, cfgFlags...)
-	cmdArgs = append(cmdArgs, "config", "--get-regexp", "--null",
-		`^(gpg\.format|gpg\.ssh\.defaultkeycommand|gpg\.ssh\.program)$`)
-
-	out, _, err := runGitConfigCmd(ctx, gitBin, opts.Cwd, probeEnv, cmdArgs...)
+	out, _, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
 	if err != nil {
 		if ctx.Err() != nil {
-			return userGitSigningConfig{}, ctx.Err()
+			return "", ctx.Err()
 		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			// Exit 1 means none of the queried keys are set.
-			return userGitSigningConfig{}, nil
-		}
-		// Other failures (e.g. invalid GIT_CONFIG_COUNT, bad -C dir, syntax
-		// error in gitconfig) are left for native git to report unchanged.
-		return userGitSigningConfig{}, nil
+		return "", nil
 	}
-	return parseGitConfigRegexpNull(out), nil
+	return strings.TrimSuffix(string(out), "\x00"), nil
 }
 
 // resolveTransientSigningConfig loads local workspace state without ever
-// contacting the gateway and returns the transient Git signing routing entries
-// (gpg.format=ssh and gpg.ssh.defaultKeyCommand='<gw>' --gw-signing-key only
-// when unset in the user's effective config, plus gpg.ssh.program=<gw>) and
-// active generation ID.
+// contacting the gateway and returns gw's executable path for `gpg.ssh.program`
+// and active generation ID.
 //
-// `gw git` never injects user.signingKey, user.name, user.email,
-// commit.gpgSign, tag.gpgSign, or push.gpgSign. Git's own configuration and
-// flags decide whether to sign and which key to use; when user.signingKey and
-// gpg.ssh.defaultKeyCommand are unset, Git runs gw's defaultKeyCommand only
-// when signing and receives `key::gw:gateway`.
+// `gw git` injects only `gpg.ssh.program=<gw>` (besides GitHub URL/SSH
+// routing). It never injects gpg.format, gpg.ssh.defaultKeyCommand,
+// user.signingKey, user.name, user.email, commit.gpgSign, tag.gpgSign, or
+// push.gpgSign. Users opt into gateway signing in their own Git config with
+// `gpg.format=ssh` and `user.signingKey=gw:gateway` (and `commit.gpgSign=true`
+// if wanted).
 //
 // `gw git` runs without signing entries only when GW_DIR is unset (not present
 // in the environment) and upward discovery finds no .gw anywhere up to the
@@ -629,7 +439,6 @@ func readUserGitSigningConfig(
 // zero network calls.
 func resolveTransientSigningConfig(
 	ctx context.Context,
-	gitArgs []string,
 	opts GitExecOptions,
 ) (transientSigningConfig, error) {
 	if ctx == nil {
@@ -707,39 +516,9 @@ func resolveTransientSigningConfig(
 		return transientSigningConfig{}, fmt.Errorf("invalid gw executable path for commit signing: %w; move gw to a clean path without control characters", err)
 	}
 
-	defaultKeyCmd := shellQuote(exe) + " " + GitDefaultSigningKeyInternalFlag
-	userCfg, err := readUserGitSigningConfig(localCtx, gitArgs, opts, defaultKeyCmd)
-	if err != nil {
-		return transientSigningConfig{}, err
-	}
-
-	// Fill in gpg.format=ssh and gpg.ssh.defaultKeyCommand only when unset in
-	// the user's effective config. Always inject gpg.ssh.program=gw so gw:gateway
-	// routes to the gateway while non-sentinel invocations pass through to the
-	// user's configured gpg.ssh.program (or ssh-keygen when unset). Never inject
-	// user.signingKey, user.name, user.email, commit.gpgSign, tag.gpgSign, or
-	// push.gpgSign.
-	var prependEntries []GitConfigEntry
-	if !userCfg.hasFormat {
-		prependEntries = append(prependEntries, GitConfigEntry{Key: "gpg.format", Value: "ssh"})
-	}
-	if !userCfg.hasDefaultKeyCommand {
-		prependEntries = append(prependEntries, GitConfigEntry{Key: "gpg.ssh.defaultKeyCommand", Value: defaultKeyCmd})
-	}
-	appendEntries := []GitConfigEntry{
-		{Key: "gpg.ssh.program", Value: exe},
-	}
-
-	origSSHProg := ""
-	if userCfg.hasSSHProgram && userCfg.sshProgram != "" && !isSelfSignProgram(userCfg.sshProgram, opts.Cwd, getenv) {
-		origSSHProg = userCfg.sshProgram
-	}
-
 	return transientSigningConfig{
-		prependEntries: prependEntries,
-		appendEntries:  appendEntries,
-		genID:          gen.ID,
-		origSSHProgram: origSSHProg,
+		program: exe,
+		genID:   gen.ID,
 	}, nil
 }
 
@@ -825,12 +604,12 @@ func isGitObjectType(b []byte) bool {
 // isGatewaySigningKey reports whether keyFile selects gateway signing: either
 // the -f argument literally equals GitSigningKeySentinel (from
 // `user.signingKey=gw:gateway`), or keyFile is a regular file whose trimmed
-// content equals GitSigningKeySentinel (from `user.signingKey=key::gw:gateway`
-// or `gpg.ssh.defaultKeyCommand` printing `key::gw:gateway`). A real file named
-// `gw:gateway` in cwd is shadowed by the sentinel (reference it as `./gw:gateway`).
-// Any other key (such as a personal key file or ssh-agent public key) returns
-// false so gw passes the invocation through unchanged to the user's configured
-// gpg.ssh.program (or ssh-keygen) without contacting the gateway.
+// content equals GitSigningKeySentinel (from `user.signingKey=key::gw:gateway`).
+// A real file named `gw:gateway` in cwd is shadowed by the sentinel (reference
+// it as `./gw:gateway`). Any other key (such as a personal key file or
+// ssh-agent public key) returns false so gw passes the invocation through
+// unchanged to the user's configured gpg.ssh.program (or ssh-keygen) without
+// contacting the gateway.
 func isGatewaySigningKey(keyFile string) bool {
 	if keyFile == GitSigningKeySentinel {
 		return true
@@ -868,35 +647,46 @@ func argsReferencesGatewaySentinel(args []string) bool {
 	return false
 }
 
-func nativeSignHelperResult(opts SignHelperOptions) SignHelperResult {
-	getenv := defaultGetenv(opts.Getenv)
-	origProg := getenv(envGitOrigSSHProgram)
-	if origProg == "" && opts.Environ != nil {
-		origProg, _ = lookupEnvSlice(opts.Environ, envGitOrigSSHProgram)
+func nativeSignHelperResult(ctx context.Context, opts SignHelperOptions) (SignHelperResult, error) {
+	nativeEnv := stripInjectedSignProgramEnv(opts.Environ)
+	getenv := opts.Getenv
+	if getenv == nil {
+		if opts.Environ != nil {
+			getenv = func(k string) string { v, _ := lookupEnvSlice(nativeEnv, k); return v }
+		} else {
+			getenv = os.Getenv
+		}
 	}
-	if origProg != "" && isSelfSignProgram(origProg, opts.Cwd, getenv) {
-		origProg = ""
+	prog, err := lookupUserSSHSignProgram(ctx, opts.Cwd, getenv, nativeEnv)
+	if err != nil {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+	}
+	if prog != "" && isSelfSignProgram(prog, opts.Cwd, getenv) {
+		prog = ""
 	}
 	return SignHelperResult{
 		Action:        SignHelperActionNative,
-		NativeProgram: origProg,
-		NativeEnv:     unsetEnvVars(StripBootstrapEnv(opts.Environ), envGitOrigSSHProgram),
-	}
+		NativeProgram: prog,
+		NativeEnv:     nativeEnv,
+	}, nil
 }
 
 // RunSignHelper implements the `gw -Y ...` entry point invoked by Git via
 // `gpg.ssh.program`.
 func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (SignHelperResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	inv := ClassifySignHelperArgs(args)
 	if inv.Action == SignHelperActionNative {
 		if argsReferencesGatewaySentinel(args) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 				&UnexpectedSignHelperArgsError{Args: append([]string(nil), args...)}
 		}
-		return nativeSignHelperResult(opts), nil
+		return nativeSignHelperResult(ctx, opts)
 	}
 	if !isGatewaySigningKey(inv.KeyFile) {
-		return nativeSignHelperResult(opts), nil
+		return nativeSignHelperResult(ctx, opts)
 	}
 
 	sigPath := inv.DataFile + ".sig"

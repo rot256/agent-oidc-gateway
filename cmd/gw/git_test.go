@@ -574,7 +574,9 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		if code, _, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, "git", "status", "--short"); code != 0 {
 			t.Fatalf("expired gw git status failed: code=%d err=%q", code, errOut)
 		}
-		code, _, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "expired")
+		code, _, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, "git",
+			"-c", "gpg.format=ssh", "-c", "user.signingKey="+gwclient.GitSigningKeySentinel,
+			"commit", "-S", "--allow-empty", "-m", "expired")
 		if code == 0 {
 			t.Fatal("expired gw git commit -S unexpectedly succeeded")
 		}
