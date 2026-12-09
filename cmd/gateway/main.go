@@ -519,8 +519,10 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, err
 	}
 
+	statusHandler := recoverHTTPMiddleware(log, "status", statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)))
 	statusSrv := &http.Server{
-		Handler:           statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)),
+		Handler:           statusHandler,
+		ErrorLog:          log.FixedEventLogger("http_server_error", "server", "status"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -586,6 +588,23 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		go gw.watchConfig(opts.configPath, opts.rawYAML)
 	}
 	return gw, nil
+}
+
+func recoverHTTPMiddleware(log *auditlog.Logger, server string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				if log != nil {
+					log.Error("http_handler_panic", "server", server)
+				}
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func addrString(ln net.Listener) string {

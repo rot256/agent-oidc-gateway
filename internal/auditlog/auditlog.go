@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"os"
 	"runtime"
@@ -108,6 +109,30 @@ func (l *Logger) Warn(msg string, args ...any) {
 // Error logs a structured error audit event.
 func (l *Logger) Error(msg string, args ...any) {
 	l.slog.Error(msg, args...)
+}
+
+type fixedEventWriter struct {
+	log   *Logger
+	event string
+	attrs []any
+}
+
+func (w *fixedEventWriter) Write(p []byte) (int, error) {
+	if w.log != nil {
+		w.log.Warn(w.event, w.attrs...)
+	}
+	return len(p), nil
+}
+
+// FixedEventLogger returns a standard library *log.Logger that discards all
+// message text written to it and emits one fixed audit warning event per write.
+// It is nil-safe: calling it on a nil Logger returns a discarding logger.
+func (l *Logger) FixedEventLogger(event string, attrs ...any) *stdlog.Logger {
+	return stdlog.New(&fixedEventWriter{
+		log:   l,
+		event: event,
+		attrs: append([]any(nil), attrs...),
+	}, "", 0)
 }
 
 // Emit logs a structured audit event at level and returns any sink write error.

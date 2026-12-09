@@ -16,6 +16,7 @@ import (
 
 type Handler struct {
 	svc     *credservice.Manager
+	log     *auditlog.Logger
 	control http.Handler
 	github  *github.Service
 	forward *tokenproxy.Handler
@@ -35,6 +36,7 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 	proxyAuth := agentProxyAuth{Manager: svc}
 	return &Handler{
 		svc:     svc,
+		log:     log,
 		control: svc.AgentHandler(gh.AgentOperations()),
 		github:  gh,
 		forward: tokenproxy.NewHandler(proxyAuth, log),
@@ -45,8 +47,13 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 // NewServer applies the production defaults for the agent listener. Authorized
 // data routes replace the control deadlines with their authority deadline.
 func NewServer(h *Handler) *http.Server {
+	var log *auditlog.Logger
+	if h != nil {
+		log = h.log
+	}
 	return &http.Server{
 		Handler:           h,
+		ErrorLog:          log.FixedEventLogger("http_server_error", "server", "agent"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -76,6 +83,18 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			if h.log != nil {
+				h.log.Error("http_handler_panic", "server", "agent")
+			}
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		}
+	}()
+
 	// Match the prefix without ServeMux's cleaning redirects. The proxies
 	// validate the original escaped URL and reject misplaced credentials.
 	w.Header().Set("Cache-Control", "no-store")
