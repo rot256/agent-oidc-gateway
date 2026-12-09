@@ -87,7 +87,6 @@ var clientAlertUILogEvents = map[string]struct{}{
 	"hcloud_post_dispatch_scope_mismatch":    {},
 	"hcloud_project_mismatch":                {},
 	"token_destination_mismatch":             {},
-	"token_response_secret_redacted":         {},
 }
 
 type seqLogEntry struct {

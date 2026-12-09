@@ -1380,14 +1380,13 @@ func runAll(ctx context.Context, c *sessionConn) {
 	}
 }
 
-func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
+func TestUILogBackendFieldAllowlists(t *testing.T) {
 	log := auditlog.New(io.Discard, 50)
 
 	log.Info("github_tool_call", "session", "sess-gh", "grant", "gr-gh", "tool", "pr_view", "status", 200, "repo", "private-org/secret-repo")
 	log.Info("git_op", "session", "sess-git", "grant", "gr-git", "repo", "private-org/secret-repo", "direction", "push", "refs", "refs/heads/agent/a/secret", "result", "ok", "exit_status", 0)
 	log.Info("ssh_bastion_channel", "session", "sess-ssh", "grant", "gr-ssh", "box", "secret-box", "account", "root", "operation", "exec", "command_bytes", 42, "exit_status", 0)
 	log.Info("token_proxy_request", "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "method", "POST", "status", 200)
-	log.Error("token_response_secret_redacted", "alert", true, "session", "sess-tok", "grant", "gr-tok", "secret_name", "secret-api-key", "destination", "https://private.internal", "location", "body")
 	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
 	log.Info("hcloud_proxy_request", "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "route", "/servers", "resource_id", "9999", "status", 200)
 	log.Error("hcloud_project_mismatch", "alert", true, "session", "sess-hc", "grant", "gr-hc", "project", "wrong-proj", "approved_project", "private-hcloud-proj", "status", 403)
@@ -1405,7 +1404,6 @@ func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
 			"Git Operation", "sess-git", "gr-git", "push",
 			"SSH Bastion Channel", "sess-ssh", "gr-ssh", "exec",
 			"Token Proxy Request", "sess-tok", "gr-tok",
-			"Token Response Secret Redacted", "body",
 			"AWS Credentials Issued", "sess-aws", "gr-aws",
 			"Hetzner Proxy Request", "sess-hc", "gr-hc",
 			"Hetzner Project Mismatch",
@@ -1432,8 +1430,8 @@ func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
 	)
 
 	got := filterLogForUI(log.Tail())
-	if len(got) != 13 {
-		t.Fatalf("filtered count = %d, want 13", len(got))
+	if len(got) != 12 {
+		t.Fatalf("filtered count = %d, want 12", len(got))
 	}
 	for _, e := range got {
 		if slices.Equal(uiLogFields[e.Message], []string{}) {

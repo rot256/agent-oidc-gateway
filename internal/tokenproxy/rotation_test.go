@@ -56,10 +56,8 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 		mu.Lock()
 		gotAuth = r.Header.Get("Authorization")
 		mu.Unlock()
-		// Echo the credential received and the previous one in headers and body.
-		w.Header().Set("X-Echo", r.Header.Get("Authorization")+" "+oldSecret+" "+tok)
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"seen":"`+r.Header.Get("Authorization")+`","old":"`+oldSecret+`","derived":"`+tok+`"}`)
+		_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
 	}))
 	defer upstream.Close()
 
@@ -95,10 +93,12 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 	if sent != "Bearer "+newSecret {
 		t.Fatalf("upstream got %q, want the final snapshot's secret", sent)
 	}
-	all := string(body) + " " + resp.Header.Get("X-Echo")
+	if string(body) != `{"error":"unauthorized"}` {
+		t.Fatalf("body = %q", string(body))
+	}
 	for _, s := range []string{oldSecret, newSecret, tok} {
-		if strings.Contains(all, s) {
-			t.Fatalf("response leaks %q: %s", s, all)
+		if strings.Contains(logBuf.String(), s) {
+			t.Fatalf("audit log leaks %q: %s", s, logBuf.String())
 		}
 	}
 	auth.mu.Lock()

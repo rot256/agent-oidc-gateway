@@ -12,10 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-const (
-	webSocketProtocol   = "websocket"
-	webSocketExtensions = "Sec-WebSocket-Extensions"
-)
+const webSocketProtocol = "websocket"
 
 func hasConnectionUpgrade(h http.Header) bool {
 	_, ok := collectConnectionTokens(h)["Upgrade"]
@@ -103,11 +100,10 @@ func (h *Handler) handleUpgradeResponse(
 	resp *http.Response,
 	destOrigin string,
 	authRes *credservice.TokenAuthResult,
-	redactor *secretRedactor,
 	revoked func() bool,
 	setOnRevoke func(func(string)),
 ) {
-	if !isWebSocketUpgrade(resp.Header) || len(resp.Header.Values(webSocketExtensions)) != 0 {
+	if !isWebSocketUpgrade(resp.Header) {
 		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
@@ -212,17 +208,6 @@ func (h *Handler) handleUpgradeResponse(
 
 	outHdr := make(http.Header, len(resp.Header)+2)
 	copySanitizedResponseHeaders(outHdr, resp.Header)
-	if redactor != nil && redactor.RedactHeader(outHdr) {
-		h.logAlert(authRes.Client, "token_response_secret_redacted",
-			"alert", true,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"location", "headers",
-		)
-	}
 	outHdr.Set("Cache-Control", "no-store")
 	outHdr.Set("Connection", "Upgrade")
 	outHdr.Set("Upgrade", webSocketProtocol)
@@ -285,18 +270,7 @@ func (h *Handler) handleUpgradeResponse(
 	}()
 
 	go func() {
-		alertOnce := sync.OnceFunc(func() {
-			h.logAlert(authRes.Client, "token_response_secret_redacted",
-				"alert", true,
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"location", "upgrade_stream",
-			)
-		})
-		n, err := copyWebSocketUpgrade(upgradeWriter{clientConn, ended}, backConn, redactor, alertOnce)
+		n, err := io.Copy(upgradeWriter{clientConn, ended}, backConn)
 		if err == nil {
 			if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 				err = cw.CloseWrite()

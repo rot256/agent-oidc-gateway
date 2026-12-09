@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,77 +74,28 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 	}
 }
 
-// TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings verifies redaction
-// across headers, trailers, and streamed response bodies for raw, URL-encoded, and
-// standard & URL-safe base64 at all three alignments, including chunk-boundary splits
-// and non-blocking SSE streaming.
-func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing.T) {
+// TestResponsePassthrough_HeadersTrailersFixedLengthAndSSE verifies headers,
+// Accept-Encoding, fixed Content-Length, non-blocking SSE streaming, redirects,
+// and hop-by-hop trailer stripping without altering upstream responses.
+func TestResponsePassthrough_HeadersTrailersFixedLengthAndSSE(t *testing.T) {
 	sec := reviewSecret
-	raw := []byte(sec)
-
-	// Build every encoded form that must be redacted (raw + std/URL base64 at all 3 alignments).
-	variants := []struct {
-		name  string
-		value string
-		core  string // substring that must NEVER survive unredacted
-	}{
-		{"raw", sec, sec},
-		{"std_b64_align0", base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw)[:len(base64.RawStdEncoding.EncodeToString(raw))-1]},
-		{"std_b64_align1", base64.StdEncoding.EncodeToString(append([]byte("x"), append(raw, 'y')...)), func() string {
-			s := base64.RawStdEncoding.EncodeToString(append([]byte{0}, raw...))
-			return s[2 : len(s)-1]
-		}()},
-		{"std_b64_align2", base64.StdEncoding.EncodeToString(append([]byte("xy"), append(raw, 'z')...)), func() string {
-			s := base64.RawStdEncoding.EncodeToString(append([]byte{0, 0}, raw...))
-			return s[3 : len(s)-1]
-		}()},
-		{"url_b64_align0", base64.URLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw)[:len(base64.RawURLEncoding.EncodeToString(raw))-1]},
-		{"url_b64_align1", base64.RawURLEncoding.EncodeToString(append([]byte("A"), append(raw, 'B')...)), func() string {
-			s := base64.RawURLEncoding.EncodeToString(append([]byte{0}, raw...))
-			return s[2 : len(s)-1]
-		}()},
-		{"url_b64_align2", base64.RawURLEncoding.EncodeToString(append([]byte("AB"), append(raw, 'C')...)), func() string {
-			s := base64.RawURLEncoding.EncodeToString(append([]byte{0, 0}, raw...))
-			return s[3 : len(s)-1]
-		}()},
-	}
-
 	var gotAcceptEncoding atomic.Value
 	sseChunk1Ack := make(chan struct{})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
-		secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		http.Redirect(w, r, "/v1/models/?echo="+secret, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/v1/models/", http.StatusTemporaryRedirect)
 	})
 	mux.HandleFunc("/echo-all", func(w http.ResponseWriter, r *http.Request) {
 		gotAcceptEncoding.Store(r.Header.Get("Accept-Encoding"))
-		w.Header().Set("Trailer", "X-Echo-Trailer, X-Echo-Trailer-B64")
-		w.Header().Set("Location", "https://api.example.com/next?k="+sec)
-		w.Header().Set("X-Echo-Raw", "Authorization: Bearer "+sec)
-		w.Header().Set("X-Echo-B64-Align1", base64.StdEncoding.EncodeToString([]byte("Bearer "+sec)))
+		w.Header().Set("Trailer", "X-Echo-Trailer")
 		w.Header().Set("X-Clean", "keep-me")
 		w.WriteHeader(http.StatusOK)
-
-		fl := w.(http.Flusher)
-		// Emit every variant split into small 5-byte writes to force chunk-boundary straddling.
-		var body bytes.Buffer
-		body.WriteString("prefix:")
-		for _, v := range variants {
-			body.WriteString("[" + v.name + "=" + v.value + "]")
-		}
-		body.WriteString(":suffix")
-		data := body.Bytes()
-		for i := 0; i < len(data); i += 5 {
-			end := min(len(data), i+5)
-			_, _ = w.Write(data[i:end])
-			fl.Flush()
-		}
-		w.Header().Set("X-Echo-Trailer", "leak="+sec)
-		w.Header().Set("X-Echo-Trailer-B64", base64.URLEncoding.EncodeToString([]byte("ab"+sec)))
+		_, _ = io.WriteString(w, "prefix:body:suffix")
+		w.Header().Set("X-Echo-Trailer", "dropped")
 	})
 	mux.HandleFunc("/fixed-len", func(w http.ResponseWriter, r *http.Request) {
-		payload := "err: bad key " + sec + " end"
+		payload := "fixed-length payload"
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, payload)
@@ -163,7 +113,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 		case <-time.After(3 * time.Second):
 			return
 		}
-		_, _ = io.WriteString(w, "data: chunk-2 "+sec+"\n\n")
+		_, _ = io.WriteString(w, "data: chunk-2\n\n")
 		fl.Flush()
 	})
 
@@ -174,7 +124,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 		reviewTok: {
 			SessionID:   "s1",
 			GrantID:     "g1",
-			SecretName:  "redact-sec",
+			SecretName:  "pass-sec",
 			Destination: origin,
 			SecretValue: secret.New(sec),
 			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
@@ -187,11 +137,11 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	defer gw.Close()
 	host := strings.TrimPrefix(origin, "https://")
 
-	// 1. Headers, streamed body across all encodings & alignments, and trailers.
+	// 1. Accept-Encoding forwarded as sent, clean headers preserved, hop-by-hop trailers dropped.
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/echo-all", nil)
 	req.Header.Set("Authorization", "Bearer "+reviewTok)
 	req.Header.Set("Accept-Encoding", "gzip, deflate")
-	resp, err := gw.Client().Do(req)
+	resp, err := rawClient().Do(req)
 	if err != nil {
 		t.Fatalf("GET /echo-all: %v", err)
 	}
@@ -200,43 +150,23 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	if err != nil {
 		t.Fatalf("read /echo-all body: %v", err)
 	}
-	// The agent's "gzip, deflate" is dropped; only the transport's own gzip,
-	// which it decodes before scrubbing, reaches the upstream.
-	if ae, _ := gotAcceptEncoding.Load().(string); ae != "gzip" {
-		t.Fatalf("upstream Accept-Encoding = %q, want the transport's gzip", ae)
+	if ae, _ := gotAcceptEncoding.Load().(string); ae != "gzip, deflate" {
+		t.Fatalf("upstream Accept-Encoding = %q, want %q", ae, "gzip, deflate")
 	}
 	if resp.Header.Get("X-Clean") != "keep-me" {
 		t.Fatalf("clean header dropped: %q", resp.Header.Get("X-Clean"))
 	}
-	for _, hdrName := range []string{"Location", "X-Echo-Raw", "X-Echo-B64-Align1"} {
-		val := resp.Header.Get(hdrName)
-		if !strings.Contains(val, redactedPlaceholder) {
-			t.Errorf("header %s was not redacted: %q", hdrName, val)
-		}
-		for _, v := range variants {
-			if strings.Contains(val, v.core) {
-				t.Errorf("header %s still contains %s secret fragment: %q", hdrName, v.name, val)
-			}
-		}
+	if string(bodyBytes) != "prefix:body:suffix" {
+		t.Fatalf("body = %q, want %q", string(bodyBytes), "prefix:body:suffix")
 	}
-	bodyStr := string(bodyBytes)
-	if !strings.HasPrefix(bodyStr, "prefix:") || !strings.HasSuffix(bodyStr, ":suffix") {
-		t.Fatalf("unexpected body framing: %q", bodyStr)
-	}
-	for _, v := range variants {
-		if strings.Contains(bodyStr, v.core) {
-			t.Errorf("body leaked %s secret form (%q) in:\n%s", v.name, v.core, bodyStr)
-		}
-	}
-	// Upstream trailers are never forwarded, redacted or not.
-	if len(resp.Trailer) != 0 {
-		t.Errorf("trailers forwarded: %v", resp.Trailer)
+	if len(resp.Trailer) != 0 || resp.Header.Get("Trailer") != "" {
+		t.Errorf("trailers forwarded: %v %v", resp.Trailer, resp.Header)
 	}
 
-	// 2. Fixed Content-Length upstream response shortened by redaction frames cleanly.
+	// 2. Fixed Content-Length upstream response preserves Content-Length.
 	reqFix, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/fixed-len", nil)
 	reqFix.Header.Set("Authorization", "Bearer "+reviewTok)
-	respFix, err := gw.Client().Do(reqFix)
+	respFix, err := rawClient().Do(reqFix)
 	if err != nil {
 		t.Fatalf("GET /fixed-len: %v", err)
 	}
@@ -245,12 +175,14 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	if err != nil {
 		t.Fatalf("read /fixed-len: %v", err)
 	}
-	if string(fixBody) != "err: bad key [REDACTED] end" {
-		t.Fatalf("/fixed-len body = %q, want %q", string(fixBody), "err: bad key [REDACTED] end")
+	if string(fixBody) != "fixed-length payload" {
+		t.Fatalf("/fixed-len body = %q, want %q", string(fixBody), "fixed-length payload")
+	}
+	if got := respFix.Header.Get("Content-Length"); got != fmt.Sprintf("%d", len("fixed-length payload")) {
+		t.Fatalf("/fixed-len Content-Length = %q, want %d", got, len("fixed-length payload"))
 	}
 
-	// 3. SSE streaming: chunk 1 arrives BEFORE chunk 2 is sent (bounded prefix holdback
-	//    never buffers the whole stream or deadlocks SSE), and secret in chunk 2 is redacted.
+	// 3. SSE streaming: chunk 1 arrives BEFORE chunk 2 is sent.
 	reqSSE, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/sse", nil)
 	reqSSE.Header.Set("Authorization", "Bearer "+reviewTok)
 	respSSE, err := gw.Client().Do(reqSSE)
@@ -268,44 +200,21 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	if err != nil {
 		t.Fatalf("read rest SSE: %v", err)
 	}
-	if strings.Contains(string(restSSE), sec) || !strings.Contains(string(restSSE), "data: chunk-2 [REDACTED]") {
+	if !strings.Contains(string(restSSE), "data: chunk-2\n") {
 		t.Fatalf("unexpected SSE chunk 2: %q", string(restSSE))
 	}
 
-	// 4. HTTP 307 redirect whose relative Location reflects the injected secret is redacted and audited.
-	logBeforeRedir := logBuf.String()
+	// 4. HTTP 307 redirect is returned as-is without following.
 	reqRedir := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
 	reqRedir.Header.Set("Authorization", "Bearer "+reviewTok)
 	recRedir := httptest.NewRecorder()
 	enrolled.WithTLSPeer(proxy).ServeHTTP(recRedir, reqRedir)
-	if recRedir.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("expected 307 redirect, got %d", recRedir.Code)
-	}
-	redirLoc := recRedir.Header().Get("Location")
-	if strings.Contains(redirLoc, sec) {
-		t.Fatalf("307 Location header leaked real secret: %q", redirLoc)
-	}
-	if !strings.Contains(redirLoc, redactedPlaceholder) {
-		t.Fatalf("307 Location header missing redaction placeholder: %q", redirLoc)
-	}
-	redirLogs := strings.TrimPrefix(logBuf.String(), logBeforeRedir)
-	if !strings.Contains(redirLogs, `"msg":"token_response_secret_redacted"`) || !strings.Contains(redirLogs, `"alert":true`) || !strings.Contains(redirLogs, `"location":"headers"`) {
-		t.Fatalf("expected 307 header redaction alert in log:\n%s", redirLogs)
-	}
-	if strings.Contains(redirLogs, sec) {
-		t.Fatalf("307 audit log leaked secret:\n%s", redirLogs)
+	if recRedir.Code != http.StatusTemporaryRedirect || recRedir.Header().Get("Location") != "/v1/models/" {
+		t.Fatalf("expected 307 redirect to /v1/models/, got %d %q", recRedir.Code, recRedir.Header().Get("Location"))
 	}
 
-	logs := logBuf.String()
-	for _, loc := range []string{`"location":"headers"`, `"location":"body"`} {
-		if !strings.Contains(logs, loc) {
-			t.Errorf("audit log missing redaction alert for %s:\n%s", loc, logs)
-		}
-	}
-	for _, v := range variants {
-		if strings.Contains(logs, v.core) {
-			t.Fatalf("audit log leaked %s secret form:\n%s", v.name, logs)
-		}
+	if logs := logBuf.String(); strings.Contains(logs, sec) || strings.Contains(logs, reviewTok) {
+		t.Fatalf("audit log leaked credential:\n%s", logs)
 	}
 }
 

@@ -4,16 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -226,7 +223,7 @@ func echoUpgradeHandler(closed chan<- string) http.HandlerFunc {
 			if err != nil {
 				return
 			}
-			if _, err := writeWebSocketFrame(conn, 2, true, payload); err != nil {
+			if _, err := writeTestWebSocketFrame(conn, 2, true, payload); err != nil {
 				return
 			}
 		}
@@ -406,212 +403,6 @@ func TestConcurrencyRevokeClosesUpgradedConns(t *testing.T) {
 			t.Errorf("connection %s reported closed twice", nonce)
 		}
 	}
-}
-
-// Secrets for the redaction tests. A's length is a multiple of 3, so its
-// base64 forms carry no padding; B's is not, so its unpadded forms are
-// proper prefixes of its padded ones. Streamed redaction must match one-shot
-// redaction exactly either way.
-const (
-	redactSecretA = "alice/S3cret+Value=with&chars-123456"
-	redactSecretB = "bob?Other+secret/for=isolation~99xy"
-)
-
-// leakyBody deterministically builds (from seed) a body that embeds secret
-// forms between filler, plus the cut points at which upstream splits it.
-// Every embedded own-secret form gets a cut strictly inside it. foreign is
-// another grant's secret that must pass through untouched. It returns the
-// body, the cut offsets (ascending), and the expected client-visible body.
-func leakyBody(seed uint64, own, foreign string) (body []byte, cuts []int, want string) {
-	rng := rand.New(rand.NewPCG(seed, 0x5eed))
-	forms := []string{
-		own,
-		base64.StdEncoding.EncodeToString([]byte(own)),
-		base64.URLEncoding.EncodeToString([]byte(own)),
-	}
-	const filler = "abcdefghijklmnopqrstuvwxyz .:,;\n"
-	var b, w strings.Builder
-	cutSet := make(map[int]struct{})
-	segments := 4 + rng.IntN(5)
-	for j := range segments {
-		fill := fmt.Sprintf("event-%d data:", j)
-		for range rng.IntN(48) {
-			fill += string(filler[rng.IntN(len(filler))])
-		}
-		fill += ";"
-		b.WriteString(fill)
-		w.WriteString(fill)
-		if rng.IntN(5) == 0 {
-			b.WriteString("[" + foreign + "]")
-			w.WriteString("[" + foreign + "]")
-		}
-		form := forms[rng.IntN(len(forms))]
-		cutSet[b.Len()+1+rng.IntN(len(form)-1)] = struct{}{}
-		b.WriteString(form)
-		w.WriteString(redactedPlaceholder)
-	}
-	for range rng.IntN(6) {
-		cutSet[1+rng.IntN(b.Len()-1)] = struct{}{}
-	}
-	for c := range cutSet {
-		cuts = append(cuts, c)
-	}
-	slices.Sort(cuts)
-	return []byte(b.String()), cuts, w.String()
-}
-
-// checkLeakyFixture verifies the fixture itself: one-shot redaction of body
-// must equal want, so the streaming assertions are well-founded. It is
-// called from worker goroutines, so it reports with Errorf and returns
-// whether the fixture is usable.
-func checkLeakyFixture(t *testing.T, own string, body []byte, want string) bool {
-	t.Helper()
-	got, _ := newSecretRedactor(own).RedactString(string(body))
-	if got != want {
-		t.Errorf("fixture invalid: one-shot redaction differs from expectation\n got: %q\nwant: %q", got, want)
-		return false
-	}
-	return true
-}
-
-// assertNoSecretForms fails if out contains any form of secret the redactor
-// is responsible for.
-func assertNoSecretForms(t *testing.T, label, secret, out string) {
-	t.Helper()
-	for _, needle := range newSecretRedactor(secret).needles {
-		if strings.Contains(out, string(needle)) {
-			t.Errorf("%s: output leaked secret form %q", label, needle)
-		}
-	}
-}
-
-// TestConcurrencyStreamRedactorSharedNeedles runs many stream redactors in
-// parallel over one shared secretRedactor (as the proxy shares the needle
-// set per grant). Each goroutine feeds its own bodies split at every byte
-// offset and at random multi-cut points; output must equal one-shot
-// redaction exactly, which also shows no stream observes another's state.
-func TestConcurrencyStreamRedactorSharedNeedles(t *testing.T) {
-	shared := newSecretRedactor(redactSecretA)
-	goroutines := concSize(8, 4)
-	bodiesPer := concSize(24, 4)
-
-	feed := func(pieces [][]byte) string {
-		s := newStreamRedactor(shared)
-		var out bytes.Buffer
-		for _, p := range pieces {
-			o, _ := s.Process(p)
-			out.Write(o)
-		}
-		tail, _ := s.Flush()
-		out.Write(tail)
-		return out.String()
-	}
-
-	var wg sync.WaitGroup
-	for g := range goroutines {
-		wg.Go(func() {
-			for i := range bodiesPer {
-				seed := uint64(g*1000 + i)
-				body, cuts, want := leakyBody(seed, redactSecretA, redactSecretB)
-				if !checkLeakyFixture(t, redactSecretA, body, want) {
-					return
-				}
-
-				// Random multi-cut split as the upstream would emit it.
-				var pieces [][]byte
-				prev := 0
-				for _, c := range cuts {
-					pieces = append(pieces, body[prev:c])
-					prev = c
-				}
-				pieces = append(pieces, body[prev:])
-				if got := feed(pieces); got != want {
-					t.Errorf("seed %d multi-cut: got %q want %q", seed, got, want)
-				}
-
-				// Every single split point, strided across goroutines.
-				for p := 1 + (i+g)%3; p < len(body); p += 3 {
-					if got := feed([][]byte{body[:p], body[p:]}); got != want {
-						t.Errorf("seed %d split@%d: got %q want %q", seed, p, got, want)
-						break
-					}
-				}
-			}
-		})
-	}
-	wg.Wait()
-}
-
-// TestConcurrencyRedactionAcrossStreams runs many concurrent proxied streams
-// on two grants with different secrets. Each upstream response embeds its
-// own grant's secret (raw and base64) split across flushed chunk
-// boundaries, plus the other grant's secret. Every client must see its own
-// secret replaced and everything else, including the foreign secret,
-// byte-for-byte intact.
-func TestConcurrencyRedactionAcrossStreams(t *testing.T) {
-	tokA, tokB := concToken(1), concToken(2)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/leak", func(w http.ResponseWriter, r *http.Request) {
-		var own, foreign string
-		switch r.Header.Get("Authorization") {
-		case "Bearer " + redactSecretA:
-			own, foreign = redactSecretA, redactSecretB
-		case "Bearer " + redactSecretB:
-			own, foreign = redactSecretB, redactSecretA
-		default:
-			http.Error(w, "bad credential", http.StatusUnauthorized)
-			return
-		}
-		var seed uint64
-		_, _ = fmt.Sscan(r.URL.Query().Get("seed"), &seed)
-		body, cuts, _ := leakyBody(seed, own, foreign)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		rc := http.NewResponseController(w)
-		prev := 0
-		for _, c := range append(cuts, len(body)) {
-			_, _ = w.Write(body[prev:c])
-			_ = rc.Flush()
-			prev = c
-		}
-	})
-	f := newConcFixture(t, true, mux)
-	f.grant(tokA, redactSecretA)
-	f.grant(tokB, redactSecretB)
-
-	streams := concSize(48, 6)
-	var wg sync.WaitGroup
-	for i := range streams {
-		wg.Go(func() {
-			tok, own, foreign := tokA, redactSecretA, redactSecretB
-			if i%2 == 1 {
-				tok, own, foreign = tokB, redactSecretB, redactSecretA
-			}
-			seed := uint64(7000 + i)
-			body, _, want := leakyBody(seed, own, foreign)
-			if !checkLeakyFixture(t, own, body, want) {
-				return
-			}
-
-			resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, fmt.Sprintf("/leak?seed=%d", seed)))
-			if err != nil {
-				t.Errorf("stream %d: %v", i, err)
-				return
-			}
-			got, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || err != nil {
-				t.Errorf("stream %d: status=%d err=%v", i, resp.StatusCode, err)
-				return
-			}
-			label := fmt.Sprintf("stream %d", i)
-			assertNoSecretForms(t, label, own, string(got))
-			if string(got) != want {
-				t.Errorf("%s: body mismatch\n got: %q\nwant: %q", label, got, want)
-			}
-		})
-	}
-	wg.Wait()
 }
 
 // settledGoroutines waits (up to 2s) for the goroutine count to stop
@@ -1806,78 +1597,6 @@ func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) 
 	}
 	if e := upstreamErrs.Load(); e != 0 {
 		t.Errorf("upstream failed to read the forwarded body %d times", e)
-	}
-}
-
-// TestConcurrencyStreamRedactorPrefixNeedles covers secrets whose length is
-// not a multiple of 3. Their unpadded base64 forms (and alignment cores) are
-// proper prefixes of the padded ones, so a chunk boundary right after the
-// shorter form must not let the stream redactor commit to it: one-shot
-// redaction replaces the whole padded form, and the streamed output must
-// match it exactly for every split point, leaving no trailing base64
-// character or padding (which would carry bits of the secret) behind.
-func TestConcurrencyStreamRedactorPrefixNeedles(t *testing.T) {
-	secrets := []string{
-		"alice/S3cret+Value=with&chars-1234",  // len%3 == 1
-		"alice/S3cret+Value=with&chars-12345", // len%3 == 2
-	}
-	bodiesPer := concSize(8, 2)
-	var wg sync.WaitGroup
-	for si, secret := range secrets {
-		shared := newSecretRedactor(secret)
-		for g := range concSize(4, 2) {
-			wg.Go(func() {
-				for i := range bodiesPer {
-					seed := uint64(si*100000 + g*1000 + i)
-					body, cuts, want := leakyBody(seed, secret, redactSecretB)
-					if !checkLeakyFixture(t, secret, body, want) {
-						return
-					}
-					splits := [][]int{cuts}
-					for p := 1; p < len(body); p++ {
-						splits = append(splits, []int{p})
-					}
-					for _, at := range splits {
-						s := newStreamRedactor(shared)
-						var out bytes.Buffer
-						prev := 0
-						for _, c := range append(at, len(body)) {
-							o, _ := s.Process(body[prev:c])
-							out.Write(o)
-							prev = c
-						}
-						tail, _ := s.Flush()
-						out.Write(tail)
-						if out.String() != want {
-							t.Errorf("len %d seed %d split %v:\n got: %q\nwant: %q", len(secret), seed, at, out.String(), want)
-							return
-						}
-					}
-				}
-			})
-		}
-	}
-	wg.Wait()
-}
-
-// TestStreamRedactorFlushRedactsHeldMatch checks that a body ending in a
-// form that a longer needle could still have extended is redacted at Flush.
-func TestStreamRedactorFlushRedactsHeldMatch(t *testing.T) {
-	const secret = "alice/S3cret+Value=with&chars-1234"
-	r := newSecretRedactor(secret)
-	for _, form := range []string{
-		base64.RawStdEncoding.EncodeToString([]byte(secret)),
-		base64.RawURLEncoding.EncodeToString([]byte(secret)),
-	} {
-		s := newStreamRedactor(r)
-		out, _ := s.Process([]byte("x:" + form))
-		tail, hit := s.Flush()
-		if got := string(out) + string(tail); got != "x:"+redactedPlaceholder {
-			t.Errorf("body ending in %q streamed as %q", form, got)
-		}
-		if !hit {
-			t.Errorf("Flush did not report the redaction of %q", form)
-		}
 	}
 }
 

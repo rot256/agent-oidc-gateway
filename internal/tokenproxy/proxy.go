@@ -421,10 +421,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upgrade not permitted", http.StatusForbidden)
 		return
 	}
-	// Everything sent upstream and scrubbed from the response comes from this
-	// final snapshot. The first snapshot's secret is scrubbed too: a credential
-	// that is minted per grant (Cloudflare) can be replaced in between.
-	firstSecret := authRes.SecretValue
+	// Everything sent upstream comes from this final snapshot.
 	authRes = recheckRes
 	injectedHeaderKey, injectedHeaderVal, reason := substituteCredential(r, rawToken, authRes)
 	if reason != "" {
@@ -456,19 +453,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	outReq.GetBody = nil
 
-	// The agent's Accept-Encoding is dropped by copySanitizedRequestHeaders.
-	// The proxy asks for gzip itself and decodes it before scrubbing; any
-	// other content coding is refused below, before a byte reaches the agent.
 	copySanitizedRequestHeaders(outReq.Header, r.Header)
 	if isUpgrade {
-		outReq.Header.Set("Accept-Encoding", "identity")
-	} else {
-		outReq.Header.Set("Accept-Encoding", "gzip")
-	}
-	if isUpgrade {
-		// Do not negotiate WebSocket extensions that can hide payload bytes
-		// from the upgrade scrubber, including permessage-deflate.
-		outReq.Header.Del(webSocketExtensions)
 		outReq.Header.Set("Connection", "Upgrade")
 		outReq.Header.Set("Upgrade", webSocketProtocol)
 	}
@@ -570,24 +556,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if IsPartialResponse(resp) {
-		deny("partial_response", http.StatusBadGateway, "upstream partial response not allowed")
-		return
-	}
-
-	// The scrubber only understands plain bytes. Decide on the content coding
-	// from every Content-Encoding field before anything is written: none or
-	// identity passes, a single gzip is decoded here, anything else fails
-	// closed. The raw value is not logged: it is upstream-controlled.
-	body, decoded, err := DecodeResponseBody(r.Method, resp)
-	if err != nil {
-		deny("unsupported_content_encoding", http.StatusBadGateway, "unsupported upstream content encoding")
-		return
-	}
-
-	defer body.Close()
-
-	redactor := newSecretRedactor(authRes.SecretValue.Reveal(), firstSecret.Reveal(), rawToken)
 	if authRes.OnUpstreamStatus != nil {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
@@ -602,7 +570,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
-		h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, redactor, grantRevoked.Load, setOnRevoke)
+		h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, grantRevoked.Load, setOnRevoke)
 		return
 	}
 
@@ -617,29 +585,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
 	w.Header().Set("Cache-Control", "no-store")
-	if decoded {
-		// The agent gets the decoded body.
-		w.Header().Del("Content-Encoding")
-		w.Header().Del("Content-Length")
-	}
-	if redactor.RedactHeader(w.Header()) {
-		h.logAlert(authRes.Client, "token_response_secret_redacted",
-			"alert", true,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", logMethod,
-			"location", "headers",
-		)
-	}
-	if r.Method != http.MethodHead &&
-		resp.StatusCode != http.StatusNoContent &&
-		resp.StatusCode != http.StatusNotModified &&
-		(resp.StatusCode < 100 || resp.StatusCode >= 200) {
-		// Streaming redaction may alter body length; let net/http frame via chunking.
-		w.Header().Del("Content-Length")
-	}
 	if grantRevoked.Load() || h.useEnded(authRes) {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
@@ -684,12 +629,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream := newStreamRedactor(redactor)
-	defer stream.Clear()
-
 	buf := make([]byte, 32<<10)
-	bodyAlerted := false
-	cleanEOF := false
 	for {
 		if grantRevoked.Load() || h.useEnded(authRes) {
 			h.logWarn(authRes.Client, "token_proxy_stream_aborted",
@@ -702,7 +642,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			abortResponse()
 		}
-		n, readErr := body.Read(buf)
+		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if grantRevoked.Load() || h.useEnded(authRes) {
 				h.logWarn(authRes.Client, "token_proxy_stream_aborted",
@@ -715,30 +655,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				)
 				abortResponse()
 			}
-			out, hit := stream.Process(buf[:n])
-			if hit && !bodyAlerted {
-				bodyAlerted = true
-				h.logAlert(authRes.Client, "token_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"secret_name", authRes.SecretName,
-					"destination", destOrigin,
-					"method", logMethod,
-					"location", "body",
-				)
-			}
-			if len(out) > 0 {
-				if grantRevoked.Load() || h.useEnded(authRes) {
-					abortResponse()
-				}
-				if _, writeErr := w.Write(out); writeErr != nil || !flush() {
-					return
-				}
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil || !flush() {
+				return
 			}
 		}
 		if readErr == io.EOF {
-			cleanEOF = true
 			break
 		}
 		if readErr != nil {
@@ -755,43 +676,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			abortResponse()
 		}
 	}
-
-	if cleanEOF {
-		if grantRevoked.Load() || h.useEnded(authRes) {
-			abortResponse()
-		}
-		tail, hit := stream.Flush()
-		if hit && !bodyAlerted {
-			bodyAlerted = true
-			h.logAlert(authRes.Client, "token_response_secret_redacted",
-				"alert", true,
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", logMethod,
-				"location", "body",
-			)
-		}
-		if grantRevoked.Load() || h.useEnded(authRes) {
-			abortResponse()
-		}
-		if len(tail) > 0 {
-			if _, writeErr := w.Write(tail); writeErr != nil || !flush() {
-				return
-			}
-		}
-	}
-
-	// Upstream trailers are never forwarded: nothing may declare metadata,
-	// such as a content coding, after the body has been sent.
 }
 
-// abortResponse aborts a response whose headers have already been sent.
-// The body is re-framed with chunked encoding, so simply returning would
-// end it with a clean terminating chunk and make a truncated stream look
-// complete; aborting makes net/http reset the stream or close the
-// connection instead, so the client sees an error.
+// abortResponse aborts a response whose headers have already been sent so
+// net/http resets the stream or closes the connection instead of ending cleanly.
 func abortResponse() {
 	panic(http.ErrAbortHandler)
 }
@@ -871,8 +759,8 @@ func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport
 		DialContext:       safeDialContext(dialer, h.resolver, key.hasCA),
 		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: !forceHTTP1,
-		// The proxy negotiates and decodes gzip itself, so that it sees every
-		// Content-Encoding field before deciding.
+		// Disable Go's transparent gzip injection and auto-decompression so
+		// Accept-Encoding, Content-Encoding, and wire bytes pass through unchanged.
 		DisableCompression:    true,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       90 * time.Second,
@@ -901,11 +789,8 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 var strippedForwardHeaders = map[string]struct{}{
-	"Accept-Encoding":   {},
 	"Expect":            {},
 	"Forwarded":         {},
-	"If-Range":          {},
-	"Range":             {},
 	"X-Forwarded-For":   {},
 	"X-Forwarded-Host":  {},
 	"X-Forwarded-Proto": {},
@@ -993,39 +878,6 @@ func copySanitizedRequestHeaders(dst, src http.Header) {
 			dst.Add(canon, v)
 		}
 	}
-}
-
-// responseCoding reads every Content-Encoding field, trimmed and
-// case-folded. It accepts no coding or identity (""), or exactly one gzip;
-// anything else (stacked, gzip plus another, unknown, empty items) is refused.
-func responseCoding(h http.Header) (string, bool) {
-	var codings []string
-	for _, v := range h.Values("Content-Encoding") {
-		for e := range strings.SplitSeq(v, ",") {
-			e = strings.ToLower(strings.TrimSpace(e))
-			switch e {
-			case "identity":
-			case "":
-				return "", false
-			default:
-				codings = append(codings, e)
-			}
-		}
-	}
-	switch {
-	case len(codings) == 0:
-		return "", true
-	case len(codings) == 1 && codings[0] == "gzip":
-		return "gzip", true
-	}
-	return "", false
-}
-
-// responseHasBody reports whether a response to method with status carries
-// a message body.
-func responseHasBody(method string, status int) bool {
-	return method != http.MethodHead && status != http.StatusNoContent &&
-		status != http.StatusNotModified && status >= 200
 }
 
 func copySanitizedResponseHeaders(dst, src http.Header) {

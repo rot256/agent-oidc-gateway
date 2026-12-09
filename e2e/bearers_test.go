@@ -3,7 +3,10 @@
 package e2e_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -12,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -57,10 +61,18 @@ func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Ser
 func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(*http.Server)) *bearerFixture {
 	t.Helper()
 	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{})}
+	var gzPayload bytes.Buffer
+	zw := gzip.NewWriter(&gzPayload)
+	_, _ = io.WriteString(zw, `{"compressed":"gzip"}`)
+	_ = zw.Close()
+	brPayload, err := base64.StdEncoding.DecodeString("G24AwIzTFfOihHUPFFtTvn7JPZBTQJg6LH06OT8ofTvejm1JQBhHeYydL4m48mNn8KPSoF8N+RfH3tZxX76gap/j3EoBUB1zP0CTaz/Sup1qZbK6sb4GpK+W7bieH4SRYQ==")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
 		switch r.URL.Path {
-		case "/echo", "/stream", "/upload", "/delayed":
+		case "/echo", "/stream", "/upload", "/delayed", "/gzip", "/br", "/range":
 			if r.Header.Get("Authorization") != "Bearer "+testForwardSecret {
 				t.Error("forwarding upstream received unexpected authorization")
 				http.Error(w, "unexpected auth", http.StatusUnauthorized)
@@ -74,6 +86,28 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 				time.Sleep(400 * time.Millisecond)
 				_, _ = io.WriteString(w, "delayed response")
 				return
+			case "/gzip":
+				w.Header().Set("X-Got-Accept-Encoding", r.Header.Get("Accept-Encoding"))
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(gzPayload.Len()))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(gzPayload.Bytes())
+				return
+			case "/br":
+				w.Header().Set("X-Got-Accept-Encoding", r.Header.Get("Accept-Encoding"))
+				w.Header().Set("Content-Encoding", "br")
+				w.Header().Set("Content-Length", strconv.Itoa(len(brPayload)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(brPayload)
+				return
+			case "/range":
+				w.Header().Set("X-Got-Range", r.Header.Get("Range"))
+				w.Header().Set("X-Got-If-Range", r.Header.Get("If-Range"))
+				w.Header().Set("Content-Range", "bytes 2-7/16")
+				w.Header().Set("Content-Length", "6")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, "234567")
+				return
 			}
 			if r.URL.Path == "/stream" {
 				defer close(f.stream)
@@ -82,8 +116,8 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 				<-r.Context().Done()
 				return
 			}
-			w.Header().Set("X-Echo", testForwardSecret)
-			_, _ = io.WriteString(w, testForwardSecret)
+			w.Header().Set("X-Upstream", "ok")
+			_, _ = io.WriteString(w, "upstream-ok")
 		case "/cloud/v1/servers", "/storage/v1/storage_boxes", "/cloud/v1/zones", "/cloud/v1/certificates", "/cloud/v1/networks":
 			if r.Header.Get("Authorization") != "Bearer "+testProjectSecret {
 				t.Error("Hetzner upstream received unexpected authorization")
@@ -295,8 +329,8 @@ func TestIntegrationBearers(t *testing.T) {
 			t.Fatal("wrong forwarding bearer format")
 		}
 		_, body := f.request(t, f.plain, http.MethodGet, route+"/echo", b.Token, http.StatusOK)
-		if body != "[REDACTED]" {
-			t.Fatal("forwarding response did not redact the upstream credential")
+		if body != "upstream-ok" {
+			t.Fatalf("forwarding response = %q, want upstream-ok", body)
 		}
 		f.request(t, f.plain, http.MethodGet, "/fwd/https/example.com/echo", b.Token, http.StatusForbidden)
 		f.request(t, f.plain, http.MethodGet, route+"/echo?leak="+b.Token, b.Token, http.StatusForbidden)
@@ -480,8 +514,8 @@ func TestIntegrationBearers(t *testing.T) {
 			t.Fatal("misplaced forward bearer acquired a provider credential")
 		}
 		_, body := f.request(t, f.plain, http.MethodGet, zone+"?echo=gzip", b.Token, http.StatusOK)
-		if !strings.Contains(body, "[REDACTED]") || f.cf.GzipEchoes() != 1 {
-			t.Fatal("Cloudflare response did not redact its gzip-encoded provider credential")
+		if !strings.Contains(body, `"id":"rec1"`) || f.cf.GzipEchoes() != 1 {
+			t.Fatalf("Cloudflare gzip response did not pass through: %q (echoes=%d)", body, f.cf.GzipEchoes())
 		}
 		f.request(t, f.plain, http.MethodGet, workers, account.Token, http.StatusOK)
 		f.request(t, f.plain, http.MethodGet, workers, b.Token, http.StatusForbidden)
@@ -504,6 +538,74 @@ func TestIntegrationBearers(t *testing.T) {
 			if strings.Contains(body, token.Value) || strings.Contains(f.log.String(), token.Value) {
 				t.Fatal("a Cloudflare credential reached the caller or audit log")
 			}
+		}
+	})
+
+	t.Run("forwarding preserves encodings and byte ranges", func(t *testing.T) {
+		f := newBearerFixture(t, time.Hour)
+		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
+		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
+		route := forwardRoute(f.upstream.URL)
+
+		rawTr := f.plain.Transport.(*http.Transport).Clone()
+		rawTr.DisableCompression = true
+		rawClient := &http.Client{Transport: rawTr}
+		t.Cleanup(rawClient.CloseIdleConnections)
+
+		var wantGz bytes.Buffer
+		zw := gzip.NewWriter(&wantGz)
+		_, _ = io.WriteString(zw, `{"compressed":"gzip"}`)
+		_ = zw.Close()
+		wantBr, err := base64.StdEncoding.DecodeString("G24AwIzTFfOihHUPFFtTvn7JPZBTQJg6LH06OT8ofTvejm1JQBhHeYydL4m48mNn8KPSoF8N+RfH3tZxX76gap/j3EoBUB1zP0CTaz/Sup1qZbK6sb4GpK+W7bieH4SRYQ==")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		doRaw := func(path string, hdrs map[string]string) (*http.Response, []byte) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.gateway.agentOrigin+route+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+b.Token)
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			resp, err := rawClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp, body
+		}
+
+		respGz, bodyGz := doRaw("/gzip", map[string]string{"Accept-Encoding": "gzip"})
+		if respGz.StatusCode != http.StatusOK || respGz.Header.Get("X-Got-Accept-Encoding") != "gzip" ||
+			respGz.Header.Get("Content-Encoding") != "gzip" || respGz.Header.Get("Content-Length") != strconv.Itoa(wantGz.Len()) ||
+			!bytes.Equal(bodyGz, wantGz.Bytes()) {
+			t.Fatalf("gzip passthrough mismatch: status=%d ae=%q ce=%q cl=%q len=%d",
+				respGz.StatusCode, respGz.Header.Get("X-Got-Accept-Encoding"), respGz.Header.Get("Content-Encoding"), respGz.Header.Get("Content-Length"), len(bodyGz))
+		}
+
+		respBr, bodyBr := doRaw("/br", map[string]string{"Accept-Encoding": "br, gzip"})
+		if respBr.StatusCode != http.StatusOK || respBr.Header.Get("X-Got-Accept-Encoding") != "br, gzip" ||
+			respBr.Header.Get("Content-Encoding") != "br" || respBr.Header.Get("Content-Length") != strconv.Itoa(len(wantBr)) ||
+			!bytes.Equal(bodyBr, wantBr) {
+			t.Fatalf("br passthrough mismatch: status=%d ae=%q ce=%q cl=%q len=%d",
+				respBr.StatusCode, respBr.Header.Get("X-Got-Accept-Encoding"), respBr.Header.Get("Content-Encoding"), respBr.Header.Get("Content-Length"), len(bodyBr))
+		}
+
+		respRange, bodyRange := doRaw("/range", map[string]string{"Range": "bytes=2-7", "If-Range": `"etag-v1"`})
+		if respRange.StatusCode != http.StatusPartialContent || respRange.Header.Get("X-Got-Range") != "bytes=2-7" ||
+			respRange.Header.Get("X-Got-If-Range") != `"etag-v1"` || respRange.Header.Get("Content-Range") != "bytes 2-7/16" ||
+			respRange.Header.Get("Content-Length") != "6" || string(bodyRange) != "234567" {
+			t.Fatalf("range passthrough mismatch: status=%d range=%q if-range=%q cr=%q cl=%q body=%q",
+				respRange.StatusCode, respRange.Header.Get("X-Got-Range"), respRange.Header.Get("X-Got-If-Range"),
+				respRange.Header.Get("Content-Range"), respRange.Header.Get("Content-Length"), string(bodyRange))
 		}
 	})
 

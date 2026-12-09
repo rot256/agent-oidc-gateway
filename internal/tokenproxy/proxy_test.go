@@ -502,58 +502,6 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 	}
 }
 
-func TestHandlerDisallowsByteRanges(t *testing.T) {
-	const tok = "gwd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	for _, tc := range []struct {
-		name       string
-		status     int
-		header     string
-		value      string
-		wantStatus int
-	}{
-		{"ordinary response", 200, "Content-Type", "application/json", 200},
-		{"partial status", 206, "Content-Type", "application/json", 502},
-		{"content range", 200, "Content-Range", "bytes 0-1/4", 502},
-		{"empty content range", 200, "Content-Range", "", 502},
-		{"multipart", 200, "Content-Type", "Multipart/ByteRanges; boundary=example", 502},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if len(r.Header.Values("Range")) != 0 || len(r.Header.Values("If-Range")) != 0 {
-					t.Error("range headers reached upstream")
-				}
-				w.Header().Set("X-Upstream", "example")
-				w.Header().Set(tc.header, tc.value)
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, `{"ok":true}`)
-			}))
-			auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
-				tok: {
-					Destination: origin,
-					SecretValue: secret.New("example-credential"),
-					Inject:      secretpolicy.InjectConfig{Header: "X-Api-Key: {}"},
-					UpstreamCA:  caPEM,
-				},
-			}}
-			proxy := NewHandler(auth, nil)
-			defer proxy.CloseIdleConnections()
-
-			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/v1/check", nil)
-			req.Header.Set("X-Api-Key", tok)
-			req.Header.Set("Range", "bytes=0-1")
-			req.Header.Set("If-Range", `"example"`)
-			rec := httptest.NewRecorder()
-			enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
-			}
-			if rec.Code == http.StatusBadGateway && (rec.Header().Get("X-Upstream") != "" || rec.Body.String() != "upstream partial response not allowed\n") {
-				t.Fatalf("unexpected error response: %v %q", rec.Header(), rec.Body.String())
-			}
-		})
-	}
-}
-
 type errBodyReader struct{}
 
 func (errBodyReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
@@ -592,13 +540,6 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch r.URL.Path {
-		case "/partial":
-			w.Header().Set("Content-Range", "bytes 0-1/4")
-			w.WriteHeader(http.StatusPartialContent)
-		case "/encoding":
-			w.Header().Set("Content-Encoding", "br")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("compressed"))
 		case "/unexpected-upgrade":
 			w.WriteHeader(http.StatusSwitchingProtocols)
 		default:
@@ -740,14 +681,6 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
 			},
 			wantReason: "token_in_body", wantStatus: http.StatusForbidden, wantBody: "token not allowed in request body\n",
-		},
-		{
-			name: "partial_response", target: "/fwd/https/" + hostPort + "/partial",
-			wantReason: "partial_response", wantStatus: http.StatusBadGateway, wantBody: "upstream partial response not allowed\n",
-		},
-		{
-			name: "unsupported_content_encoding", target: "/fwd/https/" + hostPort + "/encoding",
-			wantReason: "unsupported_content_encoding", wantStatus: http.StatusBadGateway, wantBody: "unsupported upstream content encoding\n",
 		},
 		{
 			name: "post_roundtrip_grant_ended", closeDoneOnStatus: true,

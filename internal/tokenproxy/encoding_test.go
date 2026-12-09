@@ -3,9 +3,11 @@ package tokenproxy
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,49 +48,10 @@ func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (g
 
 const encTok = "gwd_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 
-// rawClient does not decode responses, so the test sees exactly what the
-// proxy sent.
+// rawClient does not add Accept-Encoding or auto-decompress responses, so the
+// test sees exact wire bytes and headers.
 func rawClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{DisableCompression: true}}
-}
-
-func TestHandler_GzipResponseIsDecodedAndScrubbed(t *testing.T) {
-	var gotAE string
-	gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
-		gotAE = r.Header.Get("Accept-Encoding")
-		echo := []byte(`{"echo":"` + r.Header.Get("Authorization") + `"}`)
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-			var buf bytes.Buffer
-			zw := gzip.NewWriter(&buf)
-			_, _ = zw.Write(echo)
-			_ = zw.Close()
-			w.Header().Set("Content-Encoding", "gzip")
-			_, _ = w.Write(buf.Bytes())
-			return
-		}
-		_, _ = w.Write(echo)
-	})
-	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/echo", nil)
-	req.Header.Set("Authorization", "Bearer "+encTok)
-	req.Header.Set("Accept-Encoding", "gzip")
-	resp, err := rawClient().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status %d: %s", resp.StatusCode, body)
-	}
-	if gotAE != "gzip" {
-		t.Fatalf("upstream Accept-Encoding = %q, want the transport's gzip", gotAE)
-	}
-	if ce := resp.Header.Get("Content-Encoding"); ce != "" {
-		t.Fatalf("agent got Content-Encoding %q, want a decoded body", ce)
-	}
-	if strings.Contains(string(body), "enc-real-secret") || !strings.Contains(string(body), redactedPlaceholder) {
-		t.Fatalf("secret not scrubbed from gzip response: %q", body)
-	}
 }
 
 func gzipBytes(t *testing.T, b []byte) []byte {
@@ -100,115 +63,250 @@ func gzipBytes(t *testing.T, b []byte) []byte {
 	return buf.Bytes()
 }
 
-func TestHandler_UnaskedEncodingFailsClosed(t *testing.T) {
-	cases := map[string][]string{
-		"br":                 {"br"},
-		"zstd":               {"zstd"},
-		"deflate":            {"deflate"},
-		"stack in one field": {"gzip, br"},
-		"gzip twice":         {"gzip, gzip"},
-		"two fields":         {"gzip", "br"}, // the transport would only see the first
-		"two gzip fields":    {"gzip", "gzip"},
-		"unknown":            {"x-custom"},
-		"empty item":         {"gzip,"},
-		"marker not logged":  {"x-enc-LOGMARKER"},
+func TestHandler_AcceptEncodingAndEncodedResponsesPassThrough(t *testing.T) {
+	gzPayload := gzipBytes(t, []byte(`{"ok":true,"payload":"hello world"}`))
+	brPayload, err := base64.StdEncoding.DecodeString("G24AwIzTFfOihHUPFFtTvn7JPZBTQJg6LH06OT8ofTvejm1JQBhHeYydL4m48mNn8KPSoF8N+RfH3tZxX76gap/j3EoBUB1zP0CTaz/Sup1qZbK6sb4GpK+W7bieH4SRYQ==")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, encs := range cases {
-		t.Run(name, func(t *testing.T) {
-			var logBuf bytes.Buffer
-			gw, host := encodingProxyLog(t, &logBuf, func(w http.ResponseWriter, r *http.Request) {
-				w.Header()["Content-Encoding"] = encs
-				_, _ = w.Write(gzipBytes(t, []byte("opaque-compressed-bytes enc-real-secret-0123456789")))
+	zstdPayload := []byte("\x28\xb5\x2f\xfd\x00\x58\x29\x00\x00hello")
+
+	cases := []struct {
+		name            string
+		reqAE           string
+		respCE          []string
+		payload         []byte
+		setFixedLen     bool
+		includeTrailers bool
+	}{
+		{
+			name:        "gzip",
+			reqAE:       "gzip",
+			respCE:      []string{"gzip"},
+			payload:     gzPayload,
+			setFixedLen: true,
+		},
+		{
+			name:        "br",
+			reqAE:       "br, gzip",
+			respCE:      []string{"br"},
+			payload:     brPayload,
+			setFixedLen: true,
+		},
+		{
+			name:        "zstd",
+			reqAE:       "zstd, br, gzip",
+			respCE:      []string{"zstd"},
+			payload:     zstdPayload,
+			setFixedLen: true,
+		},
+		{
+			name:    "stacked_encoding",
+			reqAE:   "gzip, br",
+			respCE:  []string{"gzip, br"},
+			payload: brPayload,
+		},
+		{
+			name:            "empty_accept_encoding_and_trailers_dropped",
+			reqAE:           "",
+			respCE:          nil,
+			payload:         []byte(`{"plain":true}`),
+			includeTrailers: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAE string
+			var gotHasAE bool
+			gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
+				_, gotHasAE = r.Header["Accept-Encoding"]
+				gotAE = r.Header.Get("Accept-Encoding")
+				if len(tc.respCE) != 0 {
+					w.Header()["Content-Encoding"] = tc.respCE
+				}
+				if tc.setFixedLen {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.payload)))
+				}
+				if tc.includeTrailers {
+					w.Header().Set("Trailer", "X-Late")
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(tc.payload)
+				if tc.includeTrailers {
+					w.Header().Set("X-Late", "dropped")
+				}
 			})
-			req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/echo", nil)
+
+			req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/data", nil)
 			req.Header.Set("Authorization", "Bearer "+encTok)
+			if tc.reqAE != "" {
+				req.Header.Set("Accept-Encoding", tc.reqAE)
+			}
 			resp, err := rawClient().Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, _ := io.ReadAll(resp.Body)
+			body, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusBadGateway {
-				t.Fatalf("status %d, want 502", resp.StatusCode)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if strings.Contains(string(body), "opaque") || strings.Contains(string(body), "enc-real-secret") {
-				t.Fatalf("upstream body forwarded: %q", body)
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
 			}
-			if strings.Contains(logBuf.String(), "LOGMARKER") {
-				t.Fatal("upstream-controlled encoding value logged")
+			if tc.reqAE == "" {
+				if gotHasAE {
+					t.Errorf("upstream got unexpected Accept-Encoding %q when agent sent none", gotAE)
+				}
+			} else if gotAE != tc.reqAE {
+				t.Errorf("upstream Accept-Encoding = %q, want %q", gotAE, tc.reqAE)
+			}
+			if got := resp.Header["Content-Encoding"]; strings.Join(got, ",") != strings.Join(tc.respCE, ",") {
+				t.Errorf("Content-Encoding = %v, want %v", got, tc.respCE)
+			}
+			if tc.setFixedLen {
+				if got := resp.Header.Get("Content-Length"); got != strconv.Itoa(len(tc.payload)) {
+					t.Errorf("Content-Length = %q, want %d", got, len(tc.payload))
+				}
+			}
+			if !bytes.Equal(body, tc.payload) {
+				t.Fatalf("body mismatch: got %x, want %x", body, tc.payload)
+			}
+			if len(resp.Trailer) != 0 || resp.Header.Get("Trailer") != "" {
+				t.Errorf("hop-by-hop trailers forwarded: %v %v", resp.Trailer, resp.Header)
 			}
 		})
 	}
 }
 
-func TestHandler_GzipEdgeCases(t *testing.T) {
-	plain := []byte(`{"echo":"enc-real-secret-0123456789"}`)
-	t.Run("mixed case with whitespace", func(t *testing.T) {
-		gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header()["Content-Encoding"] = []string{" GZip ", "identity"}
-			_, _ = w.Write(gzipBytes(t, plain))
-		})
-		status, body, _ := encGet(t, gw, host)
-		if status != 200 || strings.Contains(body, "enc-real-secret") || !strings.Contains(body, redactedPlaceholder) {
-			t.Fatalf("status %d body %q", status, body)
-		}
-	})
-	t.Run("corrupt gzip", func(t *testing.T) {
-		gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Encoding", "gzip")
-			_, _ = w.Write([]byte("not gzip enc-real-secret-0123456789"))
-		})
-		status, body, _ := encGet(t, gw, host)
-		if status != http.StatusBadGateway || strings.Contains(body, "enc-real-secret") {
-			t.Fatalf("status %d body %q", status, body)
-		}
-	})
-	t.Run("encoding declared in trailers", func(t *testing.T) {
-		gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Trailer", "Content-Encoding, X-Late")
-			_, _ = w.Write(plain)
-			w.Header().Set("Content-Encoding", "br")
-			w.Header().Set("X-Late", "enc-real-secret-0123456789")
-		})
-		status, body, resp := encGet(t, gw, host)
-		if status != 200 || strings.Contains(body, "enc-real-secret") {
-			t.Fatalf("status %d body %q", status, body)
-		}
-		if len(resp.Trailer) != 0 || resp.Header.Get("Trailer") != "" {
-			t.Fatalf("trailers forwarded: %v %v", resp.Trailer, resp.Header)
-		}
-	})
-	t.Run("streamed gzip", func(t *testing.T) {
-		gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Encoding", "gzip")
-			w.Header().Set("Content-Type", "text/event-stream")
-			zw := gzip.NewWriter(w)
-			for i := range 3 {
-				_, _ = io.WriteString(zw, "data: event-"+string(rune('0'+i))+" enc-real-secret-0123456789\n\n")
-				_ = zw.Flush()
-				w.(http.Flusher).Flush()
+func TestHandler_RangeResponsesPassThrough(t *testing.T) {
+	fullBody := []byte("0123456789abcdef")
+
+	cases := []struct {
+		name         string
+		reqRange     string
+		reqIfRange   string
+		respStatus   int
+		contentType  string
+		contentRange string
+		payload      []byte
+	}{
+		{
+			name:         "partial_206_byte_range",
+			reqRange:     "bytes=2-7",
+			reqIfRange:   `"etag-v1"`,
+			respStatus:   http.StatusPartialContent,
+			contentType:  "application/octet-stream",
+			contentRange: "bytes 2-7/16",
+			payload:      fullBody[2:8],
+		},
+		{
+			name:         "content_range_on_200",
+			reqRange:     "bytes=0-3",
+			respStatus:   http.StatusOK,
+			contentType:  "application/octet-stream",
+			contentRange: "bytes 0-3/16",
+			payload:      fullBody[0:4],
+		},
+		{
+			name:        "multipart_byteranges",
+			reqRange:    "bytes=0-1, 4-5",
+			respStatus:  http.StatusPartialContent,
+			contentType: "multipart/byteranges; boundary=example",
+			payload:     []byte("--example\r\nContent-Range: bytes 0-1/16\r\n\r\n01\r\n--example--\r\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotRange, gotIfRange string
+			gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
+				gotRange = r.Header.Get("Range")
+				gotIfRange = r.Header.Get("If-Range")
+				w.Header().Set("Content-Type", tc.contentType)
+				if tc.contentRange != "" {
+					w.Header().Set("Content-Range", tc.contentRange)
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(tc.payload)))
+				w.WriteHeader(tc.respStatus)
+				_, _ = w.Write(tc.payload)
+			})
+
+			req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/blob", nil)
+			req.Header.Set("Authorization", "Bearer "+encTok)
+			req.Header.Set("Range", tc.reqRange)
+			if tc.reqIfRange != "" {
+				req.Header.Set("If-Range", tc.reqIfRange)
 			}
-			_ = zw.Close()
+			resp, err := rawClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if gotRange != tc.reqRange {
+				t.Errorf("upstream Range = %q, want %q", gotRange, tc.reqRange)
+			}
+			if gotIfRange != tc.reqIfRange {
+				t.Errorf("upstream If-Range = %q, want %q", gotIfRange, tc.reqIfRange)
+			}
+			if resp.StatusCode != tc.respStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.respStatus)
+			}
+			if got := resp.Header.Get("Content-Range"); got != tc.contentRange {
+				t.Errorf("Content-Range = %q, want %q", got, tc.contentRange)
+			}
+			if got := resp.Header.Get("Content-Type"); got != tc.contentType {
+				t.Errorf("Content-Type = %q, want %q", got, tc.contentType)
+			}
+			if got := resp.Header.Get("Content-Length"); got != strconv.Itoa(len(tc.payload)) {
+				t.Errorf("Content-Length = %q, want %d", got, len(tc.payload))
+			}
+			if !bytes.Equal(body, tc.payload) {
+				t.Fatalf("body = %q, want %q", body, tc.payload)
+			}
 		})
-		status, body, resp := encGet(t, gw, host)
-		if status != 200 || strings.Contains(body, "enc-real-secret") || strings.Count(body, redactedPlaceholder) != 3 {
-			t.Fatalf("status %d body %q", status, body)
-		}
-		if resp.Header.Get("Content-Encoding") != "" {
-			t.Fatal("decoded body still labelled gzip")
-		}
-	})
+	}
 }
 
-func encGet(t *testing.T, gw *httptest.Server, host string) (int, string, *http.Response) {
-	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/echo", nil)
+func TestHandler_StreamedGzipPassThrough(t *testing.T) {
+	var want bytes.Buffer
+	gw, host := encodingProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "text/event-stream")
+		zw := gzip.NewWriter(io.MultiWriter(w, &want))
+		for i := range 3 {
+			_, _ = io.WriteString(zw, "data: event-"+strconv.Itoa(i)+"\n\n")
+			_ = zw.Flush()
+			w.(http.Flusher).Flush()
+		}
+		_ = zw.Close()
+	})
+	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+host+"/stream", nil)
 	req.Header.Set("Authorization", "Bearer "+encTok)
+	req.Header.Set("Accept-Encoding", "gzip")
 	resp, err := rawClient().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	return resp.StatusCode, string(body), resp
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ce := resp.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", ce)
+	}
+	if !bytes.Equal(body, want.Bytes()) {
+		t.Fatalf("streamed gzip bytes differed: got %d bytes, want %d", len(body), want.Len())
+	}
 }

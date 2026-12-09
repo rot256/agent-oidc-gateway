@@ -600,7 +600,6 @@ func (f *Fake) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // protected serves an endpoint that needs a minted token covering resource.
-// It echoes the presented token back so tests can check the gateway redacts it.
 func (f *Fake) protected(w http.ResponseWriter, r *http.Request, resource string) {
 	presented := bearer(r)
 	f.mu.Lock()
@@ -630,7 +629,7 @@ func (f *Fake) protected(w http.ResponseWriter, r *http.Request, resource string
 		defer zip.Close()
 		w = gzipResponse{ResponseWriter: w, zip: zip}
 	}
-	writeJSON(w, 200, []any{map[string]string{"id": "rec1", "type": "A", "note": "authorized with " + presented}}, nil)
+	writeJSON(w, 200, []any{map[string]string{"id": "rec1", "type": "A", "note": "ok"}}, nil)
 }
 
 type gzipResponse struct {

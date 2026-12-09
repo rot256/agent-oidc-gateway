@@ -269,6 +269,9 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 			if sp := r.Header.Get("Sec-WebSocket-Protocol"); sp != "" {
 				hdr.Set("Sec-WebSocket-Protocol", sp)
 			}
+			if ext := r.Header.Get("Sec-WebSocket-Extensions"); ext != "" {
+				hdr.Set("Sec-WebSocket-Extensions", ext)
+			}
 			resp := &http.Response{
 				StatusCode: http.StatusSwitchingProtocols,
 				ProtoMajor: 1,
@@ -286,11 +289,10 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 				if err != nil {
 					return
 				}
-				if string(payload) == "reflect" {
-					mid := len(realSecret) / 2
-					_, _ = writeWebSocketFrame(conn, 2, false, []byte("before:"+realSecret[:mid]))
-					_, _ = writeWebSocketFrame(conn, 0, true, []byte(realSecret[mid:]+":after"))
-				} else if _, err := writeWebSocketFrame(conn, 2, true, payload); err != nil {
+				if string(payload) == "fragmented" {
+					_, _ = writeTestWebSocketFrame(conn, 2, false, []byte("part-one:"))
+					_, _ = writeTestWebSocketFrame(conn, 0, true, []byte("part-two"))
+				} else if _, err := writeTestWebSocketFrame(conn, 2, true, payload); err != nil {
 					return
 				}
 			}
@@ -308,17 +310,6 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"kind":"Status","status":"Success"}`))
-	})
-
-	mux.HandleFunc("/api/v1/namespaces/default/pods/demo/bad-extension", func(w http.ResponseWriter, _ *http.Request) {
-		conn, brw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close()
-		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n")
-		_ = brw.Flush()
 	})
 
 	_, upstreamOrigin, upstreamCAPEM := startUpgradeUpstreamTLS(t, mux)
@@ -514,8 +505,11 @@ secrets:
 		t.Fatalf("credential headers were not stripped: cookie=%q x-api-key=%q", gotHdr.Get("Cookie"), gotHdr.Get("X-Api-Key"))
 	}
 
-	if gotHdr.Get("Sec-WebSocket-Extensions") != "" {
-		t.Fatal("WebSocket extension offer was forwarded")
+	if gotHdr.Get("Sec-WebSocket-Extensions") != "permessage-deflate" {
+		t.Fatalf("upstream Sec-WebSocket-Extensions = %q, want permessage-deflate", gotHdr.Get("Sec-WebSocket-Extensions"))
+	}
+	if resp1.Header.Get("Sec-WebSocket-Extensions") != "permessage-deflate" {
+		t.Fatalf("101 Sec-WebSocket-Extensions = %q, want permessage-deflate", resp1.Header.Get("Sec-WebSocket-Extensions"))
 	}
 
 	// Read back pipelined payload first, then exchange additional bidirectional messages.
@@ -530,26 +524,17 @@ secrets:
 			t.Fatalf("echo = %q, want %q", got, msg)
 		}
 	}
-	if _, err := io.WriteString(conn1, testMaskedFrame("reflect")); err != nil {
+	if _, err := io.WriteString(conn1, testMaskedFrame("fragmented")); err != nil {
 		t.Fatal(err)
 	}
-	if got := readTestWebSocketMessage(t, br1); got != "before:[REDACTED]:after" {
-		t.Fatalf("fragmented message not redacted: %q", got)
+	if got := readTestWebSocketMessage(t, br1); got != "part-one:part-two" {
+		t.Fatalf("fragmented message = %q, want part-one:part-two", got)
 	}
 	_ = conn1.Close()
 	select {
 	case <-upstreamClosedCh:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("upstream upgraded connection did not close after client closed")
-	}
-
-	// An upstream cannot negotiate an extension after the offer was stripped.
-	badOffer := strings.Replace(rawWSReq, "/exec?command=id", "/bad-extension", 1)
-	badConn, _, badResp := dialRawUpgrade(t, gwAddr, clientTLS, badOffer)
-	_ = badResp.Body.Close()
-	_ = badConn.Close()
-	if badResp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("unsolicited WebSocket extension status = %d, want 502", badResp.StatusCode)
 	}
 
 	// 2. Non-WebSocket offers, including a mixed offer, never reach upstream.
@@ -1136,4 +1121,77 @@ func (a *expiringAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credser
 	}
 	cp := *a.res
 	return &cp, nil
+}
+
+func testMaskedFrame(payload string) string {
+	frame := []byte{0x82, 0x80 | byte(len(payload)), 0x12, 0x34, 0x56, 0x78}
+	for i := range len(payload) {
+		frame = append(frame, payload[i]^frame[2+i%4])
+	}
+	return string(frame)
+}
+
+func readTestMaskedFrame(r io.Reader) ([]byte, error) {
+	var hdr [6]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	if hdr[0] != 0x82 || hdr[1] < 128 || hdr[1] >= 254 {
+		return nil, errors.New("unexpected test frame")
+	}
+	payload := make([]byte, hdr[1]&127)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	for i := range payload {
+		payload[i] ^= hdr[2+i%4]
+	}
+	return payload, nil
+}
+
+func readTestBinaryFrame(r io.Reader) ([]byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	if hdr[0] != 0x82 || hdr[1] > 125 {
+		return nil, errors.New("unexpected test frame")
+	}
+	payload := make([]byte, hdr[1])
+	_, err := io.ReadFull(r, payload)
+	return payload, err
+}
+
+func writeTestWebSocketFrame(dst io.Writer, op byte, final bool, payload []byte) (int64, error) {
+	hdr := [2]byte{op, byte(len(payload))}
+	if final {
+		hdr[0] |= 0x80
+	}
+	n, err := dst.Write(hdr[:])
+	if err != nil {
+		return int64(n), err
+	}
+	m, err := dst.Write(payload)
+	return int64(n + m), err
+}
+
+func readTestWebSocketMessage(t *testing.T, src io.Reader) string {
+	t.Helper()
+	var message strings.Builder
+	for first := true; ; first = false {
+		var hdr [2]byte
+		if _, err := io.ReadFull(src, hdr[:]); err != nil {
+			t.Fatal(err)
+		}
+		op, final, size := hdr[0]&0xf, hdr[0]&0x80 != 0, int64(hdr[1]&0x7f)
+		if (first && op != 2) || (!first && op != 0) {
+			t.Fatalf("unexpected opcode %d", op)
+		}
+		if _, err := io.CopyN(&message, src, size); err != nil {
+			t.Fatal(err)
+		}
+		if final {
+			return message.String()
+		}
+	}
 }

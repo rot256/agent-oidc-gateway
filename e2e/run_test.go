@@ -245,7 +245,7 @@ func TestRunForwardConsumer(t *testing.T) {
 		}
 		checkRunForwardRequest(t, "CF", os.Getenv("GW_CF_PATH"), "")
 	}
-	checkRunForwardRequest(t, name, "/echo", "[REDACTED]")
+	checkRunForwardRequest(t, name, "/echo", "upstream-ok")
 }
 
 func checkRunForwardRequest(t *testing.T, name, path, body string) {
