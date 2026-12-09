@@ -151,7 +151,11 @@ type memoryCore struct {
 	issuer                enroll.Issuer
 
 	pendingByID       map[string]*pendingRequest
-	requestSeq        uint64
+	records           list.List
+	recordsByIdentity map[string]*list.List
+	recordsByClient   map[string]*list.List
+	recordsByID       map[string]*requestRecord
+	recordSeq         uint64
 	newRequestID      func() (string, error)
 	operations        map[string]*requestFence
 	submissions       map[string]int
@@ -295,7 +299,6 @@ type pendingRequest struct {
 
 	repoBindings map[string]repoBinding
 	id           string
-	seq          uint64
 	nonce        string
 	sessionID    string
 	pairs        []grants.Pair
@@ -323,6 +326,36 @@ func classifyCloudflareInitError(err error) string {
 	default:
 		return "init_failed"
 	}
+}
+
+type pairEntryKind uint8
+
+const (
+	pairEntryAuto pairEntryKind = iota
+	pairEntryHeld
+	pairEntryPending
+)
+
+type recordPairEntry struct {
+	kind        pairEntryKind
+	spec        pairWithSpec
+	repoBinding repoBinding
+	outcome     string // fixed at add time: "new", "extension", or "held"
+	grantID     string // set at add time for pairEntryAuto and pairEntryHeld
+}
+
+type requestRecord struct {
+	id          string
+	seq         uint64 // assigned once at add time, never changed
+	principalID string
+	client      string
+	createdAt   time.Time
+	entries     []recordPairEntry
+	pending     *pendingRequest // non-nil iff this add sent pairs for approval
+
+	recordEntry   *list.Element
+	identityEntry *list.Element
+	clientEntry   *list.Element
 }
 
 func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
@@ -389,6 +422,9 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		terminalByClient:      make(map[string]*list.List),
 		identityResets:        make(map[string]identityReset),
 		pendingByID:           make(map[string]*pendingRequest),
+		recordsByIdentity:     make(map[string]*list.List),
+		recordsByClient:       make(map[string]*list.List),
+		recordsByID:           make(map[string]*requestRecord),
 		operations:            make(map[string]*requestFence),
 		submissions:           make(map[string]int),
 		polls:                 make(map[string]int),
@@ -899,6 +935,10 @@ func (c *memoryCore) stop() {
 	c.terminal.Init()
 	clear(c.terminalByID)
 	clear(c.terminalByClient)
+	c.records.Init()
+	clear(c.recordsByID)
+	clear(c.recordsByIdentity)
+	clear(c.recordsByClient)
 }
 
 func (c *memoryCore) close() error {
@@ -1105,7 +1145,16 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 	if pr.state == RequestPending {
 		s := c.sessionsByID[pr.sessionID]
 		if state != RequestApproved {
-			pr.pairSpecs = c.approvalSpecsLocked(pr, s, now)
+			specs := c.approvalSpecsLocked(pr, s, now)
+			coverage := c.reviewCoverageLocked(pr, specs, s, now)
+			for i := range specs {
+				if coverage[i].extension {
+					specs[i].approvedOutcome = "extension"
+				} else {
+					specs[i].approvedOutcome = "new"
+				}
+			}
+			pr.pairSpecs = specs
 		}
 		pr.state = state
 		pr.reason = reason

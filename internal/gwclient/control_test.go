@@ -1109,17 +1109,17 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if err != nil || pending1.Status != RequestStatePending || pending1.RequestID == "" || pending1.ApprovalURL == "" {
 		t.Fatalf("SubmitRequest pending1: %+v, err=%v", pending1, err)
 	}
-	// Appending another manual pair reuses the single pending request ID and approval URL.
+	// Appending another manual pair creates its own record linked to the single pending request's approval URL.
 	appended1, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
 		Pairs: []PairInput{{Permission: "github:read", Target: "example/manual-repo"}},
 	})
-	if err != nil || appended1.RequestID != pending1.RequestID || appended1.ApprovalURL != pending1.ApprovalURL || len(appended1.Pairs) != 2 {
+	if err != nil || appended1.RequestID == "" || appended1.RequestID == pending1.RequestID || appended1.ApprovalURL != pending1.ApprovalURL || len(appended1.Pairs) != 1 {
 		t.Fatalf("SubmitRequest append to pending1: %+v, err=%v", appended1, err)
 	}
 
-	// Deterministic approve triggered once server receives ?wait= for pending1.
+	// Deterministic approve triggered once server receives ?wait= for appended1.
 	approveDone := make(chan error, 1)
-	rt.onFirstWait(pending1.RequestID, func() {
+	rt.onFirstWait(appended1.RequestID, func() {
 		view, vErr := rt.mgr.ReviewRequest(context.Background(), pending1.RequestID, rt.approver, nil)
 		if vErr != nil {
 			approveDone <- vErr
@@ -1128,15 +1128,19 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 		_, aErr := rt.mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(context.Background(), view.Terms), view.RequestNonce), pending1.RequestID, rt.approver, nil)
 		approveDone <- aErr
 	})
-	waited1, err := sess.WaitRequestStatus(context.Background(), pending1.RequestID, 60)
+	waited1, err := sess.WaitRequestStatus(context.Background(), appended1.RequestID, 60)
 	if err != nil {
 		t.Fatalf("WaitRequestStatus approve: %v", err)
 	}
 	if aErr := <-approveDone; aErr != nil {
 		t.Fatalf("ApproveRequest: %v", aErr)
 	}
-	if waited1.Status != RequestStateApproved || len(waited1.Pairs) != 2 || waited1.Pairs[0].GrantID == "" || waited1.Pairs[1].GrantID == "" {
-		t.Fatalf("expected approved status with 2 grant IDs, got %+v", waited1)
+	if waited1.Status != RequestStateApproved || len(waited1.Pairs) != 1 || waited1.Pairs[0].GrantID == "" {
+		t.Fatalf("expected approved status with grant ID, got %+v", waited1)
+	}
+	firstView, err := sess.GetRequestStatus(context.Background(), pending1.RequestID, 0)
+	if err != nil || firstView.Status != RequestStateApproved || len(firstView.Pairs) != 1 || firstView.Pairs[0].GrantID == "" {
+		t.Fatalf("expected first record approved with grant ID, got %+v, err=%v", firstView, err)
 	}
 
 	// After approval, the next submission starts a new pending request with a new ID.
@@ -1180,8 +1184,8 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAllRequests: %v", err)
 	}
-	if len(allReqs) != 6 || allReqs[0].RequestID != pending3.RequestID || allReqs[1].RequestID != pending2.RequestID || allReqs[2].RequestID != pending1.RequestID {
-		t.Fatalf("allReqs = %d entries (%+v), want 6 newest-first", len(allReqs), allReqs)
+	if len(allReqs) != 7 || allReqs[0].RequestID != pending3.RequestID || allReqs[1].RequestID != pending2.RequestID || allReqs[2].RequestID != appended1.RequestID || allReqs[3].RequestID != pending1.RequestID {
+		t.Fatalf("allReqs = %d entries (%+v), want 7 newest-first", len(allReqs), allReqs)
 	}
 
 	p1, err := sess.ListRequests(context.Background(), 1, "")

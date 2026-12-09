@@ -587,35 +587,19 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	return merged, added, nil
 }
 
-func (c *memoryCore) recordDecidedRequestLocked(identity Identity, s *sessionState, reqID, reqNonce string, specs []requestPair, outcomes []RequestPairResult, bindings map[string]repoBinding, now time.Time) {
-	principal := identity.principal()
-	pairs := make([]grants.Pair, len(specs))
-	pairSpecs := make([]pairWithSpec, len(specs))
-	for i, item := range specs {
-		pairs[i] = item.pair
-		ps := item.pairWithSpec
-		ps.approvedGrantID = outcomes[i].GrantID
-		ps.approvedOutcome = outcomes[i].Outcome
-		pairSpecs[i] = ps
+func (c *memoryCore) recordAddLocked(identity Identity, recID string, entries []recordPairEntry, linked *pendingRequest, now time.Time) *requestRecord {
+	c.recordSeq++
+	rec := &requestRecord{
+		id:          recID,
+		seq:         c.recordSeq,
+		principalID: identity.ID(),
+		client:      identity.Client(),
+		createdAt:   now,
+		entries:     entries,
+		pending:     linked,
 	}
-	c.requestSeq++
-	pr := &pendingRequest{
-		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
-		id:           reqID,
-		seq:          c.requestSeq,
-		nonce:        reqNonce,
-		principalID:  identity.ID(),
-		sessionID:    s.id,
-		repoBindings: bindingsForPairs(bindings, pairs),
-		pairs:        pairs,
-		pairSpecs:    pairSpecs,
-		state:        RequestApproved,
-		createdAt:    now,
-		expiresAt:    now,
-		terminalAt:   now,
-	}
-	c.pendingByID[reqID] = pr
-	c.retainTerminalLocked(pr)
+	c.retainRecordLocked(rec)
+	return rec
 }
 
 func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchError) {
@@ -768,19 +752,26 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	res := &RequestAccessResult{Status: RequestApproved, Outcomes: make([]RequestPairResult, len(specs))}
+	entries := make([]recordPairEntry, len(specs))
 	var auto, manual []int
 	for i, item := range specs {
-		itemResult := pairResult(item.pairWithSpec)
 		binding := bindings[repoSlug(item.pair)]
-		itemResult.RepoFullName, itemResult.RepoID = binding.slug, binding.id
-		itemResult.Outcome = "new"
+		outcome := "new"
 		if s != nil {
 			held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id)
 			if held != nil {
 				specs[i].pairWithSpec = c.effectiveGrantSpecLocked(held, item.pair)
-				itemResult = c.liveGrantResultLocked(s, held, item.pair)
-				itemResult.Outcome = "held"
-				res.Outcomes[i] = itemResult
+				heldBinding := binding
+				if heldBinding.id == 0 && heldBinding.slug == "" {
+					heldBinding = held.repoBindings[repoSlug(item.pair)]
+				}
+				entries[i] = recordPairEntry{
+					kind:        pairEntryHeld,
+					spec:        specs[i].pairWithSpec,
+					repoBinding: heldBinding,
+					outcome:     "held",
+					grantID:     held.id,
+				}
 				if res.Lifetime == "" {
 					res.Lifetime, res.Refresh = held.lifetime, held.refreshable
 				} else if res.Lifetime != held.lifetime {
@@ -792,41 +783,40 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				continue
 			}
 			if extends != nil {
-				itemResult.Outcome = "extension"
+				outcome = "extension"
 			}
 		}
-		res.Outcomes[i] = itemResult
 		if cfg.IsAutoApproved(item.approvalPair()) {
 			auto = append(auto, i)
+			entries[i] = recordPairEntry{
+				kind:        pairEntryAuto,
+				spec:        item.pairWithSpec,
+				repoBinding: binding,
+				outcome:     outcome,
+			}
 		} else {
 			manual = append(manual, i)
-		}
-	}
-	nonPendingOutcomes := func() []RequestPairResult {
-		out := make([]RequestPairResult, 0, len(specs))
-		for i := range specs {
-			if res.Outcomes[i].GrantID != "" {
-				out = append(out, res.Outcomes[i])
+			entries[i] = recordPairEntry{
+				kind:        pairEntryPending,
+				spec:        item.pairWithSpec,
+				repoBinding: binding,
+				outcome:     outcome,
 			}
 		}
-		return out
 	}
 	if len(auto) == 0 && len(manual) == 0 {
 		if err := gwcompat.Check(ctx); err != nil {
 			return nil, err
 		}
+		recID, err := c.allocateRequestIDLocked(now)
+		if err != nil {
+			return nil, err
+		}
+		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
 		res.SessionID = s.id
-		reqID, err := c.allocateRequestIDLocked()
-		if err != nil {
-			return nil, err
-		}
-		reqNonce, err := generateRandomID("")
-		if err != nil {
-			return nil, err
-		}
-		c.recordDecidedRequestLocked(req.Identity, s, reqID, reqNonce, specs, res.Outcomes, bindings, now)
-		res.RequestID = reqID
+		res.RequestID = rec.id
 		res.AlreadyGranted = true
+		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
 	}
 	byCanonicalPair := func(i, j int) int {
@@ -878,13 +868,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		grantIDs[i] = gid
 	}
-	var reqID, reqNonce string
-	if existing == nil || len(manual) == 0 {
-		var err error
-		reqID, err = c.allocateRequestIDLocked()
-		if err != nil {
-			return nil, err
-		}
+	recID, err := c.allocateRequestIDLocked(now)
+	if err != nil {
+		return nil, err
+	}
+	var reqNonce string
+	if existing == nil && len(manual) > 0 {
 		reqNonce, err = generateRandomID("")
 		if err != nil {
 			return nil, err
@@ -942,9 +931,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.indexGrantLocked(s, g)
 		c.scheduleGrantExpiryLocked(g, now)
 
-		outcome := res.Outcomes[i].Outcome
-		res.Outcomes[i] = c.liveGrantResultLocked(s, g, item.pair)
-		res.Outcomes[i].Outcome = outcome
+		entries[i].grantID = gid
 		if j == 0 {
 			res.GrantID, res.Lifetime = gid, g.lifetime
 		} else if res.Lifetime != g.lifetime {
@@ -956,10 +943,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
 	}
 	if len(manual) == 0 {
-		c.recordDecidedRequestLocked(req.Identity, s, reqID, reqNonce, specs, res.Outcomes, bindings, now)
-		res.RequestID = reqID
+		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
+		res.RequestID = rec.id
 		res.GrantedImmediately = true
 		res.Pairs = res.AutoGrantedPairs
+		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
 	}
 
@@ -990,8 +978,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			}
 		}
 
-		c.requestSeq++
-		existing.seq = c.requestSeq
 		existing.pairs = nextPairs
 		existing.pairSpecs = mergedSpecs
 		existing.repoBindings = nextBindings
@@ -1002,19 +988,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if len(addedManual) > 0 {
 			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
 		}
-		res.Status, res.RequestID = RequestPending, existing.id
+		rec := c.recordAddLocked(req.Identity, recID, entries, existing, now)
+		res.Status, res.RequestID = RequestPending, rec.id
 		res.ApproveURL = c.approvalURLLocked(existing.id)
 		res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
-		res.Outcomes = append(nonPendingOutcomes(), c.pendingPairResultsLocked(s, existing, now)...)
+		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 		return res, nil
 	}
 
 	principal := req.Identity.principal()
-	c.requestSeq++
 	pr := &pendingRequest{
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
-		id:           reqID,
-		seq:          c.requestSeq,
+		id:           recID,
 		nonce:        reqNonce,
 		principalID:  id,
 		sessionID:    s.id,
@@ -1032,14 +1017,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 	}
 	c.scheduleRequestExpiryLocked(s, pr, now)
-	s.pending[reqID], c.pendingByID[reqID] = pr, pr
+	s.pending[recID], c.pendingByID[recID] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
+	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
-	c.queueInfoLocked("request_created", "session", s.id, "request", reqID)
-	res.Status, res.RequestID = RequestPending, reqID
-	res.ApproveURL = c.approvalURLLocked(reqID)
+	c.queueInfoLocked("request_created", "session", s.id, "request", recID)
+	res.Status, res.RequestID = RequestPending, rec.id
+	res.ApproveURL = c.approvalURLLocked(pr.id)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
-	res.Outcomes = append(nonPendingOutcomes(), c.pendingPairResultsLocked(s, pr, now)...)
+	res.Outcomes = c.recordPairResultsLocked(s, rec, now)
 	return res, nil
 }
 
@@ -1062,7 +1048,7 @@ func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingReq
 	})
 }
 
-func (c *memoryCore) allocateRequestIDLocked() (string, error) {
+func (c *memoryCore) allocateRequestIDLocked(now time.Time) (string, error) {
 	gen := c.newRequestID
 	if gen == nil {
 		gen = requestid.Generate
@@ -1072,9 +1058,19 @@ func (c *memoryCore) allocateRequestIDLocked() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if _, exists := c.pendingByID[id]; !exists {
-			return id, nil
+		if pr := c.pendingByID[id]; pr != nil && c.pendingPastGraceLocked(pr, now) {
+			c.removeTerminalLocked(pr)
 		}
+		if rec := c.recordsByID[id]; rec != nil && c.recordPastGraceLocked(rec, now) {
+			c.removeRecordLocked(rec)
+		}
+		if _, exists := c.pendingByID[id]; exists {
+			continue
+		}
+		if _, exists := c.recordsByID[id]; exists {
+			continue
+		}
+		return id, nil
 	}
 	return "", errRequestIDCollision
 }

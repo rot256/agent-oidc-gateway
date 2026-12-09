@@ -240,10 +240,10 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Repeating the same manual pair appends idempotently to the single pending request.
+	// Repeating the same manual pair links a new history record to the single pending request.
 	req2, err := m.RequestAccess(ctx, manual)
-	if err != nil || req2.RequestID != req.RequestID {
-		t.Fatalf("repeat pending request = %+v, %v; want same ID %s", req2, err, req.RequestID)
+	if err != nil || req2.RequestID == req.RequestID || req2.ApproveURL != req.ApproveURL {
+		t.Fatalf("repeat pending request = %+v, %v; want own ID linked to %s", req2, err, req.ApproveURL)
 	}
 	view, err := m.ApprovePageView(ctx, req.RequestID)
 	if err != nil {
@@ -252,15 +252,12 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 	if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, concApprover, nil); !errors.Is(err, errLiveGrantLimit) {
 		t.Fatalf("manual approval bypassed live grant cap: %v", err)
 	}
-	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
-	pendingCount := 0
-	for _, r := range page.Requests {
-		if r.Status == RequestPending {
-			pendingCount++
-		}
+	snap, err := m.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if pendingCount != 1 {
-		t.Fatalf("pending request count = %d, want 1", pendingCount)
+	if len(snap.Sessions) != 1 || snap.Sessions[0].PendingRequests != 1 {
+		t.Fatalf("active pending requests = %+v, want 1", snap.Sessions)
 	}
 }
 

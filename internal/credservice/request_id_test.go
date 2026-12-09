@@ -389,23 +389,30 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				m.core.mu.Lock()
 				now := m.core.now().UTC()
 				prX := m.core.pendingByID[reusedID]
+				recX := m.core.recordsByID[reusedID]
 				prY := m.core.pendingByID[reqY.RequestID]
+				recY := m.core.recordsByID[reqY.RequestID]
 				sX := m.core.sessionsByID[prX.sessionID]
 				m.core.markPendingTerminalLocked(prX, RequestDeclined, "request_declined", now)
 				m.core.removeTerminalLocked(prX)
+				m.core.removeRecordLocked(recX)
 				delete(m.core.pendingByID, prY.id)
+				delete(m.core.recordsByID, recY.id)
 				if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					delete(sY.pending, prY.id)
 				}
 				prY.id = reusedID
+				recY.id = reusedID
 				if sameIdentity && sX != nil {
 					prY.principalID = ownerY.ID()
 					prY.sessionID = sX.id
+					recY.principalID = ownerY.ID()
 					sX.pending[reusedID] = prY
 				} else if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					sY.pending[reusedID] = prY
 				}
 				m.core.pendingByID[reusedID] = prY
+				m.core.recordsByID[reusedID] = recY
 				m.core.mu.Unlock()
 
 				p := controlProblem(t, <-waiter, http.StatusNotFound)

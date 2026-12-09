@@ -102,8 +102,9 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if add2.code != 10 || add2.err != "" {
 		t.Fatalf("second gw add: %+v", add2)
 	}
-	if gotID := extractCLIField(t, add2.out, "request_id: "); gotID != reqID1 {
-		t.Fatalf("second gw add request_id = %q, want same %q", gotID, reqID1)
+	reqID1Append := extractCLIField(t, add2.out, "request_id: ")
+	if reqID1Append == "" || reqID1Append == reqID1 {
+		t.Fatalf("second gw add request_id = %q, want distinct record ID != %q", reqID1Append, reqID1)
 	}
 	if gotLink := extractCLIField(t, add2.out, "approval_url: "); gotLink != link1 {
 		t.Fatalf("second gw add approval_url = %q, want same %q", gotLink, link1)
@@ -135,21 +136,27 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("approval page did not confirm approval")
 	}
 	waitRes := <-waitCh
-	if waitRes.code != 0 || waitRes.err != "" || !strings.Contains(waitRes.out, "status: approved") ||
-		!strings.Contains(waitRes.out, "token:use review@https://review.example.com grant_id=gr_") ||
+	if waitRes.code != 0 || waitRes.err != "" ||
+		!strings.Contains(waitRes.out, "request_id: "+reqID1Append) ||
+		!strings.Contains(waitRes.out, "status: approved") ||
 		!strings.Contains(waitRes.out, "token:raw raw-fixture grant_id=gr_") {
 		t.Fatalf("gw wait after approve: %+v", waitRes)
 	}
 
 	// Fast-approve race: running gw wait strictly after approval already completed
-	// still reports approved (exit 0) with both grants.
+	// still reports the newest add approved (exit 0), and gw status on the first
+	// add also shows its approved grant.
 	fastApproveWait := runGW(nil, "wait")
 	if fastApproveWait.code != 0 || fastApproveWait.err != "" ||
-		!strings.Contains(fastApproveWait.out, "request_id: "+reqID1) ||
+		!strings.Contains(fastApproveWait.out, "request_id: "+reqID1Append) ||
 		!strings.Contains(fastApproveWait.out, "status: approved") ||
-		!strings.Contains(fastApproveWait.out, "token:use review@https://review.example.com grant_id=gr_") ||
 		!strings.Contains(fastApproveWait.out, "token:raw raw-fixture grant_id=gr_") {
 		t.Fatalf("fast-approve gw wait: %+v", fastApproveWait)
+	}
+	if st1 := runGW(nil, "status", reqID1); st1.code != 0 || st1.err != "" ||
+		!strings.Contains(st1.out, "status: approved") ||
+		!strings.Contains(st1.out, "token:use review@https://review.example.com grant_id=gr_") {
+		t.Fatalf("gw status first add after approve: %+v", st1)
 	}
 
 	// 2. Release single grant with gw rm <pair>, leaving the other grant live.
@@ -258,10 +265,14 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	concID1 := extractCLIField(t, res[1].out, "request_id: ")
 	concLink0 := extractCLIField(t, res[0].out, "approval_url: ")
 	concLink1 := extractCLIField(t, res[1].out, "approval_url: ")
-	if concID0 != concID1 || concLink0 != concLink1 {
-		t.Fatalf("concurrent gw add created distinct requests: (%q, %q) vs (%q, %q)", concID0, concLink0, concID1, concLink1)
+	if concID0 == "" || concID1 == "" || concID0 == concID1 {
+		t.Fatalf("concurrent gw add reused record ID: (%q, %q)", concID0, concID1)
 	}
-	concForm := loadForm(t, ui, concLink0, "/approve/"+concID0+"/continue")
+	if concLink0 == "" || concLink0 != concLink1 {
+		t.Fatalf("concurrent gw add created distinct pending links: %q vs %q", concLink0, concLink1)
+	}
+	concPendingID := strings.TrimPrefix(concLink0, f.uiOrigin+"/approve/")
+	concForm := loadForm(t, ui, concLink0, "/approve/"+concPendingID+"/continue")
 	if body := submitForm(t, ui, f.uiOrigin, concForm, http.StatusOK); !strings.Contains(body, "Access approved") {
 		t.Fatalf("concurrent approval failed")
 	}

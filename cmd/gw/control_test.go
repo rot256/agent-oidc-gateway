@@ -1728,28 +1728,28 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("unexpected mixed pending output:\n%s", out)
 	}
 
-	// 2. Second gw add appends to the same pending request and prints the same approval_url.
+	// 2. Second gw add appends to the same pending request, returns its own record ID, and prints the same approval_url.
 	code, secondOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("second gw add: code=%d err=%q out=%q", code, errOut, secondOut)
 	}
-	if gotID := extractField(t, secondOut, "request_id: "); gotID != reqID {
-		t.Fatalf("second gw add request_id = %q, want %q", gotID, reqID)
+	reqID2 := extractField(t, secondOut, "request_id: ")
+	if reqID2 == "" || reqID2 == reqID {
+		t.Fatalf("second gw add request_id = %q, want distinct ID != %q", reqID2, reqID)
 	}
 	if gotURL := extractField(t, secondOut, "approval_url: "); gotURL != approvalURL {
 		t.Fatalf("second gw add approval_url = %q, want %q", gotURL, approvalURL)
 	}
-	if !strings.Contains(secondOut, "new github:write example/manual-repo pending ") ||
-		!strings.Contains(secondOut, "new sign:commit pending ") {
-		t.Fatalf("second gw add missing combined pairs:\n%s", secondOut)
+	if !strings.Contains(secondOut, "new sign:commit pending ") {
+		t.Fatalf("second gw add missing its pair:\n%s", secondOut)
 	}
 
-	// 3. gw status (without ID) shows 1 live grant and 1 pending request with approval_url, exits 0.
+	// 3. gw status (without ID) shows 1 live grant and 2 request records with approval_url, exits 0.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw status list: code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(out, "live_grants: 1") || !strings.Contains(out, "requests: 1") || !strings.Contains(out, "approval_url="+approvalURL) {
+	if !strings.Contains(out, "live_grants: 1") || !strings.Contains(out, "requests: 2") || !strings.Contains(out, "approval_url="+approvalURL) {
 		t.Fatalf("unexpected gw status output:\n%s", out)
 	}
 
@@ -1767,6 +1767,10 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID)
 	if code != exitError || !strings.Contains(out, "status: canceled") {
 		t.Fatalf("expected canceled request status to exit 1, got code=%d out=%q", code, out)
+	}
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID2)
+	if code != exitError || !strings.Contains(out, "status: canceled") {
+		t.Fatalf("expected canceled appended record status to exit 1, got code=%d out=%q", code, out)
 	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "live_grants: 1") {
@@ -1945,6 +1949,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 		t.Fatalf("manual add: code=%d out=%q err=%q", code, out, errOut)
 	}
 	pendID := extractField(t, out, "request_id: ")
+	pendURL := extractField(t, out, "approval_url: ")
 
 	// 2. Auto-only add while manual request is pending records its own approved entry;
 	// gw wait reports the auto-only add immediately (exit 0) without blocking on the older pending request.
@@ -1992,26 +1997,46 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	}
 
 	// 4. A subsequent mixed add (held/auto + manual) appends the manual pair to the
-	// pending request, advances its sequence, and gw wait now blocks on that pending request.
+	// pending request, creates its own newest history record linked to that pending
+	// request, exits 10, and gw wait blocks on that linked pending request.
 	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "",
 		"add", "github:read=example/auto-repo", "github:write=example/manual-repo")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("mixed add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
-	if gotID := extractField(t, out, "request_id: "); gotID != pendID {
-		t.Fatalf("mixed add request_id = %q, want existing pending %q", gotID, pendID)
+	mixedID := extractField(t, out, "request_id: ")
+	if mixedID == "" || mixedID == pendID || mixedID == autoID || mixedID == heldID {
+		t.Fatalf("mixed add request_id = %q, want own ID distinct from (%q, %q, %q)", mixedID, pendID, autoID, heldID)
+	}
+	if gotURL := extractField(t, out, "approval_url: "); gotURL != pendURL {
+		t.Fatalf("mixed add approval_url = %q, want %q", gotURL, pendURL)
+	}
+	if !strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") ||
+		!strings.Contains(out, "new github:write example/manual-repo pending") {
+		t.Fatalf("mixed add output missing held + pending outcomes:\n%s", out)
 	}
 	cg.setOnFirstWait(func(polledID string) {
-		_ = cg.approvePendingRequest(polledID)
+		if polledID != mixedID {
+			t.Errorf("gw wait polled %q, want newest record %q", polledID, mixedID)
+		}
+		_ = cg.approvePendingRequest(pendID)
 	})
 	pollsBefore = cg.waitPolls.Load()
 	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "wait")
 	if code != exitOK || errOut != "" || cg.waitPolls.Load() <= pollsBefore ||
-		!strings.Contains(out, "request_id: "+pendID) ||
+		!strings.Contains(out, "request_id: "+mixedID) ||
 		!strings.Contains(out, "status: approved") ||
-		!strings.Contains(out, "new sign:commit grant_id=gr_") ||
+		!strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") ||
 		!strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
 		t.Fatalf("gw wait after mixed append: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
+	}
+	// Earlier pending record also reflects the pending request's approval.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status", pendID)
+	if code != exitOK || errOut != "" ||
+		!strings.Contains(out, "request_id: "+pendID) ||
+		!strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "new sign:commit grant_id=gr_") {
+		t.Fatalf("gw status pendID after approve: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

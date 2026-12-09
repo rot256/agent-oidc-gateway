@@ -1050,8 +1050,8 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if appended.RequestID != req.RequestID {
-		t.Fatalf("appended.RequestID = %q, want %q", appended.RequestID, req.RequestID)
+	if appended.RequestID == req.RequestID || appended.ApproveURL != req.ApproveURL {
+		t.Fatalf("appended = (%q, %q), want distinct record ID with same URL %q", appended.RequestID, appended.ApproveURL, req.ApproveURL)
 	}
 
 	// Submitting the stale form for the SAME request (matching request_nonce, stale approval_terms)

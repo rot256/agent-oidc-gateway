@@ -451,6 +451,14 @@ func (c *memoryCore) pruneAllLocked(now time.Time) {
 		}
 		entry = next
 	}
+	for entry := c.records.Front(); entry != nil; {
+		next := entry.Next()
+		rec := entry.Value.(*requestRecord)
+		if c.recordPastGraceLocked(rec, now) {
+			c.removeRecordLocked(rec)
+		}
+		entry = next
+	}
 }
 
 func (c *memoryCore) retainTerminalLocked(pr *pendingRequest) {
@@ -496,6 +504,68 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 	}
 	c.terminal.Remove(pr.terminalEntry)
 	delete(c.pendingByID, pr.id)
+}
+
+func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
+	if rec.pending == nil {
+		return !now.Before(rec.createdAt.Add(c.terminalGrace))
+	}
+	return c.pendingPastGraceLocked(rec.pending, now)
+}
+
+func (c *memoryCore) retainRecordLocked(rec *requestRecord) {
+	identity := c.recordsByIdentity[rec.principalID]
+	if identity == nil {
+		identity = list.New()
+		if c.recordsByIdentity == nil {
+			c.recordsByIdentity = make(map[string]*list.List)
+		}
+		c.recordsByIdentity[rec.principalID] = identity
+	}
+	client := c.recordsByClient[rec.client]
+	if client == nil {
+		client = list.New()
+		if c.recordsByClient == nil {
+			c.recordsByClient = make(map[string]*list.List)
+		}
+		c.recordsByClient[rec.client] = client
+	}
+	if c.recordsByID == nil {
+		c.recordsByID = make(map[string]*requestRecord)
+	}
+	c.recordsByID[rec.id] = rec
+	rec.recordEntry = c.records.PushBack(rec)
+	rec.identityEntry = identity.PushBack(rec)
+	rec.clientEntry = client.PushBack(rec)
+	if identity.Len() > maxTerminalPerIdentity {
+		c.removeRecordLocked(identity.Front().Value.(*requestRecord))
+	}
+	clientCap := max(maxTerminalPerIdentity, maxTerminalRequests/max(1, len(c.cfg.Clients)))
+	if client.Len() > clientCap {
+		c.removeRecordLocked(client.Front().Value.(*requestRecord))
+	}
+	if c.records.Len() > maxTerminalRequests {
+		c.removeRecordLocked(c.records.Front().Value.(*requestRecord))
+	}
+}
+
+func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
+	if identity := c.recordsByIdentity[rec.principalID]; identity != nil && rec.identityEntry != nil {
+		identity.Remove(rec.identityEntry)
+		if identity.Len() == 0 {
+			delete(c.recordsByIdentity, rec.principalID)
+		}
+	}
+	if client := c.recordsByClient[rec.client]; client != nil && rec.clientEntry != nil {
+		client.Remove(rec.clientEntry)
+		if client.Len() == 0 {
+			delete(c.recordsByClient, rec.client)
+		}
+	}
+	if rec.recordEntry != nil {
+		c.records.Remove(rec.recordEntry)
+	}
+	delete(c.recordsByID, rec.id)
 }
 
 func (c *memoryCore) Authorize(ctx context.Context, identity Identity, pair grants.Pair) (*AuthorizationResult, error) {
