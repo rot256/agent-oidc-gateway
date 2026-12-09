@@ -16,9 +16,10 @@ import (
 // policyError carries the HTTP status code and structured audit reason for a
 // denied or failed policy decision.
 type policyError struct {
-	status  int
-	reason  string
-	message string
+	status     int
+	reason     string
+	resourceID string
+	message    string
 }
 
 func (e *policyError) Error() string {

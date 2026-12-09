@@ -228,9 +228,10 @@ func (r *scopeResolver) verifyIDsInScope(
 			obj, found := r.scopedByID[meta.collectionPath][id]
 			if !found {
 				return nil, &policyError{
-					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
-					message: fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
+					status:     http.StatusForbidden,
+					reason:     "cross_resource_denied",
+					resourceID: strconv.FormatInt(id, 10),
+					message:    fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 				}
 			}
 			verified[id] = obj
@@ -271,9 +272,10 @@ func (r *scopeResolver) verifyIDsInScope(
 		if pErr != nil {
 			if pErr.status == http.StatusForbidden {
 				return nil, &policyError{
-					status:  http.StatusForbidden,
-					reason:  "cross_resource_denied",
-					message: fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
+					status:     http.StatusForbidden,
+					reason:     "cross_resource_denied",
+					resourceID: strconv.FormatInt(id, 10),
+					message:    fmt.Sprintf("referenced %s %d is outside grant scope", meta.wrapperKey, id),
 				}
 			}
 			return nil, pErr
@@ -329,9 +331,10 @@ func (r *scopeResolver) verifySSHKeysInScope(
 	for id := range ids {
 		if _, ok := byID[id]; !ok {
 			return &policyError{
-				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
-				message: fmt.Sprintf("referenced ssh_key %d is outside grant scope", id),
+				status:     http.StatusForbidden,
+				reason:     "cross_resource_denied",
+				resourceID: strconv.FormatInt(id, 10),
+				message:    fmt.Sprintf("referenced ssh_key %d is outside grant scope", id),
 			}
 		}
 	}

@@ -681,8 +681,14 @@ func TestPostDispatchScopeCheckAlerts(t *testing.T) {
 	h.api.mu.Unlock()
 	mustForward(t, h, http.MethodPost, cl+"/volumes/20/actions/attach", tok, `{"server":10}`)
 	logs := h.logBuf.String()
-	if !strings.Contains(logs, "hcloud_post_dispatch_scope_mismatch") || !strings.Contains(logs, "referenced server") {
-		t.Fatalf("expected post-dispatch alert naming the server, logs: %s", logs)
+	if !strings.Contains(logs, "hcloud_post_dispatch_scope_mismatch") ||
+		!strings.Contains(logs, `"resource_type":"server"`) ||
+		!strings.Contains(logs, `"id":"10"`) ||
+		!strings.Contains(logs, `"reason":"cross_resource_denied"`) {
+		t.Fatalf("expected structured post-dispatch alert naming server 10, logs: %s", logs)
+	}
+	if strings.Contains(logs, "is outside grant scope") {
+		t.Fatalf("post-dispatch alert must not include raw error messages, logs: %s", logs)
 	}
 
 	// The primary resource is re-checked as well.
@@ -696,7 +702,10 @@ func TestPostDispatchScopeCheckAlerts(t *testing.T) {
 	h.logBuf.Reset()
 	h.api.seed("staging", "/servers", 10, "dev-srv", map[string]string{"env": "dev"}, nil)
 	mustForward(t, h, http.MethodPost, cl+"/volumes/20/actions/resize", tok, `{"size":20}`)
-	if logs := h.logBuf.String(); !strings.Contains(logs, "hcloud_post_dispatch_scope_mismatch") || !strings.Contains(logs, "volume 20") {
-		t.Fatalf("expected post-dispatch alert naming the volume, logs: %s", logs)
+	if logs := h.logBuf.String(); !strings.Contains(logs, "hcloud_post_dispatch_scope_mismatch") ||
+		!strings.Contains(logs, `"resource_type":"volume"`) ||
+		!strings.Contains(logs, `"id":"20"`) ||
+		!strings.Contains(logs, `"reason":"label_mismatch"`) {
+		t.Fatalf("expected structured post-dispatch alert naming volume 20, logs: %s", logs)
 	}
 }
