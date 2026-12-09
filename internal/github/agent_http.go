@@ -199,6 +199,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, "issues_disabled", "Issues are disabled for this repository.")
 	case errors.Is(err, errStaleHead):
 		return problem(http.StatusConflict, "head_changed", "The pull request head changed. Review the current tip before merging.")
+	case errors.Is(err, errBaseChanged):
+		return problem(http.StatusConflict, "base_changed", "The pull request base branch changed before merging. Retry after checking the target branch.")
 	case errors.Is(err, errMergeQueue):
 		return problem(http.StatusConflict, "merge_queue", "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):

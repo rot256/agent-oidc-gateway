@@ -272,6 +272,8 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 		return "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true, true
 	case status == http.StatusConflict && code == "head_changed":
 		return "pull request head changed; review the current tip before merging", true, true
+	case status == http.StatusConflict && code == "base_changed":
+		return "pull request base branch changed before merging; retry after checking the target branch", true, true
 	case status == http.StatusConflict && code == "merge_queue":
 		return "pull request uses a merge queue; merge it on GitHub", true, true
 	case status == http.StatusConflict && code == "merge_refused":

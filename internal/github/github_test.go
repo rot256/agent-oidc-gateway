@@ -472,23 +472,49 @@ func TestPRMergeGuards(t *testing.T) {
 		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	)
 	for _, tc := range []struct {
-		name, freshBase, freshSHA, expected string
-		queue, prWrite, contentsWrite       bool
-		wantErr                             error
-		wantReads                           int32
+		name, defaultBranch, initialBase, secondBase, freshSHA, expected string
+		queue, prWrite, contentsWrite                                    bool
+		allowedBases                                                     []string
+		wantErr                                                          error
+		wantReads                                                        int32
 	}{
-		{name: "missing reviewed SHA", prWrite: true, contentsWrite: true, wantErr: ErrInvalidInput},
-		{name: "contents write alone is insufficient", expected: sha1, contentsWrite: true, wantErr: credservice.ErrAccessDenied},
-		{name: "pull-requests write alone is insufficient", freshBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
-		{name: "base retargeted outside contents grant", freshBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
-		{name: "head moved", freshBase: "main", freshSHA: sha2, expected: sha1, prWrite: true, contentsWrite: true, wantErr: errStaleHead, wantReads: 1},
-		{name: "merge queue", freshBase: "main", freshSHA: sha1, expected: sha1, queue: true, prWrite: true, contentsWrite: true, wantErr: errMergeQueue, wantReads: 1},
-		{name: "guarded merge on any head branch", freshBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), prWrite: true, contentsWrite: true, wantReads: 1},
+		{name: "missing reviewed SHA", defaultBranch: "main", prWrite: true, contentsWrite: true, wantErr: ErrInvalidInput},
+		{name: "contents write alone is insufficient", defaultBranch: "main", expected: sha1, contentsWrite: true, wantErr: credservice.ErrAccessDenied},
+		{name: "pull-requests write alone is insufficient", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
+		{name: "non-default base rejected by policy", defaultBranch: "main", initialBase: "release", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: ErrPolicyDenied, wantReads: 1},
+		{name: "base not in allowed_bases rejected by policy", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, allowedBases: []string{"release"}, wantErr: ErrPolicyDenied, wantReads: 1},
+		{name: "base outside contents grant", defaultBranch: "release", initialBase: "release", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
+		{name: "base retargeted between check and merge", defaultBranch: "main", initialBase: "main", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: errBaseChanged, wantReads: 2},
+		{name: "head moved", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha2, expected: sha1, prWrite: true, contentsWrite: true, wantErr: errStaleHead, wantReads: 2},
+		{name: "merge queue", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: sha1, queue: true, prWrite: true, contentsWrite: true, wantErr: errMergeQueue, wantReads: 2},
+		{name: "guarded merge on any head branch", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), prWrite: true, contentsWrite: true, allowedBases: []string{"main"}, wantReads: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+			cfg := &config.Config{
+				Instance:  "test-gw",
+				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				CredentialGroups: map[string][]string{
+					"all-github": {"github:* *", "github:contents:write *@*"},
+				},
+				Access: map[string]*config.AccessEntry{
+					"all-github": {Principals: []string{"user:alice"}},
+				},
+				GitHub: githubpolicy.GitHubConfig{
+					Token: secret.New(liveGitHubToken),
+				},
+			}
+			if len(tc.allowedBases) > 0 {
+				cfg.GitHub.Repos = map[string]githubpolicy.RepoPolicy{
+					"acme/widgets": {AllowedBases: tc.allowedBases},
+				}
+			}
+			mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
 				return 1001, nil
 			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
 			id := enrollGitHub(t, mgr)
 			head := "external-contributor-branch"
 			var reads, writes atomic.Int32
@@ -496,8 +522,12 @@ func TestPRMergeGuards(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "POST /graphql":
-					reads.Add(1)
-					_ = json.NewEncoder(w).Encode(graphMergeResponse(42, 1001, head, tc.freshBase, tc.freshSHA, tc.queue))
+					n := reads.Add(1)
+					base := tc.initialBase
+					if n > 1 && tc.secondBase != "" {
+						base = tc.secondBase
+					}
+					_ = json.NewEncoder(w).Encode(graphMergeResponseWithDefault(42, 1001, tc.defaultBranch, head, base, tc.freshSHA, tc.queue))
 				case "PUT /repositories/1001/pulls/42/merge":
 					writes.Add(1)
 					var body struct {
@@ -531,6 +561,12 @@ func TestPRMergeGuards(t *testing.T) {
 			}
 			if tc.wantErr != nil && writes.Load() != 0 || tc.wantErr == nil && (writes.Load() != 1 || res == nil || !res.Merged || res.SHA != sha2) {
 				t.Fatalf("unexpected merge result: %+v, %d writes", res, writes.Load())
+			}
+			if errors.Is(tc.wantErr, errBaseChanged) {
+				prob := githubProblem(err, githubpolicy.PermPullRequestsWrite, "acme/widgets", "invalid")
+				if prob.Status != http.StatusConflict || prob.Code != "base_changed" {
+					t.Fatalf("base_changed problem = %+v, want 409 base_changed", prob)
+				}
 			}
 		})
 	}

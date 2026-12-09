@@ -1331,6 +1331,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		inQ := prMode == "queue"
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{
 			"databaseId": strconv.FormatInt(testGHRepoID, 10), "nameWithOwner": testGHRepo,
+			"defaultBranchRef": map[string]any{"name": "main"},
 			"item": map[string]any{
 				"number": 42, "headRefName": headRef, "headRefOid": headSHA, "baseRefName": "main",
 				"isInMergeQueue": inQ, "isMergeQueueEnabled": inQ,

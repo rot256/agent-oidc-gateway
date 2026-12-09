@@ -472,6 +472,7 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		item = map[string]any{"id": "node-id", "page": page(2, "", comment("C2", "Second"))}
 	}
 	if strings.Contains(input.Query, "GatewayMergeGuard") {
+		repo["defaultBranchRef"] = map[string]any{"name": "main"}
 		item = map[string]any{"number": 42, "headRefName": githubHead, "headRefOid": githubSHA, "baseRefName": "main",
 			"isMergeQueueEnabled": false, "isInMergeQueue": false, "baseRepository": map[string]any{"databaseId": 123}, "headRepository": map[string]any{"databaseId": 123}}
 	}

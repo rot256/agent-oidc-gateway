@@ -33,11 +33,17 @@ func graphItemResponse(repoID int64, item any) map[string]any {
 }
 
 func graphMergeResponse(n int, repoID int64, head, base, sha string, queue bool) map[string]any {
-	return graphItemResponse(repoID, map[string]any{
+	return graphMergeResponseWithDefault(n, repoID, "main", head, base, sha, queue)
+}
+
+func graphMergeResponseWithDefault(n int, repoID int64, defaultBranch, head, base, sha string, queue bool) map[string]any {
+	resp := graphItemResponse(repoID, map[string]any{
 		"number": n, "baseRefName": base, "headRefName": head, "headRefOid": sha,
 		"baseRepository": map[string]any{"databaseId": repoID}, "headRepository": map[string]any{"databaseId": repoID},
 		"isInMergeQueue": false, "isMergeQueueEnabled": queue,
 	})
+	resp["data"].(map[string]any)["repository"].(map[string]any)["defaultBranchRef"] = map[string]any{"name": defaultBranch}
+	return resp
 }
 
 func graphViewResponse(req graphTestRequest, repoID int64) map[string]any {

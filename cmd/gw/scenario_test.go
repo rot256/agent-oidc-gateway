@@ -253,8 +253,9 @@ func (f *scenarioFakeGitHubAPI) handleGraphQL(r *http.Request) map[string]any {
 
 	if strings.Contains(in.Query, "GatewayMergeGuard") {
 		return map[string]any{"data": map[string]any{"repository": map[string]any{
-			"databaseId":    repoIDStr,
-			"nameWithOwner": scenarioRepoSlug,
+			"databaseId":       repoIDStr,
+			"nameWithOwner":    scenarioRepoSlug,
+			"defaultBranchRef": map[string]any{"name": "main"},
 			"item": map[string]any{
 				"number":              prCopy.Number,
 				"baseRefName":         prCopy.BaseRef,

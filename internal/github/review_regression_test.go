@@ -430,7 +430,7 @@ func TestGitHubCapabilityTargetForms(t *testing.T) {
 	want := map[string]string{
 		"github:read":                "owner/name",
 		"github:contents:read":       "owner/name",
-		"github:contents:write":      "owner/name@<branch-pattern>[ delete] or owner/name@tag:<tag-pattern>[ delete][ update]",
+		"github:contents:write":      "owner/name[@<branch-pattern>][ delete] or owner/name@tag:<tag-pattern>[ delete][ update]",
 		"github:pull-requests:read":  "owner/name",
 		"github:pull-requests:write": "owner/name",
 		"github:issues:read":         "owner/name",
