@@ -1961,35 +1961,50 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
 		t.Fatalf("expected 1 <=3d enrollment expiry warning on gw caps stderr, got %d (%q)", got, errOut)
 	}
+}
 
-	// 11. Leaf was just renewed above, so renewal is NOT due on subsequent verbs.
-	// Non-AWS gw request, gw status <id>, and gw release must each emit the <=3d
-	// enrollment expiry warning from the control response header with zero extra
-	// /capabilities or /renew requests.
-	cg.Advance(10 * time.Minute)
+func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	// 3-day max_identity_age: after 1h, enrollment has 2d23h left (within the <=3d
+	// warning threshold), while the leaf is only 1h old with >24h remaining so
+	// NeedsRenewal is false and no /renew request is made.
+	cg := startCLIRealGateway(t, baseNow, 3*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "warn-hdr")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "warnhdr"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	cg.Advance(time.Hour)
 	capsBefore := cg.capsHits.Load()
 	renewBefore := cg.renewHits.Load()
 
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit")
+	// Non-AWS gw request warns from the control response header with no extra calls.
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "request", "sign:commit")
 	if code != exitPending {
-		t.Fatalf("gw request sign:commit near expiry: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw request sign:commit: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
 		t.Fatalf("gw request (non-AWS) expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
 	}
-	warnReqID := extractField(t, out, "request_id: ")
+	reqID := extractField(t, out, "request_id: ")
 
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", warnReqID)
+	// gw status <id> warns from the control response header with no extra calls.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status", reqID)
 	if code != exitPending || !strings.Contains(out, "status: pending") {
-		t.Fatalf("gw status <id> near expiry: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw status <id>: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
 		t.Fatalf("gw status <id> expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
 	}
 
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "release", "--all")
+	// gw release warns from the control response header with no extra calls.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "release", "--all")
 	if code != exitOK {
-		t.Fatalf("gw release near expiry: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw release --all: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
 		t.Fatalf("gw release expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
