@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -451,4 +452,57 @@ func liveGrantID(n int) string { return fmt.Sprintf("gr_%064x", n) }
 // orphanName is the token name an earlier run of instance left behind.
 func orphanName(instance string, n int) string {
 	return "gateway-" + instance + "-" + liveGrantID(1000+n)
+}
+
+func TestReplacedTokenStopsWaiterGoroutine(t *testing.T) {
+	f := newFakeCloudflare(t)
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+	grantCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Warm up the first token and HTTP transport goroutines before sampling the baseline.
+	if _, err := m.Token(context.Background(), grantCtx, "gr_abc", "dns-edit", "example.com", clock().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	baseGoroutines := runtime.NumGoroutine()
+
+	const replacements = 40
+	for i := 0; i < replacements; i++ {
+		advance(2 * time.Hour)
+		if _, err := m.Token(context.Background(), grantCtx, "gr_abc", "dns-edit", "example.com", clock().Add(time.Hour)); err != nil {
+			t.Fatalf("replacement %d: %v", i, err)
+		}
+	}
+
+	// Wait for all replaced tokens to finish async deletion.
+	waitFor(t, "replaced tokens deleted", func() bool {
+		return len(f.Snapshot()) == 1
+	})
+
+	// Wait briefly for exited waiter goroutines to be reaped; with the leak,
+	// 40 waiters remain blocked on grantCtx.Done() until the lease ends.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cur := runtime.NumGoroutine()
+		if cur <= baseGoroutines+8 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine count = %d (baseline %d after %d token replacements); replaced token waiters leaked", cur, baseGoroutines, replacements)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

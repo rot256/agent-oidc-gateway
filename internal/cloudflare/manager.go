@@ -95,6 +95,7 @@ type token struct {
 	expiresOn  time.Time
 	req        tokenRequest
 	released   bool
+	done       chan struct{}
 	lastVerify time.Time
 }
 
@@ -657,7 +658,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
 		return "", apiFailure("create the token", err)
 	}
-	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req}
+	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req, done: make(chan struct{})}
 	if !sameCondition(info.Condition, req.Condition) {
 		// Never use a token whose IP condition Cloudflare did not confirm.
 		t.released = true
@@ -696,6 +697,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 		select {
 		case <-grantCtx.Done():
 			m.release(k, t, "grant_ended")
+		case <-t.done:
 		case <-m.stopping: // Close releases every live token itself.
 		}
 	}()
@@ -790,6 +792,9 @@ func (m *Manager) release(k key, t *token, reason string) {
 		return
 	}
 	t.released = true
+	if t.done != nil {
+		close(t.done)
+	}
 	m.wg.Add(1)
 	m.mu.Unlock()
 	go m.deleteWithRetry(k, t, reason)
