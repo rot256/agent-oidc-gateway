@@ -10,7 +10,7 @@ submodules):
 gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b agent/<your-name>/change
-gw git -C REPO commit -m "fix: handle empty response"
+gw git -C REPO commit -S -m "fix: handle empty response"
 gw git -C REPO push -u origin HEAD
 ```
 
@@ -65,36 +65,47 @@ gw git -C REPO push -u origin HEAD
 
 ### Commit signing under `gw git`
 
-When the gateway has commit signing configured (`signing_public_key` and
-`commit_identity` in `gw caps`) and this workspace holds a live `sign:commit`
-grant, `gw git` adds transient SSH commit-signing configuration to the child
-environment and lets Git decide when to sign (including Git aliases; commands
-such as `stash`, `notes`, and `tag -a` use `commit_identity` without signing):
+In an enrolled workspace, `gw git` reads locally cached gateway capabilities
+(populated by `gw init`, `gw caps`, `gw status`, `gw request sign:commit`, and
+signing invocations) and adds transient SSH signing routing to the child
+environment without contacting the gateway:
 
-- `gpg.format=ssh`, `gpg.ssh.program` set to the absolute path of the `gw`
-  executable itself (no helper symlink is written into the state directory),
-  `user.signingKey=key::<signing_public_key>`, `user.name` and `user.email`
-  from `commit_identity`, `commit.gpgSign=true`, and `tag.gpgSign=false` /
-  `push.gpgSign=false`.
-- Nothing is written into `.git/config`. `gw git` runs as plain `git`
-  (adding nothing signing-related and leaving any local signer untouched) only
-  when `GW_DIR` is unset (not present in the environment) and no `.gw`
-  workspace exists anywhere upward, or when an authenticated capabilities
-  response with a well-formed `live_grants` array confirms `sign:commit` is
-  not held.
-- Every other state—an empty, missing, or invalid explicit `GW_DIR`, a
-  discovered `.gw` that disappears or cannot be opened, an existing `.gw`
-  with no active enrollment or damaged state, an expired or unrenewable client
-  certificate, missing or invalid `GW_ORIGIN`/`GW_SERVER_CERT`, any
-  capabilities failure (including HTTP 503, missing `live_grants`, or
-  malformed `live_grants` entries such as a targeted `sign:commit`), or an
-  invalid/overflowing `GIT_CONFIG_COUNT` when signing is required—fails closed
-  before starting Git instead of falling back to unsigned commits under a
-  local identity. Because `gw git` does not parse Git arguments, this
-  preflight applies to all `gw git` commands, including read-only commands
-  such as `gw git status`; use plain `git` or enroll with `gw init`.
+- When cached capabilities advertise `signing_public_key` and
+  `commit_identity`, `gw git` prepends `gpg.format=ssh`, `gpg.ssh.program` set
+  to the absolute path of the `gw` executable itself (no helper symlink is
+  written into the state directory), `user.signingKey=key::<signing_public_key>`,
+  and `user.name` / `user.email` from `commit_identity`.
+- `gw git` never sets `commit.gpgSign`, `tag.gpgSign`, or `push.gpgSign`.
+  Whether Git signs is controlled solely by your Git configuration and flags
+  (`commit.gpgSign`, `tag.gpgSign`, `push.gpgSign`, `-S`, `--no-gpg-sign`).
+- Commands that neither sign nor talk to a remote (such as `status`, `diff`,
+  `log`, or unsigned commits) never contact the gateway and work while the
+  gateway is locked or unreachable.
+- Nothing is written into `.git/config`. `gw git` adds no signing config when
+  `GW_DIR` is unset (not present in the environment) and no `.gw` workspace
+  exists anywhere upward, or when the local capabilities cache records that
+  commit signing is not configured on the gateway.
+- Local workspace errors—an empty, missing, or invalid explicit `GW_DIR`, a
+  discovered `.gw` that disappears or cannot be opened, an existing `.gw` with
+  no active enrollment or damaged state, or an invalid/overflowing
+  `GIT_CONFIG_COUNT` when signing routing is installed—stop before starting
+  Git, with no network calls.
+- When Git actually invokes signing (`gpg.ssh.program`), `gw` contacts the
+  gateway to verify live capabilities and sign the commit over `sign@`:
+  - If the workspace lacks a live `sign:commit` grant, signing fails with an
+    error naming both `gw request sign:commit` and committing without signing
+    (`git commit --no-gpg-sign` or `commit.gpgSign=false`). There is no silent
+    unsigned fallback.
+  - Tag signing (`tag.gpgSign` / `git tag -s`) and signed push certificates
+    (`push.gpgSign` / `git push --signed`) are not supported by the gateway;
+    `gw` refuses them locally with a clear error rather than silently turning
+    them off.
+  - If the local signing cache was missing or stale (for example after a
+    signing key rotation or `commit_identity` change on the gateway), `gw`
+    refreshes the cache on disk and refuses the stale signing attempt so the
+    next retry uses the updated key and identity.
 - Explicit `--no-gpg-sign`, `-c`, and caller `GIT_CONFIG_COUNT` entries retain
-  precedence over the transient defaults.
+  precedence over the transient settings.
 - Git gives `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and
   `GIT_COMMITTER_EMAIL` precedence over `user.name` and `user.email`. If those
   variables or `--author` differ from `commit_identity`, signing is refused
