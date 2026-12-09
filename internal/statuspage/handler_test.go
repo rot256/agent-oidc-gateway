@@ -882,10 +882,15 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		}
 	}
 
-	// Server-side enforcement: direct POST /continue AND POST /decline MUST return 403!
+	// Server-side enforcement: direct POST /continue AND POST /decline with a valid
+	// request_nonce MUST return 403!
+	mixedView, err := svc.ApprovePageView(context.Background(), mixedReq.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	apCSRF := extractCSRF(t, apHTML)
 	reqCont, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+mixedReq.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {apCSRF}}.Encode()))
+		strings.NewReader(url.Values{"csrf_token": {apCSRF}, "request_nonce": {mixedView.RequestNonce}}.Encode()))
 	reqCont.AddCookie(reviewerCookie)
 	reqCont.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqCont.Header.Set("Origin", ts.URL)
@@ -904,7 +909,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	apCSRF2 := extractCSRF(t, string(apBytes2))
 
 	reqDec, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+mixedReq.RequestID+"/decline",
-		strings.NewReader(url.Values{"csrf_token": {apCSRF2}}.Encode()))
+		strings.NewReader(url.Values{"csrf_token": {apCSRF2}, "request_nonce": {mixedView.RequestNonce}}.Encode()))
 	reqDec.AddCookie(reviewerCookie)
 	reqDec.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqDec.Header.Set("Origin", ts.URL)
@@ -1304,8 +1309,12 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	respWPage.Body.Close()
 	wCSRF := extractCSRF(t, string(wPageBytes))
 
+	writeView, err := svc.ApprovePageView(context.Background(), writeReq.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	reqWApprove, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+writeReq.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {wCSRF}}.Encode()))
+		strings.NewReader(url.Values{"csrf_token": {wCSRF}, "request_nonce": {writeView.RequestNonce}}.Encode()))
 	reqWApprove.AddCookie(sessCookie)
 	reqWApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqWApprove.Header.Set("Origin", ts.URL)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,24 @@ type reviewRenderService struct {
 	declined     int
 }
 
-func (s *reviewRenderService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
+func (s *reviewRenderService) checkNonce(ctx context.Context, required bool) error {
+	nonce, ok := credservice.RequestNonceFromContext(ctx)
+	if !ok {
+		if required {
+			return credservice.ErrRequestReplaced
+		}
+		return nil
+	}
+	if s.view.RequestNonce == "" || nonce != s.view.RequestNonce {
+		return credservice.ErrRequestReplaced
+	}
+	return nil
+}
+
+func (s *reviewRenderService) ReviewRequest(ctx context.Context, _ string, _ string, _ []string) (*credservice.ApprovePageView, error) {
+	if err := s.checkNonce(ctx, false); err != nil {
+		return nil, err
+	}
 	if s.denied {
 		return nil, credservice.ErrNotAuthorized
 	}
@@ -74,7 +92,10 @@ func (s *reviewRenderService) Unlock(ctx context.Context, input config.UnlockInp
 	return s.mockLockableService.Unlock(ctx, input)
 }
 
-func (s *reviewRenderService) ApproveRequest(context.Context, string, string, []string) (*credservice.ApproveRequestResult, error) {
+func (s *reviewRenderService) ApproveRequest(ctx context.Context, _ string, _ string, _ []string) (*credservice.ApproveRequestResult, error) {
+	if err := s.checkNonce(ctx, true); err != nil {
+		return nil, err
+	}
 	s.approved++
 	if s.approveErr != nil {
 		return nil, s.approveErr
@@ -83,7 +104,10 @@ func (s *reviewRenderService) ApproveRequest(context.Context, string, string, []
 	return &credservice.ApproveRequestResult{Status: s.view.State}, nil
 }
 
-func (s *reviewRenderService) DeclineRequest(context.Context, string, string, []string) error {
+func (s *reviewRenderService) DeclineRequest(ctx context.Context, _ string, _ string, _ []string) error {
+	if err := s.checkNonce(ctx, true); err != nil {
+		return err
+	}
 	s.declined++
 	s.view.State = credservice.RequestDeclined
 	return nil
@@ -199,7 +223,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		}
 		for _, action := range []string{"continue", "decline"} {
 			expectPage(t, page, http.StatusForbidden, []string{"Your account cannot review this request."}, private)
-			page = request(http.MethodPost, path+"/"+action, url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}})
+			page = request(http.MethodPost, path+"/"+action, url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "request_nonce": {view.RequestNonce}})
 			expectPage(t, page, http.StatusForbidden, []string{"Your account cannot review this request."}, private)
 		}
 		svc.view.State, svc.view.ApprovedGrantsActive = credservice.RequestApproved, true
@@ -441,14 +465,14 @@ func TestFiniteLifetimeUsesEffectiveDuration(t *testing.T) {
 func TestReviewRequiresDisplayableIdentity(t *testing.T) {
 	pair := grants.Pair{Permission: "sign:commit"}
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
-		RequestID: "deadbeef", Terms: "abcd", State: credservice.RequestPending,
+		RequestID: "deadbeef", RequestNonce: "11223344", Terms: "abcd", State: credservice.RequestPending,
 		Pairs: []grants.Pair{pair}, PairViews: []credservice.ApprovePairView{{Pair: pair, AccessDuration: time.Hour}},
 	}}
 	request := renderTestUI(t, svc, nil)
 	const path = "/approve/deadbeef"
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusServiceUnavailable, []string{approvalDetailsMissing}, []string{"approval_terms"})
-	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}}
+	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
 		[]string{approvalDetailsMissing}, []string{"approval_terms"})
 	if svc.approved != 0 {
@@ -707,6 +731,7 @@ type reusedIDService struct {
 	*credservice.Manager
 	reusedID          string
 	targetID          string
+	unverifiedID      string
 	switchBeforeWrite string
 	switchAfterWrite  string
 }
@@ -719,10 +744,17 @@ func (s *reusedIDService) mapID(id string) string {
 }
 
 func (s *reusedIDService) ReviewRequest(ctx context.Context, id, actor string, groups []string) (*credservice.ApprovePageView, error) {
-	view, err := s.Manager.ReviewRequest(ctx, s.mapID(id), actor, groups)
+	target := s.mapID(id)
+	view, err := s.Manager.ReviewRequest(ctx, target, actor, groups)
 	if err == nil && view != nil && id == s.reusedID {
 		copied := *view
 		copied.RequestID = s.reusedID
+		if target == s.unverifiedID {
+			copied.PairViews = slices.Clone(view.PairViews)
+			for i := range copied.PairViews {
+				copied.PairViews[i].RepoID = 0
+			}
+		}
 		return &copied, nil
 	}
 	return view, err
@@ -783,9 +815,11 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 	}
 
 	reqX := newReq("github:read", "acme/original-repo", "original request")
+	reqXApprove := newReq("github:read", "acme/approve-swap-repo", "approve swap request")
 	reqY := newReq("github:write", "acme/replacement-secret-repo", "replacement request")
 	reqYTerminal := newReq("github:write", "acme/replacement-terminal-repo", "terminal replacement")
 	reqYUnauth := newReq("github:write", "other-org/forbidden-replacement", "unauth replacement")
+	reqYUnverified := newReq("github:write", "acme/unverified-replacement", "unverified replacement")
 
 	// Mark reqYTerminal declined so we also verify stale forms never show a terminal replacement.
 	termView, err := mgr.ApprovePageView(ctx, reqYTerminal.RequestID)
@@ -796,7 +830,7 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wrapped := &reusedIDService{Manager: mgr, reusedID: reusedID, targetID: reqX.RequestID}
+	wrapped := &reusedIDService{Manager: mgr, reusedID: reusedID, targetID: reqX.RequestID, unverifiedID: reqYUnverified.RequestID}
 	request := renderTestUI(t, wrapped, nil)
 
 	// Load the approval page for X and capture its stale request_nonce and approval_terms.
@@ -821,13 +855,15 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 		return out
 	}
 
-	assertRedirectHome := func(t *testing.T, w *httptest.ResponseRecorder, forbidden string) {
+	assertRedirectHome := func(t *testing.T, w *httptest.ResponseRecorder, forbidden ...string) {
 		t.Helper()
 		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
 			t.Fatalf("status=%d Location=%q, want 303 to /\n%s", w.Code, w.Header().Get("Location"), w.Body)
 		}
-		if strings.Contains(w.Body.String(), forbidden) {
-			t.Fatalf("redirect response leaked replacement request %q:\n%s", forbidden, w.Body)
+		for _, text := range forbidden {
+			if strings.Contains(w.Body.String(), text) {
+				t.Fatalf("redirect response leaked replacement request %q:\n%s", text, w.Body)
+			}
 		}
 	}
 
@@ -844,7 +880,48 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 		t.Fatalf("stale X form installed grants on Y: %+v, %v", snap, err)
 	}
 
-	// Stale forms must also redirect home when Y is already terminal or unauthorized for this approver.
+	// POST with absent or forged request_nonce must redirect home without deciding or revealing state,
+	// including when the target is authorized, unauthorized, or unverified.
+	wrapped.targetID = reqYUnverified.RequestID
+	expectPage(t, request(http.MethodGet, "/approve/"+reusedID, nil), http.StatusOK,
+		[]string{"acme/unverified-replacement", "Repository identity could not be verified."},
+		[]string{"/approve/" + reusedID + "/continue"})
+
+	for _, target := range []struct {
+		name      string
+		reqID     string
+		terms     string
+		forbidden []string
+	}{
+		{"authorized pending", reqY.RequestID, viewY.Terms, []string{"replacement-secret-repo"}},
+		{"unauthorized", reqYUnauth.RequestID, staleApprove.Get("approval_terms"), []string{"forbidden-replacement", "Your account cannot review this request."}},
+		{"unverified", reqYUnverified.RequestID, staleApprove.Get("approval_terms"), []string{"unverified-replacement", "Approval is blocked"}},
+	} {
+		wrapped.targetID = target.reqID
+		for _, formCase := range []struct {
+			name   string
+			action string
+			fields url.Values
+		}{
+			{"absent nonce continue", "continue", url.Values{"approval_terms": {target.terms}}},
+			{"absent nonce decline", "decline", url.Values{}},
+			{"forged nonce continue", "continue", url.Values{"approval_terms": {target.terms}, "request_nonce": {"deadbeef00000000"}}},
+			{"forged nonce decline", "decline", url.Values{"request_nonce": {"deadbeef00000000"}}},
+		} {
+			t.Run(target.name+"/"+formCase.name, func(t *testing.T) {
+				assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/"+formCase.action, withFreshCSRF(formCase.fields)), target.forbidden...)
+				after, err := mgr.ApprovePageView(ctx, target.reqID)
+				if err != nil || after.State != credservice.RequestPending {
+					t.Fatalf("%s state changed after %s: %+v, %v", target.name, formCase.name, after, err)
+				}
+			})
+		}
+	}
+	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 0 {
+		t.Fatalf("absent/forged nonce POST installed grants: %+v, %v", snap, err)
+	}
+
+	// Stale forms must also redirect home when Y is already terminal, unauthorized, or unverified.
 	wrapped.targetID = reqYTerminal.RequestID
 	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "replacement-terminal-repo")
 	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-terminal-repo")
@@ -852,6 +929,13 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 	wrapped.targetID = reqYUnauth.RequestID
 	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "forbidden-replacement")
 	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "forbidden-replacement")
+
+	wrapped.targetID = reqYUnverified.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "unverified-replacement", "Approval is blocked")
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "unverified-replacement", "Approval is blocked")
+	if afterUnverified, err := mgr.ApprovePageView(ctx, reqYUnverified.RequestID); err != nil || afterUnverified.State != credservice.RequestPending {
+		t.Fatalf("unverified replacement changed state after stale X forms: %+v, %v", afterUnverified, err)
+	}
 
 	// Mid-POST race: ID still points to X during pre-check, then switches to Y before Approve/Decline commits.
 	wrapped.targetID = reqX.RequestID
@@ -867,13 +951,33 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 		t.Fatalf("Y changed state after mid-POST replacement race: %+v, %v", viewY, err)
 	}
 
-	// Post-commit render race: X is declined, then ID switches to Y before the post-decision page renders.
+	// Post-commit render race (decline): X is declined, then ID switches to Y before the post-decision page renders.
 	wrapped.targetID = reqX.RequestID
 	wrapped.switchAfterWrite = reqY.RequestID
 	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-secret-repo")
 	viewX, err := mgr.ApprovePageView(ctx, reqX.RequestID)
 	if err != nil || viewX.State != credservice.RequestDeclined {
 		t.Fatalf("X was not declined before post-render switch: %+v, %v", viewX, err)
+	}
+
+	// Post-commit render race (approve): X is approved, then ID switches to Y before the post-decision page renders.
+	wrapped.targetID = reqXApprove.RequestID
+	pageXApprove := request(http.MethodGet, "/approve/"+reusedID, nil)
+	expectPage(t, pageXApprove, http.StatusOK, []string{"acme/approve-swap-repo"}, []string{"replacement"})
+	approveForm := statusform.Approval(t, pageXApprove.Body.String())
+	wrapped.switchAfterWrite = reqY.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", approveForm), "replacement-secret-repo")
+	viewXApprove, err := mgr.ApprovePageView(ctx, reqXApprove.RequestID)
+	if err != nil || viewXApprove.State != credservice.RequestApproved {
+		t.Fatalf("X was not approved before post-render switch: %+v, %v", viewXApprove, err)
+	}
+	viewY, err = mgr.ApprovePageView(ctx, reqY.RequestID)
+	if err != nil || viewY.State != credservice.RequestPending {
+		t.Fatalf("Y changed state after post-commit approve swap: %+v, %v", viewY, err)
+	}
+	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 1 ||
+		snap.Sessions[0].Grants[0].Pairs[0].String() != "github:read acme/approve-swap-repo" {
+		t.Fatalf("unexpected grants after post-commit approve swap: %+v, %v", snap, err)
 	}
 }
 

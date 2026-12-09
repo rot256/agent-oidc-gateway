@@ -33,13 +33,18 @@ type approvalTargetService struct {
 	rawDeliverable bool
 }
 
-func (s *approvalTargetService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
+const approvalTargetNonce = "11223344"
+
+func (s *approvalTargetService) ReviewRequest(ctx context.Context, _ string, _ string, _ []string) (*credservice.ApprovePageView, error) {
+	if nonce, ok := credservice.RequestNonceFromContext(ctx); ok && nonce != approvalTargetNonce {
+		return nil, credservice.ErrRequestReplaced
+	}
 	pairs := []grants.Pair{{Permission: "sign:commit"}, s.pair}
 	view := &credservice.ApprovePageView{
 		Identity:     testReviewIdentity(),
 		Terms:        "ab12",
 		RequestID:    "ab234567",
-		RequestNonce: "11223344",
+		RequestNonce: approvalTargetNonce,
 		State:        credservice.RequestPending,
 		Pairs:        pairs,
 	}
@@ -66,7 +71,10 @@ func (s *approvalTargetService) CanApprovePair(string, []string, grants.Pair) bo
 	return true
 }
 
-func (s *approvalTargetService) ApproveRequest(context.Context, string, string, []string) (*credservice.ApproveRequestResult, error) {
+func (s *approvalTargetService) ApproveRequest(ctx context.Context, _ string, _ string, _ []string) (*credservice.ApproveRequestResult, error) {
+	if nonce, ok := credservice.RequestNonceFromContext(ctx); !ok || nonce != approvalTargetNonce {
+		return nil, credservice.ErrRequestReplaced
+	}
 	s.approved = true
 	return nil, nil
 }
@@ -211,7 +219,10 @@ type awsIPLockApprovalService struct {
 	terms      string
 }
 
-func (s *awsIPLockApprovalService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
+func (s *awsIPLockApprovalService) ReviewRequest(ctx context.Context, _ string, _ string, _ []string) (*credservice.ApprovePageView, error) {
+	if nonce, ok := credservice.RequestNonceFromContext(ctx); ok && nonce != approvalTargetNonce {
+		return nil, credservice.ErrRequestReplaced
+	}
 	if !s.canApprove {
 		return nil, credservice.ErrNotAuthorized
 	}
@@ -224,7 +235,7 @@ func (s *awsIPLockApprovalService) ReviewRequest(context.Context, string, string
 		Identity:     testReviewIdentity(),
 		Terms:        terms,
 		RequestID:    "ab234567",
-		RequestNonce: "11223344",
+		RequestNonce: approvalTargetNonce,
 		State:        credservice.RequestPending,
 		Pairs:        []grants.Pair{pair},
 		PairViews: []credservice.ApprovePairView{{

@@ -706,6 +706,8 @@ func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*Appro
 }
 
 // ReviewRequest returns review details only for a currently eligible approver.
+// When ctx carries a nonce via WithRequestNonce, empty or mismatched nonces
+// fail with ErrRequestReplaced before checking authorization.
 func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, groups []string) (*ApprovePageView, error) {
 	c, err := m.getCore()
 	if err != nil {
@@ -717,6 +719,9 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 	})
 }
 
+// ApproveRequest approves a pending request on behalf of the signed-in UI user.
+// Callers must attach the reviewed request's nonce via WithRequestNonce and its
+// terms digest via WithApprovalTerms.
 func (m *Manager) ApproveRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error) {
 	c, err := m.getCore()
 	if err != nil {
@@ -725,6 +730,8 @@ func (m *Manager) ApproveRequest(ctx context.Context, requestID, actorSub string
 	return c.ApproveRequest(ctx, requestID, actorSub, actorGroups)
 }
 
+// DeclineRequest declines a pending request on behalf of the signed-in UI user.
+// Callers must attach the reviewed request's nonce via WithRequestNonce.
 func (m *Manager) DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error {
 	c, err := m.getCore()
 	if err != nil {

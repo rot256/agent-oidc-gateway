@@ -228,6 +228,12 @@ func TestStaleRequestNonceRejectedOnReusedID(t *testing.T) {
 		if _, err := m.ReviewRequest(WithRequestNonce(ctx, viewX.RequestNonce), reusedID, concApprover, nil); !errors.Is(err, ErrRequestReplaced) {
 			t.Fatalf("ReviewRequest with stale X nonce = %v, want ErrRequestReplaced", err)
 		}
+		if _, err := m.ReviewRequest(WithRequestNonce(ctx, ""), reusedID, concApprover, nil); !errors.Is(err, ErrRequestReplaced) {
+			t.Fatalf("ReviewRequest with empty nonce = %v, want ErrRequestReplaced", err)
+		}
+		if _, err := m.ReviewRequest(WithRequestNonce(ctx, ""), reusedID, "other-user", nil); !errors.Is(err, ErrRequestReplaced) {
+			t.Fatalf("ReviewRequest with empty nonce for unauthorized actor = %v, want ErrRequestReplaced", err)
+		}
 
 		// Y must remain untouched and still approvable with its own nonce.
 		after, err := m.ApprovePageView(ctx, reusedID)

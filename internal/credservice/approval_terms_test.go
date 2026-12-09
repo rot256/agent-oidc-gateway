@@ -248,7 +248,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		"\"github:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
 		"\"github:write\" \"acme/zeta\" 3600000000000 \"1h\" false\n"
 	pairSum := sha256.Sum256([]byte(preimage))
-	preimage = fmt.Sprintf("%q %q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), view.RequestNonce, identity.ID(),
+	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
 		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
 	for i, slug := range []string{"acme/alpha", "acme/zeta", "acme/alpha", "acme/zeta"} {
 		id, err := githubrepo.Resolve(ctx, slug)

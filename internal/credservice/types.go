@@ -37,8 +37,9 @@ var (
 	ErrRequestNotPending = errors.New("request is no longer pending")
 	// ErrApprovalTermsChanged means issuance would differ from the terms in the submitted form.
 	ErrApprovalTermsChanged = errors.New("approval terms changed")
-	// ErrRequestReplaced means a decision form was rendered for an earlier
-	// request whose ID now belongs to a different request.
+	// ErrRequestReplaced means a decision or review carried a missing, empty, or
+	// mismatched request nonce (for example, a stale form for an earlier request
+	// whose ID was reused).
 	ErrRequestReplaced = errors.New("request ID now names a different request")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
@@ -98,6 +99,9 @@ type Service interface {
 	CanApprovePair(username string, groups []string, pair grants.Pair) bool
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
+	// ReviewRequest verifies a request nonce only when ctx carries WithRequestNonce.
+	// ApproveRequest and DeclineRequest require callers to attach the request's
+	// nonce via WithRequestNonce (ApproveRequest also requires WithApprovalTerms).
 	ReviewRequest(ctx context.Context, requestID, actor string, groups []string) (*ApprovePageView, error)
 	ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error)
 	DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error

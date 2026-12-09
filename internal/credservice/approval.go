@@ -38,16 +38,19 @@ func WithApprovalTerms(ctx context.Context, terms string) context.Context {
 
 type requestNonceCtxKey struct{}
 
-// WithRequestNonce requires an approval or decline to name the exact request
-// instance the form was rendered for. Request IDs are short and can be reused
+// WithRequestNonce binds a review, approval, or decline to the exact request
+// instance a form was rendered for. Request IDs are short and can be reused
 // after a request is forgotten (terminal grace, per-identity eviction cap, or
 // gateway restart), so a per-request random nonce distinguishes a stale form
-// from a later request that drew the same ID.
+// from a later request that drew the same ID. Passing an empty nonce still
+// enforces the check and fails with ErrRequestReplaced.
 func WithRequestNonce(ctx context.Context, nonce string) context.Context {
 	return context.WithValue(ctx, requestNonceCtxKey{}, nonce)
 }
 
-func requestNonceFromContext(ctx context.Context) (string, bool) {
+// RequestNonceFromContext returns the request nonce attached via
+// WithRequestNonce and reports whether one was attached.
+func RequestNonceFromContext(ctx context.Context) (string, bool) {
 	if ctx == nil {
 		return "", false
 	}
@@ -56,8 +59,8 @@ func requestNonceFromContext(ctx context.Context) (string, bool) {
 }
 
 func checkRequestNonce(ctx context.Context, pr *pendingRequest) error {
-	submitted, _ := requestNonceFromContext(ctx)
-	if pr.nonce == "" || submitted != pr.nonce {
+	submitted, ok := RequestNonceFromContext(ctx)
+	if !ok || pr.nonce == "" || submitted != pr.nonce {
 		return ErrRequestReplaced
 	}
 	return nil
@@ -98,7 +101,7 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 // requesting enrollment and the configuration under which they were reviewed.
 func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, extensions []bool, enrollmentExpires time.Time) string {
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%q %q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.nonce, pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
+	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
 		outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(ps.pair, ps.branchPrefix, binding)
@@ -159,8 +162,10 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	if pr == nil {
 		return nil, ErrRequestNotFound
 	}
-	if expected, ok := requestNonceFromContext(ctx); ok && expected != "" && expected != pr.nonce {
-		return nil, ErrRequestReplaced
+	if _, ok := RequestNonceFromContext(ctx); ok {
+		if err := checkRequestNonce(ctx, pr); err != nil {
+			return nil, err
+		}
 	}
 	if allowed != nil && !allowed(pr.pairSpecs) {
 		return nil, ErrNotAuthorized
@@ -258,7 +263,9 @@ func (c *memoryCore) resolveActor(ctx context.Context, actorUsername string, fal
 
 // ApproveRequest approves a pending request directly on behalf of the signed-in
 // UI user after verifying they are permitted to approve every pair in the
-// request (§5.2, §5.6). Grants are held in gateway memory with no provider token.
+// request (§5.2, §5.6). Callers must attach the reviewed request's nonce via
+// WithRequestNonce and its terms digest via WithApprovalTerms. Grants are held
+// in gateway memory with no provider token.
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
 	c.mu.Lock()
 	defer c.unlock()
@@ -464,7 +471,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 }
 
 // DeclineRequest ends a pending request immediately and requires the actor to be
-// authorized for every pair in the request (§5.2 step 4, §6a).
+// authorized for every pair in the request (§5.2 step 4, §6a). Callers must
+// attach the reviewed request's nonce via WithRequestNonce.
 func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
 	defer c.unlock()
