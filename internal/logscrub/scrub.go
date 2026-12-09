@@ -3,6 +3,8 @@
 package logscrub
 
 import (
+	"bytes"
+	"encoding/base64"
 	"regexp"
 	"strconv"
 	"strings"
@@ -70,9 +72,11 @@ var (
 	pctUnderscore = strings.NewReplacer("%5F", "_", "%5f", "_")
 
 	// Shape-based detectors for additional credentials handled by the gateway:
-	//   - HTTP Authorization / Proxy-Authorization headers with Bearer or Basic credentials.
+	//   - HTTP Authorization / Proxy-Authorization headers (including JSON, Go map,
+	//     and key=value forms) with Bearer, Basic, or token credentials.
 	//   - AWS access key IDs (AKIA/ASIA + 16 chars) paired with a following 40-char secret.
-	//   - URL userinfo credentials (scheme://user:pass@host).
+	//   - URL userinfo credentials (scheme://user:pass@host, extending pass to the
+	//     last '@' in the authority before '/', whitespace, ',', or '=').
 	//
 	// Documented token shapes (handled by the line-wrap-aware scanners below so
 	// both ContainsSecret and Scrub catch accidental CR/LF wraps and %5F encoding):
@@ -87,10 +91,10 @@ var (
 	//   - age secret keys (X25519 / PQ hybrid): AGE-SECRET-KEY-[PQ-]1 + >=58 uppercase Bech32 chars.
 	//   - JWTs: three base64url segments beginning with JSON-object header "eyJ"
 	//     after a non-token left boundary (including a line break).
-	authHeaderPattern  = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(authorization[ \t]*:[ \t]*(?:bearer|basic)[ \t]+)([A-Za-z0-9._~+/=-]{8,})`)
+	authHeaderPattern  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])authorization[ \t"'\\\]]*[:=][ \t"'\\\[]*(bearer|basic|token)[ \t]+([A-Za-z0-9._~+/=-]+)`)
 	awsAccessKeyIDRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})(?:$|[^A-Za-z0-9])`)
 	awsSecretTokenRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9/+])([A-Za-z0-9/+][A-Za-z0-9/+=]{39})(?:$|[^A-Za-z0-9/+=])`)
-	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s?#\[\]{}<>"']*:)([^@/\s?#\[\]{}<>"']+)(@[A-Za-z0-9.\[\]-]+)`)
+	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s?#\[\]{}<>"',=]*:)([^/\s?#\[\]{}<>"',=]+)(@(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]))`)
 
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
@@ -839,8 +843,67 @@ func scrubAWSSecrets(s string) string {
 	return b.String()
 }
 
+func isValidBasicCredential(cred string) bool {
+	if len(cred) < 8 {
+		return false
+	}
+	var decoded []byte
+	var err error
+	if strings.ContainsRune(cred, '=') || len(cred)%4 == 0 {
+		decoded, err = base64.StdEncoding.DecodeString(cred)
+	} else {
+		decoded, err = base64.RawStdEncoding.DecodeString(cred)
+	}
+	if err != nil || len(decoded) < 2 || bytes.IndexByte(decoded, ':') < 0 {
+		return false
+	}
+	for _, b := range decoded {
+		if b < 0x20 || b == 0x7f {
+			return false
+		}
+	}
+	return utf8.Valid(decoded)
+}
+
+// looksLikeAuthCredential rejects prose and placeholders (e.g.
+// "authorization: bearer authentication is required", "Bearer YOUR_TOKEN_HERE")
+// by requiring either a valid RFC 7617 Basic credential, a token-shaped value
+// (>=16 chars with at least one digit), or a known credential shape.
+func looksLikeAuthCredential(scheme, cred string) bool {
+	if strings.EqualFold(scheme, "basic") && isValidBasicCredential(cred) {
+		return true
+	}
+	if len(cred) >= 16 {
+		for i := 0; i < len(cred); i++ {
+			if cred[i] >= '0' && cred[i] <= '9' {
+				return true
+			}
+		}
+	}
+	return containsTokenShape(cred, false)
+}
+
+func findAuthHeaderSpans(s string) []textReplacement {
+	if !hasASCIIFold(s, "authorization") || !strings.ContainsAny(s, ":=") {
+		return nil
+	}
+	matches := authHeaderPattern.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var reps []textReplacement
+	for _, m := range matches {
+		scheme := s[m[2]:m[3]]
+		credStart, credEnd := m[4], m[5]
+		if looksLikeAuthCredential(scheme, s[credStart:credEnd]) {
+			reps = append(reps, textReplacement{start: credStart, end: credEnd, repl: "[REDACTED]"})
+		}
+	}
+	return reps
+}
+
 func containsAuthHeader(s string) bool {
-	return strings.IndexByte(s, ':') >= 0 && hasASCIIFold(s, "authorization") && authHeaderPattern.MatchString(s)
+	return len(findAuthHeaderSpans(s)) > 0
 }
 
 func containsURLUserinfo(s string) bool {
@@ -998,9 +1061,7 @@ func Scrub(raw string) string {
 	if strings.IndexByte(raw, 'e') >= 0 {
 		raw = applyReplacements(raw, findJWTSpans(raw, allowWrap))
 	}
-	if strings.IndexByte(raw, ':') >= 0 && hasASCIIFold(raw, "authorization") {
-		raw = authHeaderPattern.ReplaceAllString(raw, "${1}${2}[REDACTED]")
-	}
+	raw = applyReplacements(raw, findAuthHeaderSpans(raw))
 	raw = scrubAWSSecrets(raw)
 	if strings.Contains(raw, "e2e-") {
 		raw = fixture.ReplaceAllString(raw, "[REDACTED]")

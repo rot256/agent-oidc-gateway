@@ -358,6 +358,36 @@ func TestGatewayCredentialShapes(t *testing.T) {
 			want: "Authorization: Bearer [REDACTED]",
 		},
 		{
+			name: "authorization_bearer_json",
+			in:   `{"Authorization":"Bearer abcdef0123456789"}`,
+			want: `{"Authorization":"Bearer [REDACTED]"}`,
+		},
+		{
+			name: "authorization_bearer_escaped_json",
+			in:   `{\"Authorization\":\"Bearer abcdef0123456789\"}`,
+			want: `{\"Authorization\":\"Bearer [REDACTED]\"}`,
+		},
+		{
+			name: "authorization_bearer_go_map",
+			in:   "map[Authorization:[Bearer abcdef0123456789]]",
+			want: "map[Authorization:[Bearer [REDACTED]]]",
+		},
+		{
+			name: "authorization_bearer_equals",
+			in:   `Authorization="Bearer abcdef0123456789"`,
+			want: `Authorization="Bearer [REDACTED]"`,
+		},
+		{
+			name: "authorization_token_40hex",
+			in:   "Authorization: token 0123456789abcdef0123456789abcdef01234567",
+			want: "Authorization: token [REDACTED]",
+		},
+		{
+			name: "authorization_token_ghs_stateless",
+			in:   "Authorization: token ghs_1234567_" + sampleJWT,
+			want: "Authorization: token ghs_[REDACTED]",
+		},
+		{
 			name: "authorization_basic_lowercase",
 			in:   "authorization: basic dXNlcjpwYXNz",
 			want: "authorization: basic [REDACTED]",
@@ -371,6 +401,11 @@ func TestGatewayCredentialShapes(t *testing.T) {
 			name: "authorization_bearer_with_wrapped_gateway_token",
 			in:   "Authorization: Bearer gwc_" + strings.Repeat("a", 20) + "\r\n  " + strings.Repeat("b", 23),
 			want: "Authorization: Bearer gwc_[REDACTED]",
+		},
+		{
+			name: "authorization_prose_then_real_secret",
+			in:   `msg="authorization: bearer authentication is required" real="Authorization: Bearer secret-token-12345678"`,
+			want: `msg="authorization: bearer authentication is required" real="Authorization: Bearer [REDACTED]"`,
 		},
 		{
 			name: "aws_akia_env_pair",
@@ -411,6 +446,21 @@ func TestGatewayCredentialShapes(t *testing.T) {
 			name: "url_userinfo_password_with_colons",
 			in:   "https://user:p:a:s:s@proxy.internal:8443/v1",
 			want: "https://user:[REDACTED]@proxy.internal:8443/v1",
+		},
+		{
+			name: "url_userinfo_password_with_at_sign",
+			in:   "https://user:p@ssw0rd@host",
+			want: "https://user:[REDACTED]@host",
+		},
+		{
+			name: "url_userinfo_password_with_multiple_at_signs_and_following_email",
+			in:   "url=https://user:p@ss@w0rd@host.example.com:8443/repo.git,owner=bob@example.com",
+			want: "url=https://user:[REDACTED]@host.example.com:8443/repo.git,owner=bob@example.com",
+		},
+		{
+			name: "url_userinfo_password_with_at_sign_and_ipv6_host",
+			in:   "http://user:p@ssw0rd@[::1]:8080/api",
+			want: "http://user:[REDACTED]@[::1]:8080/api",
 		},
 	}
 
@@ -460,8 +510,16 @@ func TestGatewayCredentialShapes(t *testing.T) {
 		"Authorization: Bearer <token>",
 		"Authorization: Bearer $TOKEN",
 		"Authorization: Bearer short",
+		"Authorization: Bearer short123",
+		"authorization: bearer authentication is required",
+		"Authorization: Bearer YOUR_TOKEN_HERE",
+		"Authorization: Bearer YOUR_SECRET_API_TOKEN_HERE",
+		"Authorization: token YOUR_GITHUB_TOKEN_HERE",
+		"authorization: token is expired",
+		"authorization: basic authentication is required",
 		"Authorization: Digest username=\"alice\"",
 		"Bearer not-an-authorization-header-12345678",
+		"Bearer YOUR_TOKEN_HERE",
 		// Bare AWS key IDs or key IDs followed by non-secret 40-char strings.
 		sampleAKIA,
 		"AWS_ACCESS_KEY_ID=" + sampleASIA,
@@ -485,6 +543,9 @@ func TestGatewayCredentialShapes(t *testing.T) {
 		"mailto:alice@example.com",
 		"github:write=example/manual-repo@boroughs_east",
 		"https://example.com\nfoo:bar@example.com",
+		"url=https://example.com:8080,owner=bob@example.com",
+		"https://example.com:8080,bob@example.com",
+		"https://example.com:8080;owner=bob@example.com",
 	}
 
 	for _, in := range falsePositives {

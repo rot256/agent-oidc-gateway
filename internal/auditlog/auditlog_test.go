@@ -458,11 +458,17 @@ func TestAuditLog_RedactsStructuredGatewayCredentials(t *testing.T) {
 	log.Warn("leaked",
 		"jwt", jwt,
 		"hdr", "Authorization: Bearer opaque-secret-token-99",
+		"json_hdr", `{"Authorization":"Bearer abcdef0123456789"}`,
+		"map_hdr", "map[Authorization:[Bearer abcdef0123456789]]",
+		"tok_hdr", "Authorization: token 0123456789abcdef0123456789abcdef01234567",
 		"basic", "Authorization: Basic dXNlcjpwYXNz",
 		"aws", "AKIAIOSFODNN7EXAMPLE:"+awsSec,
 		"url", "https://alice:s3cr3tPass@github.com/octo/repo.git",
+		"url_at", "https://user:p@ssw0rd@host",
 		"safe_url", "ssh://git@github.com/octo/repo.git",
+		"safe_url_kv", "url=https://example.com:8080,owner=bob@example.com",
 		"safe_hdr", "Authorization: Bearer {}",
+		"safe_hdr_prose", "authorization: bearer authentication is required",
 		"safe_akia", "AKIAIOSFODNN7EXAMPLE",
 	)
 
@@ -470,13 +476,15 @@ func TestAuditLog_RedactsStructuredGatewayCredentials(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"jwt", "hdr", "basic", "aws", "url"} {
+	for _, k := range []string{"jwt", "hdr", "json_hdr", "map_hdr", "tok_hdr", "basic", "aws", "url", "url_at"} {
 		if rec[k] != redacted {
 			t.Errorf("attr %q = %v, want %q", k, rec[k], redacted)
 		}
 	}
 	if rec["safe_url"] != "ssh://git@github.com/octo/repo.git" ||
+		rec["safe_url_kv"] != "url=https://example.com:8080,owner=bob@example.com" ||
 		rec["safe_hdr"] != "Authorization: Bearer {}" ||
+		rec["safe_hdr_prose"] != "authorization: bearer authentication is required" ||
 		rec["safe_akia"] != "AKIAIOSFODNN7EXAMPLE" {
 		t.Errorf("safe attributes were unexpectedly modified: %v", rec)
 	}
