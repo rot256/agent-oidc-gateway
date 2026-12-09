@@ -393,7 +393,6 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")
 	fmt.Fprintln(w, "  GW_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (gw run)")
-	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
 	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")
 	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")

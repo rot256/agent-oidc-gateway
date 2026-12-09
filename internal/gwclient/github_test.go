@@ -121,8 +121,15 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 }
 
 func TestResolveGitHubRepoAndBranch(t *testing.T) {
-	if _, err := findTrustedGit(nil); err != nil {
-		t.Skip("trusted git binary unavailable")
+	if _, err := lookPathExcludingSelf("git", nil); err != nil {
+		t.Skip("git binary unavailable in PATH")
+	}
+
+	pathOnlyEnv := func(k string) string {
+		if k == "PATH" {
+			return os.Getenv("PATH")
+		}
+		return ""
 	}
 
 	runGit := func(dir string, args ...string) {
@@ -140,7 +147,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	if err := os.Mkdir(noRepo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveGitHubRepo(t.Context(), noRepo, "", false, func(string) string { return "" }); err == nil {
+	if _, err := ResolveGitHubRepo(t.Context(), noRepo, "", false, pathOnlyEnv); err == nil {
 		t.Fatal("expected failure outside git repository without -R or GH_REPO")
 	}
 	got, err := ResolveGitHubRepo(t.Context(), noRepo, "", false, func(k string) string {
@@ -173,44 +180,44 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(repoDir, "remote", "add", "localbackup", "../backup")
 	runGit(repoDir, "config", "url.ssh://git@gw.invalid/.insteadOf", "git@github.com:")
 
-	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv)
 	if err != nil || got != "UpstreamOrg/Widgets" {
 		t.Fatalf("renamed remote with insteadOf = (%q, %v), want UpstreamOrg/Widgets", got, err)
 	}
 
-	branch, err := CurrentGitBranch(t.Context(), repoDir, func(string) string { return "" })
+	branch, err := CurrentGitBranch(t.Context(), repoDir, pathOnlyEnv)
 	if err != nil || branch != "agent/demo-00000000/feature" {
 		t.Fatalf("CurrentGitBranch = (%q, %v)", branch, err)
 	}
 
 	// 3. Second distinct GitHub remote causes ambiguity until gh-resolved is set.
 	runGit(repoDir, "remote", "add", "origin", "https://github.com/OriginOrg/Widgets.git")
-	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" }); err == nil {
+	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv); err == nil {
 		t.Fatal("expected ambiguity error with two distinct GitHub remotes")
 	}
 
 	runGit(repoDir, "config", "remote.upstream.gh-resolved", "base")
-	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv)
 	if err != nil || got != "UpstreamOrg/Widgets" {
 		t.Fatalf("gh-resolved=base = (%q, %v), want UpstreamOrg/Widgets", got, err)
 	}
 
 	runGit(repoDir, "config", "remote.upstream.gh-resolved", "ResolvedOrg/Core")
-	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv)
 	if err != nil || got != "ResolvedOrg/Core" {
 		t.Fatalf("gh-resolved=Owner/Repo = (%q, %v), want ResolvedOrg/Core", got, err)
 	}
 
 	// Conflicting gh-resolved markers across two GitHub remotes fail closed.
 	runGit(repoDir, "config", "remote.origin.gh-resolved", "base")
-	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv); !errors.Is(err, ErrRepoSelection) {
 		t.Fatalf("expected ErrRepoSelection on conflicting gh-resolved markers, got %v", err)
 	}
 
 	// Malformed gh-resolved marker on a GitHub remote fails closed.
 	runGit(repoDir, "config", "--unset", "remote.origin.gh-resolved")
 	runGit(repoDir, "config", "remote.upstream.gh-resolved", "not-a-valid-repo")
-	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, pathOnlyEnv); !errors.Is(err, ErrRepoSelection) {
 		t.Fatalf("expected ErrRepoSelection on malformed gh-resolved marker, got %v", err)
 	}
 
@@ -233,18 +240,18 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "ssh://git@gw.invalid/Acme/widgets.git")
 	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "git@github.com:Acme/widgets.git")
 
-	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, pathOnlyEnv)
 	if err != nil || got != "Acme/widgets" {
 		t.Fatalf("anti-steering resolution = (%q, %v), want Acme/widgets", got, err)
 	}
 
 	// Conflicting GitHub pushurl on the same remote is rejected as ambiguous unless gh-resolved is set.
 	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "https://github.com/OtherOrg/OtherRepo.git")
-	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, pathOnlyEnv); !errors.Is(err, ErrRepoSelection) {
 		t.Fatalf("expected ambiguity error on conflicting GitHub pushurl, got %v", err)
 	}
 	runGit(steerDir, "config", "remote.origin.gh-resolved", "base")
-	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, pathOnlyEnv)
 	if err != nil || got != "Acme/widgets" {
 		t.Fatalf("conflicting pushurl disambiguated by gh-resolved=base = (%q, %v), want Acme/widgets", got, err)
 	}
@@ -259,7 +266,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(foreignOnly, "init", "-b", "main")
 	runGit(foreignOnly, "remote", "add", "origin", "https://gitlab.com/Org/Repo.git")
 	runGit(foreignOnly, "config", "remote.origin.gh-resolved", "Acme/widgets")
-	if _, err := ResolveGitHubRepo(t.Context(), foreignOnly, "", false, func(string) string { return "" }); err == nil {
+	if _, err := ResolveGitHubRepo(t.Context(), foreignOnly, "", false, pathOnlyEnv); err == nil {
 		t.Fatal("expected error when only non-GitHub remote exists")
 	} else {
 		var hostErr *NonGitHubHostError
@@ -288,7 +295,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 		}
 		runGit(dir, "init", "-b", "main")
 		runGit(dir, "remote", "add", "origin", tc.remoteURL)
-		gotRepo, err := ResolveGitHubRepo(t.Context(), dir, "", false, func(string) string { return "" })
+		gotRepo, err := ResolveGitHubRepo(t.Context(), dir, "", false, pathOnlyEnv)
 		if tc.wantHost != "" {
 			var hostErr *NonGitHubHostError
 			if !errors.As(err, &hostErr) || hostErr.Host != tc.wantHost {
@@ -307,7 +314,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	}
 	runGit(localOnly, "init", "-b", "main")
 	runGit(localOnly, "remote", "add", "origin", "../backup")
-	if _, err := ResolveGitHubRepo(t.Context(), localOnly, "", false, func(string) string { return "" }); err == nil {
+	if _, err := ResolveGitHubRepo(t.Context(), localOnly, "", false, pathOnlyEnv); err == nil {
 		t.Fatal("expected error for local-path-only remote")
 	} else {
 		var hostErr *NonGitHubHostError
@@ -326,6 +333,9 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 			}
 			if k == "GH_HOST" {
 				return "ghe.example.com"
+			}
+			if k == "PATH" {
+				return os.Getenv("PATH")
 			}
 			return ""
 		}
@@ -420,7 +430,15 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(mixedDir, "remote", "add", "upstream", "https://github.com/Other/two.git")
 
 	mapEnv := func(m map[string]string) GetenvFunc {
-		return func(k string) string { return m[k] }
+		return func(k string) string {
+			if v, ok := m[k]; ok {
+				return v
+			}
+			if k == "PATH" {
+				return os.Getenv("PATH")
+			}
+			return ""
+		}
 	}
 
 	// Presence of config.yml or hosts.yml (including null YAML, FIFO, symlink-to-FIFO, XDG, HOME)
@@ -468,7 +486,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(wtDir, "config", "include.path", incFile)
 	runGit(wtDir, "config", "extensions.worktreeConfig", "true")
 	runGit(wtDir, "config", "--worktree", "remote.origin.gh-resolved", "Acme/widgets")
-	got, err = ResolveGitHubRepo(t.Context(), wtDir, "", false, func(string) string { return "" })
+	got, err = ResolveGitHubRepo(t.Context(), wtDir, "", false, pathOnlyEnv)
 	if err != nil || got != "Acme/widgets" {
 		t.Fatalf("worktree + include config resolution = (%q, %v), want Acme/widgets", got, err)
 	}
@@ -476,13 +494,13 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	// 7. Cancellation is preserved across git probes, and GitUncommittedChangeCount never invokes repo filters.
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := ResolveGitHubRepo(canceledCtx, steerDir, "", false, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+	if _, err := ResolveGitHubRepo(canceledCtx, steerDir, "", false, pathOnlyEnv); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ResolveGitHubRepo canceled err = %v, want context.Canceled", err)
 	}
-	if _, err := CurrentGitBranch(canceledCtx, steerDir, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+	if _, err := CurrentGitBranch(canceledCtx, steerDir, pathOnlyEnv); !errors.Is(err, context.Canceled) {
 		t.Fatalf("CurrentGitBranch canceled err = %v, want context.Canceled", err)
 	}
-	if _, err := GitUncommittedChangeCount(canceledCtx, steerDir, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+	if _, err := GitUncommittedChangeCount(canceledCtx, steerDir, pathOnlyEnv); !errors.Is(err, context.Canceled) {
 		t.Fatalf("GitUncommittedChangeCount canceled err = %v, want context.Canceled", err)
 	}
 
@@ -513,7 +531,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filterRepo, "untracked.txt"), []byte("u\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ucc, uccErr := GitUncommittedChangeCount(t.Context(), filterRepo, func(string) string { return "" })
+	ucc, uccErr := GitUncommittedChangeCount(t.Context(), filterRepo, pathOnlyEnv)
 	if uccErr != nil || ucc != 0 {
 		t.Fatalf("filter-configured repo GitUncommittedChangeCount = (%d, %v), want (0, nil)", ucc, uccErr)
 	}

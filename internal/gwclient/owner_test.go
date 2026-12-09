@@ -41,7 +41,6 @@ func TestOverflowOwnerTrustedOnlyWhenRootUnmapped(t *testing.T) {
 	const euid = 1000
 	dir := syscall.Stat_t{Uid: 65534, Mode: syscall.S_IFDIR | 0o755}
 	sticky := syscall.Stat_t{Uid: 65534, Mode: syscall.S_IFDIR | syscall.S_ISVTX | 0o777}
-	exe := syscall.Stat_t{Uid: 65534, Mode: syscall.S_IFREG | 0o755}
 	for _, tc := range []struct {
 		name string
 		ns   userNamespace
@@ -59,15 +58,10 @@ func TestOverflowOwnerTrustedOnlyWhenRootUnmapped(t *testing.T) {
 		}
 		check("ancestor", checkAncestorSafe("/", dir, euid, euid, false))
 		check("sticky ancestor", checkAncestorSafe("/tmp", sticky, euid, euid, false))
-		check("executable", validateExecutableStat("/usr/bin/git", exe, euid))
 	}
 	userNamespaceOf = func() userNamespace { return userNamespace{rootUnmapped: true, overflowUID: 65534} }
 	if err := checkAncestorSafe("/tmp", sticky, euid, 2000, false); err == nil {
 		t.Error("overflow-owned sticky ancestor accepted for another user's child")
-	}
-	writable := syscall.Stat_t{Uid: 65534, Mode: syscall.S_IFREG | 0o775}
-	if err := validateExecutableStat("/usr/bin/git", writable, euid); err == nil {
-		t.Error("group-writable overflow-owned executable accepted")
 	}
 }
 

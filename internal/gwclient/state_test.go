@@ -523,32 +523,6 @@ func TestGWDirSemantics(t *testing.T) {
 	}
 }
 
-func TestFindTrustedGitIgnoresPATHAndRejectsRelativeEnvGit(t *testing.T) {
-	origPaths := defaultTrustedGitPaths
-	t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
-	defaultTrustedGitPaths = nil
-
-	base := t.TempDir()
-	binDir := filepath.Join(base, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	trojan := filepath.Join(binDir, "git")
-	if err := os.WriteFile(trojan, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-
-	if got, err := findTrustedGit(nil); !errors.Is(err, exec.ErrNotFound) {
-		t.Fatalf("findTrustedGit with PATH-only git = (%q, %v), want ErrNotFound", got, err)
-	}
-	if got, err := findTrustedGit(makeMapGetenv(map[string]string{
-		EnvGit: "relative/git",
-	})); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("findTrustedGit(relative GW_GIT) = (%q, %v), want ErrPathRejected", got, err)
-	}
-}
-
 func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 	base := t.TempDir()
 	ws := createValidTestWorkspace(t, filepath.Join(base, ".gw"))

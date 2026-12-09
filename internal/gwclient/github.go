@@ -486,9 +486,9 @@ func ResolveGitHubRepo(ctx context.Context, cwd string, flagRepo string, flagRep
 	if err != nil {
 		return "", fmt.Errorf("resolve working directory: %w", err)
 	}
-	gitBin, err := findTrustedGit(getenv)
+	gitBin, err := lookPathExcludingSelf("git", getenv)
 	if err != nil {
-		return "", errors.New("could not determine GitHub repository (trusted git unavailable); pass -R owner/repo")
+		return "", errors.New("could not determine GitHub repository (git not found in PATH); pass -R owner/repo")
 	}
 
 	// Verify we are inside a Git repository before reading effective repo config.
@@ -695,7 +695,7 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 }
 
 // CurrentGitBranch returns the current local Git branch name (for example
-// `agent/app-00000000/fix`) in cwd using a sanitized trusted git invocation.
+// `agent/app-00000000/fix`) in cwd using a sanitized git invocation.
 func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -704,9 +704,9 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 	if err != nil {
 		return "", fmt.Errorf("resolve working directory: %w", err)
 	}
-	gitBin, err := findTrustedGit(getenv)
+	gitBin, err := lookPathExcludingSelf("git", getenv)
 	if err != nil {
-		return "", errors.New("could not determine current branch (trusted git unavailable); pass --head <branch>")
+		return "", errors.New("could not determine current branch (git not found in PATH); pass --head <branch>")
 	}
 	out, _, err := runSanitizedGit(ctx, gitBin, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
@@ -736,7 +736,7 @@ func GitUncommittedChangeCount(ctx context.Context, cwd string, getenv GetenvFun
 	if err != nil {
 		return 0, nil
 	}
-	gitBin, err := findTrustedGit(getenv)
+	gitBin, err := lookPathExcludingSelf("git", getenv)
 	if err != nil {
 		return 0, nil
 	}

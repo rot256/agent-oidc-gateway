@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestSearchOnlyAncestorAllowsInitDiscoveryAndTrustedGit(t *testing.T) {
+func TestSearchOnlyAncestorAllowsInitDiscoveryAndPathOpen(t *testing.T) {
 	// Root bypasses directory permission checks (CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH),
 	// so mode 0111 does not deny O_RDONLY when running as uid 0.
 	if os.Geteuid() == 0 {
@@ -44,8 +44,9 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndTrustedGit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Put a trusted git executable directly inside a search-only directory
-	// to verify openDirPathNoFollow validates executable parents with O_PATH.
+	// Put an executable directly inside a search-only directory
+	// to verify openDirPathNoFollow validates executable parents with O_PATH
+	// and PATH lookup still resolves executables inside search-only directories.
 	hiddenBin := filepath.Join(hidden, "bin")
 	if err := os.MkdirAll(hiddenBin, 0o755); err != nil {
 		t.Fatal(err)
@@ -133,12 +134,17 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndTrustedGit(t *testing.T) {
 		}
 	})
 
-	// GW_GIT inside a search-only parent directory must pass validation.
-	gotGit, err := findTrustedGit(makeMapGetenv(map[string]string{
-		EnvGit: fakeGit,
+	// openDirPathNoFollow and PATH lookup inside a search-only parent directory must succeed.
+	binFD, _, err := openDirPathNoFollow(hiddenBin)
+	if err != nil {
+		t.Fatalf("openDirPathNoFollow(%s) failed: %v", hiddenBin, err)
+	}
+	_ = syscall.Close(binFD)
+	gotGit, err := lookPathExcludingSelf("git", makeMapGetenv(map[string]string{
+		"PATH": hiddenBin,
 	}))
 	if err != nil || gotGit != fakeGit {
-		t.Fatalf("findTrustedGit(%s) = (%q, %v), want (%q, nil)", fakeGit, gotGit, err, fakeGit)
+		t.Fatalf("lookPathExcludingSelf(git, PATH=%s) = (%q, %v), want (%q, nil)", hiddenBin, gotGit, err, fakeGit)
 	}
 
 	// Symlink component under the search-only ancestor must still be rejected
@@ -176,12 +182,8 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	realRepo := filepath.Join(base, "real-repo")
 	runTestGit(t, "init", "-q", realRepo)
 
-	// Disable trusted git lookup and put a trojan git binary first on PATH to
-	// prove state discovery/init never invokes git.
-	origPaths := defaultTrustedGitPaths
-	t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
-	defaultTrustedGitPaths = nil
-
+	// Put a trojan git binary as the only git on PATH to prove state
+	// discovery/init and PrepareGitExec never invoke git.
 	trojanDir := filepath.Join(base, "trojan-bin")
 	if err := os.MkdirAll(trojanDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -195,6 +197,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	// 1. Real git repository works without git installed and does not write .gitignore.
 	wsRepo, err := ResolveForInit(context.Background(), realRepo, makeMapGetenv(map[string]string{
 		EnvCeilingDirs: base,
+		"PATH":         trojanDir,
 	}))
 	if err != nil {
 		t.Fatalf("ResolveForInit in real git repo without git: %v", err)
@@ -207,6 +210,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 
 	foundRepo, err := DiscoverExisting(context.Background(), realRepo, makeMapGetenv(map[string]string{
 		EnvCeilingDirs: base,
+		"PATH":         trojanDir,
 	}))
 	if err != nil {
 		t.Fatalf("DiscoverExisting in real git repo without git: %v", err)
@@ -270,6 +274,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 		Cwd: plainDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvCeilingDirs: plainDir,
+			"PATH":         trojanDir,
 		}),
 	}); err != nil {
 		t.Fatalf("PrepareGitExec in non-repo with placeholder .git: %v", err)
