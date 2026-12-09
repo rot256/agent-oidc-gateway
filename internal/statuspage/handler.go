@@ -112,8 +112,6 @@ type Handler struct {
 	log        *auditlog.Logger
 	uiLog      *uiLogTail
 	instance   string
-	namesMu    sync.Mutex
-	names      map[string]string // principal -> display name, from sign-ins
 	baseOrigin string
 	baseHost   string
 	now        func() time.Time
@@ -168,7 +166,6 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessions:           maxUISessions,
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
-		names:                 make(map[string]string),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
 	}
 	for _, opt := range opts {
@@ -495,7 +492,6 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		csrfTokens: make(map[string]time.Time),
 	}
 	h.sessMu.Unlock()
-	h.rememberName(principal, user.DisplayName)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -510,55 +506,6 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		SameSite: http.SameSiteLaxMode,
 	})
 	return nil
-}
-
-// maxRememberedNames bounds the principal-to-name directory. Only users who
-// passed the UI access check are recorded, so this is rarely reached.
-const maxRememberedNames = 1024
-
-// rememberName records the display name a signed-in user's provider sent, so
-// pages can show it in place of the principal. It is display-only.
-func (h *Handler) rememberName(principal, name string) {
-	h.namesMu.Lock()
-	defer h.namesMu.Unlock()
-	if name == "" || name == principal {
-		delete(h.names, principal)
-		return
-	}
-	if _, ok := h.names[principal]; !ok && len(h.names) >= maxRememberedNames {
-		return
-	}
-	h.names[principal] = name
-}
-
-// nameKey folds case and spacing so names that read alike collide.
-func nameKey(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), ""))
-}
-
-// nameDirectory returns the display names that are safe to show in place of
-// principals, resolved once per page so every row agrees. A name is left out
-// when it is shared with another remembered user or reads like a remembered
-// principal, so one user cannot appear as another. Pages render principals in
-// a distinct style, so a name also cannot pass for a principal that is not
-// remembered.
-func (h *Handler) nameDirectory() map[string]string {
-	h.namesMu.Lock()
-	defer h.namesMu.Unlock()
-	uses := make(map[string]int, 2*len(h.names))
-	for principal, name := range h.names {
-		uses[nameKey(name)]++
-		if k := nameKey(principal); k != nameKey(name) {
-			uses[k]++
-		}
-	}
-	dir := make(map[string]string, len(h.names))
-	for principal, name := range h.names {
-		if uses[nameKey(name)] == 1 {
-			dir[principal] = name
-		}
-	}
-	return dir
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {

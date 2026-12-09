@@ -1091,7 +1091,6 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	page.Navigation = "agents"
 	page.Script = swipeRevokeAssetURL
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
-	names := h.nameDirectory()
 	var allPairs []credservice.ApprovePairView
 	for _, identity := range snap.Sessions {
 		for _, grant := range identity.Grants {
@@ -1112,7 +1111,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				GrantID:      grant.ID,
 				CanRevoke:    data.CanRevokeAll || grant.OwnedByActor,
 				Approver:     grant.ApprovedBy,
-				ApproverName: names[grant.ApprovedBy],
+				ApproverName: sess.displayNameFor(grant.ApprovedBy),
 				AutoApproved: grant.AutoApproved,
 			}
 			if !grant.LastUsedAt.IsZero() {
@@ -1214,8 +1213,14 @@ type logAttrView struct {
 // personLogAttrs are /log attributes whose value is a UI user's principal.
 var personLogAttrs = map[string]bool{"sub": true, "actor": true}
 
-func (h *Handler) logViews(entries []auditlog.Entry) []logEntryView {
-	names := h.nameDirectory()
+func (s *uiSession) displayNameFor(principal string) string {
+	if s != nil && principal == s.sub && s.display != "" && s.display != s.sub {
+		return s.display
+	}
+	return ""
+}
+
+func logViews(sess *uiSession, entries []auditlog.Entry) []logEntryView {
 	views := make([]logEntryView, 0, len(entries))
 	for _, e := range entries {
 		v := logEntryView{Entry: e, Attrs: make([]logAttrView, 0, len(e.Attrs))}
@@ -1223,7 +1228,7 @@ func (h *Handler) logViews(entries []auditlog.Entry) []logEntryView {
 			av := logAttrView{Attr: a}
 			if personLogAttrs[a.Key] {
 				av.Person = true
-				av.Name = names[a.Value]
+				av.Name = sess.displayNameFor(a.Value)
 			}
 			v.Attrs = append(v.Attrs, av)
 		}
@@ -1250,5 +1255,5 @@ func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSess
 		logs = filterLogForUI(h.log.Tail())
 		slices.Reverse(logs)
 	}
-	renderPage(w, http.StatusOK, h.logTmpl, logViewData{pageData: page, Logs: h.logViews(logs)})
+	renderPage(w, http.StatusOK, h.logTmpl, logViewData{pageData: page, Logs: logViews(sess, logs)})
 }

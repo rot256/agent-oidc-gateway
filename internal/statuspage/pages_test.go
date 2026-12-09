@@ -573,44 +573,36 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	}
 }
 
-func TestNameDirectoryAmbiguity(t *testing.T) {
-	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "", WithBaseURL("https://ui.example"))
-	name := func(p string) string { return h.nameDirectory()[p] }
-	h.rememberName("p-alice", "Alice")
-	if got := name("p-alice"); got != "Alice" {
-		t.Fatalf("unique name = %q, want Alice", got)
-	}
-	h.rememberName("p-mallory", "a LICE")
-	if a, m := name("p-alice"), name("p-mallory"); a != "" || m != "" {
-		t.Fatalf("names differing only in case and spacing shown as %q and %q", a, m)
-	}
-	h.rememberName("p-mallory", "P-Alice")
-	if got := name("p-mallory"); got != "" {
-		t.Fatalf("name reading like another principal shown as %q", got)
-	}
-	if got := name("p-alice"); got != "Alice" {
-		t.Fatalf("name after collision cleared = %q, want Alice", got)
-	}
-	h.rememberName("p-alice", "")
-	if got := name("p-alice"); got != "" {
-		t.Fatalf("removed name still shown as %q", got)
-	}
-}
-
-func TestLogShowsAmbiguousNamesAsPrincipals(t *testing.T) {
+func TestDisplayNameOnlyFromCurrentSession(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:other-approver"}}
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "", WithBaseURL("https://ui.example"))
-	log.Info("ui_login_succeeded", "sub", "approver-1")
-	w := httptest.NewRecorder()
-	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "s1", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
 		t.Fatal(err)
 	}
-	h.rememberName("other", "alice")
+	defer svc.Close()
+
+	h := NewHandler(svc, &stubUIAuth{}, log, "", WithBaseURL("https://ui.example"))
+	log.Info("ui_login_succeeded", "sub", "other-approver")
+	log.Info("ui_login_succeeded", "sub", "approver-1")
+
+	wOther := httptest.NewRecorder()
+	if err := h.createSession(wOther, "https://idp.example", idp.User{Sub: "s-other", Username: "other-approver", DisplayName: "Bob"}); err != nil {
+		t.Fatal(err)
+	}
+	wSelf := httptest.NewRecorder()
+	if err := h.createSession(wSelf, "https://idp.example", idp.User{Sub: "s-self", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+
 	r := httptest.NewRequest(http.MethodGet, "https://ui.example/log", nil)
-	r.AddCookie(w.Result().Cookies()[0])
+	r.AddCookie(wSelf.Result().Cookies()[0])
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
-	expectPage(t, page, http.StatusOK, []string{`<dd><code><bdi>approver-1</bdi></code></dd>`}, []string{`<dd><bdi title="approver-1">Alice`})
+	expectPage(t, page, http.StatusOK,
+		[]string{`<dd><bdi title="approver-1">Alice</bdi></dd>`, `<dd><code><bdi>other-approver</bdi></code></dd>`},
+		[]string{"Bob"})
 }
 
 func TestApprovedByShowsName(t *testing.T) {
