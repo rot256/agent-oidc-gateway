@@ -229,20 +229,6 @@ type standardIDTokenClaims struct {
 	IssuedAt  *jwt.NumericDate `json:"iat"`
 }
 
-// VerifyIDTokenUser verifies a raw JWS ID token against the discovered JWKS,
-// enforcing asymmetric algorithms (RS256, ES256, ES384, EdDSA), iss, aud, exp,
-// iat, nbf, nonce, and configured username/groups claims.
-func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonce string) (User, error) {
-	if strings.TrimSpace(expectedNonce) == "" {
-		return User{}, fmt.Errorf("%w: expected nonce is required", ErrIDTokenInvalid)
-	}
-	meta, err := c.disc.discover(ctx)
-	if err != nil {
-		return User{}, fmt.Errorf("%w: fetch jwks: %v", ErrIDTokenInvalid, err)
-	}
-	return c.verifyIDTokenUser(ctx, meta.JWKSURI, rawIDToken, expectedNonce)
-}
-
 func (c *Client) verifyIDTokenUser(ctx context.Context, jwksURI, rawIDToken, expectedNonce string) (User, error) {
 	if strings.TrimSpace(expectedNonce) == "" {
 		return User{}, fmt.Errorf("%w: expected nonce is required", ErrIDTokenInvalid)

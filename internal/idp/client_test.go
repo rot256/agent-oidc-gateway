@@ -254,6 +254,14 @@ func TestCheckCapabilities(t *testing.T) {
 	})
 }
 
+func verifyTestIDToken(ctx context.Context, c *Client, rawIDToken, expectedNonce string) (User, error) {
+	meta, err := c.disc.discover(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	return c.verifyIDTokenUser(ctx, meta.JWKSURI, rawIDToken, expectedNonce)
+}
+
 func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	es256Key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -288,7 +296,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 				"iss": f.srv.URL, "sub": "user-1", "aud": "gw-ui", "nonce": "n1",
 				"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 			})
-			u, err := c.VerifyIDTokenUser(context.Background(), tok, "n1")
+			u, err := verifyTestIDToken(context.Background(), c, tok, "n1")
 			if err != nil || u.Sub != "user-1" || u.Username != "user-1" {
 				t.Fatalf("%s failed: user=%+v err=%v", tc.name, u, err)
 			}
@@ -307,7 +315,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(context.Background(), hdr+"."+base64.RawURLEncoding.EncodeToString(pay)+".", "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+	if _, err := verifyTestIDToken(context.Background(), c, hdr+"."+base64.RawURLEncoding.EncodeToString(pay)+".", "n1"); !errors.Is(err, ErrIDTokenInvalid) {
 		t.Fatalf("expected alg=none rejection, got %v", err)
 	}
 
@@ -320,7 +328,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(context.Background(), hsTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+	if _, err := verifyTestIDToken(context.Background(), c, hsTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
 		t.Fatalf("expected HS256 rejection, got %v", err)
 	}
 
@@ -329,7 +337,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(context.Background(), noIAT, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+	if _, err := verifyTestIDToken(context.Background(), c, noIAT, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
 		t.Fatalf("expected missing iat rejection, got %v", err)
 	}
 
@@ -338,7 +346,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(context.Background(), valid, "other"); !errors.Is(err, ErrIDTokenInvalid) {
+	if _, err := verifyTestIDToken(context.Background(), c, valid, "other"); !errors.Is(err, ErrIDTokenInvalid) {
 		t.Fatalf("expected nonce mismatch rejection, got %v", err)
 	}
 }
@@ -415,7 +423,7 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 		"iss": f.srv.URL, "sub": "sub-123", "preferred_username": "alice", "aud": "gw-ui", "nonce": "nc2",
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(context.Background(), tok2, "nc2"); err != nil {
+	if _, err := verifyTestIDToken(context.Background(), c, tok2, "nc2"); err != nil {
 		t.Fatalf("expected key rotation to succeed, got %v", err)
 	}
 	if f.jwksCount.Load() < 2 {
@@ -449,10 +457,10 @@ func TestDiscoveryAndJWKSFetchedPerLogin(t *testing.T) {
 		"iss": f.srv.URL, "sub": "alice", "aud": "gw-ui", "nonce": "n1",
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := c.VerifyIDTokenUser(t.Context(), tok, "n1"); err != nil {
+	if _, err := verifyTestIDToken(t.Context(), c, tok, "n1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.VerifyIDTokenUser(t.Context(), tok, "n1"); err != nil {
+	if _, err := verifyTestIDToken(t.Context(), c, tok, "n1"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.jwksCount.Load(); got != 2 {
@@ -469,11 +477,18 @@ func TestDiscoveryAndJWKSFetchedPerLogin(t *testing.T) {
 		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
 	})
 	before := f.jwksCount.Load()
-	if _, err := c.VerifyIDTokenUser(t.Context(), badTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+	if _, err := verifyTestIDToken(t.Context(), c, badTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
 		t.Fatalf("unknown kid error = %v, want ErrIDTokenInvalid", err)
 	}
 	if got := f.jwksCount.Load() - before; got != 1 {
 		t.Fatalf("jwks fetches on unknown kid = %d, want 1", got)
+	}
+
+	// Discovery failure returns typed ErrDiscoveryFailed, distinct from ErrIDTokenInvalid.
+	f.srv.Close()
+	_, err = c.ExchangeAndVerifyUser(t.Context(), "code-1", "https://ui.example/cb", "verifier-1", "n1")
+	if !errors.Is(err, ErrDiscoveryFailed) || errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("discovery failure err = %v, want ErrDiscoveryFailed (and not ErrIDTokenInvalid)", err)
 	}
 }
 
@@ -589,7 +604,7 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 		{"HS256 keyed with public key DER", signWithKey(t, jose.HS256, pubDER, f.kid, base()), false},
 	}
 	for _, tc := range cases {
-		_, err := c.VerifyIDTokenUser(context.Background(), tc.tok, "n1")
+		_, err := verifyTestIDToken(context.Background(), c, tc.tok, "n1")
 		if (err == nil) != tc.accept {
 			t.Errorf("%s: accepted=%v want %v (err=%v)", tc.name, err == nil, tc.accept, err)
 		}
@@ -597,7 +612,7 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 
 	// Whitespace-padded sub and username claims are preserved verbatim without trimming,
 	// so distinct provider values never collide with an unpadded principal.
-	uSub, err := c.VerifyIDTokenUser(context.Background(), f.signIDToken(t, with("sub", " alice ")), "n1")
+	uSub, err := verifyTestIDToken(context.Background(), c, f.signIDToken(t, with("sub", " alice ")), "n1")
 	if err != nil {
 		t.Fatalf("padded sub unexpectedly rejected: %v", err)
 	}
@@ -618,7 +633,7 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 	}
 	claims := base()
 	claims["preferred_username"] = " alice "
-	uName, err := cUser.VerifyIDTokenUser(context.Background(), f.signIDToken(t, claims), "n1")
+	uName, err := verifyTestIDToken(context.Background(), cUser, f.signIDToken(t, claims), "n1")
 	if err != nil {
 		t.Fatalf("padded username_claim unexpectedly rejected: %v", err)
 	}
@@ -642,15 +657,15 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 		"iss": fSlash.srv.URL + "/", "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"iat": fSlash.now.Unix(), "exp": fSlash.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := cSlash.VerifyIDTokenUser(context.Background(), tokSlash, "n1"); err != nil {
-		t.Fatalf("VerifyIDTokenUser with exact trailing-slash issuer failed: %v", err)
+	if _, err := verifyTestIDToken(context.Background(), cSlash, tokSlash, "n1"); err != nil {
+		t.Fatalf("verifyTestIDToken with exact trailing-slash issuer failed: %v", err)
 	}
 	tokNoSlash := fSlash.signIDToken(t, map[string]any{
 		"iss": fSlash.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
 		"iat": fSlash.now.Unix(), "exp": fSlash.now.Add(10 * time.Minute).Unix(),
 	})
-	if _, err := cSlash.VerifyIDTokenUser(context.Background(), tokNoSlash, "n1"); err == nil {
-		t.Fatalf("VerifyIDTokenUser accepted issuer without trailing slash when configured with trailing slash")
+	if _, err := verifyTestIDToken(context.Background(), cSlash, tokNoSlash, "n1"); err == nil {
+		t.Fatalf("verifyTestIDToken accepted issuer without trailing slash when configured with trailing slash")
 	}
 }
 
