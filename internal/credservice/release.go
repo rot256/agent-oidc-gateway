@@ -45,7 +45,7 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
-func releaseSelectors(in releaseInput, catalog *grants.Catalog, agentName string) ([]pairSelector, error) {
+func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector, error) {
 	n := 0
 	if in.All {
 		n++
@@ -88,28 +88,13 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog, agentName string
 			}
 			continue
 		}
-		targetRaw := raw.Target
-		if raw.Permission == githubpolicy.PermContentsWrite {
-			if rewritten, ok := githubpolicy.ExpandLegacyBareWriteTarget(targetRaw, agentName); ok {
-				targetRaw = rewritten
-			}
-		}
-		pair, err := grants.ParsePair(raw.Permission, targetRaw, nil)
+		pair, err := grants.ParsePair(raw.Permission, raw.Target, nil)
 		if err != nil {
-			var remPerm *githubpolicy.RemovedPermissionError
-			var remOpt *githubpolicy.RemovedRuleOptionError
-			switch {
-			case errors.As(err, &remPerm):
-				bad.add(i, raw.Permission, "removed_permission", remPerm.Error(), remPerm.Replacement)
-			case errors.As(err, &remOpt):
-				bad.add(i, raw.Permission, "removed_option", remOpt.Error(), remOpt.Replacement)
-			default:
-				bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
-			}
+			bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
 			continue
 		}
 		if pair.Target.Kind == grants.TargetDestination && pair.Target.Secret == "" {
-			pair, err = grants.ParsePair(raw.Permission, targetRaw, catalog)
+			pair, err = grants.ParsePair(raw.Permission, raw.Target, catalog)
 			if err != nil {
 				bad.add(i, raw.Permission, "unresolved_destination", "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
 				continue
@@ -153,7 +138,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := ctx.Err(); err != nil {
 		return releaseResult{}, err
 	}
-	selectors, err := releaseSelectors(in, c.catalog, identity.principal().Name())
+	selectors, err := releaseSelectors(in, c.catalog)
 	if err != nil {
 		return releaseResult{}, err
 	}

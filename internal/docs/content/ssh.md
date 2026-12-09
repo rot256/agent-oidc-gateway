@@ -17,12 +17,11 @@ gw git -C REPO push -u origin HEAD
 - `gw git` adds transient gateway routing for GitHub URLs in the child process
   environment and never writes routing config or credentials into a repository.
   Push scope is governed by `github:contents:write` grants naming branch
-  patterns (`OWNER/REPO@agent/<your-name>/*`, `OWNER/REPO@release/*`) or tag
+  patterns (`OWNER/REPO@agent/<your-name>/*`, `OWNER/REPO@release/*`), bare
+  `OWNER/REPO` (meaning any branch `OWNER/REPO@*`, never tags), or tag
   patterns (`OWNER/REPO@tag:v*`), with optional `delete` (branches and tags)
   and `update` (tags only) permissions. By default deletions are refused and
-  tags are immutable (and pushing tags requires a matching `@tag:` grant). A
-  bare `github:contents:write=OWNER/REPO` request expands to
-  `OWNER/REPO@agent/<your-name>/*`. Refs outside `refs/heads/` and `refs/tags/`
+  tags are immutable (and pushing tags requires a matching `@tag:` grant). Refs outside `refs/heads/` and `refs/tags/`
   are always refused; history and file-path restrictions (such as blocking
   force pushes or protecting `.github/workflows/` paths—which
   `github:contents:write` can otherwise modify over SSH Git) are enforced by

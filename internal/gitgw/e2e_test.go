@@ -453,9 +453,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Grant github:contents:write on acme/widgets (legacy bare expands to agent/<name>/*).
+	// Grant github:contents:write scoped to this agent's own prefix.
 	requestAndApprove(t, []credservice.PairInput{
-		{Permission: "github:contents:write", Target: "acme/widgets"},
+		{Permission: "github:contents:write", Target: "acme/widgets@" + identity.BranchPrefix().String() + "*"},
 	})
 
 	// 5. Push to agent/<session>/x with github:write lands upstream; fast-forward update also lands.

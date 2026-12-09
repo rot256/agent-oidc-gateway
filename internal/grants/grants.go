@@ -58,9 +58,6 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if _, bad := forbiddenPermissions[scope]; bad {
 		return fmt.Errorf("scope %q is forbidden", scope)
 	}
-	if repl, removed := githubpolicy.RemovedPermissionReplacement(scope); removed {
-		return &githubpolicy.RemovedPermissionError{Permission: scope, Replacement: repl}
-	}
 	if githubpolicy.IsPermission(scope) {
 		return nil
 	}
@@ -97,9 +94,6 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
 	}
 
-	if repl, removed := githubpolicy.RemovedPermissionReplacement(permission); removed {
-		return Pair{}, &githubpolicy.RemovedPermissionError{Permission: permission, Replacement: repl}
-	}
 	if githubpolicy.IsPermission(permission) {
 		target, err := githubpolicy.ParsePairTarget(permission, rawTarget)
 		if err != nil {

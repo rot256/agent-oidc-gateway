@@ -139,14 +139,14 @@ credential_groups:
   github-own-branches:
     - "github:contents:write acme/*@agent/{agent}/*"
   github-push-protected:
-    - "github:contents:write acme/*@*"
+    - "github:contents:write acme/*"
     - "github:contents:write acme/*@tag:v*"
 access:
   github-own-branches: none
   github-push-protected: ["user:alice"]
 ```
 
-Repo names fold case (`acme/widgets`), while branch and tag patterns are case-sensitive and support at most a single trailing `*`. By default branch and tag deletions are refused and tags are immutable; add `delete` (branches/tags) or `update` (tags) to a rule to allow requesting those operations. There is no hard-coded refusal of another agent's `agent/<other>/...` branches: a rule covering them lets a human approver grant takeover access, and the approval page names the owning agent and flags patterns that can reach the default branch, `delete`/`update` options, and PR write approval capability. `github:contents:write` also allows modifying `.github/workflows/` over SSH Git; enforce force-push and protected-path controls with GitHub repository rulesets ("Block force pushes", "Restrict file paths"). Removed permission names (`github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, `github:issue`, `github:workflows*`) and the `force` option fail config load with an error naming the replacement.
+Repo names fold case (`acme/widgets`), while branch and tag patterns are case-sensitive and support at most a single trailing `*`. A bare `github:contents:write` target without `@<ref>` (`acme/*` in a rule or `OWNER/REPO` in a request) covers every branch (`@*`), never tags; write `@agent/{agent}/*` explicitly for scoped auto-approval. By default branch and tag deletions are refused and tags are immutable; add `delete` (branches/tags) or `update` (tags) to a rule to allow requesting those operations. There is no hard-coded refusal of another agent's `agent/<other>/...` branches: a rule covering them lets a human approver grant takeover access, and the approval page names the owning agent and flags patterns that can reach the default branch, `delete`/`update` options, and PR write approval capability. `github:contents:write` also allows modifying `.github/workflows/` over SSH Git; enforce force-push and protected-path controls with GitHub repository rulesets ("Block force pushes", "Restrict file paths").
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`.
 

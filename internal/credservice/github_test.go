@@ -138,20 +138,31 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 	ownBranch := identity.BranchPrefix().String() + "work"
 	otherAgentBranch := "agent/other/work"
 
-	// Legacy bare github:contents:write target expands to OWNER/REPO@agent/<name>/*
-	// and is auto-approved under auto-own ({agent} rule).
+	// Explicit own-prefix pattern is auto-approved under auto-own ({agent} rule).
+	wantOwnPattern := "acme/widgets@" + identity.BranchPrefix().String() + "*"
 	ownGrant, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: wantOwnPattern}},
+	})
+	if err != nil || !ownGrant.GrantedImmediately {
+		t.Fatalf("own-pattern write grant: %+v, %v", ownGrant, err)
+	}
+	if len(ownGrant.Outcomes) != 1 || ownGrant.Outcomes[0].Target != wantOwnPattern {
+		t.Fatalf("own-pattern write target = %+v, want %q", ownGrant.Outcomes, wantOwnPattern)
+	}
+	sid := ownGrant.SessionID
+
+	// Bare github:contents:write=acme/widgets means acme/widgets@* (any branch),
+	// so it is NOT auto-approved by the scoped auto-own ({agent}) rule, and
+	// renders explicitly as acme/widgets@* on the pending manual request.
+	bareReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets"}},
 	})
-	if err != nil || !ownGrant.GrantedImmediately {
-		t.Fatalf("legacy bare write grant: %+v, %v", ownGrant, err)
+	if err != nil || bareReq.Status != RequestPending || bareReq.GrantedImmediately ||
+		len(bareReq.Outcomes) != 1 || bareReq.Outcomes[0].Target != "acme/widgets@*" {
+		t.Fatalf("bare github:contents:write request = %+v, %v; want pending acme/widgets@*", bareReq, err)
 	}
-	wantExpanded := "acme/widgets@" + identity.BranchPrefix().String() + "*"
-	if len(ownGrant.Outcomes) != 1 || ownGrant.Outcomes[0].Target != wantExpanded {
-		t.Fatalf("legacy bare write target = %+v, want %q", ownGrant.Outcomes, wantExpanded)
-	}
-	sid := ownGrant.SessionID
 
 	// Own-prefix branch is covered by the pattern grant (without delete).
 	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", branchRef("acme", "widgets", ownBranch, false)); err != nil {
@@ -272,7 +283,7 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 	ownBranch := identity.BranchPrefix().String() + "work"
 	otherAgentBranch := "agent/other-2/work"
 
-	// Request legacy bare write, own-prefix, foreign agent branch, non-default, wildcard reaching default, and default branch.
+	// Request bare write (canonicalized to @*), own-prefix, foreign agent branch, non-default, wildcard reaching default, and default branch.
 	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs: []PairInput{
@@ -305,12 +316,12 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 		}
 	}
 	want := map[string]pvFlags{
-		"acme/widgets@" + identity.BranchPrefix().String() + "*": {false, false, false, ""},
-		"acme/widgets@" + ownBranch:                              {false, false, false, ""},
-		"acme/widgets@" + otherAgentBranch:                       {true, false, false, "other-2"},
-		"acme/widgets@release/v1 delete":                         {true, false, true, ""},
-		"acme/widgets@mas*":                                      {true, true, false, ""},
-		"acme/widgets@master":                                    {true, true, false, ""},
+		"acme/widgets@*":                   {true, true, false, ""},
+		"acme/widgets@" + ownBranch:        {false, false, false, ""},
+		"acme/widgets@" + otherAgentBranch: {true, false, false, "other-2"},
+		"acme/widgets@release/v1 delete":   {true, false, true, ""},
+		"acme/widgets@mas*":                {true, true, false, ""},
+		"acme/widgets@master":              {true, true, false, ""},
 	}
 	for target, w := range want {
 		if got := flagsByTarget[target]; got != w {
@@ -398,16 +409,16 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 		t.Fatalf("github:read expanded to %d outcomes, want 4: %+v", len(readReq.Outcomes), readReq.Outcomes)
 	}
 
-	// Removed permissions fail with code "removed_permission".
+	// Unknown GitHub permissions fail normal validation with code "invalid_pair".
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets"}},
 	}); err == nil {
-		t.Fatal("removed github:write unexpectedly succeeded")
+		t.Fatal("unknown github:write unexpectedly succeeded")
 	} else {
 		var bad *batchError
-		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "removed_permission" {
-			t.Fatalf("removed github:write err = %v, want removed_permission batchError", err)
+		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "invalid_pair" {
+			t.Fatalf("unknown github:write err = %v, want invalid_pair batchError", err)
 		}
 	}
 }

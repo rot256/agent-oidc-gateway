@@ -68,7 +68,7 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName string, binding repoBin
 				flags.branchOwner = owner
 			}
 		}
-		if binding.defaultBranch != "" && githubpolicy.MatchRefPattern(pair.Target.Branch, binding.defaultBranch) {
+		if pair.Target.Branch == "*" || (binding.defaultBranch != "" && githubpolicy.MatchRefPattern(pair.Target.Branch, binding.defaultBranch)) {
 			flags.defaultBranch = true
 			flags.defaultBranchName = binding.defaultBranch
 		}

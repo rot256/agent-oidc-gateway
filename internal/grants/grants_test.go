@@ -1,11 +1,8 @@
 package grants
 
 import (
-	"errors"
 	"strings"
 	"testing"
-
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 func testCatalog() *Catalog {
@@ -29,6 +26,8 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 	}{
 		{"github:read", "Acme/Infra", "github:read acme/infra"},
 		{"github:contents:read", "Acme/Infra", "github:contents:read acme/infra"},
+		{"github:contents:write", "Acme/Infra", "github:contents:write acme/infra@*"},
+		{"github:contents:write", "Acme/Infra delete", "github:contents:write acme/infra@* delete"},
 		{"github:contents:write", "acme/infra@agent/7f3a/fix-backup", "github:contents:write acme/infra@agent/7f3a/fix-backup"},
 		{"github:contents:write", "acme/infra@agent/7f3a/*", "github:contents:write acme/infra@agent/7f3a/*"},
 		{"github:contents:write", "acme/infra@agent/7f3a/* delete", "github:contents:write acme/infra@agent/7f3a/* delete"},
@@ -93,6 +92,8 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"github:contents:write", "acme/infra@refs/heads/main"},
 		{"github:contents:write", "acme/infra@*a"},
 		{"github:contents:write", "acme/infra@a*b"},
+		{"github:contents:write", "acme/infra@"},
+		{"github:contents:write", "acme/infra update"},
 		{"github:contents:write", "acme/infra@main update"},
 		{"github:contents:write", "acme/infra@main force"},
 		{"github:contents:write", "acme/infra@tag:"},
@@ -123,25 +124,11 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 	}
 }
 
-func TestParsePair_RemovedPermissionsAndOptionsReturnTypedErrors(t *testing.T) {
-	for _, perm := range []string{
-		"github:write", "github:pr", "github:comment", "github:merge",
-		"github:ci-rerun", "github:issue", "github:workflows:write", "github:workflows",
-	} {
-		_, err := ParsePair(perm, "acme/infra", nil)
-		var rem *githubpolicy.RemovedPermissionError
-		if !errors.As(err, &rem) {
-			t.Errorf("ParsePair(%q) err = %v, want RemovedPermissionError", perm, err)
-		}
-	}
-	_, err := ParsePair("github:contents:write", "acme/infra@main force", nil)
-	var remOpt *githubpolicy.RemovedRuleOptionError
-	if !errors.As(err, &remOpt) {
-		t.Errorf("ParsePair(force) err = %v, want RemovedRuleOptionError", err)
-	}
-}
-
 func TestSubtractHeldAndCovers(t *testing.T) {
+	bareWrite, err := ParsePair("github:contents:write", "acme/infra", nil)
+	if err != nil {
+		t.Fatalf("ParsePair bare write: %v", err)
+	}
 	patternWrite, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/* delete", nil)
 	branchWrite, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/work", nil)
 	branchDel, _ := ParsePair("github:contents:write", "acme/infra@agent/abc/work delete", nil)
@@ -150,6 +137,14 @@ func TestSubtractHeldAndCovers(t *testing.T) {
 	contentsRead, _ := ParsePair("github:contents:read", "acme/infra", nil)
 	prRead, _ := ParsePair("github:pull-requests:read", "acme/infra", nil)
 	prWrite, _ := ParsePair("github:pull-requests:write", "acme/infra", nil)
+
+	// Bare github:contents:write covers any branch (@*) and contents:read, never tags or delete.
+	if !Covers(bareWrite, branchWrite) || !Covers(bareWrite, otherBranch) || !Covers(bareWrite, contentsRead) {
+		t.Fatal("bare contents:write must cover any branch and contents:read")
+	}
+	if Covers(bareWrite, tagWrite) || Covers(bareWrite, branchDel) {
+		t.Fatal("bare contents:write must not cover tags or branch deletes")
+	}
 
 	// Pattern covers exact branch and delete, and write implies contents:read,
 	// but does not cover unrelated branches, tags, or PR read/write.

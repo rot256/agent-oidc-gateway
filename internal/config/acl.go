@@ -275,10 +275,10 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 }
 
 // MatchesApprovalPair reports whether terms fall inside this credential group rule (§5.7).
-// A github:write rule never covers branches under agent/ outside terms.BranchPrefix.
-// A repo-wide github:write rule (without an explicit @branch pattern) covers
-// repo-wide targets and branches inside terms.BranchPrefix, never branches
-// outside the requesting agent's prefix.
+// A bare github:contents:write or github:* rule without an explicit @<pattern>
+// covers any branch (@*) in matching repositories, never tags; narrower branch
+// or tag scope is written explicitly with @<pattern> (such as @agent/{agent}/*
+// or @tag:v*).
 func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	pair := terms.Pair
 	switch {

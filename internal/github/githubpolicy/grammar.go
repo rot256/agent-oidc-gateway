@@ -25,61 +25,6 @@ const (
 	PermActionsWrite      = "github:actions:write"
 )
 
-var (
-	// ErrRemovedPermission is returned when a config rule or request uses a
-	// removed legacy GitHub permission name.
-	ErrRemovedPermission = errors.New("removed GitHub permission")
-
-	// ErrRemovedRuleOption is returned when a config rule or request uses a
-	// removed GitHub rule option such as branch "force".
-	ErrRemovedRuleOption = errors.New("removed GitHub rule option")
-)
-
-// RemovedPermissionError identifies a removed GitHub permission and its
-// replacement.
-type RemovedPermissionError struct {
-	Permission  string
-	Replacement string
-}
-
-func (e *RemovedPermissionError) Error() string {
-	return fmt.Sprintf("permission %q was removed; %s", e.Permission, e.Replacement)
-}
-
-func (e *RemovedPermissionError) Unwrap() error { return ErrRemovedPermission }
-
-// RemovedRuleOptionError identifies a removed GitHub rule option and what
-// replaces it.
-type RemovedRuleOptionError struct {
-	Option      string
-	Replacement string
-}
-
-func (e *RemovedRuleOptionError) Error() string {
-	return fmt.Sprintf("option %q was removed; %s", e.Option, e.Replacement)
-}
-
-func (e *RemovedRuleOptionError) Unwrap() error { return ErrRemovedRuleOption }
-
-var removedPermissionReplacements = map[string]string{
-	"github:write":           `use github:contents:write with a branch or tag pattern (for example "github:contents:write OWNER/REPO@agent/{agent}/*")`,
-	"github:pr":              `use github:pull-requests:write (and github:pull-requests:read for reads)`,
-	"github:comment":         `use github:issues:write for issue comments and github:pull-requests:write for pull request comments`,
-	"github:merge":           `use github:pull-requests:write and github:contents:write on the target base branch`,
-	"github:ci-rerun":        `use github:actions:write`,
-	"github:issue":           `use github:issues:write (and github:issues:read for reads)`,
-	"github:workflows:write": `SSH git pushes use github:contents:write (which already allows workflow file changes); use a GitHub push ruleset ("Restrict file paths") to restrict .github/workflows/`,
-	"github:workflows:read":  `use github:contents:read`,
-	"github:workflows":       `SSH git pushes use github:contents:write (which already allows workflow file changes); use a GitHub push ruleset ("Restrict file paths") to restrict .github/workflows/`,
-}
-
-// RemovedPermissionReplacement reports whether perm is a removed legacy GitHub
-// permission and returns its replacement guidance.
-func RemovedPermissionReplacement(perm string) (string, bool) {
-	repl, ok := removedPermissionReplacements[perm]
-	return repl, ok
-}
-
 // ReadPermissions returns the four concrete GitHub read permissions in
 // canonical listing order.
 func ReadPermissions() []string {
@@ -157,9 +102,6 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 // Only github:contents:write accepts branch/tag patterns and delete/update
 // options; all other GitHub permissions accept bare owner/name only.
 func ParsePairTarget(perm, raw string) (grantval.Target, error) {
-	if repl, removed := RemovedPermissionReplacement(perm); removed {
-		return grantval.Target{}, &RemovedPermissionError{Permission: perm, Replacement: repl}
-	}
 	if !IsPermission(perm) {
 		return grantval.Target{}, fmt.Errorf("unknown github permission %q", perm)
 	}
@@ -192,7 +134,9 @@ func splitTargetAndOptions(raw string) (string, []string, error) {
 	return parts[0], parts[1:], nil
 }
 
-// ParseContentsWriteTarget parses `owner/name@<branch-pattern>[ delete]` or
+// ParseContentsWriteTarget parses `owner/name[ delete]` (canonicalized to
+// `owner/name@*[ delete]`, covering any branch, never tags),
+// `owner/name@<branch-pattern>[ delete]`, or
 // `owner/name@tag:<tag-pattern>[ delete][ update]`.
 func ParseContentsWriteTarget(raw string) (grantval.Target, error) {
 	targetPart, opts, err := splitTargetAndOptions(raw)
@@ -203,22 +147,25 @@ func ParseContentsWriteTarget(raw string) (grantval.Target, error) {
 		return grantval.Target{}, fmt.Errorf("per-item #PR targets are not supported in %q", raw)
 	}
 	repoPart, refPart, hasAt := strings.Cut(targetPart, "@")
-	if !hasAt || refPart == "" {
-		return grantval.Target{}, fmt.Errorf("github:contents:write target %q requires an explicit @<branch-pattern> or @tag:<tag-pattern>", raw)
-	}
 	repoTarget, err := ParseRepoTarget(repoPart)
 	if err != nil {
 		return grantval.Target{}, err
 	}
 
 	isTag := false
-	pattern := refPart
-	if tagPat, ok := strings.CutPrefix(refPart, "tag:"); ok {
-		isTag = true
-		pattern = tagPat
-	}
-	if err := ValidateRefPattern(pattern); err != nil {
-		return grantval.Target{}, err
+	pattern := "*"
+	if hasAt {
+		if refPart == "" {
+			return grantval.Target{}, fmt.Errorf("github:contents:write target %q has an empty @<branch-pattern> or @tag:<tag-pattern>", raw)
+		}
+		pattern = refPart
+		if tagPat, ok := strings.CutPrefix(refPart, "tag:"); ok {
+			isTag = true
+			pattern = tagPat
+		}
+		if err := ValidateRefPattern(pattern); err != nil {
+			return grantval.Target{}, err
+		}
 	}
 
 	allowDelete, allowUpdate, err := parseWriteOptions(opts, isTag)
@@ -260,44 +207,11 @@ func parseWriteOptions(opts []string, isTag bool) (allowDelete, allowUpdate bool
 				return false, false, errors.New(`duplicate "update" option`)
 			}
 			allowUpdate = true
-		case "force":
-			if isTag {
-				return false, false, &RemovedRuleOptionError{
-					Option:      "force",
-					Replacement: `use "update" on tag targets/rules to allow overwriting tags`,
-				}
-			}
-			return false, false, &RemovedRuleOptionError{
-				Option:      "force",
-				Replacement: `use a GitHub repository ruleset ("Block force pushes") to control force pushes`,
-			}
 		default:
 			return false, false, fmt.Errorf("unknown contents:write option %q", opt)
 		}
 	}
 	return allowDelete, allowUpdate, nil
-}
-
-// ExpandLegacyBareWriteTarget expands an older client's bare repo-wide
-// github:contents:write target (`OWNER/REPO` or `OWNER/REPO delete`) into the
-// agent's explicit default branch pattern (`OWNER/REPO@agent/<agentName>/*`),
-// preserving the repository's original spelling and any options.
-func ExpandLegacyBareWriteTarget(rawTarget, agentName string) (string, bool) {
-	if agentName == "" || rawTarget == "" || strings.ContainsAny(rawTarget, "@#") {
-		return rawTarget, false
-	}
-	targetPart, opts, err := splitTargetAndOptions(rawTarget)
-	if err != nil {
-		return rawTarget, false
-	}
-	if _, err := ParseRepoTarget(targetPart); err != nil {
-		return rawTarget, false
-	}
-	expanded := targetPart + "@agent/" + agentName + "/*"
-	if len(opts) > 0 {
-		expanded += " " + strings.Join(opts, " ")
-	}
-	return expanded, true
 }
 
 // validateBranch enforces git-check-ref-format --branch rules for an exact branch or tag name.

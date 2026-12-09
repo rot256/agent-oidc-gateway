@@ -21,10 +21,10 @@ gw request token:raw=deploy-key --max-redemptions 2 --wait
 permissions (`github:contents:read`, `github:pull-requests:read`,
 `github:issues:read`, and `github:actions:read`). For `github:contents:write`,
 targets specify a branch pattern (`OWNER/REPO@BRANCH`, with an optional trailing
-`*`) or a tag pattern (`OWNER/REPO@tag:PATTERN`), optionally followed by
-`delete` (branches and tags) and/or `update` (tags only). A bare
-`github:contents:write=OWNER/REPO` request expands to
-`OWNER/REPO@agent/<your-name>/*`. Branch and tag scope is controlled by gateway
+`*`), bare `OWNER/REPO` (covering any branch `OWNER/REPO@*`, never tags), or a
+tag pattern (`OWNER/REPO@tag:PATTERN`), optionally followed by
+`delete` (branches and tags) and/or `update` (tags only). Branch and tag scope
+is controlled by gateway
 policy rules (`{agent}` in gateway config matches your allocated name); the
 approval page shows the explicit pattern, flags patterns that can reach the
 default branch, names the owning agent for another agent's `agent/<other>/...`

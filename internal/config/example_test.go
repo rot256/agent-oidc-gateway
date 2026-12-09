@@ -135,32 +135,39 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Fatalf("parse write pair: %v", err)
 	}
 	writeApproval := ApprovalPair{Pair: writePair, AgentName: ownName, BranchPrefix: ownPrefix}
-	if cfg.IsAutoApproved(writeApproval) {
-		t.Errorf("expected github:contents:write acme/widgets@agent/<own>/... to require approval")
-	}
-	if !cfg.CanApprove("alice", nil, writeApproval) {
-		t.Errorf("expected user:alice to be allowed to approve acme/widgets@agent/<own>/...")
+	if !cfg.IsAutoApproved(writeApproval) {
+		t.Errorf("expected github:contents:write acme/widgets@agent/<own>/... to be auto-approved")
 	}
 	foreignWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@agent/other-2/fix", nil)
 	if err != nil {
 		t.Fatalf("parse foreign write pair: %v", err)
 	}
-	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: foreignWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
-		t.Errorf("example policy must not allow approving another agent's prefix")
+	foreignApproval := ApprovalPair{Pair: foreignWrite, AgentName: ownName, BranchPrefix: ownPrefix}
+	if cfg.IsAutoApproved(foreignApproval) || !cfg.CanApprove("alice", nil, foreignApproval) {
+		t.Errorf("example policy should require manual approval by alice for another agent's prefix")
 	}
-	releaseWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@release/v1", nil)
+	bareWrite, err := grants.ParsePair("github:contents:write", "acme/widgets", nil)
 	if err != nil {
-		t.Fatalf("parse release write pair: %v", err)
+		t.Fatalf("parse bare write pair: %v", err)
 	}
-	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: releaseWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
-		t.Errorf("example policy must not allow approving arbitrary non-agent branch release/v1")
+	bareApproval := ApprovalPair{Pair: bareWrite, AgentName: ownName, BranchPrefix: ownPrefix}
+	if cfg.IsAutoApproved(bareApproval) || !cfg.CanApprove("alice", nil, bareApproval) {
+		t.Errorf("example policy should require manual approval by alice for bare acme/widgets (@*)")
 	}
 	mainWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@main", nil)
 	if err != nil {
 		t.Fatalf("parse main write pair: %v", err)
 	}
-	if !cfg.CanApprove("alice", nil, ApprovalPair{Pair: mainWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
-		t.Errorf("example github-merge policy should allow alice to approve acme/widgets@main")
+	mainApproval := ApprovalPair{Pair: mainWrite, AgentName: ownName, BranchPrefix: ownPrefix}
+	if cfg.IsAutoApproved(mainApproval) || !cfg.CanApprove("alice", nil, mainApproval) {
+		t.Errorf("example policy should require manual approval by alice for acme/widgets@main")
+	}
+	tagWrite, err := grants.ParsePair("github:contents:write", "acme/widgets@tag:v1", nil)
+	if err != nil {
+		t.Fatalf("parse tag write pair: %v", err)
+	}
+	if cfg.CanApprove("alice", nil, ApprovalPair{Pair: tagWrite, AgentName: ownName, BranchPrefix: ownPrefix}) {
+		t.Errorf("example policy must not allow approving tags without an explicit @tag: rule")
 	}
 
 	k8sPair, err := grants.ParsePair("token:use", "internal-k8s@https://k8s.example.internal:6443", nil)
@@ -486,8 +493,11 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"github:pull-requests:read", "acme/widgets", true, true},
 		{"github:issues:read", "acme/widgets", true, true},
 		{"github:actions:read", "acme/widgets", true, true},
-		{"github:contents:write", "acme/widgets@agent/" + ownName + "/*", false, true},
-		{"github:contents:write", "acme/widgets@" + ownPrefix.String() + "fix-typo", false, true},
+		{"github:contents:write", "acme/widgets@agent/" + ownName + "/*", true, true},
+		{"github:contents:write", "acme/widgets@" + ownPrefix.String() + "fix-typo", true, true},
+		{"github:contents:write", "acme/widgets", false, true},
+		{"github:contents:write", "acme/widgets@release/v1", false, true},
+		{"github:contents:write", "acme/widgets@agent/other-00000002/fix-typo", false, true},
 		{"github:pull-requests:write", "acme/widgets", false, true},
 		{"github:issues:write", "acme/widgets", false, true},
 		{"github:actions:write", "acme/widgets", false, true},
@@ -499,9 +509,8 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"aws:assume", "example-role", false, true},
 		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", false, true},
 		{"token:use", "example-api@https://api.example.com", false, true},
-		// unconfigured branches, foreign agent prefixes, and tags are not approvable under the default example policy
-		{"github:contents:write", "acme/widgets@release/v1", false, false},
-		{"github:contents:write", "acme/widgets@agent/other-2/fix-typo", false, false},
+		// deletions and tags are not approvable under the default example policy
+		{"github:contents:write", "acme/widgets@agent/" + ownName + "/fix-typo delete", false, false},
 		{"github:contents:write", "acme/widgets@tag:v1", false, false},
 	} {
 		pair, err := grants.ParsePair(tc.perm, tc.target, cat)

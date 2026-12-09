@@ -241,11 +241,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			}
 			continue
 		}
-		if input.Permission == githubpolicy.PermContentsWrite {
-			if rewritten, ok := githubpolicy.ExpandLegacyBareWriteTarget(input.Target, agentName); ok {
-				input.Target = rewritten
-			}
-		}
 		expanded = append(expanded, expandedInput{index: i, input: input})
 	}
 
@@ -253,16 +248,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		i, input := entry.index, entry.input
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
-			var remPerm *githubpolicy.RemovedPermissionError
-			var remOpt *githubpolicy.RemovedRuleOptionError
-			switch {
-			case errors.As(err, &remPerm):
-				bad.add(i, input.Permission, "removed_permission", remPerm.Error(), remPerm.Replacement)
-			case errors.As(err, &remOpt):
-				bad.add(i, input.Permission, "removed_option", remOpt.Error(), remOpt.Replacement)
-			default:
-				bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
-			}
+			bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {

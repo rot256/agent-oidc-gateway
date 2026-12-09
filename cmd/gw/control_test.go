@@ -1689,7 +1689,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("unexpected approval_url=%q for reqID=%q", approvalURL, reqID)
 	}
 	if !strings.Contains(out, "new github:contents:read example/auto-repo grant_id=gr_") ||
-		!strings.Contains(out, "new github:contents:write example/manual-repo@agent/pending/* pending ") {
+		!strings.Contains(out, "new github:contents:write example/manual-repo@* pending ") {
 		t.Fatalf("unexpected mixed pending output:\n%s", out)
 	}
 
@@ -1740,7 +1740,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if cg.waitPolls.Load() <= pollsBefore {
 		t.Fatal("expected gw status --wait to issue long-poll query with ?wait=")
 	}
-	if !strings.Contains(out, "status: approved") || !strings.Contains(out, "new github:contents:write example/manual-repo@agent/pending/* grant_id=gr_") {
+	if !strings.Contains(out, "status: approved") || !strings.Contains(out, "new github:contents:write example/manual-repo@* grant_id=gr_") {
 		t.Fatalf("unexpected approved wait output:\n%s", out)
 	}
 

@@ -1245,30 +1245,6 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 				return strings.Replace(s, "      allowed_bases: [main]\n", "      protected_paths: [secrets/]\n      allowed_bases: [main]\n", 1)
 			},
 		},
-		{
-			name: "credential_group_extra_token",
-			mutate: func(s string) string {
-				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:contents:write acme/*@* force"]`, 1)
-			},
-		},
-		{
-			name: "credential_group_removed_github_write",
-			mutate: func(s string) string {
-				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:write acme/*"]`, 1)
-			},
-		},
-		{
-			name: "credential_group_removed_github_pr",
-			mutate: func(s string) string {
-				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:pr acme/*"]`, 1)
-			},
-		},
-		{
-			name: "credential_group_removed_github_workflows",
-			mutate: func(s string) string {
-				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:workflows:write acme/*"]`, 1)
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -1281,6 +1257,21 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 				t.Fatalf("ParseStrict unexpectedly accepted %s", tc.name)
 			}
 		})
+	}
+
+	// Unknown GitHub permission names and unsupported rule options (such as force)
+	// fail normal rule validation rather than carrying legacy migration errors.
+	for _, rule := range []string{
+		"github:contents:write acme/*@* force",
+		"github:write acme/*",
+		"github:pr acme/*",
+		"github:workflows:write acme/*",
+	} {
+		mutated := strings.Replace(base, `all-github: ["github:* acme/*"]`, `all-github: ["`+rule+`"]`, 1)
+		_, err := ParseStrict([]byte(mutated))
+		if err == nil {
+			t.Fatalf("ParseStrict unexpectedly accepted invalid rule %q", rule)
+		}
 	}
 }
 

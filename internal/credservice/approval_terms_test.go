@@ -221,7 +221,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	ctx := t.Context()
 	noRefresh := false
 	identity := newTestIdentity(t, mgr)
-	ownTarget := "acme/zeta@" + identity.BranchPrefix().String() + "*"
+	bareTarget := "acme/zeta@*"
 	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
 		{Permission: "github:contents:write", Target: "acme/zeta"},
 		{Permission: "github:contents:read", Target: "acme/zeta"},
@@ -231,7 +231,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	if err != nil || r.Status != RequestPending {
 		t.Fatalf("request: %+v, %v", r, err)
 	}
-	wantOrder := []string{"github:contents:read acme/alpha", "github:contents:read acme/zeta", "github:contents:write acme/alpha@feature/x", "github:contents:write " + ownTarget}
+	wantOrder := []string{"github:contents:read acme/alpha", "github:contents:read acme/zeta", "github:contents:write acme/alpha@feature/x", "github:contents:write " + bareTarget}
 	if len(r.Pairs) != len(wantOrder) {
 		t.Fatalf("pairs = %v, want %v", r.Pairs, wantOrder)
 	}
@@ -248,7 +248,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		"\"github:contents:read\" \"acme/alpha\" 3600000000000 \"1h\" false\n" +
 		"\"github:contents:read\" \"acme/zeta\" 3600000000000 \"1h\" false\n" +
 		"\"github:contents:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
-		fmt.Sprintf("\"github:contents:write\" %q 3600000000000 \"1h\" false\n", ownTarget)
+		fmt.Sprintf("\"github:contents:write\" %q 3600000000000 \"1h\" false\n", bareTarget)
 	pairSum := sha256.Sum256([]byte(preimage))
 	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
 		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
@@ -257,9 +257,12 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 2 {
+		switch i {
+		case 2:
 			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true false \"\" \"\" false false\n", slug, id)
-		} else {
+		case 3:
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true true \"\" \"\" false false\n", slug, id)
+		default:
 			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
 		}
 	}

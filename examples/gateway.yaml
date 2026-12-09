@@ -124,30 +124,30 @@ credential_groups:
   # SSH fetch relays directly to GitHub.
   github-read-all:
     - "github:read *"
-  # Agent write, PR, issue, Actions rerun, and commit-signing rules.
+  # Scoped automatic push access to each agent's own branch prefix.
   # {agent} expands to the requesting agent's bare allocated name.
+  # Operators who want scoped auto-approval write @agent/{agent}/* explicitly.
+  github-own-push:
+    - "github:contents:write acme/*@agent/{agent}/*"
+  # Broader GitHub write, PR, issue, Actions rerun, and commit-signing rules.
+  # A bare github:contents:write acme/* rule covers any branch (@*), never tags.
   # github:contents:write also allows changing workflow files over git because
   # pushes use the owner's SSH key; use a GitHub push ruleset ("Restrict file
   # paths") if you want to restrict .github/workflows/.
   github-agent:
-    - "github:contents:write acme/*@agent/{agent}/*"
+    - "github:contents:write acme/*"
     - "github:pull-requests:write acme/*"
     - "github:issues:write acme/*"
     - "github:actions:write acme/*"
     - "sign:commit"
-  # Optional separate group for pushing to other branches, deleting refs, or
-  # pushing tags. Branch and tag patterns after "@" are case-sensitive (exact
-  # name or trailing "*" wildcard). Add "delete" to permit ref deletions and
-  # "update" on @tag: rules to permit overwriting existing tags.
-  # github-branches:
-  #   - "github:contents:write acme/*@*"
+  # Optional separate group for deleting refs or pushing tags. Branch and tag
+  # patterns after "@" are case-sensitive (exact name or trailing "*" wildcard).
+  # Add "delete" to permit ref deletions and "update" on @tag: rules to permit
+  # overwriting existing tags.
+  # github-tags-and-delete:
   #   - "github:contents:write acme/*@agent/{agent}/* delete"
   #   - "github:contents:write acme/*@tag:v*"
-  # Separate approval group for merging pull requests into main on acme/*
-  # (merging requires github:pull-requests:write plus github:contents:write on
-  # the target base branch).
-  github-merge:
-    - "github:contents:write acme/*@main"
+  #   - "github:contents:write acme/*@tag:v* update"
   # SSH bastion exec access to box1 as account "agent" (SFTP is not supported).
   boxes:
     - "ssh:box1:agent"
@@ -185,10 +185,10 @@ access:
   "gateway:revoke": ["user:alice"]
   # Auto-granted immediately without browser approval ("none").
   github-read-all: none
-  # Approvers for agent GitHub write, PR, issue, CI rerun, and commit-signing requests.
+  # Auto-granted immediately for each agent's own agent/<name>/* branches.
+  github-own-push: none
+  # Approvers for broader branch writes (including main/PR merge base), PR, issue, CI rerun, and commit-signing requests.
   github-agent: ["user:alice", "idp:gateway-github"]
-  # Approvers for merging pull requests.
-  github-merge: ["user:alice"]
   # Approvers for SSH access to configured boxes.
   boxes: ["idp:gateway-ops"]
   # Approvers for inference API tokens.

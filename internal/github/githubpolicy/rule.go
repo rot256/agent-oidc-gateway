@@ -31,9 +31,6 @@ type RepoRule struct {
 // ParseRule parses a `github:<perm> [target] [options...]` credential group
 // rule into its canonical target+options string and RepoRule.
 func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
-	if repl, removed := RemovedPermissionReplacement(perm); removed {
-		return "", RepoRule{}, &RemovedPermissionError{Permission: perm, Replacement: repl}
-	}
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, fmt.Errorf("unknown github permission %q", perm)
 	}
@@ -43,14 +40,6 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 
 	if perm != PermContentsWrite {
 		if len(opts) > 0 {
-			for _, opt := range opts {
-				if opt == "force" {
-					return "", RepoRule{}, &RemovedRuleOptionError{
-						Option:      "force",
-						Replacement: `use a GitHub repository ruleset ("Block force pushes") to control force pushes`,
-					}
-				}
-			}
 			return "", RepoRule{}, fmt.Errorf("permission %q does not support rule options", perm)
 		}
 		if strings.Contains(target, "@") {

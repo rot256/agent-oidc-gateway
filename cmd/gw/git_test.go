@@ -1562,7 +1562,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("unexpected init output:\n%s", initOut)
 	}
 
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request", "github:read=octo/widgets", "github:contents:write=octo/widgets")
+	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request", "github:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
 	if code != 0 {
 		t.Fatalf("gw request failed (code=%d): %s", code, errOut)
 	}

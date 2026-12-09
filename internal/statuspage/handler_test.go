@@ -1168,7 +1168,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
+		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
@@ -1337,7 +1337,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:contents:write acme/*@agent/{agent}/*"},
+		"github-write": {"github:contents:write acme/*"},
 	}
 	cfg.Access = map[string]*config.AccessEntry{
 		config.BuiltinPermSessions: {Principals: []string{"user:alice", "user:bob"}},

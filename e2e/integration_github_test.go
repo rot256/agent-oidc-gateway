@@ -498,12 +498,12 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
-	// Verify removed GitHub permission names fail config validation with typed RemovedConfigKeyError.
-	for _, removedRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
+	// Verify unknown GitHub permission names fail normal config validation.
+	for _, unknownRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
 		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main"]`,
-			fmt.Sprintf(`fixture-github: [%q]`, removedRule), 1)
-		if _, err := config.ParseStrict([]byte(badYAML)); !errors.Is(err, config.ErrRemovedConfigKey) {
-			t.Fatalf("ParseStrict(%q) err = %v, want ErrRemovedConfigKey", removedRule, err)
+			fmt.Sprintf(`fixture-github: [%q]`, unknownRule), 1)
+		if _, err := config.ParseStrict([]byte(badYAML)); err == nil || errors.Is(err, config.ErrRemovedConfigKey) {
+			t.Fatalf("ParseStrict(%q) err = %v, want normal validation error", unknownRule, err)
 		}
 	}
 	path := filepath.Join(t.TempDir(), "github.sops.yaml")
@@ -545,8 +545,8 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		t.Fatalf("unexpected no-grant result: %+v, %d upstream calls", denial, gh.calls.Load())
 	}
 
-	// Removed permission names in agent requests fail with 400 and removed_permission pair error.
-	for _, removedPerm := range []string{"github:write", "github:pr", "github:workflows:write"} {
+	// Unknown GitHub permission names in agent requests fail with 400 and invalid_pair.
+	for _, unknownPerm := range []string{"github:write", "github:pr", "github:workflows:write"} {
 		var rej struct {
 			Error struct {
 				Code  string `json:"code"`
@@ -556,10 +556,10 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 			} `json:"error"`
 		}
 		f.expect(t, client, "/gw/v1/requests", "", map[string]any{
-			"pairs": []map[string]string{pair(removedPerm, githubRepo)},
+			"pairs": []map[string]string{pair(unknownPerm, githubRepo)},
 		}, http.StatusBadRequest, &rej)
-		if len(rej.Error.Pairs) != 1 || rej.Error.Pairs[0].Code != "removed_permission" {
-			t.Fatalf("removed permission %q rejection = %+v, want removed_permission", removedPerm, rej)
+		if len(rej.Error.Pairs) != 1 || rej.Error.Pairs[0].Code != "invalid_pair" {
+			t.Fatalf("unknown permission %q rejection = %+v, want invalid_pair", unknownPerm, rej)
 		}
 	}
 

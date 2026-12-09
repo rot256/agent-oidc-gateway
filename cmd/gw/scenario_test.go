@@ -595,7 +595,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// 2. gw request with auto-approve rule
 	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "request",
 		"github:read="+scenarioRepoSlug,
-		"github:contents:write="+scenarioRepoSlug,
+		"github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*",
 		"github:pull-requests:write="+scenarioRepoSlug,
 		"sign:commit",
 	)

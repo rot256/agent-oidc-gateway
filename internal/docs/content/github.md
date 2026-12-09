@@ -25,7 +25,7 @@ GitHub permissions mirror GitHub's repository permission categories:
 | Permission | Scope | Covers |
 | --- | --- | --- |
 | `github:contents:read` | `OWNER/REPO` | Git fetch/clone (`git-upload-pack`) and `repo view` |
-| `github:contents:write` | `OWNER/REPO@<branch-pattern>[ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Git push (`git-receive-pack`) for matching refs, plus PR merge into a matching base branch. Also allows modifying `.github/workflows/` files over SSH Git (as on GitHub with an SSH key; there is no separate workflows permission—use GitHub push rulesets to protect paths). |
+| `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Git push (`git-receive-pack`) for matching refs, plus PR merge into a matching base branch. Bare `OWNER/REPO` means any branch (`@*`), never tags. Also allows modifying `.github/workflows/` files over SSH Git (as on GitHub with an SSH key; there is no separate workflows permission—use GitHub push rulesets to protect paths). |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff` |
 | `github:pull-requests:write` | `OWNER/REPO` | `pr create`, `pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr review` (including approvals as the gateway's GitHub account), and the PR side of `pr merge` |
 | `github:issues:read` | `OWNER/REPO` | `issue list`, `issue view` |
@@ -39,12 +39,12 @@ GitHub permissions mirror GitHub's repository permission categories:
 read permission on the same repository.
 
 For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-name>/*`,
-`OWNER/REPO@main`, `OWNER/REPO@release/*`) or a tag pattern (`OWNER/REPO@tag:v*`),
+`OWNER/REPO@main`, `OWNER/REPO@release/*`), bare `OWNER/REPO` (meaning any branch
+`OWNER/REPO@*`, never tags), or a tag pattern (`OWNER/REPO@tag:v*`),
 with at most a single trailing `*`. To delete matching branches or tags, include
 the `delete` option (for example `'github:contents:write=OWNER/REPO@agent/<your-name>/* delete'`).
 To overwrite existing tags, include `update` (for example
-`'github:contents:write=OWNER/REPO@tag:v* update'`). A bare `github:contents:write=OWNER/REPO`
-target from older clients expands to `OWNER/REPO@agent/<your-name>/*`. Pull
+`'github:contents:write=OWNER/REPO@tag:v* update'`). Pull
 request creation and merge still require the PR base branch to be an allowed
 base branch (defaulting to the repository's default branch), and merging also
 requires `github:contents:write` covering that base branch.

@@ -87,7 +87,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 		t.Fatalf("push to granted branch: %v\n%s", err, out)
 	}
 
-	// Legacy bare contents:write expands to own agent/<name>/* pattern, covering "other".
+	// Bare contents:write covers any branch (@*), including "other".
 	grant(
 		credservice.PairInput{Permission: "github:contents:write", Target: repo},
 		credservice.PairInput{Permission: "github:contents:read", Target: repo},
@@ -158,10 +158,10 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 		return req
 	}
 
-	// Start with repo-wide read and legacy bare own-pattern write only.
+	// Start with repo-wide read and own-pattern write only.
 	session := grant(
 		credservice.PairInput{Permission: "github:contents:read", Target: repo},
-		credservice.PairInput{Permission: "github:contents:write", Target: repo},
+		credservice.PairInput{Permission: "github:contents:write", Target: repo + "@" + identity.BranchPrefix().String() + "*"},
 	)
 	sid := session.SessionID
 

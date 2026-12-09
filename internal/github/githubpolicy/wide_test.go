@@ -17,6 +17,15 @@ func TestCoversGitHubPermissions(t *testing.T) {
 	}
 
 	// Write implies read across all four categories.
+	if !Covers(mustPair(PermContentsWrite, "acme/app"), mustPair(PermContentsWrite, "acme/app@main")) {
+		t.Fatal("bare contents:write should cover any branch (@*)")
+	}
+	if !Covers(mustPair(PermContentsWrite, "acme/app"), mustPair(PermContentsRead, "acme/app")) {
+		t.Fatal("bare contents:write should cover contents:read")
+	}
+	if Covers(mustPair(PermContentsWrite, "acme/app"), mustPair(PermContentsWrite, "acme/app@tag:v1")) {
+		t.Fatal("bare contents:write must not cover tags")
+	}
 	if !Covers(mustPair(PermContentsWrite, "acme/app@agent/bot/*"), mustPair(PermContentsRead, "acme/app")) {
 		t.Fatal("contents:write branch pattern should cover contents:read")
 	}
