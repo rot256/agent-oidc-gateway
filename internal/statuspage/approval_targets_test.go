@@ -83,24 +83,24 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 	cases := map[grants.TargetKind][]struct {
 		permission string
 		target     grants.Target
-		want       string
+		want       []string
 	}{
-		grants.TargetNone:        {{"sign:commit", grants.Target{}, ""}},
-		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, "acme/infra"}},
-		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, "acme/infra@feature"}},
-		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, "acme/infra#42"}},
-		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, "box"}},
-		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, "inference"}},
-		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, "inference@https://api.example.com:8443"}},
-		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, "read@arn:aws:s3:::example"}},
-		grants.TargetCloudflare:  {{"cloudflare:read", grants.Target{Cloudflare: "example.com"}, "example.com"}},
+		grants.TargetNone:        {{"sign:commit", grants.Target{}, []string{"Sign commits"}}},
+		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Read"}}},
+		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write branch", "feature"}}},
+		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, []string{"acme/infra", "Merge", "#42"}}},
+		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
+		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
+		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},
+		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, []string{"read@arn:aws:s3:::example"}}},
+		grants.TargetCloudflare:  {{"cloudflare:read", grants.Target{Cloudflare: "example.com"}, []string{"example.com"}}},
 		grants.TargetHetznerProject: {
-			{"hcloud:read", grants.Target{Project: "staging"}, "staging"},
-			{"hcloud:write", grants.Target{Project: "production", HasLabel: true, LabelKey: "owner", LabelValue: "worker"}, "production[owner=worker]"},
+			{"hcloud:read", grants.Target{Project: "staging"}, []string{"staging"}},
+			{"hcloud:write", grants.Target{Project: "production", HasLabel: true, LabelKey: "owner", LabelValue: "worker"}, []string{"production[owner=worker]"}},
 		},
 		grants.TargetHCloudDNS: {
-			{"hcloud:dns", grants.Target{Project: "production", Zone: "example.com"}, "production/example.com"},
-			{"hcloud:dns", grants.Target{Project: "production", Zone: "example.com", RecordName: "api"}, "production/example.com/api"},
+			{"hcloud:dns", grants.Target{Project: "production", Zone: "example.com"}, []string{"production/example.com"}},
+			{"hcloud:dns", grants.Target{Project: "production", Zone: "example.com", RecordName: "api"}, []string{"production/example.com/api"}},
 		},
 	}
 
@@ -109,15 +109,19 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 			t.Errorf("target kind %d has no approval page fixture", kind)
 		}
 		for _, tc := range cases[kind] {
-			t.Run(fmt.Sprintf("%d/%s", kind, tc.want), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d/%s", kind, strings.Join(tc.want, "/")), func(t *testing.T) {
 				tc.target.Kind = kind
 				svc := &approvalTargetService{pair: grants.Pair{Permission: tc.permission, Target: tc.target}}
 				h, cookie := newApprovalTargetHandler(t, svc)
 				got := getApprovalTargetPage(h, cookie)
 				body := html.UnescapeString(got.Body.String())
-				if got.Code != http.StatusOK || !strings.Contains(body, tc.want) ||
-					!strings.Contains(body, `type="submit">Approve 2 permissions</button>`) {
-					t.Fatalf("approval page does not display an approvable target %q: %d %s", tc.want, got.Code, body)
+				if got.Code != http.StatusOK || !strings.Contains(body, `type="submit">Approve</button>`) {
+					t.Fatalf("approval page did not render approvable form: %d %s", got.Code, body)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(body, want) {
+						t.Fatalf("approval page does not display an approvable target %q: %d %s", want, got.Code, body)
+					}
 				}
 			})
 		}
@@ -186,7 +190,7 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 			h, cookie := newApprovalTargetHandler(t, svc)
 			res := getApprovalTargetPage(h, cookie)
 			body := html.UnescapeString(res.Body.String())
-			if res.Code != http.StatusOK || !strings.Contains(body, "acme/infra@"+tc.branch) {
+			if res.Code != http.StatusOK || !strings.Contains(body, "acme/infra") || !strings.Contains(body, "<bdi>"+tc.branch+"</bdi>") {
 				t.Fatalf("approval page does not display raw branch %q: %d %s", tc.branch, res.Code, body)
 			}
 			const marker = `Escaped target <code>`

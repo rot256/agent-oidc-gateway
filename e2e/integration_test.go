@@ -757,8 +757,8 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	approve := loadForm(t, ui, result.URL, path+"/continue")
 	approve.Fields.Set("approval_terms", "stale")
 	bodyText := submitForm(t, ui, f.uiOrigin, approve, http.StatusConflict)
-	checkPage(bodyText, "Approval terms changed", identity.Name, identity.Client, agentpki.SPKIDigest(enrolled.Certificate(t, identity.Certificate).RawSubjectPublicKeyInfo),
-		"Reason (agent-supplied)", reason, "review@https://review.example.com", "1h fixed", "Approve 1 permission")
+	checkPage(bodyText, "Approval terms changed", identity.Name, identity.Client,
+		"review@https://review.example.com", "1h fixed", ">Approve</button>")
 	approve = loadForm(t, ui, result.URL, path+"/continue")
 	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access approved", "View active agents")
 	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")

@@ -171,14 +171,17 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusOK, []string{
 		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
-		identity.Name, "Agent-chosen prefix", identity.Client, identity.KeyType, identity.Fingerprint,
-		"2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC", "Active grants <strong>2",
-		"Reason (agent-supplied)", "&lt;img src=x onerror=alert(1)&gt;",
-		"Requested permissions (2)", "GitHub write", "Example/Changes@" + branch, "Repository ID 1729",
+		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
+		"Requested permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Write branch", branch,
 		"12h idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud dangerous actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
-		"Approve 2 permissions", "Decline", "approval_terms",
-	}, []string{reason, "hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway"})
+		`type="submit">Approve</button>`, "Decline", "approval_terms",
+	}, []string{
+		reason, "&lt;img", "Reason (agent-supplied)", "Agent-chosen prefix", "Key type", identity.KeyType,
+		identity.Fingerprint, "2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC",
+		"Active grants", "Repository ID 1729", "Requested permissions (2)", "Approve 2 permissions",
+		"hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway",
+	})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
 		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: credservice.ErrRepositoryIdentity}
@@ -408,7 +411,7 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	page := request(http.MethodGet, path, nil)
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
-		[]string{"The gateway could not save your decision.", "Sign commits", "Approve 1 permission"}, []string{"internal diagnostic"})
+		[]string{"The gateway could not save your decision.", "Sign commits", `type="submit">Approve</button>`}, []string{"internal diagnostic", "Approve 1 permission"})
 }
 
 func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
@@ -438,10 +441,11 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 	} {
 		svc.approveErr = tc.err
 		page := request(http.MethodGet, path, nil)
-		expectPage(t, page, http.StatusOK, []string{"Repository ID 22 (verified when requested)", "Cloudflare zone ID <code>" + resourceID + "</code>", "approval_terms"}, nil)
+		expectPage(t, page, http.StatusOK, []string{"acme/one", "acme/two", "example.com", "approval_terms"},
+			[]string{"Repository ID", "Cloudflare zone ID", "verified when requested"})
 		posted := request(http.MethodPost, path+"/continue", url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}})
-		expectPage(t, posted, http.StatusConflict, []string{tc.present, "Approval is blocked", "Repository ID 22 (verified when requested)", path + "/decline"},
-			[]string{tc.absent, "approval_terms", path + "/continue"})
+		expectPage(t, posted, http.StatusConflict, []string{tc.present, "Approval is blocked", "acme/two", path + "/decline"},
+			[]string{tc.absent, "Repository ID", "Cloudflare zone ID", "approval_terms", path + "/continue"})
 		if strings.Count(posted.Body.String(), "identity could not be verified.") != 1 {
 			t.Fatal("verification failure marked more than one binding")
 		}
@@ -618,7 +622,7 @@ func TestApprovedByShowsName(t *testing.T) {
 }
 
 func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
-	run := func(t *testing.T, resolverOpt credservice.ManagerOption, target func(prefix string) string, want, absent []string) {
+	run := func(t *testing.T, resolverOpt credservice.ManagerOption, target func(prefix string) string, approveWant, sessionsWant, absent []string) {
 		t.Helper()
 		cfg := testStatusConfig()
 		cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
@@ -638,7 +642,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		}
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
-		expectPage(t, page, http.StatusOK, want, absent)
+		expectPage(t, page, http.StatusOK, approveWant, absent)
 
 		// Approve and verify the sessions page renders the same warning state.
 		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
@@ -649,7 +653,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			t.Fatal(err)
 		}
 		sessions := request(http.MethodGet, "/", nil)
-		expectPage(t, sessions, http.StatusOK, want, absent)
+		expectPage(t, sessions, http.StatusOK, sessionsWant, absent)
 	}
 
 	withDefaultMain := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
@@ -659,30 +663,35 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
+			[]string{`Write branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 			nil,
 		)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
+			[]string{`Write branch</span> <code class="subtarget"><bdi>release/v1</bdi></code> <span class="pill danger">Dangerous</span>`},
 			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`},
 		)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
+			[]string{`Write branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`},
 			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`},
 		)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
+			[]string{`Write branch</span> <code class="subtarget"><bdi>agent/`},
 			[]string{`<strong>GitHub write</strong>`},
 			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 		)
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
+			[]string{`>Write</span>`},
 			[]string{`<strong>GitHub write</strong>`},
 			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 		)
@@ -1030,7 +1039,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 		approvalTermsChanged,
 		"acme/terms-repo",
 		"Extends existing grant",
-		"Approve 1 permission",
+		`type="submit">Approve</button>`,
 	}, nil)
 
 	view, err := mgr.ApprovePageView(ctx, req.RequestID)
@@ -1042,4 +1051,64 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	freshForm := statusform.Approval(t, conflict.Body.String())
 	ok := request(http.MethodPost, path+"/continue", freshForm)
 	expectPage(t, ok, http.StatusOK, []string{"<h1>Access approved</h1>"}, nil)
+}
+
+func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
+	identity := testReviewIdentity()
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
+	branches := []string{
+		"agent/workspace-00000042/one",
+		"agent/workspace-00000042/two",
+		"agent/workspace-00000042/three",
+		"agent/workspace-00000042/four",
+		"agent/workspace-00000042/five",
+		"agent/workspace-00000042/six",
+	}
+	pairs := []grants.Pair{
+		{Permission: "github:read", Target: repo},
+		{Permission: "github:pr", Target: repo},
+		{Permission: "sign:commit"},
+	}
+	pairViews := []credservice.ApprovePairView{
+		{Pair: pairs[0], RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
+		{Pair: pairs[1], RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
+		{Pair: pairs[2], AccessDuration: 12 * time.Hour, Refresh: true},
+	}
+	for _, br := range branches {
+		p := grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: br}}
+		pairs = append(pairs, p)
+		pairViews = append(pairViews, credservice.ApprovePairView{
+			Pair: p, RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true,
+		})
+	}
+
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 10 * time.Minute,
+		Identity: identity, Terms: "abcd", Reason: "should not appear", ActiveGrants: 3,
+		Pairs: pairs, PairViews: pairViews,
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/approve/deadbeef", nil)
+	body := page.Body.String()
+	want := []string{
+		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
+		`>Read</span>`, `>Pull requests</span>`, `>Write branches</span>`,
+		`<strong>Sign commits</strong>`,
+		`<div class="shared-lifetime">`, `12h idle`, `Extends on use.`,
+		`type="submit">Approve</button>`,
+	}
+	for _, br := range branches {
+		want = append(want, `<code class="subtarget"><bdi>`+br+`</bdi></code>`)
+	}
+	expectPage(t, page, http.StatusOK, want, []string{
+		`class="row-aside"`, "Repository ID", "verified when requested",
+		"Reason", "should not appear", "Active grants", "Agent-chosen prefix",
+		"Key type", identity.Fingerprint, "Approve 9 permissions", "Requested permissions (9)",
+	})
+	if n := strings.Count(body, "rot256/gateway"); n != 1 {
+		t.Errorf("repository name rendered %d times, want 1\n%s", n, body)
+	}
+	if n := strings.Count(body, "12h idle"); n != 1 {
+		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
+	}
 }

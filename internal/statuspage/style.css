@@ -132,20 +132,51 @@ label { display: block; font-weight: 600; }
 dt { color: var(--muted); font-size: .8125rem; }
 .grant-count { margin-top: .65rem; font-size: .875rem; color: var(--muted); }
 .grant-count strong { margin-inline-start: .3rem; color: var(--fg); }
-.reason { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
-.reason h3 { color: var(--muted); }
-.reason blockquote { margin-top: .35rem; padding-inline-start: .75rem; border-inline-start: 2px solid var(--control); }
 
-.review section + section { margin-top: 1.5rem; }
-.permissions { list-style: none; padding: 0; margin-top: .6rem; }
-.permission-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 10.75rem);
+.agent-summary { padding: .875rem 1.25rem; }
+.review section + section { margin-top: 1.25rem; }
+.section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
   gap: .375rem 1rem;
-  padding: .875rem 1.25rem;
 }
+.shared-lifetime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .375rem;
+}
+.permissions { list-style: none; padding: 0; margin-top: .6rem; }
+.permission-row { padding: .75rem 1.25rem; }
 .permission-row + .permission-row { border-top: 1px solid var(--line); }
 .permission-row.blocked { background: #fff8f8; }
+.permission-row.has-aside,
+.repo-action.has-aside,
+.repo-target.has-aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 10.75rem);
+  gap: .25rem 1rem;
+  align-items: baseline;
+}
+.repo-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; }
+.repo-actions {
+  list-style: none;
+  padding: .5rem 0 0;
+  margin-top: .5rem;
+  border-top: 1px solid var(--line);
+}
+.repo-actions > li + li { margin-top: .375rem; }
+.action-label { font-weight: 600; font-size: .9375rem; }
+.repo-targets {
+  list-style: none;
+  padding: .15rem 0 0 .875rem;
+  margin-top: .15rem;
+  border-inline-start: 2px solid var(--line);
+}
+.repo-target + .repo-target { margin-top: .2rem; }
+.subtarget { font-size: .875rem; }
 .target { display: block; }
 .term, .term-inline { font-size: .8125rem; }
 .term { display: block; margin-top: .15rem; }
@@ -192,6 +223,6 @@ th, td { padding: .4rem .5rem; border-top: 1px solid var(--line); text-align: st
   .wrap { margin-top: 1.25rem; }
   .bar { gap: .25rem .65rem; }
   .panel, .permission-row { padding-inline: .875rem; }
-  .identity-details, .permission-row, .log li { grid-template-columns: minmax(0, 1fr); }
+  .identity-details, .permission-row.has-aside, .repo-action.has-aside, .repo-target.has-aside, .log li { grid-template-columns: minmax(0, 1fr); }
   .row-aside { text-align: start; }
 }

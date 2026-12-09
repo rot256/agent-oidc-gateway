@@ -192,10 +192,10 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
-{{if .RepoID}}
+{{if and .RepoID (not .HideVerifiedID)}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}
-{{if .CloudflareResource}}
+{{if and .CloudflareResource (not .HideVerifiedID)}}
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
 {{if .Unverified}}
@@ -300,30 +300,87 @@ const approvePageHTML = `
   <p class="notice">The agent canceled the request before approval.</p>
   {{end}}
 
-  <section class="card panel" aria-labelledby="requesting-agent">
+  <section class="card panel agent-summary" aria-labelledby="requesting-agent">
     <h2 id="requesting-agent">Requesting agent</h2>
-    <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong> <span class="muted">Agent-chosen prefix</span></p>
-    {{template "identityDetails" .View.Identity}}
-    <p class="grant-count">Active grants <strong>{{if .View.ActiveGrants}}{{.View.ActiveGrants}}{{else}}None{{end}}</strong></p>
-    {{if .View.Reason}}
-    <div class="reason">
-      <h3>Reason (agent-supplied)</h3>
-      <blockquote dir="auto">{{.View.Reason}}</blockquote>
-    </div>
-    {{end}}
+    <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong>{{if .View.Identity.Client}} <span class="muted">· Client <bdi>{{.View.Identity.Client}}</bdi></span>{{end}}</p>
   </section>
 
   <section aria-labelledby="requested-permissions">
-    <h2 id="requested-permissions">Requested permissions ({{len .Rows}})</h2>
+    <div class="section-heading">
+      <h2 id="requested-permissions">Requested permissions</h2>
+      {{with .SharedLifetime}}
+      <div class="shared-lifetime">
+        {{template "lifetime" .}}
+        {{if .Note}}<span class="term-inline">{{.Note}}</span>{{end}}
+      </div>
+      {{end}}
+    </div>
     <ul class="card permissions">
-      {{range .Rows}}
-      <li class="permission-row{{if .Unverified}} blocked{{end}}">
-        <div>{{template "permission" .}}</div>
-        <div class="row-aside">
-          {{template "lifetime" .Lifetime}}
-          {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
+      {{range .Entries}}
+      {{if .Repo}}
+      {{$repo := .Repo}}
+      <li class="permission-row permission-group{{if $repo.Unverified}} blocked{{end}}">
+        <div class="repo-heading">
+          <div class="repo-title"><strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code></div>
+          {{if $repo.Unverified}}
+          <span class="term danger-text">Repository identity could not be verified.</span>
+          {{end}}
         </div>
+        <ul class="repo-actions">
+          {{range $repo.Actions}}
+          {{if eq (len .Items) 1}}
+          {{$item := index .Items 0}}
+          <li class="repo-action{{if not $.SharedLifetime}} has-aside{{end}}">
+            <div>
+              <span class="action-label">{{.Action}}{{if $item.IsBranch}} branch{{end}}</span>{{if $item.SubTarget}} <code class="subtarget"><bdi>{{$item.SubTarget}}</bdi></code>{{end}}{{if $item.Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+              {{if $item.EscapedTarget}}<span class="term">Escaped target <code>{{$item.EscapedTarget}}</code></span>{{end}}
+              {{if $item.DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
+              {{if $item.Extension}}<span class="term">Extends existing grant</span>{{end}}
+            </div>
+            {{if not $.SharedLifetime}}
+            <div class="row-aside">
+              {{template "lifetime" $item.Lifetime}}
+              {{if $item.Lifetime.Note}}<span class="term">{{$item.Lifetime.Note}}</span>{{end}}
+            </div>
+            {{end}}
+          </li>
+          {{else}}
+          <li class="repo-action-group">
+            <span class="action-label">{{.Action}}{{if .AllBranches}} branches{{end}}</span>
+            <ul class="repo-targets">
+              {{range .Items}}
+              <li class="repo-target{{if not $.SharedLifetime}} has-aside{{end}}">
+                <div>
+                  {{if .SubTarget}}<code class="subtarget"><bdi>{{.SubTarget}}</bdi></code>{{else}}<code class="subtarget"><bdi>{{$repo.Name}}</bdi></code>{{end}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+                  {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+                  {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
+                  {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
+                </div>
+                {{if not $.SharedLifetime}}
+                <div class="row-aside">
+                  {{template "lifetime" .Lifetime}}
+                  {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
+                </div>
+                {{end}}
+              </li>
+              {{end}}
+            </ul>
+          </li>
+          {{end}}
+          {{end}}
+        </ul>
       </li>
+      {{else}}
+      <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if not $.SharedLifetime}} has-aside{{end}}">
+        <div>{{template "permission" .Row}}</div>
+        {{if not $.SharedLifetime}}
+        <div class="row-aside">
+          {{template "lifetime" .Row.Lifetime}}
+          {{if .Row.Lifetime.Note}}<span class="term">{{.Row.Lifetime.Note}}</span>{{end}}
+        </div>
+        {{end}}
+      </li>
+      {{end}}
       {{end}}
     </ul>
   </section>
@@ -344,7 +401,7 @@ const approvePageHTML = `
         {{template "csrf" .}}
         <input type="hidden" name="approval_terms" value="{{.View.Terms}}">
         <input type="hidden" name="request_nonce" value="{{.View.RequestNonce}}">
-        <button class="button primary full" type="submit">Approve {{len .Rows}} permission{{if ne (len .Rows) 1}}s{{end}}</button>
+        <button class="button primary full" type="submit">Approve</button>
       </form>
       {{end}}
     </div>

@@ -357,7 +357,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", ownBranch, "Repository ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", ownBranch, "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -937,7 +937,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	okBytes, _ := io.ReadAll(respOk.Body)
 	respOk.Body.Close()
 	okHTML := string(okBytes)
-	if strings.Contains(okHTML, `class="permission-row blocked"`) || !strings.Contains(okHTML, ">Approve 1 permission</button>") {
+	if strings.Contains(okHTML, " blocked") || !strings.Contains(okHTML, ">Approve</button>") {
 		t.Errorf("allowed-only request unexpectedly marked disallowed:\n%s", okHTML)
 	}
 	reqOkCont, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+okReq.RequestID+"/continue",
@@ -2160,8 +2160,8 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 				{"acme/private", false},
 				{"Your account cannot review this request.", !tc.canApprove},
 				{"Acme/Private", tc.canApprove},
-				{"Repository ID 1729", tc.canApprove && tc.repoID > 0},
-				{`type="submit">Approve 1 permission</button>`, tc.canApprove && tc.repoID > 0},
+				{"Repository ID 1729", false},
+				{`type="submit">Approve</button>`, tc.canApprove && tc.repoID > 0},
 				{`type="submit">Decline</button>`, tc.canApprove},
 			} {
 				if strings.Contains(html, check.text) != check.want {

@@ -169,6 +169,7 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 type permissionRow struct {
 	EvidenceKind         string
 	CloudflareResource   string
+	HideVerifiedID       bool
 	Action               string
 	Target               string
 	EscapedTarget        string
@@ -187,6 +188,52 @@ type permissionRow struct {
 	Scope                []string
 	Extension            bool
 	Lifetime             lifetimeView
+}
+
+type repoActionItem struct {
+	SubTarget     string
+	IsBranch      bool
+	IsPR          bool
+	EscapedTarget string
+	Dangerous     bool
+	DefaultBranch bool
+	Extension     bool
+	Lifetime      lifetimeView
+}
+
+type repoActionGroup struct {
+	Permission  string
+	Action      string
+	AllBranches bool
+	Items       []repoActionItem
+}
+
+type repoPermissionGroup struct {
+	Name       string
+	Unverified bool
+	Actions    []repoActionGroup
+}
+
+type permissionEntry struct {
+	Repo *repoPermissionGroup
+	Row  *permissionRow
+}
+
+var repoPermissionActions = map[string]string{
+	"github:read":     "Read",
+	"github:write":    "Write",
+	"github:pr":       "Pull requests",
+	"github:comment":  "Comments",
+	"github:merge":    "Merge",
+	"github:ci-rerun": "Rerun workflows",
+	"github:issue":    "Issues",
+}
+
+func repoPermissionAction(permission, fallback string) string {
+	if action := repoPermissionActions[permission]; action != "" {
+		return action
+	}
+	return strings.TrimPrefix(fallback, "GitHub ")
 }
 
 var permissionActions = map[string]string{
@@ -257,12 +304,14 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 
 type approveViewData struct {
 	pageData
-	View        *credservice.ApprovePageView
-	Rows        []permissionRow
-	AllVerified bool
-	Notice      string
-	NoticeClass string
-	CanDecide   bool
+	View           *credservice.ApprovePageView
+	Rows           []permissionRow
+	Entries        []permissionEntry
+	SharedLifetime *lifetimeView
+	AllVerified    bool
+	Notice         string
+	NoticeClass    string
+	CanDecide      bool
 }
 
 func (h *Handler) approvalView(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string) (*credservice.ApprovePageView, bool) {
@@ -289,8 +338,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
 	}) || (view.State == credservice.RequestPending &&
-		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "" || identity.Fingerprint == "" ||
-			identity.KeyType == "" || identity.EnrolledAt.IsZero() || identity.CertificateExpires.IsZero())) {
+		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
 		return data, approvalDetailsMissing
 	}
 	for _, pv := range view.PairViews {
@@ -298,14 +346,96 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		if !ok {
 			return data, approvalTargetError
 		}
+		row.HideVerifiedID = true
 		row.Lifetime = grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)
 		row.Extension = pv.Extension
 		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
 		data.AllVerified = data.AllVerified && !row.Unverified
 		data.Rows = append(data.Rows, row)
 	}
+	data.Entries, data.SharedLifetime = buildPermissionEntries(view.PairViews, data.Rows)
 	data.CanDecide = view.State == credservice.RequestPending
 	return data, ""
+}
+
+func buildPermissionEntries(pairViews []credservice.ApprovePairView, rows []permissionRow) ([]permissionEntry, *lifetimeView) {
+	var sharedLifetime *lifetimeView
+	if len(rows) > 0 {
+		first := rows[0].Lifetime
+		same := true
+		for _, row := range rows[1:] {
+			if row.Lifetime != first {
+				same = false
+				break
+			}
+		}
+		if same {
+			sharedLifetime = &first
+		}
+	}
+
+	entries := make([]permissionEntry, 0, len(rows))
+	repoIndex := make(map[string]int)
+	for i, pv := range pairViews {
+		row := rows[i]
+		if !githubpolicy.IsPermission(pv.Pair.Permission) {
+			r := row
+			entries = append(entries, permissionEntry{Row: &r})
+			continue
+		}
+
+		key := strings.ToLower(pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo)
+		idx, ok := repoIndex[key]
+		if !ok {
+			name := pv.RepoFullName
+			if name == "" {
+				name = pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo
+			}
+			group := &repoPermissionGroup{Name: name, Unverified: row.Unverified}
+			entries = append(entries, permissionEntry{Repo: group})
+			idx = len(entries) - 1
+			repoIndex[key] = idx
+		}
+		group := entries[idx].Repo
+		group.Unverified = group.Unverified || row.Unverified
+
+		item := repoActionItem{
+			EscapedTarget: row.EscapedTarget,
+			Dangerous:     row.Dangerous,
+			DefaultBranch: row.DefaultBranch,
+			Extension:     row.Extension,
+			Lifetime:      row.Lifetime,
+		}
+		switch pv.Pair.Target.Kind {
+		case grants.TargetRepoBranch:
+			item.SubTarget = pv.Pair.Target.Branch
+			item.IsBranch = true
+		case grants.TargetRepoPR:
+			item.SubTarget = fmt.Sprintf("#%d", pv.Pair.Target.PR)
+			item.IsPR = true
+		}
+
+		actionIdx := -1
+		for j := range group.Actions {
+			if group.Actions[j].Permission == pv.Pair.Permission {
+				actionIdx = j
+				break
+			}
+		}
+		if actionIdx < 0 {
+			group.Actions = append(group.Actions, repoActionGroup{
+				Permission:  pv.Pair.Permission,
+				Action:      repoPermissionAction(pv.Pair.Permission, row.Action),
+				AllBranches: item.IsBranch,
+				Items:       []repoActionItem{item},
+			})
+		} else {
+			ag := &group.Actions[actionIdx]
+			ag.Items = append(ag.Items, item)
+			ag.AllBranches = ag.AllBranches && item.IsBranch
+		}
+	}
+	return entries, sharedLifetime
 }
 
 func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
