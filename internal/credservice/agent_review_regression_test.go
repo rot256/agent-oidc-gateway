@@ -65,34 +65,28 @@ func startBodyRead(t *testing.T, m *Manager, peer *http.Request, body string, re
 	return out
 }
 
-func TestAgentReleaseFencesAdmittedBodyRead(t *testing.T) {
-	for name, release := range map[string]string{
-		"pair": `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`,
-		"all":  `{"all":true}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
-				t.Error("superseded submission reached repository lookup")
-				return 123, nil
-			}))
-			peer, _ := enrollTestPeer(t, m)
-			resume := make(chan struct{})
-			out := startBodyRead(t, m, peer, autoRequestBody, resume)
-			releaseResult := control(m, t.Context(), peer, http.MethodPost, routeRelease, release)
-			close(resume)
-			controlResult[struct{}](t, releaseResult, http.StatusOK)
-			controlProblem(t, <-out, http.StatusConflict)
-			caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
-			if len(caps.LiveGrantTerms) != 0 {
-				t.Fatalf("pre-release body installed a grant: %+v", caps.LiveGrantTerms)
-			}
-		})
+func TestAgentRevokeFencesAdmittedBodyRead(t *testing.T) {
+	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		t.Error("superseded submission reached repository lookup")
+		return 123, nil
+	}))
+	peer, owner := enrollTestPeer(t, m)
+	resume := make(chan struct{})
+	out := startBodyRead(t, m, peer, autoRequestBody, resume)
+	if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
+		t.Fatalf("RevokeIdentity: %v", err)
+	}
+	close(resume)
+	controlProblem(t, <-out, http.StatusConflict)
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	if len(caps.LiveGrantTerms) != 0 {
+		t.Fatalf("pre-revoke body installed a grant: %+v", caps.LiveGrantTerms)
 	}
 }
 
 func TestAgentSubmissionLimitIncludesFencedBodies(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
-	peer, _ := enrollTestPeer(t, m)
+	peer, owner := enrollTestPeer(t, m)
 	resume := make(chan struct{})
 	var results []<-chan *httptest.ResponseRecorder
 	for range maxSubmissionsPerIdentity {
@@ -103,7 +97,9 @@ func TestAgentSubmissionLimitIncludesFencedBodies(t *testing.T) {
 	if p.Code != "limit_reached" {
 		t.Fatalf("submission cap: %+v", p)
 	}
-	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
+		t.Fatalf("RevokeIdentity: %v", err)
+	}
 	controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, autoRequestBody), http.StatusTooManyRequests)
 	close(resume)
 	for _, result := range results {

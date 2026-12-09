@@ -142,7 +142,6 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		if err := gwcompat.Check(ctx); err != nil {
 			return releaseResult{}, err
 		}
-		c.fenceRequestsLocked(owner)
 		return res, nil
 	}
 
@@ -154,7 +153,6 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := gwcompat.Check(ctx); err != nil {
 		return releaseResult{}, err
 	}
-	c.fenceRequestsLocked(owner)
 	releasedRepoIDs := make(map[pairSelector]int64)
 	for _, gid := range slices.Clone(s.grantOrder) {
 		g := s.grants[gid]
@@ -177,9 +175,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 			c.queueInfoLocked("grant_released", "principal_id", owner, "grant", gid, "client", s.client)
 		}
 	}
-	if in.All && len(s.pending) == 0 {
-		c.resetSlotLocked(s, "released_by_identity", now)
-	} else if c.pruneSessionLocked(s, now) && !in.All {
+	if c.pruneSessionLocked(s, now) && !in.All {
 		for _, gid := range s.grantOrder {
 			g := s.grants[gid]
 			if len(selectors) == 0 || slices.ContainsFunc(selectors, func(sel pairSelector) bool {

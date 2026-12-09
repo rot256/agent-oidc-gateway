@@ -770,23 +770,26 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 			}()
 			<-tokBody.entered
 
-			// Close the fence and prune the final grant without bumping identityResets.
 			if trigger == "selective release of final grant" {
 				rel := controlResult[releaseResult](t, control(m, t.Context(), p, http.MethodPost, routeRelease,
 					fmt.Sprintf(`{"grant_ids":[%q]}`, grantID)), http.StatusOK)
 				if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != grantID {
 					t.Fatalf("unexpected selective release result: %+v", rel)
 				}
+				// Selective release does not fence the unrelated in-flight tokenize;
+				// RevokeIdentity finds the live operation fence and revokes it.
+				if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
+					t.Fatalf("RevokeIdentity after selective release = %v, want nil", err)
+				}
 			} else {
 				if err := m.RevokeGrant(t.Context(), sid, grantID, concApprover, nil); err != nil {
 					t.Fatalf("RevokeGrant(final grant): %v", err)
 				}
-			}
-
-			// Owner clicks "End current access": principal now has no slot, bucket,
-			// or registered fence, so RevokeIdentity returns ErrGrantNotFound (UI success).
-			if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); !errors.Is(err, ErrGrantNotFound) {
-				t.Fatalf("RevokeIdentity after final grant ended = %v, want ErrGrantNotFound", err)
+				// Owner clicks "End current access": principal now has no slot, bucket,
+				// or registered fence, so RevokeIdentity returns ErrGrantNotFound (UI success).
+				if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); !errors.Is(err, ErrGrantNotFound) {
+					t.Fatalf("RevokeIdentity after final grant ended = %v, want ErrGrantNotFound", err)
+				}
 			}
 
 			// Release the earlier tokenize POST: its closed fence must reject the store.
