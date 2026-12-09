@@ -842,9 +842,11 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		statusParser = newReportStatusParser(parsedPush.Caps, len(parsedPush.Updates))
 		statusTap = statusParser
 	}
-	// Drain upstream stdout independently of writes to req.Channel so an agent
-	// that stops reading cannot prevent statusParser from observing report-status
-	// or withhold/falsify the audit entry.
+	// Buffer up to asyncRelayMaxQueuedBytes of upstream stdout so small
+	// report-status replies reach statusParser even if the agent stops reading;
+	// once the buffer fills, backpressure pauses upstream reads and delays
+	// readDone and the audit entry until the client reads again or the
+	// operation is cancelled.
 	stdoutRelay := startAsyncRelay(req.Channel, up.ch, statusTap)
 
 	<-stdoutRelay.readDone
@@ -886,9 +888,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 // asyncRelayMaxQueuedBytes caps the memory buffered between upstream reads and
 // a slow or stalled client writer before applying backpressure to upstream.
-// Small replies (such as report-status and hook banners) fit in the buffer so
-// a client that stops reading cannot delay audit logging, while large progress
-// or output streams pause upstream reads until the client catches up.
+// Small replies (such as report-status and hook banners) fit in the buffer,
+// while larger output pauses upstream reads — delaying readDone and the audit
+// entry — until the client reads again or the operation is cancelled.
 const asyncRelayMaxQueuedBytes = 256 << 10
 
 // asyncRelay decouples upstream reads from downstream writes up to
