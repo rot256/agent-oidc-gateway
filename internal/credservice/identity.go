@@ -513,6 +513,21 @@ func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bo
 	return c.pendingPastGraceLocked(rec.pending, now)
 }
 
+func (c *memoryCore) recordPendingLocked(rec *requestRecord) bool {
+	return rec.pending != nil && rec.pending.state == RequestPending
+}
+
+func (c *memoryCore) evictRecordsToCapLocked(l *list.List, limit int) {
+	for e := l.Front(); l.Len() > limit && e != nil; {
+		next := e.Next()
+		rec := e.Value.(*requestRecord)
+		if !c.recordPendingLocked(rec) {
+			c.removeRecordLocked(rec)
+		}
+		e = next
+	}
+}
+
 func (c *memoryCore) retainRecordLocked(rec *requestRecord) {
 	identity := c.recordsByIdentity[rec.principalID]
 	if identity == nil {
@@ -537,16 +552,10 @@ func (c *memoryCore) retainRecordLocked(rec *requestRecord) {
 	rec.recordEntry = c.records.PushBack(rec)
 	rec.identityEntry = identity.PushBack(rec)
 	rec.clientEntry = client.PushBack(rec)
-	if identity.Len() > maxTerminalPerIdentity {
-		c.removeRecordLocked(identity.Front().Value.(*requestRecord))
-	}
+	c.evictRecordsToCapLocked(identity, maxTerminalPerIdentity)
 	clientCap := max(maxTerminalPerIdentity, maxTerminalRequests/max(1, len(c.cfg.Clients)))
-	if client.Len() > clientCap {
-		c.removeRecordLocked(client.Front().Value.(*requestRecord))
-	}
-	if c.records.Len() > maxTerminalRequests {
-		c.removeRecordLocked(c.records.Front().Value.(*requestRecord))
-	}
+	c.evictRecordsToCapLocked(client, clientCap)
+	c.evictRecordsToCapLocked(&c.records, maxTerminalRequests)
 }
 
 func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
@@ -565,6 +574,9 @@ func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
 	if rec.recordEntry != nil {
 		c.records.Remove(rec.recordEntry)
 	}
+	rec.identityEntry = nil
+	rec.clientEntry = nil
+	rec.recordEntry = nil
 	delete(c.recordsByID, rec.id)
 }
 

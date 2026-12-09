@@ -232,13 +232,16 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return requestView{}, err
 	}
-	if rec = c.findRecordLocked(id, now); rec == nil || rec != orig {
-		return requestView{}, ErrRequestNotFound
+	if orig.pending != nil && orig.pending.state == RequestPending && !now.Before(orig.pending.expiresAt) {
+		c.expirePendingIfDueLocked(orig.pending, now)
+		if s := c.sessionsByID[orig.pending.sessionID]; s != nil {
+			c.pruneSessionLocked(s, now)
+		}
 	}
-	if s := c.active[owner]; s != nil && rec.pending != nil && rec.pending.state == RequestPending {
+	if s := c.active[owner]; s != nil && orig.pending != nil && orig.pending.state == RequestPending {
 		c.pruneSessionLocked(s, now)
 	}
-	return c.viewRecordLocked(rec), nil
+	return c.viewRecordLocked(orig), nil
 }
 
 func encodeCursor(rec *requestRecord) string {

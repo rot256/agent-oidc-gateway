@@ -1646,3 +1646,46 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingRecordNotEvictedAndWaiterSurvivesLaterAdds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		if pend.Status != RequestPending || pend.RequestID == "" {
+			t.Fatalf("pending add = %+v", pend)
+		}
+
+		waiter := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			waiter <- control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID+"?wait=60", "")
+		}()
+		synctest.Wait()
+
+		// Issue more than maxTerminalPerIdentity later auto/held adds while pend is pending.
+		for range maxTerminalPerIdentity + 4 {
+			auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			if auto.Status != RequestApproved {
+				t.Fatalf("auto add = %+v", auto)
+			}
+		}
+
+		// The pending record must still be retrievable by ID.
+		stillPending := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID, ""), http.StatusOK)
+		if stillPending.Status != RequestPending || stillPending.RequestID != pend.RequestID {
+			t.Fatalf("pending record after 132 adds = %+v, want pending %s", stillPending, pend.RequestID)
+		}
+
+		// Approving the pending unit wakes the waiter with 200 approved (never 404).
+		approveRequest(t, m, pend.RequestID)
+		waited := controlResult[requestView](t, <-waiter, http.StatusOK)
+		if waited.RequestID != pend.RequestID || waited.Status != RequestApproved ||
+			len(waited.Pairs) != 1 || waited.Pairs[0].Permission != "sign:commit" || waited.Pairs[0].GrantID == "" {
+			t.Fatalf("waiter after 132 adds + approve = %+v, want approved sign:commit with grant_id", waited)
+		}
+	})
+}

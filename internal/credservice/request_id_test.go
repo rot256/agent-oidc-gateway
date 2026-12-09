@@ -415,12 +415,12 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				m.core.recordsByID[reusedID] = recY
 				m.core.mu.Unlock()
 
-				p := controlProblem(t, <-waiter, http.StatusNotFound)
-				if p.Code != "request_not_found" {
-					t.Fatalf("waiter after ID reuse returned %+v, want request_not_found", p)
+				waited := controlResult[requestView](t, <-waiter, http.StatusOK)
+				if waited.RequestID != reusedID || waited.Status != RequestDeclined || len(waited.Pairs) != 1 || waited.Pairs[0].Permission != "sign:commit" {
+					t.Fatalf("waiter after ID reuse returned %+v, want original declined sign:commit request X", waited)
 				}
 				if sameIdentity {
-					// Confirm a fresh poll sees Y, proving the 404 came from pr != orig rather than a missing ID.
+					// Confirm a fresh poll sees Y, proving the waiter rendered its own held record X rather than Y.
 					got := controlResult[requestView](t, control(m, ctx, peerA, http.MethodGet, routeRequests+"/"+reusedID, ""), http.StatusOK)
 					if got.Status != RequestPending || len(got.Pairs) != 1 || got.Pairs[0].Permission != "github:read" {
 						t.Fatalf("fresh poll for reused ID = %+v, want pending replacement request Y", got)
