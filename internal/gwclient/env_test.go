@@ -112,6 +112,9 @@ func TestLoadEndpointConfig(t *testing.T) {
 		"http://user:s3cr3t-proxy-pass@bad host:8080",
 		"proxy.example:3128",
 		"socks5://user:s3cr3t-proxy-pass@127.0.0.1:1080",
+		"http://127.0.0.1:65536",
+		"http://127.0.0.1:0",
+		"http://user:s3cr3t-proxy-pass@127.0.0.1:65536",
 	} {
 		_, err := LoadEndpointConfig(makeMapGetenv(map[string]string{
 			EnvOrigin:     "https://gw.example.com",

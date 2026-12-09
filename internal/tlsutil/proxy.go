@@ -131,6 +131,12 @@ func parseAndLoadProxy(rawProxy, proxyCAFile string, proxyRootCAs *x509.CertPool
 		} else {
 			port = "80"
 		}
+	} else {
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || p == 0 {
+			return resolvedProxy{}, fmt.Errorf("tlsutil: invalid port: %w", ErrInvalidProxyURL)
+		}
+		port = strconv.FormatUint(p, 10)
 	}
 	rp := resolvedProxy{
 		scheme: scheme,

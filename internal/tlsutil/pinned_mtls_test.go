@@ -757,6 +757,10 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 		"socks5h://user:s3cr3tpass@127.0.0.1:1080",
 		"http://",
 		"https://",
+		"http://127.0.0.1:65536",
+		"http://127.0.0.1:0",
+		"https://[::1]:65536",
+		"http://user:s3cr3tpass@127.0.0.1:65536",
 	} {
 		dBad, err := NewProxyDialer(ProxyConfig{
 			HTTPSProxy: badProxy,

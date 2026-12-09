@@ -371,6 +371,17 @@ func TestCLIInitInvalidProxyGuidance(t *testing.T) {
 			forbid: []string{"could not reach gateway", "proxy-secret-canary", "socks5"},
 		},
 		{
+			name: "out_of_range_port",
+			env: map[string]string{
+				gwclient.EnvOrigin:      "https://gw.example.com",
+				gwclient.EnvServerCert:  pinFile,
+				gwclient.EnvClientToken: token,
+				"HTTPS_PROXY":           "http://127.0.0.1:65536",
+			},
+			want:   "gw init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
+			forbid: []string{"could not reach gateway", "65536"},
+		},
+		{
 			name: "missing_proxy_ca_file",
 			env: map[string]string{
 				gwclient.EnvOrigin:      "https://gw.example.com",
