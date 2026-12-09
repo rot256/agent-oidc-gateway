@@ -436,11 +436,11 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 			}
 			cfg, err := ParseStrict([]byte(raw))
 			if test.want == 0 {
-				if err == nil {
-					t.Fatal("invalid derived TTL accepted")
+				if !errors.Is(err, ErrInvalidDerivedTTL) {
+					t.Fatalf("derived TTL error = %v, want errors.Is(_, ErrInvalidDerivedTTL)", err)
 				}
-				if !strings.Contains(err.Error(), "idle timeout") {
-					t.Fatalf("derived TTL error %q does not mention idle timeout", err)
+				if diag := cfgval.Diagnostic(err, "fallback").Error(); diag == "fallback" || !strings.Contains(diag, "idle timeout") {
+					t.Fatalf("derived TTL diagnostic = %q, want typed idle timeout diagnostic", diag)
 				}
 			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
 				t.Fatalf("derived TTL differs from %v: %v", test.want, err)
