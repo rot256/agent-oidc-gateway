@@ -180,8 +180,8 @@ func printAddUsage(w io.Writer) {
 func printWaitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw wait")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Wait until the pending access request is decided, or report the outcome of")
-	fmt.Fprintln(w, "the most recent request if it was already decided.")
+	fmt.Fprintln(w, "Wait for the most recent access request if it is pending, or report its")
+	fmt.Fprintln(w, "outcome immediately if it was already decided.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, and 1 when canceled,")
 	fmt.Fprintln(w, "when no request exists, or on operational error.")
@@ -486,32 +486,23 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
-	reqs, err := sess.ListAllRequests(ctx)
+	page, err := sess.ListRequests(ctx, 1, "")
 	if err != nil {
 		printControlAPIError(opts.stderr, "gw wait", err, false)
 		return exitError
 	}
-
-	pendingID := ""
-	for _, r := range reqs {
-		if r.Status == gwclient.RequestStatePending {
-			pendingID = r.RequestID
-			break
-		}
+	if len(page.Requests) == 0 {
+		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
+		return exitError
 	}
-	var view gwclient.RequestView
-	if pendingID != "" {
+	view := page.Requests[0]
+	if view.Status == gwclient.RequestStatePending {
 		var waitErr error
-		view, waitErr = sess.WaitRequestStatus(ctx, pendingID, gwclient.MaxWaitPollSeconds)
+		view, waitErr = sess.WaitRequestStatus(ctx, view.RequestID, gwclient.MaxWaitPollSeconds)
 		if waitErr != nil {
 			printControlAPIError(opts.stderr, "gw wait", waitErr, false)
 			return exitError
 		}
-	} else if len(reqs) > 0 {
-		view = reqs[0]
-	} else {
-		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
-		return exitError
 	}
 	var outBuf bytes.Buffer
 	printRequestView(&outBuf, view, true)

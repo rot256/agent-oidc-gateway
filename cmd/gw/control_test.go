@@ -1038,8 +1038,8 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 		t.Fatalf("gw rm --all on broken stdout: code=%d stderr=%q", rCode, rErr)
 	}
 
-	// Auto-approved add on broken stdout -> exits 1 (NOT 0!) with committed note.
-	if aCode, aErr := runBrokenStdout("add", "github:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "request was committed on the gateway; run \"gw status\" to inspect") {
+	// Auto-approved add on broken stdout -> exits 1 (NOT 0!) with committed note carrying its request ID.
+	if aCode, aErr := runBrokenStdout("add", "github:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on the gateway; run \"gw status\" to inspect") || !strings.Contains(aErr, "(request ") {
 		t.Fatalf("auto gw add on broken stdout: code=%d stderr=%q", aCode, aErr)
 	}
 }
@@ -1924,6 +1924,94 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "gw: warning: enrollment expires in") {
 		t.Fatalf("expected <=3d enrollment expiry warning on control verb stderr, got %q", errOut)
+	}
+}
+
+func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "wait-seq")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "waitseq"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	// 1. Start a pending manual request.
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("manual add: code=%d out=%q err=%q", code, out, errOut)
+	}
+	pendID := extractField(t, out, "request_id: ")
+
+	// 2. Auto-only add while manual request is pending records its own approved entry;
+	// gw wait reports the auto-only add immediately (exit 0) without blocking on the older pending request.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:read=example/auto-repo")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
+		t.Fatalf("auto-only add while pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+	autoID := extractField(t, out, "request_id: ")
+	if autoID == pendID {
+		t.Fatalf("auto-only add reused pending request ID %q", pendID)
+	}
+
+	pollsBefore := cg.waitPolls.Load()
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "wait")
+	if code != exitOK || errOut != "" || cg.waitPolls.Load() != pollsBefore ||
+		!strings.Contains(out, "request_id: "+autoID) ||
+		!strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "new github:read example/auto-repo grant_id=gr_") {
+		t.Fatalf("gw wait after pending+auto-only: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
+	}
+	// The older manual request is still pending.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status", pendID)
+	if code != exitPending || errOut != "" || !strings.Contains(out, "status: pending") {
+		t.Fatalf("older manual request should still be pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. Held-only add while manual request is still pending also records its own approved entry;
+	// gw wait reports the held-only add immediately (exit 0).
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:read=example/auto-repo")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
+		t.Fatalf("held-only add while pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+	heldID := extractField(t, out, "request_id: ")
+	if heldID == pendID || heldID == autoID {
+		t.Fatalf("held-only add reused ID %q (pend=%q auto=%q)", heldID, pendID, autoID)
+	}
+
+	pollsBefore = cg.waitPolls.Load()
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "wait")
+	if code != exitOK || errOut != "" || cg.waitPolls.Load() != pollsBefore ||
+		!strings.Contains(out, "request_id: "+heldID) ||
+		!strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") {
+		t.Fatalf("gw wait after pending+held-only: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
+	}
+
+	// 4. A subsequent mixed add (held/auto + manual) appends the manual pair to the
+	// pending request, advances its sequence, and gw wait now blocks on that pending request.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "",
+		"add", "github:read=example/auto-repo", "github:write=example/manual-repo")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("mixed add while pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if gotID := extractField(t, out, "request_id: "); gotID != pendID {
+		t.Fatalf("mixed add request_id = %q, want existing pending %q", gotID, pendID)
+	}
+	cg.setOnFirstWait(func(polledID string) {
+		_ = cg.approvePendingRequest(polledID)
+	})
+	pollsBefore = cg.waitPolls.Load()
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "wait")
+	if code != exitOK || errOut != "" || cg.waitPolls.Load() <= pollsBefore ||
+		!strings.Contains(out, "request_id: "+pendID) ||
+		!strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "new sign:commit grant_id=gr_") ||
+		!strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
+		t.Fatalf("gw wait after mixed append: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
 	}
 }
 

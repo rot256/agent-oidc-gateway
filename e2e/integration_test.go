@@ -334,7 +334,7 @@ func TestIntegration(t *testing.T) {
 		} `json:"pairs"`
 	}
 	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusOK, &granted)
-	if granted.RequestID != "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
+	if granted.RequestID == "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
 		t.Fatalf("unexpected automatic grant: %+v", granted)
 	}
 	awsCreds := assertIntegrationAWS(t, f, ui, bootstrap, authenticated, stsCalls)

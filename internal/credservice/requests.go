@@ -756,13 +756,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			return nil, err
 		}
 		res.SessionID = s.id
-		if existing != nil {
-			res.Status, res.RequestID = RequestPending, existing.id
-			res.ApproveURL = c.approvalURLLocked(existing.id)
-			res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
-			res.Outcomes = append(nonPendingOutcomes(), c.pendingPairResultsLocked(s, existing, now)...)
-			return res, nil
-		}
 		reqID, err := c.allocateRequestIDLocked()
 		if err != nil {
 			return nil, err
@@ -772,6 +765,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			return nil, err
 		}
 		c.recordDecidedRequestLocked(req.Identity, s, reqID, reqNonce, specs, res.Outcomes, bindings, now)
+		res.RequestID = reqID
 		res.AlreadyGranted = true
 		return res, nil
 	}
@@ -825,7 +819,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		grantIDs[i] = gid
 	}
 	var reqID, reqNonce string
-	if existing == nil {
+	if existing == nil || len(manual) == 0 {
 		var err error
 		reqID, err = c.allocateRequestIDLocked()
 		if err != nil {
@@ -902,14 +896,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
 	}
 	if len(manual) == 0 {
-		if existing != nil {
-			res.Status, res.RequestID = RequestPending, existing.id
-			res.ApproveURL = c.approvalURLLocked(existing.id)
-			res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
-			res.Outcomes = append(nonPendingOutcomes(), c.pendingPairResultsLocked(s, existing, now)...)
-			return res, nil
-		}
 		c.recordDecidedRequestLocked(req.Identity, s, reqID, reqNonce, specs, res.Outcomes, bindings, now)
+		res.RequestID = reqID
 		res.GrantedImmediately = true
 		res.Pairs = res.AutoGrantedPairs
 		return res, nil
@@ -942,6 +930,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			}
 		}
 
+		c.requestSeq++
+		existing.seq = c.requestSeq
 		existing.pairs = nextPairs
 		existing.pairSpecs = mergedSpecs
 		existing.repoBindings = nextBindings

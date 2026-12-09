@@ -65,13 +65,11 @@ func sanitizeIssueCode(code string) string {
 
 func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 	fmt.Fprintf(w, "status: %s\n", gwclient.SanitizeDisplayText(string(res.Status)))
-	if res.Status == gwclient.RequestStatePending {
-		if res.RequestID != "" {
-			fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
-		}
-		if res.ApprovalURL != "" {
-			fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
-		}
+	if res.RequestID != "" {
+		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
+	}
+	if res.Status == gwclient.RequestStatePending && res.ApprovalURL != "" {
+		fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
 	}
 	for _, p := range res.Pairs {
 		fmt.Fprintln(w, formatPairOutcomeLine(p, res.Status))

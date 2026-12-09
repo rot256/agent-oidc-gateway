@@ -33,8 +33,8 @@ If `git`, `gh`, `ssh`, `aws`, or `hcloud` are installed as symlinks to `gw` earl
 ## Commands
 
 - `gw init [--name <slug>]` — enroll the workspace once (prints `<name>` and `agent/<name>/`). Never print, copy, or commit `.gw/`.
-- `gw add <pair>...` — add pairs to the pending request (or start one) and print the approval link. Calling `gw add` again while pending appends to the same request and prints the same link (the human must refresh an open page before approving). Processes sharing one enrollment share that single pending request. Once decided or cleared, the next `gw add` starts a new request with a new link. Exits `0` if approved with nothing pending, `10` when pending.
-- `gw wait` — wait until the pending request is decided, or report the most recent request's outcome if it was already decided (`0` approved, `11` declined, `12` expired, `1` canceled or none).
+- `gw add <pair>...` — grant auto-approved pairs immediately and add manual pairs to the single pending request (or start one), printing the approval link when manual approval is needed. Calling `gw add` again with manual pairs while pending appends to the same request and prints the same link (the human must refresh an open page before approving). Processes sharing one enrollment share that single pending request. Once decided or cleared, the next manual `gw add` starts a new request with a new link. Exits `0` if approved, `10` when pending.
+- `gw wait` — wait on the latest `gw add` if it is pending (including the manual pairs of a mixed add), or report its outcome immediately if it was already decided (`0` approved, `11` declined, `12` expired, `1` canceled or none).
 - `gw clear` — cancel the pending request without touching active grants.
 - `gw rm <pair>...` / `gw rm --all` — release matching grants or all grants without touching any pending request.
 - `gw status` / `gw caps` / `gw docs` — show live grants and requests, available targets, and reference topics.

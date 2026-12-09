@@ -410,27 +410,30 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 				peer, identity := enrollTestPeer(t, m)
 				ctx := t.Context()
 
-				var lastSub submission
+				var pendingID string
 				var staleView *ApprovePageView
 				for i, body := range bodies {
-					lastSub = controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
-					if i == 0 && len(bodies) > 1 && lastSub.Status == RequestPending {
+					sub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
+					if sub.Status == RequestPending {
+						pendingID = sub.RequestID
+					}
+					if i == 0 && len(bodies) > 1 && sub.Status == RequestPending {
 						var err error
-						staleView, err = m.ApprovePageView(ctx, lastSub.RequestID)
+						staleView, err = m.ApprovePageView(ctx, sub.RequestID)
 						if err != nil {
 							t.Fatalf("%s: initial ApprovePageView: %v", name, err)
 						}
 					}
 				}
-				if lastSub.Status != RequestPending || lastSub.RequestID == "" {
-					t.Fatalf("%s: final submission = %+v, want pending", name, lastSub)
+				if pendingID == "" {
+					t.Fatalf("%s: expected a pending request", name)
 				}
 				if staleView != nil {
-					if _, err := m.ApproveRequest(viewApproveCtx(ctx, staleView), lastSub.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+					if _, err := m.ApproveRequest(viewApproveCtx(ctx, staleView), pendingID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
 						t.Fatalf("%s: stale approval err = %v, want ErrApprovalTermsChanged", name, err)
 					}
 				}
-				view, err := m.ApprovePageView(ctx, lastSub.RequestID)
+				view, err := m.ApprovePageView(ctx, pendingID)
 				if err != nil {
 					t.Fatalf("%s: ApprovePageView: %v", name, err)
 				}
@@ -442,7 +445,7 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 				}
 				assertDangerousScope(t, name+" approve page", viewScope, "staging[env=dev]")
 
-				if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), lastSub.RequestID, concApprover, nil); err != nil {
+				if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), pendingID, concApprover, nil); err != nil {
 					t.Fatalf("%s: ApproveRequest: %v", name, err)
 				}
 				caps, err := m.Capabilities(ctx, identity)
@@ -799,23 +802,19 @@ func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 			t.Fatalf("batch 1 = %+v, want pending", b1)
 		}
 
-		// Adding auto-approved max=1 while max=5 is pending grants max=1 and keeps max=5 pending (now as extension).
+		// Adding auto-approved max=1 while max=5 is pending records its own approved
+		// entry with its own ID, grants max=1, and keeps max=5 pending (now as extension).
 		b2 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}]}`), http.StatusOK)
-		if b2.Status != RequestPending || b2.RequestID != b1.RequestID || b2.ApprovalURL != b1.ApprovalURL {
-			t.Fatalf("batch 2 = %+v, want pending %q with link %q", b2, b1.RequestID, b1.ApprovalURL)
+		if b2.Status != RequestApproved || b2.RequestID == "" || b2.RequestID == b1.RequestID || b2.ApprovalURL != "" {
+			t.Fatalf("batch 2 = %+v, want approved with own ID != %q and no link", b2, b1.RequestID)
 		}
-		var sawGranted, sawPendingExt bool
-		for _, p := range b2.Pairs {
-			if p.Permission == "token:raw" && p.GrantID != "" && p.Outcome == "new" && p.MaxRedemptions == 1 {
-				sawGranted = true
-			}
-			if p.Permission == "token:raw" && p.GrantID == "" && p.Outcome == "extension" && p.MaxRedemptions == 5 {
-				sawPendingExt = true
-			}
+		if len(b2.Pairs) != 1 || b2.Pairs[0].Permission != "token:raw" || b2.Pairs[0].GrantID == "" || b2.Pairs[0].Outcome != "new" || b2.Pairs[0].MaxRedemptions != 1 {
+			t.Fatalf("batch 2 outcomes = %+v, want single newly granted max=1", b2.Pairs)
 		}
-		if !sawGranted || !sawPendingExt {
-			t.Fatalf("batch 2 outcomes did not distinguish granted max=1 from pending max=5: %+v", b2.Pairs)
+		pendView := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+b1.RequestID, ""), http.StatusOK)
+		if pendView.Status != RequestPending || len(pendView.Pairs) != 1 || pendView.Pairs[0].Outcome != "extension" || pendView.Pairs[0].MaxRedemptions != 5 {
+			t.Fatalf("pending request view after auto add = %+v, want pending extension max=5", pendView)
 		}
 	})
 
@@ -882,7 +881,7 @@ func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 	})
 }
 
-func TestAddOnlyAutoOrHeldWhilePendingReturnsPendingAndLink(t *testing.T) {
+func TestAutoAndHeldOnlyAddsWhilePendingRecordOwnApprovedEntry(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
 	peer, identity := enrollTestPeer(t, m)
 	ctx := t.Context()
@@ -893,47 +892,60 @@ func TestAddOnlyAutoOrHeldWhilePendingReturnsPendingAndLink(t *testing.T) {
 		t.Fatalf("initial pending = %+v", pend)
 	}
 
-	// Adding only an auto-granted pair while a request is pending still reports pending + link,
-	// and lists the newly granted pair with its grant ID.
+	// Adding only an auto-granted pair while a request is pending records its own
+	// approved request with a new ID and higher sequence, leaving the pending request intact.
 	autoAdd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
-	if autoAdd.Status != RequestPending || autoAdd.RequestID != pend.RequestID || autoAdd.ApprovalURL != pend.ApprovalURL {
-		t.Fatalf("auto-only add while pending = %+v, want pending %q/%q", autoAdd, pend.RequestID, pend.ApprovalURL)
+	if autoAdd.Status != RequestApproved || autoAdd.RequestID == "" || autoAdd.RequestID == pend.RequestID || autoAdd.ApprovalURL != "" {
+		t.Fatalf("auto-only add while pending = %+v, want approved with own ID != %q and no link", autoAdd, pend.RequestID)
 	}
-	var autoGrantID string
-	var sawSignPending bool
-	for _, p := range autoAdd.Pairs {
-		if p.Permission == "github:read" && p.Target == concAutoRepo && p.GrantID != "" && p.Outcome == "new" {
-			autoGrantID = p.GrantID
-		}
-		if p.Permission == "sign:commit" && p.GrantID == "" {
-			sawSignPending = true
-		}
+	if len(autoAdd.Pairs) != 1 || autoAdd.Pairs[0].Permission != "github:read" || autoAdd.Pairs[0].Target != concAutoRepo || autoAdd.Pairs[0].GrantID == "" || autoAdd.Pairs[0].Outcome != "new" {
+		t.Fatalf("auto-only add outcomes = %+v, want single newly granted auto-repo", autoAdd.Pairs)
 	}
-	if autoGrantID == "" || !sawSignPending {
-		t.Fatalf("auto-only add outcomes = %+v, want granted auto-repo and pending sign:commit", autoAdd.Pairs)
-	}
+	autoGrantID := autoAdd.Pairs[0].GrantID
 	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err != nil {
 		t.Fatalf("auto-granted pair not usable: %v", err)
 	}
 
-	// Adding only an already-held pair while a request is pending also reports pending + link.
+	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+	if len(page.Requests) != 2 ||
+		page.Requests[0].RequestID != autoAdd.RequestID || page.Requests[0].Status != RequestApproved ||
+		page.Requests[1].RequestID != pend.RequestID || page.Requests[1].Status != RequestPending {
+		t.Fatalf("requests after auto-only add = %+v, want [%s approved, %s pending]", page.Requests, autoAdd.RequestID, pend.RequestID)
+	}
+
+	// Adding only an already-held pair while a request is pending also records its
+	// own approved request ordered newest by sequence.
 	heldAdd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
-	if heldAdd.Status != RequestPending || heldAdd.RequestID != pend.RequestID || heldAdd.ApprovalURL != pend.ApprovalURL {
-		t.Fatalf("held-only add while pending = %+v, want pending %q/%q", heldAdd, pend.RequestID, pend.ApprovalURL)
+	if heldAdd.Status != RequestApproved || heldAdd.RequestID == "" || heldAdd.RequestID == pend.RequestID || heldAdd.RequestID == autoAdd.RequestID || heldAdd.ApprovalURL != "" {
+		t.Fatalf("held-only add while pending = %+v, want approved with distinct ID and no link", heldAdd)
 	}
-	var sawHeld, sawPendingAgain bool
-	for _, p := range heldAdd.Pairs {
-		if p.Permission == "github:read" && p.Target == concAutoRepo && p.GrantID == autoGrantID && p.Outcome == "held" {
-			sawHeld = true
-		}
-		if p.Permission == "sign:commit" && p.GrantID == "" {
-			sawPendingAgain = true
-		}
+	if len(heldAdd.Pairs) != 1 || heldAdd.Pairs[0].Permission != "github:read" || heldAdd.Pairs[0].GrantID != autoGrantID || heldAdd.Pairs[0].Outcome != "held" {
+		t.Fatalf("held-only add outcomes = %+v, want single held auto-repo", heldAdd.Pairs)
 	}
-	if !sawHeld || !sawPendingAgain {
-		t.Fatalf("held-only add outcomes = %+v, want held auto-repo and pending sign:commit", heldAdd.Pairs)
+
+	page = controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+	if len(page.Requests) != 3 ||
+		page.Requests[0].RequestID != heldAdd.RequestID || page.Requests[0].Status != RequestApproved ||
+		page.Requests[1].RequestID != autoAdd.RequestID || page.Requests[1].Status != RequestApproved ||
+		page.Requests[2].RequestID != pend.RequestID || page.Requests[2].Status != RequestPending {
+		t.Fatalf("requests after held-only add = %+v, want [%s, %s, %s]", page.Requests, heldAdd.RequestID, autoAdd.RequestID, pend.RequestID)
+	}
+
+	// A subsequent manual add appends to the existing pending request and advances
+	// its sequence so it becomes newest again.
+	manualAppend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+	if manualAppend.Status != RequestPending || manualAppend.RequestID != pend.RequestID || manualAppend.ApprovalURL != pend.ApprovalURL {
+		t.Fatalf("manual append = %+v, want pending %q", manualAppend, pend.RequestID)
+	}
+	page = controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+	if len(page.Requests) != 3 ||
+		page.Requests[0].RequestID != pend.RequestID || page.Requests[0].Status != RequestPending || len(page.Requests[0].Pairs) != 2 ||
+		page.Requests[1].RequestID != heldAdd.RequestID ||
+		page.Requests[2].RequestID != autoAdd.RequestID {
+		t.Fatalf("requests after manual append = %+v, want [%s pending, %s, %s]", page.Requests, pend.RequestID, heldAdd.RequestID, autoAdd.RequestID)
 	}
 }
 
@@ -1055,16 +1067,16 @@ func TestAutoAndHeldOnlyAddsOrderByMonotonicSeqAfterClear(t *testing.T) {
 	mu.Unlock()
 	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
-	if auto.Status != RequestApproved || auto.RequestID != "" {
-		t.Fatalf("auto-only add = %+v, want approved without request_id", auto)
+	if auto.Status != RequestApproved || auto.RequestID == "" || auto.ApprovalURL != "" {
+		t.Fatalf("auto-only add = %+v, want approved with own request_id and no link", auto)
 	}
 
 	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
 	if len(page.Requests) != 2 {
 		t.Fatalf("requests = %+v, want 2", page.Requests)
 	}
-	if page.Requests[0].Status != RequestApproved || page.Requests[1].RequestID != pend.RequestID || page.Requests[1].Status != RequestCanceled {
-		t.Fatalf("ordering after wall-clock step backwards = %+v, want approved first then canceled %s", page.Requests, pend.RequestID)
+	if page.Requests[0].RequestID != auto.RequestID || page.Requests[0].Status != RequestApproved || page.Requests[1].RequestID != pend.RequestID || page.Requests[1].Status != RequestCanceled {
+		t.Fatalf("ordering after wall-clock step backwards = %+v, want approved %s first then canceled %s", page.Requests, auto.RequestID, pend.RequestID)
 	}
 
 	// 3. Held-only add also records an approved request ordered newest by monotonic sequence.
@@ -1073,12 +1085,12 @@ func TestAutoAndHeldOnlyAddsOrderByMonotonicSeqAfterClear(t *testing.T) {
 	mu.Unlock()
 	held := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
-	if held.Status != RequestApproved || len(held.Pairs) != 1 || held.Pairs[0].Outcome != "held" {
-		t.Fatalf("held-only add = %+v, want approved/held", held)
+	if held.Status != RequestApproved || held.RequestID == "" || held.RequestID == auto.RequestID || len(held.Pairs) != 1 || held.Pairs[0].Outcome != "held" {
+		t.Fatalf("held-only add = %+v, want approved/held with own request_id", held)
 	}
 	p1 := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
-	if len(p1.Requests) != 1 || p1.Requests[0].Status != RequestApproved || p1.Requests[0].Pairs[0].Outcome != "held" || p1.NextCursor == "" {
-		t.Fatalf("page 1 = %+v, want held approved request first", p1)
+	if len(p1.Requests) != 1 || p1.Requests[0].RequestID != held.RequestID || p1.Requests[0].Status != RequestApproved || p1.Requests[0].Pairs[0].Outcome != "held" || p1.NextCursor == "" {
+		t.Fatalf("page 1 = %+v, want held approved request %s first", p1, held.RequestID)
 	}
 	p2 := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1&cursor="+p1.NextCursor, ""), http.StatusOK)
 	if len(p2.Requests) != 1 || p2.Requests[0].RequestID != page.Requests[0].RequestID || p2.NextCursor == "" {

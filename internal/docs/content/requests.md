@@ -18,14 +18,27 @@ gw add token:raw=deploy-key --max-redemptions 2
 ```
 
 Each identity has at most one pending request at a time; processes sharing one
-enrollment share that pending request. Calling `gw add` creates a pending
-request when none is pending, or appends new pairs to the current pending
-request and prints the same approval link. An open approval page must refresh
-before approving when new pairs are added. Pairs matching an `approval_free`
-rule are granted immediately (exit 0); pairs needing human approval return the
-approval link and exit 10. Once the pending request is decided (approved,
-declined, expired, or cleared), the next `gw add` starts a new request with a
-new link.
+enrollment share that pending request. Every `gw add` records a request entry
+with its own `request_id` and sequence number:
+
+- **Auto-only or held-only adds** (every pair matches an `approval_free` rule
+  or is already held) grant or confirm access immediately, record their own
+  `approved` request entry with a new `request_id`, and exit 0—without touching
+  any older pending manual request.
+- **Manual-only adds** create the single pending request when none is pending,
+  or append new manual pairs to the current pending request, advance its
+  sequence number so it is the newest add, print the same `request_id` and
+  `approval_url`, and exit 10. An open approval page must refresh before
+  approving when new pairs are added.
+- **Mixed adds** (auto-approved or already-held pairs together with manual
+  pairs) grant the auto-approved pairs immediately (usable right away without
+  waiting), put only the manual pairs into the single pending request (creating
+  or appending to it and advancing its sequence number), return `pending` with
+  that pending request's `request_id`, `approval_url`, and outcomes for both
+  the immediate grants and the pending manual pairs, and exit 10.
+
+Once the pending request is decided (approved, declined, expired, or cleared),
+the next manual `gw add` starts a new request with a new link.
 
 Wait for the pending request with `gw wait`, cancel it without touching active
 grants with `gw clear`, check grants and requests with `gw status`, and release
@@ -73,10 +86,15 @@ with usage and a suggestion. Accepted pairs report `held` (an existing single
 grant already satisfies all requested terms without refreshing it), `new`, or
 `extension` (adds a grant with the new terms alongside the older grant).
 
-`gw wait` blocks until the pending request is decided—or, if nothing is pending,
-reports the outcome of the identity's most recent request—and exits 0 when
-approved, 11 when declined, 12 when expired, and 1 when canceled, when no
-request exists, or on operational error. `gw clear` cancels the pending request
+`gw wait` checks the identity's newest request by sequence. If the latest `gw add`
+is pending (including a mixed add, where `gw wait` waits on the pending manual
+pairs while the auto-approved pairs are already live), `gw wait` blocks until
+that pending request is decided. If the latest `gw add` is already decided—such
+as an auto-only or held-only add (even when an older manual request is still
+pending), or a manual request decided before `gw wait` ran—`gw wait` reports
+that newest request immediately. It exits 0 when approved, 11 when declined,
+12 when expired, and 1 when canceled, when no request exists, or on operational
+error. `gw clear` cancels the pending request
 while leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
 for that). `gw rm <pair>...` releases matching grants (use `--source-ip` to
 narrow an AWS pair release to one IP binding) while leaving broader grants
@@ -94,14 +112,20 @@ a single configured secret.
 ```
 
 GitHub pair results include `repo_full_name` and verified `repo_id` alongside
-the normalized target. Automatic grants appear immediately in `live_grants`
-from `GET /gw/v1/capabilities` and are not added to any pending request; when
-nothing is pending, an automatic or held-only submission still records an
-already-approved request so `gw wait` reports the most recent outcome. Pairs
-needing human review create a pending request—or append atomically to the
-identity's existing pending request, changing its approval terms digest while
+the normalized target. Every `POST /gw/v1/requests` returns its `request_id`
+and records an entry in request history ordered by monotonic sequence.
+Automatic grants appear immediately in `live_grants` from
+`GET /gw/v1/capabilities` and are never added to any pending request; an
+auto-only or held-only submission records its own already-approved entry and
+returns `status: "approved"` with its new `request_id` even when an older
+manual request is still pending. Pairs needing human review create a pending
+request—or append atomically to the identity's existing pending request,
+advancing its sequence number and changing its approval terms digest while
 keeping the same 8-character lowercase base32 `request_id` (`[a-z2-7]`) and
-`approval_url`.
+`approval_url`. A mixed submission returns `status: "pending"` with that
+pending request's `request_id` and `approval_url` plus outcomes for both the
+immediate grants and the pending manual pairs, and `gw wait` waits on that
+pending request.
 
 `GET /gw/v1/requests` lists the pending request and recent terminal requests
 newest first (pass `limit` 1–100 and `cursor` from `next_cursor`).

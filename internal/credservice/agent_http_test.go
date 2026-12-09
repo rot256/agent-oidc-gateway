@@ -334,7 +334,7 @@ func TestAgentCumulativeTermsAndRelease(t *testing.T) {
 		t.Helper()
 		res := controlResult[submission](t, control(m, ctx, firstPeer, http.MethodPost, routeRequests,
 			fmt.Sprintf(`{"pairs":[{"permission":"github:contents:write","target":%q}],"defaults":%s}`, target, options)), http.StatusOK)
-		if res.RequestID != "" || res.ApprovalURL != "" || res.Status != RequestApproved || len(res.Pairs) != 1 {
+		if res.RequestID == "" || res.ApprovalURL != "" || res.Status != RequestApproved || len(res.Pairs) != 1 {
 			t.Fatalf("unexpected submission: %+v", res)
 		}
 		return res.Pairs[0]
