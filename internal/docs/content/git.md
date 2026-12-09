@@ -33,7 +33,9 @@ settings (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
 `user.signingKey`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`,
 or `push.gpgSign`. Local commands that neither sign nor talk to a remote
 (`status`, `diff`, `log`, unsigned commits) never contact the gateway and work
-while it is locked or unreachable. Plain `git` never uses gateway credentials.
+while it is locked or unreachable. Plain `git` run outside `gw`'s environment
+never uses gateway credentials; a native `git` started inside `gw git` (for
+example by a hook or alias) inherits its routing environment.
 
 ## Signing with the gateway
 
