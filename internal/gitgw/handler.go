@@ -748,7 +748,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	// Empty push (e.g. git push when already up to date, or client closed cleanly).
-	if len(parsedPush.Updates) == 0 {
+	if parsedPush.UpdateCount() == 0 {
 		if len(parsedPush.RawBytes) > 0 {
 			_, _ = up.ch.Write(parsedPush.RawBytes)
 		}
@@ -782,9 +782,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	// 1. Stream-level policy checks (ref namespaces, valid names, own/foreign
 	// agent prefix, deletes, and tags).
-	branches, decisions, firstReason, allAllowed := evaluatePushUpdates(parsedPush.Updates, auth.BranchPrefix)
+	branches, decisions, firstReason, allAllowed := evaluatePushCommandList(parsedPush, auth.BranchPrefix)
 	if !allAllowed {
-		refusePush("rejected", firstReason, parsedPush.Updates, parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
+		refusePush("rejected", firstReason, parsedPush.Updates(), parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
 		return
 	}
 
@@ -792,19 +792,25 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
 		msg := "gateway: session ended"
-		refusePush("denied", "session_not_live", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "session_not_live", msg), msg, true)
+		updates := parsedPush.Updates()
+		refusePush("denied", "session_not_live", updates, parsedPush.Caps, denyAllUpdates(updates, "session_not_live", msg), msg, true)
 		return
 	}
 
 	pushAuth, authErr := h.auth.AuthorizeGitPush(ctx, req.SessionID, parsed.Owner, parsed.Repo, branches...)
-	if outcome, reason, authDecisions, msg, ok := gitPushAuthFailure(pushAuth, authErr, parsed.Owner, parsed.Repo, auth.RepoID, auth.BranchPrefix, parsedPush.Updates); !ok {
-		refusePush(outcome, reason, parsedPush.Updates, parsedPush.Caps, authDecisions, msg, true)
-		return
+	branches = nil
+	if authErr != nil || pushAuth == nil || pushAuth.RepoID != auth.RepoID || pushAuth.BranchPrefix != auth.BranchPrefix {
+		updates := parsedPush.Updates()
+		if outcome, reason, authDecisions, msg, ok := gitPushAuthFailure(pushAuth, authErr, parsed.Owner, parsed.Repo, auth.RepoID, auth.BranchPrefix, updates); !ok {
+			refusePush(outcome, reason, updates, parsedPush.Caps, authDecisions, msg, true)
+			return
+		}
 	}
 
 	if !h.configStillCurrent() {
 		msg := "gateway: Git configuration changed; retry"
-		refusePush("denied", "config_changed", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "config_changed", msg), msg, true)
+		updates := parsedPush.Updates()
+		refusePush("denied", "config_changed", updates, parsedPush.Caps, denyAllUpdates(updates, "config_changed", msg), msg, true)
 		return
 	}
 
@@ -812,7 +818,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	defer cancelPush()
 	if pushCtx.Err() != nil {
 		msg := "gateway: Git grant ended; retry"
-		refusePush("denied", "grant_ended", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "grant_ended", msg), msg, true)
+		updates := parsedPush.Updates()
+		refusePush("denied", "grant_ended", updates, parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
 		return
 	}
 
@@ -839,7 +846,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		statusTap    io.Writer
 	)
 	if parsedPush.Caps.supportsReportStatus() {
-		statusParser = newReportStatusParser(parsedPush.Caps, len(parsedPush.Updates))
+		statusParser = newReportStatusParser(parsedPush.Caps, parsedPush.UpdateCount())
 		statusTap = statusParser
 	}
 	// Buffer up to asyncRelayMaxQueuedBytes of upstream stdout so small
@@ -858,7 +865,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		s := statusParser.Summary()
 		statusSummary = &s
 	}
-	outcome := classifyPushOutcome(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush.Updates, statusSummary)
+	outcome := classifyPushOutcomeCommands(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush, statusSummary)
 
 	// Emit the audit entry as soon as the upstream outcome is known, before
 	// waiting for the agent to drain stdout/stderr or close the channel.
@@ -867,7 +874,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		SessionID:        req.SessionID,
 		GrantID:          pushAuth.GrantID,
 		Repo:             repoSlug,
-		Updates:          parsedPush.Updates,
+		Commands:         parsedPush,
 		Result:           outcome.Result,
 		Reason:           outcome.Reason,
 		ExitStatus:       int(exitCode),

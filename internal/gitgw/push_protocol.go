@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"strings"
 
@@ -77,17 +78,155 @@ func (c pushCapabilities) supportsReportStatus() bool {
 }
 
 type pushCommandList struct {
-	Shallow  []string
-	Updates  []RefUpdate
-	Caps     pushCapabilities
-	RawBytes []byte
+	Caps         pushCapabilities
+	RawBytes     []byte
+	shallowCount int
+	updateCount  int
+}
+
+func (p *pushCommandList) UpdateCount() int {
+	if p == nil {
+		return 0
+	}
+	return p.updateCount
+}
+
+func (p *pushCommandList) ShallowCount() int {
+	if p == nil {
+		return 0
+	}
+	return p.shallowCount
+}
+
+// ForEachUpdate lazily parses each ref update from p.RawBytes without copying
+// command strings. The slices passed to fn alias p.RawBytes.
+func (p *pushCommandList) ForEachUpdate(fn func(i int, oldOID, newOID, ref []byte) bool) {
+	if p == nil || p.updateCount == 0 {
+		return
+	}
+	buf := p.RawBytes
+	idx := 0
+	for len(buf) >= 4 {
+		pktLen, ok := parsePktLineLen(buf[:4])
+		if !ok || pktLen == 0 || pktLen < 4 || pktLen > len(buf) {
+			return
+		}
+		payload := buf[4:pktLen]
+		buf = buf[pktLen:]
+
+		line := bytes.TrimSuffix(payload, []byte{'\n'})
+		if bytes.HasPrefix(line, []byte("shallow ")) {
+			continue
+		}
+		cmdPart := line
+		if idx == 0 {
+			cmdPart, _, _ = bytes.Cut(line, []byte{0})
+		}
+		sp1 := bytes.IndexByte(cmdPart, ' ')
+		if sp1 < 0 {
+			return
+		}
+		rest := cmdPart[sp1+1:]
+		sp2 := bytes.IndexByte(rest, ' ')
+		if sp2 < 0 {
+			return
+		}
+		oldOID := cmdPart[:sp1]
+		newOID := rest[:sp2]
+		ref := rest[sp2+1:]
+		if !fn(idx, oldOID, newOID, ref) {
+			return
+		}
+		idx++
+	}
+}
+
+// ForEachShallow lazily parses each shallow OID from p.RawBytes without copying
+// strings. The slice passed to fn aliases p.RawBytes.
+func (p *pushCommandList) ForEachShallow(fn func(oid []byte) bool) {
+	if p == nil || p.shallowCount == 0 {
+		return
+	}
+	buf := p.RawBytes
+	for len(buf) >= 4 {
+		pktLen, ok := parsePktLineLen(buf[:4])
+		if !ok || pktLen == 0 || pktLen < 4 || pktLen > len(buf) {
+			return
+		}
+		payload := buf[4:pktLen]
+		buf = buf[pktLen:]
+
+		line := bytes.TrimSuffix(payload, []byte{'\n'})
+		rest, isShallow := bytes.CutPrefix(line, []byte("shallow "))
+		if !isShallow {
+			return
+		}
+		if !fn(rest) {
+			return
+		}
+	}
+}
+
+// Updates materializes the ref updates from p.RawBytes.
+func (p *pushCommandList) Updates() []RefUpdate {
+	if p == nil || p.updateCount == 0 {
+		return nil
+	}
+	out := make([]RefUpdate, 0, p.updateCount)
+	p.ForEachUpdate(func(_ int, oldOID, newOID, ref []byte) bool {
+		out = append(out, RefUpdate{
+			OldOID: string(oldOID),
+			NewOID: string(newOID),
+			Ref:    string(ref),
+		})
+		return true
+	})
+	return out
+}
+
+// Shallow materializes the shallow OIDs from p.RawBytes.
+func (p *pushCommandList) Shallow() []string {
+	if p == nil || p.shallowCount == 0 {
+		return nil
+	}
+	out := make([]string, 0, p.shallowCount)
+	p.ForEachShallow(func(oid []byte) bool {
+		out = append(out, string(oid))
+		return true
+	})
+	return out
+}
+
+func isHexOIDBytes(b []byte) bool {
+	if len(b) != 40 && len(b) != 64 {
+		return false
+	}
+	for _, c := range b {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isZeroOIDBytes(b []byte) bool {
+	if len(b) != 40 && len(b) != 64 {
+		return false
+	}
+	for _, c := range b {
+		if c != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 // parsePushCommands reads the client's receive-pack command section (optional
 // shallow lines, ref update lines with capabilities on the first line, flush)
 // and optional push-options section (when negotiated, up to its flush) from r.
 // It reads exact pkt-line byte counts without reading ahead into the packfile,
-// and captures the unmodified raw bytes for forwarding when policy allows.
+// and captures only the unmodified raw bytes so retained memory matches the
+// wire size while commands are parsed lazily from RawBytes.
 //
 // The command list and push options must be held in memory before deciding
 // whether to forward the push, so their combined size is capped at
@@ -103,19 +242,41 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 	if limit <= 0 {
 		limit = maxPushCommandBytes
 	}
+	type refSpan struct {
+		start uint32
+		end   uint32
+	}
 	var (
-		raw        bytes.Buffer
-		oidLen     int
-		shallow    []string
-		updates    []RefUpdate
-		caps       pushCapabilities
-		seenRefs   = make(map[string]struct{})
-		lenBuf     [4]byte
-		payloadBuf []byte
+		raw          []byte
+		oidLen       int
+		shallowCount int
+		updateCount  int
+		caps         pushCapabilities
+		hasher       maphash.Hash
+		seenRefs     = make(map[uint64]refSpan)
+		collisions   map[uint64][]refSpan
+		lenBuf       [4]byte
 	)
 
-	readPacket := func(allowInitialEOF bool) (payload []byte, isFlush bool, initialEOF bool, err error) {
-		rem := limit - raw.Len()
+	growRaw := func(need int) {
+		target := len(raw) + need
+		if cap(raw) >= target {
+			return
+		}
+		newCap := max(cap(raw)+cap(raw)/4, 256)
+		if newCap < target {
+			newCap = target
+		}
+		if newCap > limit {
+			newCap = limit
+		}
+		next := make([]byte, len(raw), newCap)
+		copy(next, raw)
+		raw = next
+	}
+
+	readPacket := func(allowInitialEOF bool) (payloadStart, payloadEnd int, isFlush, initialEOF bool, err error) {
+		rem := limit - len(raw)
 		if rem < 4 {
 			// Even a 4-byte flush cannot fit within limit. Probe at most rem+1
 			// bytes so truncated <=limit inputs still report malformed pkt-line
@@ -123,48 +284,50 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 			probe := lenBuf[:rem+1]
 			n, rerr := io.ReadFull(r, probe)
 			if rerr != nil {
-				if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && raw.Len() == 0 {
-					return nil, false, true, nil
+				if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && len(raw) == 0 {
+					return 0, 0, false, true, nil
 				}
-				return nil, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
+				return 0, 0, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
 			}
-			return nil, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
+			return 0, 0, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
 		}
 		n, rerr := io.ReadFull(r, lenBuf[:])
 		if rerr != nil {
-			if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && raw.Len() == 0 {
-				return nil, false, true, nil
+			if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && len(raw) == 0 {
+				return 0, 0, false, true, nil
 			}
-			return nil, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
+			return 0, 0, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
 		}
 		pktLen, ok := parsePktLineLen(lenBuf[:])
 		if !ok || pktLen == 3 || pktLen > maxPktLineLen {
-			return nil, false, false, fmt.Errorf("%w: invalid packet length %q", ErrPushMalformedPktLine, string(lenBuf[:]))
+			return 0, 0, false, false, fmt.Errorf("%w: invalid packet length %q", ErrPushMalformedPktLine, string(lenBuf[:]))
 		}
 		if pktLen == 1 || pktLen == 2 {
-			return nil, false, false, fmt.Errorf("%w: unexpected packet %04x", ErrPushUnsupportedSection, pktLen)
+			return 0, 0, false, false, fmt.Errorf("%w: unexpected packet %04x", ErrPushUnsupportedSection, pktLen)
 		}
 		if pktLen == 0 {
-			raw.Write(lenBuf[:])
-			return nil, true, false, nil
+			growRaw(4)
+			raw = append(raw, lenBuf[:]...)
+			return 0, 0, true, false, nil
 		}
-		if raw.Len()+pktLen > limit {
-			return nil, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
+		if len(raw)+pktLen > limit {
+			return 0, 0, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
 		}
-		if cap(payloadBuf) < pktLen-4 {
-			payloadBuf = make([]byte, pktLen-4)
+		growRaw(pktLen)
+		pktStart := len(raw)
+		raw = append(raw, lenBuf[:]...)
+		payloadStart = len(raw)
+		payloadEnd = pktStart + pktLen
+		raw = raw[:payloadEnd]
+		if _, perr := io.ReadFull(r, raw[payloadStart:payloadEnd]); perr != nil {
+			raw = raw[:pktStart]
+			return 0, 0, false, false, fmt.Errorf("%w: truncated packet payload", ErrPushMalformedPktLine)
 		}
-		payload = payloadBuf[:pktLen-4]
-		if _, perr := io.ReadFull(r, payload); perr != nil {
-			return nil, false, false, fmt.Errorf("%w: truncated packet payload", ErrPushMalformedPktLine)
-		}
-		raw.Write(lenBuf[:])
-		raw.Write(payload)
-		return payload, false, false, nil
+		return payloadStart, payloadEnd, false, false, nil
 	}
 
 	for {
-		payload, isFlush, initialEOF, err := readPacket(true)
+		payloadStart, payloadEnd, isFlush, initialEOF, err := readPacket(true)
 		if err != nil {
 			return nil, err
 		}
@@ -175,6 +338,7 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 			break
 		}
 
+		payload := raw[payloadStart:payloadEnd]
 		line := bytes.TrimSuffix(payload, []byte{'\n'})
 		if len(line) == 0 {
 			return nil, fmt.Errorf("%w: empty command packet", ErrPushMalformedCommand)
@@ -187,24 +351,23 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 		}
 
 		if rest, isShallow := bytes.CutPrefix(line, []byte("shallow ")); isShallow {
-			if len(updates) > 0 {
+			if updateCount > 0 {
 				return nil, fmt.Errorf("%w: shallow line after ref update", ErrPushUnsupportedSection)
 			}
-			oid := string(rest)
-			if !isHexOID(oid) {
+			if !isHexOIDBytes(rest) {
 				return nil, fmt.Errorf("%w: invalid shallow object ID", ErrPushMalformedCommand)
 			}
 			if oidLen == 0 {
-				oidLen = len(oid)
-			} else if len(oid) != oidLen {
+				oidLen = len(rest)
+			} else if len(rest) != oidLen {
 				return nil, fmt.Errorf("%w: mixed object ID lengths", ErrPushMalformedCommand)
 			}
-			shallow = append(shallow, oid)
+			shallowCount++
 			continue
 		}
 
 		var cmdPart []byte
-		if len(updates) == 0 {
+		if updateCount == 0 {
 			var capsPart []byte
 			var hasNul bool
 			cmdPart, capsPart, hasNul = bytes.Cut(line, []byte{0})
@@ -225,15 +388,28 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 			cmdPart = line
 		}
 
-		fields := strings.Split(string(cmdPart), " ")
-		if len(fields) == 0 || !isHexOID(fields[0]) {
-			return nil, fmt.Errorf("%w: unrecognized command line", ErrPushUnsupportedSection)
-		}
-		if len(fields) != 3 {
+		sp1 := bytes.IndexByte(cmdPart, ' ')
+		if sp1 < 0 {
+			if !isHexOIDBytes(cmdPart) {
+				return nil, fmt.Errorf("%w: unrecognized command line", ErrPushUnsupportedSection)
+			}
 			return nil, fmt.Errorf("%w: expected old-oid new-oid ref", ErrPushMalformedCommand)
 		}
-		oldOID, newOID, ref := fields[0], fields[1], fields[2]
-		if !isHexOID(newOID) || len(oldOID) != len(newOID) {
+		oldOID := cmdPart[:sp1]
+		if !isHexOIDBytes(oldOID) {
+			return nil, fmt.Errorf("%w: unrecognized command line", ErrPushUnsupportedSection)
+		}
+		rest := cmdPart[sp1+1:]
+		sp2 := bytes.IndexByte(rest, ' ')
+		if sp2 < 0 {
+			return nil, fmt.Errorf("%w: expected old-oid new-oid ref", ErrPushMalformedCommand)
+		}
+		newOID := rest[:sp2]
+		ref := rest[sp2+1:]
+		if bytes.IndexByte(ref, ' ') >= 0 {
+			return nil, fmt.Errorf("%w: expected old-oid new-oid ref", ErrPushMalformedCommand)
+		}
+		if !isHexOIDBytes(newOID) || len(oldOID) != len(newOID) {
 			return nil, fmt.Errorf("%w: invalid object ID in ref update", ErrPushMalformedCommand)
 		}
 		if oidLen == 0 {
@@ -241,32 +417,46 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 		} else if len(oldOID) != oidLen {
 			return nil, fmt.Errorf("%w: mixed object ID lengths", ErrPushMalformedCommand)
 		}
-		if ref == "" {
+		if len(ref) == 0 {
 			return nil, fmt.Errorf("%w: empty ref name", ErrPushMalformedCommand)
 		}
-		if _, dup := seenRefs[ref]; dup {
-			return nil, fmt.Errorf("%w: %q", ErrPushDuplicateRef, ref)
+
+		refStart := uint32(payloadStart + sp1 + 1 + sp2 + 1)
+		refEnd := refStart + uint32(len(ref))
+		hasher.Reset()
+		_, _ = hasher.Write(ref)
+		h := hasher.Sum64()
+		if existing, found := seenRefs[h]; found {
+			if bytes.Equal(raw[existing.start:existing.end], ref) {
+				return nil, fmt.Errorf("%w: %q", ErrPushDuplicateRef, string(ref))
+			}
+			for _, extra := range collisions[h] {
+				if bytes.Equal(raw[extra.start:extra.end], ref) {
+					return nil, fmt.Errorf("%w: %q", ErrPushDuplicateRef, string(ref))
+				}
+			}
+			if collisions == nil {
+				collisions = make(map[uint64][]refSpan)
+			}
+			collisions[h] = append(collisions[h], refSpan{start: refStart, end: refEnd})
+		} else {
+			seenRefs[h] = refSpan{start: refStart, end: refEnd}
 		}
-		seenRefs[ref] = struct{}{}
-		updates = append(updates, RefUpdate{
-			OldOID: oldOID,
-			NewOID: newOID,
-			Ref:    ref,
-		})
+		updateCount++
 	}
 
 	// Validate push-options framing and NUL-byte rules without allocating
 	// per-option strings; raw bytes are already buffered in raw for forwarding.
-	if caps.PushOptions && len(updates) > 0 {
+	if caps.PushOptions && updateCount > 0 {
 		for {
-			payload, isFlush, _, err := readPacket(false)
+			payloadStart, payloadEnd, isFlush, _, err := readPacket(false)
 			if err != nil {
 				return nil, err
 			}
 			if isFlush {
 				break
 			}
-			opt := bytes.TrimSuffix(payload, []byte{'\n'})
+			opt := bytes.TrimSuffix(raw[payloadStart:payloadEnd], []byte{'\n'})
 			if bytes.IndexByte(opt, 0) >= 0 {
 				return nil, fmt.Errorf("%w: NUL byte in push option", ErrPushMalformedCommand)
 			}
@@ -274,10 +464,10 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 	}
 
 	return &pushCommandList{
-		Shallow:  shallow,
-		Updates:  updates,
-		Caps:     caps,
-		RawBytes: raw.Bytes(),
+		Caps:         caps,
+		RawBytes:     raw,
+		shallowCount: shallowCount,
+		updateCount:  updateCount,
 	}, nil
 }
 
@@ -344,6 +534,82 @@ type pushRefDecision struct {
 	Allowed bool
 	Reason  string
 	Message string
+}
+
+// evaluatePushCommandList checks each ref update lazily from cmds.RawBytes
+// without materializing a full []RefUpdate copy on the allowed path.
+func evaluatePushCommandList(cmds *pushCommandList, branchPrefix agentpki.BranchPrefix) (branches []string, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+	allAllowed = true
+	deny := func(i int, ref, reason, msg string) {
+		if decisions == nil {
+			decisions = make([]pushRefDecision, cmds.UpdateCount())
+			cmds.ForEachUpdate(func(j int, _, _, prevRef []byte) bool {
+				if j >= i {
+					return false
+				}
+				decisions[j] = pushRefDecision{Ref: string(prevRef), Allowed: true}
+				return true
+			})
+		}
+		decisions[i] = pushRefDecision{
+			Ref:     ref,
+			Allowed: false,
+			Reason:  reason,
+			Message: msg,
+		}
+		if allAllowed {
+			firstReason = reason
+			allAllowed = false
+		}
+	}
+
+	cmds.ForEachUpdate(func(i int, oldOID, newOID, refBytes []byte) bool {
+		ref := string(refBytes)
+		switch {
+		case bytes.HasPrefix(refBytes, []byte("refs/heads/")):
+			branch, err := ValidateBranchRef(ref)
+			if err != nil {
+				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
+				return true
+			}
+			if branchPrefix.OwnsBranch(branch) {
+				if err := ValidateAgentBranchRef(branchPrefix, ref); err != nil {
+					deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
+					return true
+				}
+			} else if branchPrefix.IsForeignAgentBranch(branch) {
+				deny(i, ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", ref, branchPrefix.RefsPrefix()))
+				return true
+			}
+			if isZeroOIDBytes(newOID) {
+				deny(i, ref, "delete_denied", "gateway: branch deletion is not allowed")
+				return true
+			}
+			if decisions != nil {
+				decisions[i] = pushRefDecision{Ref: ref, Allowed: true}
+			}
+			branches = append(branches, branch)
+
+		case bytes.HasPrefix(refBytes, []byte("refs/tags/")):
+			if _, err := ValidateTagRef(ref); err != nil {
+				deny(i, ref, "disallowed_ref", "gateway: "+err.Error())
+				return true
+			}
+			if isZeroOIDBytes(newOID) {
+				deny(i, ref, "delete_denied", "gateway: tag deletion is not allowed")
+			} else if !isZeroOIDBytes(oldOID) {
+				deny(i, ref, "tag_update_denied", "gateway: updating existing tags is not allowed")
+			} else {
+				deny(i, ref, "tag_denied", "gateway: pushing tags is not allowed")
+			}
+
+		default:
+			deny(i, ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", ref))
+		}
+		return true
+	})
+
+	return branches, decisions, firstReason, allAllowed
 }
 
 // evaluatePushUpdates checks each ref update using only fields present in the

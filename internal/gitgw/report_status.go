@@ -50,6 +50,22 @@ func formatLoggedRefUpdate(u RefUpdate) string {
 	return formatLoggedRef(u.Ref) + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
 }
 
+func formatLoggedRefUpdateBytes(oldOID, newOID, ref []byte) string {
+	return formatLoggedRef(string(ref)) + ":" + shortOID(string(oldOID)) + "->" + shortOID(string(newOID))
+}
+
+func formatLoggedPushCommandList(cmds *pushCommandList) []string {
+	if cmds == nil || cmds.UpdateCount() == 0 {
+		return nil
+	}
+	out := make([]string, 0, cmds.UpdateCount())
+	cmds.ForEachUpdate(func(_ int, oldOID, newOID, ref []byte) bool {
+		out = append(out, formatLoggedRefUpdateBytes(oldOID, newOID, ref))
+		return true
+	})
+	return out
+}
+
 func formatLoggedRefUpdates(updates []RefUpdate) []string {
 	if len(updates) == 0 {
 		return nil
@@ -102,6 +118,7 @@ type pushAuditEntry struct {
 	SessionID        string
 	GrantID          string
 	Repo             string
+	Commands         *pushCommandList
 	Updates          []RefUpdate
 	Decisions        []pushRefDecision
 	Result           string
@@ -114,7 +131,14 @@ type pushAuditEntry struct {
 }
 
 func (h *Handler) logPushAudit(entry pushAuditEntry) {
-	refs := formatLoggedRefUpdates(entry.Updates)
+	var refs []string
+	refCount := len(entry.Updates)
+	if entry.Commands != nil {
+		refs = formatLoggedPushCommandList(entry.Commands)
+		refCount = entry.Commands.UpdateCount()
+	} else {
+		refs = formatLoggedRefUpdates(entry.Updates)
+	}
 	refused := formatLoggedRefusedRefs(entry.Decisions)
 	refStatuses := entry.RefStatus
 
@@ -137,8 +161,8 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 			"chunks", totalChunks,
 		)
 	}
-	if len(entry.Updates) > 0 {
-		fields = append(fields, "ref_count", len(entry.Updates))
+	if refCount > 0 {
+		fields = append(fields, "ref_count", refCount)
 	}
 	if chunkRefs := auditChunkSlice(refs, 0); len(chunkRefs) > 0 {
 		fields = append(fields, "refs", chunkRefs)
@@ -517,6 +541,33 @@ func classifyPushOutcome(
 	updates []RefUpdate,
 	status *reportStatusSummary,
 ) pushAuditOutcome {
+	return classifyPushOutcomeIter(grantEnded, exitCode, func(fn func(ref []byte)) {
+		for _, u := range updates {
+			fn([]byte(u.Ref))
+		}
+	}, status)
+}
+
+func classifyPushOutcomeCommands(
+	grantEnded bool,
+	exitCode uint32,
+	cmds *pushCommandList,
+	status *reportStatusSummary,
+) pushAuditOutcome {
+	return classifyPushOutcomeIter(grantEnded, exitCode, func(fn func(ref []byte)) {
+		cmds.ForEachUpdate(func(_ int, _, _, ref []byte) bool {
+			fn(ref)
+			return true
+		})
+	}, status)
+}
+
+func classifyPushOutcomeIter(
+	grantEnded bool,
+	exitCode uint32,
+	forEachRef func(fn func(ref []byte)),
+	status *reportStatusSummary,
+) pushAuditOutcome {
 	var out pushAuditOutcome
 
 	if status != nil {
@@ -564,11 +615,11 @@ func classifyPushOutcome(
 		}
 
 		anyMissing := false
-		if status.UnpackOK {
-			for _, u := range updates {
-				if ok, found := seen[u.Ref]; !found {
+		if status.UnpackOK && forEachRef != nil {
+			forEachRef(func(ref []byte) {
+				if ok, found := seen[string(ref)]; !found {
 					anyMissing = true
-					entry := "missing " + formatLoggedRef(u.Ref)
+					entry := "missing " + formatLoggedRef(string(ref))
 					nonOKEntries = append(nonOKEntries, entry)
 					if len(inOrder) < maxLoggedRefs {
 						inOrder = append(inOrder, entry)
@@ -576,7 +627,7 @@ func classifyPushOutcome(
 				} else if !ok {
 					anyNG = true
 				}
-			}
+			})
 		}
 
 		out.RefStatusOKCount = okCount

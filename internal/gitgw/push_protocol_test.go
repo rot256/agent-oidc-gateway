@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -34,11 +35,12 @@ func TestParsePushCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parsePushCommands: %v", err)
 		}
-		if len(got.Updates) != 1 {
-			t.Fatalf("updates = %d, want 1", len(got.Updates))
+		updates := got.Updates()
+		if len(updates) != 1 {
+			t.Fatalf("updates = %d, want 1", len(updates))
 		}
-		if got.Updates[0] != (RefUpdate{OldOID: zero40, NewOID: oidA, Ref: "refs/heads/agent/alice-00000000/feat"}) {
-			t.Fatalf("update = %+v", got.Updates[0])
+		if updates[0] != (RefUpdate{OldOID: zero40, NewOID: oidA, Ref: "refs/heads/agent/alice-00000000/feat"}) {
+			t.Fatalf("update = %+v", updates[0])
 		}
 		if !got.Caps.ReportStatus || !got.Caps.SideBand64k || !got.Caps.Atomic || got.Caps.PushOptions {
 			t.Fatalf("caps = %+v", got.Caps)
@@ -67,11 +69,12 @@ func TestParsePushCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parsePushCommands: %v", err)
 		}
-		if len(got.Shallow) != 1 || got.Shallow[0] != oidC {
-			t.Fatalf("shallow = %v, want [%s]", got.Shallow, oidC)
+		shallow := got.Shallow()
+		if len(shallow) != 1 || shallow[0] != oidC {
+			t.Fatalf("shallow = %v, want [%s]", shallow, oidC)
 		}
-		if len(got.Updates) != 2 {
-			t.Fatalf("updates = %d, want 2", len(got.Updates))
+		if got.UpdateCount() != 2 || len(got.Updates()) != 2 {
+			t.Fatalf("updates = %d, want 2", got.UpdateCount())
 		}
 		if !got.Caps.ReportStatusV2 || !got.Caps.PushOptions {
 			t.Fatalf("caps = %+v", got.Caps)
@@ -124,16 +127,16 @@ func TestParsePushCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("empty flush: %v", err)
 		}
-		if len(got.Updates) != 0 || string(got.RawBytes) != "0000" {
-			t.Fatalf("empty flush got updates=%v raw=%q", got.Updates, got.RawBytes)
+		if got.UpdateCount() != 0 || string(got.RawBytes) != "0000" {
+			t.Fatalf("empty flush got updates=%v raw=%q", got.Updates(), got.RawBytes)
 		}
 
 		gotEOF, err := parsePushCommands(bytes.NewReader(nil))
 		if err != nil {
 			t.Fatalf("initial EOF: %v", err)
 		}
-		if len(gotEOF.Updates) != 0 || len(gotEOF.RawBytes) != 0 {
-			t.Fatalf("initial EOF got updates=%v raw=%q", gotEOF.Updates, gotEOF.RawBytes)
+		if gotEOF.UpdateCount() != 0 || len(gotEOF.RawBytes) != 0 {
+			t.Fatalf("initial EOF got updates=%v raw=%q", gotEOF.Updates(), gotEOF.RawBytes)
 		}
 	})
 
@@ -143,8 +146,9 @@ func TestParsePushCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sha256 delete: %v", err)
 		}
-		if len(got.Updates) != 1 || !IsZeroOID(got.Updates[0].NewOID) {
-			t.Fatalf("updates = %+v", got.Updates)
+		updates := got.Updates()
+		if len(updates) != 1 || !IsZeroOID(updates[0].NewOID) {
+			t.Fatalf("updates = %+v", updates)
 		}
 	})
 
@@ -159,8 +163,8 @@ func TestParsePushCommands(t *testing.T) {
 			if err != nil {
 				t.Fatalf("total=%d: unexpected error: %v", total, err)
 			}
-			if len(got.Updates) != 1 || !got.Caps.ReportStatus {
-				t.Fatalf("total=%d: updates=%+v caps=%+v", total, got.Updates, got.Caps)
+			if got.UpdateCount() != 1 || !got.Caps.ReportStatus {
+				t.Fatalf("total=%d: updates=%+v caps=%+v", total, got.Updates(), got.Caps)
 			}
 		}
 
@@ -193,8 +197,8 @@ func TestParsePushCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parsePushCommands(>1000 refs, >1 MiB): %v", err)
 		}
-		if len(got.Updates) != refCount {
-			t.Fatalf("updates = %d, want %d", len(got.Updates), refCount)
+		if got.UpdateCount() != refCount {
+			t.Fatalf("updates = %d, want %d", got.UpdateCount(), refCount)
 		}
 		if len(got.RawBytes) != hdr.Len() {
 			t.Fatalf("raw bytes = %d, want %d", len(got.RawBytes), hdr.Len())
@@ -338,9 +342,10 @@ func FuzzParsePushCommands(f *testing.F) {
 		if !bytes.Equal(append(append([]byte(nil), res.RawBytes...), rem...), data) {
 			t.Fatalf("RawBytes + remaining != input")
 		}
-		seen := make(map[string]struct{}, len(res.Updates))
+		updates := res.Updates()
+		seen := make(map[string]struct{}, len(updates))
 		oidLen := 0
-		for _, s := range res.Shallow {
+		for _, s := range res.Shallow() {
 			if !isHexOID(s) {
 				t.Fatalf("invalid shallow oid %q", s)
 			}
@@ -350,7 +355,7 @@ func FuzzParsePushCommands(f *testing.F) {
 				t.Fatalf("mixed shallow oid len")
 			}
 		}
-		for _, u := range res.Updates {
+		for _, u := range updates {
 			if !isHexOID(u.OldOID) || !isHexOID(u.NewOID) || len(u.OldOID) != len(u.NewOID) || u.Ref == "" {
 				t.Fatalf("invalid update %+v", u)
 			}
@@ -864,4 +869,115 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 			t.Fatalf("parsePushCommandsWithLimit allocated %.0f times for %d push options, expected O(1) allocs", allocs, numOpts)
 		}
 	})
+}
+
+type streamingPushCommandReader struct {
+	totalRefs int
+	idx       int
+	oldOID    string
+	newOID    string
+	pad       string
+	cur       []byte
+	done      bool
+}
+
+func (r *streamingPushCommandReader) Read(p []byte) (int, error) {
+	if len(r.cur) == 0 {
+		if r.done {
+			return 0, io.EOF
+		}
+		if r.idx >= r.totalRefs {
+			r.cur = []byte("0000")
+			r.done = true
+		} else {
+			caps := ""
+			if r.idx == 0 {
+				caps = "\x00report-status"
+			}
+			line := fmt.Sprintf("%s %s refs/heads/agent/alice-00000000/%s-%06d%s\n", r.oldOID, r.newOID, r.pad, r.idx, caps)
+			r.cur = []byte(fmt.Sprintf("%04x%s", len(line)+4, line))
+			r.idx++
+		}
+	}
+	n := copy(p, r.cur)
+	r.cur = r.cur[n:]
+	return n, nil
+}
+
+// TestPushCommandListRetainedMemory verifies that parsing a ~40 MiB receive-pack
+// command list retains only the raw wire buffer (approx 1x wire bytes), rather
+// than keeping both RawBytes and per-command string copies in RefUpdate.
+func TestPushCommandListRetainedMemory(t *testing.T) {
+	const (
+		refCount = 80000
+		padLen   = 380 // ~510 bytes/line => ~40 MiB total wire size
+	)
+	src := &streamingPushCommandReader{
+		totalRefs: refCount,
+		oldOID:    strings.Repeat("0", 40),
+		newOID:    strings.Repeat("a", 40),
+		pad:       strings.Repeat("x", padLen),
+	}
+
+	runtime.GC()
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	got, err := parsePushCommandsWithLimit(src, maxPushCommandBytes)
+	if err != nil {
+		t.Fatalf("parsePushCommandsWithLimit(~40 MiB): %v", err)
+	}
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+
+	wireBytes := len(got.RawBytes)
+	if wireBytes < 38<<20 || wireBytes > 45<<20 {
+		t.Fatalf("unexpected test wire size = %.1f MiB, want ~40 MiB", float64(wireBytes)/(1<<20))
+	}
+	if got.UpdateCount() != refCount {
+		t.Fatalf("UpdateCount() = %d, want %d", got.UpdateCount(), refCount)
+	}
+
+	var retained int64
+	if after.HeapAlloc > before.HeapAlloc {
+		retained = int64(after.HeapAlloc - before.HeapAlloc)
+	}
+	t.Logf("wire=%.1f MiB cap(RawBytes)=%.1f MiB retainedHeap=%.1f MiB",
+		float64(wireBytes)/(1<<20), float64(cap(got.RawBytes))/(1<<20), float64(retained)/(1<<20))
+
+	// With only RawBytes retained (no per-command RefUpdate string copies),
+	// live heap delta must stay well below 1.6x wire bytes (pre-fix retained
+	// ~2.5x+ due to bytes.Buffer 2x growth + []RefUpdate + string copies).
+	maxRetained := int64(wireBytes) * 16 / 10
+	if retained > maxRetained {
+		t.Fatalf("retained heap %.1f MiB exceeded 1.6x wire size (%.1f MiB)",
+			float64(retained)/(1<<20), float64(maxRetained)/(1<<20))
+	}
+
+	// Verify lazy iteration parses every command accurately with zero string
+	// allocations per update.
+	count := 0
+	var firstRef, lastRef string
+	got.ForEachUpdate(func(i int, oldOID, newOID, ref []byte) bool {
+		if i == 0 {
+			firstRef = string(ref)
+		}
+		if i == refCount-1 {
+			lastRef = string(ref)
+		}
+		if len(oldOID) != 40 || len(newOID) != 40 {
+			t.Fatalf("update %d: unexpected OID lengths %d/%d", i, len(oldOID), len(newOID))
+		}
+		count++
+		return true
+	})
+	if count != refCount {
+		t.Fatalf("ForEachUpdate visited %d updates, want %d", count, refCount)
+	}
+	if !strings.HasSuffix(firstRef, "-000000") || !strings.HasSuffix(lastRef, fmt.Sprintf("-%06d", refCount-1)) {
+		t.Fatalf("unexpected first/last refs: %q / %q", firstRef, lastRef)
+	}
+	runtime.KeepAlive(got)
 }
