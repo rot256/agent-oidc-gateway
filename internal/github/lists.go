@@ -63,10 +63,9 @@ func (s *Service) IssueList(ctx context.Context, identity credservice.Identity, 
 }
 
 const (
-	prIdentityFields   = `scope:headRepository { databaseId:fullDatabaseId nameWithOwner }`
 	listRepoFields     = `databaseId:fullDatabaseId nameWithOwner`
 	listIdentityFields = "id number state repository { " + listRepoFields + " }"
-	prListIdentity     = listIdentityFields + " headRefName baseRefName isDraft " + prIdentityFields
+	prListIdentity     = listIdentityFields + " headRefName baseRefName isDraft"
 	fileSelection      = `files { nodes { path additions deletions } }`
 	latestSelection    = `latestReviews { nodes { ` + reviewFields + ` } }`
 	commitSelection    = `commits { nodes { commit { oid messageHeadline messageBody committedDate authoredDate
@@ -82,18 +81,9 @@ func (r *repoIdentity) matches(id int64, slug string) bool {
 	return r != nil && repoIDEquals(r.ID, id) && strings.EqualFold(r.Name, slug)
 }
 
-func (r *repoIdentity) isOtherRepository(id int64, slug string) bool {
-	if r == nil || strings.TrimSpace(r.Name) == "" || strings.EqualFold(r.Name, slug) {
-		return false
-	}
-	otherID, err := r.ID.Int64()
-	return err == nil && otherID > 0 && otherID != id
-}
-
 type listItem struct {
 	viewQuery
 	Repository *repoIdentity
-	Scope      *repoIdentity
 
 	FilePage   graphConnection[api.PRFile]
 	CommitPage graphConnection[listCommit]
@@ -127,8 +117,6 @@ func (f listFilters) policyFilters() githubpolicy.ListFilters {
 	}
 }
 
-// A repository grant can list fork PRs. If authorization falls back to a
-// branch grant, only same-repository heads on that exact branch are visible.
 func (s *Service) readList(ctx context.Context, identity credservice.Identity, slug string, f listFilters, pr bool) ([]*listItem, int, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, 0, err
@@ -162,7 +150,6 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	if err != nil {
 		return nil, 0, err
 	}
-	scopeHead := ""
 
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
 		return nil, 0, err
@@ -170,7 +157,7 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	// Bound list pages, per-PR hydration and collection continuations together.
 	requests := 2*collectionPageSize + maxCollectionPages
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item,
-		scopeHead: scopeHead, listRequests: &requests}
+		listRequests: &requests}
 	if hasMilestoneNum {
 		f.milestone, err = r.milestoneTitle(milestoneNumber)
 		if err != nil {
@@ -285,22 +272,14 @@ func listSelection(requested []string, pr bool) (listFields, error) {
 
 func (r *viewReader) listPages(f listFilters, states []string, fields listFields, search string, pr bool) ([]*listItem, int, error) {
 	vars := map[string]any{"owner": r.owner, "repo": r.repo}
-	selection := fields.selection
-	if r.scopeHead != "" {
-		selection = prListIdentity
-	}
-	byRef := r.scopeHead != "" && search == ""
-	query := listQuery(vars, f, states, selection, search, pr, byRef)
+	query := listQuery(vars, f, states, fields.selection, search, pr)
 	out := make([]*listItem, 0, f.limit)
 	totalCount := 0
 	seen := make(map[int]bool)
 	cursors := make(map[string]bool)
 	for page := 1; page <= maxCollectionPages; page++ {
 		size := f.limit - len(out)
-		switch {
-		case r.scopeHead != "":
-			size = collectionPageSize
-		case fields.fields["commits"]:
+		if fields.fields["commits"] {
 			size = min(size, 10)
 		}
 		vars["limit"] = size
@@ -309,7 +288,6 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 				repoIdentity
 				HasIssuesEnabled *bool
 				List             graphConnection[listItem]
-				Ref              *struct{ List graphConnection[listItem] }
 			}
 			Search graphConnection[listItem]
 		}
@@ -330,39 +308,20 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 		}
 
 		list := response.Repository.List
-		switch {
-		case search != "":
+		if search != "" {
 			list = response.Search
-		case byRef && response.Repository.Ref != nil:
-			list = response.Repository.Ref.List
-		case byRef:
-			// A deleted ref can still have closed pull requests.
-			byRef = false
-			delete(vars, "ref")
-			query = listQuery(vars, f, states, selection, "", pr, false)
-			continue
 		}
 		if list.Total == nil || *list.Total < 0 || list.Nodes == nil ||
 			list.Page == nil || list.Page.Next == nil || len(list.Nodes) > size {
 			return nil, 0, ErrUpstream
 		}
-		// Only expose upstream totalCount under a full repository grant; a
-		// branch-scoped grant filters out non-matching PRs and must not leak
-		// ungranted PR counts.
-		if r.scopeHead == "" {
-			totalCount = *list.Total
-		}
+		totalCount = *list.Total
 		for _, row := range list.Nodes {
 			if row == nil {
 				return nil, 0, credservice.ErrRepositoryIdentity
 			}
 			validItem := validNumber(row.Number) && row.ID != ""
 			if !row.Repository.matches(r.auth.RepoID, slug) {
-				// The ref connection also includes PRs targeting a different
-				// base repository. Their numbers are local to that repository.
-				if byRef && validItem && row.Repository.isOtherRepository(r.auth.RepoID, slug) {
-					continue
-				}
 				return nil, 0, credservice.ErrRepositoryIdentity
 			}
 			if !validItem {
@@ -371,22 +330,8 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 			if seen[row.Number] {
 				continue
 			}
-			if !row.matchesFilters(f, states) || r.scopeHead != "" && !row.Scope.matches(r.auth.RepoID, slug) {
+			if !row.matchesFilters(f, states) {
 				continue
-			}
-			if r.scopeHead != "" {
-				r.number, r.itemID = row.Number, row.ID
-				loaded, err := viewGraph[listItem](r, fields.selection, "")
-				if err != nil {
-					return nil, 0, err
-				}
-				if loaded.ID != row.ID || loaded.Number != row.Number || !loaded.Repository.matches(r.auth.RepoID, slug) {
-					return nil, 0, credservice.ErrAccessDenied
-				}
-				if !loaded.matchesFilters(f, states) {
-					continue
-				}
-				row = loaded
 			}
 			if err := r.completeListItem(row, fields.fields); err != nil {
 				return nil, 0, err
@@ -394,14 +339,14 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 			seen[row.Number] = true
 			out = append(out, row)
 			if len(out) == f.limit {
-				if r.scopeHead == "" && totalCount < len(out) {
+				if totalCount < len(out) {
 					totalCount = len(out)
 				}
 				return out, totalCount, nil
 			}
 		}
 		if !*list.Page.Next {
-			if r.scopeHead == "" && totalCount < len(out) {
+			if totalCount < len(out) {
 				totalCount = len(out)
 			}
 			return out, totalCount, nil
@@ -421,7 +366,7 @@ func (row *listItem) matchesFilters(f listFilters, states []string) bool {
 		(f.base == "" || row.BaseRefName == f.base) && (f.draft == nil || row.Draft != nil && *row.Draft == *f.draft)
 }
 
-func listQuery(vars map[string]any, f listFilters, states []string, fields, search string, pr, byRef bool) string {
+func listQuery(vars map[string]any, f listFilters, states []string, fields, search string, pr bool) string {
 	const header = `query GatewayList($owner:String!, $repo:String!, $limit:Int!, $cursor:String`
 	const page = `pageInfo { hasNextPage endCursor }`
 	repository := `repository(owner:$owner,name:$repo) { ` + listRepoFields
@@ -451,19 +396,9 @@ func listQuery(vars map[string]any, f listFilters, states []string, fields, sear
 			vars["base"] = f.base
 		}
 	}
-	closing := ""
-	if byRef {
-		// Looking up the ref in this repository excludes identically named
-		// fork refs at the provider, before spending any result budget.
-		vars["ref"] = "refs/heads/" + f.head
-		decl += ", $ref:String!"
-		repository += " ref(qualifiedName:$ref) {"
-		connection = "associatedPullRequests"
-		closing = " }"
-	}
 	return header + `, $states:[` + stateType + `!]` + decl + `) { ` + repository + `
 		list:` + connection + `(first:$limit,after:$cursor,states:$states,orderBy:{field:CREATED_AT,direction:DESC}` + filters + `) {
-			totalCount ` + page + ` nodes { ` + fields + ` } }` + closing + ` } }`
+			totalCount ` + page + ` nodes { ` + fields + ` } } } }`
 }
 
 func (r *viewReader) completeListItem(row *listItem, fields map[string]bool) error {

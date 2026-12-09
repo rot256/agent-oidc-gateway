@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -166,25 +165,6 @@ func isHexOID(s string) bool {
 		}
 	}
 	return true
-}
-
-// ValidateAgentBranchRef enforces that ref is strictly inside the identity's
-// typed `refs/heads/agent/<name>/...` namespace and is a valid git branch name.
-// It rejects default branches, tags, notes, other identities' prefixes, and
-// malformed branch names.
-func ValidateAgentBranchRef(branchPrefix agentpki.BranchPrefix, ref string) error {
-	prefix := branchPrefix.RefsPrefix()
-	if prefix == "" {
-		return errors.New("missing agent branch prefix")
-	}
-	suffix, ok := strings.CutPrefix(ref, prefix)
-	if !ok {
-		return fmt.Errorf("ref %q is outside allowed prefix %q", ref, prefix)
-	}
-	if err := githubpolicy.ValidateBranchName(suffix); err != nil {
-		return fmt.Errorf("invalid branch name in %q: %w", ref, err)
-	}
-	return nil
 }
 
 // ErrDisallowedRefNamespace is returned when a pushed ref is outside the

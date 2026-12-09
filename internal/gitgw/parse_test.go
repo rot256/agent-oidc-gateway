@@ -4,8 +4,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 )
 
@@ -104,49 +102,6 @@ func TestParseExecCommand(t *testing.T) {
 		if got, err := ParseExecCommand(raw); err == nil {
 			t.Errorf("ParseExecCommand(%q) succeeded (%+v), want error", raw, got)
 		}
-	}
-}
-
-func TestValidateAgentBranchRef(t *testing.T) {
-	const name = "workspace"
-	prefix := enrolled.BranchPrefix(t, name)
-
-	valid := []string{
-		"refs/heads/agent/" + name + "/x",
-		"refs/heads/agent/" + name + "/feat/sub-branch_1.0",
-	}
-	for _, ref := range valid {
-		if err := ValidateAgentBranchRef(prefix, ref); err != nil {
-			t.Errorf("ValidateAgentBranchRef(%q) unexpected error: %v", ref, err)
-		}
-	}
-
-	invalid := []string{
-		"refs/heads/main",
-		"refs/heads/agent/" + name,
-		"refs/heads/agent/" + name + "/",
-		"refs/heads/agent/other/x",
-		"refs/heads/agent/" + name + "2/x",
-		"refs/tags/v1.0.0",
-		"refs/tags/agent/" + name + "/v1",
-		"refs/notes/commits",
-		"refs/heads/agent/" + name + "/../main",
-		"refs/heads/agent/" + name + "/a..b",
-		"refs/heads/agent/" + name + "/a//b",
-		"refs/heads/agent/" + name + "/.hidden",
-		"refs/heads/agent/" + name + "/foo.lock",
-		"refs/heads/agent/" + name + "/bad ref",
-		"refs/heads/agent/" + name + "/@{0}",
-		"refs/heads/agent/" + name + "/HEAD",
-		"refs/heads/agent/" + name + "/-foo",
-	}
-	for _, ref := range invalid {
-		if err := ValidateAgentBranchRef(prefix, ref); err == nil {
-			t.Errorf("ValidateAgentBranchRef(%q) succeeded, want error", ref)
-		}
-	}
-	if err := ValidateAgentBranchRef(agentpki.BranchPrefix{}, "refs/heads/agent/"+name+"/x"); err == nil {
-		t.Errorf("ValidateAgentBranchRef with zero prefix succeeded, want error")
 	}
 }
 

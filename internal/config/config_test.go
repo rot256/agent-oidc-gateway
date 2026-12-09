@@ -1220,7 +1220,7 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	}
 }
 
-func TestUnknownGitConfigKeysRejected(t *testing.T) {
+func TestUnknownConfigKeysAndRulesRejected(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
@@ -1230,13 +1230,37 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 		mutate func(string) string
 	}{
 		{
-			name:   "limits",
+			name:   "limits_mirror_disk",
 			mutate: func(s string) string { return s + "\nlimits:\n  mirror_disk: 10GiB\n" },
 		},
 		{
-			name: "github_push",
+			name:   "limits_mirror_repo_disk",
+			mutate: func(s string) string { return s + "\nlimits:\n  mirror_repo_disk: 2GiB\n" },
+		},
+		{
+			name:   "limits_max_pack_size",
+			mutate: func(s string) string { return s + "\nlimits:\n  max_pack_size: 256MiB\n" },
+		},
+		{
+			name:   "limits_empty",
+			mutate: func(s string) string { return s + "\nlimits: {}\n" },
+		},
+		{
+			name: "github_push_force_own_prefix",
 			mutate: func(s string) string {
 				return strings.Replace(s, "signing:\n", "  push:\n    force_own_prefix: true\nsigning:\n", 1)
+			},
+		},
+		{
+			name: "github_push_deny_github_dir",
+			mutate: func(s string) string {
+				return strings.Replace(s, "signing:\n", "  push:\n    deny_github_dir: true\nsigning:\n", 1)
+			},
+		},
+		{
+			name: "github_push_empty",
+			mutate: func(s string) string {
+				return strings.Replace(s, "signing:\n", "  push: {}\nsigning:\n", 1)
 			},
 		},
 		{
@@ -1254,13 +1278,11 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 				t.Fatalf("test mutation did not change base config")
 			}
 			if _, err := ParseStrict([]byte(mutated)); err == nil {
-				t.Fatalf("ParseStrict unexpectedly accepted %s", tc.name)
+				t.Fatalf("ParseStrict unexpectedly accepted unknown key %s", tc.name)
 			}
 		})
 	}
 
-	// Unknown GitHub permission names and unsupported rule options (such as force)
-	// fail normal rule validation rather than carrying legacy migration errors.
 	for _, rule := range []string{
 		"github:contents:write acme/*@* force",
 		"github:write acme/*",
@@ -1268,8 +1290,7 @@ func TestUnknownGitConfigKeysRejected(t *testing.T) {
 		"github:workflows:write acme/*",
 	} {
 		mutated := strings.Replace(base, `all-github: ["github:* acme/*"]`, `all-github: ["`+rule+`"]`, 1)
-		_, err := ParseStrict([]byte(mutated))
-		if err == nil {
+		if _, err := ParseStrict([]byte(mutated)); err == nil {
 			t.Fatalf("ParseStrict unexpectedly accepted invalid rule %q", rule)
 		}
 	}

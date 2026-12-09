@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,8 +43,6 @@ type integrationGitHub struct {
 	calls, writes         atomic.Int32
 	failedReruns          atomic.Int32
 	runFollowups          atomic.Int32
-	changeHeadOnHydration atomic.Bool
-	outgoingPROnly        atomic.Bool
 	gate                  atomic.Pointer[githubLookupGate]
 	prClosed, issueClosed atomic.Bool
 	prDraft               atomic.Bool
@@ -423,22 +420,6 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 			gh.t.Errorf("unexpected PR list head: %q", input.Variables.Head)
 		}
 		item["number"] = 42
-		if input.Variables.Ref != "" {
-			if input.Variables.Ref != "refs/heads/"+githubHead || input.Variables.Limit != 100 ||
-				!strings.Contains(input.Query, "associatedPullRequests") {
-				gh.t.Errorf("branch discovery did not use the exact ref: %+v", input.Variables)
-			}
-			outgoing := map[string]any{
-				"id": "outgoing-node", "number": 42, "state": "OPEN", "headRefName": githubHead, "baseRefName": "main",
-				"repository": map[string]any{"databaseId": 124, "nameWithOwner": "Upstream/widgets"}, "scope": identity,
-			}
-			refPage := page(2, "", outgoing, item)
-			if gh.outgoingPROnly.Load() {
-				refPage = page(1, "", outgoing)
-			}
-			repo["ref"] = map[string]any{"list": refPage}
-			return map[string]any{"data": map[string]any{"repository": repo}}
-		}
 		if input.Variables.Search != "" {
 			if input.Variables.Search != `"topic" repo:Acme/widgets is:pr is:open head:"`+githubHead+`"` ||
 				input.Variables.Limit != 1 {
@@ -478,13 +459,6 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	}
 	item["repository"] = map[string]any{"databaseId": 123, "nameWithOwner": githubRepo}
 	repo["item"] = item
-	if strings.Contains(input.Query, "scope:pullRequest") {
-		head := githubHead
-		if gh.changeHeadOnHydration.Swap(false) {
-			head += "-changed"
-		}
-		repo["scope"] = map[string]any{"id": "node-id", "headRefName": head, "scope": item["repository"]}
-	}
 	return map[string]any{"data": map[string]any{"repository": repo}}
 }
 
@@ -503,8 +477,8 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	for _, unknownRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
 		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main"]`,
 			fmt.Sprintf(`fixture-github: [%q]`, unknownRule), 1)
-		if _, err := config.ParseStrict([]byte(badYAML)); err == nil || errors.Is(err, config.ErrRemovedConfigKey) {
-			t.Fatalf("ParseStrict(%q) err = %v, want normal validation error", unknownRule, err)
+		if _, err := config.ParseStrict([]byte(badYAML)); err == nil {
+			t.Fatalf("ParseStrict(%q) unexpectedly succeeded, want validation error", unknownRule)
 		}
 	}
 	path := filepath.Join(t.TempDir(), "github.sops.yaml")

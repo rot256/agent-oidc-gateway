@@ -51,11 +51,6 @@ type graphRepo[T any] struct {
 	DatabaseID json.Number `json:"databaseId"`
 	Name       string      `json:"nameWithOwner"`
 	Item       *T          `json:"item"`
-	Scope      *struct {
-		ID          string
-		HeadRefName string
-		Head        *repoIdentity `json:"scope"`
-	} `json:"scope"`
 }
 
 type viewQuery struct {
@@ -139,7 +134,7 @@ type viewReader struct {
 	auth                    *credservice.AuthorizationResult
 	tool, owner, repo, item string
 	number                  int
-	itemID, scopeHead       string
+	itemID                  string
 	bytes                   int
 	listRequests            *int
 }
@@ -161,31 +156,17 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 		decl = ", $cursor: String!"
 		vars["cursor"] = cursor
 	}
-	scope := ""
-	if r.scopeHead != "" {
-		scope = `scope:pullRequest(number:$number) { id headRefName ` + prIdentityFields + ` }`
-	}
 	query := `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
-		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` }` + scope + ` } }`
+		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
 	var response struct {
 		Repository *graphRepo[T] `json:"repository"`
 	}
 	if err := r.graph(query, vars, &response); err != nil {
-		if r.scopeHead != "" && isGitHubNotFound(err) {
-			return nil, credservice.ErrAccessDenied
-		}
 		return nil, err
 	}
 	if response.Repository == nil || !repoIDEquals(response.Repository.DatabaseID, r.auth.RepoID) ||
 		!strings.EqualFold(response.Repository.Name, r.owner+"/"+r.repo) {
 		return nil, credservice.ErrRepositoryIdentity
-	}
-	if r.scopeHead != "" {
-		scope := response.Repository.Scope
-		if scope == nil || scope.ID != r.itemID || scope.HeadRefName != r.scopeHead ||
-			!scope.Head.matches(r.auth.RepoID, r.owner+"/"+r.repo) {
-			return nil, credservice.ErrAccessDenied
-		}
 	}
 	if response.Repository.Item == nil {
 		return nil, &APIError{StatusCode: http.StatusNotFound}

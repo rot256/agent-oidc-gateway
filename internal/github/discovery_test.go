@@ -248,36 +248,3 @@ func TestPRListSkipsOutgoingAndReplacedRepositoryItems(t *testing.T) {
 		})
 	}
 }
-
-func TestRepoIdentityIsOtherRepository(t *testing.T) {
-	const id = 100
-	const slug = "acme/widgets"
-	var nilRepo *repoIdentity
-	if nilRepo.isOtherRepository(id, slug) {
-		t.Fatal("nil repoIdentity matched as other repository")
-	}
-	for _, tc := range []struct {
-		id   json.Number
-		name string
-		want bool
-	}{
-		{"101", "upstream/widgets", true},
-		{"101", "enterprise_emu/widgets", true},
-		{"101", "_legacy_owner/widgets", true},
-		{"101", "invalid..owner/..", true},
-		{"101", "non-matching-invalid", true},
-		{"101", "acme/widgets", false},
-		{"101", "ACME/Widgets", false},
-		{"100", "renamed/widgets", false},
-		{"101", "", false},
-		{"101", "   ", false},
-		{"0", "upstream/widgets", false},
-		{"-5", "upstream/widgets", false},
-		{"bad", "upstream/widgets", false},
-	} {
-		r := &repoIdentity{ID: tc.id, Name: tc.name}
-		if got := r.isOtherRepository(id, slug); got != tc.want {
-			t.Fatalf("repoIdentity{%q, %q}.isOtherRepository(%d, %q) = %v, want %v", tc.id, tc.name, id, slug, got, tc.want)
-		}
-	}
-}

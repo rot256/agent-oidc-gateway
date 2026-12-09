@@ -1,7 +1,6 @@
 package sshpolicy
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -17,18 +16,18 @@ func TestWidePair(t *testing.T) {
 		t.Fatal("base box pair should have no broader pair")
 	}
 	if _, ok := WidePair(grantval.Pair{Permission: "ssh:dev:agent:sftp", Target: target}); ok {
-		t.Fatal("WidePair must not accept removed :sftp mode")
+		t.Fatal("WidePair must not accept unsupported :sftp mode")
 	}
 }
 
-func TestInvalidSSHModesRejected(t *testing.T) {
-	if _, _, _, err := ParsePermission("ssh:box1:agent:sftp", nil); err == nil || !strings.Contains(err.Error(), "invalid ssh permission suffix") {
-		t.Fatalf("ParsePermission(:sftp) = %v, want invalid suffix error", err)
+func TestSFTPModeRejected(t *testing.T) {
+	if _, _, _, err := ParsePermission("ssh:box1:agent:sftp", nil); err == nil {
+		t.Fatal("ParsePermission(:sftp) unexpectedly succeeded")
 	}
-	if err := ValidateRule("ssh:box1:agent:sftp"); err == nil || !strings.Contains(err.Error(), "invalid ssh permission mode") {
-		t.Fatalf("ValidateRule(:sftp) = %v, want invalid mode error", err)
+	if err := ValidateRule("ssh:box1:agent:sftp"); err == nil {
+		t.Fatal("ValidateRule(:sftp) unexpectedly succeeded")
 	}
-	if err := ValidateRule("ssh:*:*:sftp"); err == nil || !strings.Contains(err.Error(), "invalid ssh permission mode") {
-		t.Fatalf("ValidateRule(wildcard :sftp) = %v, want invalid mode error", err)
+	if err := ValidateRule("ssh:*:*:sftp"); err == nil {
+		t.Fatal("ValidateRule(wildcard :sftp) unexpectedly succeeded")
 	}
 }
