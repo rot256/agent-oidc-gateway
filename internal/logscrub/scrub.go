@@ -106,14 +106,142 @@ var (
 	lineWrapPattern = regexp.MustCompile(`(?:\r\n|\r|\n)[ \t]{0,8}`)
 	pctUnderscore   = strings.NewReplacer("%5F", "_", "%5f", "_")
 
+	// Shape-based detectors for additional credentials handled by the gateway:
+	//   - JWTs (three base64url segments beginning with JSON-object header "eyJ").
+	//   - HTTP Authorization / Proxy-Authorization headers with Bearer or Basic credentials.
+	//   - AWS access key IDs (AKIA/ASIA + 16 chars) paired with a following 40-char secret.
+	//   - URL userinfo credentials (scheme://user:pass@host).
+	jwtPattern         = regexp.MustCompile(`(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,})`)
+	authHeaderPattern  = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(authorization[ \t]*:[ \t]*(?:bearer|basic)[ \t]+)([A-Za-z0-9._~+/=-]{8,})`)
+	awsAccessKeyIDRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})(?:$|[^A-Za-z0-9])`)
+	awsSecretTokenRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9/+])([A-Za-z0-9/+][A-Za-z0-9/+=]{39})(?:$|[^A-Za-z0-9/+=])`)
+	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^:@/\s?#\[\]{}<>"']*:)([^@/\s?#\[\]{}<>"']+)(@[A-Za-z0-9.\[\]-]+)`)
+
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
 	pemDashesPattern = regexp.MustCompile(flexPEMWord("-----"))
 	fixture          = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
 )
 
+const awsSecretPairWindow = 160
+
+// hasASCIIFold reports whether s contains needle (which must be lowercase ASCII)
+// using ASCII case-insensitive matching without allocating.
+func hasASCIIFold(s, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeAWSSecret checks that a 40-char base64 token following an AWS access
+// key ID has mixed secret entropy rather than a 40-char lowercase hex git SHA,
+// a lowercase path, a repeated separator line, or an all-caps banner.
+func looksLikeAWSSecret(tok string) bool {
+	if len(tok) != 40 {
+		return false
+	}
+	var hasUpper, hasOther bool
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '+' {
+			hasOther = true
+		}
+		if hasUpper && hasOther {
+			return true
+		}
+	}
+	return false
+}
+
+// findAWSSecretSpans returns byte [start, end] spans of 40-char AWS secret
+// access keys appearing within awsSecretPairWindow bytes after an AKIA/ASIA
+// access key ID.
+func findAWSSecretSpans(s string) [][2]int {
+	if !strings.Contains(s, "AKIA") && !strings.Contains(s, "ASIA") {
+		return nil
+	}
+	var spans [][2]int
+	pos := 0
+	for pos < len(s) {
+		m := awsAccessKeyIDRe.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
+		}
+		keyEnd := pos + m[3]
+		winEnd := min(len(s), keyEnd+awsSecretPairWindow)
+		window := s[keyEnd:winEnd]
+		wpos := 0
+		for wpos < len(window) {
+			sm := awsSecretTokenRe.FindStringSubmatchIndex(window[wpos:])
+			if sm == nil {
+				break
+			}
+			secStart := keyEnd + wpos + sm[2]
+			secEnd := keyEnd + wpos + sm[3]
+			if looksLikeAWSSecret(s[secStart:secEnd]) {
+				if len(spans) == 0 || secStart >= spans[len(spans)-1][1] {
+					spans = append(spans, [2]int{secStart, secEnd})
+				}
+				break
+			}
+			wpos += sm[3]
+		}
+		pos = keyEnd
+	}
+	return spans
+}
+
+func scrubAWSSecrets(s string) string {
+	spans := findAWSSecretSpans(s)
+	if len(spans) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	prev := 0
+	for _, sp := range spans {
+		b.WriteString(s[prev:sp[0]])
+		b.WriteString("[REDACTED]")
+		prev = sp[1]
+	}
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
+func containsJWT(s string) bool {
+	return strings.Contains(s, "eyJ") && jwtPattern.MatchString(s)
+}
+
+func containsAuthHeader(s string) bool {
+	return strings.IndexByte(s, ':') >= 0 && hasASCIIFold(s, "authorization") && authHeaderPattern.MatchString(s)
+}
+
+func containsURLUserinfo(s string) bool {
+	return strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") && urlUserinfoPattern.MatchString(s)
+}
+
 func containsTokenShape(s string) bool {
-	if findPrivateKeyStartIn(s) >= 0 {
+	if findPrivateKeyStartIn(s) >= 0 || containsJWT(s) {
 		return true
 	}
 	if strings.IndexByte(s, 'g') >= 0 {
@@ -137,9 +265,15 @@ func containsTokenShape(s string) bool {
 	return false
 }
 
+func containsStructuredSecret(s string) bool {
+	return containsAuthHeader(s) || containsURLUserinfo(s) || len(findAWSSecretSpans(s)) > 0
+}
+
 // ContainsSecret reports whether s (or its accidental-leak projections)
 // contains a gateway bearer, a third-party credential matching a documented
-// token shape, or a PEM private-key header.
+// token shape, a JWT, an Authorization Bearer/Basic header, an AWS access key
+// paired with a 40-char secret, a URL with userinfo credentials, or a PEM
+// private-key header.
 //
 // Only accidental-leak projections (CR/LF line wraps with optional indentation,
 // and %5F/%5f URL-encoded underscores) are checked. Deliberate-obfuscation
@@ -151,21 +285,23 @@ func ContainsSecret(s string) bool {
 	if s == "" {
 		return false
 	}
-	if containsTokenShape(s) {
+	if containsTokenShape(s) || containsStructuredSecret(s) {
 		return true
 	}
 	normalized := s
-	changed := false
 	if strings.Contains(normalized, "%5F") || strings.Contains(normalized, "%5f") {
 		normalized = pctUnderscore.Replace(normalized)
-		changed = true
+		if containsTokenShape(normalized) || containsStructuredSecret(normalized) {
+			return true
+		}
 	}
+	// Strip CR/LF line wraps only for contiguous token shapes (not URLs or
+	// headers, so adjacent lines such as a URL followed by an email cannot fuse).
 	if strings.ContainsAny(normalized, "\r\n") {
-		normalized = lineWrapPattern.ReplaceAllString(normalized, "")
-		changed = true
-	}
-	if changed && containsTokenShape(normalized) {
-		return true
+		unwrapped := lineWrapPattern.ReplaceAllString(normalized, "")
+		if containsTokenShape(unwrapped) {
+			return true
+		}
 	}
 	return false
 }
@@ -244,6 +380,16 @@ func Scrub(raw string) string {
 			raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
 		}
 	}
+	if strings.IndexByte(raw, ':') >= 0 && hasASCIIFold(raw, "authorization") {
+		raw = authHeaderPattern.ReplaceAllString(raw, "${1}${2}[REDACTED]")
+	}
+	if strings.IndexByte(raw, '@') >= 0 && strings.Contains(raw, "://") {
+		raw = urlUserinfoPattern.ReplaceAllString(raw, "${1}[REDACTED]${3}")
+	}
+	if strings.Contains(raw, "eyJ") {
+		raw = jwtPattern.ReplaceAllString(raw, "${1}[REDACTED]")
+	}
+	raw = scrubAWSSecrets(raw)
 	for _, r := range tokenRules {
 		if r.hint != "" && !strings.Contains(raw, r.hint) {
 			continue

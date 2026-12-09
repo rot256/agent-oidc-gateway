@@ -428,3 +428,38 @@ func TestAuditLog_DoesNotRedactBenignNamesContainingPrefixes(t *testing.T) {
 		t.Fatalf("unexpected redaction in %s", out)
 	}
 }
+
+func TestAuditLog_RedactsStructuredGatewayCredentials(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+
+	const (
+		jwt    = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+		awsSec = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	)
+	log.Warn("leaked",
+		"jwt", jwt,
+		"hdr", "Authorization: Bearer opaque-secret-token-99",
+		"basic", "Authorization: Basic dXNlcjpwYXNz",
+		"aws", "AKIAIOSFODNN7EXAMPLE:"+awsSec,
+		"url", "https://alice:s3cr3tPass@github.com/octo/repo.git",
+		"safe_url", "ssh://git@github.com/octo/repo.git",
+		"safe_hdr", "Authorization: Bearer {}",
+		"safe_akia", "AKIAIOSFODNN7EXAMPLE",
+	)
+
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"jwt", "hdr", "basic", "aws", "url"} {
+		if rec[k] != redacted {
+			t.Errorf("attr %q = %v, want %q", k, rec[k], redacted)
+		}
+	}
+	if rec["safe_url"] != "ssh://git@github.com/octo/repo.git" ||
+		rec["safe_hdr"] != "Authorization: Bearer {}" ||
+		rec["safe_akia"] != "AKIAIOSFODNN7EXAMPLE" {
+		t.Errorf("safe attributes were unexpectedly modified: %v", rec)
+	}
+}

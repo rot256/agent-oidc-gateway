@@ -242,6 +242,161 @@ func TestTokenShapeFalsePositives(t *testing.T) {
 	}
 }
 
+func TestGatewayCredentialShapes(t *testing.T) {
+	const (
+		sampleJWT    = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiaXNzIjoiaHR0cHM6Ly9pZHAuZXhhbXBsZS5jb20ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+		sampleAWSSec = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+		sampleAKIA   = "AKIAIOSFODNN7EXAMPLE"
+		sampleASIA   = "ASIAIOSFODNN7EXAMPLE"
+		sampleCommit = "0123456789abcdef0123456789abcdef01234567"
+	)
+
+	truePositives := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "jwt_plain",
+			in:   "id_token=" + sampleJWT + "&state=ok",
+			want: "id_token=[REDACTED]&state=ok",
+		},
+		{
+			name: "jwt_in_json",
+			in:   `{"token":"` + sampleJWT + `"}`,
+			want: `{"token":"[REDACTED]"}`,
+		},
+		{
+			name: "authorization_bearer",
+			in:   "Authorization: Bearer opaque-secret-value-12345",
+			want: "Authorization: Bearer [REDACTED]",
+		},
+		{
+			name: "authorization_basic_lowercase",
+			in:   "authorization: basic dXNlcjpwYXNz",
+			want: "authorization: basic [REDACTED]",
+		},
+		{
+			name: "proxy_authorization_basic",
+			in:   "Proxy-Authorization: Basic dXNlcjpwYXNz",
+			want: "Proxy-Authorization: Basic [REDACTED]",
+		},
+		{
+			name: "authorization_bearer_with_wrapped_gateway_token",
+			in:   "Authorization: Bearer gwc_" + strings.Repeat("a", 20) + "\r\n  " + strings.Repeat("b", 23),
+			want: "Authorization: Bearer gwc_[REDACTED]",
+		},
+		{
+			name: "aws_akia_env_pair",
+			in:   "AWS_ACCESS_KEY_ID=" + sampleAKIA + " AWS_SECRET_ACCESS_KEY=" + sampleAWSSec,
+			want: "AWS_ACCESS_KEY_ID=" + sampleAKIA + " AWS_SECRET_ACCESS_KEY=[REDACTED]",
+		},
+		{
+			name: "aws_asia_json_pair",
+			in:   `{"AccessKeyId":"` + sampleASIA + `","SecretAccessKey":"` + sampleAWSSec + `"}`,
+			want: `{"AccessKeyId":"` + sampleASIA + `","SecretAccessKey":"[REDACTED]"}`,
+		},
+		{
+			name: "aws_ini_multiline_pair",
+			in:   "aws_access_key_id = " + sampleAKIA + "\naws_secret_access_key = " + sampleAWSSec + "\n",
+			want: "aws_access_key_id = " + sampleAKIA + "\naws_secret_access_key = [REDACTED]\n",
+		},
+		{
+			name: "aws_colon_pair",
+			in:   sampleAKIA + ":" + sampleAWSSec,
+			want: sampleAKIA + ":[REDACTED]",
+		},
+		{
+			name: "url_userinfo_https",
+			in:   "remote https://alice:s3cr3tPass@github.com/octo/repo.git failed",
+			want: "remote https://alice:[REDACTED]@github.com/octo/repo.git failed",
+		},
+		{
+			name: "url_userinfo_empty_user",
+			in:   "https://:secret-token@github.com/octo/repo.git",
+			want: "https://:[REDACTED]@github.com/octo/repo.git",
+		},
+		{
+			name: "url_userinfo_ipv6_host",
+			in:   "http://user:pass123@[::1]:8080/api",
+			want: "http://user:[REDACTED]@[::1]:8080/api",
+		},
+		{
+			name: "url_userinfo_password_with_colons",
+			in:   "https://user:p:a:s:s@proxy.internal:8443/v1",
+			want: "https://user:[REDACTED]@proxy.internal:8443/v1",
+		},
+	}
+
+	for _, tc := range truePositives {
+		t.Run(tc.name, func(t *testing.T) {
+			if !ContainsSecret(tc.in) {
+				t.Fatalf("ContainsSecret(%q) = false, want true", tc.in)
+			}
+			got := Scrub(tc.in)
+			if got != tc.want {
+				t.Fatalf("Scrub(%q) =\n  %q\nwant:\n  %q", tc.in, got, tc.want)
+			}
+			if ContainsSecret(got) {
+				t.Fatalf("ContainsSecret(Scrub(%q)) = true on %q, want false", tc.in, got)
+			}
+		})
+	}
+
+	// Line-wrapped JWT matches ContainsSecret via accidental-leak projection.
+	wrappedJWT := sampleJWT[:30] + "\n  " + sampleJWT[30:]
+	if !ContainsSecret(wrappedJWT) {
+		t.Errorf("ContainsSecret(wrappedJWT) = false, want true")
+	}
+
+	falsePositives := []string{
+		// Ordinary text, JWT-like non-secrets.
+		"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0", // only two segments
+		"eyJshort.eyJshort.short",                          // segments too short
+		"prefixeyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+		// Authorization header templates, placeholders, already-scrubbed values, and prose.
+		"Authorization: Bearer {}",
+		"Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer <token>",
+		"Authorization: Bearer $TOKEN",
+		"Authorization: Bearer short",
+		"Authorization: Digest username=\"alice\"",
+		"Bearer not-an-authorization-header-12345678",
+		// Bare AWS key IDs or key IDs followed by non-secret 40-char strings.
+		sampleAKIA,
+		"AWS_ACCESS_KEY_ID=" + sampleASIA,
+		sampleAKIA + " commit=" + sampleCommit,
+		sampleAKIA + "\n" + strings.Repeat("=", 40),
+		sampleAKIA + " " + strings.Repeat("A", 40),
+		sampleAKIA + " /var/log/agent/workspace/project/file001",
+		// Standalone 40-char base64 without an AWS access key ID.
+		sampleAWSSec,
+		// URLs without userinfo passwords, SSH URLs, emails, and multiline URL+email.
+		"https://github.com/octo/repo.git",
+		"ssh://git@github.com/octo/repo.git",
+		"git@github.com:octo/repo.git",
+		"https://github.com:443/octo/repo@v1",
+		"https://example.com/@scope/pkg:1.0",
+		"https://example.com/search?q=a:b@c",
+		"https://user:@example.com/path",
+		"https://user:[REDACTED]@example.com/path",
+		"https://user:<password>@example.com/path",
+		"https://user:{password}@example.com/path",
+		"mailto:alice@example.com",
+		"github:write=example/manual-repo@boroughs_east",
+		"https://example.com\nfoo:bar@example.com",
+	}
+
+	for _, in := range falsePositives {
+		if ContainsSecret(in) {
+			t.Errorf("ContainsSecret(%q) = true, want false", in)
+		}
+		if got := Scrub(in); got != in {
+			t.Errorf("Scrub(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
 func TestRedactPrivateKeyFromFirstHeaderAndCancelCSI(t *testing.T) {
 	long64 := strings.Repeat("A", 64)
 	long80 := "CUSTOM-LONG-KEY-" + strings.Repeat("B", 80)
