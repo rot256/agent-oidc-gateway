@@ -22,7 +22,6 @@ UMask=0077
 # Unlock in the owner UI using the passphrase for age_identity.
 ExecStart=/usr/local/bin/gateway \
   -config /etc/gateway/gateway.sops.yaml \
-  -data-dir /var/lib/gateway \
   -allowed-recipients age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY
 # Reloads the encrypted config and the TLS certificate files.
 ExecReload=/bin/kill -HUP $MAINPID

@@ -296,9 +296,6 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			if len(rp.AllowedBases) > 0 {
 				parts = append(parts, "allowed_bases="+gwclient.SanitizeDisplayText(strings.Join(rp.AllowedBases, ",")))
 			}
-			if len(rp.ProtectedPaths) > 0 {
-				parts = append(parts, "protected_paths="+gwclient.SanitizeDisplayText(strings.Join(rp.ProtectedPaths, ",")))
-			}
 			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
 		}
 	}

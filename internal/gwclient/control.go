@@ -168,9 +168,8 @@ type PermissionCapability struct {
 
 // RepoPolicyCapability describes configured GitHub repository constraints.
 type RepoPolicyCapability struct {
-	Repo           string   `json:"repo"`
-	ProtectedPaths []string `json:"protected_paths,omitempty"`
-	AllowedBases   []string `json:"allowed_bases,omitempty"`
+	Repo         string   `json:"repo"`
+	AllowedBases []string `json:"allowed_bases,omitempty"`
 }
 
 // BoxCapability describes a configured SSH box target.
@@ -705,9 +704,8 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		rps := make([]RepoPolicyCapability, len(caps.RepoPolicies))
 		for i, rp := range caps.RepoPolicies {
 			rps[i] = RepoPolicyCapability{
-				Repo:           SanitizeDisplayText(rp.Repo, knownSecrets...),
-				ProtectedPaths: sanitizeStringSlice(rp.ProtectedPaths, knownSecrets...),
-				AllowedBases:   sanitizeStringSlice(rp.AllowedBases, knownSecrets...),
+				Repo:         SanitizeDisplayText(rp.Repo, knownSecrets...),
+				AllowedBases: sanitizeStringSlice(rp.AllowedBases, knownSecrets...),
 			}
 		}
 		caps.RepoPolicies = rps

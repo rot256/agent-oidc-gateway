@@ -209,10 +209,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		}
 		repo := repoSlug(pair)
 		switch pair.Permission {
-		case "github:write":
-			return before.SSHKey != after.SSHKey || !slices.Equal(before.HostKeys, after.HostKeys) ||
-				before.Push != after.Push || !slices.Equal(before.Repos[repo].ProtectedPaths, after.Repos[repo].ProtectedPaths)
-		case "github:read":
+		case "github:write", "github:read":
 			return before.SSHKey != after.SSHKey || !slices.Equal(before.HostKeys, after.HostKeys)
 		case "github:pr":
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)

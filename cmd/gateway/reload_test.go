@@ -794,7 +794,7 @@ func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
 	next := strings.NewReplacer(
 		"\n  pending: none\n", "\n",
 		"access: 12h", "access: 10m",
-		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {protected_paths: [ops]}}",
+		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {allowed_bases: [main]}}",
 	).Replace(f.plaintext)
 	if err := svc.Reload(f.encrypted(t, next)); err != nil {
 		t.Fatal(err)

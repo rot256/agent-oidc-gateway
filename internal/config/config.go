@@ -16,7 +16,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -45,9 +44,35 @@ type Config struct {
 	Secrets          map[string]secretpolicy.SecretConfig `yaml:"secrets"`
 	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
 	Hetzner          hetznerpolicy.HetznerConfig          `yaml:"hetzner,omitempty"`
-	Limits           gitpolicy.LimitsConfig               `yaml:"limits,omitempty"`
 	LoadedAt         time.Time                            `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
+}
+
+// ErrRemovedConfigKey is returned when a configuration contains a key or rule
+// option removed when the git gateway became a stateless relay.
+var ErrRemovedConfigKey = errors.New("removed configuration key")
+
+// RemovedConfigKeyError identifies a removed configuration key and the GitHub
+// setting or behavior that replaces it.
+type RemovedConfigKeyError struct {
+	Key         string
+	Replacement string
+}
+
+func (e *RemovedConfigKeyError) Error() string {
+	return fmt.Sprintf("config: %s was removed; %s", e.Key, e.Replacement)
+}
+
+func (e *RemovedConfigKeyError) Unwrap() error {
+	return ErrRemovedConfigKey
+}
+
+func removedKeyError(key, replacement, publicDiag string) error {
+	err := &RemovedConfigKeyError{Key: key, Replacement: replacement}
+	if publicDiag == "" {
+		publicDiag = err.Error()
+	}
+	return cfgval.Check(publicDiag, err)
 }
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
@@ -165,6 +190,9 @@ func ParseStrict(plaintext []byte) (*Config, error) {
 	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
 		return nil, err
 	}
+	if err := checkRemovedKeys(doc.Content[0]); err != nil {
+		return nil, err
+	}
 
 	var cfg Config
 	strictDec := yaml.NewDecoder(bytes.NewReader(plaintext))
@@ -204,9 +232,6 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			childPath := keyName
 			if path != "" {
 				childPath = path + "." + keyName
-			}
-			if (childPath == "limits" || strings.HasPrefix(childPath, "limits.")) && v.Tag == "!!null" {
-				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
 			}
 			if strings.HasPrefix(childPath, "agent.") && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
@@ -341,10 +366,85 @@ func (c *Config) Validate() error {
 		return cfgval.Check("invalid hetzner configuration", err)
 	}
 
-	if err := gitpolicy.ValidateLimits(c.Limits); err != nil {
-		return cfgval.Check(err.Error(), err)
-	}
+	return nil
+}
 
+func checkRemovedKeys(root *yaml.Node) error {
+	if root == nil || root.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i].Value
+		val := root.Content[i+1]
+		switch key {
+		case "limits":
+			const repl = "the git gateway no longer keeps local repository mirrors; GitHub enforces push size limits natively"
+			if val.Kind == yaml.MappingNode {
+				for j := 0; j+1 < len(val.Content); j += 2 {
+					sub := val.Content[j].Value
+					switch sub {
+					case "mirror_disk", "mirror_repo_disk", "max_pack_size":
+						return removedKeyError("limits."+sub, repl, "")
+					}
+				}
+			}
+			return removedKeyError("limits", repl, "")
+		case "github":
+			if val.Kind != yaml.MappingNode {
+				continue
+			}
+			for j := 0; j+1 < len(val.Content); j += 2 {
+				ghKey := val.Content[j].Value
+				ghVal := val.Content[j+1]
+				switch ghKey {
+				case "push":
+					if ghVal.Kind == yaml.MappingNode {
+						for k := 0; k+1 < len(ghVal.Content); k += 2 {
+							switch ghVal.Content[k].Value {
+							case "force_own_prefix":
+								return removedKeyError(
+									"github.push.force_own_prefix",
+									`use a GitHub repository ruleset ("Block force pushes") to control force pushes`,
+									"",
+								)
+							case "deny_github_dir":
+								return removedKeyError(
+									"github.push.deny_github_dir",
+									`use a GitHub push ruleset ("Restrict file paths") to protect .github/`,
+									"",
+								)
+							}
+						}
+					}
+					return removedKeyError(
+						"github.push",
+						`use GitHub repository rulesets ("Block force pushes", "Restrict file paths") instead`,
+						"",
+					)
+				case "repos":
+					if ghVal.Kind != yaml.MappingNode {
+						continue
+					}
+					for k := 0; k+1 < len(ghVal.Content); k += 2 {
+						repoName := ghVal.Content[k].Value
+						repoVal := ghVal.Content[k+1]
+						if repoVal.Kind != yaml.MappingNode {
+							continue
+						}
+						for m := 0; m+1 < len(repoVal.Content); m += 2 {
+							if repoVal.Content[m].Value == "protected_paths" {
+								return removedKeyError(
+									"github.repos."+repoName+".protected_paths",
+									`use a GitHub push ruleset ("Restrict file paths") instead`,
+									`config: github.repos.*.protected_paths was removed; use a GitHub push ruleset ("Restrict file paths") instead`,
+								)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 

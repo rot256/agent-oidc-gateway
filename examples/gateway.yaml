@@ -120,7 +120,7 @@ age_identity: |
 credential_groups:
   aws-read:
     - "aws:assume example-role"
-  # Blanket repo-wide read access. SSH fetch serves the whole mirror.
+  # Blanket repo-wide read access. SSH fetch relays directly to GitHub.
   github-read-all:
     - "github:read *"
   # A repo-wide rule like "github:write acme/*" covers only the repo target and
@@ -208,16 +208,7 @@ lifetimes:
   # Required positive default duration of an approved grant.
   access: 12h
 
-# Git mirror disk and incoming push pack-size budgets (soft bounds enforced with rollback).
-limits:
-  # Aggregate byte budget across all bare Git mirrors under -data-dir (default 10GiB).
-  mirror_disk: 10GiB
-  # Per-repository bare Git mirror byte budget, at most mirror_disk (default 2GiB).
-  mirror_repo_disk: 2GiB
-  # Maximum incoming push pack size, at most mirror_repo_disk (default 256MiB).
-  max_pack_size: 256MiB
-
-# GitHub credentials, commit identity, and repository push policy.
+# GitHub credentials, commit identity, and repository PR policy.
 github:
   # GitHub personal access token used for the GitHub operations below.
   # Issue and pull request views also read Projects data. Give the token
@@ -239,20 +230,13 @@ github:
     name: Alice Example
     # Exact git author and committer email required on signed commits.
     email: alice@example.com
-  # Per-repository PR base and protected-path rules keyed by owner/repo.
+  # Per-repository PR base rules keyed by owner/repo.
+  # Enforce force-push and protected-path controls with GitHub repository
+  # rulesets ("Block force pushes", "Restrict file paths").
   repos:
     acme/widgets:
-      # Protected paths checked in each introduced commit. For a new branch,
-      # the gateway verifies the upstream default-branch baseline.
-      protected_paths: [deploy/gateway/, .sops.yaml, secrets/]
       # If set, this list must include the default branch for PR creation and edits.
       allowed_bases: [main]
-  # Global git push policy flags.
-  push:
-    # Allow non-fast-forward pushes within the enrollment's agent/<name>/ prefix (default false).
-    force_own_prefix: false
-    # Reject changes to the root .github path or any descendant, folding case (default true; set false to allow).
-    deny_github_dir: true
 
 # Optional dedicated SSH key for git commit signing via sign@.
 signing:

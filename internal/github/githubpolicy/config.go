@@ -12,7 +12,7 @@ import (
 // DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
 const DefaultGitHubAPIBaseURL = "https://api.github.com"
 
-// GitHubConfig holds GitHub credentials and per-repo push policy (§6).
+// GitHubConfig holds GitHub credentials and per-repo policy (§6).
 type GitHubConfig struct {
 	Token           string                `yaml:"token"`
 	APIBaseURL      string                `yaml:"api_base_url,omitempty"`
@@ -21,7 +21,6 @@ type GitHubConfig struct {
 	HostKeys        []string              `yaml:"host_keys"`
 	Identity        GitIdentity           `yaml:"identity"`
 	Repos           map[string]RepoPolicy `yaml:"repos"`
-	Push            PushPolicy            `yaml:"push"`
 }
 
 // EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
@@ -39,22 +38,9 @@ type GitIdentity struct {
 	Email string `yaml:"email"`
 }
 
-// RepoPolicy holds optional per-repository push protections (§6.3).
+// RepoPolicy holds optional per-repository PR base rules (§6.3).
 type RepoPolicy struct {
-	ProtectedPaths []string `yaml:"protected_paths"`
-	AllowedBases   []string `yaml:"allowed_bases"`
-}
-
-// PushPolicy holds global git push enforcement flags (§6.3).
-type PushPolicy struct {
-	ForceOwnPrefix bool  `yaml:"force_own_prefix"`
-	DenyGitHubDir  *bool `yaml:"deny_github_dir,omitempty"`
-}
-
-// EffectiveDenyGitHubDir reports whether changes to the root .github path are
-// rejected. It defaults to true unless explicitly set to false.
-func (p PushPolicy) EffectiveDenyGitHubDir() bool {
-	return p.DenyGitHubDir == nil || *p.DenyGitHubDir
+	AllowedBases []string `yaml:"allowed_bases"`
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
@@ -110,16 +96,6 @@ func ValidateGitHub(g *GitHubConfig) error {
 			}
 			if _, dup := normalizedRepos[canon]; dup {
 				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
-			}
-			for _, p := range policy.ProtectedPaths {
-				if strings.TrimSpace(p) == "" {
-					return fmt.Errorf("config: github.repos.%s has empty protected_path", canon)
-				}
-				for _, component := range strings.Split(strings.TrimSuffix(p, "/"), "/") {
-					if component == "" || component == "." || component == ".." {
-						return fmt.Errorf("config: github.repos.%s has invalid protected_path %q", canon, p)
-					}
-				}
 			}
 			normalizedRepos[canon] = policy
 		}

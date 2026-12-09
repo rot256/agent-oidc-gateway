@@ -254,7 +254,6 @@ github:
     %s
   host_keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
-  push: { force_own_prefix: false, deny_github_dir: true }
 signing:
   key: |
     %s
@@ -554,7 +553,6 @@ github:
     %s
   host_keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
-  push: { force_own_prefix: false, deny_github_dir: true }
 signing:
   key: |
     %s

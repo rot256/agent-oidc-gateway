@@ -189,6 +189,13 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 	}
 	fields := strings.Fields(raw)
+	if len(fields) >= 3 && strings.HasPrefix(fields[0], githubpolicy.PermissionPrefix) && slices.Contains(fields[2:], "force") {
+		return CredentialRule{}, removedKeyError(
+			fields[0]+" force",
+			`use a GitHub repository ruleset ("Block force pushes") to control force pushes`,
+			"",
+		)
+	}
 	if len(fields) == 0 || len(fields) > 2 {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
 	}

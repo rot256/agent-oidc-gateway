@@ -26,22 +26,20 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 	}
 }
 
-// RepoPolicyCapability describes per-repo push rules configured on this instance.
+// RepoPolicyCapability describes per-repo PR base rules configured on this instance.
 type RepoPolicyCapability struct {
-	Repo           string   `json:"repo"`
-	ProtectedPaths []string `json:"protected_paths,omitempty"`
-	AllowedBases   []string `json:"allowed_bases,omitempty"`
+	Repo         string   `json:"repo"`
+	AllowedBases []string `json:"allowed_bases,omitempty"`
 }
 
 // Capabilities describes the configured repo policies for the capabilities
-// listing, sorted by repo, with copies of the configured path and base lists.
+// listing, sorted by repo, with copies of the configured base lists.
 func Capabilities(repos map[string]RepoPolicy) []RepoPolicyCapability {
 	repoPolicies := make([]RepoPolicyCapability, 0, len(repos))
 	for repo, pol := range repos {
 		repoPolicies = append(repoPolicies, RepoPolicyCapability{
-			Repo:           repo,
-			ProtectedPaths: append([]string(nil), pol.ProtectedPaths...),
-			AllowedBases:   append([]string(nil), pol.AllowedBases...),
+			Repo:         repo,
+			AllowedBases: append([]string(nil), pol.AllowedBases...),
 		})
 	}
 	slices.SortFunc(repoPolicies, func(a, b RepoPolicyCapability) int {

@@ -26,6 +26,7 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -171,11 +172,7 @@ github:
     email: alice@example.com
   repos:
     acme/infra:
-      protected_paths: [roles/gateway/, roles/pocketid/, .sops.yaml, secrets/]
       allowed_bases: [main]
-  push:
-    force_own_prefix: false
-    deny_github_dir: true
 signing:
   key: |
 ` + indent(signKeyPEM) + `
@@ -459,24 +456,6 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	// Unknown top-level key.
 	if _, err := ParseStrict([]byte(valid + "\nextra_unknown_field: true\n")); err == nil {
 		t.Fatalf("unknown field unexpectedly passed ParseStrict")
-	}
-
-	// Valid mirror disk and pack limits parse strictly; unknown or inverted fields fail.
-	cfgLimits, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 50GiB\n  mirror_repo_disk: 4GiB\n  max_pack_size: 128MiB\n"))
-	if err != nil {
-		t.Fatalf("valid limits config failed ParseStrict: %v", err)
-	}
-	if cfgLimits.Limits.EffectiveMirrorDisk() != 50<<30 || cfgLimits.Limits.EffectiveMirrorRepoDisk() != 4<<30 || cfgLimits.Limits.EffectiveMaxPackSize() != 128<<20 {
-		t.Fatalf("unexpected parsed limits: %+v", cfgLimits.Limits)
-	}
-	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 100MiB\n  mirror_repo_disk: 200MiB\n")); err == nil || !strings.Contains(err.Error(), "limits.mirror_repo_disk must not exceed limits.mirror_disk") {
-		t.Fatalf("expected inverted mirror_repo_disk error, got: %v", err)
-	}
-	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: null\n")); err == nil || !strings.Contains(err.Error(), "limits.mirror_disk must not be null") {
-		t.Fatalf("expected null limits.mirror_disk error, got: %v", err)
-	}
-	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  unknown_limit: 10MiB\n")); err == nil {
-		t.Fatalf("expected unknown limits field error")
 	}
 
 	removed := strings.Replace(valid, "lifetimes:\n", "lifetimes:\n  refresh_window: 24h\n", 1)
@@ -1220,34 +1199,109 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	}
 }
 
-func TestDenyGitHubDirDefault(t *testing.T) {
+func TestRemovedGitMirrorAndPushConfigKeys(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
-	const oldBlock = "  push:\n    force_own_prefix: false\n    deny_github_dir: true\n"
-	if !strings.Contains(base, oldBlock) {
-		t.Fatalf("sample config missing expected push block")
+
+	cases := []struct {
+		name            string
+		mutate          func(string) string
+		wantKey         string
+		wantReplacement string
+	}{
+		{
+			name:            "limits_mirror_disk",
+			mutate:          func(s string) string { return s + "\nlimits:\n  mirror_disk: 10GiB\n" },
+			wantKey:         "limits.mirror_disk",
+			wantReplacement: "GitHub enforces push size limits",
+		},
+		{
+			name:            "limits_mirror_repo_disk",
+			mutate:          func(s string) string { return s + "\nlimits:\n  mirror_repo_disk: 2GiB\n" },
+			wantKey:         "limits.mirror_repo_disk",
+			wantReplacement: "GitHub enforces push size limits",
+		},
+		{
+			name:            "limits_max_pack_size",
+			mutate:          func(s string) string { return s + "\nlimits:\n  max_pack_size: 256MiB\n" },
+			wantKey:         "limits.max_pack_size",
+			wantReplacement: "GitHub enforces push size limits",
+		},
+		{
+			name:            "limits_empty",
+			mutate:          func(s string) string { return s + "\nlimits: {}\n" },
+			wantKey:         "limits",
+			wantReplacement: "no longer keeps local repository mirrors",
+		},
+		{
+			name: "github_push_force_own_prefix",
+			mutate: func(s string) string {
+				return strings.Replace(s, "signing:\n", "  push:\n    force_own_prefix: true\nsigning:\n", 1)
+			},
+			wantKey:         "github.push.force_own_prefix",
+			wantReplacement: "Block force pushes",
+		},
+		{
+			name: "github_push_deny_github_dir",
+			mutate: func(s string) string {
+				return strings.Replace(s, "signing:\n", "  push:\n    deny_github_dir: true\nsigning:\n", 1)
+			},
+			wantKey:         "github.push.deny_github_dir",
+			wantReplacement: "Restrict file paths",
+		},
+		{
+			name: "github_push_empty",
+			mutate: func(s string) string {
+				return strings.Replace(s, "signing:\n", "  push: {}\nsigning:\n", 1)
+			},
+			wantKey:         "github.push",
+			wantReplacement: "Block force pushes",
+		},
+		{
+			name: "github_repos_protected_paths",
+			mutate: func(s string) string {
+				return strings.Replace(s, "      allowed_bases: [main]\n", "      protected_paths: [secrets/]\n      allowed_bases: [main]\n", 1)
+			},
+			wantKey:         "github.repos.acme/infra.protected_paths",
+			wantReplacement: "Restrict file paths",
+		},
+		{
+			name: "credential_group_branch_force_option",
+			mutate: func(s string) string {
+				return strings.Replace(s, `all-github: ["github:* acme/*"]`, `all-github: ["github:write acme/*@* force"]`, 1)
+			},
+			wantKey:         "github:write force",
+			wantReplacement: "Block force pushes",
+		},
 	}
 
-	for _, tc := range []struct {
-		name    string
-		replace string
-		want    bool
-	}{
-		{name: "omitted push block defaults true", replace: "", want: true},
-		{name: "empty push block defaults true", replace: "  push: {}\n", want: true},
-		{name: "omitted field defaults true", replace: "  push:\n    force_own_prefix: true\n", want: true},
-		{name: "explicit true", replace: "  push:\n    deny_github_dir: true\n", want: true},
-		{name: "explicit false", replace: "  push:\n    deny_github_dir: false\n", want: false},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := []byte(strings.Replace(base, oldBlock, tc.replace, 1))
-			cfg, err := ParseStrict(raw)
-			if err != nil {
-				t.Fatalf("ParseStrict: %v", err)
+			mutated := tc.mutate(base)
+			if mutated == base {
+				t.Fatalf("test mutation did not change base config")
 			}
-			if got := cfg.GitHub.Push.EffectiveDenyGitHubDir(); got != tc.want {
-				t.Fatalf("EffectiveDenyGitHubDir() = %v, want %v", got, tc.want)
+			_, err := ParseStrict([]byte(mutated))
+			if err == nil {
+				t.Fatalf("ParseStrict unexpectedly accepted removed key %s", tc.wantKey)
+			}
+			if !errors.Is(err, ErrRemovedConfigKey) {
+				t.Fatalf("err = %v, want errors.Is(ErrRemovedConfigKey)", err)
+			}
+			var removedErr *RemovedConfigKeyError
+			if !errors.As(err, &removedErr) {
+				t.Fatalf("err = %v, want *RemovedConfigKeyError", err)
+			}
+			if removedErr.Key != tc.wantKey {
+				t.Errorf("removedErr.Key = %q, want %q", removedErr.Key, tc.wantKey)
+			}
+			if !strings.Contains(removedErr.Replacement, tc.wantReplacement) {
+				t.Errorf("removedErr.Replacement = %q, want substring %q", removedErr.Replacement, tc.wantReplacement)
+			}
+			diag := cfgval.Diagnostic(err, "fallback")
+			if !strings.Contains(diag.Error(), tc.wantReplacement) {
+				t.Errorf("cfgval.Diagnostic = %q, want substring %q", diag.Error(), tc.wantReplacement)
 			}
 		})
 	}
