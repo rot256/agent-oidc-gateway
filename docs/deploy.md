@@ -266,6 +266,8 @@ gw status
 
 `gw init` checks the origin and pinned server certificate (`POST /gw/v1/enroll/check`), generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `GW_DIR` (or `.gw/` when `GW_DIR` is unset). Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
+For the full agent-side setup (environment variables, wrapper symlinks, Git signing), see [setup.md](setup.md).
+
 Rotating the bootstrap bearer affects new enrollment only. To retire existing enrollments for a client, advance `clients.<name>.identities_not_before` to at least its durable enrollment watermark. For a CA compromise, rotate to a fresh client CA key and keep the existing name store.
 
 Agent-tokenized secrets are bounded to 64 MiB globally, with a per-client cap of `64 MiB / configured_clients` and a per-identity cap of 1 MiB and 64 secrets. Like namespace enrollment shares, per-client tokenized-secret shares are admission caps rather than reservations: if a new client is added while existing clients hold more than their new share, the new client may be refused until existing secrets are deleted, expire, or are revoked.
