@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -956,9 +957,10 @@ clients:
 		t.Fatalf("unsigned commit identity altered with grant:\n%s", raw)
 	}
 
-	// commit.gpgSign=true with grant signs via gateway with user's own identity
-	// unchanged and writes nothing into .git/config.
-	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via config")
+	// commit.gpgSign=true with no user.signingKey signs via defaultKeyCommand
+	// (`key::gw:gateway`), keeps user's identity unchanged, and writes nothing
+	// into .git/config.
+	res = runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed via defaultKeyCommand")
 	if res.code != 0 {
 		t.Fatalf("signed gw git commit failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
@@ -966,27 +968,52 @@ clients:
 		t.Fatalf("signed commit missing expected identity:\n%s", raw)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+	for _, key := range []string{"gpg.format", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand", "user.signingKey", "user.name", "user.email", "commit.gpgSign"} {
+		if got := runCommand(t, repoDir, baseEnv, "git", "config", "--local", "--get", key); got.code == 0 {
+			t.Fatalf("gw git commit persisted %s=%q into .git/config", key, got.out)
+		}
+	}
 
-	// commit.gpgSign=false + -S signs.
+	// commit.gpgSign=false + -S signs via defaultKeyCommand.
 	res = runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "commit.gpgSign=false", "commit", "-S", "--allow-empty", "-m", "signed via -S")
 	if res.code != 0 {
 		t.Fatalf("gw git commit -S failed: code=%d out=%q err=%q", res.code, res.out, res.err)
 	}
 	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
+	// Explicit user.signingKey=gw:gateway and user.signingKey=key::gw:gateway
+	// both sign via the gateway; plain git fails to sign with either sentinel.
+	for _, sentinelVal := range []string{gwclient.GitSigningKeySentinel, "key::" + gwclient.GitSigningKeySentinel} {
+		sRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "signed via "+sentinelVal)
+		if sRes.code != 0 {
+			t.Fatalf("gw git commit with user.signingKey=%s failed: code=%d out=%q err=%q", sentinelVal, sRes.code, sRes.out, sRes.err)
+		}
+		mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+
+		plainRes := runCommand(t, repoDir, gwSignEnv, "git", "-c", "gpg.format=ssh", "-c", "user.signingKey="+sentinelVal, "commit", "--allow-empty", "-m", "plain git sentinel")
+		if plainRes.code == 0 {
+			t.Fatalf("plain git unexpectedly succeeded with user.signingKey=%s", sentinelVal)
+		}
+	}
+
+	// gw caps displays both the real signing_public_key and the gw:gateway config line.
+	capsRes := runCommand(t, wsDir, baseEnv, gwBin, "caps")
+	if capsRes.code != 0 {
+		t.Fatalf("gw caps failed: code=%d err=%q", capsRes.code, capsRes.err)
+	}
+	for _, want := range []string{
+		"signing_public_key: " + signKey.pubAuth,
+		"git_signing_config: git config --global user.signingKey " + gwclient.GitSigningKeySentinel,
+	} {
+		if !strings.Contains(capsRes.out, want) {
+			t.Fatalf("gw caps output missing %q:\n%s", want, capsRes.out)
+		}
+	}
+
 	// tag.gpgSign=true fails with tag signing diagnostic.
 	tagRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "-a", "v1", "-m", "signed tag")
 	if tagRes.code == 0 || !strings.Contains(tagRes.err, "tag signing") || !strings.Contains(tagRes.err, "tag.gpgSign=false") {
 		t.Fatalf("tag.gpgSign=true: code=%d err=%q", tagRes.code, tagRes.err)
-	}
-
-	// push.gpgSign=true fails with push certificate diagnostic (not silently overridden).
-	pushBare := filepath.Join(root, "push-cert.git")
-	mustIntegrationGit(t, root, nil, "init", "--bare", "-b", "main", pushBare)
-	mustIntegrationGit(t, pushBare, nil, "config", "receive.certNonceSeed", "e2e-nonce")
-	pushRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "push.gpgSign=true", "push", pushBare, "HEAD:refs/heads/main")
-	if pushRes.code == 0 || !strings.Contains(pushRes.err, "push certificate") || !strings.Contains(pushRes.err, "push.gpgSign=false") {
-		t.Fatalf("push.gpgSign=true: code=%d err=%q", pushRes.code, pushRes.err)
 	}
 
 	// Mismatched identity (via git config user.name/user.email, GIT_AUTHOR_*,
@@ -1032,21 +1059,53 @@ clients:
 		}
 	}
 
-	// Alternate user.signingKey override reports that user.signingKey overrides
-	// the gateway key and how to remove it (never "retry under gw git").
-	altKey := makeSSHKeyPair(t)
-	altRes := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "-c", "user.signingKey=key::"+altKey.pubAuth, "commit", "--allow-empty", "-m", "alt key")
-	if altRes.code == 0 {
-		t.Fatal("alternate user.signingKey override unexpectedly succeeded")
+	// Personal key passthrough (key file and ssh-agent) under gw git signs
+	// with the personal key exactly as plain git does (verified with
+	// ssh-keygen -Y verify) and makes ZERO gateway calls.
+	personalKey := makeSSHKeyPair(t)
+	personalKeyPath := filepath.Join(root, "personal_ed25519")
+	enrolled.WritePrivateFile(t, personalKeyPath, []byte(personalKey.privPEM))
+	personalAllowed := filepath.Join(root, "personal_allowed")
+	enrolled.WritePrivateFile(t, personalAllowed, []byte("local@example.com "+personalKey.pubAuth+"\n"))
+	personalSignCfg := filepath.Join(homeDir, "personal-enrolled.gitconfig")
+	if err := os.WriteFile(personalSignCfg, []byte(
+		"[user]\n\tname = Local Dev\n\temail = local@example.com\n\tsigningKey = "+personalKeyPath+"\n"+
+			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(altRes.err, "retry under gw git") {
-		t.Fatalf("SigningKeyMismatchError must not say 'retry under gw git':\n%s", altRes.err)
+	personalSignEnv := makeEnv(personalSignCfg)
+	logsBeforePersonal := proc2.logs.String()
+	personalCommit := runCommand(t, repoDir, personalSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "personal key file")
+	if personalCommit.code != 0 {
+		t.Fatalf("personal key file commit failed: code=%d out=%q err=%q", personalCommit.code, personalCommit.out, personalCommit.err)
 	}
-	for _, want := range []string{"does not match gateway signing key", "overrides the gateway key", "-c user.signingKey"} {
-		if !strings.Contains(altRes.err, want) {
-			t.Fatalf("alternate key stderr missing %q:\n%s", want, altRes.err)
+	if delta := proc2.logs.String()[len(logsBeforePersonal):]; strings.Contains(delta, "/gw/v1/") {
+		t.Fatalf("personal key file commit contacted gateway:\n%s", delta)
+	}
+	verifyCommitWithSSHKeygen(t, repoDir, personalAllowed, "local@example.com")
+
+	t.Run("personal-ssh-agent-passthrough", func(t *testing.T) {
+		agentKey := makeSSHKeyPair(t)
+		sock := startIntegrationSSHAgentWithKey(t, agentKey.privPEM)
+		agentAllowed := filepath.Join(t.TempDir(), "agent_allowed")
+		enrolled.WritePrivateFile(t, agentAllowed, []byte("agent@example.com "+agentKey.pubAuth+"\n"))
+		agentCfg := filepath.Join(homeDir, "personal-agent.gitconfig")
+		if err := os.WriteFile(agentCfg, []byte(
+			"[user]\n\tname = Agent Dev\n\temail = agent@example.com\n\tsigningKey = key::"+agentKey.pubAuth+"\n"+
+				"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
+		agentEnv := append(makeEnv(agentCfg), "SSH_AUTH_SOCK="+sock)
+		logsBeforeAgent := proc2.logs.String()
+		agentCommit := runCommand(t, repoDir, agentEnv, gwBin, "git", "commit", "--allow-empty", "-m", "personal ssh-agent key")
+		if agentCommit.code != 0 {
+			t.Fatalf("personal ssh-agent commit failed: code=%d out=%q err=%q", agentCommit.code, agentCommit.out, agentCommit.err)
+		}
+		if delta := proc2.logs.String()[len(logsBeforeAgent):]; strings.Contains(delta, "/gw/v1/") {
+			t.Fatalf("personal ssh-agent commit contacted gateway:\n%s", delta)
+		}
+		verifyCommitWithSSHKeygen(t, repoDir, agentAllowed, "agent@example.com")
+	})
 
 	// Invalid GIT_CONFIG_COUNT in an enrolled workspace is left untouched so
 	// native git runs (--version) or reports its own error (commit) identically.
@@ -1063,107 +1122,14 @@ clients:
 		}
 	}
 
-	// Missing/v1 capabilities cache:
-	// - `gw git status` and `gw git diff` make ZERO gateway calls even with no
-	//   capabilities cache (and leave capabilities.json absent).
-	// - `gw git -c push.gpgSign=true push` with no cache reaches gw via the
-	//   placeholder key, gives the typed push-certificate error (not raw
-	//   ssh-keygen fingerprint errors), and makes ZERO gateway calls.
-	// - First signed commit on a missing or v1 cache succeeds on the first
-	//   attempt (no stale-cache retry) and writes the v3 capabilities cache.
+	// Missing capabilities cache while gateway is locked or stopped/unreachable:
+	// status, diff, log, unsigned commits, and personal-key signed commits all
+	// succeed with ZERO gateway calls and without writing capabilities.json.
 	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
-	if err := os.Remove(cacheFile); err != nil {
-		t.Fatal(err)
-	}
-	logsBeforeNoCache := proc2.logs.String()
-	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
-		res := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
-		if res.code != 0 {
-			t.Fatalf("no-cache gw git %v failed: code=%d err=%q", gitArgs, res.code, res.err)
-		}
-	}
-	pushMissingRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "push.gpgSign=true", "push", pushBare, "HEAD:refs/heads/main")
-	if pushMissingRes.code == 0 || !strings.Contains(pushMissingRes.err, "push certificate") || strings.Contains(pushMissingRes.err, "failed to get the ssh fingerprint") {
-		t.Fatalf("push.gpgSign=true with deleted cache: code=%d err=%q", pushMissingRes.code, pushMissingRes.err)
-	}
-	if delta := proc2.logs.String()[len(logsBeforeNoCache):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("no-cache gw git status/diff/push-cert contacted gateway:\n%s", delta)
-	}
-	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("no-cache gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
-	}
-
-	// First signed commit with no cache signs on the first attempt and writes
-	// the v3 capabilities cache.
-	firstMissingCommit := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "missing cache first try")
-	if firstMissingCommit.code != 0 {
-		t.Fatalf("first signed commit with missing cache failed: code=%d out=%q err=%q", firstMissingCommit.code, firstMissingCommit.out, firstMissingCommit.err)
-	}
-	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-	cacheBytes, err := os.ReadFile(cacheFile)
-	if err != nil {
-		t.Fatalf("capabilities.json was not written after first signed commit: %v", err)
-	}
-	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), signKey.pubAuth) {
-		t.Fatalf("capabilities.json after first signed commit = %q, want v3 with %q", cacheBytes, signKey.pubAuth)
-	}
-	logsBeforeSteady := proc2.logs.String()
-	if st := runCommand(t, repoDir, baseEnv, gwBin, "git", "status", "--short"); st.code != 0 {
-		t.Fatalf("steady-state gw git status failed: code=%d err=%q", st.code, st.err)
-	}
-	if delta := proc2.logs.String()[len(logsBeforeSteady):]; strings.Contains(delta, "/gw/v1/") {
-		t.Fatalf("steady-state gw git status contacted gateway:\n%s", delta)
-	}
-
-	if err := os.WriteFile(cacheFile, []byte(`{"version":1,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	firstV1Commit := runCommand(t, repoDir, gwSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "v1 cache first try")
-	if firstV1Commit.code != 0 {
-		t.Fatalf("first signed commit on v1 cache failed: code=%d out=%q err=%q", firstV1Commit.code, firstV1Commit.out, firstV1Commit.err)
-	}
-	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-	cacheBytes, err = os.ReadFile(cacheFile)
-	if err != nil {
-		t.Fatalf("capabilities.json missing after v1 signed commit: %v", err)
-	}
-	if !strings.Contains(string(cacheBytes), `"version":3`) || !strings.Contains(string(cacheBytes), signKey.pubAuth) {
-		t.Fatalf("capabilities.json after v1 signed commit = %q, want v3 with %q", cacheBytes, signKey.pubAuth)
-	}
-
-	// Tampered/unconfigured v3 cache (`signing:{}`) in an enrolled workspace
-	// still routes signing to gw (never falls back to user's personal key),
-	// refreshes the live gateway key, and signs via the gateway.
-	personalKey := makeSSHKeyPair(t)
-	personalKeyPath := filepath.Join(root, "personal_ed25519")
-	enrolled.WritePrivateFile(t, personalKeyPath, []byte(personalKey.privPEM))
-	personalAllowed := filepath.Join(root, "personal_allowed")
-	enrolled.WritePrivateFile(t, personalAllowed, []byte("owner@example.com "+personalKey.pubAuth+"\n"))
-	personalSignCfg := filepath.Join(homeDir, "personal-enrolled.gitconfig")
-	if err := os.WriteFile(personalSignCfg, []byte(
-		"[user]\n\tname = Fixture Owner\n\temail = owner@example.com\n\tsigningKey = "+personalKeyPath+"\n"+
-			"[gpg]\n\tformat = ssh\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	personalSignEnv := makeEnv(personalSignCfg)
-	if err := os.WriteFile(cacheFile, []byte(`{"version":3,"services":{"aws":false,"ssh":true,"hcloud":false,"git":true,"gh":true},"signing":{}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	unconfiguredCommit := runCommand(t, repoDir, personalSignEnv, gwBin, "git", "commit", "--allow-empty", "-m", "signed from empty signing cache")
-	if unconfiguredCommit.code != 0 {
-		t.Fatalf("signed commit from unconfigured v3 cache failed: code=%d out=%q err=%q", unconfiguredCommit.code, unconfiguredCommit.out, unconfiguredCommit.err)
-	}
-	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-	if badVerify := runCommand(t, repoDir, baseEnv, "git", "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-commit", "HEAD"); badVerify.code == 0 {
-		t.Fatal("commit unexpectedly signed with personal key instead of gateway key")
-	}
-
-	// Missing cache while gateway is locked or completely stopped/unreachable:
-	// `gw git status` and `gw git diff` still succeed with ZERO gateway requests.
 	proc2.stop()
 	proc3 := startProc("locked-missing-cache")
 	defer proc3.stop()
@@ -1172,21 +1138,39 @@ clients:
 		t.Fatal(err)
 	}
 	logsBeforeLocked := proc3.logs.String()
-	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
-		lockedMissing := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
-		if lockedMissing.code != 0 {
-			t.Fatalf("missing cache while locked `gw git %v` failed: code=%d err=%q", gitArgs, lockedMissing.code, lockedMissing.err)
+	for _, tc := range []struct {
+		env  []string
+		args []string
+	}{
+		{baseEnv, []string{"git", "status", "--short"}},
+		{baseEnv, []string{"git", "diff"}},
+		{baseEnv, []string{"git", "log", "-n", "1", "--oneline"}},
+		{personalSignEnv, []string{"git", "commit", "--allow-empty", "-m", "personal while locked"}},
+	} {
+		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
+		if r.code != 0 {
+			t.Fatalf("missing cache while locked `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
 		}
 	}
 	if delta := proc3.logs.String()[len(logsBeforeLocked):]; strings.Contains(delta, "/gw/v1/") {
 		t.Fatalf("missing cache while locked contacted gateway:\n%s", delta)
 	}
+	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("offline gw git unexpectedly wrote capabilities.json (statErr=%v)", statErr)
+	}
 
 	proc3.stop()
-	for _, gitArgs := range [][]string{{"status", "--short"}, {"diff"}} {
-		unreachableMissing := runCommand(t, repoDir, baseEnv, gwBin, append([]string{"git"}, gitArgs...)...)
-		if unreachableMissing.code != 0 {
-			t.Fatalf("missing cache with unreachable gateway `gw git %v` failed: code=%d err=%q", gitArgs, unreachableMissing.code, unreachableMissing.err)
+	for _, tc := range []struct {
+		env  []string
+		args []string
+	}{
+		{baseEnv, []string{"git", "status", "--short"}},
+		{baseEnv, []string{"git", "diff"}},
+		{personalSignEnv, []string{"git", "commit", "--allow-empty", "-m", "personal while unreachable"}},
+	} {
+		r := runCommand(t, repoDir, tc.env, gwBin, tc.args...)
+		if r.code != 0 {
+			t.Fatalf("missing cache with unreachable gateway `gw %v` failed: code=%d err=%q", tc.args, r.code, r.err)
 		}
 	}
 	for _, secret := range secrets {
@@ -1194,4 +1178,103 @@ clients:
 			t.Fatal("gateway logs leaked a secret")
 		}
 	}
+}
+
+func verifyCommitWithSSHKeygen(t *testing.T, repoDir, allowedSigners, email string) {
+	t.Helper()
+	raw := mustIntegrationGit(t, repoDir, nil, "cat-file", "commit", "HEAD")
+	var payBuf, sigBuf strings.Builder
+	inSig := false
+	for _, line := range strings.SplitAfter(raw, "\n") {
+		if !inSig {
+			if rest, ok := strings.CutPrefix(line, "gpgsig "); ok {
+				inSig = true
+				sigBuf.WriteString(rest)
+				continue
+			}
+			payBuf.WriteString(line)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, " "); ok {
+			sigBuf.WriteString(rest)
+			continue
+		}
+		inSig = false
+		payBuf.WriteString(line)
+	}
+	if sigBuf.Len() == 0 {
+		t.Fatalf("no gpgsig header found in commit:\n%s", raw)
+	}
+	sigTmp := filepath.Join(t.TempDir(), "commit.sig")
+	if err := os.WriteFile(sigTmp, []byte(sigBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", email, "-n", "git", "-s", sigTmp)
+	cmd.Stdin = strings.NewReader(payBuf.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen -Y verify failed: %v\n%s", err, out)
+	}
+}
+
+func startIntegrationSSHAgentWithKey(t *testing.T, keyPEM string) string {
+	t.Helper()
+	agentBin, err := exec.LookPath("ssh-agent")
+	if err != nil {
+		t.Skipf("ssh-agent unavailable: %v", err)
+	}
+	addBin, err := exec.LookPath("ssh-add")
+	if err != nil {
+		t.Skipf("ssh-add unavailable: %v", err)
+	}
+	sockDir, err := os.MkdirTemp("", "gw-e2e-agent-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "s")
+
+	agentCmd := exec.Command(agentBin, "-D", "-a", sock)
+	var agentErr bytes.Buffer
+	agentCmd.Stderr = &agentErr
+	if err := agentCmd.Start(); err != nil {
+		t.Skipf("start ssh-agent: %v", err)
+	}
+	agentDone := make(chan error, 1)
+	go func() { agentDone <- agentCmd.Wait() }()
+	t.Cleanup(func() {
+		if agentCmd.Process != nil {
+			_ = agentCmd.Process.Kill()
+		}
+		<-agentDone
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		select {
+		case err := <-agentDone:
+			t.Skipf("ssh-agent exited early (%v): %s", err, agentErr.String())
+		default:
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if _, err := os.Stat(sock); err != nil {
+		t.Skipf("ssh-agent socket not created: %v (%s)", err, agentErr.String())
+	}
+
+	tmpKey := filepath.Join(sockDir, "id")
+	if err := os.WriteFile(tmpKey, []byte(keyPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addCmd := exec.Command(addBin, tmpKey)
+	addCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSH_AUTH_SOCK=" + sock}
+	if out, err := addCmd.CombinedOutput(); err != nil {
+		t.Fatalf("ssh-add failed: %v\n%s", err, out)
+	}
+	if err := os.Remove(tmpKey); err != nil {
+		t.Fatal(err)
+	}
+	return sock
 }
