@@ -556,8 +556,6 @@ func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 //     server-only pinned POST /gw/v1/enroll/check whose authenticated
 //     issuer_spki differs from the installed issuer (and that digest is
 //     echoed as expected_issuer_spki).
-//
-// Cached advisory enrollment_expires_at alone never authorizes replacement.
 func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	nowFn := opts.Now
@@ -723,8 +721,6 @@ func checkReplacementEligibleLocked(
 	}
 
 	// Only the signed leaf certificate's expiry establishes local expiry.
-	// Cached advisory enrollment_expires_at is NEVER treated as local authority
-	// to discard or replace a still-valid leaf.
 	if !now.Before(existing.NotAfter) {
 		return "", nil
 	}
@@ -919,7 +915,6 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	}
 
 	// Gate local refusal strictly on the signed leaf certificate's validity.
-	// Cached advisory enrollment_expires_at never locally blocks a valid leaf.
 	now := nowFn().UTC()
 	if !now.Before(gen.NotAfter) {
 		return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
@@ -972,15 +967,10 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		}
 	}
 
-	// Emit <=3d enrollment age warning ONLY on gw's own control verbs, using
-	// the live deadline from renewal or capabilities rather than a cached copy.
+	// Emit <=3d enrollment age warning ONLY on gw's own control verbs when a
+	// response (renewal here, or a later GetCapabilities call) carries it.
 	warnedExpiry := false
-	if opts.Mode == CallModeControl && opts.Warnings != nil {
-		if enrollmentExpiresAt.IsZero() {
-			if caps, err := getCapabilities(ctx, httpClient, endpoint.Origin.Canonical); err == nil {
-				enrollmentExpiresAt = caps.EnrollmentExpiresAt
-			}
-		}
+	if opts.Mode == CallModeControl && opts.Warnings != nil && !enrollmentExpiresAt.IsZero() {
 		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, enrollmentExpiresAt, nowFn().UTC())
 	}
 

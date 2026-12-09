@@ -553,7 +553,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	// Now at baseNow + 25h + 24d = 25d 1h. Advance 2d 12h -> 27d 13h (~2d 11h left).
 	gw.Advance(60 * time.Hour)
 
-	// Control verb emits <=3d warning.
+	// Control verb emits <=3d warning from the renewal response without an extra
+	// GET /gw/v1/capabilities.
+	capsBefore := gw.capsHits.Load()
 	warnBuf.Reset()
 	sCtrl, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:      workDir,
@@ -566,8 +568,42 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("control session near expiry: %v", err)
 	}
 	_ = sCtrl.Close()
+	if gw.capsHits.Load() != capsBefore {
+		t.Fatalf("OpenGatewaySession(CallModeControl) made %d extra /capabilities calls, want 0", gw.capsHits.Load()-capsBefore)
+	}
 	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") || !strings.Contains(warnBuf.String(), `run "gw init" after it expires`) {
 		t.Fatalf("expected <=3d enrollment warning directing re-enroll after expiry, got %q", warnBuf.String())
+	}
+
+	// A control verb that calls GetCapabilities (e.g. gw caps) when renewal is
+	// not due fetches /gw/v1/capabilities exactly once and emits the warning once.
+	gw.Advance(10 * time.Minute)
+	capsBefore = gw.capsHits.Load()
+	warnBuf.Reset()
+	sCaps, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("control session for caps: %v", err)
+	}
+	if gw.capsHits.Load() != capsBefore {
+		_ = sCaps.Close()
+		t.Fatalf("OpenGatewaySession(CallModeControl) without renewal made %d /capabilities calls, want 0", gw.capsHits.Load()-capsBefore)
+	}
+	if _, err := sCaps.GetCapabilities(context.Background()); err != nil {
+		_ = sCaps.Close()
+		t.Fatalf("GetCapabilities: %v", err)
+	}
+	_ = sCaps.Close()
+	if got := gw.capsHits.Load() - capsBefore; got != 1 {
+		t.Fatalf("gw caps flow made %d /capabilities calls, want 1", got)
+	}
+	if got := strings.Count(warnBuf.String(), "warning: enrollment expires in"); got != 1 {
+		t.Fatalf("expected 1 enrollment expiry warning from GetCapabilities, got %d (%q)", got, warnBuf.String())
 	}
 
 	// Wrapper mode emits NO warning even near the enrollment deadline.
