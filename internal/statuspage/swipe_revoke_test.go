@@ -194,6 +194,10 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 		t.Fatalf("Agents page CSP = %q, want %q", got, cspHeaderValue)
 	}
 	body := agentsPage.Body.String()
+	// Ordinary, fully described grants never raise the Unknown summary marker.
+	if strings.Contains(body, `<span class="pill danger">Unknown</span>`) {
+		t.Errorf("Agents page with ordinary grants shows the Unknown marker")
+	}
 	expectPage(t, agentsPage, http.StatusOK, []string{
 		`<script defer src="` + swipeRevokeAssetURL + `"></script>`,
 		// All 4 revokable row types carry data-swipe-revoke:

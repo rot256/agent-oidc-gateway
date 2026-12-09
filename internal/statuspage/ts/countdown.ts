@@ -17,11 +17,11 @@
     return;
   }
 
-  const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
-  const refreshUrl =
-    rawRefreshUrl.startsWith("/") && rawRefreshUrl[1] !== "/" && rawRefreshUrl[1] !== "\\"
-      ? rawRefreshUrl
-      : "";
+  // Resolve the server-rendered refresh path the way the browser will and
+  // accept it only if it stays on this origin under /approve/. Browsers
+  // strip tabs and newlines and treat "\\" like "/", so prefix checks on
+  // the raw string are not enough.
+  const refreshUrl = sameOriginApprovePath(container.dataset["refreshUrl"] ?? "");
 
   const clock = container.querySelector<HTMLElement>(".countdown-clock") ?? container;
   const loadedAt = performance.now();
@@ -111,4 +111,20 @@
   });
 
   tick();
+
+  function sameOriginApprovePath(raw: string): string {
+    if (raw === "") {
+      return "";
+    }
+    let resolved: URL;
+    try {
+      resolved = new URL(raw, window.location.href);
+    } catch {
+      return "";
+    }
+    if (resolved.origin !== window.location.origin || !resolved.pathname.startsWith("/approve/")) {
+      return "";
+    }
+    return resolved.pathname + resolved.search;
+  }
 })();

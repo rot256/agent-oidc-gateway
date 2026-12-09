@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,13 +218,57 @@ func TestApproveAndDeclineRenderCloseTabConfirmation(t *testing.T) {
 	}
 }
 
-// The expiry navigation target must stay a same-origin path: browsers treat
-// both "//host" and "/\host" as protocol-relative URLs.
+// The expiry navigation target must stay a same-origin /approve/ path. It is
+// resolved with URL() rather than prefix checks, because browsers strip tabs
+// and newlines and treat "\\" like "/" ("/\t/host", "/\\host").
 func TestCountdownRejectsProtocolRelativeRefreshURL(t *testing.T) {
 	js := string(countdownJS)
-	for _, want := range []string{`rawRefreshUrl[1] !== "/"`, `rawRefreshUrl[1] !== "\\"`} {
+	for _, want := range []string{
+		`new URL(raw, window.location.href)`,
+		`resolved.origin !== window.location.origin`,
+		`!resolved.pathname.startsWith("/approve/")`,
+	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("countdown.js missing %q", want)
 		}
+	}
+}
+
+// TestCountdownRefreshURLBehaviour runs the compiled helper under node, when
+// available, against hostile refresh URLs.
+func TestCountdownRefreshURLBehaviour(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available")
+	}
+	const script = `
+const src = require("fs").readFileSync(0, "utf8");
+const m = src.match(/function sameOriginApprovePath[\s\S]*?\n    }\n/);
+if (!m) { console.log("missing"); process.exit(0); }
+const f = new Function("window", m[0] + "; return sameOriginApprovePath;")({
+  location: { href: "https://gw.example/approve/abcd2345/continue", origin: "https://gw.example" },
+});
+const cases = {
+  "/approve/abcd2345": "/approve/abcd2345",
+  "//evil.example/approve/x": "",
+  "/\\evil.example/approve/x": "",
+  "/\t/evil.example/approve/x": "",
+  "/\n\\evil.example/approve/x": "",
+  "javascript:alert(1)": "",
+  "https://evil.example/approve/x": "",
+  "/other": "",
+  "": "",
+};
+const bad = Object.entries(cases).filter(([in_, want]) => f(in_) !== want);
+console.log(bad.length === 0 ? "ok" : JSON.stringify(bad));
+`
+	cmd := exec.Command(node, "-e", script)
+	cmd.Stdin = strings.NewReader(string(countdownJS))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "ok" {
+		t.Fatalf("sameOriginApprovePath mismatches: %s", got)
 	}
 }

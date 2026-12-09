@@ -1,4 +1,4 @@
-// Code generated from ts/countdown.ts (src:sha256:fc785136ca4605581de2fb303588d6398a1ff64f062487918aac49b076554aec out:sha256:cc62b1234ab3b5c5db126f9116f037d2ad52126e1238e61dc4421a81a5283c9f); DO NOT EDIT.
+// Code generated from ts/countdown.ts (src:sha256:2a818ef065441817f9d3da7c41d53dbd29af1a9fd6b3cdb0dd775fa360e93046 out:sha256:2837f3c919f80dc9e4076f969fd878c22f208281891440a7c0aeb619fbb134ee); DO NOT EDIT.
 "use strict";
 (() => {
     if (document.querySelector("[data-close-tab]") !== null) {
@@ -17,10 +17,7 @@
     if (!Number.isFinite(initialSeconds) || initialSeconds < 0) {
         return;
     }
-    const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
-    const refreshUrl = rawRefreshUrl.startsWith("/") && rawRefreshUrl[1] !== "/" && rawRefreshUrl[1] !== "\\"
-        ? rawRefreshUrl
-        : "";
+    const refreshUrl = sameOriginApprovePath(container.dataset["refreshUrl"] ?? "");
     const clock = container.querySelector(".countdown-clock") ?? container;
     const loadedAt = performance.now();
     const totalMs = initialSeconds * 1000;
@@ -97,4 +94,20 @@
         }
     });
     tick();
+    function sameOriginApprovePath(raw) {
+        if (raw === "") {
+            return "";
+        }
+        let resolved;
+        try {
+            resolved = new URL(raw, window.location.href);
+        }
+        catch {
+            return "";
+        }
+        if (resolved.origin !== window.location.origin || !resolved.pathname.startsWith("/approve/")) {
+            return "";
+        }
+        return resolved.pathname + resolved.search;
+    }
 })();
