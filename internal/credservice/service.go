@@ -153,8 +153,10 @@ type memoryCore struct {
 	pendingByID       map[string]*pendingRequest
 	records           list.List
 	recordsByIdentity map[string]*list.List
-	recordsByClient   map[string]*list.List
 	recordsByID       map[string]*requestRecord
+	latestByIdentity  map[string]*latestRecord
+	latestByID        map[string]*latestRecord
+	latestOrder       list.List
 	recordSeq         uint64
 	newRequestID      func() (string, error)
 	operations        map[string]*requestFence
@@ -368,7 +370,6 @@ type requestRecord struct {
 
 	recordEntry   *list.Element
 	identityEntry *list.Element
-	clientEntry   *list.Element
 }
 
 func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
@@ -436,8 +437,9 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		identityResets:        make(map[string]identityReset),
 		pendingByID:           make(map[string]*pendingRequest),
 		recordsByIdentity:     make(map[string]*list.List),
-		recordsByClient:       make(map[string]*list.List),
 		recordsByID:           make(map[string]*requestRecord),
+		latestByIdentity:      make(map[string]*latestRecord),
+		latestByID:            make(map[string]*latestRecord),
 		operations:            make(map[string]*requestFence),
 		submissions:           make(map[string]int),
 		polls:                 make(map[string]int),
@@ -944,14 +946,6 @@ func (c *memoryCore) stop() {
 	c.closed = true
 	c.cancelBase()
 	c.retireAllLocked("gateway_shutdown", c.now().UTC())
-	clear(c.pendingByID)
-	c.terminal.Init()
-	clear(c.terminalByID)
-	clear(c.terminalByClient)
-	c.records.Init()
-	clear(c.recordsByID)
-	clear(c.recordsByIdentity)
-	clear(c.recordsByClient)
 }
 
 func (c *memoryCore) close() error {
@@ -1261,7 +1255,11 @@ func (c *memoryCore) pendingPastGraceLocked(pr *pendingRequest, now time.Time) b
 
 func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if now.Before(s.minLeafStart) || now.Before(c.issuer.NotBefore) || !now.Before(s.deadline) || !s.peer.CurrentEnrollment() {
+		enrollmentEnded := !now.Before(c.identityDeadlineLocked(s.principal, now)) || !s.peer.CurrentEnrollment()
 		c.endSlotLocked(s, "identity_authority_expired", now)
+		if enrollmentEnded {
+			c.clearIdentityHistoryLocked(s.principal.ID())
+		}
 		return false
 	}
 	// Prune grants whose expiry has passed.

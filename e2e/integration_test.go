@@ -760,7 +760,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	previous := loadForm(t, ui, result.URL, path+"/continue")
 	revokePending := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
 	checkPage(submitForm(t, ui, f.uiOrigin, revokePending, http.StatusOK), "No agents currently have active access or pending requests.")
-	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusConflict), "Request Expired")
+	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusNotFound), "This access request was not found")
 
 	path = start()
 	approve := loadForm(t, ui, result.URL, path+"/continue")

@@ -255,6 +255,7 @@ type RequestAccessResult struct {
 
 	SessionID        string
 	RequestID        string
+	PendingID        string
 	ApproveURL       string
 	Status           RequestState
 	Pairs            []grants.Pair

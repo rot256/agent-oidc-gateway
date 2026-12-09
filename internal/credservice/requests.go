@@ -618,6 +618,7 @@ func (c *memoryCore) recordAddLocked(identity Identity, recID string, entries []
 		pending:     linked,
 	}
 	c.retainRecordLocked(rec)
+	c.setLatestLocked(identity, rec)
 	return rec
 }
 
@@ -848,6 +849,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if err != nil {
 			return nil, err
 		}
+		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
 		res.SessionID = s.id
 		res.RequestID = rec.id
@@ -979,6 +981,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
 	}
 	if len(manual) == 0 {
+		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
 		res.RequestID = rec.id
 		res.GrantedImmediately = true
@@ -1024,8 +1027,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if len(addedManual) > 0 {
 			c.queueInfoLocked("request_updated", "session", s.id, "request", existing.id)
 		}
+		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, existing, now)
-		res.Status, res.RequestID = RequestPending, rec.id
+		res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, existing.id
 		res.ApproveURL = c.approvalURLLocked(existing.id)
 		res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
@@ -1052,13 +1056,14 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			pr.lifetime = "mixed"
 		}
 	}
+	c.cleanupEvictedIDLocked(recID, now)
 	c.scheduleRequestExpiryLocked(s, pr, now)
 	s.pending[recID], c.pendingByID[recID] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
 	rec := c.recordAddLocked(req.Identity, recID, entries, pr, now)
 
 	c.queueInfoLocked("request_created", "session", s.id, "request", recID)
-	res.Status, res.RequestID = RequestPending, rec.id
+	res.Status, res.RequestID, res.PendingID = RequestPending, rec.id, pr.id
 	res.ApproveURL = c.approvalURLLocked(pr.id)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
 	res.Outcomes = c.recordPairResultsLocked(s, rec, now)
@@ -1084,6 +1089,8 @@ func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingReq
 	})
 }
 
+// allocateRequestIDLocked picks an unused short request ID without mutating any
+// history or pending state; past-grace entries are cleaned only at commit.
 func (c *memoryCore) allocateRequestIDLocked(owner string, now time.Time) (string, error) {
 	gen := c.newRequestID
 	if gen == nil {
@@ -1094,27 +1101,27 @@ func (c *memoryCore) allocateRequestIDLocked(owner string, now time.Time) (strin
 		if err != nil {
 			return "", err
 		}
-		if pr := c.pendingByID[id]; pr != nil && c.pendingPastGraceLocked(pr, now) {
-			c.removeTerminalLocked(pr)
-		}
-		if rec := c.recordsByID[id]; rec != nil {
-			evict := c.recordPastGraceLocked(rec, now)
-			if !evict && rec.principalID == owner && (rec.pending == nil || rec.pending.state != RequestPending) {
-				evict = c.recordTimePastGraceLocked(rec, now)
-			}
-			if evict {
-				c.removeRecordLocked(rec)
-			}
-		}
-		if _, exists := c.pendingByID[id]; exists {
+		if pr := c.pendingByID[id]; pr != nil && !c.pendingPastGraceLocked(pr, now) {
 			continue
 		}
-		if _, exists := c.recordsByID[id]; exists {
+		if rec := c.recordsByID[id]; rec != nil && !c.recordPastGraceLocked(rec, now) {
+			continue
+		}
+		if lat := c.latestByID[id]; lat != nil && lat.rec.principalID != owner {
 			continue
 		}
 		return id, nil
 	}
 	return "", errRequestIDCollision
+}
+
+func (c *memoryCore) cleanupEvictedIDLocked(id string, now time.Time) {
+	if pr := c.pendingByID[id]; pr != nil && c.pendingPastGraceLocked(pr, now) {
+		c.removeTerminalLocked(pr)
+	}
+	if rec := c.recordsByID[id]; rec != nil && c.recordPastGraceLocked(rec, now) {
+		c.removeRecordLocked(rec)
+	}
 }
 
 func (c *memoryCore) approvalURLLocked(id string) string {

@@ -68,6 +68,9 @@ func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 	if res.RequestID != "" {
 		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
 	}
+	if res.PendingID != "" {
+		fmt.Fprintf(w, "pending_id: %s\n", gwclient.SanitizeDisplayText(res.PendingID))
+	}
 	if res.Status == gwclient.RequestStatePending && res.ApprovalURL != "" {
 		fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
 	}
@@ -79,6 +82,9 @@ func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
 	if includeID {
 		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(view.RequestID))
+	}
+	if view.PendingID != "" {
+		fmt.Fprintf(w, "pending_id: %s\n", gwclient.SanitizeDisplayText(view.PendingID))
 	}
 	fmt.Fprintf(w, "status: %s\n", gwclient.SanitizeDisplayText(string(view.Status)))
 	if view.Status == gwclient.RequestStatePending && view.ApprovalURL != "" {

@@ -581,7 +581,16 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				return
 			}
 
-			if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+			if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RoutePendingRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+				cg.waitPolls.Add(1)
+				cg.mu.Lock()
+				hook := cg.onFirstWait
+				cg.onFirstWait = nil
+				cg.mu.Unlock()
+				if hook != nil {
+					go hook(reqID)
+				}
+			} else if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
 				cg.waitPolls.Add(1)
 				cg.mu.Lock()
 				hook := cg.onFirstWait
@@ -2017,22 +2026,25 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	if gotURL := extractField(t, out, "approval_url: "); gotURL != pendURL {
 		t.Fatalf("mixed add approval_url = %q, want %q", gotURL, pendURL)
 	}
+	if gotPending := extractField(t, out, "pending_id: "); gotPending != pendID {
+		t.Fatalf("mixed add pending_id = %q, want %q", gotPending, pendID)
+	}
 	if !strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") ||
 		!strings.Contains(out, "new github:write example/manual-repo pending") {
 		t.Fatalf("mixed add output missing held + pending outcomes:\n%s", out)
 	}
 	cg.setOnFirstWait(func(polledID string) {
-		if polledID != mixedID {
-			t.Errorf("gw wait polled %q, want newest record %q", polledID, mixedID)
+		if polledID != pendID {
+			t.Errorf("gw wait polled %q, want pending unit %q", polledID, pendID)
 		}
 		_ = cg.approvePendingRequest(pendID)
 	})
 	pollsBefore = cg.waitPolls.Load()
 	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "wait")
 	if code != exitOK || errOut != "" || cg.waitPolls.Load() <= pollsBefore ||
-		!strings.Contains(out, "request_id: "+mixedID) ||
+		!strings.Contains(out, "pending_id: "+pendID) ||
 		!strings.Contains(out, "status: approved") ||
-		!strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") ||
+		!strings.Contains(out, "new sign:commit grant_id=gr_") ||
 		!strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
 		t.Fatalf("gw wait after mixed append: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
 	}

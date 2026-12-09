@@ -21,6 +21,8 @@ const (
 	RouteDocsPrefix = "/gw/v1/docs/"
 	// RouteRequests is the mTLS-authenticated grant request submission and list route.
 	RouteRequests = "/gw/v1/requests"
+	// RoutePendingRequests is the mTLS-authenticated pending approval unit status/wait route.
+	RoutePendingRequests = "/gw/v1/requests/pending"
 	// RouteRelease is the mTLS-authenticated grant release route.
 	RouteRelease = "/gw/v1/release"
 
@@ -116,13 +118,15 @@ type RequestSubmission struct {
 	Status      RequestState        `json:"status"`
 	Pairs       []RequestPairResult `json:"pairs"`
 	RequestID   string              `json:"request_id,omitempty"`
+	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
 }
 
 // RequestView describes a pending or recent terminal request returned by
-// GET /gw/v1/requests and GET /gw/v1/requests/{id}.
+// GET /gw/v1/requests, GET /gw/v1/requests/{id}, and GET /gw/v1/requests/pending/{id}.
 type RequestView struct {
 	RequestID      string              `json:"request_id"`
+	PendingID      string              `json:"pending_id,omitempty"`
 	Status         RequestState        `json:"status"`
 	ApprovalURL    string              `json:"approval_url,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
@@ -402,10 +406,20 @@ func (s *GatewaySession) listAllRequestsWithMaxPages(ctx context.Context, pageLi
 // wait in seconds (0..60). When waitSeconds > 0, it uses a client deadline longer
 // than the server's wait window.
 func (s *GatewaySession) GetRequestStatus(ctx context.Context, requestID string, waitSeconds int) (RequestView, error) {
+	return s.getStatusPath(ctx, RouteRequests, requestID, waitSeconds)
+}
+
+// GetPendingStatus fetches GET /gw/v1/requests/pending/{id} with an optional
+// long-poll wait in seconds (0..60) for a pending approval unit by its ID.
+func (s *GatewaySession) GetPendingStatus(ctx context.Context, pendingID string, waitSeconds int) (RequestView, error) {
+	return s.getStatusPath(ctx, RoutePendingRequests, pendingID, waitSeconds)
+}
+
+func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id string, waitSeconds int) (RequestView, error) {
 	if err := s.requireInitialized(); err != nil {
 		return RequestView{}, err
 	}
-	if !requestid.Valid(requestID) {
+	if !requestid.Valid(id) {
 		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "request_not_found"}
 	}
 	if waitSeconds < 0 {
@@ -426,7 +440,7 @@ func (s *GatewaySession) GetRequestStatus(ctx context.Context, requestID string,
 		}
 	}
 
-	targetURL, err := s.buildPathURL(RouteRequests+"/"+requestID, q)
+	targetURL, err := s.buildPathURL(baseRoute+"/"+id, q)
 	if err != nil {
 		return RequestView{}, err
 	}
@@ -467,10 +481,21 @@ func defaultWaitBackoffPolicy() waitBackoffPolicy {
 // (with 1 <= N <= 60 seconds per call) until the request reaches a terminal
 // state (approved, declined, expired, canceled) or ctx is canceled.
 func (s *GatewaySession) WaitRequestStatus(ctx context.Context, requestID string, pollSeconds int) (RequestView, error) {
-	return s.waitRequestStatusWithPolicy(ctx, requestID, pollSeconds, defaultWaitBackoffPolicy())
+	return s.waitStatusWithPolicy(ctx, RouteRequests, requestID, pollSeconds, defaultWaitBackoffPolicy())
+}
+
+// WaitPendingStatus repeatedly long-polls GET /gw/v1/requests/pending/{id}?wait=N
+// (with 1 <= N <= 60 seconds per call) until the pending approval unit reaches a
+// terminal state (approved, declined, expired, canceled) or ctx is canceled.
+func (s *GatewaySession) WaitPendingStatus(ctx context.Context, pendingID string, pollSeconds int) (RequestView, error) {
+	return s.waitStatusWithPolicy(ctx, RoutePendingRequests, pendingID, pollSeconds, defaultWaitBackoffPolicy())
 }
 
 func (s *GatewaySession) waitRequestStatusWithPolicy(ctx context.Context, requestID string, pollSeconds int, pol waitBackoffPolicy) (RequestView, error) {
+	return s.waitStatusWithPolicy(ctx, RouteRequests, requestID, pollSeconds, pol)
+}
+
+func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id string, pollSeconds int, pol waitBackoffPolicy) (RequestView, error) {
 	if pollSeconds <= 0 || pollSeconds > MaxWaitPollSeconds {
 		pollSeconds = MaxWaitPollSeconds
 	}
@@ -493,7 +518,7 @@ func (s *GatewaySession) waitRequestStatusWithPolicy(ctx context.Context, reques
 			return RequestView{}, err
 		}
 		callStart := time.Now()
-		view, err := s.GetRequestStatus(ctx, requestID, pollSeconds)
+		view, err := s.getStatusPath(ctx, baseRoute, id, pollSeconds)
 		elapsed := time.Since(callStart)
 
 		if err == nil {

@@ -32,18 +32,18 @@ processes sharing one enrollment share that pending request.
 - **Manual-only adds** create the single pending request when none is pending,
   or append new manual pairs to the current pending request. Every manual add
   creates its own history record with its own `request_id` linked to that
-  pending request, prints its own `request_id`, the pending request's
-  `approval_url` (the same link while that request remains pending), and this
-  add's pairs, and exits 10. The status of those manual pairs is read from the
-  linked pending request (`pending`, `approved`, `declined`, `expired`, or
-  `canceled`). An open approval page must refresh before approving when new
+  pending request, prints its own `request_id`, the pending unit's `pending_id`
+  and `approval_url` (the same ID and link while that request remains pending),
+  and this add's pairs, and exits 10. The status of those manual pairs is read
+  from the linked pending request (`pending`, `approved`, `declined`, `expired`,
+  or `canceled`). An open approval page must refresh before approving when new
   pairs are added.
 - **Mixed adds** (auto-approved or already-held pairs together with manual
   pairs) grant the auto-approved pairs immediately (usable right away without
   waiting), put only the manual pairs into the single pending request, create a
   history record with its own `request_id` linked to that pending request
   showing both the immediate outcomes and the linked pending pairs, print the
-  pending request's `approval_url`, and exit 10.
+  pending unit's `pending_id` and `approval_url`, and exit 10.
 
 Once the pending request is decided (approved, declined, expired, or cleared),
 the next manual `gw add` starts a new pending request with a new link.
@@ -94,15 +94,16 @@ with usage and a suggestion. Accepted pairs report `held` (an existing single
 grant already satisfies all requested terms without refreshing it), `new`, or
 `extension` (adds a grant with the new terms alongside the older grant).
 
-`gw wait` takes the identity's newest history record by sequence. If that add
-sent pairs for approval and its linked pending request is still pending
+`gw wait` asks for the identity's newest add record (tracked separately from
+the bounded add-history FIFO, so later history eviction never loses it). If
+that add sent pairs for approval and its linked pending unit is still pending
 (including a mixed add, whose auto-approved pairs are already live), `gw wait`
-blocks until that pending request is decided. Otherwise—if the newest add was
-auto-only or held-only (even when an older manual request is still pending), or
-its linked pending request was already decided—`gw wait` reports that newest
-record immediately. It exits 0 when approved, 11 when declined,
-12 when expired, and 1 when canceled, when no request exists, or on operational
-error. `gw clear` cancels the pending request
+blocks on the pending unit by its `pending_id` until it is decided.
+Otherwise—if the newest add was auto-only or held-only (even when an older
+manual request is still pending), or its linked pending unit was already
+decided—`gw wait` reports that newest record immediately. It exits 0 when
+approved, 11 when declined, 12 when expired, and 1 when canceled, when no
+request exists, or on operational error. `gw clear` cancels the pending request
 while leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
 for that). `gw rm <pair>...` releases matching grants (use `--source-ip` to
 narrow an AWS pair release to one IP binding) while leaving broader grants
@@ -133,15 +134,23 @@ to it, changing its approval terms digest while keeping the same `approval_url`.
 The submission's history record links to that pending request so the status of
 its manual pairs is read from the pending request, and `POST /gw/v1/requests`
 returns `status: "pending"` with the record's own `request_id`, the pending
-request's `approval_url`, and outcomes for this submission's pairs (both
-immediate grants and linked pending pairs).
+unit's `pending_id` and `approval_url`, and outcomes for this submission's pairs
+(both immediate grants and linked pending pairs).
+
+Add history is retained in a strict FIFO capped at 128 records per identity and
+16,384 globally, while each identity's newest add record and pending approval
+unit are tracked separately so FIFO eviction never loses them; revoking an
+identity or expiring its enrollment removes its history, newest add, and
+pending unit.
 
 `GET /gw/v1/requests` lists recent add history records newest first ordered by
 immutable sequence, so cursor pagination (`limit` 1–100 and `cursor` from
 `next_cursor`) remains stable across appends.
-`GET /gw/v1/requests/{id}?wait=60` returns one history record and long-polls up
-to 60 seconds when its linked pending request is still pending (at most two
-concurrent waits per identity).
+`GET /gw/v1/requests/{id}?wait=60` returns one history record (or pending unit
+by `pending_id`) and long-polls up to 60 seconds when pending.
+`GET /gw/v1/requests/pending/{id}?wait=60` returns and long-polls a pending
+approval unit directly by its `pending_id` without depending on any history
+record remaining in the FIFO (at most two concurrent waits per identity).
 `DELETE /gw/v1/requests` cancels the identity's pending request without touching
 active grants and returns `{"canceled_request_ids":[...]}`.
 

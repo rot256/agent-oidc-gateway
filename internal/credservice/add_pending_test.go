@@ -1828,3 +1828,214 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitAcrossPollBoundaryAfterFIFOEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		peer, _ := enrollTestPeer(t, m)
+		add := func(body string) submission {
+			return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK)
+		}
+		first := add(`{"pairs":[{"permission":"sign:commit"}]}`)
+		auto := `{"pairs":[{"permission":"github:read","target":"` + concAutoRepo + `"}]}`
+		for range maxTerminalPerIdentity {
+			add(auto)
+		}
+		view := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+first.RequestID+"?wait=1", ""), http.StatusOK)
+		if view.Status != RequestPending {
+			t.Fatalf("poll before approve = %+v, want pending", view)
+		}
+		approveRequest(t, m, first.RequestID)
+		add(auto)
+		view = controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+first.RequestID+"?wait=1", ""), http.StatusOK)
+		if view.Status != RequestApproved {
+			t.Fatalf("poll after approve + intervening add = %+v, want approved", view)
+		}
+	})
+}
+
+func TestPendingUnitWaitRouteSurvivesFIFOEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		peer, _ := enrollTestPeer(t, m)
+		add := func(body string) submission {
+			return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK)
+		}
+		first := add(`{"pairs":[{"permission":"sign:commit"}]}`)
+		if first.PendingID != first.RequestID {
+			t.Fatalf("first add pending_id = %q, want %q", first.PendingID, first.RequestID)
+		}
+		appended := add(`{"pairs":[{"permission":"github:read","target":"` + concRepo + `"}]}`)
+		if appended.RequestID == first.RequestID || appended.PendingID != first.PendingID {
+			t.Fatalf("appended add = %+v, want distinct request_id with pending_id=%q", appended, first.PendingID)
+		}
+		// Evict both records from the FIFO via 128 auto adds.
+		auto := `{"pairs":[{"permission":"github:read","target":"` + concAutoRepo + `"}]}`
+		for range maxTerminalPerIdentity {
+			add(auto)
+		}
+		// The appended record was evicted from FIFO (404), but waiting on pending_id works across poll boundaries.
+		controlProblem(t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+appended.RequestID, ""), http.StatusNotFound)
+		view := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routePendingRequests+"/"+appended.PendingID+"?wait=1", ""), http.StatusOK)
+		if view.Status != RequestPending || view.PendingID != first.PendingID || len(view.Pairs) != 2 {
+			t.Fatalf("pending unit poll before approve = %+v, want pending with 2 pairs", view)
+		}
+		approveRequest(t, m, appended.PendingID)
+		add(auto)
+		view = controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routePendingRequests+"/"+appended.PendingID+"?wait=1", ""), http.StatusOK)
+		if view.Status != RequestApproved || view.PendingID != first.PendingID || len(view.Pairs) != 2 {
+			t.Fatalf("pending unit poll after approve = %+v, want approved with 2 pairs", view)
+		}
+	})
+}
+
+func TestRejectedAddLeavesHistoryUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enrolled.Config(t, concConfig(t), time.Now())
+		for key, client := range cfg.Clients {
+			client.MaxSessions = 1
+			cfg.Clients[key] = client
+		}
+		m, err := NewUnlocked(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		_, a := enrollTestPeer(t, m)
+		_, b := enrollTestPeer(t, m)
+		args := RequestAccessInput{Identity: a, Pairs: []PairInput{{Permission: "sign:commit"}}}
+		old, err := m.RequestAccess(t.Context(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = m.DeclineRequest(requestNonceCtx(t.Context(), m, old.RequestID), old.RequestID, concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		args.Identity = b
+		if _, err = m.RequestAccess(t.Context(), args); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(defaultTerminalRequestGrace + time.Second)
+		m.core.mu.Lock()
+		m.core.newRequestID = func() (string, error) { return old.RequestID, nil }
+		m.core.mu.Unlock()
+		args.Identity = a
+		if _, err = m.RequestAccess(t.Context(), args); !errors.Is(err, errActiveLimit) {
+			t.Fatalf("expected session limit: %v", err)
+		}
+		page, err := m.core.listRequests(t.Context(), a, 1, "")
+		if err != nil || len(page.Requests) != 1 || page.Requests[0].RequestID != old.RequestID {
+			t.Fatalf("failed add removed previous newest record: %+v %v", page, err)
+		}
+	})
+}
+
+func TestHistoryHardCapsWithRepeatedAppendsAndManyIdentities(t *testing.T) {
+	t.Run("repeated_appends_capped_at_128", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m := newConcManager(t, concConfig(t))
+			peer, owner := enrollTestPeer(t, m)
+			for range maxTerminalPerIdentity + 16 {
+				sub := controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests,
+					`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+				if sub.Status != RequestPending {
+					t.Fatalf("append status = %+v, want pending", sub)
+				}
+			}
+			m.core.mu.Lock()
+			perID := m.core.recordsByIdentity[owner.ID()].Len()
+			total := m.core.records.Len()
+			m.core.mu.Unlock()
+			if perID != maxTerminalPerIdentity || total != maxTerminalPerIdentity {
+				t.Fatalf("repeated appends retained perID=%d total=%d, want hard cap %d", perID, total, maxTerminalPerIdentity)
+			}
+		})
+	})
+
+	t.Run("many_identities_never_add_again_capped_globally", func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		core := m.core
+		core.mu.Lock()
+		defer core.mu.Unlock()
+		now := core.now().UTC()
+		for i := range maxTerminalRequests + 128 {
+			rec := &requestRecord{
+				id:          fmt.Sprintf("r%07d", i),
+				seq:         uint64(i + 1),
+				principalID: fmt.Sprintf("principal-%d", i),
+				client:      enrolled.Client,
+				createdAt:   now,
+			}
+			core.retainRecordLocked(rec)
+		}
+		if got := core.records.Len(); got != maxTerminalRequests {
+			t.Fatalf("global FIFO retained %d records across distinct identities, want hard cap %d", got, maxTerminalRequests)
+		}
+		if got := len(core.recordsByID); got != maxTerminalRequests {
+			t.Fatalf("recordsByID retained %d entries, want %d", got, maxTerminalRequests)
+		}
+	})
+}
+
+func TestRevokedAndExpiredIdentityDeletesHistory(t *testing.T) {
+	t.Run("revoked_identity", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m := newConcManager(t, concConfig(t))
+			peer, owner := enrollTestPeer(t, m)
+			ctx := t.Context()
+
+			auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+			if auto.Status != RequestApproved || pend.Status != RequestPending {
+				t.Fatalf("unexpected adds: auto=%+v pend=%+v", auto, pend)
+			}
+
+			if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
+				t.Fatalf("RevokeIdentity: %v", err)
+			}
+
+			// Re-admitting the peer sees empty history and 404 on prior records/pending unit.
+			page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+			if len(page.Requests) != 0 {
+				t.Fatalf("revoked identity still has history: %+v", page.Requests)
+			}
+			controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+auto.RequestID, ""), http.StatusNotFound)
+			controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID, ""), http.StatusNotFound)
+		})
+	})
+
+	t.Run("expired_enrollment", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := concConfig(t)
+			m := newConcManager(t, cfg)
+			peer, owner := enrollTestPeer(t, m)
+			ctx := t.Context()
+
+			pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+				`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+			if pend.Status != RequestPending {
+				t.Fatalf("pend = %+v", pend)
+			}
+
+			next := *m.Config()
+			next.Clients = maps.Clone(next.Clients)
+			client := next.Clients[enrolled.Client]
+			client.IdentitiesNotBefore = config.NewUTCTimestamp(owner.principal().EnrolledAt())
+			next.Clients[enrolled.Client] = client
+			if err := m.applyConfig(m.core, &next, nil); err != nil {
+				t.Fatalf("applyConfig: %v", err)
+			}
+
+			m.core.mu.Lock()
+			hasFIFO := m.core.recordsByIdentity[owner.ID()] != nil
+			hasLatest := m.core.latestByIdentity[owner.ID()] != nil
+			hasPending := m.core.pendingByID[pend.RequestID] != nil
+			m.core.mu.Unlock()
+			if hasFIFO || hasLatest || hasPending {
+				t.Fatalf("expired enrollment retained state: fifo=%v latest=%v pending=%v", hasFIFO, hasLatest, hasPending)
+			}
+		})
+	})
+}

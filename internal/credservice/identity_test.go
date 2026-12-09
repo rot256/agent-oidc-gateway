@@ -143,9 +143,7 @@ func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 	if _, err := mgr.Admit(req); err == nil {
 		t.Fatal("cutoff accepted existing peer")
 	}
-	if view, err := mgr.ApprovePageView(t.Context(), pending.RequestID); err != nil || view.State != RequestExpired {
-		t.Fatalf("cutoff left pending authority: %#v, %v", view, err)
-	}
+	assertPendingDeleted(t, mgr, pending.RequestID)
 	if _, err := mgr.RequestAccess(t.Context(), input); err == nil {
 		t.Fatal("retired admission installed new authority")
 	}
@@ -300,7 +298,7 @@ func TestIdentityAuthorityRetiresOnPolicyChange(t *testing.T) {
 			if _, err := mgr.Admit(peer); err == nil {
 				t.Fatal("retired enrollment was admitted")
 			}
-			assertPendingRetired(t, mgr, pending.RequestID)
+			assertPendingDeleted(t, mgr, pending.RequestID)
 		})
 	}
 }
@@ -313,6 +311,16 @@ func assertPendingRetired(t *testing.T, mgr *Manager, id string) {
 	}
 	if _, err := mgr.ApproveRequest(viewApproveCtx(t.Context(), view), id, concApprover, nil); !errors.Is(err, ErrRequestNotPending) {
 		t.Fatalf("retired request can be approved: %v", err)
+	}
+}
+
+func assertPendingDeleted(t *testing.T, mgr *Manager, id string) {
+	t.Helper()
+	if view, err := mgr.ApprovePageView(t.Context(), id); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("pending authority survived deletion: %+v, %v", view, err)
+	}
+	if _, err := mgr.ApproveRequest(t.Context(), id, concApprover, nil); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("deleted request approve = %v, want ErrRequestNotFound", err)
 	}
 }
 
@@ -343,7 +351,7 @@ func TestOwnerResetRequiresFreshAdmission(t *testing.T) {
 			if !isClosed(use.Done) {
 				t.Fatal("reset left a live grant")
 			}
-			assertPendingRetired(t, mgr, pending.RequestID)
+			assertPendingDeleted(t, mgr, pending.RequestID)
 			input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}}
 			if _, err := mgr.RequestAccess(t.Context(), input); !errors.Is(err, ErrConfigChanged) {
 				t.Fatalf("stale identity remained authorized: %v", err)
@@ -669,7 +677,7 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	if _, err := mgr.Admit(peer); err == nil {
 		t.Fatal("namespace fence admitted the existing peer")
 	}
-	assertPendingRetired(t, mgr, pending.RequestID)
+	assertPendingDeleted(t, mgr, pending.RequestID)
 	unblock()
 	if err := <-result; !errors.Is(err, ErrStoreFenced) {
 		t.Fatalf("pre-admitted request did not return store fenced after namespace fence: %v", err)

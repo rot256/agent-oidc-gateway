@@ -929,7 +929,7 @@ func TestReloadDoesNotReviveExpiredAuthority(t *testing.T) {
 		t.Fatalf("fresh admission recovered an old generation: %+v, %v", caps, err)
 	}
 	view, err := svc.ApprovePageView(ctx, res.RequestID)
-	if err != nil || view.State != credservice.RequestExpired {
-		t.Fatalf("reload revived expired pending approval: %+v, %v", view, err)
+	if !errors.Is(err, credservice.ErrRequestNotFound) {
+		t.Fatalf("reload revived expired pending approval: %+v, %v (want ErrRequestNotFound)", view, err)
 	}
 }

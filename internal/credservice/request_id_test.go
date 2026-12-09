@@ -396,8 +396,14 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				m.core.markPendingTerminalLocked(prX, RequestDeclined, "request_declined", now)
 				m.core.removeTerminalLocked(prX)
 				m.core.removeRecordLocked(recX)
+				if latX := m.core.latestByIdentity[recX.principalID]; latX != nil && latX.rec == recX {
+					m.core.removeLatestLocked(latX)
+				}
 				delete(m.core.pendingByID, prY.id)
 				delete(m.core.recordsByID, recY.id)
+				if latY := m.core.latestByIdentity[recY.principalID]; latY != nil && latY.rec == recY {
+					m.core.removeLatestLocked(latY)
+				}
 				if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					delete(sY.pending, prY.id)
 				}
@@ -413,6 +419,7 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				}
 				m.core.pendingByID[reusedID] = prY
 				m.core.recordsByID[reusedID] = recY
+				m.core.setLatestLocked(ownerY, recY)
 				m.core.mu.Unlock()
 
 				waited := controlResult[requestView](t, <-waiter, http.StatusOK)

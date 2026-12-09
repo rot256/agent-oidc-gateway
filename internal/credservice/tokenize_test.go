@@ -649,7 +649,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 			fmt.Sprintf(`{"items":[{"secret":"deploy","grant":%q,"max_value_bytes":64}],"available_value_bytes":64}`, grantRes.Pairs[0].GrantID)), http.StatusForbidden)
 		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
 			fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, ownID)), http.StatusNotFound)
-		assertPendingRetired(t, m, pendingRes.RequestID)
+		assertPendingDeleted(t, m, pendingRes.RequestID)
 	})
 
 	t.Run("token-only identity with in-flight requests racing revoke", func(t *testing.T) {

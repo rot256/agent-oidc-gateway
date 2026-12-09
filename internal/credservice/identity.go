@@ -162,6 +162,7 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 			c.endSlotLocked(s, "identity_authority_expired", now)
 		}
 		c.clearOwnBucketLocked(id)
+		c.clearIdentityHistoryLocked(id)
 		return
 	}
 	obs := c.observedLeaves[id]
@@ -389,13 +390,14 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 }
 
 // revokePrincipalLocked ends every live session, grant, pending request, SSH
-// authority, and own token for id under the same admission fence.
+// authority, own token, and add history for id under the same admission fence.
 func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason string, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(id, peer)
 	if s := c.active[id]; s != nil {
 		c.endSlotLocked(s, reason, now)
 	}
 	c.clearOwnBucketLocked(id)
+	c.clearIdentityHistoryLocked(id)
 }
 
 func (c *memoryCore) resetAdmissionsLocked() {
@@ -414,6 +416,7 @@ func (c *memoryCore) retireAllLocked(reason string, now time.Time) {
 		c.endSlotLocked(s, reason, now)
 	}
 	c.clearAllOwnTokensLocked()
+	c.clearAllHistoryLocked()
 	clear(c.observedLeaves)
 }
 
@@ -443,6 +446,7 @@ func (c *memoryCore) pruneAllLocked(now time.Time) {
 		c.pruneOwnBucketLocked(b, now)
 	}
 	c.pruneObservedLeavesLocked(now)
+	c.pruneExpiredIdentitiesLocked(now)
 	for entry := c.terminal.Front(); entry != nil; {
 		next := entry.Next()
 		pr := entry.Value.(*pendingRequest)
@@ -491,10 +495,11 @@ func (c *memoryCore) retainTerminalLocked(pr *pendingRequest) {
 }
 
 func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
-	identity := c.terminalByID[pr.principalID]
-	identity.Remove(pr.identityEntry)
-	if identity.Len() == 0 {
-		delete(c.terminalByID, pr.principalID)
+	if identity := c.terminalByID[pr.principalID]; identity != nil && pr.identityEntry != nil {
+		identity.Remove(pr.identityEntry)
+		if identity.Len() == 0 {
+			delete(c.terminalByID, pr.principalID)
+		}
 	}
 	if client := c.terminalByClient[pr.identity.Client]; client != nil && pr.clientEntry != nil {
 		client.Remove(pr.clientEntry)
@@ -502,41 +507,31 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 			delete(c.terminalByClient, pr.identity.Client)
 		}
 	}
-	c.terminal.Remove(pr.terminalEntry)
-	delete(c.pendingByID, pr.id)
-}
-
-func (c *memoryCore) recordProtectedLocked(rec *requestRecord) bool {
-	if rec.pending != nil && rec.pending.state == RequestPending {
-		return true
+	if pr.terminalEntry != nil {
+		c.terminal.Remove(pr.terminalEntry)
 	}
-	records := c.recordsByIdentity[rec.principalID]
-	return records != nil && records.Back() != nil && records.Back().Value.(*requestRecord) == rec
+	pr.identityEntry = nil
+	pr.clientEntry = nil
+	pr.terminalEntry = nil
+	if c.pendingByID[pr.id] == pr {
+		delete(c.pendingByID, pr.id)
+	}
 }
 
-func (c *memoryCore) recordTimePastGraceLocked(rec *requestRecord, now time.Time) bool {
+// latestRecord holds an identity's newest add record outside the FIFO so FIFO
+// eviction or terminal grace never loses newest-add selection for gw wait.
+type latestRecord struct {
+	principal agentpki.SealedPrincipal
+	peer      enroll.Peer
+	rec       *requestRecord
+	entry     *list.Element
+}
+
+func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
 	if rec.pending == nil {
 		return !now.Before(rec.createdAt.Add(c.terminalGrace))
 	}
 	return c.pendingPastGraceLocked(rec.pending, now)
-}
-
-func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
-	if c.recordProtectedLocked(rec) {
-		return false
-	}
-	return c.recordTimePastGraceLocked(rec, now)
-}
-
-func (c *memoryCore) evictRecordsToCapLocked(l *list.List, limit int) {
-	for e := l.Front(); l.Len() > limit && e != nil; {
-		next := e.Next()
-		rec := e.Value.(*requestRecord)
-		if !c.recordProtectedLocked(rec) {
-			c.removeRecordLocked(rec)
-		}
-		e = next
-	}
 }
 
 func (c *memoryCore) retainRecordLocked(rec *requestRecord) {
@@ -548,25 +543,18 @@ func (c *memoryCore) retainRecordLocked(rec *requestRecord) {
 		}
 		c.recordsByIdentity[rec.principalID] = identity
 	}
-	client := c.recordsByClient[rec.client]
-	if client == nil {
-		client = list.New()
-		if c.recordsByClient == nil {
-			c.recordsByClient = make(map[string]*list.List)
-		}
-		c.recordsByClient[rec.client] = client
-	}
 	if c.recordsByID == nil {
 		c.recordsByID = make(map[string]*requestRecord)
 	}
 	c.recordsByID[rec.id] = rec
 	rec.recordEntry = c.records.PushBack(rec)
 	rec.identityEntry = identity.PushBack(rec)
-	rec.clientEntry = client.PushBack(rec)
-	c.evictRecordsToCapLocked(identity, maxTerminalPerIdentity)
-	clientCap := max(maxTerminalPerIdentity, maxTerminalRequests/max(1, len(c.cfg.Clients)))
-	c.evictRecordsToCapLocked(client, clientCap)
-	c.evictRecordsToCapLocked(&c.records, maxTerminalRequests)
+	for identity.Len() > maxTerminalPerIdentity {
+		c.removeRecordLocked(identity.Front().Value.(*requestRecord))
+	}
+	for c.records.Len() > maxTerminalRequests {
+		c.removeRecordLocked(c.records.Front().Value.(*requestRecord))
+	}
 }
 
 func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
@@ -576,19 +564,103 @@ func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
 			delete(c.recordsByIdentity, rec.principalID)
 		}
 	}
-	if client := c.recordsByClient[rec.client]; client != nil && rec.clientEntry != nil {
-		client.Remove(rec.clientEntry)
-		if client.Len() == 0 {
-			delete(c.recordsByClient, rec.client)
-		}
-	}
 	if rec.recordEntry != nil {
 		c.records.Remove(rec.recordEntry)
 	}
 	rec.identityEntry = nil
-	rec.clientEntry = nil
 	rec.recordEntry = nil
-	delete(c.recordsByID, rec.id)
+	if c.recordsByID[rec.id] == rec {
+		delete(c.recordsByID, rec.id)
+	}
+}
+
+func (c *memoryCore) setLatestLocked(identity Identity, rec *requestRecord) {
+	owner := rec.principalID
+	if c.latestByIdentity == nil {
+		c.latestByIdentity = make(map[string]*latestRecord)
+	}
+	if c.latestByID == nil {
+		c.latestByID = make(map[string]*latestRecord)
+	}
+	if prev := c.latestByIdentity[owner]; prev != nil {
+		if c.latestByID[prev.rec.id] == prev {
+			delete(c.latestByID, prev.rec.id)
+		}
+		prev.principal = identity.principal()
+		prev.peer = identity.peer
+		prev.rec = rec
+		c.latestOrder.MoveToBack(prev.entry)
+		c.latestByID[rec.id] = prev
+		return
+	}
+	lat := &latestRecord{
+		principal: identity.principal(),
+		peer:      identity.peer,
+		rec:       rec,
+	}
+	lat.entry = c.latestOrder.PushBack(lat)
+	c.latestByIdentity[owner] = lat
+	c.latestByID[rec.id] = lat
+	for c.latestOrder.Len() > maxTerminalRequests {
+		c.removeLatestLocked(c.latestOrder.Front().Value.(*latestRecord))
+	}
+}
+
+func (c *memoryCore) removeLatestLocked(lat *latestRecord) {
+	if lat == nil {
+		return
+	}
+	if lat.entry != nil {
+		c.latestOrder.Remove(lat.entry)
+		lat.entry = nil
+	}
+	if c.latestByIdentity[lat.rec.principalID] == lat {
+		delete(c.latestByIdentity, lat.rec.principalID)
+	}
+	if c.latestByID[lat.rec.id] == lat {
+		delete(c.latestByID, lat.rec.id)
+	}
+}
+
+func (c *memoryCore) clearIdentityHistoryLocked(principalID string) {
+	if records := c.recordsByIdentity[principalID]; records != nil {
+		for e := records.Front(); e != nil; {
+			next := e.Next()
+			c.removeRecordLocked(e.Value.(*requestRecord))
+			e = next
+		}
+	}
+	if lat := c.latestByIdentity[principalID]; lat != nil {
+		c.removeLatestLocked(lat)
+	}
+	if term := c.terminalByID[principalID]; term != nil {
+		for e := term.Front(); e != nil; {
+			next := e.Next()
+			c.removeTerminalLocked(e.Value.(*pendingRequest))
+			e = next
+		}
+	}
+}
+
+func (c *memoryCore) clearAllHistoryLocked() {
+	clear(c.pendingByID)
+	c.terminal.Init()
+	clear(c.terminalByID)
+	clear(c.terminalByClient)
+	c.records.Init()
+	clear(c.recordsByID)
+	clear(c.recordsByIdentity)
+	c.latestOrder.Init()
+	clear(c.latestByIdentity)
+	clear(c.latestByID)
+}
+
+func (c *memoryCore) pruneExpiredIdentitiesLocked(now time.Time) {
+	for id, lat := range c.latestByIdentity {
+		if !now.Before(c.identityDeadlineLocked(lat.principal, now)) || !lat.peer.CurrentEnrollment() {
+			c.clearIdentityHistoryLocked(id)
+		}
+	}
 }
 
 func (c *memoryCore) Authorize(ctx context.Context, identity Identity, pair grants.Pair) (*AuthorizationResult, error) {

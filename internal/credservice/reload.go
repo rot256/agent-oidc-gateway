@@ -382,6 +382,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 	}
 	c.reconcileOwnTokensLocked(now)
 	c.pruneObservedLeavesLocked(now)
+	c.pruneExpiredIdentitiesLocked(now)
 }
 
 // WithReloadValidation checks configuration consumed by startup wiring before

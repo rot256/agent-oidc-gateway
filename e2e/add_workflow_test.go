@@ -137,7 +137,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	}
 	waitRes := <-waitCh
 	if waitRes.code != 0 || waitRes.err != "" ||
-		!strings.Contains(waitRes.out, "request_id: "+reqID1Append) ||
+		!strings.Contains(waitRes.out, "pending_id: "+reqID1) ||
 		!strings.Contains(waitRes.out, "status: approved") ||
 		!strings.Contains(waitRes.out, "token:raw raw-fixture grant_id=gr_") {
 		t.Fatalf("gw wait after approve: %+v", waitRes)
@@ -149,6 +149,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	fastApproveWait := runGW(nil, "wait")
 	if fastApproveWait.code != 0 || fastApproveWait.err != "" ||
 		!strings.Contains(fastApproveWait.out, "request_id: "+reqID1Append) ||
+		!strings.Contains(fastApproveWait.out, "pending_id: "+reqID1) ||
 		!strings.Contains(fastApproveWait.out, "status: approved") ||
 		!strings.Contains(fastApproveWait.out, "token:raw raw-fixture grant_id=gr_") {
 		t.Fatalf("fast-approve gw wait: %+v", fastApproveWait)

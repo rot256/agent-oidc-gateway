@@ -498,7 +498,11 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 	view := page.Requests[0]
 	if view.Status == gwclient.RequestStatePending {
 		var waitErr error
-		view, waitErr = sess.WaitRequestStatus(ctx, view.RequestID, gwclient.MaxWaitPollSeconds)
+		if view.PendingID != "" {
+			view, waitErr = sess.WaitPendingStatus(ctx, view.PendingID, gwclient.MaxWaitPollSeconds)
+		} else {
+			view, waitErr = sess.WaitRequestStatus(ctx, view.RequestID, gwclient.MaxWaitPollSeconds)
+		}
 		if waitErr != nil {
 			printControlAPIError(opts.stderr, "gw wait", waitErr, false)
 			return exitError

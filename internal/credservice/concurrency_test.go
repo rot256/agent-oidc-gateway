@@ -635,7 +635,7 @@ func TestConcurrencyRevokeAllWithConcurrentApprovals(t *testing.T) {
 			ctx := approveCtxWithTerms(t.Context(), mgr, req.RequestID)
 			calls.Go(func() {
 				<-start
-				if _, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil); err != nil && !errors.Is(err, ErrRequestNotPending) {
+				if _, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil); err != nil && !errors.Is(err, ErrRequestNotPending) && !errors.Is(err, ErrRequestNotFound) {
 					t.Errorf("approve during RevokeAll: %v", err)
 				}
 			})
@@ -674,7 +674,7 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 				concYieldOn(round, 0)
 				if _, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil); err == nil {
 					wins.Add(1)
-				} else if !errors.Is(err, ErrRequestNotPending) {
+				} else if !errors.Is(err, ErrRequestNotPending) && !errors.Is(err, ErrRequestNotFound) {
 					t.Errorf("approve: %v", err)
 				}
 			})
@@ -683,7 +683,7 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 				concYieldOn(round, 1)
 				if err := mgr.DeclineRequest(ctx, req.RequestID, concApprover, nil); err == nil {
 					wins.Add(1)
-				} else if !errors.Is(err, ErrRequestNotPending) {
+				} else if !errors.Is(err, ErrRequestNotPending) && !errors.Is(err, ErrRequestNotFound) {
 					t.Errorf("decline: %v", err)
 				}
 			})
@@ -699,8 +699,14 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 		}
 		waitTimeout(t, &calls, 5*time.Second, "approve, decline and revoke")
 		view, err := mgr.ApprovePageView(ctx, req.RequestID)
-		if wins.Load() > 1 || err != nil || view.State == RequestPending {
-			t.Fatalf("request ended with %d winners and view %+v, %v", wins.Load(), view, err)
+		if round%2 == 0 {
+			if wins.Load() > 1 || err != nil || view.State == RequestPending {
+				t.Fatalf("request ended with %d winners and view %+v, %v", wins.Load(), view, err)
+			}
+		} else {
+			if wins.Load() > 1 || !errors.Is(err, ErrRequestNotFound) {
+				t.Fatalf("revoked request ended with %d winners and view %+v, %v; want ErrRequestNotFound", wins.Load(), view, err)
+			}
 		}
 		if _, live := mgr.SessionLive(req.SessionID); live {
 			t.Fatal("authority remained live")

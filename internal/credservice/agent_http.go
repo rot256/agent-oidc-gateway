@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	routeCapabilities = "/gw/v1/capabilities"
-	routeDocs         = "/gw/v1/docs/"
-	routeRequests     = "/gw/v1/requests"
-	routeRelease      = "/gw/v1/release"
-	routeSSHCert      = "/gw/v1/ssh/cert"
-	maxControlBody    = 256 << 10
+	routeCapabilities    = "/gw/v1/capabilities"
+	routeDocs            = "/gw/v1/docs/"
+	routeRequests        = "/gw/v1/requests"
+	routePendingRequests = "/gw/v1/requests/pending"
+	routeRelease         = "/gw/v1/release"
+	routeSSHCert         = "/gw/v1/ssh/cert"
+	maxControlBody       = 256 << 10
 )
 
 type apiProblem struct {
@@ -57,6 +58,7 @@ type submission struct {
 	Status      RequestState        `json:"status"`
 	Pairs       []RequestPairResult `json:"pairs"`
 	RequestID   string              `json:"request_id,omitempty"`
+	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
 }
 
@@ -103,6 +105,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			case http.MethodDelete:
 				method = http.MethodDelete
 			}
+		case strings.HasPrefix(path, routePendingRequests+"/"):
+			route = routePendingRequests + "/{id}"
 		case strings.HasPrefix(path, routeRequests+"/"):
 			route = routeRequests + "/{id}"
 		case strings.HasPrefix(path, routeDocs):
@@ -203,7 +207,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return badQuery()
 	}
 	keys := []string(nil)
-	if route == routeRequests+"/{id}" {
+	if route == routeRequests+"/{id}" || route == routePendingRequests+"/{id}" {
 		keys = []string{"wait"}
 	} else if route == routeRequests && r.Method == http.MethodGet {
 		keys = []string{"cursor", "limit"}
@@ -280,7 +284,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 				return writeOperationError(w, err)
 			}
 			return jsonResponse(w, http.StatusOK, submission{
-				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, ApprovalURL: res.ApproveURL,
+				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, ApprovalURL: res.ApproveURL,
 			})
 		}
 		limit := maxRequestPage
@@ -291,6 +295,27 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			}
 		}
 		res, err := c.listRequests(r.Context(), identity, limit, query.Get("cursor"))
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, res)
+	case routePendingRequests + "/{id}":
+		id := strings.TrimPrefix(r.URL.Path, routePendingRequests+"/")
+		if !requestid.Valid(id) {
+			return writeOperationError(w, ErrRequestNotFound)
+		}
+		var wait time.Duration
+		if value := query.Get("wait"); value != "" {
+			sec, err := strconv.Atoi(value)
+			if err != nil || sec < 0 || sec > int(maxRequestWait/time.Second) {
+				return badQuery()
+			}
+			wait = time.Duration(sec) * time.Second
+		}
+		if wait > 0 {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + 10*time.Second))
+		}
+		res, err := c.pendingStatus(r.Context(), identity, id, wait)
 		if err != nil {
 			return writeOperationError(w, err)
 		}
