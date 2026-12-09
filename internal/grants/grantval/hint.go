@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
@@ -51,15 +52,32 @@ func escapeJSONUnsafeRunes(raw []byte) string {
 }
 
 // FormatRequestHint formats a safe `gw request` hint for one or more missing
-// (permission, target) selectors. Printable targets use POSIX single-quote
-// quoting (escaping embedded single quotes) so the command is byte-exact in
-// every POSIX shell regardless of locale. Targets containing control, Unicode
-// format, or U+2028/U+2029 line/paragraph separator runes omit the shell
-// command, render visible escapes, warn about invisible characters, and provide
-// the exact JSON payload for `gw request --json -`.
+// (permission, target) selectors. Targets that are not valid UTF-8 cannot be
+// requested through `gw`, so they omit both shell commands and JSON payloads,
+// render invalid bytes unambiguously as \xNN, and suggest renaming the branch.
+// Valid printable targets use POSIX single-quote quoting (escaping embedded
+// single quotes) so the command is byte-exact in every POSIX shell regardless
+// of locale. Valid targets containing control, Unicode format, or U+2028/U+2029
+// line/paragraph separator runes omit the shell command, render visible
+// escapes, warn about invisible characters, and provide the exact JSON payload
+// for `gw request --json -`.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
+	}
+	hasInvalidUTF8 := false
+	for _, p := range pairs {
+		if !utf8.ValidString(p.Permission) || !utf8.ValidString(p.Target) {
+			hasInvalidUTF8 = true
+			break
+		}
+	}
+	if hasInvalidUTF8 {
+		escaped := make([]string, len(pairs))
+		for i, p := range pairs {
+			escaped[i] = termtext.EscapeDisplayName(p.arg())
+		}
+		return "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: " + strings.Join(escaped, ", ")
 	}
 	hasUnsafe := false
 	for _, p := range pairs {

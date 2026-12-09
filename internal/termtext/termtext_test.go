@@ -33,3 +33,27 @@ func TestStripTerminalEscapes(t *testing.T) {
 		})
 	}
 }
+
+func TestEscapeDisplayName(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", ""},
+		{"plain", "acme/widgets@main", "acme/widgets@main"},
+		{"zwj", "acme/widgets@a\u200db", `acme/widgets@a\u200db`},
+		{"line_separator", "acme/widgets@a\u2028b", `acme/widgets@a\u2028b`},
+		{"invalid_byte_ff", "acme/widgets@topic/\xff", `acme/widgets@topic/\xff`},
+		{"invalid_byte_and_zwj", "acme/widgets@topic/\xff\u200d", `acme/widgets@topic/\xff\u200d`},
+		{"truncated_utf8_sequence", "topic/\xc3", `topic/\xc3`},
+		{"valid_utf8_replacement_rune", "topic/\uFFFD", "topic/\uFFFD"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EscapeDisplayName(tc.in); got != tc.want {
+				t.Fatalf("EscapeDisplayName(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

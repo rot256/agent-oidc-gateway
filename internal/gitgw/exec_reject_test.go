@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -656,4 +657,127 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 		}
 		checkDenialMessage(t, res.stderr)
 	})
+}
+
+func TestGitPushDenialInvalidUTF8Branch(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	repoSlug := concOwner + "/" + concRepo
+	repoID := githubrepo.ID(repoSlug)
+
+	cases := []struct {
+		name        string
+		branch      string
+		wantEscaped string
+	}{
+		{
+			name:        "raw_0xff",
+			branch:      "topic/\xff",
+			wantEscaped: repoSlug + `@topic/\xff`,
+		},
+		{
+			name:        "raw_0xff_and_zwj",
+			branch:      "topic/\xff\u200d",
+			wantEscaped: repoSlug + `@topic/\xff\u200d`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			makePushCmd := func(caps string) []byte {
+				line := zeroOID + " " + e.mainOID + " refs/heads/" + tc.branch
+				if caps != "" {
+					line += "\x00" + caps
+				}
+				return []byte(testPktLine(line+"\n") + "0000")
+			}
+
+			newDeniedHandler := func(t *testing.T) *Handler {
+				t.Helper()
+				auth := &rejectStubAuth{
+					live:      true,
+					sessDone:  make(chan struct{}),
+					grantDone: make(chan struct{}),
+					repoID:    repoID,
+					prefix:    "alice-00000000",
+					pushRefErr: &credservice.MissingGrantError{
+						Pair: grants.Pair{
+							Permission: "github:contents:write",
+							Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: tc.branch},
+						},
+					},
+				}
+				h, err := New(Config{
+					SSHKeyPEM:    e.up.ownerPEM,
+					UpstreamAddr: e.up.addr,
+					UpstreamUser: "git",
+					HostKeys:     []string{e.up.hostKey},
+				}, auth, auditlog.New(&sshtest.SyncBuffer{}, 200))
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				t.Cleanup(func() { _ = h.Close() })
+				return h
+			}
+
+			checkDenialMessage := func(t *testing.T, denial string) {
+				t.Helper()
+				if !utf8.ValidString(denial) {
+					t.Fatalf("denial text emitted raw invalid UTF-8 bytes: %q", denial)
+				}
+				if strings.ContainsRune(denial, utf8.RuneError) {
+					t.Fatalf("denial text emitted U+FFFD replacement character: %q", denial)
+				}
+				if strings.ContainsRune(denial, '\u200d') {
+					t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
+				}
+				if strings.Contains(denial, "run: gw request") {
+					t.Fatalf("invalid UTF-8 branch denial emitted a shell command: %q", denial)
+				}
+				if strings.Contains(denial, "gw request --json") || strings.Contains(denial, "{") {
+					t.Fatalf("invalid UTF-8 branch denial emitted a JSON fallback: %q", denial)
+				}
+				wantMissing := "gateway: access denied: missing github:contents:write " + tc.wantEscaped
+				if !strings.Contains(denial, wantMissing) {
+					t.Fatalf("denial missing escaped display name %q: %q", wantMissing, denial)
+				}
+				wantHint := "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=" + tc.wantEscaped
+				if !strings.Contains(denial, wantHint) {
+					t.Fatalf("denial missing invalid-UTF-8 guidance %q: %q", wantHint, denial)
+				}
+			}
+
+			t.Run("report_status_v2", func(t *testing.T) {
+				h := newDeniedHandler(t)
+				res := runRawExec(t, h, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makePushCmd("report-status-v2"))
+				if res.exitCode != 0 {
+					t.Fatalf("exitCode = %d, want 0 (stdout=%q stderr=%q)", res.exitCode, res.stdout, res.stderr)
+				}
+				ngPrefix := "ng refs/heads/" + tc.branch + " "
+				idx := strings.Index(res.stdout, ngPrefix)
+				if idx < 0 {
+					t.Fatalf("stdout missing ng line for invalid UTF-8 ref: %q", res.stdout)
+				}
+				denial := res.stdout[idx+len(ngPrefix):]
+				if nl := strings.IndexByte(denial, '\n'); nl >= 0 {
+					denial = denial[:nl]
+				}
+				checkDenialMessage(t, denial)
+			})
+
+			t.Run("no_report_status_stderr_fallback", func(t *testing.T) {
+				h := newDeniedHandler(t)
+				res := runRawExec(t, h, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makePushCmd(""))
+				if res.exitCode != 1 {
+					t.Fatalf("exitCode = %d, want 1 (stdout=%q stderr=%q)", res.exitCode, res.stdout, res.stderr)
+				}
+				checkDenialMessage(t, res.stderr)
+			})
+		})
+	}
 }

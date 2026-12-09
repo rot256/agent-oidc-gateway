@@ -118,25 +118,34 @@ func isInvisibleOrControlDisplayRune(r rune) bool {
 
 // EscapeDisplayName formats an identifier (such as a branch name or grant
 // target) for human-readable terminal output without dropping characters:
-// control characters, Unicode format/BiDi/joiner characters (unicode.Cf, such
-// as ZWJ), and non-ASCII whitespace (such as NBSP) are rendered visibly as
-// \uXXXX (or \UXXXXXXXX above U+FFFF).
+// invalid UTF-8 bytes are rendered unambiguously as \xNN, while control
+// characters, Unicode format/BiDi/joiner characters (unicode.Cf, such as ZWJ),
+// and non-ASCII whitespace (such as NBSP) are rendered visibly as \uXXXX (or
+// \UXXXXXXXX above U+FFFF).
 func EscapeDisplayName(s string) string {
 	if s == "" {
 		return ""
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && width == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+			i++
+			continue
+		}
 		if isInvisibleOrControlDisplayRune(r) {
 			if r <= 0xFFFF {
 				fmt.Fprintf(&b, "\\u%04x", r)
 			} else {
 				fmt.Fprintf(&b, "\\U%08x", r)
 			}
+			i += width
 			continue
 		}
 		b.WriteRune(r)
+		i += width
 	}
 	return b.String()
 }

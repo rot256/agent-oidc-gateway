@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestPairRequestHintShellQuoting(t *testing.T) {
@@ -115,6 +116,42 @@ func TestPairRequestHintControlAndFormatFallback(t *testing.T) {
 			}
 			got := p.RequestHint()
 			want := `target contains invisible characters (no shell command): github:contents:write=acme/widgets@` + tc.escape + `; use gw request --json - with {"pairs":[{"permission":"github:contents:write","target":"acme/widgets@` + tc.escape + `"}]}`
+			if got != want {
+				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestPairRequestHintInvalidUTF8(t *testing.T) {
+	cases := []struct {
+		name   string
+		branch string
+		escape string
+	}{
+		{name: "raw_0xff", branch: "topic/\xff", escape: `topic/\xff`},
+		{name: "raw_0xff_and_zwj", branch: "topic/\xff\u200d", escape: `topic/\xff\u200d`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Pair{
+				Permission: "github:contents:write",
+				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: tc.branch},
+			}
+			got := p.RequestHint()
+			if !utf8.ValidString(got) {
+				t.Fatalf("RequestHint(%s) emitted invalid UTF-8: %q", tc.name, got)
+			}
+			if strings.ContainsRune(got, utf8.RuneError) {
+				t.Fatalf("RequestHint(%s) emitted replacement character U+FFFD: %q", tc.name, got)
+			}
+			if strings.ContainsRune(got, '\u200d') {
+				t.Fatalf("RequestHint(%s) emitted raw ZWJ: %q", tc.name, got)
+			}
+			if strings.Contains(got, "run: gw request") || strings.Contains(got, "gw request --json") || strings.Contains(got, "{") {
+				t.Fatalf("RequestHint(%s) unexpectedly emitted command or JSON: %q", tc.name, got)
+			}
+			want := `branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=acme/widgets@` + tc.escape
 			if got != want {
 				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, want)
 			}
