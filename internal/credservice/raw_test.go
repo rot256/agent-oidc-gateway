@@ -215,7 +215,7 @@ func TestRawPolicyReloadAndReviewDigest(t *testing.T) {
 	if err := m.applyConfig(c, &next, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ApproveRequest(WithApprovalTerms(t.Context(), view.Terms), sub.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := m.ApproveRequest(viewApproveCtx(t.Context(), view), sub.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("old cap terms accepted: %v", err)
 	}
 	g := approveRequest(t, m, sub.RequestID).GrantID

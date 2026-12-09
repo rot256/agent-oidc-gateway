@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -133,7 +134,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	scope := grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "staging"}}
 	identity := testReviewIdentity()
 	view := credservice.ApprovePageView{
-		RequestID: "deadbeef", State: credservice.RequestPending, ExpiresIn: time.Minute,
+		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: time.Minute,
 		Identity: identity, Terms: "abcd", Reason: reason, ActiveGrants: 2,
 		Pairs: []grants.Pair{repo, danger},
 		PairViews: []credservice.ApprovePairView{
@@ -158,12 +159,14 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
 		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: credservice.ErrRepositoryIdentity}
 		conflict := request(http.MethodPost, path+"/continue", url.Values{
-			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms},
+			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms}, "request_nonce": {view.RequestNonce},
 		})
 		expectPage(t, conflict, http.StatusConflict, []string{
 			"Repository identity could not be verified.", "Approval is blocked", "Decline",
 		}, []string{"approval_terms", path + "/continue"})
-		result := request(http.MethodPost, path+"/decline", url.Values{"csrf_token": {extractCSRF(t, conflict.Body.String())}})
+		result := request(http.MethodPost, path+"/decline", url.Values{
+			"csrf_token": {extractCSRF(t, conflict.Body.String())}, "request_nonce": {view.RequestNonce},
+		})
 		expectPage(t, result, http.StatusOK, []string{"<h1>Request declined</h1>", "No grants were created"}, []string{"approval_terms", path + "/decline"})
 		if svc.approved != 1 || svc.declined != 1 {
 			t.Fatalf("decision calls = %d approve and %d decline", svc.approved, svc.declined)
@@ -177,7 +180,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		page := request(http.MethodGet, path, nil)
 		expectPage(t, page, http.StatusOK, []string{"Repository identity could not be verified.", path + "/decline"}, []string{path + "/continue", "Not authorized"})
 		forged := request(http.MethodPost, path+"/continue", url.Values{
-			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms},
+			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms}, "request_nonce": {view.RequestNonce},
 		})
 		expectPage(t, forged, http.StatusConflict, []string{"Approval is blocked"}, []string{"approval_terms"})
 		if svc.approved != 1 {
@@ -373,13 +376,13 @@ func TestUnlockAndFormErrorsAreHumanReadable(t *testing.T) {
 func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	pair := grants.Pair{Permission: "sign:commit"}
 	svc := &reviewRenderService{approveErr: errors.New("internal diagnostic"), view: credservice.ApprovePageView{
-		RequestID: "deadbeef", Terms: "f00d", Identity: testReviewIdentity(), State: credservice.RequestPending,
+		RequestID: "deadbeef", RequestNonce: "11223344", Terms: "f00d", Identity: testReviewIdentity(), State: credservice.RequestPending,
 		Pairs: []grants.Pair{pair}, PairViews: []credservice.ApprovePairView{{Pair: pair, AccessDuration: time.Hour}},
 	}}
 	request := renderTestUI(t, svc, nil)
 	path := "/approve/deadbeef"
 	page := request(http.MethodGet, path, nil)
-	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}}
+	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
 		[]string{"The gateway could not save your decision.", "Sign commits", "Approve 1 permission"}, []string{"internal diagnostic"})
 }
@@ -391,7 +394,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 	zone := grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}}
 	const resourceID = "9a7806061c88ada191ed06f989cc3dac"
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
-		Identity: testReviewIdentity(), RequestID: "deadbeef", Terms: "abcd", State: credservice.RequestPending,
+		Identity: testReviewIdentity(), RequestID: "deadbeef", RequestNonce: "11223344", Terms: "abcd", State: credservice.RequestPending,
 		Pairs: []grants.Pair{repo, otherRepo, zone},
 		PairViews: []credservice.ApprovePairView{
 			{Pair: repo, RepoFullName: "acme/one", RepoID: 11, AccessDuration: time.Hour},
@@ -412,7 +415,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 		svc.approveErr = tc.err
 		page := request(http.MethodGet, path, nil)
 		expectPage(t, page, http.StatusOK, []string{"Repository ID 22 (verified when requested)", "Cloudflare zone ID <code>" + resourceID + "</code>", "approval_terms"}, nil)
-		posted := request(http.MethodPost, path+"/continue", url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}})
+		posted := request(http.MethodPost, path+"/continue", url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}})
 		expectPage(t, posted, http.StatusConflict, []string{tc.present, "Approval is blocked", "Repository ID 22 (verified when requested)", path + "/decline"},
 			[]string{tc.absent, "approval_terms", path + "/continue"})
 		if strings.Count(posted.Body.String(), "identity could not be verified.") != 1 {
@@ -618,7 +621,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), req.RequestID, "approver-1", nil); err != nil {
+		if _, err := svc.ApproveRequest(approveCtx(t.Context(), view), req.RequestID, "approver-1", nil); err != nil {
 			t.Fatal(err)
 		}
 		sessions := request(http.MethodGet, "/", nil)
@@ -664,7 +667,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 
 func TestApproveRoutesRejectOldAndMalformedIDs(t *testing.T) {
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
-		RequestID: "deadbeef", State: credservice.RequestPending,
+		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending,
 		Identity: testReviewIdentity(), Terms: "abcd",
 		Pairs: []grants.Pair{{Permission: "sign:commit"}},
 		PairViews: []credservice.ApprovePairView{{
@@ -695,4 +698,244 @@ func TestApproveRoutesRejectOldAndMalformedIDs(t *testing.T) {
 			}
 		}
 	}
+}
+
+// reusedIDService forwards one external short request ID to whichever real
+// request is currently mapped to it, exercising the full statuspage + credservice
+// stack across ID reuse and mid-POST replacement races.
+type reusedIDService struct {
+	*credservice.Manager
+	reusedID          string
+	targetID          string
+	switchBeforeWrite string
+	switchAfterWrite  string
+}
+
+func (s *reusedIDService) mapID(id string) string {
+	if id == s.reusedID && s.targetID != "" {
+		return s.targetID
+	}
+	return id
+}
+
+func (s *reusedIDService) ReviewRequest(ctx context.Context, id, actor string, groups []string) (*credservice.ApprovePageView, error) {
+	view, err := s.Manager.ReviewRequest(ctx, s.mapID(id), actor, groups)
+	if err == nil && view != nil && id == s.reusedID {
+		copied := *view
+		copied.RequestID = s.reusedID
+		return &copied, nil
+	}
+	return view, err
+}
+
+func (s *reusedIDService) ApproveRequest(ctx context.Context, id, actor string, groups []string) (*credservice.ApproveRequestResult, error) {
+	if s.switchBeforeWrite != "" {
+		s.targetID = s.switchBeforeWrite
+		s.switchBeforeWrite = ""
+	}
+	res, err := s.Manager.ApproveRequest(ctx, s.mapID(id), actor, groups)
+	if s.switchAfterWrite != "" {
+		s.targetID = s.switchAfterWrite
+		s.switchAfterWrite = ""
+	}
+	return res, err
+}
+
+func (s *reusedIDService) DeclineRequest(ctx context.Context, id, actor string, groups []string) error {
+	if s.switchBeforeWrite != "" {
+		s.targetID = s.switchBeforeWrite
+		s.switchBeforeWrite = ""
+	}
+	err := s.Manager.DeclineRequest(ctx, s.mapID(id), actor, groups)
+	if s.switchAfterWrite != "" {
+		s.targetID = s.switchAfterWrite
+		s.switchAfterWrite = ""
+	}
+	return err
+}
+
+func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.CredentialGroups["other-only"] = []string{"github:write other-org/*"}
+	cfg.Access["other-only"] = &config.AccessEntry{Principals: []string{"user:other-approver"}}
+
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newUIIdentity(t, mgr)
+	const reusedID = "deadbeef"
+
+	newReq := func(perm, target, reason string) *credservice.RequestAccessResult {
+		t.Helper()
+		res, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+			Identity: identity,
+			Reason:   reason,
+			Pairs:    []credservice.PairInput{{Permission: perm, Target: target}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess(%s %s): %v", perm, target, err)
+		}
+		return res
+	}
+
+	reqX := newReq("github:read", "acme/original-repo", "original request")
+	reqY := newReq("github:write", "acme/replacement-secret-repo", "replacement request")
+	reqYTerminal := newReq("github:write", "acme/replacement-terminal-repo", "terminal replacement")
+	reqYUnauth := newReq("github:write", "other-org/forbidden-replacement", "unauth replacement")
+
+	// Mark reqYTerminal declined so we also verify stale forms never show a terminal replacement.
+	termView, err := mgr.ApprovePageView(ctx, reqYTerminal.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.DeclineRequest(credservice.WithRequestNonce(ctx, termView.RequestNonce), reqYTerminal.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	wrapped := &reusedIDService{Manager: mgr, reusedID: reusedID, targetID: reqX.RequestID}
+	request := renderTestUI(t, wrapped, nil)
+
+	// Load the approval page for X and capture its stale request_nonce and approval_terms.
+	pageX := request(http.MethodGet, "/approve/"+reusedID, nil)
+	expectPage(t, pageX, http.StatusOK, []string{"acme/original-repo", "request_nonce"}, []string{"replacement"})
+	staleApprove := statusform.Approval(t, pageX.Body.String())
+	staleDecline := statusform.Decline(t, pageX.Body.String())
+
+	// CSRF tokens are single-use per POST, so issue a fresh session CSRF token
+	// for each submission while keeping X's stale request_nonce and approval_terms.
+	withFreshCSRF := func(base url.Values) url.Values {
+		t.Helper()
+		home := request(http.MethodGet, "/", nil)
+		if home.Code != http.StatusOK {
+			t.Fatalf("GET / = %d", home.Code)
+		}
+		out := make(url.Values, len(base))
+		for k, v := range base {
+			out[k] = append([]string(nil), v...)
+		}
+		out.Set("csrf_token", extractCSRF(t, home.Body.String()))
+		return out
+	}
+
+	assertRedirectHome := func(t *testing.T, w *httptest.ResponseRecorder, forbidden string) {
+		t.Helper()
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+			t.Fatalf("status=%d Location=%q, want 303 to /\n%s", w.Code, w.Header().Get("Location"), w.Body)
+		}
+		if strings.Contains(w.Body.String(), forbidden) {
+			t.Fatalf("redirect response leaked replacement request %q:\n%s", forbidden, w.Body)
+		}
+	}
+
+	// Switch the reused ID to pending Y: both Approve and Decline must redirect to "/" and leave Y pending.
+	wrapped.targetID = reqY.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", staleApprove), "replacement-secret-repo")
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-secret-repo")
+
+	viewY, err := mgr.ApprovePageView(ctx, reqY.RequestID)
+	if err != nil || viewY.State != credservice.RequestPending {
+		t.Fatalf("Y changed state after stale X form submissions: %+v, %v", viewY, err)
+	}
+	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 0 {
+		t.Fatalf("stale X form installed grants on Y: %+v, %v", snap, err)
+	}
+
+	// Stale forms must also redirect home when Y is already terminal or unauthorized for this approver.
+	wrapped.targetID = reqYTerminal.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "replacement-terminal-repo")
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-terminal-repo")
+
+	wrapped.targetID = reqYUnauth.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "forbidden-replacement")
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "forbidden-replacement")
+
+	// Mid-POST race: ID still points to X during pre-check, then switches to Y before Approve/Decline commits.
+	wrapped.targetID = reqX.RequestID
+	wrapped.switchBeforeWrite = reqY.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/continue", withFreshCSRF(staleApprove)), "replacement-secret-repo")
+
+	wrapped.targetID = reqX.RequestID
+	wrapped.switchBeforeWrite = reqY.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-secret-repo")
+
+	viewY, err = mgr.ApprovePageView(ctx, reqY.RequestID)
+	if err != nil || viewY.State != credservice.RequestPending {
+		t.Fatalf("Y changed state after mid-POST replacement race: %+v, %v", viewY, err)
+	}
+
+	// Post-commit render race: X is declined, then ID switches to Y before the post-decision page renders.
+	wrapped.targetID = reqX.RequestID
+	wrapped.switchAfterWrite = reqY.RequestID
+	assertRedirectHome(t, request(http.MethodPost, "/approve/"+reusedID+"/decline", withFreshCSRF(staleDecline)), "replacement-secret-repo")
+	viewX, err := mgr.ApprovePageView(ctx, reqX.RequestID)
+	if err != nil || viewX.State != credservice.RequestDeclined {
+		t.Fatalf("X was not declined before post-render switch: %+v, %v", viewX, err)
+	}
+}
+
+func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
+	cfg := testStatusConfig()
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newUIIdentity(t, mgr)
+	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: identity,
+		Lifetime: "2h",
+		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/terms-repo"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := renderTestUI(t, mgr, nil)
+	path := "/approve/" + req.RequestID
+	initial := request(http.MethodGet, path, nil)
+	expectPage(t, initial, http.StatusOK, []string{"acme/terms-repo", "2h idle"}, []string{"Extends existing grant"})
+	staleForm := statusform.Approval(t, initial.Body.String())
+
+	// Approve a shorter overlapping grant so the pending request now becomes an extension, changing its terms.
+	shortReq, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: identity,
+		Lifetime: "1h",
+		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/terms-repo"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortView, err := mgr.ApprovePageView(ctx, shortReq.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ApproveRequest(approveCtx(ctx, shortView), shortReq.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Submitting the stale form for the SAME request (matching request_nonce, stale approval_terms)
+	// must NOT redirect home; it must re-render with 409 and the warning showing the updated terms.
+	conflict := request(http.MethodPost, path+"/continue", staleForm)
+	expectPage(t, conflict, http.StatusConflict, []string{
+		approvalTermsChanged,
+		"acme/terms-repo",
+		"Extends existing grant",
+		"Approve 1 permission",
+	}, nil)
+
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil || view.State != credservice.RequestPending {
+		t.Fatalf("terms-changed submission altered request state: %+v, %v", view, err)
+	}
+
+	// Approving the refreshed form succeeds.
+	freshForm := statusform.Approval(t, conflict.Body.String())
+	ok := request(http.MethodPost, path+"/continue", freshForm)
+	expectPage(t, ok, http.StatusOK, []string{"<h1>Access approved</h1>"}, nil)
 }

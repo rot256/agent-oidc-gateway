@@ -336,12 +336,14 @@ const approvePageHTML = `
     <div class="decision-actions">
       <form method="post" action="/approve/{{.View.RequestID}}/decline">
         {{template "csrf" .}}
+        <input type="hidden" name="request_nonce" value="{{.View.RequestNonce}}">
         <button class="button decline full" type="submit">Decline</button>
       </form>
       {{if .AllVerified}}
       <form method="post" action="/approve/{{.View.RequestID}}/continue">
         {{template "csrf" .}}
         <input type="hidden" name="approval_terms" value="{{.View.Terms}}">
+        <input type="hidden" name="request_nonce" value="{{.View.RequestNonce}}">
         <button class="button primary full" type="submit">Approve {{len .Rows}} permission{{if ne (len .Rows) 1}}s{{end}}</button>
       </form>
       {{end}}

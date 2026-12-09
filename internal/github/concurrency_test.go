@@ -891,7 +891,7 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ApprovePageView: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, liveApprover, nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, liveApprover, nil); err != nil {
 			t.Fatalf("ApproveRequest: %v", err)
 		}
 

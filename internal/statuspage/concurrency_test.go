@@ -743,7 +743,7 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ApprovePageView: %v", err)
 			}
-			ar, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqs[i].RequestID, "approver-1", nil)
+			ar, err := svc.ApproveRequest(approveCtx(ctx, view), reqs[i].RequestID, "approver-1", nil)
 			if err != nil {
 				t.Fatalf("ApproveRequest: %v", err)
 			}
@@ -1113,7 +1113,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if r := c.do(http.MethodPost, "/approve/"+res.RequestID+"/continue", sess, url.Values{"csrf_token": {tok}, "approval_terms": {view.Terms}}); r.Code == http.StatusOK {
+			if r := c.do(http.MethodPost, "/approve/"+res.RequestID+"/continue", sess, url.Values{"csrf_token": {tok}, "approval_terms": {view.Terms}, "request_nonce": {view.RequestNonce}}); r.Code == http.StatusOK {
 				approved.Add(1)
 			}
 			if r := c.do(http.MethodGet, "/log", sess, nil); r.Code != http.StatusOK {

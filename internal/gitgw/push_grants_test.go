@@ -57,7 +57,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
@@ -207,7 +207,7 @@ func TestReceivePackHidesRefsWithoutRepoRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
@@ -343,7 +343,7 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
@@ -492,7 +492,7 @@ func TestReceivePackUnhidesExactGrantedBranches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
@@ -586,7 +586,7 @@ func TestCreateNewGrantedBranchWithoutRepoRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approve view: %v", err)
 	}
-	if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+	if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 		t.Fatalf("approve access: %v", err)
 	}
 
@@ -681,7 +681,7 @@ func TestPushOutsideAdmissionHiddenSetRejectedBeforeUpstream(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
@@ -788,7 +788,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approve view: %v", err)
 	}
-	if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+	if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
 		t.Fatalf("approve access: %v", err)
 	}
 
@@ -864,7 +864,7 @@ func TestRevokingBranchGrantMidPushCancelsUpstreamPush(t *testing.T) {
 		if err != nil {
 			t.Fatalf("approve view: %v", err)
 		}
-		approved, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil)
+		approved, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil)
 		if err != nil {
 			t.Fatalf("approve access: %v", err)
 		}

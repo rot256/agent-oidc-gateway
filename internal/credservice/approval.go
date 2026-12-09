@@ -36,6 +36,33 @@ func WithApprovalTerms(ctx context.Context, terms string) context.Context {
 	return context.WithValue(ctx, approvalTermsCtxKey{}, terms)
 }
 
+type requestNonceCtxKey struct{}
+
+// WithRequestNonce requires an approval or decline to name the exact request
+// instance the form was rendered for. Request IDs are short and can be reused
+// after a request is forgotten (terminal grace, per-identity eviction cap, or
+// gateway restart), so a per-request random nonce distinguishes a stale form
+// from a later request that drew the same ID.
+func WithRequestNonce(ctx context.Context, nonce string) context.Context {
+	return context.WithValue(ctx, requestNonceCtxKey{}, nonce)
+}
+
+func requestNonceFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	nonce, ok := ctx.Value(requestNonceCtxKey{}).(string)
+	return nonce, ok
+}
+
+func checkRequestNonce(ctx context.Context, pr *pendingRequest) error {
+	submitted, _ := requestNonceFromContext(ctx)
+	if pr.nonce == "" || submitted != pr.nonce {
+		return ErrRequestReplaced
+	}
+	return nil
+}
+
 func approvalTerms(requestID string, specs []pairWithSpec) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q\n", requestID)
@@ -71,7 +98,7 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 // requesting enrollment and the configuration under which they were reviewed.
 func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, extensions []bool, enrollmentExpires time.Time) string {
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
+	fmt.Fprintf(digest, "%q %q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.nonce, pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
 		outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(ps.pair, ps.branchPrefix, binding)
@@ -116,11 +143,11 @@ func (c *memoryCore) reviewExtensionsLocked(pr *pendingRequest, specs []pairWith
 	return extensions
 }
 
-func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
-	return c.approvePageView(requestID, nil)
+func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
+	return c.approvePageView(ctx, requestID, nil)
 }
 
-func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
+func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
 	c.mu.Lock()
 	defer c.unlock()
 	if c.closed {
@@ -131,6 +158,9 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSp
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return nil, ErrRequestNotFound
+	}
+	if expected, ok := requestNonceFromContext(ctx); ok && expected != "" && expected != pr.nonce {
+		return nil, ErrRequestReplaced
 	}
 	if allowed != nil && !allowed(pr.pairSpecs) {
 		return nil, ErrNotAuthorized
@@ -195,6 +225,7 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSp
 		Terms:                c.reviewTermsLocked(pr, specs, extensions, identity.EnrollmentExpires),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
+		RequestNonce:         pr.nonce,
 		ShortID:              shortID(pr.id),
 		State:                pr.state,
 		Reason:               pr.agentReason,
@@ -240,6 +271,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return nil, ErrRequestNotFound
+	}
+	if err := checkRequestNonce(ctx, pr); err != nil {
+		return nil, err
 	}
 	if pr.state != RequestPending {
 		return &ApproveRequestResult{
@@ -443,6 +477,9 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return ErrRequestNotFound
+	}
+	if err := checkRequestNonce(ctx, pr); err != nil {
+		return err
 	}
 	if pr.state != RequestPending {
 		return ErrRequestNotPending

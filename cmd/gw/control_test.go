@@ -600,7 +600,7 @@ func (cg *cliRealGateway) approvePendingRequest(reqID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = cg.mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqID, cg.approver, nil)
+	_, err = cg.mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), reqID, cg.approver, nil)
 	return err
 }
 
@@ -1800,7 +1800,11 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 	signReqID := extractField(t, out, "request_id: ")
 	cg.setOnFirstWait(func(polledID string) {
-		_ = cg.mgr.DeclineRequest(context.Background(), polledID, cg.approver, nil)
+		ctx := context.Background()
+		if view, err := cg.mgr.ApprovePageView(ctx, polledID); err == nil {
+			ctx = credservice.WithRequestNonce(ctx, view.RequestNonce)
+		}
+		_ = cg.mgr.DeclineRequest(ctx, polledID, cg.approver, nil)
 	})
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", signReqID, "--wait")
 	if code != exitDeclined || !strings.Contains(out, "status: declined") || !strings.Contains(out, "terminal_reason: request_declined") {

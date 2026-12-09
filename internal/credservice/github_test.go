@@ -50,7 +50,7 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 			t.Fatalf("unexpected approval identity: %+v, %v", view, err)
 		}
 		id = 101
-		if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", nil); !errors.Is(err, ErrRepositoryIdentity) {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "approver-1", nil); !errors.Is(err, ErrRepositoryIdentity) {
 			t.Fatalf("approval accepted an unverified or replaced repository: %v", err)
 		}
 		if err := mgr.Close(); err != nil {
@@ -95,7 +95,7 @@ func TestGitHubApprovalRechecksIdentityAfterRepositoryLookup(t *testing.T) {
 				mgr.RecordUserIdentity(issuer, subject, test.username, test.groups)
 				loginRecorded = true
 			}
-			if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", groups); !errors.Is(err, ErrNotAuthorized) {
+			if _, err := mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, req.RequestID), req.RequestID, "approver-1", groups); !errors.Is(err, ErrNotAuthorized) {
 				t.Fatalf("approval after login during repository lookup = %v, want ErrNotAuthorized", err)
 			}
 			if !loginRecorded {
@@ -185,7 +185,7 @@ func TestAuthorizeGitPushNonAgentBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), mainReq.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), mainReq.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("approve main branch grant: %v", err)
 	}
 
@@ -292,14 +292,14 @@ func TestApprovePageViewNonAgentBranchAndDefaultBranch(t *testing.T) {
 	}
 
 	defaultBranch.Store("main")
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, before.Terms), mainReq.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, before), mainReq.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("ApproveRequest after default_branch flip = %v, want ErrApprovalTermsChanged", err)
 	}
 	after, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
 	if err != nil || len(after.PairViews) != 1 || !after.PairViews[0].OutsideAgentPrefix || !after.PairViews[0].DefaultBranch {
 		t.Fatalf("after view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=true", after, err)
 	}
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, after.Terms), mainReq.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, after), mainReq.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
 }
@@ -431,7 +431,7 @@ func TestAuthorizeGitPushBindsAllMatchedGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		approved, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil)
+		approved, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "approver-1", nil)
 		if err != nil {
 			t.Fatalf("ApproveRequest(%s): %v", branch, err)
 		}

@@ -86,7 +86,7 @@ func grantLive(t *testing.T, mgr *credservice.Manager, identity credservice.Iden
 	if err != nil {
 		t.Fatalf("ApprovePageView: %v", err)
 	}
-	ap, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, liveApprover, nil)
+	ap, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, liveApprover, nil)
 	if err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}

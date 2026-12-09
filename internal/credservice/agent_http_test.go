@@ -475,7 +475,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), first.RequestID, concApprover, nil); !errors.Is(err, ErrRequestNotPending) {
+		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), first.RequestID, concApprover, nil); !errors.Is(err, ErrRequestNotPending) {
 			t.Fatalf("canceled request remained approvable: %v", err)
 		}
 
@@ -535,7 +535,7 @@ func TestAgentApprovalCannotCommitAfterPairRelease(t *testing.T) {
 	}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil)
+		_, err := m.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, concApprover, nil)
 		finished <- err
 	}()
 	<-entered

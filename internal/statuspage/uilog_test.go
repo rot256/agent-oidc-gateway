@@ -1902,7 +1902,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approveCtx := credservice.WithApprovalTerms(t.Context(), approveView.Terms)
+	approveCtx := approveCtx(t.Context(), approveView)
 	approved, err := svc.ApproveRequest(approveCtx, pending.RequestID, "approver-1", nil)
 	if err != nil || approved.GrantID == "" {
 		t.Fatalf("ApproveRequest: %v %+v", err, approved)

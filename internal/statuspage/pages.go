@@ -264,15 +264,24 @@ type approveViewData struct {
 	CanDecide   bool
 }
 
-func (h *Handler) approvalView(w http.ResponseWriter, r *http.Request, sess *uiSession, id string) (*credservice.ApprovePageView, bool) {
-	view, err := h.svc.ReviewRequest(h.actorCtx(r, sess), id, sess.sub, sess.groups)
+func (h *Handler) approvalView(w http.ResponseWriter, r *http.Request, sess *uiSession, id, expectedNonce string) (*credservice.ApprovePageView, bool) {
+	ctx := h.actorCtx(r, sess)
+	if expectedNonce != "" {
+		ctx = credservice.WithRequestNonce(ctx, expectedNonce)
+	}
+	view, err := h.svc.ReviewRequest(ctx, id, sess.sub, sess.groups)
 	switch {
+	case errors.Is(err, credservice.ErrRequestReplaced):
+		// The form was for an earlier request; never show the new one in its place.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case errors.Is(err, credservice.ErrNotAuthorized):
 		h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot review this request.")
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, "This access request was not found. Ask the agent to send a new request if access is still needed.")
 	case err != nil || view == nil:
 		h.renderError(w, r, sess, http.StatusServiceUnavailable, approvalDetailsMissing)
+	case expectedNonce != "" && view.RequestNonce != "" && view.RequestNonce != expectedNonce:
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	default:
 		return view, true
 	}
@@ -285,7 +294,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
 	}) || (view.State == credservice.RequestPending &&
-		(view.Terms == "" || identity.Name == "" || identity.Client == "" || identity.Fingerprint == "" ||
+		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "" || identity.Fingerprint == "" ||
 			identity.KeyType == "" || identity.EnrolledAt.IsZero() || identity.CertificateExpires.IsZero())) {
 		return data, approvalDetailsMissing
 	}
@@ -341,7 +350,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 	if !hasAction && r.Method == http.MethodGet {
-		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", nil)
+		h.renderApprove(w, r, sess, id, "", http.StatusOK, "", "", nil)
 		return
 	}
 	if !hasAction || r.Method != http.MethodPost {
@@ -352,8 +361,14 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 
-	view, ok := h.approvalView(w, r, sess, id)
+	submittedNonce := r.PostForm.Get("request_nonce")
+	view, ok := h.approvalView(w, r, sess, id, submittedNonce)
 	if !ok {
+		return
+	}
+	if view.RequestNonce != "" && submittedNonce != view.RequestNonce {
+		// The form was for an earlier request; never show the new one in its place.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	data, problem := reviewRows(view, nil)
@@ -369,7 +384,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 
-	ctx := h.actorCtx(r, sess)
+	ctx := credservice.WithRequestNonce(h.actorCtx(r, sess), submittedNonce)
 	var err error
 	if action == "continue" {
 		ctx = credservice.WithApprovalTerms(ctx, r.PostForm.Get("approval_terms"))
@@ -380,24 +395,27 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	var failed *credservice.ApprovalEvidenceError
 	switch {
 	case err == nil:
-		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", nil)
+		h.renderApprove(w, r, sess, id, submittedNonce, http.StatusOK, "", "", nil)
 	case errors.As(err, &failed):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", failed)
+		h.renderApprove(w, r, sess, id, submittedNonce, http.StatusConflict, "", "", failed)
+	case errors.Is(err, credservice.ErrRequestReplaced):
+		// The form was for an earlier request; never show the new one in its place.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case errors.Is(err, credservice.ErrApprovalTermsChanged):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, approvalTermsChanged, "warning", nil)
+		h.renderApprove(w, r, sess, id, submittedNonce, http.StatusConflict, approvalTermsChanged, "warning", nil)
 	case errors.Is(err, credservice.ErrRequestNotPending), errors.Is(err, credservice.ErrInvalidSession):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", nil)
+		h.renderApprove(w, r, sess, id, submittedNonce, http.StatusConflict, "", "", nil)
 	case errors.Is(err, credservice.ErrNotAuthorized):
 		h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot review this request.")
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	default:
-		h.renderApprove(w, r, sess, id, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", nil)
+		h.renderApprove(w, r, sess, id, submittedNonce, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", nil)
 	}
 }
 
-func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int, notice, class string, failed *credservice.ApprovalEvidenceError) {
-	view, ok := h.approvalView(w, r, sess, id)
+func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, id, expectedNonce string, status int, notice, class string, failed *credservice.ApprovalEvidenceError) {
+	view, ok := h.approvalView(w, r, sess, id, expectedNonce)
 	if !ok {
 		return
 	}

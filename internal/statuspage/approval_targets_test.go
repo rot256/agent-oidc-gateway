@@ -36,11 +36,12 @@ type approvalTargetService struct {
 func (s *approvalTargetService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
 	pairs := []grants.Pair{{Permission: "sign:commit"}, s.pair}
 	view := &credservice.ApprovePageView{
-		Identity:  testReviewIdentity(),
-		Terms:     "ab12",
-		RequestID: "ab234567",
-		State:     credservice.RequestPending,
-		Pairs:     pairs,
+		Identity:     testReviewIdentity(),
+		Terms:        "ab12",
+		RequestID:    "ab234567",
+		RequestNonce: "11223344",
+		State:        credservice.RequestPending,
+		Pairs:        pairs,
 	}
 	if !s.omitLifetime {
 		for _, pair := range pairs {
@@ -129,7 +130,7 @@ func TestApprovePageRejectsInvisibleTarget(t *testing.T) {
 				t.Fatalf("approval page did not fail closed: %d %s", got.Code, got.Body)
 			}
 			post := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/ab234567/continue",
-				strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
+				strings.NewReader(url.Values{"csrf_token": {csrf}, "request_nonce": {"11223344"}}.Encode()))
 			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			post.Header.Set("Origin", "https://ui.example.internal")
 			post.AddCookie(cookie)
@@ -220,11 +221,12 @@ func (s *awsIPLockApprovalService) ReviewRequest(context.Context, string, string
 		terms = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	}
 	return &credservice.ApprovePageView{
-		Identity:  testReviewIdentity(),
-		Terms:     terms,
-		RequestID: "ab234567",
-		State:     credservice.RequestPending,
-		Pairs:     []grants.Pair{pair},
+		Identity:     testReviewIdentity(),
+		Terms:        terms,
+		RequestID:    "ab234567",
+		RequestNonce: "11223344",
+		State:        credservice.RequestPending,
+		Pairs:        []grants.Pair{pair},
 		PairViews: []credservice.ApprovePairView{{
 			Pair:           pair,
 			AccessDuration: time.Hour,
@@ -465,9 +467,13 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	}
 	csrf := extractCSRF(t, body)
 
+	view, err := svc.ApprovePageView(t.Context(), req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// POST with a stale/mismatched approval_terms digest must fail with 409 Conflict.
 	badPost := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/"+req.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {csrf}, "approval_terms": {"stale-digest"}}.Encode()))
+		strings.NewReader(url.Values{"csrf_token": {csrf}, "approval_terms": {"stale-digest"}, "request_nonce": {view.RequestNonce}}.Encode()))
 	badPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	badPost.Header.Set("Origin", "https://ui.example.internal")
 	badPost.AddCookie(cookie)
@@ -478,13 +484,9 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	}
 
 	// Re-fetch to get a fresh CSRF token and the bound terms digest, then approve.
-	view, err := svc.ApprovePageView(t.Context(), req.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	csrf2 := extractCSRF(t, badResp.Body.String())
 	okPost := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/"+req.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {csrf2}, "approval_terms": {view.Terms}}.Encode()))
+		strings.NewReader(url.Values{"csrf_token": {csrf2}, "approval_terms": {view.Terms}, "request_nonce": {view.RequestNonce}}.Encode()))
 	okPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	okPost.Header.Set("Origin", "https://ui.example.internal")
 	okPost.AddCookie(cookie)

@@ -248,7 +248,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		"\"github:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
 		"\"github:write\" \"acme/zeta\" 3600000000000 \"1h\" false\n"
 	pairSum := sha256.Sum256([]byte(preimage))
-	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
+	preimage = fmt.Sprintf("%q %q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), view.RequestNonce, identity.ID(),
 		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
 	for i, slug := range []string{"acme/alpha", "acme/zeta", "acme/alpha", "acme/zeta"} {
 		id, err := githubrepo.Resolve(ctx, slug)
@@ -282,31 +282,31 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 		return req
 	}
 	pending := submit("2h")
-	checkReview := func(wantExtension bool, wantGrants int) string {
+	checkReview := func(wantExtension bool, wantGrants int) *ApprovePageView {
 		t.Helper()
 		view, err := m.ReviewRequest(ctx, pending.RequestID, concApprover, nil)
 		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].Extension != wantExtension || view.ActiveGrants != wantGrants {
 			t.Fatalf("review extension=%v grants=%d: %+v, %v", wantExtension, wantGrants, view, err)
 		}
-		return view.Terms
+		return view
 	}
 	original := checkReview(false, 0)
 	newlyLive := approveRequest(t, m, submit("1h").RequestID)
 	extended := checkReview(true, 1)
-	if original == extended {
+	if original.Terms == extended.Terms {
 		t.Fatal("new overlap did not change the review terms")
 	}
-	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, original), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := m.ApproveRequest(viewApproveCtx(ctx, original), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("stale new-grant decision: %v", err)
 	}
 	if err := m.RevokeGrant(ctx, pending.SessionID, newlyLive.GrantID, concApprover, nil); err != nil {
 		t.Fatal(err)
 	}
 	fresh := checkReview(false, 0)
-	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, extended), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := m.ApproveRequest(viewApproveCtx(ctx, extended), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("stale extension after revoke: %v", err)
 	}
-	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, fresh), pending.RequestID, concApprover, nil); err != nil {
+	if _, err := m.ApproveRequest(viewApproveCtx(ctx, fresh), pending.RequestID, concApprover, nil); err != nil {
 		t.Fatalf("fresh review failed: %v", err)
 	}
 	checkReview(false, 1)
@@ -344,7 +344,7 @@ func TestReviewDigestTracksPolicyAndEnrollmentExpiry(t *testing.T) {
 			if err := m.applyConfig(m.core, &next, nil); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := m.ApproveRequest(WithApprovalTerms(ctx, old.Terms), req.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+			if _, err := m.ApproveRequest(viewApproveCtx(ctx, old), req.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
 				t.Fatalf("old form remained valid after %s changed: %v", tc.name, err)
 			}
 			approveRequest(t, m, req.RequestID)

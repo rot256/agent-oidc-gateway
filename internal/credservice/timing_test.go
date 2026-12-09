@@ -216,11 +216,11 @@ func TestTimingRequestExpiryBoundary(t *testing.T) {
 		if st, _ := pendingState(t, mgr, early.RequestID); st != RequestApproved {
 			t.Fatalf("approved request changed state at expiresAt: %q", st)
 		}
-		res, err := mgr.ApproveRequest(ctx, late.RequestID, "approver-1", nil)
+		res, err := mgr.ApproveRequest(requestNonceCtx(ctx, mgr, late.RequestID), late.RequestID, "approver-1", nil)
 		if !errors.Is(err, ErrRequestNotPending) || res == nil || res.Status != RequestExpired {
 			t.Fatalf("ApproveRequest at expiresAt: res=%+v err=%v, want expired/ErrRequestNotPending", res, err)
 		}
-		if err := mgr.DeclineRequest(ctx, late.RequestID, "approver-1", nil); !errors.Is(err, ErrRequestNotPending) {
+		if err := mgr.DeclineRequest(requestNonceCtx(ctx, mgr, late.RequestID), late.RequestID, "approver-1", nil); !errors.Is(err, ErrRequestNotPending) {
 			t.Fatalf("DeclineRequest at expiresAt: err = %v, want ErrRequestNotPending", err)
 		}
 		if _, err := mgr.Authorize(ctx, lateIdentity, pair); !errors.Is(err, ErrInvalidSession) {
@@ -231,7 +231,7 @@ func TestTimingRequestExpiryBoundary(t *testing.T) {
 		}
 
 		sleepUntil(t, expiresAt.Add(time.Minute))
-		if _, err := mgr.ApproveRequest(ctx, late.RequestID, "approver-1", nil); !errors.Is(err, ErrRequestNotPending) {
+		if _, err := mgr.ApproveRequest(requestNonceCtx(ctx, mgr, late.RequestID), late.RequestID, "approver-1", nil); !errors.Is(err, ErrRequestNotPending) {
 			t.Fatalf("late ApproveRequest: err = %v, want ErrRequestNotPending", err)
 		}
 		st, err := mgr.ApprovePageView(ctx, late.RequestID)
@@ -284,7 +284,7 @@ func TestTimingApproveRacesRequestExpiry(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				time.Sleep(time.Until(at))
-				switch err := mgr.DeclineRequest(ctx, r.RequestID, "approver-1", nil); {
+				switch err := mgr.DeclineRequest(approveCtx, r.RequestID, "approver-1", nil); {
 				case err == nil:
 					declined.Add(1)
 				case errors.Is(err, ErrRequestNotPending):
@@ -349,14 +349,14 @@ func TestTimingSweeperReclaimsTerminalRequests(t *testing.T) {
 		t0 := time.Now().Truncate(time.Minute)
 		declined := timingRequest(t, mgr, identity, "", nil)
 		expired := timingRequest(t, mgr, identity, "", nil)
-		if err := mgr.DeclineRequest(ctx, declined.RequestID, "approver-1", nil); err != nil {
+		if err := mgr.DeclineRequest(requestNonceCtx(ctx, mgr, declined.RequestID), declined.RequestID, "approver-1", nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}
 		// Declined after a non-tick offset: eligible at t0+grace+30s, first
 		// tick at or after that is t0+grace+interval.
 		sleepUntil(t, t0.Add(30*time.Second))
 		lateDeclined := timingRequest(t, mgr, identity, "", nil)
-		if err := mgr.DeclineRequest(ctx, lateDeclined.RequestID, "approver-1", nil); err != nil {
+		if err := mgr.DeclineRequest(requestNonceCtx(ctx, mgr, lateDeclined.RequestID), lateDeclined.RequestID, "approver-1", nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}
 

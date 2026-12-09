@@ -543,7 +543,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
 			t.Fatalf("unexpected approval duration: %+v, %v", view, err)
 		}
-		res, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), tc.req.RequestID, "approver-1", nil)
+		res, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), tc.req.RequestID, "approver-1", nil)
 		if err != nil || !res.ExpiresAt.Equal(now.Add(tc.access)) {
 			t.Fatalf("grant expiry did not match approval view: %+v, %v", res, err)
 		}
@@ -698,7 +698,7 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 	manual := request(identity, "pending", "never")
 	if view, err := svc.ApprovePageView(ctx, manual.RequestID); err != nil {
 		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), manual.RequestID, "approver-1", nil); err != nil {
+	} else if _, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), manual.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	before, err := svc.Authorize(ctx, identity, grant.Pairs[0])

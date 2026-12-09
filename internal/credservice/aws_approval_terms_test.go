@@ -177,20 +177,21 @@ func TestApprovalRequiresTermsInCore(t *testing.T) {
 			if err != nil || req.Status != RequestPending {
 				t.Fatalf("RequestAccess: %+v, %v", req, err)
 			}
-			// Missing terms context must fail.
-			if _, err := mgr.ApproveRequest(ctx, req.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
-				t.Fatalf("ApproveRequest without terms = %v, want ErrApprovalTermsChanged", err)
-			}
-			// Empty terms string must fail.
-			if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, ""), req.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
-				t.Fatalf("ApproveRequest with empty terms = %v, want ErrApprovalTermsChanged", err)
-			}
-			// Matching reviewed terms must succeed.
 			view, err := mgr.ApprovePageView(ctx, req.RequestID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "alice", nil); err != nil {
+			nonceCtx := WithRequestNonce(ctx, view.RequestNonce)
+			// Missing terms context must fail.
+			if _, err := mgr.ApproveRequest(nonceCtx, req.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+				t.Fatalf("ApproveRequest without terms = %v, want ErrApprovalTermsChanged", err)
+			}
+			// Empty terms string must fail.
+			if _, err := mgr.ApproveRequest(WithApprovalTerms(nonceCtx, ""), req.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+				t.Fatalf("ApproveRequest with empty terms = %v, want ErrApprovalTermsChanged", err)
+			}
+			// Matching reviewed terms must succeed.
+			if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "alice", nil); err != nil {
 				t.Fatalf("ApproveRequest with reviewed terms = %v", err)
 			}
 		})
@@ -243,7 +244,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view1.Terms), req1.RequestID, "alice", nil); err != nil {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view1), req1.RequestID, "alice", nil); err != nil {
 			t.Fatalf("alice approve: %v", err)
 		}
 		use, err := mgr.Authorize(ctx, identity, req1.Pairs[0])
@@ -323,7 +324,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			t.Fatal(err)
 		}
 		viewAlice, _ := mgr.ApprovePageView(ctx, reqAlice.RequestID)
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewAlice.Terms), reqAlice.RequestID, "alice", nil); err != nil {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewAlice), reqAlice.RequestID, "alice", nil); err != nil {
 			t.Fatal(err)
 		}
 
@@ -335,7 +336,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			t.Fatal(err)
 		}
 		viewBob, _ := mgr.ApprovePageView(ctx, reqBob.RequestID)
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewBob.Terms), reqBob.RequestID, "bob", nil); err != nil {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewBob), reqBob.RequestID, "bob", nil); err != nil {
 			t.Fatal(err)
 		}
 
@@ -367,13 +368,13 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		if err != nil || viewPend.State != RequestPending {
 			t.Fatalf("pending request should remain pending: %+v, %v", viewPend, err)
 		}
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewPend.Terms), reqPending.RequestID, "bob", nil); !errors.Is(err, ErrNotAuthorized) {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewPend), reqPending.RequestID, "bob", nil); !errors.Is(err, ErrNotAuthorized) {
 			t.Fatalf("bob approved via ceiling-less none path: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewPend.Terms), reqPending.RequestID, "charlie", nil); !errors.Is(err, ErrNotAuthorized) {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewPend), reqPending.RequestID, "charlie", nil); !errors.Is(err, ErrNotAuthorized) {
 			t.Fatalf("charlie approved via ceiling-less none path: %v", err)
 		}
-		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewPend.Terms), reqPending.RequestID, "alice", nil); err != nil {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewPend), reqPending.RequestID, "alice", nil); err != nil {
 			t.Fatalf("alice could not approve with remaining human path: %v", err)
 		}
 	})

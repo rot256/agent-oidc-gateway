@@ -37,6 +37,9 @@ var (
 	ErrRequestNotPending = errors.New("request is no longer pending")
 	// ErrApprovalTermsChanged means issuance would differ from the terms in the submitted form.
 	ErrApprovalTermsChanged = errors.New("approval terms changed")
+	// ErrRequestReplaced means a decision form was rendered for an earlier
+	// request whose ID now belongs to a different request.
+	ErrRequestReplaced = errors.New("request ID now names a different request")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
 	// ErrAccessDenied indicates the session lacks a valid live grant for the requested pair.
@@ -287,6 +290,7 @@ type ApprovePageView struct {
 	Terms                string // Digest of the grant terms shown on this page.
 	Instance             string
 	RequestID            string
+	RequestNonce         string // Per-request random nonce distinguishing reused short IDs.
 	ShortID              string
 	State                RequestState
 	Reason               string

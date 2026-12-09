@@ -410,7 +410,7 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		appRes, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqRes.RequestID, "approver-1", nil)
+		appRes, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), reqRes.RequestID, "approver-1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

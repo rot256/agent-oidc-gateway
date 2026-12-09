@@ -456,7 +456,7 @@ secrets:
 		if err != nil {
 			t.Fatalf("ApprovePageView(%s): %v", secretName, err)
 		}
-		approveRes, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqRes.RequestID, "approver-1", nil)
+		approveRes, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), reqRes.RequestID, "approver-1", nil)
 		if err != nil {
 			t.Fatalf("ApproveRequest(%s): %v", secretName, err)
 		}

@@ -1421,7 +1421,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 			approveDone <- vErr
 			return
 		}
-		_, aErr := rt.mgr.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view.Terms), pending1.RequestID, rt.approver, nil)
+		_, aErr := rt.mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(context.Background(), view.Terms), view.RequestNonce), pending1.RequestID, rt.approver, nil)
 		approveDone <- aErr
 	})
 	waited1, err := sess.WaitRequestStatus(context.Background(), pending1.RequestID, 60)
@@ -1438,7 +1438,12 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// Deterministic decline triggered once server receives ?wait= for pending2.
 	declineDone := make(chan error, 1)
 	rt.onFirstWait(pending2.RequestID, func() {
-		declineDone <- rt.mgr.DeclineRequest(context.Background(), pending2.RequestID, rt.approver, nil)
+		view, vErr := rt.mgr.ReviewRequest(context.Background(), pending2.RequestID, rt.approver, nil)
+		if vErr != nil {
+			declineDone <- vErr
+			return
+		}
+		declineDone <- rt.mgr.DeclineRequest(credservice.WithRequestNonce(context.Background(), view.RequestNonce), pending2.RequestID, rt.approver, nil)
 	})
 	waited2, err := sess.WaitRequestStatus(context.Background(), pending2.RequestID, 60)
 	if err != nil {

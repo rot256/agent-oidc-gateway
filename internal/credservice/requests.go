@@ -599,10 +599,14 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		grantIDs[i] = gid
 	}
-	var reqID string
+	var reqID, reqNonce string
 	if len(manual) != 0 {
 		var err error
 		reqID, err = c.allocateRequestIDLocked()
+		if err != nil {
+			return nil, err
+		}
+		reqNonce, err = generateRandomID("")
 		if err != nil {
 			return nil, err
 		}
@@ -681,6 +685,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	pr := &pendingRequest{
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
 		id:           reqID,
+		nonce:        reqNonce,
 		principalID:  id,
 		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,

@@ -87,7 +87,7 @@ func TestActiveSlotsExcludeTerminalRequests(t *testing.T) {
 	if _, err := mgr.RequestAccess(t.Context(), input); err == nil {
 		t.Fatal("pending request did not consume the active slot")
 	}
-	if err := mgr.DeclineRequest(t.Context(), req.RequestID, "approver-1", nil); err != nil {
+	if err := mgr.DeclineRequest(requestNonceCtx(t.Context(), mgr, req.RequestID), req.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if view, err := mgr.ApprovePageView(t.Context(), req.RequestID); err != nil || view.State != RequestDeclined {
@@ -309,7 +309,7 @@ func assertPendingRetired(t *testing.T, mgr *Manager, id string) {
 	if err != nil || view.State != RequestExpired {
 		t.Fatalf("pending authority survived retirement: %+v, %v", view, err)
 	}
-	if _, err := mgr.ApproveRequest(t.Context(), id, concApprover, nil); !errors.Is(err, ErrRequestNotPending) {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(t.Context(), view), id, concApprover, nil); !errors.Is(err, ErrRequestNotPending) {
 		t.Fatalf("retired request can be approved: %v", err)
 	}
 }
@@ -546,7 +546,7 @@ func TestTerminalSummaryGraceIsEnforcedOnLookup(t *testing.T) {
 	}), WithSweeperInterval(time.Hour))
 	identity := newTestIdentity(t, mgr)
 	req := timingRequest(t, mgr, identity, "", nil)
-	if err := mgr.DeclineRequest(t.Context(), req.RequestID, concApprover, nil); err != nil {
+	if err := mgr.DeclineRequest(requestNonceCtx(t.Context(), mgr, req.RequestID), req.RequestID, concApprover, nil); err != nil {
 		t.Fatal(err)
 	}
 	elapsed.Store(int64(defaultTerminalRequestGrace - time.Nanosecond))

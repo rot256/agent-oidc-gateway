@@ -248,7 +248,7 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil); !errors.Is(err, errLiveGrantLimit) {
+	if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, concApprover, nil); !errors.Is(err, errLiveGrantLimit) {
 		t.Fatalf("manual approval bypassed live grant cap: %v", err)
 	}
 	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
@@ -433,7 +433,7 @@ func TestAgentApproveRechecksCloudflareResource(t *testing.T) {
 	checkBlocked := func() {
 		t.Helper()
 		var failed *ApprovalEvidenceError
-		_, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil)
+		_, err := m.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, concApprover, nil)
 		if !errors.As(err, &failed) || !failed.Matches(view.PairViews[0].Pair) || failed.Matches(view.PairViews[1].Pair) {
 			t.Fatalf("approval did not identify the failed Cloudflare binding: %v", err)
 		}
@@ -448,7 +448,7 @@ func TestAgentApproveRechecksCloudflareResource(t *testing.T) {
 	fake.SetZoneLookupUnavailable(true)
 	checkBlocked()
 	fake.SetZoneLookupUnavailable(false)
-	if granted, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil); err != nil || len(granted.GrantIDs) != 2 {
+	if granted, err := m.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, concApprover, nil); err != nil || len(granted.GrantIDs) != 2 {
 		t.Fatalf("unchanged zone did not allow the full batch: %+v, %v", granted, err)
 	}
 }

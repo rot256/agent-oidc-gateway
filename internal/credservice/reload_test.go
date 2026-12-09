@@ -205,10 +205,10 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 	}
 
 	// Submitting wrong terms fails with ErrApprovalTermsChanged; matching terms succeeds and stores the IP on the lease.
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, approvalTerms(reqA.RequestID, specsB)), reqA.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(WithRequestNonce(ctx, viewA.RequestNonce), approvalTerms(reqA.RequestID, specsB)), reqA.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("mismatched source_ip terms error = %v, want ErrApprovalTermsChanged", err)
 	}
-	approved, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewA.Terms), reqA.RequestID, "alice", nil)
+	approved, err := mgr.ApproveRequest(viewApproveCtx(ctx, viewA), reqA.RequestID, "alice", nil)
 	if err != nil {
 		t.Fatalf("approve with matching terms: %v", err)
 	}

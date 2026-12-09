@@ -43,9 +43,22 @@ func approveCtxWithTerms(ctx context.Context, mgr interface {
 	ApprovePageView(context.Context, string) (*ApprovePageView, error)
 }, requestID string) context.Context {
 	if view, err := mgr.ApprovePageView(ctx, requestID); err == nil {
-		return WithApprovalTerms(ctx, view.Terms)
+		return WithApprovalTerms(WithRequestNonce(ctx, view.RequestNonce), view.Terms)
 	}
 	return ctx
+}
+
+func requestNonceCtx(ctx context.Context, mgr interface {
+	ApprovePageView(context.Context, string) (*ApprovePageView, error)
+}, requestID string) context.Context {
+	if view, err := mgr.ApprovePageView(ctx, requestID); err == nil {
+		return WithRequestNonce(ctx, view.RequestNonce)
+	}
+	return ctx
+}
+
+func viewApproveCtx(ctx context.Context, view *ApprovePageView) context.Context {
+	return WithApprovalTerms(WithRequestNonce(ctx, view.RequestNonce), view.Terms)
 }
 
 func approveRequest(t *testing.T, mgr *Manager, requestID string) *ApproveRequestResult {
@@ -422,7 +435,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.DeclineRequest(context.Background(), req.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+	if err := mgr.DeclineRequest(requestNonceCtx(context.Background(), mgr, req.RequestID), req.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected ErrNotAuthorized when restricted approver declines disallowed request, got %v", err)
 	}
 	st, _ := mgr.ApprovePageView(context.Background(), req.RequestID)
@@ -474,7 +487,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 		t.Fatalf("pair 1 = %+v, want 720h refresh=false", view.PairViews[1])
 	}
 
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), res.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), res.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	// ApprovePageView is re-rendered immediately after approval and must still report per-pair durations.
@@ -660,7 +673,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+	if _, err := mgr.ApproveRequest(requestNonceCtx(context.Background(), mgr, reqRes.RequestID), reqRes.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected ErrNotAuthorized for reviewer-2 on mixed request, got %v", err)
 	}
 
@@ -864,7 +877,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 		defer mgr.Close()
 		identity := newTestIdentity(t, mgr)
 		declined := timingRequest(t, mgr, identity, "", nil)
-		if err := mgr.DeclineRequest(t.Context(), declined.RequestID, "approver-1", nil); err != nil {
+		if err := mgr.DeclineRequest(requestNonceCtx(t.Context(), mgr, declined.RequestID), declined.RequestID, "approver-1", nil); err != nil {
 			t.Fatal(err)
 		}
 		view, err := mgr.ApprovePageView(t.Context(), declined.RequestID)

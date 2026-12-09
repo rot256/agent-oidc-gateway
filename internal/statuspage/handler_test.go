@@ -106,6 +106,10 @@ func extractCSRF(t *testing.T, htmlBody string) string {
 	return m[1]
 }
 
+func approveCtx(ctx context.Context, view *credservice.ApprovePageView) context.Context {
+	return credservice.WithApprovalTerms(credservice.WithRequestNonce(ctx, view.RequestNonce), view.Terms)
+}
+
 // signIn performs the real /login -> POST /login -> /login/callback flow and
 // returns the verified __Host-gw_session cookie.
 func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth) *http.Cookie {
@@ -1344,7 +1348,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gAlice, err := svc.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view1.Terms), r1.RequestID, "alice", nil)
+	gAlice, err := svc.ApproveRequest(approveCtx(context.Background(), view1), r1.RequestID, "alice", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1359,7 +1363,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gBob, err := svc.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view2.Terms), r2.RequestID, "bob", nil)
+	gBob, err := svc.ApproveRequest(approveCtx(context.Background(), view2), r2.RequestID, "bob", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1757,7 +1761,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	if view, err := svc.ApprovePageView(t.Context(), res.RequestID); err != nil {
 		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), res.RequestID, "approver-1", nil); err != nil {
+	} else if _, err := svc.ApproveRequest(approveCtx(t.Context(), view), res.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/", nil)
@@ -2195,7 +2199,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 	approved := request()
 	if view, err := svc.ApprovePageView(ctx, approved.RequestID); err != nil {
 		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(actorCtx, view.Terms), approved.RequestID, "old-name", nil); err != nil {
+	} else if _, err := svc.ApproveRequest(approveCtx(actorCtx, view), approved.RequestID, "old-name", nil); err != nil {
 		t.Fatal(err)
 	}
 	pending := request()
@@ -2231,7 +2235,11 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 	if code, page := getPage(newCookie); code != http.StatusForbidden || !strings.Contains(page, "Your account cannot review this request.") || strings.Contains(page, "approval_terms") {
 		t.Errorf("new cookie approval page = %d, want generic 403", code)
 	}
-	if _, err := svc.ApproveRequest(actorCtx, pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
+	pendingView, err := svc.ApprovePageView(ctx, pending.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRequest(approveCtx(actorCtx, pendingView), pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
 		t.Errorf("stale username approval: %v, want ErrNotAuthorized", err)
 	}
 	if count, _ := sessionGrantCount(t, svc, approved.SessionID); count > 0 {
@@ -2269,7 +2277,7 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, oldName, nil)
+	grant, err := svc.ApproveRequest(approveCtx(ctx, view), req.RequestID, oldName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

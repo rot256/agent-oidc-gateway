@@ -279,6 +279,7 @@ type pendingRequest struct {
 
 	repoBindings map[string]repoBinding
 	id           string
+	nonce        string
 	sessionID    string
 	pairs        []grants.Pair
 	pairSpecs    []pairWithSpec
