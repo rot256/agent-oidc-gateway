@@ -192,10 +192,18 @@ type permissionRow struct {
 	Lifetime             lifetimeView
 }
 
-type repoActionItem struct {
-	SubTarget     string
-	IsBranch      bool
-	IsPR          bool
+type repoRightItem struct {
+	Action        string
+	EscapedTarget string
+	Dangerous     bool
+	Extension     bool
+	Lifetime      lifetimeView
+}
+
+type repoSubtargetRow struct {
+	Target        string
+	Actions       []string
+	ActionsLabel  string
 	EscapedTarget string
 	Dangerous     bool
 	DefaultBranch bool
@@ -203,17 +211,13 @@ type repoActionItem struct {
 	Lifetime      lifetimeView
 }
 
-type repoActionGroup struct {
-	Permission  string
-	Action      string
-	AllBranches bool
-	Items       []repoActionItem
-}
-
 type repoPermissionGroup struct {
-	Name       string
-	Unverified bool
-	Actions    []repoActionGroup
+	Name               string
+	Unverified         bool
+	RepoRights         []repoRightItem
+	DetailedRepoRights bool
+	Branches           []repoSubtargetRow
+	PullRequests       []repoSubtargetRow
 }
 
 type permissionEntry struct {
@@ -381,13 +385,14 @@ func buildPermissionEntries(pairViews []credservice.ApprovePairView, rows []perm
 		}
 	}
 
-	entries := make([]permissionEntry, 0, len(rows))
+	repoEntries := make([]permissionEntry, 0, len(rows))
+	otherEntries := make([]permissionEntry, 0, len(rows))
 	repoIndex := make(map[string]int)
 	for i, pv := range pairViews {
 		row := rows[i]
 		if !githubpolicy.IsPermission(pv.Pair.Permission) {
 			r := row
-			entries = append(entries, permissionEntry{Row: &r})
+			otherEntries = append(otherEntries, permissionEntry{Row: &r})
 			continue
 		}
 
@@ -399,50 +404,62 @@ func buildPermissionEntries(pairViews []credservice.ApprovePairView, rows []perm
 				name = pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo
 			}
 			group := &repoPermissionGroup{Name: name, Unverified: row.Unverified}
-			entries = append(entries, permissionEntry{Repo: group})
-			idx = len(entries) - 1
+			repoEntries = append(repoEntries, permissionEntry{Repo: group})
+			idx = len(repoEntries) - 1
 			repoIndex[key] = idx
 		}
-		group := entries[idx].Repo
+		group := repoEntries[idx].Repo
 		group.Unverified = group.Unverified || row.Unverified
 
-		item := repoActionItem{
-			EscapedTarget: row.EscapedTarget,
-			Dangerous:     row.Dangerous,
-			DefaultBranch: row.DefaultBranch,
-			Extension:     row.Extension,
-			Lifetime:      row.Lifetime,
-		}
+		action := repoPermissionAction(pv.Pair.Permission, row.Action)
 		switch pv.Pair.Target.Kind {
-		case grants.TargetRepoBranch:
-			item.SubTarget = pv.Pair.Target.Branch
-			item.IsBranch = true
-		case grants.TargetRepoPR:
-			item.SubTarget = fmt.Sprintf("#%d", pv.Pair.Target.PR)
-			item.IsPR = true
-		}
-
-		actionIdx := -1
-		for j := range group.Actions {
-			if group.Actions[j].Permission == pv.Pair.Permission {
-				actionIdx = j
-				break
+		case grants.TargetRepo:
+			item := repoRightItem{
+				Action:        action,
+				EscapedTarget: row.EscapedTarget,
+				Dangerous:     row.Dangerous,
+				Extension:     row.Extension,
+				Lifetime:      row.Lifetime,
 			}
-		}
-		if actionIdx < 0 {
-			group.Actions = append(group.Actions, repoActionGroup{
-				Permission:  pv.Pair.Permission,
-				Action:      repoPermissionAction(pv.Pair.Permission, row.Action),
-				AllBranches: item.IsBranch,
-				Items:       []repoActionItem{item},
-			})
-		} else {
-			ag := &group.Actions[actionIdx]
-			ag.Items = append(ag.Items, item)
-			ag.AllBranches = ag.AllBranches && item.IsBranch
+			if sharedLifetime == nil || item.EscapedTarget != "" || item.Extension || item.Dangerous {
+				group.DetailedRepoRights = true
+			}
+			group.RepoRights = append(group.RepoRights, item)
+		case grants.TargetRepoBranch:
+			group.Branches = appendRepoSubtarget(group.Branches, pv.Pair.Target.Branch, action, row)
+		case grants.TargetRepoPR:
+			group.PullRequests = appendRepoSubtarget(group.PullRequests, fmt.Sprintf("#%d", pv.Pair.Target.PR), action, row)
 		}
 	}
-	return entries, sharedLifetime
+	return append(repoEntries, otherEntries...), sharedLifetime
+}
+
+func appendRepoSubtarget(list []repoSubtargetRow, target, action string, row permissionRow) []repoSubtargetRow {
+	for i := range list {
+		existing := &list[i]
+		if existing.Target == target &&
+			existing.Lifetime == row.Lifetime &&
+			existing.Extension == row.Extension &&
+			existing.Dangerous == row.Dangerous &&
+			existing.DefaultBranch == row.DefaultBranch &&
+			existing.EscapedTarget == row.EscapedTarget {
+			if !slices.Contains(existing.Actions, action) {
+				existing.Actions = append(existing.Actions, action)
+				existing.ActionsLabel = strings.Join(existing.Actions, " · ")
+			}
+			return list
+		}
+	}
+	return append(list, repoSubtargetRow{
+		Target:        target,
+		Actions:       []string{action},
+		ActionsLabel:  action,
+		EscapedTarget: row.EscapedTarget,
+		Dangerous:     row.Dangerous,
+		DefaultBranch: row.DefaultBranch,
+		Extension:     row.Extension,
+		Lifetime:      row.Lifetime,
+	})
 }
 
 func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {

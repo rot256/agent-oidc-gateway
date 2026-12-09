@@ -87,8 +87,8 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 	}{
 		grants.TargetNone:        {{"sign:commit", grants.Target{}, []string{"Sign Commits"}}},
 		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Read"}}},
-		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Write Branch", "feature"}}},
-		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, []string{"acme/infra", "Merge", "#42"}}},
+		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, []string{"acme/infra", "Branches", "feature", "Write"}}},
+		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, []string{"acme/infra", "Pull Requests", "#42", "Merge"}}},
 		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
 		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},

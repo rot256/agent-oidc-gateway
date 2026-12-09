@@ -333,49 +333,71 @@ const approvePageHTML = `
           <span class="term danger-text">Repository identity could not be verified.</span>
           {{end}}
         </div>
-        <ul class="repo-actions">
-          {{range $repo.Actions}}
-          {{if eq (len .Items) 1}}
-          {{$item := index .Items 0}}
-          <li class="repo-action{{if not $.SharedLifetime}} has-aside{{end}}">
+        {{if $repo.RepoRights}}
+        <ul class="repo-rights {{if $repo.DetailedRepoRights}}detailed{{else}}compact{{end}}">
+          {{range $repo.RepoRights}}
+          <li{{if not $.SharedLifetime}} class="has-aside"{{end}}>
             <div>
-              <span class="action-label">{{.Action}}{{if $item.IsBranch}} Branch{{end}}</span>{{if $item.SubTarget}} <code class="subtarget"><bdi>{{$item.SubTarget}}</bdi></code>{{end}}{{if $item.Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
-              {{if $item.EscapedTarget}}<span class="term">Escaped Target <code>{{$item.EscapedTarget}}</code></span>{{end}}
-              {{if $item.DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
-              {{if $item.Extension}}<span class="term">Extends existing grant</span>{{end}}
+              <span class="right-label">{{.Action}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+              {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
+              {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
             </div>
             {{if not $.SharedLifetime}}
             <div class="row-aside">
-              {{template "lifetime" $item.Lifetime}}
-              {{if $item.Lifetime.Note}}<span class="term">{{$item.Lifetime.Note}}</span>{{end}}
+              {{template "lifetime" .Lifetime}}
+              {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
             </div>
             {{end}}
           </li>
-          {{else}}
-          <li class="repo-action-group">
-            <span class="action-label">{{.Action}}{{if .AllBranches}} Branches{{end}}</span>
-            <ul class="repo-targets">
-              {{range .Items}}
-              <li class="repo-target{{if not $.SharedLifetime}} has-aside{{end}}">
-                <div>
-                  {{if .SubTarget}}<code class="subtarget"><bdi>{{.SubTarget}}</bdi></code>{{else}}<code class="subtarget"><bdi>{{$repo.Name}}</bdi></code>{{end}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
-                  {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-                  {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
-                  {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
-                </div>
-                {{if not $.SharedLifetime}}
-                <div class="row-aside">
-                  {{template "lifetime" .Lifetime}}
-                  {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
-                </div>
-                {{end}}
-              </li>
-              {{end}}
-            </ul>
-          </li>
-          {{end}}
           {{end}}
         </ul>
+        {{end}}
+        {{if $repo.Branches}}
+        <div class="repo-sublist">
+          <h3 class="repo-sublist-heading">Branches</h3>
+          <ul class="repo-branches">
+            {{range $repo.Branches}}
+            <li class="repo-branch{{if not $.SharedLifetime}} has-aside{{end}}">
+              <div class="branch-main">
+                <code class="branch-name"><bdi>{{.Target}}</bdi></code>
+                <span class="branch-rights">{{.ActionsLabel}}{{if .DefaultBranch}} <span class="pill danger">Dangerous: Default Branch</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</span>
+                {{if .EscapedTarget}}<span class="term branch-note">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
+                {{if .Extension}}<span class="term branch-note">Extends existing grant</span>{{end}}
+              </div>
+              {{if not $.SharedLifetime}}
+              <div class="row-aside">
+                {{template "lifetime" .Lifetime}}
+                {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
+              </div>
+              {{end}}
+            </li>
+            {{end}}
+          </ul>
+        </div>
+        {{end}}
+        {{if $repo.PullRequests}}
+        <div class="repo-sublist">
+          <h3 class="repo-sublist-heading">Pull Requests</h3>
+          <ul class="repo-branches">
+            {{range $repo.PullRequests}}
+            <li class="repo-branch{{if not $.SharedLifetime}} has-aside{{end}}">
+              <div class="branch-main">
+                <code class="branch-name"><bdi>{{.Target}}</bdi></code>
+                <span class="branch-rights">{{.ActionsLabel}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</span>
+                {{if .EscapedTarget}}<span class="term branch-note">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
+                {{if .Extension}}<span class="term branch-note">Extends existing grant</span>{{end}}
+              </div>
+              {{if not $.SharedLifetime}}
+              <div class="row-aside">
+                {{template "lifetime" .Lifetime}}
+                {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
+              </div>
+              {{end}}
+            </li>
+            {{end}}
+          </ul>
+        </div>
+        {{end}}
       </li>
       {{else}}
       <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if not $.SharedLifetime}} has-aside{{end}}">

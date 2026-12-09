@@ -172,7 +172,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	expectPage(t, page, http.StatusOK, []string{
 		"<h1>Approve Access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
-		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Write Branch", branch,
+		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Branches", branch, `<span class="branch-rights">Write</span>`,
 		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud Dangerous Actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
@@ -663,37 +663,37 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
-			[]string{`Write Branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			[]string{`<code class="branch-name"><bdi>main</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous: Default Branch</span></span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 			nil,
 		)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			[]string{`Write Branch</span> <code class="subtarget"><bdi>release/v1</bdi></code> <span class="pill danger">Dangerous</span>`},
+			[]string{`<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous</span></span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
-			[]string{`Default branch of this repository.`},
+			[]string{`Default branch of this repository.`, `Default Branch`},
 		)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			[]string{`Write Branch</span> <code class="subtarget"><bdi>main</bdi></code> <span class="pill danger">Dangerous</span>`},
+			[]string{`<code class="branch-name"><bdi>main</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous</span></span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
-			[]string{`Default branch of this repository.`},
+			[]string{`Default branch of this repository.`, `Default Branch`},
 		)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
-			[]string{`Write Branch</span> <code class="subtarget"><bdi>agent/`},
+			[]string{`<code class="branch-name"><bdi>agent/`, `<span class="branch-rights">Write</span>`},
 			[]string{`<strong>GitHub Write</strong>`},
-			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
 		)
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			[]string{`>Write</span>`},
+			[]string{`<span class="right-label">Write</span>`},
 			[]string{`<strong>GitHub Write</strong>`},
-			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
 		)
 	})
 }
@@ -1092,13 +1092,16 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	body := page.Body.String()
 	want := []string{
 		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
-		`>Read</span>`, `>Pull Requests</span>`, `>Write Branches</span>`,
+		`<ul class="repo-rights compact">`,
+		`<span class="right-label">Read</span>`, `<span class="right-label">Pull Requests</span>`,
+		`<h3 class="repo-sublist-heading">Branches</h3>`,
+		`<span class="branch-rights">Write</span>`,
 		`<strong>Sign Commits</strong>`,
 		`<div class="shared-lifetime">`, `12h Idle`, `Extends on use.`,
 		`type="submit">Approve</button>`,
 	}
 	for _, br := range branches {
-		want = append(want, `<code class="subtarget"><bdi>`+br+`</bdi></code>`)
+		want = append(want, `<code class="branch-name"><bdi>`+br+`</bdi></code>`)
 	}
 	expectPage(t, page, http.StatusOK, want, []string{
 		`class="row-aside"`, "Repository ID", "verified when requested",
@@ -1110,5 +1113,9 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	}
 	if n := strings.Count(body, "12h Idle"); n != 1 {
 		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
+	}
+	// GitHub repository groups appear before non-GitHub rows.
+	if strings.Index(body, "rot256/gateway") > strings.Index(body, "Sign Commits") {
+		t.Errorf("expected repository group before non-GitHub permissions\n%s", body)
 	}
 }
