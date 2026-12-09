@@ -18,9 +18,6 @@ import (
 const (
 	DirectionFetch = "fetch"
 	DirectionPush  = "push"
-
-	maxPreReceiveBytes = 1 << 20 // 1 MiB
-	maxPreReceiveLines = 1000
 )
 
 // ParsedCommand is a strictly validated git@ SSH exec request.

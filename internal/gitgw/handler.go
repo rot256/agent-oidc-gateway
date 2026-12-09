@@ -25,7 +25,6 @@ import (
 
 const (
 	defaultDialTimeout     = 15 * time.Second
-	defaultOpTimeout       = 10 * time.Minute
 	defaultRecheckInterval = 60 * time.Second
 	rejectDrainIdleTimeout = 2 * time.Second
 )
@@ -52,7 +51,6 @@ type Config struct {
 
 	Now             func() time.Time
 	DialTimeout     time.Duration
-	OpTimeout       time.Duration
 	RecheckInterval time.Duration
 }
 
@@ -64,7 +62,6 @@ type Handler struct {
 	log             *auditlog.Logger
 	now             func() time.Time
 	dialTimeout     time.Duration
-	opTimeout       time.Duration
 	recheckInterval time.Duration
 
 	ownerSigner  ssh.Signer
@@ -116,10 +113,6 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
 	}
-	opTimeout := cfg.OpTimeout
-	if opTimeout <= 0 {
-		opTimeout = defaultOpTimeout
-	}
 	recheckInterval := cfg.RecheckInterval
 	if recheckInterval <= 0 {
 		recheckInterval = defaultRecheckInterval
@@ -138,7 +131,6 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		log:             log,
 		now:             nowFn,
 		dialTimeout:     dialTimeout,
-		opTimeout:       opTimeout,
 		recheckInterval: recheckInterval,
 		ownerSigner:     ownerSigner,
 		upstreamAddr:    upstreamAddr,
@@ -292,7 +284,10 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	}
 	defer h.wg.Done()
-	opCtx, cancelOp := context.WithTimeout(ctx, h.opTimeout)
+	// Do not impose a wall-clock operation timeout on relayed clones, fetches,
+	// or pushes; GitHub's own limits apply, while opCtx cancels immediately on
+	// agent disconnect (ctx), grant/session revocation, or gateway shutdown.
+	opCtx, cancelOp := context.WithCancel(ctx)
 	defer cancelOp()
 	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
 	defer stopBase()
@@ -680,7 +675,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	br := bufio.NewReaderSize(req.Channel, 32*1024)
-	parsedPush, parseErr := parsePushCommands(br, maxPreReceiveBytes)
+	parsedPush, parseErr := parsePushCommands(br)
 
 	refusePush := func(outcome, reason string, updates []RefUpdate, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string) {
 		// End upstream receive-pack cleanly with zero updates before replying to the agent.
@@ -967,10 +962,6 @@ func waitForDrain(ctx context.Context, drainDone <-chan struct{}, lastRead *atom
 
 func classifyPushParseError(err error) (reason, msg string) {
 	switch {
-	case errors.Is(err, ErrPushHeaderTooLarge):
-		return "push_header_too_large", "gateway: " + ErrPushHeaderTooLarge.Error()
-	case errors.Is(err, ErrPushTooManyRefs):
-		return "too_many_refs", "gateway: " + ErrPushTooManyRefs.Error()
 	case errors.Is(err, ErrPushUnsupportedSection):
 		return "unsupported_push_section", "gateway: " + err.Error()
 	default:

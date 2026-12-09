@@ -37,11 +37,6 @@ func parsePktLineLen(b []byte) (int, bool) {
 }
 
 var (
-	// ErrPushHeaderTooLarge indicates the receive-pack command list and push
-	// options exceeded maxPreReceiveBytes.
-	ErrPushHeaderTooLarge = errors.New("push command list exceeds size limit")
-	// ErrPushTooManyRefs indicates a single push updated more than maxPreReceiveLines refs.
-	ErrPushTooManyRefs = errors.New("too many ref updates in single push")
 	// ErrPushMalformedPktLine indicates invalid git pkt-line framing in a push.
 	ErrPushMalformedPktLine = errors.New("malformed git pkt-line in push")
 	// ErrPushUnsupportedSection indicates an unrecognized or unsupported push
@@ -80,29 +75,26 @@ type pushCommandList struct {
 // and optional push-options section (when negotiated, up to its flush) from r.
 // It reads exact pkt-line byte counts without reading ahead into the packfile,
 // and captures the unmodified raw bytes for forwarding when policy allows.
-func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
-	if maxBytes <= 0 {
-		return nil, ErrPushHeaderTooLarge
-	}
-
+//
+// The command list and push options must be held in memory before deciding
+// whether to forward the push, so packets are bounded only by git's pkt-line
+// protocol maximum (maxPktLineLen); GitHub's own ref count, command-list, and
+// pack size limits apply.
+func parsePushCommands(r io.Reader) (*pushCommandList, error) {
 	var (
-		raw        bytes.Buffer
-		totalBytes int
-		oidLen     int
-		shallow    []string
-		updates    []RefUpdate
-		caps       pushCapabilities
-		seenRefs   = make(map[string]struct{})
-		lenBuf     [4]byte
+		raw      bytes.Buffer
+		oidLen   int
+		shallow  []string
+		updates  []RefUpdate
+		caps     pushCapabilities
+		seenRefs = make(map[string]struct{})
+		lenBuf   [4]byte
 	)
 
 	readPacket := func(allowInitialEOF bool) (payload []byte, isFlush bool, initialEOF bool, err error) {
-		if totalBytes+4 > maxBytes {
-			return nil, false, false, ErrPushHeaderTooLarge
-		}
 		n, rerr := io.ReadFull(r, lenBuf[:])
 		if rerr != nil {
-			if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && totalBytes == 0 {
+			if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && raw.Len() == 0 {
 				return nil, false, true, nil
 			}
 			return nil, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
@@ -116,11 +108,7 @@ func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
 		}
 		if pktLen == 0 {
 			raw.Write(lenBuf[:])
-			totalBytes += 4
 			return nil, true, false, nil
-		}
-		if totalBytes+pktLen > maxBytes {
-			return nil, false, false, ErrPushHeaderTooLarge
 		}
 		payload = make([]byte, pktLen-4)
 		if _, perr := io.ReadFull(r, payload); perr != nil {
@@ -128,7 +116,6 @@ func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
 		}
 		raw.Write(lenBuf[:])
 		raw.Write(payload)
-		totalBytes += pktLen
 		return payload, false, false, nil
 	}
 
@@ -170,10 +157,6 @@ func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
 			}
 			shallow = append(shallow, oid)
 			continue
-		}
-
-		if len(updates) >= maxPreReceiveLines {
-			return nil, ErrPushTooManyRefs
 		}
 
 		var cmdPart []byte

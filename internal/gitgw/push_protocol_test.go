@@ -30,7 +30,7 @@ func TestParsePushCommands(t *testing.T) {
 		pack := []byte("PACK\x00\x00\x00\x02rest-of-pack")
 		br := bufio.NewReader(iotest.OneByteReader(bytes.NewReader(append([]byte(hdr), pack...))))
 
-		got, err := parsePushCommands(br, maxPreReceiveBytes)
+		got, err := parsePushCommands(br)
 		if err != nil {
 			t.Fatalf("parsePushCommands: %v", err)
 		}
@@ -63,7 +63,7 @@ func TestParsePushCommands(t *testing.T) {
 			testPktLine("ci.skip\n") +
 			testPktLine("mr.create\n") +
 			"0000"
-		got, err := parsePushCommands(bytes.NewReader([]byte(hdr)), maxPreReceiveBytes)
+		got, err := parsePushCommands(bytes.NewReader([]byte(hdr)))
 		if err != nil {
 			t.Fatalf("parsePushCommands: %v", err)
 		}
@@ -92,7 +92,7 @@ func TestParsePushCommands(t *testing.T) {
 		pack := []byte("PACK-bytes")
 		br := bufio.NewReader(bytes.NewReader(append([]byte(hdr), pack...)))
 
-		got, err := parsePushCommands(br, maxPreReceiveBytes)
+		got, err := parsePushCommands(br)
 		if err != nil {
 			t.Fatalf("parsePushCommands: %v", err)
 		}
@@ -112,7 +112,7 @@ func TestParsePushCommands(t *testing.T) {
 	})
 
 	t.Run("empty_flush_and_initial_eof", func(t *testing.T) {
-		got, err := parsePushCommands(bytes.NewReader([]byte("0000")), maxPreReceiveBytes)
+		got, err := parsePushCommands(bytes.NewReader([]byte("0000")))
 		if err != nil {
 			t.Fatalf("empty flush: %v", err)
 		}
@@ -120,7 +120,7 @@ func TestParsePushCommands(t *testing.T) {
 			t.Fatalf("empty flush got updates=%v raw=%q", got.Updates, got.RawBytes)
 		}
 
-		gotEOF, err := parsePushCommands(bytes.NewReader(nil), maxPreReceiveBytes)
+		gotEOF, err := parsePushCommands(bytes.NewReader(nil))
 		if err != nil {
 			t.Fatalf("initial EOF: %v", err)
 		}
@@ -131,7 +131,7 @@ func TestParsePushCommands(t *testing.T) {
 
 	t.Run("sha256_commands_and_absent_pack_delete", func(t *testing.T) {
 		hdr := testPktLine(oid64+" "+zero64+" refs/heads/old\x00report-status\n") + "0000"
-		got, err := parsePushCommands(bytes.NewReader([]byte(hdr)), maxPreReceiveBytes)
+		got, err := parsePushCommands(bytes.NewReader([]byte(hdr)))
 		if err != nil {
 			t.Fatalf("sha256 delete: %v", err)
 		}
@@ -147,7 +147,7 @@ func TestParsePushCommands(t *testing.T) {
 			padLen := total - 4 - len(prefix) - 1
 			line := prefix + strings.Repeat("x", padLen) + "\n"
 			raw := fmt.Sprintf("%04x%s0000", total, line)
-			got, err := parsePushCommands(bytes.NewReader([]byte(raw)), maxPreReceiveBytes)
+			got, err := parsePushCommands(bytes.NewReader([]byte(raw)))
 			if err != nil {
 				t.Fatalf("total=%d: unexpected error: %v", total, err)
 			}
@@ -159,148 +159,145 @@ func TestParsePushCommands(t *testing.T) {
 		// 65524 bytes exceeds maxPktLineLen and must be rejected as malformed.
 		overPayload := prefix + strings.Repeat("x", 65524-4-len(prefix)-1) + "\n"
 		overRaw := fmt.Sprintf("%04x%s0000", 65524, overPayload)
-		if _, err := parsePushCommands(bytes.NewReader([]byte(overRaw)), maxPreReceiveBytes); !errors.Is(err, ErrPushMalformedPktLine) {
+		if _, err := parsePushCommands(bytes.NewReader([]byte(overRaw))); !errors.Is(err, ErrPushMalformedPktLine) {
 			t.Fatalf("total=65524 err = %v, want ErrPushMalformedPktLine", err)
 		}
 	})
 
+	t.Run("no_gateway_ref_count_or_1mib_command_cap", func(t *testing.T) {
+		// Verify more than 1000 refs and >1 MiB command section parse cleanly
+		// (only git's pkt-line protocol max and GitHub's own limits apply).
+		var hdr bytes.Buffer
+		const refCount = 1200
+		longSeg := strings.Repeat("a", 900)
+		for i := range refCount {
+			line := fmt.Sprintf("%s %s refs/heads/agent/a/%s-%04d", zero40, oidA, longSeg, i)
+			if i == 0 {
+				line += "\x00report-status"
+			}
+			hdr.WriteString(testPktLine(line + "\n"))
+		}
+		hdr.WriteString("0000")
+		if hdr.Len() <= 1<<20 {
+			t.Fatalf("expected test header > 1 MiB, got %d bytes", hdr.Len())
+		}
+		got, err := parsePushCommands(bytes.NewReader(hdr.Bytes()))
+		if err != nil {
+			t.Fatalf("parsePushCommands(>1000 refs, >1 MiB): %v", err)
+		}
+		if len(got.Updates) != refCount {
+			t.Fatalf("updates = %d, want %d", len(got.Updates), refCount)
+		}
+		if len(got.RawBytes) != hdr.Len() {
+			t.Fatalf("raw bytes = %d, want %d", len(got.RawBytes), hdr.Len())
+		}
+	})
+
 	errCases := []struct {
-		name     string
-		input    string
-		maxBytes int
-		wantErr  error
+		name    string
+		input   string
+		wantErr error
 	}{
 		{
-			name:     "push_cert_rejected",
-			input:    testPktLine("push-cert\x00report-status\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "push_cert_rejected",
+			input:   testPktLine("push-cert\x00report-status\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "unknown_section_rejected",
-			input:    testPktLine("mystery-section arg\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "unknown_section_rejected",
+			input:   testPktLine("mystery-section arg\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "shallow_after_command_rejected",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine("shallow "+oidB+"\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "shallow_after_command_rejected",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine("shallow "+oidB+"\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "delim_packet_rejected",
-			input:    "0001",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "delim_packet_rejected",
+			input:   "0001",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "response_end_packet_rejected",
-			input:    "0002",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "response_end_packet_rejected",
+			input:   "0002",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "length_0003_rejected",
-			input:    "0003",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedPktLine,
+			name:    "length_0003_rejected",
+			input:   "0003",
+			wantErr: ErrPushMalformedPktLine,
 		},
 		{
-			name:     "non_hex_length_rejected",
-			input:    "zzzz",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedPktLine,
+			name:    "non_hex_length_rejected",
+			input:   "zzzz",
+			wantErr: ErrPushMalformedPktLine,
 		},
 		{
-			name:     "truncated_before_flush",
-			input:    testPktLine(zero40 + " " + oidA + " refs/heads/a\x00report-status\n"),
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedPktLine,
+			name:    "truncated_before_flush",
+			input:   testPktLine(zero40 + " " + oidA + " refs/heads/a\x00report-status\n"),
+			wantErr: ErrPushMalformedPktLine,
 		},
 		{
-			name:     "truncated_push_options",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00push-options\n") + "0000" + testPktLine("opt1\n"),
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedPktLine,
+			name:    "truncated_push_options",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00push-options\n") + "0000" + testPktLine("opt1\n"),
+			wantErr: ErrPushMalformedPktLine,
 		},
 		{
-			name:     "empty_command_packet",
-			input:    "00040000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
+			name:    "empty_command_packet",
+			input:   "00040000",
+			wantErr: ErrPushMalformedCommand,
 		},
 		{
-			name:     "duplicate_ref",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero40+" "+oidB+" refs/heads/a\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushDuplicateRef,
+			name:    "duplicate_ref",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero40+" "+oidB+" refs/heads/a\n") + "0000",
+			wantErr: ErrPushDuplicateRef,
 		},
 		{
-			name:     "mixed_oid_lengths",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero64+" "+oid64+" refs/heads/b\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
+			name:    "mixed_oid_lengths",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero64+" "+oid64+" refs/heads/b\n") + "0000",
+			wantErr: ErrPushMalformedCommand,
 		},
 		{
-			name:     "nul_in_second_command",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero40+" "+oidB+" refs/heads/b\x00quiet\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
+			name:    "nul_in_second_command",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + testPktLine(zero40+" "+oidB+" refs/heads/b\x00quiet\n") + "0000",
+			wantErr: ErrPushMalformedCommand,
 		},
 		{
-			name:     "oversize_header",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\n") + "0000",
-			maxBytes: 64,
-			wantErr:  ErrPushHeaderTooLarge,
+			name:    "unknown_capability_fails_closed",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status future-section\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "oversize_push_options",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00push-options\n") + "0000" + testPktLine(strings.Repeat("k", 200)+"\n") + "0000",
-			maxBytes: 200,
-			wantErr:  ErrPushHeaderTooLarge,
+			name:    "push_cert_capability_fails_closed",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status push-cert=nonce\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "unknown_capability_fails_closed",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status future-section\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "tab_in_capabilities_rejected",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\tpush-options\n") + "0000",
+			wantErr: ErrPushMalformedCommand,
 		},
 		{
-			name:     "push_cert_capability_fails_closed",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status push-cert=nonce\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
+			name:    "cr_in_capabilities_rejected",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\r\n") + "0000",
+			wantErr: ErrPushMalformedCommand,
 		},
 		{
-			name:     "tab_in_capabilities_rejected",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\tpush-options\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
+			name:    "nbsp_not_treated_as_capability_separator",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00\u00a0push-options\n") + "0000",
+			wantErr: ErrPushUnsupportedSection,
 		},
 		{
-			name:     "cr_in_capabilities_rejected",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\r\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
-		},
-		{
-			name:     "nbsp_not_treated_as_capability_separator",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00\u00a0push-options\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushUnsupportedSection,
-		},
-		{
-			name:     "empty_capability_name_rejected",
-			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status =val\n") + "0000",
-			maxBytes: maxPreReceiveBytes,
-			wantErr:  ErrPushMalformedCommand,
+			name:    "empty_capability_name_rejected",
+			input:   testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status =val\n") + "0000",
+			wantErr: ErrPushMalformedCommand,
 		},
 	}
 
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parsePushCommands(bytes.NewReader([]byte(tc.input)), tc.maxBytes); !errors.Is(err, tc.wantErr) {
+			if _, err := parsePushCommands(bytes.NewReader([]byte(tc.input))); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("parsePushCommands(%s) err = %v, want %v", tc.name, err, tc.wantErr)
 			}
 		})
@@ -321,14 +318,13 @@ func FuzzParsePushCommands(f *testing.F) {
 	f.Add([]byte("ffff"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		const limit = 16 << 10
 		br := bufio.NewReader(bytes.NewReader(data))
-		res, err := parsePushCommands(br, limit)
+		res, err := parsePushCommands(br)
 		if err != nil {
 			return
 		}
-		if len(res.RawBytes) > limit {
-			t.Fatalf("RawBytes len %d exceeded limit %d", len(res.RawBytes), limit)
+		if len(res.RawBytes) > len(data) {
+			t.Fatalf("RawBytes len %d exceeded input len %d", len(res.RawBytes), len(data))
 		}
 		rem, _ := io.ReadAll(br)
 		if !bytes.Equal(append(append([]byte(nil), res.RawBytes...), rem...), data) {
