@@ -884,14 +884,17 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	stdinWG.Wait()
 }
 
-// asyncRelay drains src independently of writes to dst so a peer that stops
-// reading cannot stall upstream reads or delay audit logging. When tap is
-// non-nil, every chunk read from src is written to tap immediately on read.
-//
-// In push handling, asyncRelay buffers only GitHub's post-advertisement
-// receive-pack reply (report-status plus remote progress/error lines), which is
-// proportional to the push command list rather than pack size, so the queue is
-// naturally bounded by GitHub's reply without adding a gateway byte limit.
+// asyncRelayMaxQueuedBytes caps the memory buffered between upstream reads and
+// a slow or stalled client writer before applying backpressure to upstream.
+// Small replies (such as report-status and hook banners) fit in the buffer so
+// a client that stops reading cannot delay audit logging, while large progress
+// or output streams pause upstream reads until the client catches up.
+const asyncRelayMaxQueuedBytes = 256 << 10
+
+// asyncRelay decouples upstream reads from downstream writes up to
+// asyncRelayMaxQueuedBytes, then applies backpressure to src when dst falls
+// behind. When tap is non-nil, every chunk read from src is written to tap
+// immediately on read.
 type asyncRelay struct {
 	readDone    chan struct{}
 	deliverDone chan struct{}
@@ -899,6 +902,13 @@ type asyncRelay struct {
 }
 
 func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
+	return startAsyncRelayWithLimit(dst, src, tap, asyncRelayMaxQueuedBytes)
+}
+
+func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQueued int) *asyncRelay {
+	if maxQueued <= 0 {
+		maxQueued = asyncRelayMaxQueuedBytes
+	}
 	r := &asyncRelay{
 		readDone:    make(chan struct{}),
 		deliverDone: make(chan struct{}),
@@ -907,6 +917,7 @@ func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
 		mu      sync.Mutex
 		cond    = sync.NewCond(&mu)
 		chunks  [][]byte
+		queued  int
 		srcDone bool
 		dstErr  bool
 	)
@@ -925,15 +936,19 @@ func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
 			chunk := chunks[0]
 			chunks[0] = nil
 			chunks = chunks[1:]
+			queued -= len(chunk)
 			if len(chunks) == 0 {
 				chunks = nil
 			}
+			cond.Broadcast()
 			mu.Unlock()
 
 			if _, err := dst.Write(chunk); err != nil {
 				mu.Lock()
 				dstErr = true
 				chunks = nil
+				queued = 0
+				cond.Broadcast()
 				mu.Unlock()
 				return
 			}
@@ -945,12 +960,26 @@ func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
 		defer func() {
 			mu.Lock()
 			srcDone = true
-			cond.Signal()
+			cond.Broadcast()
 			mu.Unlock()
 		}()
-		buf := make([]byte, 32*1024)
+		bufSize := 32 * 1024
+		if maxQueued < bufSize {
+			bufSize = maxQueued
+		}
+		buf := make([]byte, bufSize)
 		for {
-			n, err := src.Read(buf)
+			mu.Lock()
+			for queued >= maxQueued && !dstErr {
+				cond.Wait()
+			}
+			readLim := len(buf)
+			if !dstErr && maxQueued-queued < readLim {
+				readLim = maxQueued - queued
+			}
+			mu.Unlock()
+
+			n, err := src.Read(buf[:readLim])
 			if n > 0 {
 				if tap != nil {
 					_, _ = tap.Write(buf[:n])
@@ -960,7 +989,8 @@ func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
 					cp := make([]byte, n)
 					copy(cp, buf[:n])
 					chunks = append(chunks, cp)
-					cond.Signal()
+					queued += n
+					cond.Broadcast()
 				}
 				mu.Unlock()
 			}

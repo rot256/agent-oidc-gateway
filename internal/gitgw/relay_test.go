@@ -1180,3 +1180,278 @@ func TestPushCommandListByteCap(t *testing.T) {
 		}
 	})
 }
+
+type gatedWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	blocked chan struct{}
+	release chan struct{}
+	once    sync.Once
+	failErr error
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.once.Do(func() { close(g.blocked) })
+	<-g.release
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failErr != nil {
+		return 0, g.failErr
+	}
+	return g.buf.Write(p)
+}
+
+func TestAsyncRelayBackpressureWhenClientStopsReading(t *testing.T) {
+	t.Run("pauses_upstream_reads_and_resumes_cleanly", func(t *testing.T) {
+		const (
+			limit = 4096
+			total = 256 * 1024
+		)
+		payload := bytes.Repeat([]byte("progress-line-0123456789abcdef\n"), total/31+1)[:total]
+
+		pr, pw := io.Pipe()
+		var srcWritten atomic.Int64
+		writerDone := make(chan error, 1)
+		go func() {
+			defer pw.Close()
+			for off := 0; off < len(payload); {
+				end := min(off+1024, len(payload))
+				n, err := pw.Write(payload[off:end])
+				srcWritten.Add(int64(n))
+				if err != nil {
+					writerDone <- err
+					return
+				}
+				off += n
+			}
+			writerDone <- nil
+		}()
+
+		dst := &gatedWriter{
+			blocked: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		var tapBuf bytes.Buffer
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+
+		// Wait until dst is blocked in its first Write (client stopped reading).
+		select {
+		case <-dst.blocked:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for dst.Write to block")
+		}
+
+		// Wait briefly for the reader goroutine to fill its bounded queue and
+		// stall on backpressure.
+		time.Sleep(50 * time.Millisecond)
+
+		// At most one in-flight chunk in dst.Write plus maxQueued bytes queued
+		// (plus one 1024-byte pipe write in progress) may have been read.
+		if got := srcWritten.Load(); got > int64(2*limit+1024) {
+			close(dst.release)
+			t.Fatalf("upstream advanced to %d bytes while client stopped reading, want <= %d (limit=%d)", got, 2*limit+1024, limit)
+		}
+		select {
+		case <-relay.readDone:
+			close(dst.release)
+			t.Fatal("relay finished reading full upstream stream while client stopped reading")
+		default:
+		}
+
+		// Resume client reads; full payload must arrive intact on both dst and tap.
+		close(dst.release)
+		select {
+		case <-relay.deliverDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for relay delivery after client resumed reading")
+		}
+		select {
+		case <-relay.readDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for relay readDone")
+		}
+		if err := <-writerDone; err != nil {
+			t.Fatalf("upstream writer err: %v", err)
+		}
+		if !relay.readClean.Load() {
+			t.Fatal("expected readClean=true")
+		}
+		if !bytes.Equal(dst.buf.Bytes(), payload) {
+			t.Fatalf("dst received %d bytes, want %d matching payload", dst.buf.Len(), len(payload))
+		}
+		if !bytes.Equal(tapBuf.Bytes(), payload) {
+			t.Fatalf("tap received %d bytes, want %d matching payload", tapBuf.Len(), len(payload))
+		}
+	})
+
+	t.Run("client_disconnect_unblocks_backpressured_reader", func(t *testing.T) {
+		const (
+			limit = 4096
+			total = 128 * 1024
+		)
+		payload := bytes.Repeat([]byte("z"), total)
+
+		pr, pw := io.Pipe()
+		var srcWritten atomic.Int64
+		writerDone := make(chan error, 1)
+		go func() {
+			defer pw.Close()
+			for off := 0; off < len(payload); {
+				end := min(off+1024, len(payload))
+				n, err := pw.Write(payload[off:end])
+				srcWritten.Add(int64(n))
+				if err != nil {
+					writerDone <- err
+					return
+				}
+				off += n
+			}
+			writerDone <- nil
+		}()
+
+		dst := &gatedWriter{
+			blocked: make(chan struct{}),
+			release: make(chan struct{}),
+			failErr: io.ErrClosedPipe,
+		}
+		var tapBuf bytes.Buffer
+		relay := startAsyncRelayWithLimit(dst, pr, &tapBuf, limit)
+
+		select {
+		case <-dst.blocked:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for dst.Write to block")
+		}
+		time.Sleep(50 * time.Millisecond)
+
+		if got := srcWritten.Load(); got > int64(2*limit+1024) {
+			close(dst.release)
+			t.Fatalf("upstream advanced to %d bytes while client stopped reading, want <= %d", got, 2*limit+1024)
+		}
+
+		// Simulate client disconnect: dst.Write returns an error, which must
+		// wake the backpressured reader so it drains upstream into tap and exits.
+		close(dst.release)
+		select {
+		case <-relay.deliverDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for deliverDone after disconnect")
+		}
+		select {
+		case <-relay.readDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for readDone after disconnect")
+		}
+		if err := <-writerDone; err != nil {
+			t.Fatalf("upstream writer err: %v", err)
+		}
+		if !bytes.Equal(tapBuf.Bytes(), payload) {
+			t.Fatalf("tap received %d bytes, want %d", tapBuf.Len(), len(payload))
+		}
+	})
+
+	t.Run("push_backpressures_large_progress_until_client_reads", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "backpressure push")
+		packCmd := exec.Command("git", "pack-objects", "--revs", "--stdout", "--quiet")
+		packCmd.Dir = e.local
+		packCmd.Env = concGitEnv()
+		packCmd.Stdin = strings.NewReader(c1 + "\n^" + e.mainOID + "\n")
+		packBytes, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("git pack-objects: %v", err)
+		}
+
+		refOK := concRef("alice", "backpressure-ok")
+		hookDoneFile := filepath.Join(t.TempDir(), "hook-done")
+		// Emit ~4 MiB (exceeding asyncRelayMaxQueuedBytes plus the 2 MiB SSH
+		// channel window and OS pipe buffers) of hook output, then touch
+		// hookDoneFile so the test observes backpressure stalling the hook
+		// while the client stops reading.
+		updateHook := fmt.Sprintf("#!/bin/sh\ndd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr '\\0' 'p'\ntouch %q\nexit 0\n", hookDoneFile)
+		if err := os.WriteFile(filepath.Join(e.upRepo, "hooks", "update"), []byte(updateHook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		server, client := net.Pipe()
+		defer client.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.h.HandleExec(ctx, sshgw.GitExecRequest{
+				SessionID: "alice",
+				Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+				Channel:   &frameChannel{conn: server},
+				Transport: server,
+			})
+		}()
+
+		// Read only the initial ref advertisement up to flush, then stop reading.
+		var advBuf bytes.Buffer
+		for !bytes.HasSuffix(advBuf.Bytes(), []byte("0000")) {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				t.Fatalf("read advertisement frame: %v", err)
+			}
+			if typ == frameStdout {
+				advBuf.Write(payload)
+			}
+		}
+
+		var push bytes.Buffer
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\x00report-status side-band-64k\n", zeroOID, c1, refOK)))
+		push.WriteString("0000")
+		push.Write(packBytes)
+		if err := writeFrame(client, frameStdin, push.Bytes()); err != nil {
+			t.Fatalf("write push payload: %v", err)
+		}
+		if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+			t.Fatalf("write stdin EOF: %v", err)
+		}
+
+		// Give git-receive-pack and its update hook time to run into backpressure.
+		time.Sleep(300 * time.Millisecond)
+		if _, err := os.Stat(hookDoneFile); err == nil {
+			t.Fatal("upstream hook finished writing 4 MiB while client stopped reading (expected backpressure)")
+		}
+
+		// Resume reading from client: all progress and report-status must drain
+		// cleanly and the push must succeed.
+		var outBytes int
+		var exitStatus uint32 = 99
+		for {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				break
+			}
+			if typ == frameStdout {
+				outBytes += len(payload)
+			}
+			if typ == frameExit && len(payload) == 4 {
+				exitStatus = uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3])
+			}
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("HandleExec did not finish after client resumed reading")
+		}
+		if exitStatus != 0 {
+			t.Fatalf("push exit status = %d, want 0", exitStatus)
+		}
+		if outBytes < 4*1024*1024 {
+			t.Fatalf("client received %d stdout bytes, want >= %d", outBytes, 4*1024*1024)
+		}
+		if _, err := os.Stat(hookDoneFile); err != nil {
+			t.Fatalf("expected hook to complete after client resumed reading: %v", err)
+		}
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "ok" || rec.ExitStatus != 0 {
+			t.Fatalf("push audit log = %+v, want ok/0", rec)
+		}
+	})
+}
