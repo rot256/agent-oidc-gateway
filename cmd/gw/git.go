@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -64,12 +65,21 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 	if code != exitOK {
 		return code
 	}
+	absGitBin := gitBin
+	if !filepath.IsAbs(absGitBin) {
+		abs, err := filepath.Abs(absGitBin)
+		if err != nil {
+			return launchFailure(opts.stderr, "gw git", err)
+		}
+		absGitBin = abs
+	}
 
 	plan, err := gwclient.PrepareGitExec(ctx, args, gwclient.GitExecOptions{
 		Cwd:     opts.cwd,
 		Getenv:  opts.getenv,
 		Environ: os.Environ(),
 		Now:     opts.nowFn,
+		GitBin:  absGitBin,
 	})
 	if err != nil {
 		return launchFailure(opts.stderr, "gw git", err)
@@ -78,7 +88,7 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 		return launchFailure(opts.stderr, "gw git", err)
 	}
 
-	return execNativeTool(gitBin, "git", plan.Args, plan.Env, opts.stderr)
+	return execNativeTool(absGitBin, "git", plan.Args, plan.Env, opts.stderr)
 }
 
 func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int {

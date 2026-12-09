@@ -352,7 +352,7 @@ func resolveForeignGitSSH(
 			env = unsetEnvVars(env, "GIT_SSH")
 		}
 		env = unsetEnvVars(env,
-			envGitRouted, envGitCwd,
+			envGitRouted, envGitCwd, envGitBin,
 			envGitHasSSHCmd, envGitOrigSSHCmd,
 			envGitHasSSH, envGitOrigSSH,
 			envGitHasSSHVariant, envGitOrigSSHVariant,
@@ -394,7 +394,7 @@ func resolveForeignGitSSH(
 }
 
 func lookupFileCoreSSHCommand(ctx context.Context, cwd string, getenv GetenvFunc, env []string) string {
-	gitBin, err := lookPathExcludingSelf("git", getenv)
+	gitBin, err := resolveHelperGitBinary(getenv)
 	if err != nil {
 		return ""
 	}

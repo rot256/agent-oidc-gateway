@@ -31,6 +31,7 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 			"PATH=/usr/bin:/bin",
 			"SSH_AUTH_SOCK=/tmp/agent.sock",
 			EnvClientToken + "=secret",
+			envGitBin + "=/usr/bin/git",
 			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=gpg.ssh.program",
 			"GIT_CONFIG_VALUE_0=/opt/custom/op-ssh-sign",
@@ -48,7 +49,7 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 			t.Fatalf("GIT_CONFIG_VALUE_0 = %q", v)
 		}
 		for _, dropped := range []string{
-			"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", EnvClientToken,
+			"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", EnvClientToken, envGitBin,
 		} {
 			if v, ok := lookupEnvSlice(got, dropped); ok {
 				t.Fatalf("%s unexpectedly remained (%q)", dropped, v)
@@ -449,7 +450,7 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "/usr/bin/gw")
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "/usr/bin/gw", "/usr/bin/git")
 		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
 			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
 		}
@@ -461,7 +462,7 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 
 	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
-	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "")
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", "", "/usr/bin/git")
 	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
 		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
@@ -1601,6 +1602,54 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 		got, err := lookupUserSSHSignProgram(context.Background(), relDir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
 		if err != nil || got != "" {
 			t.Fatalf("lookupUserSSHSignProgram(PATH=.) = (%q, %v), want (\"\", nil)", got, err)
+		}
+	})
+
+	t.Run("passed-git-bin-avoids-dot-path-repo-git", func(t *testing.T) {
+		repoDir := filepath.Join(dir, "repo-with-fake-git")
+		if err := os.Mkdir(repoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(repoDir, "fake-git-ran")
+		fakeGit := filepath.Join(repoDir, "git")
+		if err := os.WriteFile(fakeGit, []byte("#!/bin/sh\necho PWNED > "+strconv.Quote(marker)+"\nexit 99\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(repoDir)
+
+		env := []string{
+			"PATH=.:" + filepath.Dir(gitBin),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			envGitBin + "=" + gitBin,
+		}
+		res, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf}, SignHelperOptions{
+			Cwd:     repoDir,
+			Environ: env,
+		})
+		if err != nil {
+			t.Fatalf("RunSignHelper with %s: %v", envGitBin, err)
+		}
+		if res.Action != SignHelperActionNative {
+			t.Fatalf("Action = %v, want SignHelperActionNative", res.Action)
+		}
+		if _, leaked := lookupEnvSlice(res.NativeEnv, envGitBin); leaked {
+			t.Fatalf("%s leaked into NativeEnv", envGitBin)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("repo-supplied fake git was executed (marker stat err=%v)", err)
+		}
+	})
+
+	t.Run("relative-passed-git-bin-rejected", func(t *testing.T) {
+		env := []string{
+			"PATH=" + filepath.Dir(gitBin),
+			envGitBin + "=./git",
+		}
+		_, err := lookupUserSSHSignProgram(context.Background(), dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		var lookupErr *SignProgramLookupError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) {
+			t.Fatalf("err = %v, want *SignProgramLookupError", err)
 		}
 	})
 

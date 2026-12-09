@@ -416,7 +416,7 @@ func isGPGSSHProgramKey(key string) bool {
 }
 
 func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool) []string {
-	base := StripBootstrapEnv(environ)
+	base := unsetEnvVars(StripBootstrapEnv(environ), envGitBin)
 	rawCount, hasCount := lookupEnvSlice(base, "GIT_CONFIG_COUNT")
 	if !hasCount {
 		return base
@@ -478,7 +478,7 @@ func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool
 // same config as the parent git. Only exit status 1 from `git config --get`
 // means unset; any other failure returns a typed *SignProgramLookupError.
 func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc, env []string) (string, error) {
-	gitBin, err := lookPathExcludingSelf("git", getenv)
+	gitBin, err := resolveHelperGitBinary(getenv)
 	if err != nil {
 		return "", &SignProgramLookupError{Cause: err}
 	}
@@ -639,15 +639,15 @@ func argsReferencesGatewaySentinel(args []string) bool {
 }
 
 func nativeSignHelperResult(ctx context.Context, opts SignHelperOptions) (SignHelperResult, error) {
-	nativeEnv := stripInjectedSignProgramEnv(opts.Environ)
 	getenv := opts.Getenv
 	if getenv == nil {
 		if opts.Environ != nil {
-			getenv = func(k string) string { v, _ := lookupEnvSlice(nativeEnv, k); return v }
+			getenv = func(k string) string { v, _ := lookupEnvSlice(opts.Environ, k); return v }
 		} else {
 			getenv = os.Getenv
 		}
 	}
+	nativeEnv := stripInjectedSignProgramEnv(opts.Environ)
 	prog, err := lookupUserSSHSignProgram(ctx, opts.Cwd, getenv, nativeEnv)
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err

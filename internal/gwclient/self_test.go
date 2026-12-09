@@ -222,7 +222,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		"GIT_CONFIG_KEY_0=user.name",
 		"GIT_CONFIG_VALUE_0=Caller Override",
 	}
-	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw")
+	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw", "/usr/bin/git")
 
 	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing
 	// bootstrap credentials.
@@ -267,19 +267,29 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("alteredSSH PrepareGitExec: err=%v, env changed=%v", err, !slices.Equal(plan.Env, alteredSSH))
 	}
 
-	// 4. Marker absent -> fresh outer invocation (routes normally).
+	// 4. Marker absent -> fresh outer invocation (routes normally), resolves
+	// relative GitBin against Cwd, and overwrites any stale GW_INTERNAL_GIT_BIN.
 	freshDir := t.TempDir()
-	freshEnv := []string{"PATH=/usr/bin:/bin", "GIT_SSH_COMMAND=ssh -i /fresh/key"}
+	freshEnv := []string{
+		"PATH=/usr/bin:/bin",
+		"GIT_SSH_COMMAND=ssh -i /fresh/key",
+		envGitBin + "=/stale/git",
+	}
 	freshPlan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     freshDir,
 		Environ: freshEnv,
 		Getenv:  func(string) string { return "" },
+		GitBin:  "./bin/git",
 	})
 	if err != nil {
 		t.Fatalf("fresh PrepareGitExec: %v", err)
 	}
 	if got, ok := lookupEnvSlice(freshPlan.Env, envGitRouted); !ok || got != "1" {
 		t.Fatalf("fresh PrepareGitExec did not set %s=1: (%q, %v)", envGitRouted, got, ok)
+	}
+	wantGitBin := filepath.Join(freshDir, "bin", "git")
+	if got, ok := lookupEnvSlice(freshPlan.Env, envGitBin); !ok || got != wantGitBin {
+		t.Fatalf("fresh %s = (%q, %v), want (%q, true)", envGitBin, got, ok, wantGitBin)
 	}
 	if got, _ := lookupEnvSlice(freshPlan.Env, envGitOrigSSHCmd); got != "ssh -i /fresh/key" {
 		t.Fatalf("fresh %s = %q, want %q", envGitOrigSSHCmd, got, "ssh -i /fresh/key")
@@ -290,5 +300,18 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 	if got, _ := lookupEnvSlice(freshPlan.Env, "GIT_CONFIG_KEY_"+strconv.Itoa(wantCount-1)); got != "gpg.ssh.program" {
 		t.Fatalf("fresh last GIT_CONFIG_KEY = %q, want gpg.ssh.program", got)
+	}
+
+	// Empty GitBin clears any inherited GW_INTERNAL_GIT_BIN on a fresh invocation.
+	noGitPlan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     freshDir,
+		Environ: freshEnv,
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("fresh PrepareGitExec without GitBin: %v", err)
+	}
+	if got, ok := lookupEnvSlice(noGitPlan.Env, envGitBin); ok {
+		t.Fatalf("fresh PrepareGitExec without GitBin kept %s=%q", envGitBin, got)
 	}
 }

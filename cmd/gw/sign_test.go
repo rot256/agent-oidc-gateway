@@ -2340,6 +2340,101 @@ func TestGitOracleToolPATHIgnoresConflictingSSHKeygen(t *testing.T) {
 	}
 }
 
+// TestGitDashCWithFakeRepoGitAndDotPATH verifies that `gw git -C <repo>`
+// passes the absolute git path selected at entry to the sign helper so a
+// repository-supplied `./git` is never executed when PATH starts with `.`.
+func TestGitDashCWithFakeRepoGitAndDotPATH(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)
+
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	homeDir := filepath.Join(root, "home")
+	if err := os.Mkdir(homeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, personalPEM, personalPub := sshTestKeyPair(t)
+	personalKey := filepath.Join(root, "personal_ed25519")
+	if err := os.WriteFile(personalKey, []byte(personalPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowedSigners := filepath.Join(root, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte("personal@example.com "+personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom gpg.ssh.program wrapper to also verify GW_INTERNAL_GIT_BIN is not
+	// leaked to the user's signing program.
+	leakMarker := filepath.Join(root, "git-bin-leaked")
+	customSigner := filepath.Join(root, "custom-sign.sh")
+	customSignerBody := "#!/bin/sh\n" +
+		"if [ -n \"${GW_INTERNAL_GIT_BIN:-}\" ]; then echo \"$GW_INTERNAL_GIT_BIN\" > " + strconv.Quote(leakMarker) + "; fi\n" +
+		"exec " + strconv.Quote(sshKeygen) + " \"$@\"\n"
+	if err := os.WriteFile(customSigner, []byte(customSignerBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	globalCfg := filepath.Join(homeDir, "personal.gitconfig")
+	if err := os.WriteFile(globalCfg, []byte(
+		"[user]\n\tname = Personal Dev\n\temail = personal@example.com\n\tsigningKey = "+personalKey+"\n"+
+			"[gpg]\n\tformat = ssh\n"+
+			"[gpg \"ssh\"]\n\tprogram = "+customSigner+"\n"+
+			"[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(root, "repo")
+	initEnv := signBaseEnv(homeDir, fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+	mustRunGitBin(t, gitBin, root, initEnv, "init", "-b", "main", repo)
+
+	// Drop a fake `git` binary inside the repository worktree.
+	fakeMarker := filepath.Join(root, "fake-repo-git-ran")
+	fakeRepoGit := filepath.Join(repo, "git")
+	if err := os.WriteFile(fakeRepoGit, []byte("#!/bin/sh\necho PWNED > "+strconv.Quote(fakeMarker)+"\nexit 99\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Entry cwd has no ./git; gw git picks git from later PATH entry
+	// while PATH starts with `.`.
+	entryNoGit := filepath.Join(root, "entry-no-git")
+	if err := os.Mkdir(entryNoGit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dotPATHEnv := signBaseEnv(homeDir, ".:"+fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+	if code, _, errOut := runSubprocess(t, entryNoGit, dotPATHEnv, nil, gwBin, "git", "-C", repo, "commit", "--allow-empty", "-m", "signed with dot path"); code != 0 {
+		t.Fatalf("gw git -C repo commit (no entry ./git) failed: code=%d err=%s", code, errOut)
+	}
+	if _, err := os.Stat(fakeMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repo-supplied fake git was executed (case 1, stat err=%v)", err)
+	}
+	if _, err := os.Stat(leakMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GW_INTERNAL_GIT_BIN leaked to custom gpg.ssh.program (case 1, stat err=%v)", err)
+	}
+	mustRunGitBin(t, gitBin, repo, initEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+
+	// Case 2: Entry cwd has a relative ./git symlink to real git; gw git
+	// converts that selected relative path to an absolute path before execing.
+	entryWithGit := filepath.Join(root, "entry-with-git")
+	if err := os.Mkdir(entryWithGit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gitBin, filepath.Join(entryWithGit, "git")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runSubprocess(t, entryWithGit, dotPATHEnv, nil, gwBin, "git", "-C", repo, "commit", "--allow-empty", "-m", "signed with entry ./git"); code != 0 {
+		t.Fatalf("gw git -C repo commit (entry ./git) failed: code=%d err=%s", code, errOut)
+	}
+	if _, err := os.Stat(fakeMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repo-supplied fake git was executed (case 2, stat err=%v)", err)
+	}
+	if _, err := os.Stat(leakMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GW_INTERNAL_GIT_BIN leaked to custom gpg.ssh.program (case 2, stat err=%v)", err)
+	}
+	mustRunGitBin(t, gitBin, repo, initEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+}
+
 // extractCommitSigParts separates a raw Git commit object with a gpgsig header
 // into the unsigned commit payload bytes and the unindented armored SSHSIG.
 func extractCommitSigParts(t *testing.T, raw string) (payload, sig string) {

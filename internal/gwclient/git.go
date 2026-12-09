@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,9 +26,11 @@ const (
 	GitGatewayAliasPrefix = "ssh://git@" + GitGatewayAliasHost + "/"
 
 	// Process-only internal env vars carrying the caller's displaced SSH
-	// settings and invocation cwd from gw git into gw --gw-ssh.
+	// settings, selected git path, and invocation cwd from gw git into its
+	// child helpers (gw --gw-ssh and gw -Y).
 	envGitRouted         = "GW_INTERNAL_GIT_ROUTED"
 	envGitCwd            = "GW_INTERNAL_GIT_CWD"
+	envGitBin            = "GW_INTERNAL_GIT_BIN"
 	envGitHasSSHCmd      = "GW_INTERNAL_HAS_GIT_SSH_COMMAND"
 	envGitOrigSSHCmd     = "GW_INTERNAL_ORIG_GIT_SSH_COMMAND"
 	envGitHasSSH         = "GW_INTERNAL_HAS_GIT_SSH"
@@ -59,6 +62,7 @@ type GitExecOptions struct {
 	Getenv  GetenvFunc
 	Environ []string
 	Now     func() time.Time
+	GitBin  string
 }
 
 // GitExecPlan is the resulting argv and environment for execing git.
@@ -154,11 +158,41 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 		return GitExecPlan{}, err
 	}
 	shimCmd := shellQuote(exe) + " " + GitSSHInternalFlag
-	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, exe)
+	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, exe, opts.GitBin)
 	return GitExecPlan{
 		Args: append([]string(nil), args...),
 		Env:  env,
 	}, nil
+}
+
+func resolveAbsoluteGitBin(gitBin, cwd string) string {
+	if gitBin == "" {
+		return ""
+	}
+	if filepath.IsAbs(gitBin) {
+		return filepath.Clean(gitBin)
+	}
+	if cwd != "" && filepath.IsAbs(cwd) {
+		return filepath.Join(cwd, gitBin)
+	}
+	if abs, err := filepath.Abs(gitBin); err == nil {
+		return abs
+	}
+	return ""
+}
+
+// resolveHelperGitBinary returns the absolute git path selected by `gw git`
+// when invoked as its child (via envGitBin), falling back to a PATH lookup
+// excluding self only when invoked outside `gw git`.
+func resolveHelperGitBinary(getenv GetenvFunc) (string, error) {
+	getenv = defaultGetenv(getenv)
+	if gitBin := getenv(envGitBin); gitBin != "" {
+		if !filepath.IsAbs(gitBin) {
+			return "", fmt.Errorf("invalid %s: must be an absolute path", envGitBin)
+		}
+		return filepath.Clean(gitBin), nil
+	}
+	return lookPathExcludingSelf("git", getenv)
 }
 
 func buildRoutedGitEnv(
@@ -167,6 +201,7 @@ func buildRoutedGitEnv(
 	getenv GetenvFunc,
 	shimCmd string,
 	signProgram string,
+	gitBin string,
 ) []string {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
@@ -218,6 +253,12 @@ func buildRoutedGitEnv(
 		}
 	} else {
 		env = unsetEnvVars(env, envGitCwd)
+	}
+
+	if absGit := resolveAbsoluteGitBin(gitBin, cwd); absGit != "" {
+		env = setEnvVar(env, envGitBin, absGit)
+	} else {
+		env = unsetEnvVars(env, envGitBin)
 	}
 
 	env = setEnvVar(env, envGitRouted, "1")
