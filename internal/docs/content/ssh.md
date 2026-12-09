@@ -65,28 +65,7 @@ gw git -C REPO push -u origin HEAD
 
 ### Commit signing under `gw git`
 
-See [Git and commit signing](/gw/v1/docs/git) (`gw docs git`) for full setup
-and behavior. In summary:
-
-- In an enrolled workspace, `gw git` adds only `gpg.ssh.program=<gw>` (besides
-  GitHub URL/SSH routing), without contacting the gateway or writing any config
-  file. It never sets `gpg.format`, `gpg.ssh.defaultKeyCommand`,
-  `user.signingKey`, `user.name`, `user.email`, `commit.gpgSign`,
-  `tag.gpgSign`, or `push.gpgSign`.
-- Opt into gateway signing once in your own Git config with
-  `git config --global gpg.format ssh` and
-  `git config --global user.signingKey gw:gateway` (plus
-  `git config --global commit.gpgSign true` if you want every commit signed).
-  Without that, `gw git` signs like plain `git` (or not at all). Run `gw caps`
-  for the config line and `signing_public_key`. A local key file literally
-  named `gw:gateway` in cwd is shadowed by the sentinel (use `./gw:gateway`).
-- Your own SSH key (file or `ssh-agent`), `gpg.ssh.program` (such as
-  `op-ssh-sign`), `gpg.ssh.defaultKeyCommand`, and `openpgp` / `x509` setups
-  work unchanged with zero gateway calls.
-- Tag signing is refused locally by `gw`, and signed pushes are unsupported.
-- Local workspace errors (empty/missing/invalid explicit `GW_DIR`, an
-  unenrolled or damaged `.gw`) stop before starting Git; invalid or overflowing
-  `GIT_CONFIG_COUNT` values are passed through untouched for native Git.
+See [Git and commit signing](/gw/v1/docs/git) (`gw docs git`) for commit signing setup and behavior.
 
 ## Using `gw ssh`
 

@@ -89,4 +89,16 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	if strings.Contains(text, "--gw-signing-key") {
 		t.Error("docs topic git still mentions removed --gw-signing-key")
 	}
+	commitIdx := strings.Index(text, "commit -S")
+	if commitIdx < 0 {
+		t.Fatal("docs topic git missing commit -S example")
+	}
+	for _, optIn := range []string{
+		"git config --global gpg.format ssh",
+		"git config --global user.signingKey gw:gateway",
+	} {
+		if idx := strings.Index(text, optIn); idx < 0 || idx > commitIdx {
+			t.Errorf("docs topic git must show %q before commit -S example (optIn=%d commit=%d)", optIn, idx, commitIdx)
+		}
+	}
 }

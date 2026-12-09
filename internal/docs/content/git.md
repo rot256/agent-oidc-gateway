@@ -1,6 +1,15 @@
 # Git and commit signing
 
-Use `gw git <args>` for GitHub remotes and gateway commit signing:
+Opt into gateway commit signing once in your own Git config:
+
+```sh
+git config --global gpg.format ssh
+git config --global user.signingKey gw:gateway
+```
+
+Add `git config --global commit.gpgSign true` if you want every commit signed
+automatically. Then use `gw git <args>` for GitHub remotes and gateway commit
+signing:
 
 ```sh
 gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
@@ -12,10 +21,9 @@ gw git -C REPO push -u origin HEAD
 
 ## What `gw git` adds per invocation
 
-`gw git` never writes any Git config file. In an enrolled workspace it adds
-transient environment settings (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
-`GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`) locally without contacting the
-gateway:
+`gw git` never writes any Git config file. It adds transient environment
+settings (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
+`GIT_SSH_COMMAND`) locally without contacting the gateway:
 
 - `url.ssh://git@gw.invalid/.insteadOf` for GitHub URLs and `GIT_SSH_COMMAND`
   for gateway SSH transport (non-GitHub hosts keep your own SSH launcher).
@@ -29,17 +37,10 @@ while it is locked or unreachable. Plain `git` never uses gateway credentials.
 
 ## Signing with the gateway
 
-Gateway commit signing is a one-time opt-in in your own Git config:
-
-```sh
-git config --global gpg.format ssh
-git config --global user.signingKey gw:gateway
-```
-
-Add `git config --global commit.gpgSign true` if you want every commit signed
-automatically. Without this setup, `gw git` signs exactly like plain `git` (or
-not at all). With `user.signingKey` set to `gw:gateway`, `gw git` routes
-signing to the gateway while plain `git` fails instead of signing locally.
+Without the `gpg.format` and `user.signingKey` opt-in above, `gw git` signs
+exactly like plain `git` (or not at all). With `user.signingKey` set to
+`gw:gateway`, `gw git` routes signing to the gateway while plain `git` fails
+instead of signing locally.
 
 Run `gw caps` to print the setup line and the gateway's real
 `signing_public_key` for GitHub registration or `gpg.ssh.allowedSignersFile`
