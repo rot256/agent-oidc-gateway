@@ -1196,9 +1196,9 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	unlocked = true
 
 	// 3. Subprocess writing to a closed stdout pipe (fd 1 -> EPIPE / SIGPIPE)
-	// must NOT die from SIGPIPE; both `gw request sign:commit --wait` and
-	// `gw release --all` must exit 1 and print the committed-change note and
-	// `gw status` recovery instruction on stderr.
+	// must NOT die from SIGPIPE; `gw add`, `gw clear`, and `gw rm --all` must
+	// exit 1 and print the committed-change note and `gw status` recovery
+	// instruction on stderr.
 	runClosedStdoutSubprocess := func(argv ...string) (int, string) {
 		t.Helper()
 		pr, pw, pErr := os.Pipe()
@@ -1232,13 +1232,22 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		return exitErr.ExitCode(), stderr.String()
 	}
 
-	reqExit, reqStderr := runClosedStdoutSubprocess("add", "sign:commit")
+	reqExit, reqStderr := runClosedStdoutSubprocess("add", "github:read=example/auto-repo", "sign:commit")
 	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
 	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
-	if code != exitOK || !strings.Contains(stAfterReq, " pending ") {
-		t.Fatalf("expected pending request after closed-stdout gw add, got:\n%s", stAfterReq)
+	if code != exitOK || !strings.Contains(stAfterReq, " pending ") || !strings.Contains(stAfterReq, "live_grants: 1") {
+		t.Fatalf("expected pending request and live grant after closed-stdout gw add, got:\n%s", stAfterReq)
+	}
+
+	clrExit, clrStderr := runClosedStdoutSubprocess("clear")
+	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("closed-stdout gw clear: exit=%d stderr=%q", clrExit, clrStderr)
+	}
+	code, stAfterClr, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || strings.Contains(stAfterClr, " pending ") || !strings.Contains(stAfterClr, "live_grants: 1") {
+		t.Fatalf("expected pending request canceled and live grant kept after closed-stdout gw clear, got:\n%s", stAfterClr)
 	}
 
 	relExit, relStderr := runClosedStdoutSubprocess("rm", "--all")
@@ -1246,8 +1255,8 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		t.Fatalf("closed-stdout gw rm --all: exit=%d stderr=%q", relExit, relStderr)
 	}
 	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
-	if code != exitOK || strings.Contains(stAfterRel, " pending ") {
-		t.Fatalf("expected pending request canceled after closed-stdout gw rm --all, got:\n%s", stAfterRel)
+	if code != exitOK || !strings.Contains(stAfterRel, "live_grants: 0") {
+		t.Fatalf("expected grants released after closed-stdout gw rm --all, got:\n%s", stAfterRel)
 	}
 }
 
