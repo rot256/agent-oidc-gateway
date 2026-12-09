@@ -47,17 +47,21 @@ func IsSameFileAs(path string, target os.FileInfo) bool {
 }
 
 // lookPathExcludingSelf finds name in PATH while skipping any entry that
-// resolves to the running executable. Relative PATH entries are resolved
-// like cmd/gw native tool lookup; empty segments resolve to "./<name>" so
-// os/exec runs them directly instead of re-searching PATH.
+// resolves to the running executable. Relative and empty PATH entries match
+// cmd/gw native tool lookup and /bin/sh: an empty PATH or empty segment
+// resolves to "./<name>" so os/exec runs it directly instead of re-searching
+// PATH, while an unset PATH (with nil getenv) falls back to /bin:/usr/bin.
 func lookPathExcludingSelf(name string, getenv GetenvFunc) (string, error) {
 	if name == "" || strings.ContainsRune(name, '/') {
 		return "", exec.ErrNotFound
 	}
-	getenv = defaultGetenv(getenv)
-	pathEnv := getenv("PATH")
-	if pathEnv == "" {
-		return "", exec.ErrNotFound
+	var pathEnv string
+	if getenv != nil {
+		pathEnv = getenv("PATH")
+	} else if v, ok := os.LookupEnv("PATH"); ok {
+		pathEnv = v
+	} else {
+		pathEnv = "/bin:/usr/bin"
 	}
 	selfInfo := SelfExecutableInfo()
 	for dir := range strings.SplitSeq(pathEnv, ":") {

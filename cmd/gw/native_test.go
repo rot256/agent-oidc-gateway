@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,8 +67,61 @@ func TestFindNativeExecutableRelativePATHRules(t *testing.T) {
 		t.Fatalf("findNativeExecutable(empty seg real) = (%q, %d), want (./git, 0)", got, code)
 	}
 
-	// Empty PATH does not resolve ./git.
+	// Explicitly empty PATH searches cwd as "./<tool>" (matching /bin/sh),
+	// skipping self links and returning 127 when absent.
+	if got, code := findNativeExecutable("git", envWith("")); code != exitOK || got != "./git" {
+		t.Fatalf("findNativeExecutable(empty PATH, real ./git) = (%q, %d), want (./git, 0)", got, code)
+	}
+	if err := os.Remove(cwdGit); err != nil {
+		t.Fatal(err)
+	}
 	if got, code := findNativeExecutable("git", envWith("")); code != 127 || got != "" {
-		t.Fatalf("findNativeExecutable(empty PATH) = (%q, %d), want (\"\", 127)", got, code)
+		t.Fatalf("findNativeExecutable(empty PATH, missing ./git) = (%q, %d), want (\"\", 127)", got, code)
+	}
+	if err := os.Symlink(selfExe, cwdGit); err != nil {
+		t.Fatal(err)
+	}
+	if got, code := findNativeExecutable("git", envWith("")); code != 127 || got != "" {
+		t.Fatalf("findNativeExecutable(empty PATH, self ./git) = (%q, %d), want (\"\", 127)", got, code)
+	}
+}
+
+func TestEmptyPATHRunsCwdWhileUnsetPATHUsesDefault(t *testing.T) {
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+
+	work := filepath.Join(root, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cwdGit := filepath.Join(work, "git")
+	if err := os.WriteFile(cwdGit, []byte("#!/bin/sh\necho CWD_GIT_RAN\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// PATH="" runs ./git, matching /bin/sh.
+	code, out, errOut := runSubprocess(t, work, []string{"PATH="}, nil, gwBin, "git", "--version")
+	if code != 0 || strings.TrimSpace(string(out)) != "CWD_GIT_RAN" {
+		t.Fatalf("gw git with PATH=\"\" = (code=%d, out=%q, err=%q), want (0, CWD_GIT_RAN)", code, out, errOut)
+	}
+
+	// PATH unset uses the default /bin:/usr/bin and does NOT run ./git.
+	code, out, errOut = runSubprocess(t, work, []string{"LC_ALL=C"}, nil, gwBin, "git", "--version")
+	if strings.Contains(string(out), "CWD_GIT_RAN") {
+		t.Fatalf("gw git with unset PATH unexpectedly ran ./git (code=%d, out=%q, err=%q)", code, out, errOut)
+	}
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		if code != 0 || !strings.Contains(string(out), "git version") {
+			t.Fatalf("gw git with unset PATH = (code=%d, out=%q, err=%q), want system git version", code, out, errOut)
+		}
+	}
+
+	// PATH="" without ./git exits 127.
+	if err := os.Remove(cwdGit); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runSubprocess(t, work, []string{"PATH="}, nil, gwBin, "git", "--version")
+	if code != 127 {
+		t.Fatalf("gw git with PATH=\"\" and no ./git = (code=%d, out=%q, err=%q), want 127", code, out, errOut)
 	}
 }

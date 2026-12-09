@@ -50,9 +50,6 @@ func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, ski
 		}
 	}
 	pathEnv := getenv("PATH")
-	if pathEnv == "" {
-		return nil, 127
-	}
 	var selfInfo os.FileInfo
 	if skipSelf {
 		selfInfo = gwclient.SelfExecutableInfo()

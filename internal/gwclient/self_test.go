@@ -139,9 +139,34 @@ func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
 		t.Fatalf("lookPathExcludingSelf(empty seg real) = (%q, %v), want (./git, nil)", got, err)
 	}
 
-	// Empty PATH returns ErrNotFound even when ./git exists.
+	// Explicitly empty PATH searches cwd as "./<name>" (matching /bin/sh),
+	// skipping self links and returning ErrNotFound when absent.
+	if got, err := lookPathExcludingSelf("git", func(string) string { return "" }); err != nil || got != "./git" {
+		t.Fatalf("lookPathExcludingSelf(empty PATH, real ./git) = (%q, %v), want (./git, nil)", got, err)
+	}
+	// With nil getenv, PATH="" searches cwd while unset PATH defaults to /bin:/usr/bin.
+	t.Setenv("PATH", "")
+	if got, err := lookPathExcludingSelf("git", nil); err != nil || got != "./git" {
+		t.Fatalf("lookPathExcludingSelf(nil getenv, PATH=\"\") = (%q, %v), want (./git, nil)", got, err)
+	}
+	if err := os.Unsetenv("PATH"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lookPathExcludingSelf("git", nil); err == nil && got == "./git" {
+		t.Fatalf("lookPathExcludingSelf(nil getenv, unset PATH) unexpectedly returned ./git")
+	}
+
+	if err := os.Remove(cwdGit); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := lookPathExcludingSelf("git", func(string) string { return "" }); !errors.Is(err, exec.ErrNotFound) {
-		t.Fatalf("lookPathExcludingSelf(empty PATH) = (%q, %v), want ErrNotFound", got, err)
+		t.Fatalf("lookPathExcludingSelf(empty PATH, missing ./git) = (%q, %v), want ErrNotFound", got, err)
+	}
+	if err := os.Symlink(selfExe, cwdGit); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lookPathExcludingSelf("git", func(string) string { return "" }); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("lookPathExcludingSelf(empty PATH, self ./git) = (%q, %v), want ErrNotFound", got, err)
 	}
 }
 
