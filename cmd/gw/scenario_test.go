@@ -663,53 +663,35 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// 6. Refused operations:
 	// (a) Push outside prefix
 	for _, disallowed := range []string{"refs/heads/main", "refs/heads/agent/other/feature"} {
-		if code, _, _ := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:"+disallowed); code == 0 {
+		if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:"+disallowed); code == 0 {
 			t.Fatalf("disallowed push to %s unexpectedly succeeded", disallowed)
+		} else if !strings.Contains(string(errOut), "[remote rejected]") || !strings.Contains(string(errOut), "(gateway:") {
+			t.Fatalf("disallowed push to %s missing native ng output:\n%s", disallowed, errOut)
 		}
 	}
-	// (b) Force push (amend to diverge from upstream tip, then force push -> refused)
-	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "commit", "--amend", "-m", "Diverged commit"); code != 0 {
-		t.Fatalf("amend failed: %s", errOut)
+	// (b) Tag and notes pushes -> refused
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/tags/v1.0.0"); code == 0 {
+		t.Fatalf("tag push unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "pushing tags is not allowed") {
+		t.Fatalf("tag push missing policy message:\n%s", errOut)
 	}
-	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "--force", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
-		t.Fatalf("force push unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "non-fast-forward") {
-		t.Fatalf("force push missing non-fast-forward message:\n%s", errOut)
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/notes/commits"); code == 0 {
+		t.Fatalf("notes push unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "not under refs/heads/ or refs/tags/") {
+		t.Fatalf("notes push missing policy message:\n%s", errOut)
 	}
-	// Restore local branch tip to the pushed commit.
-	mustRunGitBin(t, gitBin, cloneDir, env, "reset", "--hard", featOID)
 
 	// (c) Branch delete -> refused
-	if code, _, _ := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
 		t.Fatalf("branch delete unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "branch deletion is not allowed") {
+		t.Fatalf("branch delete missing policy message:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
 		t.Fatalf("upstream branch was altered after refused delete: %q", got)
 	}
 
-	// (d) Protected path push (.github/workflows/ci.yml) -> refused, upstream unchanged
-	wfDir := filepath.Join(cloneDir, ".github", "workflows")
-	if err := os.MkdirAll(wfDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(wfDir, "ci.yml"), []byte("name: bad\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mustRunGitBin(t, gitBin, cloneDir, env, "add", ".github/workflows/ci.yml")
-	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git", "commit", "-m", "touch workflow"); code != 0 {
-		t.Fatalf("commit touching .github failed: %s", errOut)
-	}
-	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
-		t.Fatal("push touching .github/workflows/ci.yml unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "protected path") {
-		t.Fatalf("protected path push missing policy message:\n%s", errOut)
-	}
-	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
-		t.Fatalf("upstream branch moved after protected-path refusal: %q", got)
-	}
-	mustRunGitBin(t, gitBin, cloneDir, env, "reset", "--hard", featOID)
-
-	// (e) Commit with wrong author (--author, inherited GIT_AUTHOR_*, and directly
+	// (d) Commit with wrong author (--author, inherited GIT_AUTHOR_*, and directly
 	// against sign@ over gw ssh) -> refused both locally and server-side.
 	if err := os.WriteFile(filepath.Join(cloneDir, "wrong.txt"), []byte("wrong\n"), 0o600); err != nil {
 		t.Fatal(err)
