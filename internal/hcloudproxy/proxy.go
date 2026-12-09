@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
@@ -392,6 +393,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}(authRes)
 	defer stopGrantWatch()
 
+	// Subscribe to the grants that can authorize this operation before reading
+	// the body, acquiring the project lock, or running policy pre-flight GETs.
+	// Project-wide bearers stay live as long as any grant on the project lives,
+	// so watching only authRes.Ctx would leave pre-flight GETs and the project
+	// lock stuck when the authorizing grant is revoked while another project
+	// grant remains live.
+	preflightWatch := startPreflightGrantWatch(authRes, buildPreflightRequirements(project, matched, nil), triggerGrantEnd)
+	defer preflightWatch.stop()
+
 	// Read the request body for policy inspection and ensure the credential is
 	// never smuggled in it. No arbitrary gateway size cap is imposed; Hetzner's
 	// own API limits apply.
@@ -401,6 +411,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, readErr := io.ReadAll(r.Body)
 		setOnRevoke(nil)
 		if readErr != nil {
+			if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
+				h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+				http.Error(w, "access denied", http.StatusForbidden)
+				return
+			}
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
 			return
@@ -411,6 +426,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rawBody = bodyBytes
+	}
+	if len(rawBody) > 0 {
+		preflightWatch.update(buildPreflightRequirements(project, matched, rawBody))
+	}
+	if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
+		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
 	}
 
 	tr, err := h.getTransport()
@@ -464,6 +487,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyClient)
 	if pErr != nil {
+		if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
+			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+			http.Error(w, "access denied", http.StatusForbidden)
+			return
+		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		message := pErr.message
 		if bearer.Contains([]byte(message)) {
@@ -581,6 +609,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}()
 			}
+			// Selected grants now fence dispatch and streaming; drop the
+			// broader pre-flight subscriptions so unrelated grants no longer
+			// hold callbacks for this request.
+			preflightWatch.stop()
 		} else {
 			confirmed = false
 		}
@@ -980,6 +1012,9 @@ func (h *Handler) listResources(
 		_ = resp.Body.Close()
 		cancel()
 
+		if readErr != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if resp.StatusCode != http.StatusOK || readErr != nil {
 			return nil, errUpstreamFailed
 		}
@@ -1118,6 +1153,9 @@ func (h *Handler) fetchResource(
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errUpstreamFailed
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -1240,6 +1278,211 @@ func isGrantCanceled(authRes *hetznerpolicy.HetznerAuthResult) bool {
 		}
 	}
 	return false
+}
+
+type preflightRequirements struct {
+	api                 APIGroup
+	project             string
+	class               RouteClass
+	dnsRoute            bool
+	template            string
+	method              string
+	zoneName            string
+	rrName              string
+	needsVSwitch        bool
+	needsManagedCertDNS bool
+}
+
+func buildPreflightRequirements(project string, matched *MatchedRoute, rawBody []byte) preflightRequirements {
+	rt := matched.Route
+	req := preflightRequirements{
+		api:      rt.API,
+		project:  project,
+		class:    rt.Class,
+		dnsRoute: rt.DNSRoute,
+		template: rt.Template,
+		method:   rt.Method,
+		rrName:   strings.ToLower(matched.Params["rr_name"]),
+	}
+	if idOrName := matched.Params["id_or_name"]; idOrName != "" && !isPositiveInt64(idOrName) {
+		if canon, err := hetznerpolicy.CanonicalDNSZoneName(idOrName); err == nil {
+			req.zoneName = canon
+		}
+	}
+	if !isJSONContentEmpty(rawBody) {
+		if rt.DNSRoute && rt.Template == "/zones" && rt.Method == http.MethodPost {
+			if bodyObj, _, _, pErr := decodeAndValidateRouteBody(rt, rawBody); pErr == nil && bodyObj != nil {
+				if rawName, ok, err := extractOptionalString(bodyObj, "name"); err == nil && ok {
+					if canon, err := hetznerpolicy.CanonicalDNSZoneName(rawName); err == nil {
+						req.zoneName = canon
+					}
+				}
+			}
+		} else if !rt.DNSRoute && (rt.Class == ClassCreate || rt.Class == ClassModify || rt.Class == ClassDelete || rt.Class == ClassAction) {
+			if _, _, col, pErr := decodeAndValidateRouteBody(rt, rawBody); pErr == nil && col != nil {
+				req.needsVSwitch = col.hasVSwitch
+				req.needsManagedCertDNS = rt.ResourceType == "certificate" && rt.Class == ClassCreate && col.isManagedCert
+			}
+		}
+	}
+	return req
+}
+
+func canAuthorizePreflight(pairs []grants.Pair, req preflightRequirements) bool {
+	if req.class == ClassRefused {
+		return false
+	}
+	caps := summarizeGrantCapabilities(pairs, req.project, req.api)
+	if req.dnsRoute {
+		if req.template == "/zones/{id_or_name}" && req.method == http.MethodPut {
+			return caps.writeAll || len(caps.writeLabels) > 0
+		}
+		if !caps.hasAnyDNS() {
+			return false
+		}
+		if req.zoneName != "" {
+			if req.rrName != "" {
+				if !caps.allowsDNSRecord(req.zoneName, req.rrName) {
+					return false
+				}
+			} else if !caps.allowsDNSZoneRead(req.zoneName) {
+				return false
+			}
+		}
+		if req.class == ClassDangerous {
+			_, _, ok := effectiveDangerousScope(caps)
+			return ok
+		}
+		return true
+	}
+	switch req.class {
+	case ClassRead:
+		if caps.canRead {
+			return true
+		}
+		if !caps.hasAnyDNS() {
+			return false
+		}
+		switch req.template {
+		case "/zones/{id_or_name}":
+			return req.zoneName == "" || caps.allowsDNSZoneRead(req.zoneName)
+		case "/zones/{id_or_name}/actions", "/zones/{id_or_name}/actions/{action_id}",
+			"/zones/{id_or_name}/rrsets", "/zones/{id_or_name}/zonefile":
+			return req.zoneName == "" || caps.allowsDNSZoneWide(req.zoneName)
+		case "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}":
+			return req.zoneName == "" || caps.allowsDNSRecord(req.zoneName, req.rrName)
+		default:
+			return false
+		}
+	case ClassDangerous:
+		_, _, ok := effectiveDangerousScope(caps)
+		return ok
+	case ClassCreate, ClassModify, ClassDelete, ClassAction:
+		if !caps.writeAll && len(caps.writeLabels) == 0 {
+			return false
+		}
+		if req.needsVSwitch {
+			dangerAll, _, _ := effectiveDangerousScope(caps)
+			if !dangerAll {
+				return false
+			}
+		}
+		if req.needsManagedCertDNS && !caps.hasAnyDNS() {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+type preflightGrantWatch struct {
+	authRes      *hetznerpolicy.HetznerAuthResult
+	req          atomic.Pointer[preflightRequirements]
+	onEnd        func()
+	stopOnce     sync.Once
+	cancelChecks []func()
+}
+
+func startPreflightGrantWatch(authRes *hetznerpolicy.HetznerAuthResult, initial preflightRequirements, onEnd func()) *preflightGrantWatch {
+	w := &preflightGrantWatch{
+		authRes: authRes,
+		onEnd:   onEnd,
+	}
+	w.req.Store(&initial)
+	if authRes == nil || len(authRes.PairContexts) == 0 {
+		return w
+	}
+	seen := make(map[context.Context]struct{})
+	for _, pair := range authRes.Pairs {
+		for _, grantCtx := range authRes.PairContexts[pair] {
+			if grantCtx == nil {
+				continue
+			}
+			if _, ok := seen[grantCtx]; ok {
+				continue
+			}
+			seen[grantCtx] = struct{}{}
+			done := make(chan struct{})
+			stop := context.AfterFunc(grantCtx, func() {
+				defer close(done)
+				w.check()
+			})
+			w.cancelChecks = append(w.cancelChecks, func() {
+				if !stop() {
+					<-done
+				}
+			})
+		}
+	}
+	w.check()
+	return w
+}
+
+func (w *preflightGrantWatch) update(next preflightRequirements) {
+	if w == nil {
+		return
+	}
+	w.req.Store(&next)
+	w.check()
+}
+
+func (w *preflightGrantWatch) check() {
+	if w == nil || w.authRes == nil || len(w.authRes.PairContexts) == 0 {
+		return
+	}
+	req := *w.req.Load()
+	// Only cancel when the initial authorization could permit the operation
+	// and grant endings have since left no live authorizing set; otherwise let
+	// evaluatePolicy emit its specific denial reason.
+	if !canAuthorizePreflight(w.authRes.Pairs, req) {
+		return
+	}
+	live := make([]grants.Pair, 0, len(w.authRes.Pairs))
+	for _, pair := range w.authRes.Pairs {
+		ctxs := w.authRes.PairContexts[pair]
+		if len(ctxs) == 0 {
+			live = append(live, pair)
+			continue
+		}
+		if slices.ContainsFunc(ctxs, func(ctx context.Context) bool { return ctx != nil && ctx.Err() == nil }) {
+			live = append(live, pair)
+		}
+	}
+	if !canAuthorizePreflight(live, req) && w.onEnd != nil {
+		w.onEnd()
+	}
+}
+
+func (w *preflightGrantWatch) stop() {
+	if w == nil {
+		return
+	}
+	w.stopOnce.Do(func() {
+		for _, cancel := range w.cancelChecks {
+			cancel()
+		}
+	})
 }
 
 func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {

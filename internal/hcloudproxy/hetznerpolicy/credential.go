@@ -83,6 +83,9 @@ type HetznerAuthResult struct {
 	ExpiresAt       time.Time
 	Ctx             context.Context
 	Done            <-chan struct{}
+	// PairContexts maps each authorized pair in Pairs to the contexts of the
+	// live grants backing that pair at authorization time.
+	PairContexts map[grantval.Pair][]context.Context
 	// ConfirmUse returns the selected grants' contexts and their effective deadline.
 	ConfirmUse func(ctx context.Context, used []grantval.Pair) ([]context.Context, time.Time, bool)
 	// FinishUse rechecks the selected grants before disclosure, records

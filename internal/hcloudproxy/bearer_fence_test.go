@@ -467,3 +467,155 @@ func awaitHetznerFence(t *testing.T, ch <-chan struct{}, what string) {
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
+
+func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
+	t.Helper()
+	handler := svc.AgentHandler()
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hetzner")
+	identity, err := svc.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make([]*credservice.RequestAccessResult, 0, len(pairs))
+	for _, p := range pairs {
+		res, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: identity,
+			Pairs:    []credservice.PairInput{p},
+		})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("grant %+v: %+v, %v", p, res, err)
+		}
+		results = append(results, res)
+	}
+	issue := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/gw/v1/bearers", strings.NewReader(`{"audience":"hetzner/`+project+`"}`))
+	issue.TLS = peer.TLS
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, issue)
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &issued); err != nil || out.Code != http.StatusOK || issued.Token == "" {
+		t.Fatalf("issue project bearer: status=%d body=%q err=%v", out.Code, out.Body.String(), err)
+	}
+	return issued.Token, results
+}
+
+func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		method         string
+		path           string
+		authPair       credservice.PairInput
+		keepPair       credservice.PairInput
+		revokeKeepOnly bool
+		wantStatus     int
+	}{
+		{
+			name:       "mutation_authorizing_grant_revoked",
+			method:     http.MethodPost,
+			path:       "/hcloud/staging/v1/servers/10/actions/poweroff",
+			authPair:   credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			keepPair:   credservice.PairInput{Permission: "hcloud:read", Target: "staging"},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:           "mutation_unrelated_grant_revoked_completes",
+			method:         http.MethodPost,
+			path:           "/hcloud/staging/v1/servers/10/actions/poweroff",
+			authPair:       credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			keepPair:       credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
+			revokeKeepOnly: true,
+			wantStatus:     http.StatusCreated,
+		},
+		{
+			name:       "dns_read_preflight_authorizing_grant_revoked",
+			method:     http.MethodGet,
+			path:       "/hcloud/staging/v1/zones/42",
+			authPair:   credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
+			keepPair:   credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
+			wantStatus: http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
+			defer proxy.CloseIdleConnections()
+
+			tok, grants := issueRealProjectBearer(t, h.svc, "staging", tc.authPair, tc.keepPair)
+			otherTok, _ := issueRealProjectBearer(t, h.svc, "staging", credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+
+			preflightEntered := make(chan struct{})
+			preflightCanceled := make(chan struct{})
+			releasePreflight := make(chan struct{})
+			var enteredOnce, canceledOnce, releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releasePreflight) }) }
+			h.api.mu.Lock()
+			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+				if r.Method == http.MethodGet && (r.URL.Path == "/v1/servers/10" || r.URL.Path == "/v1/zones/42") {
+					enteredOnce.Do(func() { close(preflightEntered) })
+					select {
+					case <-r.Context().Done():
+						canceledOnce.Do(func() { close(preflightCanceled) })
+					case <-releasePreflight:
+					}
+				}
+			}
+			h.api.mu.Unlock()
+			defer release()
+
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(tc.method, enrolled.Origin+tc.path, nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+			}()
+
+			awaitHetznerFence(t, preflightEntered, "preflight GET to reach upstream")
+
+			target := grants[0]
+			if tc.revokeKeepOnly {
+				target = grants[1]
+			}
+			if err := h.svc.RevokeGrant(t.Context(), target.SessionID, target.GrantID, "approver", nil); err != nil {
+				t.Fatalf("RevokeGrant: %v", err)
+			}
+			if tc.revokeKeepOnly {
+				// Release preflight after revoking the unrelated grant; request must succeed.
+				h.api.mu.Lock()
+				h.api.onRequest = nil
+				h.api.mu.Unlock()
+				release()
+			} else {
+				// Preflight GET must be cancelled promptly even though keepPair keeps the project bearer live.
+				awaitHetznerFence(t, preflightCanceled, "preflight GET context cancellation after revoke")
+			}
+
+			awaitHetznerFence(t, done, "handler to finish after preflight revoke")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%q)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+
+			if !tc.revokeKeepOnly {
+				// No mutation dispatch may have reached upstream.
+				for _, r := range h.api.requests() {
+					if r.Method == http.MethodPost {
+						t.Fatalf("post-revoke mutation dispatched upstream: %+v", r)
+					}
+				}
+				// Project lock must already be released for other mutations on staging.
+				h.api.mu.Lock()
+				h.api.onRequest = nil
+				h.api.mu.Unlock()
+				rec2 := httptest.NewRecorder()
+				req2 := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/hcloud/staging/v1/servers/10/actions/poweron", nil)
+				req2.Header.Set("Authorization", "Bearer "+otherTok)
+				enrolled.WithTLSPeer(proxy).ServeHTTP(rec2, req2)
+				if rec2.Code != http.StatusCreated {
+					t.Fatalf("follow-up mutation after preflight revoke: status=%d body=%q, want 201", rec2.Code, rec2.Body.String())
+				}
+			}
+		})
+	}
+}

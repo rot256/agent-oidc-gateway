@@ -115,6 +115,15 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	if !hetznerpolicy.AuthorizeProject(c.cfg.Hetzner, project, pairs, meta) {
 		return meta, ErrAccessDenied
 	}
+	pairCtxs := make(map[grants.Pair][]context.Context, len(backing))
+	for pair, gs := range backing {
+		ctxs := make([]context.Context, 0, len(gs))
+		for _, g := range gs {
+			ctxs = append(ctxs, g.ctx)
+		}
+		pairCtxs[pair] = ctxs
+	}
+	meta.PairContexts = pairCtxs
 	if b != nil {
 		meta.ExpiresAt = earliestDeadline(b.expiresAt, s.deadline)
 		meta.Ctx, meta.Done = b.ctx, b.ctx.Done()
