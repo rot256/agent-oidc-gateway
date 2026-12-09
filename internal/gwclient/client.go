@@ -222,7 +222,7 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 		return "invalid operation input", false, true
 	case status == http.StatusBadRequest && code == "label_not_found":
 		return "a supplied label does not exist in this repository", false, true
-	case status == http.StatusBadRequest && code == "upstream_rejected":
+	case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && code == "upstream_rejected":
 		return "GitHub rejected the request; check the target and supplied fields", true, true
 	case status == http.StatusBadRequest && code == "origin_mismatch":
 		return "request origin does not match gateway origin", false, true
@@ -278,8 +278,6 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 		return "pull request uses a merge queue; merge it on GitHub", true, true
 	case status == http.StatusConflict && code == "merge_refused":
 		return "GitHub refused to merge this pull request", false, true
-	case status == http.StatusUnprocessableEntity && code == "self_approval_not_allowed":
-		return "GitHub does not allow approving a pull request authored by the gateway's GitHub account", false, true
 	case status == http.StatusConflict && code == "workflow_ambiguous":
 		return "more than one workflow matches; use its ID or file name", true, true
 	case status == http.StatusConflict && code == "pr_closed":

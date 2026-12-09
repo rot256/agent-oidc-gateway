@@ -131,24 +131,35 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 		}
 	}
 
-	// 5. GitHub 422 "Can not approve your own pull request" (string and object errors array)
-	//    returns typed ErrSelfApprovalNotAllowed and HTTP 422 self_approval_not_allowed.
+	// 5. GitHub 422 rejections (including self-approval, where GitHub returns only prose)
+	//    return *APIError with status 422 and map to HTTP 422 upstream_rejected without
+	//    branching on English error prose.
 	for _, tc := range []struct {
-		name string
-		body map[string]any
+		name   string
+		status int
+		body   map[string]any
 	}{
 		{
-			name: "string errors array",
+			name:   "422 self-approval prose",
+			status: http.StatusUnprocessableEntity,
 			body: map[string]any{
 				"message": "Unprocessable Entity",
 				"errors":  []string{"Can not approve your own pull request"},
 			},
 		},
 		{
-			name: "object errors array",
+			name:   "422 other validation error",
+			status: http.StatusUnprocessableEntity,
 			body: map[string]any{
-				"message": "Validation Failed",
-				"errors":  []map[string]any{{"message": "Cannot approve your own pull request"}},
+				"message": "Unprocessable Entity",
+				"errors":  []string{"User can only have one pending review per pull request"},
+			},
+		},
+		{
+			name:   "400 bad request",
+			status: http.StatusBadRequest,
+			body: map[string]any{
+				"message": "Bad Request",
 			},
 		},
 	} {
@@ -157,7 +168,7 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 				Event string `json:"event"`
 				Body  string `json:"body"`
 			}) {
-				w.WriteHeader(http.StatusUnprocessableEntity)
+				w.WriteHeader(tc.status)
 				_ = json.NewEncoder(w).Encode(tc.body)
 			}
 			_, err := svc.PRReview(t.Context(), PRReviewInput{
@@ -166,30 +177,15 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 				Number:   7,
 				Event:    api.PRReviewEventApprove,
 			})
-			if !errors.Is(err, ErrSelfApprovalNotAllowed) {
-				t.Fatalf("PRReview err = %v, want ErrSelfApprovalNotAllowed", err)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status {
+				t.Fatalf("PRReview err = %v, want *APIError with status %d", err, tc.status)
 			}
 			w := reviewCall(t, h, peer, api.PRReview, `{"repo":"acme/widgets","number":7,"event":"APPROVE"}`)
-			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"code":"self_approval_not_allowed"`) {
-				t.Fatalf("HTTP self-approval = %d %s", w.Code, w.Body)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), `"code":"upstream_rejected"`) {
+				t.Fatalf("HTTP %d upstream rejection = %d %s", tc.status, w.Code, w.Body)
 			}
 		})
-	}
-
-	// 6. Other GitHub 422 validation errors map to 400 upstream_rejected, not self_approval_not_allowed.
-	reviewRes = func(w http.ResponseWriter, _ struct {
-		Event string `json:"event"`
-		Body  string `json:"body"`
-	}) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"message": "Unprocessable Entity",
-			"errors":  []string{"User can only have one pending review per pull request"},
-		})
-	}
-	w = reviewCall(t, h, peer, api.PRReview, `{"repo":"acme/widgets","number":7,"event":"APPROVE"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"upstream_rejected"`) {
-		t.Fatalf("other 422 = %d %s", w.Code, w.Body)
 	}
 	_ = credservice.ErrAccessDenied
 }

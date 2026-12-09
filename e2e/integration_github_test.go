@@ -640,14 +640,14 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		if rev.State != "CHANGES_REQUESTED" {
 			t.Fatalf("pr-review request changes: %+v", rev)
 		}
-		var selfApproveErr struct {
+		var rejectErr struct {
 			Error struct {
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		call(t, api.PRReview, api.PRReviewInput{Repo: githubRepo, Number: 43, Event: api.PRReviewEventApprove}, http.StatusUnprocessableEntity, &selfApproveErr)
-		if selfApproveErr.Error.Code != "self_approval_not_allowed" {
-			t.Fatalf("self-approval error = %+v, want self_approval_not_allowed", selfApproveErr)
+		call(t, api.PRReview, api.PRReviewInput{Repo: githubRepo, Number: 43, Event: api.PRReviewEventApprove}, http.StatusUnprocessableEntity, &rejectErr)
+		if rejectErr.Error.Code != "upstream_rejected" {
+			t.Fatalf("422 review rejection = %+v, want upstream_rejected", rejectErr)
 		}
 		state := api.PREditInput{Repo: githubRepo, Number: 42, State: "closed"}
 		call(t, api.PREdit, state, http.StatusOK, &created)

@@ -5238,10 +5238,10 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("blank comment review: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
 	}
 
-	// 6. Self-approval refusal surfaces typed 422 self_approval_not_allowed error.
+	// 6. Upstream 422 rejection surfaces 422 upstream_rejected (no prose branching).
 	code, out, errOut = runCLI("", "gh", "pr", "review", "43", "--approve", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, "422 self_approval_not_allowed") {
-		t.Fatalf("self-approval refusal: code=%d out=%q err=%q", code, out, errOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, "422 upstream_rejected") {
+		t.Fatalf("upstream 422 refusal: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

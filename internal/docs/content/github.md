@@ -92,7 +92,7 @@ removed.
 - `gw gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
 - `gw gh pr close <number>`, `gw gh pr reopen <number>` (`github:pull-requests:write`)
 - `gw gh pr comment <number>`: `--body` or `--body-file` (`github:pull-requests:write`)
-- `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; approving a PR authored by the gateway's GitHub account returns `422 self_approval_not_allowed`)
+- `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; upstream GitHub 422 rejections such as self-approval return `422 upstream_rejected`)
 - `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
 - `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
 - `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`)

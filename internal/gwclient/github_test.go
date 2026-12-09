@@ -565,14 +565,14 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		t.Fatal("permission_denied must not be classified as authentication error")
 	}
 
-	selfApproveErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusUnprocessableEntity, Header: make(http.Header)}, []byte(
-		`{"error":{"code":"self_approval_not_allowed","message":"GitHub does not allow approving a pull request authored by the gateway's GitHub account."}}`,
+	upstream422 := parseRemoteAPIError(&http.Response{StatusCode: http.StatusUnprocessableEntity, Header: make(http.Header)}, []byte(
+		`{"error":{"code":"upstream_rejected","message":"GitHub rejected the request. Check the target and supplied fields."}}`,
 	))
-	if !IsSelfApprovalError(selfApproveErr) || IsAuthenticationError(selfApproveErr) || IsMissingGrantError(selfApproveErr) {
-		t.Fatalf("unexpected classification for self_approval_not_allowed: %v", selfApproveErr)
+	if IsAuthenticationError(upstream422) || IsMissingGrantError(upstream422) {
+		t.Fatalf("unexpected classification for 422 upstream_rejected: %v", upstream422)
 	}
-	if IsSelfApprovalError(policyErr) {
-		t.Fatal("permission_denied must not be classified as self_approval_not_allowed")
+	if got := FormatGitHubAPIError(upstream422); !strings.Contains(got, "422 upstream_rejected") {
+		t.Fatalf("FormatGitHubAPIError(422 upstream_rejected) = %q", got)
 	}
 
 	upgradeErr := parseRemoteAPIError(&http.Response{

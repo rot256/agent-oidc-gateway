@@ -205,8 +205,6 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, "merge_queue", "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):
 		return problem(http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request. Check its current state on GitHub.")
-	case errors.Is(err, ErrSelfApprovalNotAllowed):
-		return problem(http.StatusUnprocessableEntity, "self_approval_not_allowed", "GitHub does not allow approving a pull request authored by the gateway's GitHub account.")
 	case errors.Is(err, errLabelNotFound):
 		return problem(http.StatusBadRequest, "label_not_found", "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
@@ -240,7 +238,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		case http.StatusNotFound:
 			return problem(http.StatusNotFound, "not_found", "The GitHub target was not found.")
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			return problem(http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request. Check the target and supplied fields.")
+			return problem(upstream.StatusCode, "upstream_rejected", "GitHub rejected the request. Check the target and supplied fields.")
 		case http.StatusTooManyRequests:
 			return problem(http.StatusTooManyRequests, "rate_limited", "GitHub is rate limiting requests. Try again later.")
 		}

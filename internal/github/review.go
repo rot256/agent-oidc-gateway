@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,10 +10,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
-
-// ErrSelfApprovalNotAllowed indicates GitHub refused a pull request approval
-// because the gateway's GitHub account is the pull request author.
-var ErrSelfApprovalNotAllowed = errors.New("github: cannot approve own pull request")
 
 // PRReviewInput are the arguments for pr_review (github:pull-requests:write).
 type PRReviewInput struct {
@@ -80,10 +75,6 @@ func (s *Service) PRReview(ctx context.Context, in PRReviewInput) (*PRReviewResu
 		append(repositoryPath(auth.RepoID), "pulls", strconv.Itoa(in.Number), "reviews"),
 		nil, payload, &created)
 	if err != nil {
-		var apiErr *APIError
-		if in.Event == api.PRReviewEventApprove && errors.As(err, &apiErr) && isSelfApprovalAPIError(apiErr) {
-			return nil, ErrSelfApprovalNotAllowed
-		}
 		return nil, err
 	}
 	if created.ID <= 0 || strings.TrimSpace(created.State) == "" {
@@ -94,23 +85,4 @@ func (s *Service) PRReview(ctx context.Context, in PRReviewInput) (*PRReviewResu
 		State:   created.State,
 		HTMLURL: created.HTMLURL,
 	}, nil
-}
-
-func isSelfApprovalAPIError(apiErr *APIError) bool {
-	if apiErr == nil || apiErr.StatusCode != http.StatusUnprocessableEntity {
-		return false
-	}
-	matches := func(s string) bool {
-		lower := strings.ToLower(s)
-		return strings.Contains(lower, "approve your own pull request")
-	}
-	if matches(apiErr.Message) {
-		return true
-	}
-	for _, entry := range apiErr.Errors {
-		if matches(entry) {
-			return true
-		}
-	}
-	return false
 }
