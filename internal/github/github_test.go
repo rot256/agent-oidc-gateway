@@ -1764,3 +1764,160 @@ func TestGitHubResponsesRejectInvalidUTF8AndUnpairedSurrogates(t *testing.T) {
 		})
 	}
 }
+
+func TestOutgoingRequestDistinguishesUTF8FromInvalidJSON(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"number":7,"title":"Valid","state":"open","html_url":"https://github.com/acme/widgets/issues/7"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	svc, _ := newTestService(t, srv, nil, [2]string{"github:issues:write", "acme/widgets"})
+
+	t.Run("issue_create_invalid_utf8_body", func(t *testing.T) {
+		before := hits.Load()
+		_, err := svc.IssueCreate(context.Background(), IssueCreateInput{
+			Repo:  "acme/widgets",
+			Title: "Valid title",
+			Body:  "bad\xffbody",
+		})
+		if !errors.Is(err, ErrInvalidUTF8) {
+			t.Fatalf("IssueCreate(invalid UTF-8 body) = %v, want ErrInvalidUTF8", err)
+		}
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("IssueCreate(invalid UTF-8 body) = %v, want ErrInvalidInput", err)
+		}
+		if errors.Is(err, ErrInvalidJSON) {
+			t.Fatalf("IssueCreate(invalid UTF-8 body) unexpectedly matched ErrInvalidJSON: %v", err)
+		}
+		if hits.Load() != before {
+			t.Fatalf("expected 0 upstream requests, got %d", hits.Load()-before)
+		}
+	})
+
+	t.Run("issue_create_invalid_utf8_title", func(t *testing.T) {
+		before := hits.Load()
+		_, err := svc.IssueCreate(context.Background(), IssueCreateInput{
+			Repo:  "acme/widgets",
+			Title: "bad\xfftitle",
+			Body:  "ok",
+		})
+		if !errors.Is(err, ErrInvalidUTF8) {
+			t.Fatalf("IssueCreate(invalid UTF-8 title) = %v, want ErrInvalidUTF8", err)
+		}
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("IssueCreate(invalid UTF-8 title) = %v, want ErrInvalidInput", err)
+		}
+		if errors.Is(err, ErrInvalidJSON) {
+			t.Fatalf("IssueCreate(invalid UTF-8 title) unexpectedly matched ErrInvalidJSON: %v", err)
+		}
+		if hits.Load() != before {
+			t.Fatalf("expected 0 upstream requests, got %d", hits.Load()-before)
+		}
+	})
+
+	t.Run("issue_create_valid_utf8", func(t *testing.T) {
+		before := hits.Load()
+		out, err := svc.IssueCreate(context.Background(), IssueCreateInput{
+			Repo:  "acme/widgets",
+			Title: "Valid",
+			Body:  "hello — 世界",
+		})
+		if err != nil {
+			t.Fatalf("IssueCreate(valid UTF-8) = %v, want nil", err)
+		}
+		if out == nil || out.Number != 7 {
+			t.Fatalf("IssueCreate(valid UTF-8) = %+v, want issue #7", out)
+		}
+		if hits.Load() != before+1 {
+			t.Fatalf("expected 1 upstream request, got %d", hits.Load()-before)
+		}
+	})
+
+	auth := &credservice.AuthorizationResult{
+		SessionID: "sess-1",
+		GrantID:   "grant-1",
+		RepoID:    1001,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{name: "duplicate_keys_raw_message", body: json.RawMessage(`{"a":1,"a":2}`)},
+		{name: "duplicate_keys_jsontext_value", body: jsontext.Value(`{"a":1,"a":2}`)},
+		{name: "duplicate_keys_nested_map", body: map[string]any{"body": json.RawMessage(`{"a":1,"a":2}`)}},
+		{name: "truncated_raw_message", body: json.RawMessage(`{`)},
+	} {
+		t.Run("dojson_"+tc.name, func(t *testing.T) {
+			before := hits.Load()
+			_, err := svc.doJSON(context.Background(), auth, "issue_create", "acme", "widgets",
+				http.MethodPost, []string{"repositories", "1001", "issues"}, nil, tc.body, nil)
+			if !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("doJSON(%s) = %v, want ErrInvalidJSON", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("doJSON(%s) misclassified ASCII syntax error as ErrInvalidUTF8: %v", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("doJSON(%s) unexpectedly matched ErrInvalidInput: %v", tc.name, err)
+			}
+			if strings.Contains(err.Error(), "invalid UTF-8") {
+				t.Fatalf("doJSON(%s) emitted UTF-8 diagnostic for ASCII JSON syntax error: %v", tc.name, err)
+			}
+			var synErr *jsontext.SyntacticError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("doJSON(%s) = %v, want wrapped *jsontext.SyntacticError", tc.name, err)
+			}
+			if hits.Load() != before {
+				t.Fatalf("expected 0 upstream requests, got %d", hits.Load()-before)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		body any
+	}{
+		{name: "invalid_utf8_raw_message", body: json.RawMessage("\"bad\xff\"")},
+		{name: "invalid_utf8_jsontext_value", body: jsontext.Value("\"bad\xff\"")},
+		{name: "invalid_utf8_nested_raw_message", body: map[string]any{"body": json.RawMessage("\"bad\xff\"")}},
+	} {
+		t.Run("dojson_"+tc.name, func(t *testing.T) {
+			before := hits.Load()
+			_, err := svc.doJSON(context.Background(), auth, "issue_create", "acme", "widgets",
+				http.MethodPost, []string{"repositories", "1001", "issues"}, nil, tc.body, nil)
+			if !errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("doJSON(%s) = %v, want ErrInvalidUTF8", tc.name, err)
+			}
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("doJSON(%s) = %v, want ErrInvalidInput", tc.name, err)
+			}
+			if errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("doJSON(%s) unexpectedly matched ErrInvalidJSON: %v", tc.name, err)
+			}
+			if hits.Load() != before {
+				t.Fatalf("expected 0 upstream requests, got %d", hits.Load()-before)
+			}
+		})
+	}
+
+	t.Run("dojson_unmarshalable_type", func(t *testing.T) {
+		before := hits.Load()
+		_, err := svc.doJSON(context.Background(), auth, "issue_create", "acme", "widgets",
+			http.MethodPost, []string{"repositories", "1001", "issues"}, nil, make(chan int), nil)
+		if !errors.Is(err, ErrInvalidJSON) {
+			t.Fatalf("doJSON(chan) = %v, want ErrInvalidJSON", err)
+		}
+		if errors.Is(err, ErrInvalidUTF8) {
+			t.Fatalf("doJSON(chan) unexpectedly matched ErrInvalidUTF8: %v", err)
+		}
+		if hits.Load() != before {
+			t.Fatalf("expected 0 upstream requests, got %d", hits.Load()-before)
+		}
+	})
+}

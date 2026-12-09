@@ -3,15 +3,17 @@ package github
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -42,6 +44,10 @@ const (
 var (
 	// ErrInvalidInput indicates a malformed tool argument (repo, branch, number, SHA, etc.).
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrInvalidUTF8 indicates an outgoing GitHub API request contains invalid UTF-8 bytes.
+	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
+	// ErrInvalidJSON indicates an outgoing GitHub API request could not be encoded as valid JSON.
+	ErrInvalidJSON = errors.New("request contains invalid JSON")
 	// ErrPolicyDenied indicates a request violates gateway GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
@@ -417,13 +423,9 @@ func (s *Service) doAPI(
 
 	var bodyReader io.Reader
 	if reqBody != nil {
-		b, err := strictjson.Marshal(reqBody)
+		b, err := marshalRequestBody(reqBody)
 		if err != nil {
-			var synErr *jsontext.SyntacticError
-			if errors.As(err, &synErr) {
-				return 0, fmt.Errorf("%w: request contains invalid UTF-8: %w", ErrInvalidInput, err)
-			}
-			return 0, fmt.Errorf("marshal request: %w", err)
+			return 0, err
 		}
 		bodyReader = bytes.NewReader(b)
 	}
@@ -754,4 +756,77 @@ func checkProviderDispatch(ctx context.Context, auth *credservice.AuthorizationR
 		return credservice.CheckAgentOperation(ctx, auth, companion)
 	}
 	return credservice.CheckAgentOperation(ctx, auth)
+}
+
+func validateRequestUTF8(in any) error {
+	if in == nil {
+		return nil
+	}
+	return validateUTF8Value(reflect.ValueOf(in))
+}
+
+func validateUTF8Value(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
+	if v.CanInterface() {
+		if raw, ok := v.Interface().(json.RawMessage); ok {
+			if !utf8.Valid(raw) {
+				return ErrInvalidUTF8
+			}
+			return nil
+		}
+	}
+	switch v.Kind() {
+	case reflect.String:
+		if !utf8.ValidString(v.String()) {
+			return ErrInvalidUTF8
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return validateUTF8Value(v.Elem())
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range v.NumField() {
+			f := t.Field(i)
+			if (!f.IsExported() && !f.Anonymous) || f.Tag.Get("json") == "-" {
+				continue
+			}
+			if err := validateUTF8Value(v.Field(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return nil
+		}
+		for i := range v.Len() {
+			if err := validateUTF8Value(v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if err := validateUTF8Value(iter.Key()); err != nil {
+				return err
+			}
+			if err := validateUTF8Value(iter.Value()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func marshalRequestBody(in any) ([]byte, error) {
+	if err := validateRequestUTF8(in); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	b, err := strictjson.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+	}
+	return b, nil
 }
