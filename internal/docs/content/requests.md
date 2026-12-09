@@ -7,14 +7,36 @@ Start with `gw caps` to inspect this gateway's permission catalog,
 gw caps
 ```
 
-Request one or more `permission[=target]` pairs with `gw request`:
+Add one or more `permission[=target]` pairs with `gw add`:
 
 ```sh
-gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
-gw request 'github:contents:write=OWNER/REPO@agent/<your-name>/*' github:pull-requests:write=OWNER/REPO --reason "push fix and open PR" --wait
-gw request 'github:contents:write=OWNER/REPO@tag:v* update' --reason "move release tag" --wait
-gw request aws:assume=readonly --wait
-gw request token:raw=deploy-key --max-redemptions 2 --wait
+gw add github:read=OWNER/REPO --lifetime 30m --refresh=false
+gw add 'github:contents:write=OWNER/REPO@agent/<your-name>/*' github:pull-requests:write=OWNER/REPO sign:commit
+gw add 'github:contents:write=OWNER/REPO@tag:v* update'
+gw add aws:assume=readonly
+gw add token:raw=deploy-key --max-redemptions 2
+```
+
+Each identity has at most one pending request at a time. Calling `gw add`
+creates a pending request when none is pending, or appends new pairs to the
+current pending request and prints the same approval link. An open approval page
+must refresh before approving when new pairs are added. Pairs matching an
+`approval_free` rule are granted immediately (exit 0); pairs needing human
+approval return the approval link and exit 10. Once the pending request is
+decided (approved, declined, expired, or cleared), the next `gw add` starts a
+new request with a new link.
+
+Wait for the pending request with `gw wait`, cancel it without touching active
+grants with `gw clear`, check grants and requests with `gw status`, and release
+active grants with `gw rm`:
+
+```sh
+gw wait
+gw clear
+gw status
+gw rm github:read=OWNER/REPO
+gw rm --grant <grant_id>
+gw rm --all
 ```
 
 `github:read=OWNER/REPO` is a shorthand that expands to all four GitHub read
@@ -30,66 +52,57 @@ approval page shows the explicit pattern, flags patterns that can reach the
 default branch, names the owning agent for another agent's `agent/<other>/...`
 branch, and flags `delete`/`update` options.
 
-Check live grants and pending or recent requests with `gw status`, and release
-grants or cancel pending requests with `gw release`:
-
-```sh
-gw status
-gw status <request_id> --wait
-gw release github:read=OWNER/REPO
-gw release --grant <grant_id>
-gw release --all
-```
-
 While the gateway is locked, every `gw` command that contacts it fails with
 "the gateway is locked; an operator must unlock it before agents can use it".
 
-Use the exact GitHub owner and repository spelling. A request can set
+Use the exact GitHub owner and repository spelling. `gw add` accepts
 `--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`
 up to 365 days), `--refresh[=bool]` (finite grants refresh on admitted use
 unless set to `false`), `--source-ip <ip|auto>` (AWS source IP binding;
 defaults to `auto` via `checkip.amazonaws.com` for bound templates, which is
-the default unless an operator sets `source_ip_from_agent: false`),
-`--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)),
-and `--reason <text>` (at most 500 UTF-8 bytes for human review; never include
-credentials). For per-pair options in one batch, pass `--json <file|->`.
+the default unless an operator sets `source_ip_from_agent: false`), and
+`--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)). For per-pair
+options in one batch, pass `--json <file|->`.
 
-Submit at most 128 pairs per batch. Each identity can hold up to 512 live
-grants, 64 pending requests, and four submissions in progress (you can still
-request pairs you already hold at the live grant limit). Batches are atomic: if
-any pair is rejected, nothing is created and the error identifies rejected
-pairs by zero-based index with usage and a suggestion. Accepted pairs report
-`held` (an existing single grant already satisfies all requested terms without
-refreshing it), `new`, or `extension` (adds a grant with the new terms alongside
-the older grant).
+Submit at most 128 pairs per request. Each identity can hold up to 512 live
+grants and four submissions in progress (you can still request pairs you already
+hold at the live grant limit). Additions are atomic: if any pair is rejected,
+nothing is changed and the error identifies rejected pairs by zero-based index
+with usage and a suggestion. Accepted pairs report `held` (an existing single
+grant already satisfies all requested terms without refreshing it), `new`, or
+`extension` (adds a grant with the new terms alongside the older grant).
 
-Releasing by pair cancels any whole pending request containing that pair (use
+`gw wait` blocks until the pending request is decided and exits 0 when approved,
+11 when declined, 12 when expired, and 1 when canceled, when no request is
+pending, or on operational error. `gw clear` cancels the pending request while
+leaving active grants untouched. `gw rm <pair>...` releases matching grants (use
 `--source-ip` to narrow an AWS pair release to one IP binding) while leaving
-broader grants intact. Releasing by `--grant` removes only the named grant IDs
-without canceling pending requests. `gw release --all` releases all active
-grants and cancels all pending requests without revoking the workspace client
-certificate. For token forwarding targets, pass `NAME@https://HOST` unless the
-origin selects a single configured secret.
+broader grants intact. `gw rm --grant <id>` removes only the named grant IDs.
+`gw rm --all` releases all active grants and cancels any pending request without
+revoking the workspace client certificate. For token forwarding targets, pass
+`NAME@https://HOST` unless the origin selects a single configured secret.
 
 ## HTTP API
 
 `POST /gw/v1/requests` accepts a JSON batch:
 
 ```json
-{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false},"reason":"optional"}
+{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false}}
 ```
 
 GitHub pair results include `repo_full_name` and verified `repo_id` alongside
 the normalized target. Automatic grants appear immediately in `live_grants`
-from `GET /gw/v1/capabilities` without creating a request record; batches
-needing human review return `status: "pending"`, an 8-character lowercase
-base32 `request_id` (`[a-z2-7]`), and `approval_url`.
+from `GET /gw/v1/capabilities` without creating a request record. Pairs needing
+human review create a pending request—or append atomically to the identity's
+existing pending request, changing its approval terms digest while keeping the
+same 8-character lowercase base32 `request_id` (`[a-z2-7]`) and `approval_url`.
 
-`GET /gw/v1/requests` lists pending and recent terminal requests newest first
-(pass `limit` 1–100 and `cursor` from `next_cursor`).
+`GET /gw/v1/requests` lists the pending request and recent terminal requests
+newest first (pass `limit` 1–100 and `cursor` from `next_cursor`).
 `GET /gw/v1/requests/{id}?wait=60` long-polls up to 60 seconds for a pending
-request to change (at most two concurrent waits per identity). Terminal records
-report a machine-readable `terminal_reason` separate from `reason`.
+request to change (at most two concurrent waits per identity).
+`DELETE /gw/v1/requests` cancels the identity's pending request without touching
+active grants and returns `{"canceled_request_ids":[...]}`.
 
 `POST /gw/v1/release` accepts exactly one selector form:
 

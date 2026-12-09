@@ -31,6 +31,8 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"gw wire",
 		"gw sign",
 		"gw whoami",
+		"gw request",
+		"gw release",
 		"mcp",
 		"```yaml",
 		"credential_groups:",

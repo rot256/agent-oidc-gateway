@@ -5,7 +5,8 @@ Request an `aws:assume` grant (naming a template from `gw caps`, or
 with `gw aws` or `gw run`:
 
 ```sh
-gw request aws:assume=read@arn:aws:s3:::example-bucket/object --wait
+gw add aws:assume=read@arn:aws:s3:::example-bucket/object
+gw wait
 gw aws sts get-caller-identity --region us-east-1
 ```
 
@@ -31,7 +32,7 @@ Run `gw caps` for the full list of configured `aws_templates` and `live_grants`.
 
 By default, AWS templates bind vended credentials to an agent-reported source IP
 unless the operator explicitly disables it (`source_ip_from_agent=false` in
-`gw caps`). When `--source-ip` is omitted on `gw request` for a bound template,
+`gw caps`). When `--source-ip` is omitted on `gw add` for a bound template,
 `gw` automatically looks up the public IPv4 address seen by
 `checkip.amazonaws.com` (the same as `--source-ip auto`), honoring `HTTPS_PROXY`
 (`http://` or `https://`), `NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a
@@ -39,12 +40,13 @@ public IPv4 response. Pass `--source-ip <ip>` to override when AWS traffic takes
 a different route, uses IPv6, or cannot reach `checkip.amazonaws.com`:
 
 ```sh
-gw request aws:assume=readonly --wait
-gw request aws:assume=readonly --source-ip 203.0.113.10 --wait
+gw add aws:assume=readonly
+gw add aws:assume=readonly --source-ip 203.0.113.10
+gw wait
 ```
 
 The HTTP API (`POST /gw/v1/requests`, `POST /gw/v1/aws/credentials`, and
-`gw request --json`) does not perform an automatic lookup and rejects requests
+`gw add --json`) does not perform an automatic lookup and rejects requests
 to a bound template without `source_ip` using error code `source_ip_required`.
 
 `gw run PROG [ARGS...]` always strips ambient AWS credentials and overrides

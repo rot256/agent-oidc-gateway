@@ -150,8 +150,8 @@ Repo names fold case (`acme/widgets`), while branch and tag patterns are case-se
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`.
 
-- Templates that omit `source_ip_from_agent` are agent-IP-bound. Configure `source_ips` as an operator ceiling if you want automatic (`access: none`) approval, require human approval, or set `source_ip_from_agent: false`.
-- Agents running `gw request` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
+- Templates that omit `source_ip_from_agent` become agent-IP-bound. Configure `source_ips` as an operator ceiling if you want automatic (`access: none`) approval, require human approval, or set `source_ip_from_agent: false`.
+- Agents running `gw add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly. `gw` versions before this release do not look the address up themselves: with them, agents must pass `--source-ip auto` or `--source-ip <ip>` for bound templates, or upgrade `gw`.
 - Templates whose `session_policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source_ip_from_agent: false`.
 
 Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`) and directly above `agent_identity.ca_cert`. Put the marker directly above `ca_cert`, never above `agent_identity:` or any non-bootstrap section: SOPS applies a matching comment to everything beneath that key.

@@ -6,7 +6,8 @@ added to the tool's existing Go root trust through `SSL_CERT_FILE`. Go
 subprocesses inherit that setting.
 
 ```sh
-gw request hcloud:read=PROJECT hetzner:storage:read=PROJECT --wait
+gw add hcloud:read=PROJECT hetzner:storage:read=PROJECT
+gw wait
 gw hcloud server list
 gw hcloud storage-box list
 ```

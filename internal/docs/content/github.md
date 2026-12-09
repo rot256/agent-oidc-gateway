@@ -4,7 +4,8 @@ Use `gw gh` to run pull request, issue, repository, and workflow commands
 through the gateway without exposing a GitHub token in the workspace:
 
 ```sh
-gw request github:read=OWNER/REPO --wait
+gw add github:read=OWNER/REPO
+gw wait
 gw gh pr list -R OWNER/REPO
 gw gh pr view 42 -R OWNER/REPO
 gw gh run view 123456789 --log-failed -R OWNER/REPO

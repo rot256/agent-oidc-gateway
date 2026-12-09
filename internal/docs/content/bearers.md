@@ -4,17 +4,20 @@ Use `gw run` (or `gw hcloud`) to pass short-lived forwarding, Cloudflare, and
 Hetzner project bearers to programs without writing tokens to disk:
 
 ```sh
-gw request token:use=example@https://api.example.com --wait
+gw add token:use=example@https://api.example.com
+gw wait
 EXAMPLE_TOKEN=gwref:token/example@https://api.example.com \
   GW_CA_FILE=/etc/gateway/ca.crt \
   gw run my-client
 
-gw request cloudflare:dns-edit=zone.example --wait
+gw add cloudflare:dns-edit=zone.example
+gw wait
 CF_API_TOKEN=gwref:cloudflare/dns-edit@zone.example \
   GW_CA_FILE=/etc/gateway/ca.crt \
   gw run my-cf-tool
 
-gw request hcloud:read=staging --wait
+gw add hcloud:read=staging
+gw wait
 GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/gateway/ca.crt gw run terraform plan
 ```
 

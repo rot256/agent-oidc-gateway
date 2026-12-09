@@ -7,7 +7,8 @@ Use `gw git <args>` for Git operations on gateway-managed GitHub repositories
 submodules):
 
 ```sh
-gw request github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit --wait
+gw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
+gw wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b agent/<your-name>/change
 gw git -C REPO commit -S -m "fix: handle empty response"
@@ -75,7 +76,8 @@ See [Git and commit signing](/gw/v1/docs/git) (`gw docs git`) for commit signing
 Run remote exec commands on configured SSH boxes through the gateway:
 
 ```sh
-gw request ssh:<box>:<account>:exec --wait
+gw add ssh:<box>:<account>:exec
+gw wait
 gw ssh <box>+<account>@<host> <command> [arg ...]
 gw ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
 ```
@@ -130,5 +132,5 @@ exchange and a pinned host key:
   SFTP, shells, PTYs, and port forwarding are refused.
 
 An enrolled identity with no grants can authenticate over SSH; grants are
-checked at exec admission, and a missing grant writes the required `gw request`
+checked at exec admission, and a missing grant writes the required `gw add`
 command to stderr and exits nonzero.

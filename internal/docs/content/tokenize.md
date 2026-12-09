@@ -39,8 +39,8 @@ Stored secrets live only in gateway memory:
 - Their lifetime is capped by the workspace identity's certificate and
   enrollment expiry.
 - They are lost when the gateway restarts, locks, or an owner ends the
-  identity's active access. `gw release --all` releases grants and pending
-  requests without deleting stored secrets.
+  identity's active access. `gw rm --all` releases grants and any pending
+  request without deleting stored secrets.
 - Delete individual secrets (by `gwref:own/<id>` or bare `<id>`) or all stored
   secrets for this identity when done:
 

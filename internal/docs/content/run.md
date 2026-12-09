@@ -56,7 +56,8 @@ Set an environment variable to a whole forwarding reference and run the
 program that needs it:
 
 ```sh
-gw request token:use=example@https://api.example.com --wait
+gw add token:use=example@https://api.example.com
+gw wait
 EXAMPLE_TOKEN=gwref:token/example@https://api.example.com gw run my-client
 GW_TOKEN=gwref:token/example@https://api.example.com gw run sh -c 'my-client --token "$GW_TOKEN" --url "$GW_TOKEN_GW_URL"'
 ```

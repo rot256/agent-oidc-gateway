@@ -15,7 +15,8 @@ budget, and pass `gwref:raw/<secret>` (or `gwref:raw/<secret>#<grant_id>`) to
 
 ```sh
 gw caps
-gw request token:raw=deploy-key --max-redemptions 2 --wait
+gw add token:raw=deploy-key --max-redemptions 2
+gw wait
 DEPLOY_KEY=gwref:raw/deploy-key gw run ./deploy
 ```
 

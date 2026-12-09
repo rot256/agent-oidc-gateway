@@ -133,7 +133,7 @@ two fields:
   globally routable public unicast IPv4 or IPv6 address in `source_ip` (no CIDR
   ranges; non-public ranges are rejected). The HTTP API stays explicit and
   rejects requests to a bound template without `source_ip` with error code
-  `source_ip_required`. When an agent uses `gw request` without `--source-ip`,
+  `source_ip_required`. When an agent uses `gw add` without `--source-ip`,
   the CLI automatically queries `checkip.amazonaws.com` (honoring `HTTPS_PROXY`,
   `NO_PROXY`, and `GW_PROXY_CA_FILE`), and `--source-ip <ip>` overrides it.
   When `source_ips` is also configured on the template, `source_ips` acts as a
