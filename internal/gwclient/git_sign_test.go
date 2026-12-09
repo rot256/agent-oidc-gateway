@@ -963,7 +963,9 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	gw.liveGrants = []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
 	gw.mu.Unlock()
 
-	// 2. Explicit alternate signing key -> ErrSigningKeyMismatch (not stale cache).
+	// 2. Explicit alternate signing key -> ErrSigningKeyMismatch (not stale cache),
+	//    explaining that user.signingKey overrides the gateway key and how to remove it
+	//    (never telling a gw git user to "retry under gw git").
 	kFile, dFile = writePair("alt-key", altKey, testUnsignedCommitPayload("Signer One", "one@example.com"))
 	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", kFile, "-U", dFile}, SignHelperOptions{
 		Cwd:     workDir,
@@ -973,6 +975,14 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 	})
 	if !errors.Is(err, ErrSigningKeyMismatch) || errors.Is(err, ErrSigningCacheStale) {
 		t.Fatalf("alt key err = %v, want ErrSigningKeyMismatch (not ErrSigningCacheStale)", err)
+	}
+	if strings.Contains(err.Error(), "retry under gw git") {
+		t.Fatalf("SigningKeyMismatchError must not say 'retry under gw git': %q", err.Error())
+	}
+	for _, want := range []string{"user.signingKey", "overrides the gateway key", "-c user.signingKey"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("SigningKeyMismatchError %q missing %q", err.Error(), want)
+		}
 	}
 
 	// 3. Identity mismatches (author, committer, or both) -> typed
@@ -1014,10 +1024,13 @@ func TestRunSignHelperMissingGrantStaleCacheAndIdentityMismatch(t *testing.T) {
 				t.Fatalf("identErr = %+v, want Signer One <one@example.com>", identErr)
 			}
 			for _, want := range []string{
-				"Signer One <one@example.com>",
+				"both author and committer must be Signer One <one@example.com>",
 				`git config user.name "Signer One"`,
 				`git config user.email "one@example.com"`,
 				"-c user.name=",
+				"--author",
+				"--reset-author",
+				"cherry-picking/rebasing",
 				"--no-gpg-sign",
 			} {
 				if !strings.Contains(err.Error(), want) {

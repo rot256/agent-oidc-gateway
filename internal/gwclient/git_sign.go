@@ -160,7 +160,7 @@ func (e *SigningCacheStaleError) hasRemediationHint() bool { return true }
 type SigningKeyMismatchError struct{}
 
 func (e *SigningKeyMismatchError) Error() string {
-	return "requested signing key does not match gateway signing key; retry under gw git or ask the gateway operator about signing key rotation"
+	return "requested user.signingKey does not match gateway signing key (your user.signingKey overrides the gateway key); remove any -c user.signingKey or GIT_CONFIG_COUNT override (or unset user.signingKey in git config)"
 }
 
 func (e *SigningKeyMismatchError) Unwrap() error            { return ErrSigningKeyMismatch }
@@ -177,7 +177,7 @@ func (e *CommitIdentityMismatchError) Error() string {
 	name := SanitizeDisplayText(e.WantName)
 	email := SanitizeDisplayText(e.WantEmail)
 	return fmt.Sprintf(
-		"commit author/committer does not match gateway commit identity (%s <%s>); set git config user.name %q and git config user.email %q (or pass -c user.name=... -c user.email=...), or commit without signing with --no-gpg-sign",
+		"commit author/committer does not match gateway commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign",
 		name, email, name, email,
 	)
 }

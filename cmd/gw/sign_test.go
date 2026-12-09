@@ -1206,12 +1206,17 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "a.txt")
 
 	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "-c", "user.signingKey=key::"+altPub, "commit", "-m", "alt key")
-	if code == 0 || !strings.Contains(string(errOut), "does not match gateway signing key") {
+	if code == 0 || !strings.Contains(string(errOut), "does not match gateway signing key") ||
+		!strings.Contains(string(errOut), "overrides the gateway key") ||
+		strings.Contains(string(errOut), "retry under gw git") {
 		t.Fatalf("alternate key: code=%d err=%q", code, errOut)
 	}
 
 	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--author=Wrong Author <wrong@example.com>", "-m", "wrong author flag")
-	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") || !strings.Contains(string(errOut), `git config user.name "Gateway Signer"`) {
+	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") ||
+		!strings.Contains(string(errOut), `git config user.name "Gateway Signer"`) ||
+		!strings.Contains(string(errOut), "--reset-author") ||
+		!strings.Contains(string(errOut), "--no-gpg-sign") {
 		t.Fatalf("wrong --author: code=%d err=%q", code, errOut)
 	}
 
