@@ -403,7 +403,7 @@ func TestSafeSinglePathSegmentAndURLConstruction(t *testing.T) {
 	}
 }
 
-func TestGetRequestStatusRejectsUnsafePathSegments(t *testing.T) {
+func TestGetRequestStatusRejectsOldAndMalformedIDs(t *testing.T) {
 	called := false
 	s := &GatewaySession{
 		HTTPClient: &http.Client{
@@ -418,13 +418,17 @@ func TestGetRequestStatusRejectsUnsafePathSegments(t *testing.T) {
 	}
 	badIDs := []string{
 		"",
-		".",
-		"..",
+		strings.Repeat("a", 64),
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ABCDEFGH",
+		"abc0defg",
+		"abc1defg",
+		"abc8defg",
+		"abc9defg",
+		"abcdefg",
+		"abcdefghi",
 		"../capabilities",
 		"ab23/456",
-		`ab23\456`,
-		"bad\x00id",
-		"bad\nid",
 	}
 	for _, id := range badIDs {
 		_, err := s.GetRequestStatus(context.Background(), id, 0)
@@ -438,82 +442,7 @@ func TestGetRequestStatusRejectsUnsafePathSegments(t *testing.T) {
 		}
 	}
 	if called {
-		t.Fatal("unsafe request ID triggered an HTTP request")
-	}
-}
-
-func TestGetRequestStatusAcceptsLegacy64HexID(t *testing.T) {
-	const legacyID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	baseNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	gw := startTestGateway(t, baseNow)
-
-	var mu sync.Mutex
-	var seenPaths []string
-	origHandler := gw.server.Handler
-	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == RouteRequests+"/"+legacyID {
-			if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
-				w.WriteHeader(apiErr.Status)
-				return
-			}
-			mu.Lock()
-			seenPaths = append(seenPaths, r.URL.Path)
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(RequestView{
-				RequestID: legacyID,
-				Status:    RequestStateApproved,
-				CreatedAt: baseNow,
-				ExpiresAt: baseNow.Add(15 * time.Minute),
-			})
-			return
-		}
-		origHandler.ServeHTTP(w, r)
-	})
-
-	workDir := t.TempDir()
-	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{
-		Cwd:    workDir,
-		Slug:   "legacy-id",
-		Getenv: gw.env(gwDir),
-		Now:    gw.Now,
-	}); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
-		Cwd:    workDir,
-		Mode:   CallModeControl,
-		Getenv: gw.envNoToken(gwDir),
-		Now:    gw.Now,
-	})
-	if err != nil {
-		t.Fatalf("OpenGatewaySession: %v", err)
-	}
-	defer sess.Close()
-
-	got, err := sess.GetRequestStatus(context.Background(), legacyID, 0)
-	if err != nil {
-		t.Fatalf("GetRequestStatus(%q): %v", legacyID, err)
-	}
-	if got.RequestID != legacyID || got.Status != RequestStateApproved {
-		t.Fatalf("GetRequestStatus = %+v, want approved %s", got, legacyID)
-	}
-
-	waited, err := sess.WaitRequestStatus(context.Background(), legacyID, 1)
-	if err != nil {
-		t.Fatalf("WaitRequestStatus(%q): %v", legacyID, err)
-	}
-	if waited.RequestID != legacyID || waited.Status != RequestStateApproved {
-		t.Fatalf("WaitRequestStatus = %+v, want approved %s", waited, legacyID)
-	}
-
-	wantPath := RouteRequests + "/" + legacyID
-	mu.Lock()
-	paths := append([]string(nil), seenPaths...)
-	mu.Unlock()
-	if len(paths) != 2 || paths[0] != wantPath || paths[1] != wantPath {
-		t.Fatalf("seen paths = %v, want two requests to %q", paths, wantPath)
+		t.Fatal("invalid request ID triggered an HTTP request")
 	}
 }
 
