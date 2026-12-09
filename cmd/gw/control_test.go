@@ -168,7 +168,10 @@ func TestParsePositionalPairs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := parsePositionalPairs(tc.in)
+			got, err := parsePositionalPairs(tc.in)
+			if err != nil {
+				t.Fatalf("parsePositionalPairs(%v) unexpected error: %v", tc.in, err)
+			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("parsePositionalPairs(%v) = %+v, want %+v", tc.in, got, tc.want)
 			}
@@ -1975,4 +1978,53 @@ func extractField(t *testing.T, text, prefix string) string {
 	}
 	t.Fatalf("prefix %q not found in:\n%s", prefix, text)
 	return ""
+}
+
+func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
+	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := t.TempDir()
+	code, _, stderr := cg.execCLI(t, t.Context(), workDir, true, "", "init")
+	if code != exitOK {
+		t.Fatalf("gw init: code=%d stderr=%q", code, stderr)
+	}
+
+	// Grant a branch name that legitimately contains U+FFFD.
+	fffdTarget := "example/auto-repo@work-\ufffd"
+	badTarget := "example/auto-repo@work-\xff"
+	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+fffdTarget)
+	if code != exitOK {
+		t.Fatalf("gw request(U+FFFD): code=%d stderr=%q", code, stderr)
+	}
+
+	// Request with raw 0xff must be rejected locally before hitting the gateway.
+	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+badTarget)
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
+		t.Fatalf("gw request(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
+	}
+
+	// Release with raw 0xff must be rejected locally and leave the U+FFFD grant intact.
+	code, stdout, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "release", "github:contents:write="+badTarget)
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
+		t.Fatalf("gw release(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
+	}
+
+	// Verify the U+FFFD grant is still live.
+	code, stdout, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "caps", "--json")
+	if code != exitOK {
+		t.Fatalf("gw caps --json: code=%d stderr=%q", code, stderr)
+	}
+	var caps gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(stdout), &caps); err != nil {
+		t.Fatalf("unmarshal caps: %v", err)
+	}
+	if len(caps.LiveGrants) != 1 || caps.LiveGrants[0].Target != fffdTarget {
+		t.Fatalf("expected U+FFFD grant to remain live, got %+v", caps.LiveGrants)
+	}
+
+	// Direct parsePositionalPairs returns typed gwclient.ErrInvalidUTF8.
+	if _, err := parsePositionalPairs([]string{"github:contents:write=" + badTarget}); !errors.Is(err, gwclient.ErrInvalidUTF8) {
+		t.Fatalf("parsePositionalPairs(0xff) = %v, want gwclient.ErrInvalidUTF8", err)
+	}
 }

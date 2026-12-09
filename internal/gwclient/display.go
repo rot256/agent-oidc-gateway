@@ -96,6 +96,12 @@ func FormatClientError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "request timed out"
 	}
+	if errors.Is(err, ErrInvalidUTF8) {
+		return ErrInvalidUTF8.Error()
+	}
+	if errors.Is(err, ErrInvalidResponse) {
+		return ErrInvalidResponse.Error()
+	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
 		return SanitizeDisplayText(apiErr.Error())

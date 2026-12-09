@@ -8,11 +8,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -553,14 +554,8 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 
 func decodeGenerationRecord(data []byte) (GenerationRecord, error) {
 	var rec GenerationRecord
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rec); err != nil {
+	if err := strictjson.Unmarshal(data, &rec, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return GenerationRecord{}, fmt.Errorf("decode generation record: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return GenerationRecord{}, errors.New("decode generation record: unexpected trailing data")
 	}
 	return rec, nil
 }
@@ -724,7 +719,7 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 		return nil, fmt.Errorf("write generation key: %w", err)
 	}
 
-	recJSON, err := json.MarshalIndent(rec, "", "  ")
+	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, fmt.Errorf("marshal generation record: %w", err)
 	}
@@ -816,7 +811,7 @@ func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.Pr
 	}
 	defer syscall.Close(genFD)
 
-	recJSON, err := json.MarshalIndent(rec, "", "  ")
+	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, fmt.Errorf("marshal generation record: %w", err)
 	}

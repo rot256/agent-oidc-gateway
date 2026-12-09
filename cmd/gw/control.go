@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -15,9 +15,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const maxRequestJSONFileBytes = 256 << 10
@@ -140,19 +142,22 @@ func parseInterspersedFlags(args []string, specs []flagSpec) (parsedFlags, strin
 // permissions without targets (such as sign:commit or ssh:box:account) and
 // targets containing '=' (such as hcloud:write=staging[env=dev]) map 1-to-1 to
 // batch indices without heuristics.
-func parsePositionalPairs(pos []string) []gwclient.PairInput {
+func parsePositionalPairs(pos []string) ([]gwclient.PairInput, error) {
 	if len(pos) == 0 {
-		return nil
+		return nil, nil
 	}
 	pairs := make([]gwclient.PairInput, len(pos))
 	for i, tok := range pos {
+		if !utf8.ValidString(tok) {
+			return nil, fmt.Errorf("%w: argument %d", gwclient.ErrInvalidUTF8, i+1)
+		}
 		perm, target, _ := strings.Cut(tok, "=")
 		pairs[i] = gwclient.PairInput{
 			Permission: perm,
 			Target:     target,
 		}
 	}
-	return pairs
+	return pairs, nil
 }
 
 func printRequestUsage(w io.Writer) {
@@ -364,8 +369,17 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 			sourceIP = ""
 		}
 
-		pairs := parsePositionalPairs(pf.positional)
+		pairs, err := parsePositionalPairs(pf.positional)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw request: %s\n", gwclient.FormatClientError(err))
+			return exitUsage
+		}
 		lifetime := pf.strings["lifetime"]
+		reason := pf.strings["reason"]
+		if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) || !utf8.ValidString(reason) {
+			fmt.Fprintf(opts.stderr, "gw request: %s\n", gwclient.ErrInvalidUTF8.Error())
+			return exitUsage
+		}
 		for i := range pairs {
 			pairs[i].Lifetime = lifetime
 			pairs[i].Refresh = refreshPtr
@@ -374,7 +388,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 		}
 		subInput = gwclient.RequestSubmissionInput{
 			Pairs:  pairs,
-			Reason: pf.strings["reason"],
+			Reason: reason,
 		}
 	}
 
@@ -554,7 +568,7 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 	// so unknown fields, case-mismatched fields, duplicate object keys, and
 	// trailing tokens are rejected rather than collapsed.
 	var in gwclient.RequestSubmissionInput
-	if err := jsonv2.Unmarshal(trimmed, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := strictjson.Unmarshal(trimmed, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
 		fmt.Fprintln(opts.stderr, "gw request: invalid --json request object")
 		return nil, exitUsage
 	}
@@ -705,6 +719,10 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 			fmt.Fprintln(opts.stderr, "gw release: --grant requires a non-empty grant ID; run \"gw release --help\" for usage")
 			return exitUsage
 		}
+		if !utf8.ValidString(gid) {
+			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.ErrInvalidUTF8.Error())
+			return exitUsage
+		}
 	}
 	if pf.stringSet["source-ip"] {
 		if !hasPos {
@@ -713,6 +731,10 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 		}
 		if pf.strings["source-ip"] == "" {
 			fmt.Fprintln(opts.stderr, "gw release: --source-ip requires a non-empty value; run \"gw release --help\" for usage")
+			return exitUsage
+		}
+		if !utf8.ValidString(pf.strings["source-ip"]) {
+			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.ErrInvalidUTF8.Error())
 			return exitUsage
 		}
 	}
@@ -724,7 +746,11 @@ func runRelease(ctx context.Context, args []string, opts cliOptions) int {
 	case len(grantIDs) > 0:
 		relIn.GrantIDs = grantIDs
 	default:
-		parsed := parsePositionalPairs(pf.positional)
+		parsed, err := parsePositionalPairs(pf.positional)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.FormatClientError(err))
+			return exitUsage
+		}
 		sourceIP := pf.strings["source-ip"]
 		relPairs := make([]gwclient.ReleasePair, len(parsed))
 		for i, p := range parsed {
@@ -790,7 +816,7 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 	sanitized := gwclient.SanitizeCapabilities(caps)
 
 	if pf.bools["json"] {
-		encoded, err := json.MarshalIndent(sanitized, "", "  ")
+		encoded, err := strictjson.Marshal(sanitized, jsontext.WithIndent("  "))
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "gw caps: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitError

@@ -3,11 +3,12 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const (
@@ -83,7 +84,7 @@ func marshalCapabilitiesCache(services EnabledServices) ([]byte, error) {
 		Version:  capabilitiesCacheSchemaVersion,
 		Services: services,
 	}
-	raw, err := json.Marshal(rec)
+	raw, err := strictjson.Marshal(rec)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +248,7 @@ func LoadCachedServices(ctx context.Context, cwd string, getenv GetenvFunc) (Ena
 		return EnabledServices{}, false
 	}
 	var rec strictCapabilitiesCacheRecord
-	if err := jsonv2.Unmarshal(trimmed, &rec, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := strictjson.Unmarshal(trimmed, &rec, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return EnabledServices{}, false
 	}
 	if rec.Version == nil || *rec.Version != capabilitiesCacheSchemaVersion || rec.Services == nil ||

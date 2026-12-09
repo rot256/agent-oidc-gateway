@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const (
@@ -123,7 +123,7 @@ type AWSCredentialProcess struct {
 // MarshalWireJSON encodes AWSCredentialProcess with plaintext credentials for
 // the AWS CLI credential_process stdout protocol. Standard json.Marshal redacts them.
 func (c AWSCredentialProcess) MarshalWireJSON() ([]byte, error) {
-	return json.Marshal(struct {
+	return strictjson.Marshal(struct {
 		Version         int       `json:"Version"`
 		AccessKeyID     string    `json:"AccessKeyId"`
 		SecretAccessKey string    `json:"SecretAccessKey"`

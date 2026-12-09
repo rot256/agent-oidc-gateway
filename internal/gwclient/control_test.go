@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1225,5 +1226,79 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	}
 	if len(relAll.ReleasedGrantIDs) != 3 || len(relAll.Remaining) != 0 {
 		t.Fatalf("expected 3 grants released (auto-repo, ip-role, approved test-repo), got %+v", relAll)
+	}
+}
+
+func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
+	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	rt := startRealAPITestServer(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Getenv: rt.env(gwDir),
+		Now:    rt.Now,
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:    workDir,
+		Mode:   CallModeControl,
+		Getenv: rt.envNoToken(gwDir),
+		Now:    rt.Now,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession: %v", err)
+	}
+	defer sess.Close()
+
+	// Create a live grant whose branch name legitimately ends with U+FFFD.
+	fffdTarget := "example/auto-repo@work-\ufffd"
+	badTarget := "example/auto-repo@work-\xff"
+	sub, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
+		Pairs: []PairInput{{Permission: "github:contents:write", Target: fffdTarget}},
+	})
+	if err != nil || sub.Status != RequestStateApproved || len(sub.Pairs) != 1 {
+		t.Fatalf("SubmitRequest(U+FFFD target) = (%+v, %v), want approved", sub, err)
+	}
+	grantID := sub.Pairs[0].GrantID
+
+	beforeReqs := rt.reqs.Load()
+
+	// SubmitRequest with raw 0xff must fail locally with typed ErrInvalidUTF8 + *jsontext.SyntacticError.
+	if _, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
+		Pairs: []PairInput{{Permission: "github:contents:write", Target: badTarget}},
+	}); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("SubmitRequest(0xff target) err = %v, want ErrInvalidUTF8", err)
+	} else {
+		var synErr *jsontext.SyntacticError
+		if !errors.As(err, &synErr) {
+			t.Fatalf("SubmitRequest(0xff target) err = %v, want *jsontext.SyntacticError", err)
+		}
+	}
+
+	// Release with raw 0xff must fail locally and MUST NOT revoke the U+FFFD grant.
+	if _, err := sess.Release(context.Background(), ReleaseInput{
+		Pairs: []ReleasePair{{Permission: "github:contents:write", Target: badTarget}},
+	}); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("Release(0xff target) err = %v, want ErrInvalidUTF8", err)
+	} else {
+		var synErr *jsontext.SyntacticError
+		if !errors.As(err, &synErr) {
+			t.Fatalf("Release(0xff target) err = %v, want *jsontext.SyntacticError", err)
+		}
+	}
+
+	if gotReqs := rt.reqs.Load(); gotReqs != beforeReqs {
+		t.Fatalf("expected 0 HTTP requests for invalid UTF-8 targets, got %d", gotReqs-beforeReqs)
+	}
+
+	caps, err := sess.GetCapabilities(context.Background())
+	if err != nil {
+		t.Fatalf("GetCapabilities: %v", err)
+	}
+	if len(caps.LiveGrants) != 1 || caps.LiveGrants[0].GrantID != grantID || caps.LiveGrants[0].Target != fffdTarget {
+		t.Fatalf("U+FFFD grant was disturbed: %+v", caps.LiveGrants)
 	}
 }

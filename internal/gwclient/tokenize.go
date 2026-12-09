@@ -3,8 +3,6 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -58,7 +57,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 		return TokenizeResult{}, safeError("secret must be valid UTF-8 without NUL bytes")
 	}
 
-	payload, err := json.Marshal(struct {
+	payload, err := strictjson.Marshal(struct {
 		Value string `json:"value"`
 	}{
 		Value: value,
@@ -107,7 +106,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 	}
 
 	var out TokenizeResult
-	if err := jsonv2.Unmarshal(body, &out); err != nil {
+	if err := strictjson.Unmarshal(body, &out); err != nil {
 		return TokenizeResult{}, errors.New("gateway returned an invalid tokenize response")
 	}
 	id, ok := strings.CutPrefix(out.Ref, secretpolicy.OwnRefPrefix)

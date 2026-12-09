@@ -1,9 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"slices"
 	"sort"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const zeroTimeISO = "0001-01-01T00:00:00Z"
@@ -765,13 +765,11 @@ func exportStatusCheckRollup(in []githubapi.CheckContext) []any {
 }
 
 func marshalCompactJSONLine(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	raw, err := strictjson.Marshal(v, jsontext.EscapeForHTML(false))
+	if err != nil {
 		return nil, err
 	}
-	line := strings.TrimSuffix(buf.String(), "\n")
+	line := string(raw)
 	// Escape DEL, C1 controls (U+0080..U+009F), and Unicode format/BiDi controls
 	// (unicode.Cf) as JSON \uXXXX (or UTF-16 surrogate pairs above U+FFFF) while
 	// keeping JSON \n, \r, and \t escapes intact.

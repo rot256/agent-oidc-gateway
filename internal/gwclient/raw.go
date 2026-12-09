@@ -3,8 +3,6 @@ package gwclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -131,7 +130,7 @@ func planRawEnvironment(path string, argv, env []string, refs []rawReference, in
 }
 
 func (in *rawRedeemRequest) encode() error {
-	payload, err := json.Marshal(in)
+	payload, err := strictjson.Marshal(in)
 	if err != nil {
 		return errors.New("could not encode raw references")
 	}
@@ -226,7 +225,7 @@ func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
 			} `json:"error"`
 		} `json:"results"`
 	}
-	if jsonv2.Unmarshal(body, &out) != nil || len(out.Results) != len(in.Items) {
+	if strictjson.Unmarshal(body, &out) != nil || len(out.Results) != len(in.Items) {
 		return nil, errRawReply
 	}
 	values := make([]*string, len(in.Items))

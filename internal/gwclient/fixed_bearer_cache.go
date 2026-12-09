@@ -2,11 +2,12 @@ package gwclient
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
 
 const (
@@ -90,10 +91,10 @@ func loadFixedBearerCache(fd int) (map[string]cachedBearer, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if json.Unmarshal(raw, &cache) != nil || cache == nil || len(cache) > fixedBearerCacheLimit {
+	if strictjson.Unmarshal(raw, &cache) != nil || cache == nil || len(cache) > fixedBearerCacheLimit {
 		return nil, nil, errors.New("invalid fixed bearer cache")
 	}
-	snapshot, err := json.Marshal(cache)
+	snapshot, err := strictjson.Marshal(cache)
 	return cache, snapshot, err
 }
 
@@ -165,7 +166,7 @@ func (p *fixedBearerBatch) finish(ctx context.Context, delivered bool) {
 }
 
 func writeFixedBearerCache(fd int, cache map[string]cachedBearer) ([]byte, error) {
-	raw, err := json.Marshal(cache)
+	raw, err := strictjson.Marshal(cache)
 	if err == nil {
 		err = writeFileAtomicAt(fd, fixedBearerCacheFile, raw)
 	}

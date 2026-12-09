@@ -3,7 +3,6 @@ package credservice
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"net/http"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -198,7 +198,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		var encodedItem []byte
 		var err error
 		if result.Error != nil {
-			encodedItem, err = json.Marshal(result)
+			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
 				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
@@ -228,7 +228,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			}
 			sum += len(value) // Every item consumes environment space, including aliases.
 			result.Value = &value
-			encodedItem, err = json.Marshal(result)
+			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
 				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
