@@ -305,7 +305,7 @@ func TestReloadUnchangedConfigAfterNamespaceWriteFailure(t *testing.T) {
 				t.Fatalf("reload of last accepted config = %v, want enrollment locked", err)
 			}
 			snapshot, snapErr := svc.StatusSnapshot(t.Context())
-			if snapErr != nil || snapshot.Reload.Error != err.Error() {
+			if snapErr != nil || snapshot.Reload.Error != credservice.ReloadFailureEnrollment.Message() {
 				t.Fatalf("owner reload status = %+v, error %v", snapshot, snapErr)
 			}
 			var events []string

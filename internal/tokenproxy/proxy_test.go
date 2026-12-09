@@ -875,7 +875,7 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 				{Key: "grant", Value: grantID},
 				{Key: "secret_name", Value: wantSecret},
 				{Key: "destination", Value: dest},
-				{Key: "method", Value: method},
+				{Key: "method", Value: safeLogMethod(method)},
 				{Key: "status", Value: strconv.Itoa(tc.wantStatus)},
 			}
 			if !slices.Equal(entry.Attrs, wantAttrs) {

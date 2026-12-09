@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	stdlog "log"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,6 +40,13 @@ const (
 	defaultMaxAgentConnections  = tlsutil.DefaultMaxAgentConnections
 	defaultMaxSSHConnections    = 256
 )
+
+func init() {
+	// Silence third-party standard-library and SOPS logrus writers so libraries
+	// never write raw diagnostics or decrypted YAML comments to stderr.
+	stdlog.SetOutput(io.Discard)
+	config.SilenceSOPSLogging()
+}
 
 // removedDataDirFlag rejects the removed -data-dir flag with a typed error
 // explaining that the git gateway no longer keeps local repository mirrors.
@@ -169,15 +178,30 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 	return nil
 }
 
+func classifyCertReloadError(err error) string {
+	switch {
+	case errors.Is(err, tlsutil.ErrInlinePEMNotAllowed):
+		return "inline_pem_not_allowed"
+	case errors.Is(err, tlsutil.ErrCertFileStat):
+		return "cert_file_unreadable"
+	case errors.Is(err, tlsutil.ErrKeyFileStat):
+		return "key_file_unreadable"
+	case errors.Is(err, tlsutil.ErrKeyPairLoad):
+		return "invalid_key_pair"
+	default:
+		return "reload_failed"
+	}
+}
+
 func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 	if err := g.statusReloader.Reload(); err != nil {
-		log.Warn("status_cert_reload_failed", "error", err.Error())
+		log.Warn("status_cert_reload_failed", "reason", classifyCertReloadError(err))
 	} else {
 		log.Info("status_cert_reloaded")
 	}
 	if g.agentReloader != nil {
 		if err := g.agentReloader.Reload(); err != nil {
-			log.Warn("agent_cert_reload_failed", "error", err.Error())
+			log.Warn("agent_cert_reload_failed", "reason", classifyCertReloadError(err))
 		} else {
 			log.Info("agent_cert_reloaded")
 		}

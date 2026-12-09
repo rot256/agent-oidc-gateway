@@ -129,13 +129,31 @@ func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
 	_, _ = io.WriteString(w, payload+"\n")
 }
 
+func safeLogMethod(method string) string {
+	switch method {
+	case http.MethodGet,
+		http.MethodHead,
+		http.MethodPost,
+		http.MethodPut,
+		http.MethodPatch,
+		http.MethodDelete,
+		http.MethodOptions,
+		http.MethodConnect,
+		http.MethodTrace:
+		return method
+	default:
+		return "other"
+	}
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	logMethod := safeLogMethod(r.Method)
 	defer func() {
 		if rec := recover(); rec != nil {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
-			h.logWarn("", "token_proxy_panic", "method", r.Method)
+			h.logWarn("", "token_proxy_panic", "method", logMethod)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 	}()
@@ -148,7 +166,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
 		h.logWarn("", "token_proxy_denied",
 			"reason", "method_not_allowed",
-			"method", r.Method,
+			"method", logMethod,
 			"status", http.StatusMethodNotAllowed,
 		)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -159,7 +177,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_path",
-			"method", r.Method,
+			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid forward path", http.StatusBadRequest)
@@ -170,7 +188,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
@@ -181,7 +199,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
@@ -190,7 +208,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
-		h.logWarn("", "token_proxy_denied", "reason", "tls_peer_required", "method", r.Method, "status", http.StatusUnauthorized)
+		h.logWarn("", "token_proxy_denied", "reason", "tls_peer_required", "method", logMethod, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -200,7 +218,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reason == "missing_token" {
 			status = http.StatusUnauthorized
 		}
-		h.logWarn("", "token_proxy_denied", "reason", reason, "destination", destOrigin, "method", r.Method, "status", status)
+		h.logWarn("", "token_proxy_denied", "reason", reason, "destination", destOrigin, "method", logMethod, "status", status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -221,7 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"approved_destination", authRes.Destination,
-				"method", r.Method,
+				"method", logMethod,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "destination mismatch", http.StatusForbidden)
@@ -229,7 +247,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.logWarn("", "token_proxy_denied",
 				"reason", "invalid_token",
 				"destination", destOrigin,
-				"method", r.Method,
+				"method", logMethod,
 				"status", http.StatusUnauthorized,
 			)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
@@ -238,7 +256,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			args := []any{
 				"reason", "access_denied",
 				"destination", destOrigin,
-				"method", r.Method,
+				"method", logMethod,
 				"status", http.StatusForbidden,
 			}
 			if authRes != nil {
@@ -257,7 +275,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	deny := func(reason string, status int, message string) {
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
-			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "status", status)
+			"secret_name", authRes.SecretName, "destination", destOrigin, "method", logMethod, "status", status)
 		http.Error(w, message, status)
 	}
 
@@ -395,7 +413,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
@@ -592,7 +610,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
-		"method", r.Method,
+		"method", logMethod,
 		"status", resp.StatusCode,
 	)
 
@@ -610,7 +628,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
-			"method", r.Method,
+			"method", logMethod,
 			"location", "headers",
 		)
 	}
@@ -679,7 +697,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"grant", authRes.GrantID,
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
-				"method", r.Method,
+				"method", logMethod,
 			)
 			abortResponse()
 		}
@@ -692,7 +710,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"grant", authRes.GrantID,
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
-					"method", r.Method,
+					"method", logMethod,
 				)
 				abortResponse()
 			}
@@ -705,7 +723,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"grant", authRes.GrantID,
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
-					"method", r.Method,
+					"method", logMethod,
 					"location", "body",
 				)
 			}
@@ -730,7 +748,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"grant", authRes.GrantID,
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
-					"method", r.Method,
+					"method", logMethod,
 				)
 			}
 			abortResponse()
@@ -750,7 +768,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"grant", authRes.GrantID,
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
-				"method", r.Method,
+				"method", logMethod,
 				"location", "body",
 			)
 		}

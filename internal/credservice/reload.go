@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,8 +18,82 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
+// ReloadFailure classifies why a configuration reload failed so both audit logs
+// and the owner UI status banner use fixed gateway constants instead of raw
+// error strings.
+type ReloadFailure string
+
+const (
+	ReloadFailureRead            ReloadFailure = "read_failed"
+	ReloadFailureMetadata        ReloadFailure = "invalid_metadata"
+	ReloadFailureDecrypt         ReloadFailure = "decrypt_failed"
+	ReloadFailureUnlockRequired  ReloadFailure = "unlock_required"
+	ReloadFailureValidation      ReloadFailure = "validation_failed"
+	ReloadFailureRestartRequired ReloadFailure = "restart_required"
+	ReloadFailureCloudflare      ReloadFailure = "cloudflare_init_failed"
+	ReloadFailureEnrollment      ReloadFailure = "enrollment_activation_failed"
+	ReloadFailureOther           ReloadFailure = "reload_failed"
+)
+
+// Message returns the fixed UI-safe description for f.
+func (f ReloadFailure) Message() string {
+	switch f {
+	case ReloadFailureRead:
+		return "could not read encrypted configuration file"
+	case ReloadFailureMetadata:
+		return "invalid SOPS metadata or key policy"
+	case ReloadFailureDecrypt:
+		return "SOPS decryption or integrity verification failed"
+	case ReloadFailureUnlockRequired:
+		return "configuration requires interactive unlock"
+	case ReloadFailureValidation:
+		return "configuration validation failed"
+	case ReloadFailureRestartRequired:
+		return "configuration change requires gateway restart"
+	case ReloadFailureCloudflare:
+		return "could not initialize Cloudflare credentials"
+	case ReloadFailureEnrollment:
+		return "could not activate agent identity configuration"
+	default:
+		return "configuration reload failed"
+	}
+}
+
+var (
+	errReloadRead            = errors.New("reload read failed")
+	errReloadRestartRequired = errors.New("reload restart required")
+	errReloadCloudflare      = errors.New("reload cloudflare init failed")
+	errReloadEnrollment      = errors.New("reload enrollment activation failed")
+)
+
+func classifyReloadFailure(err error) ReloadFailure {
+	switch {
+	case errors.Is(err, errReloadRead):
+		return ReloadFailureRead
+	case errors.Is(err, config.ErrPassphraseRequired):
+		return ReloadFailureUnlockRequired
+	case errors.Is(err, config.ErrReloadMetadata):
+		return ReloadFailureMetadata
+	case errors.Is(err, config.ErrReloadDecrypt):
+		return ReloadFailureDecrypt
+	case errors.Is(err, config.ErrReloadValidation),
+		errors.Is(err, config.ErrCleartextValue),
+		errors.Is(err, config.ErrYAMLReference),
+		errors.Is(err, config.ErrNonScalarYAMLKey):
+		return ReloadFailureValidation
+	case errors.Is(err, errReloadRestartRequired):
+		return ReloadFailureRestartRequired
+	case errors.Is(err, errReloadCloudflare):
+		return ReloadFailureCloudflare
+	case errors.Is(err, errReloadEnrollment), errors.Is(err, enroll.ErrLocked):
+		return ReloadFailureEnrollment
+	default:
+		return ReloadFailureOther
+	}
+}
+
 // ReloadStatus describes the last completed attempt. Error contains only
-// gateway-written messages suitable for the owner UI and audit log.
+// gateway-written constant messages suitable for the owner UI and audit log.
 type ReloadStatus struct {
 	At    time.Time
 	Error string
@@ -55,8 +130,9 @@ func (m *Manager) reload(read func() ([]byte, error)) error {
 	}
 	c.reloadStatus = ReloadStatus{At: m.opts.now().UTC()}
 	if err != nil {
-		c.reloadStatus.Error = err.Error()
-		c.queueWarnLocked("config_reload_failed", "reason", err.Error())
+		failure := classifyReloadFailure(err)
+		c.reloadStatus.Error = failure.Message()
+		c.queueWarnLocked("config_reload_failed", "reason", string(failure))
 	} else {
 		c.queueInfoLocked("config_reloaded")
 	}
@@ -70,7 +146,7 @@ func (m *Manager) reload(read func() ([]byte, error)) error {
 func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error {
 	raw, err := read()
 	if err != nil {
-		return errors.New("could not read encrypted configuration file")
+		return fmt.Errorf("%w: could not read encrypted configuration file", errReloadRead)
 	}
 	cfg, unattended, err := m.identities.Reload(raw, m.loadOpts)
 	if err != nil {
@@ -78,7 +154,9 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 	}
 	return m.applyConfigQueued(c, cfg, func() error {
 		if validate := m.opts.validateReload; validate != nil {
-			return validate(raw, cfg, !unattended)
+			if err := validate(raw, cfg, !unattended); err != nil {
+				return fmt.Errorf("%w: %w", errReloadRestartRequired, err)
+			}
 		}
 		return nil
 	})
@@ -95,7 +173,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
 	c.mu.Unlock()
 	if err := checkRestartFields(old, cfg); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errReloadRestartRequired, err)
 	}
 	if checkBootstrap != nil {
 		if err := checkBootstrap(); err != nil {
@@ -127,7 +205,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 			var err error
 			nextCF, err = cloudflare.New(cfg.Cloudflare, providerLog, opts...)
 			if err != nil {
-				return errors.New("could not initialize Cloudflare credentials")
+				return fmt.Errorf("%w: could not initialize Cloudflare credentials", errReloadCloudflare)
 			}
 		}
 	}
@@ -164,7 +242,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 			nextCF.Close()
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errReloadEnrollment, err)
 		}
 		return ErrClosed
 	}

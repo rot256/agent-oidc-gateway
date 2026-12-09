@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -16,8 +17,10 @@ import (
 	sopsage "github.com/getsops/sops/v3/age"
 	sopsconfig "github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
+	sopslogging "github.com/getsops/sops/v3/logging"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/sirupsen/logrus"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -28,6 +31,34 @@ import (
 // require interactive unlock input (a passphrase or a pasted age secret key)
 // before the config can be decrypted.
 var ErrPassphraseRequired = errors.New("unlock key required to open age identity")
+
+var (
+	// ErrReloadMetadata indicates SOPS metadata, key policy, or unlock metadata
+	// failed validation during config reload.
+	ErrReloadMetadata = errors.New("SOPS metadata failed YAML or key policy validation")
+	// ErrReloadDecrypt indicates SOPS decryption or key loading failed during
+	// config reload.
+	ErrReloadDecrypt = errors.New("SOPS decryption or integrity verification failed")
+	// ErrReloadValidation indicates decrypted configuration validation or strict
+	// YAML decoding failed during config reload.
+	ErrReloadValidation = errors.New("configuration validation failed")
+)
+
+func init() {
+	SilenceSOPSLogging()
+}
+
+// SilenceSOPSLogging disables all SOPS logrus loggers and the global logrus
+// logger so library warnings never emit unredacted YAML comments or metadata.
+func SilenceSOPSLogging() {
+	sopslogging.SetLevel(logrus.PanicLevel)
+	for _, logger := range sopslogging.Loggers {
+		logger.SetLevel(logrus.PanicLevel)
+		logger.Out = io.Discard
+	}
+	logrus.SetLevel(logrus.PanicLevel)
+	logrus.SetOutput(io.Discard)
+}
 
 var (
 	// ErrBootstrapCACertMissing is returned when locked startup cannot find
@@ -495,17 +526,17 @@ func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferred
 func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
-			return nil, false, err
+			return nil, false, fmt.Errorf("%w: %w", ErrReloadMetadata, err)
 		}
-		return nil, false, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation")
+		return nil, false, fmt.Errorf("%w: %v", ErrReloadMetadata, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation"))
 	}
 	opts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
-		return nil, false, cfgval.Diagnostic(err, "invalid age identity or SOPS unlock metadata")
+		return nil, false, fmt.Errorf("%w: %v", ErrReloadMetadata, cfgval.Diagnostic(err, "invalid age identity or SOPS unlock metadata"))
 	}
 	fresh, providerFailed, err := loadNonInteractiveIdentities(opts)
 	if err != nil {
-		return nil, false, errors.New("SOPS decryption failed: a configured identity provider could not load its key")
+		return nil, false, fmt.Errorf("%w: a configured identity provider could not load its key", ErrReloadDecrypt)
 	}
 	defer wipeIdentities(fresh)
 
@@ -517,23 +548,23 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 	}
 	if err != nil {
 		if providerFailed {
-			return nil, false, errors.New("SOPS decryption failed and an identity provider could not load its key")
+			return nil, false, fmt.Errorf("%w: an identity provider could not load its key", ErrReloadDecrypt)
 		}
 		if errors.Is(err, ErrPassphraseRequired) {
-			return nil, false, errors.New("SOPS config requires interactive unlock and no unlock identity is available for reload")
+			return nil, false, fmt.Errorf("%w: SOPS config requires interactive unlock and no unlock identity is available for reload", ErrPassphraseRequired)
 		}
-		return nil, false, errors.New("SOPS decryption or integrity verification failed")
+		return nil, false, ErrReloadDecrypt
 	}
 	defer clear(plaintext)
 	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
-			return nil, false, err
+			return nil, false, fmt.Errorf("%w: %w", ErrReloadValidation, err)
 		}
-		return nil, false, cfgval.Diagnostic(err, "SOPS decrypted config failed validation")
+		return nil, false, fmt.Errorf("%w: %v", ErrReloadValidation, cfgval.Diagnostic(err, "SOPS decrypted config failed validation"))
 	}
 	cfg, err := ParseStrict(plaintext)
 	if err != nil {
-		return nil, false, cfgval.Diagnostic(err, "strict YAML decoding failed")
+		return nil, false, fmt.Errorf("%w: %v", ErrReloadValidation, cfgval.Diagnostic(err, "strict YAML decoding failed"))
 	}
 	return cfg, unattended, nil
 }

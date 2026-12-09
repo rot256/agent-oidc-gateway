@@ -1803,9 +1803,12 @@ signing:
 	waitForCondition(t, "2 config_reload_failed audit records", func() bool {
 		return strings.Count(stderrBuf.String(), `"msg":"config_reload_failed"`) == 2
 	})
-	// Confirm the real producer logged the filesystem path in stderr's reason field...
-	if !strings.Contains(stderrBuf.String(), nameStateDir) {
-		t.Fatalf("expected stderr config_reload_failed to contain %q, got:\n%s", nameStateDir, stderrBuf.String())
+	// Confirm config_reload_failed logs only fixed ReloadFailure codes and never filesystem paths.
+	if strings.Contains(stderrBuf.String(), nameStateDir) || strings.Contains(stderrBuf.String(), secretConfigPath) {
+		t.Fatalf("stderr config_reload_failed must not leak filesystem paths, got:\n%s", stderrBuf.String())
+	}
+	if !strings.Contains(stderrBuf.String(), `"reason":"read_failed"`) || !strings.Contains(stderrBuf.String(), `"reason":"enrollment_activation_failed"`) {
+		t.Fatalf("expected fixed ReloadFailure reasons in stderr, got:\n%s", stderrBuf.String())
 	}
 
 	// ...while /log renders both events without exposing any raw form input or path.

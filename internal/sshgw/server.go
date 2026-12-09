@@ -437,7 +437,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	box, account, ok := parseBastionUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", user)
+		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "username_bytes", len(user))
 		return nil, errors.New("username not permitted")
 	}
 
@@ -897,7 +897,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 				"session", bc.sessionID,
 				"box", bc.box,
 				"account", bc.account,
-				"type", req.Type,
+				"type", safeSSHRequestType(req.Type),
 			)
 			replyRequest(req, false)
 		}
@@ -917,7 +917,7 @@ func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *bastionConn, upCh
 			"session", bc.sessionID,
 			"box", bc.box,
 			"account", bc.account,
-			"type", req.Type,
+			"type", safeSSHRequestType(req.Type),
 		)
 		replyRequest(req, false)
 	}

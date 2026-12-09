@@ -119,10 +119,22 @@ type CertReloader struct {
 	keySize     int64
 }
 
+var (
+	// ErrInlinePEMNotAllowed indicates an inline PEM private key was passed
+	// where a reloadable file path is required.
+	ErrInlinePEMNotAllowed = errors.New("tlsutil: key must be a file path, not inline PEM")
+	// ErrCertFileStat indicates the TLS certificate file could not be stated.
+	ErrCertFileStat = errors.New("tlsutil: stat tls cert file")
+	// ErrKeyFileStat indicates the TLS key file could not be stated.
+	ErrKeyFileStat = errors.New("tlsutil: stat tls key file")
+	// ErrKeyPairLoad indicates the TLS certificate and key pair could not be loaded.
+	ErrKeyPairLoad = errors.New("tlsutil: load tls key pair")
+)
+
 // NewCertReloader reads the initial certificate and key pair from disk.
 func NewCertReloader(certPath, keyPath string) (*CertReloader, error) {
 	if IsInlinePEM(keyPath) {
-		return nil, errors.New("tlsutil: key must be a file path, not inline PEM")
+		return nil, ErrInlinePEMNotAllowed
 	}
 	r := &CertReloader{
 		certPath: certPath,
@@ -138,19 +150,19 @@ func NewCertReloader(certPath, keyPath string) (*CertReloader, error) {
 // active certificate. On error, the previously loaded certificate stays active.
 func (r *CertReloader) Reload() error {
 	if IsInlinePEM(r.keyPath) {
-		return errors.New("tlsutil: key must be a file path, not inline PEM")
+		return ErrInlinePEMNotAllowed
 	}
 	certInfo, err := os.Stat(r.certPath)
 	if err != nil {
-		return fmt.Errorf("stat tls cert file: %w", redactPathError(err))
+		return fmt.Errorf("%w: %w", ErrCertFileStat, redactPathError(err))
 	}
 	keyInfo, err := os.Stat(r.keyPath)
 	if err != nil {
-		return fmt.Errorf("stat tls key file: %w", redactPathError(err))
+		return fmt.Errorf("%w: %w", ErrKeyFileStat, redactPathError(err))
 	}
 	cert, err := LoadKeyPairFromFiles(r.certPath, r.keyPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrKeyPairLoad, err)
 	}
 
 	r.mu.Lock()

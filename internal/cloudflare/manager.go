@@ -175,6 +175,33 @@ type Manager struct {
 	pending map[string]int // names of tokens being created
 }
 
+var (
+	// ErrInvalidBaseURL indicates an invalid Cloudflare API base URL.
+	ErrInvalidBaseURL = errors.New("cloudflare: invalid API base URL")
+	// ErrInstanceNameTooLong indicates the instance name exceeds the token name budget.
+	ErrInstanceNameTooLong = errors.New("cloudflare: instance name is too long for token names")
+	// ErrInvalidUpstreamCA indicates the configured upstream CA PEM could not be parsed.
+	ErrInvalidUpstreamCA = errors.New("cloudflare: invalid upstream CA PEM")
+)
+
+var validCloudflareIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func safeCloudflareID(id string) string {
+	if validCloudflareIDRe.MatchString(id) {
+		return id
+	}
+	return "invalid"
+}
+
+func safeCloudflareStatus(status string) string {
+	switch status {
+	case "active", "disabled", "expired":
+		return status
+	default:
+		return "other"
+	}
+}
+
 // New builds a Manager for cfg. Call Start to begin background cleanup.
 func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	if log == nil {
@@ -199,7 +226,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	}
 	u, err := url.Parse(strings.TrimRight(m.baseURL, "/"))
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("cloudflare: invalid API base URL %q", m.baseURL)
+		return nil, ErrInvalidBaseURL
 	}
 	m.baseURL = u.String()
 	m.origin = "https://" + strings.ToLower(u.Host)
@@ -207,7 +234,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 
 	m.namePrefix = "gateway-" + m.instance + "-"
 	if len(m.namePrefix)+len("gr_")+64 > maxTokenName {
-		return nil, fmt.Errorf("cloudflare: instance name %q is too long for token names", m.instance)
+		return nil, ErrInstanceNameTooLong
 	}
 	// Grant IDs are gr_ plus 64 hex digits. Matching the whole name keeps an
 	// instance from sweeping one whose name merely starts with its own.
@@ -217,7 +244,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	if strings.TrimSpace(m.upstreamCA) != "" {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM([]byte(m.upstreamCA)) {
-			return nil, errors.New("cloudflare: invalid upstream CA PEM")
+			return nil, ErrInvalidUpstreamCA
 		}
 		tlsCfg.RootCAs = pool
 	}
@@ -541,7 +568,7 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 	if err := m.api.updateToken(ctx, t.id, req); err != nil {
 		m.log.Warn("cloudflare_token_extend_failed",
 			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", t.id, "error", m.errText(err))
+			"cloudflare_id", safeCloudflareID(t.id), "error", m.errText(err))
 		return err
 	}
 	m.mu.Lock()
@@ -550,7 +577,7 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 	m.mu.Unlock()
 	m.log.Info("cloudflare_token_extended",
 		appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", t.id, "expires_on", req.ExpiresOn)...)
+			"cloudflare_id", safeCloudflareID(t.id), "expires_on", req.ExpiresOn)...)
 	return nil
 }
 
@@ -592,12 +619,12 @@ func (m *Manager) rejected(k key, value string, status int) {
 			return
 		case err != nil && !(errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests):
 			m.log.Warn("cloudflare_token_check_failed",
-				"grant", k.grant, "cloudflare_id", t.id, "error", m.errText(err))
+				"grant", k.grant, "cloudflare_id", safeCloudflareID(t.id), "error", m.errText(err))
 			return
 		}
 		m.log.Warn("cloudflare_token_gone",
 			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", t.id, "status", info.Status, "upstream_status", status)
+			"cloudflare_id", safeCloudflareID(t.id), "status", safeCloudflareStatus(info.Status), "upstream_status", status)
 		m.release(k, t, "rejected_upstream")
 	}()
 }
@@ -668,7 +695,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 		m.wg.Add(1)
 		m.mu.Unlock()
 		m.log.Warn("cloudflare_token_condition_unconfirmed",
-			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "cloudflare_id", info.ID)...)
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "cloudflare_id", safeCloudflareID(info.ID))...)
 		go m.deleteWithRetry(k, t, "ip_condition_unconfirmed")
 		return "", mintError("Cloudflare did not confirm the IP condition on the new token", nil)
 	}
@@ -679,7 +706,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 		m.mu.Unlock()
 		m.log.Info("cloudflare_token_minted",
 			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target,
-				"cloudflare_id", info.ID, "expires_on", req.ExpiresOn)...)
+				"cloudflare_id", safeCloudflareID(info.ID), "expires_on", req.ExpiresOn)...)
 		go m.deleteWithRetry(k, t, "grant_ended_during_mint")
 		return "", ErrGrantEnded
 	}
@@ -690,7 +717,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 
 	m.log.Info("cloudflare_token_minted",
 		appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", info.ID, "not_before", req.NotBefore, "expires_on", req.ExpiresOn)...)
+			"cloudflare_id", safeCloudflareID(info.ID), "not_before", req.NotBefore, "expires_on", req.ExpiresOn)...)
 
 	if old != nil {
 		m.release(k, old, "replaced")
@@ -821,27 +848,27 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 		if err == nil || isNotFound(err) {
 			m.log.Info("cloudflare_token_deleted",
 				appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
-					"cloudflare_id", t.id, "reason", reason, "attempt", attempt,
+					"cloudflare_id", safeCloudflareID(t.id), "reason", reason, "attempt", attempt,
 					"already_gone", err != nil)...)
 			return
 		}
 		m.log.Warn("cloudflare_token_delete_failed",
 			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", t.id, "reason", reason, "attempt", attempt, "error", m.errText(err))
+			"cloudflare_id", safeCloudflareID(t.id), "reason", reason, "attempt", attempt, "error", m.errText(err))
 		if attempt == m.retryAttempts {
 			break
 		}
 		select {
 		case <-m.ctx.Done():
 			m.log.Warn("cloudflare_token_delete_abandoned",
-				appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", t.id, "reason", "gateway_shutdown")...)
+				appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", safeCloudflareID(t.id), "reason", "gateway_shutdown")...)
 			return
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, maxRetryDelay)
 	}
 	m.log.Warn("cloudflare_token_delete_abandoned",
-		appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", t.id, "reason", "retries_exhausted")...)
+		appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", safeCloudflareID(t.id), "reason", "retries_exhausted")...)
 }
 
 // sweep deletes this instance's tokens that this process does not hold.
@@ -882,10 +909,10 @@ func (m *Manager) sweep(parent context.Context) {
 		dcancel()
 		if err != nil && !isNotFound(err) {
 			m.log.Warn("cloudflare_orphan_delete_failed",
-				"grant", grant, "cloudflare_id", t.ID, "status", t.Status, "error", m.errText(err))
+				"grant", grant, "cloudflare_id", safeCloudflareID(t.ID), "status", safeCloudflareStatus(t.Status), "error", m.errText(err))
 			continue
 		}
-		m.log.Info("cloudflare_orphan_deleted", "grant", grant, "cloudflare_id", t.ID, "status", t.Status)
+		m.log.Info("cloudflare_orphan_deleted", "grant", grant, "cloudflare_id", safeCloudflareID(t.ID), "status", safeCloudflareStatus(t.Status))
 	}
 }
 

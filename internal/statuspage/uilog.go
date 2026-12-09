@@ -62,6 +62,7 @@ var unattributedUILogEvents = map[string]struct{}{
 	"all_revoke_denied":       {},
 	"grant_revoke_denied":     {},
 	"hcloud_proxy_panic":      {},
+	"http_handler_panic":      {},
 	"session_revoke_denied":   {},
 	"ssh_auth_rejected":       {},
 	"token_proxy_panic":       {},

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -297,6 +298,19 @@ type pendingRequest struct {
 	expiryTimer  *time.Timer
 }
 
+func classifyCloudflareInitError(err error) string {
+	switch {
+	case errors.Is(err, cloudflare.ErrInvalidBaseURL):
+		return "invalid_base_url"
+	case errors.Is(err, cloudflare.ErrInstanceNameTooLong):
+		return "instance_name_too_long"
+	case errors.Is(err, cloudflare.ErrInvalidUpstreamCA):
+		return "invalid_upstream_ca"
+	default:
+		return "init_failed"
+	}
+}
+
 func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
 	if userIdentities == nil {
 		userIdentities = newUserIdentityStore()
@@ -329,7 +343,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		var err error
 		cf, err = cloudflare.New(cfg.Cloudflare, providerLog, opts...)
 		if err != nil {
-			providerLog.Error("cloudflare_disabled", "error", err.Error())
+			providerLog.Error("cloudflare_disabled", "reason", classifyCloudflareInitError(err))
 		}
 	}
 	c := &memoryCore{
