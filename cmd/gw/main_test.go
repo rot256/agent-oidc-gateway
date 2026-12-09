@@ -231,6 +231,29 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		t.Fatalf("second gw init: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	assertNoSecrets("second gw init", stdout.String(), stderr.String())
+
+	// Init must not write a capabilities.json cache, and help always shows all wrappers
+	// even if a legacy capabilities.json file is present.
+	genIDBytes, err := os.ReadFile(filepath.Join(workDir, ".gw", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCache := filepath.Join(workDir, ".gw", "gens", strings.TrimSpace(string(genIDBytes)), "capabilities.json")
+	if _, err := os.Stat(legacyCache); !os.IsNotExist(err) {
+		t.Fatalf("gw init unexpectedly wrote capabilities.json: err=%v", err)
+	}
+	if err := os.WriteFile(legacyCache, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var helpOut, helpErr bytes.Buffer
+	if code := run(context.Background(), []string{"--help"}, workDir, func(string) string { return "" }, &helpOut, &helpErr, func() time.Time { return baseNow }); code != exitOK || helpErr.Len() != 0 {
+		t.Fatalf("gw --help with legacy capabilities.json: code=%d err=%q", code, helpErr.String())
+	}
+	for _, want := range []string{"  aws [", "  ssh [", "  hcloud [", "  git [", "  gh ["} {
+		if !strings.Contains(helpOut.String(), want) {
+			t.Fatalf("help missing wrapper %q:\n%s", want, helpOut.String())
+		}
+	}
 }
 
 func TestCLIInitMissingBootstrapTokenGuidance(t *testing.T) {

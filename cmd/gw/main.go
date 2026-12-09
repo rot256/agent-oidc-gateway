@@ -188,7 +188,7 @@ func run(
 
 func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
-		printUsage(ctx, opts.stderr, opts)
+		printUsage(opts.stderr)
 		return exitUsage
 	}
 
@@ -207,7 +207,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 			fmt.Fprintln(opts.stderr, "gw: unexpected argument; run \"gw --help\" for usage")
 			return exitUsage
 		}
-		printUsage(ctx, opts.stdout, opts)
+		printUsage(opts.stdout)
 		return exitOK
 
 	case "--version":
@@ -337,18 +337,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	}
 }
 
-func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
-	services, hasCache := gwclient.LoadCachedServices(ctx, opts.cwd, opts.getenv)
-	if !hasCache {
-		services = gwclient.EnabledServices{
-			AWS:    true,
-			SSH:    true,
-			HCloud: true,
-			Git:    true,
-			GH:     true,
-		}
-	}
-
+func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw <command> [options]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
@@ -364,27 +353,13 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets from gateway memory")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")
-	if services.AWS {
-		fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
-	}
-	if services.SSH {
-		fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
-	}
-	if services.HCloud {
-		fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
-	}
-	if services.Git {
-		fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
-	}
-	if services.GH {
-		fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway or native gh")
-	}
+	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
+	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
+	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
+	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
+	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway or native gh")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
-	if !hasCache {
-		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "All tool wrappers are shown until capabilities are cached by \"gw init\" or \"gw caps\".")
-	}
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Exit codes:")
 	fmt.Fprintln(w, "  0   Approved or command completed")
@@ -478,7 +453,6 @@ func runInit(
 		fmt.Fprintf(stderr, "gw init: %s\n", gwclient.FormatClientError(err))
 		return exitError
 	}
-	gwclient.CacheCapabilitiesBestEffort(ctx, cwd, getenv, nowFn)
 
 	var outBuf bytes.Buffer
 	fmt.Fprintf(&outBuf, "name: %s\n", gwclient.SanitizeDisplayText(res.Name))

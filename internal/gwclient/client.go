@@ -829,7 +829,6 @@ func checkReplacementEligibleLocked(
 				return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
 			}
 		}
-		_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp))
 		return "", safeSentinel(ErrActiveEnrollment, fmt.Sprintf(" (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir))
 	}
 

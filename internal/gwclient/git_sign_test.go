@@ -558,7 +558,6 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	CacheCapabilitiesBestEffort(context.Background(), workDir, gw.envNoToken(gwDir), gw.Now)
 
 	// Hold a shared workspace lock (matching concurrent gw aws / bearer / gw git readers).
 	readerWS, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
