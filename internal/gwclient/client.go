@@ -5,18 +5,14 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -31,9 +27,6 @@ const (
 	renewAgeThreshold       = 24 * time.Hour
 	renewRemainingThreshold = 24 * time.Hour
 	enrollmentWarnThreshold = 3 * 24 * time.Hour
-
-	maxMTLSProbeResetRetries = 3
-	mtlsProbeResetBackoff    = 10 * time.Millisecond
 )
 
 // CallMode controls whether advisory renewal failures and <=3-day enrollment
@@ -623,10 +616,12 @@ func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 //   - a pinned mTLS probe returns an authoritative server disable/expiry
 //     ((403, client_disabled), (403, enrollment_expired), or
 //     (401, certificate_expired)), or
-//   - a client-certificate TLS alert or pinned (401, unauthorized/issuer_changed)
-//     is followed by a separate server-only pinned POST /gw/v1/enroll/check
-//     whose authenticated issuer_spki differs from the installed issuer (and
-//     that digest is echoed as expected_issuer_spki).
+//   - an mTLS handshake/transport failure (other than server-certificate
+//     verification, cancellation/timeout, or local proxy configuration errors)
+//     or pinned (401, unauthorized/issuer_changed) is followed by a separate
+//     server-only pinned POST /gw/v1/enroll/check whose authenticated
+//     issuer_spki differs from the installed issuer (and that digest is
+//     echoed as expected_issuer_spki).
 //
 // Cached advisory enrollment_expires_at alone never authorizes replacement.
 func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
@@ -845,79 +840,47 @@ func checkReplacementEligibleLocked(
 		}
 	}
 
-	// Non-HTTP error: ONLY a remote client-certificate TLS alert permits the
-	// separate server-only bootstrap check. DNS/TCP, pin/hostname mismatch,
-	// timeout, ambiguous reset, or unclassified TLS failure is NEVER proof of
-	// disable.
-	if !isClientCertAlert(probeErr) {
-		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", SanitizeDisplayText(probeErr.Error()))
+	// Non-HTTP error: server-certificate verification failures, local proxy
+	// configuration errors, and caller cancellation/timeouts never enter the
+	// server-only issuer check. Any other mTLS failure queries the gateway's
+	// current client issuer SPKI over a separate server-only pinned connection
+	// and permits replacement only on a verified issuer mismatch.
+	if isServerCertError(probeErr) ||
+		errors.Is(probeErr, context.Canceled) ||
+		errors.Is(probeErr, context.DeadlineExceeded) {
+		return "", fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
+	}
+	if _, isProxyErr := proxyConfigErrorMessage(probeErr); isProxyErr {
+		return "", fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
 	}
 
 	return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)
 }
 
 // probeActiveIdentityMTLS probes GET /gw/v1/capabilities over a fresh pinned
-// mTLS connection. In TLS 1.3 on fast links, a peer rejecting the client
-// certificate immediately after Finished can close the socket and trigger a TCP
-// RST/EPIPE before the client's HTTP write finishes draining the peer's TLS
-// alert record. On a non-dial connection reset/EOF, this retries a bounded
-// number of fresh connections to observe a qualifying TLS alert;
-// dial/pin/hostname errors never retry and an ambiguous reset after retries
-// still refuses replacement.
+// mTLS connection.
 func probeActiveIdentityMTLS(
 	ctx context.Context,
 	existing *LoadedGeneration,
 	endpoint EndpointConfig,
 	nowFn func() time.Time,
 ) (CapabilitiesResponse, error) {
-	var lastErr error
-	for attempt := 0; attempt < maxMTLSProbeResetRetries; attempt++ {
-		if attempt > 0 {
-			timer := time.NewTimer(mtlsProbeResetBackoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return CapabilitiesResponse{}, ctx.Err()
-			case <-timer.C:
-			}
-		}
-
-		mtlsClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-			endpoint.Origin,
-			endpoint.ServerPins,
-			endpoint.ProxyDialer,
-			tlsutil.PinnedHTTPClientOptions{
-				ClientCert:     &existing.ClientTLSCert,
-				Now:            nowFn,
-				RequestTimeout: defaultControlTimeout,
-			},
-		)
-		if err != nil {
-			return CapabilitiesResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
-		}
-
-		resp, probeErr := getCapabilities(ctx, mtlsClient, endpoint.Origin.Canonical)
-		mtlsClient.CloseIdleConnections()
-		if probeErr == nil {
-			return resp, nil
-		}
-		lastErr = probeErr
-		if !isRetryableReset(probeErr) {
-			return CapabilitiesResponse{}, probeErr
-		}
+	mtlsClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			ClientCert:     &existing.ClientTLSCert,
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return CapabilitiesResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
 	}
-	return CapabilitiesResponse{}, lastErr
-}
+	defer mtlsClient.CloseIdleConnections()
 
-func isRetryableReset(err error) bool {
-	if err == nil {
-		return false
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return false
-	}
-	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	return getCapabilities(ctx, mtlsClient, endpoint.Origin.Canonical)
 }
 
 func runIssuerRotationBootstrapCheck(
@@ -974,78 +937,6 @@ func newSessionMTLSClient(
 		endpoint.ProxyDialer,
 		opts,
 	)
-}
-
-// isClientCertAlert reports whether err wraps a remote TLS alert specifically
-// associated with client-certificate rejection by the peer.
-func isClientCertAlert(err error) bool {
-	if err == nil || isLocalServerCertError(err) {
-		return false
-	}
-	alert, ok := remoteTLSAlertCode(err)
-	return ok && isClientCertAlertCode(alert)
-}
-
-func isLocalServerCertError(err error) bool {
-	if errors.Is(err, tlsutil.ErrServerCertVerification) {
-		return true
-	}
-	var (
-		certVerifyErr *tls.CertificateVerificationError
-		unknownAuth   x509.UnknownAuthorityError
-		certInvalid   x509.CertificateInvalidError
-		hostErr       x509.HostnameError
-		sysRootsErr   x509.SystemRootsError
-	)
-	return errors.As(err, &certVerifyErr) ||
-		errors.As(err, &unknownAuth) ||
-		errors.As(err, &certInvalid) ||
-		errors.As(err, &hostErr) ||
-		errors.As(err, &sysRootsErr)
-}
-
-func isClientCertAlertCode(code tls.AlertError) bool {
-	switch code {
-	case 42, // bad_certificate
-		43,  // unsupported_certificate
-		44,  // certificate_revoked
-		45,  // certificate_expired
-		46,  // certificate_unknown
-		48,  // unknown_ca
-		49,  // access_denied
-		51,  // decrypt_error
-		116: // certificate_required
-		return true
-	default:
-		return false
-	}
-}
-
-// remoteTLSAlertCode extracts a TLS alert code by concrete error type without
-// inspecting error message text.
-func remoteTLSAlertCode(err error) (tls.AlertError, bool) {
-	var alert tls.AlertError
-	if errors.As(err, &alert) {
-		return alert, true
-	}
-	// Over TCP, Go's crypto/tls wraps remote peer alerts in
-	// &net.OpError{Op: "remote error", Err: alert(code)} where alert is
-	// crypto/tls's unexported uint8 alert type. Match the concrete type and
-	// read its uint8 code instead of comparing error message strings.
-	for e := err; e != nil; {
-		var opErr *net.OpError
-		if !errors.As(e, &opErr) {
-			break
-		}
-		if opErr.Op == "remote error" && opErr.Err != nil {
-			rv := reflect.ValueOf(opErr.Err)
-			if rv.Kind() == reflect.Uint8 && rv.Type().PkgPath() == "crypto/tls" && rv.Type().Name() == "alert" {
-				return tls.AlertError(rv.Uint()), true
-			}
-		}
-		e = opErr.Err
-	}
-	return 0, false
 }
 
 // OpenGatewaySession discovers the workspace, loads per-invocation pinned

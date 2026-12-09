@@ -63,6 +63,9 @@ type testGateway struct {
 	awsHandler       http.HandlerFunc
 	rawHandler       http.HandlerFunc
 
+	onClientHello func(*tls.ClientHelloInfo) error
+	onVerifyConn  func(tls.ConnectionState) error
+
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
 }
@@ -134,13 +137,44 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 
 	gw.svc = enroll.NewService(enroll.WithClock(gw.Now))
 
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: gw.svc.ClientCAPool,
 		Time:      gw.Now,
 	})
 	if err != nil {
-		t.Fatalf("ListenAgent: %v", err)
+		t.Fatalf("AgentServerConfig: %v", err)
 	}
+	baseGetConfig := tlsCfg.GetConfigForClient
+	tlsCfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		gw.mu.Lock()
+		helloHook := gw.onClientHello
+		verifyHook := gw.onVerifyConn
+		gw.mu.Unlock()
+		if helloHook != nil {
+			if err := helloHook(hello); err != nil {
+				return nil, err
+			}
+		}
+		cfg, err := baseGetConfig(hello)
+		if err != nil || verifyHook == nil {
+			return cfg, err
+		}
+		baseVerify := cfg.VerifyConnection
+		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+			if baseVerify != nil {
+				if err := baseVerify(cs); err != nil {
+					return err
+				}
+			}
+			return verifyHook(cs)
+		}
+		return cfg, nil
+	}
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	ln := tls.NewListener(rawLn, tlsCfg)
 	gw.ln = ln
 	gw.origin = "https://" + ln.Addr().String()
 
@@ -684,7 +718,8 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("Unlock: %v", err)
 	}
 
-	// 4. Wrong server pin: Init refuses immediately without calling /enroll/check.
+	// 4. Wrong server pin: Init refuses immediately without calling /enroll/check
+	// and preserves the typed server-cert verification error.
 	wrongPin := writeTestServerCertPEM(t, t.TempDir(), "wrong.pem", false)
 	checksBeforeWrongPin := gw.checkHits.Load()
 	if _, err := Init(context.Background(), InitOptions{
@@ -697,15 +732,15 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 			EnvDir:         gwDir,
 		}),
 		Now: gw.Now,
-	}); err == nil {
-		t.Fatal("expected Init to refuse replacement on wrong server pin")
+	}); !errors.Is(err, tlsutil.ErrServerCertVerification) {
+		t.Fatalf("Init on wrong server pin err = %v, want tlsutil.ErrServerCertVerification", err)
 	}
 	if gw.checkHits.Load() != checksBeforeWrongPin {
 		t.Fatal("wrong server pin must not trigger /enroll/check")
 	}
 
-	// 5. Fresh-key client-CA rotation (same subject DN): mTLS probe hits client-cert
-	// TLS alert, server-only /enroll/check confirms new issuer SPKI, and Init
+	// 5. Fresh-key client-CA rotation (same subject DN): mTLS probe fails the
+	// handshake, server-only /enroll/check confirms new issuer SPKI, and Init
 	// atomically replaces with expected_issuer_spki precondition!
 	freshCA, err := agentpki.GenerateCA("test-gw client CA", gw.Now(), 365*24*time.Hour)
 	if err != nil {
@@ -770,6 +805,87 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	if third.Generation == second.Generation || third.Name == second.Name {
 		t.Fatalf("expected new generation after cutoff replacement: %+v vs %+v", second, third)
 	}
+}
+
+func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "no-rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("initial Init: %v", err)
+	}
+
+	assertPreserved := func(label string, enrollsBefore int64) {
+		t.Helper()
+		if gw.enrollHits.Load() != enrollsBefore {
+			t.Fatalf("%s triggered /enroll POST (%d -> %d)", label, enrollsBefore, gw.enrollHits.Load())
+		}
+		ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+		if err != nil {
+			t.Fatalf("%s DiscoverExisting: %v", label, err)
+		}
+		defer ws.Close()
+		curID, err := ws.CurrentGenerationID()
+		if err != nil || curID != first.Generation {
+			t.Fatalf("%s replaced active generation: got %q (%v), want %q", label, curID, err, first.Generation)
+		}
+	}
+
+	// 1. mTLS handshake fails for a non-rotation reason while server-only
+	// /enroll/check still reports the same client issuer SPKI: Init must query
+	// /enroll/check, see the matching issuer, and refuse re-enrollment.
+	gw.mu.Lock()
+	gw.onVerifyConn = func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) > 0 {
+			return errors.New("simulated non-rotation mTLS handshake failure")
+		}
+		return nil
+	}
+	gw.mu.Unlock()
+
+	enrollsBefore := gw.enrollHits.Load()
+	checksBefore := gw.checkHits.Load()
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "no-rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacement on non-rotation mTLS handshake failure")
+	}
+	if gw.checkHits.Load() <= checksBefore {
+		t.Fatalf("expected /enroll/check to verify current issuer on mTLS handshake failure")
+	}
+	assertPreserved("same-issuer mTLS handshake failure", enrollsBefore)
+
+	// 2. Server-wide TLS handshake failure (e.g. internal_error alert on every
+	// connection): Init must refuse re-enrollment and preserve the generation.
+	gw.mu.Lock()
+	gw.onVerifyConn = nil
+	gw.onClientHello = func(*tls.ClientHelloInfo) error {
+		return errors.New("simulated TLS internal error")
+	}
+	gw.mu.Unlock()
+
+	enrollsBefore = gw.enrollHits.Load()
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "no-rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacement on server-wide TLS handshake failure")
+	}
+	assertPreserved("server-wide TLS handshake failure", enrollsBefore)
 }
 
 func TestE2EEnrollmentPrunesGenerations(t *testing.T) {

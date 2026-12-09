@@ -167,11 +167,13 @@ func isServerCertError(err error) bool {
 		unknownAuth   x509.UnknownAuthorityError
 		certInvalid   x509.CertificateInvalidError
 		hostErr       x509.HostnameError
+		sysRootsErr   x509.SystemRootsError
 	)
 	return errors.As(err, &certVerifyErr) ||
 		errors.As(err, &unknownAuth) ||
 		errors.As(err, &certInvalid) ||
-		errors.As(err, &hostErr)
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRootsErr)
 }
 
 func proxyConfigErrorMessage(err error) (string, bool) {

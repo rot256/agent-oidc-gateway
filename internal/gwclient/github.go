@@ -104,9 +104,6 @@ func IsAuthenticationError(err error) bool {
 		errors.Is(err, ErrGenerationRetired) {
 		return true
 	}
-	if isClientCertAlert(err) {
-		return true
-	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
 		if apiErr.Status == http.StatusUnauthorized {
