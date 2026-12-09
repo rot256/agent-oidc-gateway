@@ -453,7 +453,7 @@ func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	// ErrApprovalTermsChanged because acme/beta@main is actually the default branch.
 	blockInLookup.Store(false)
 	failSecond.Store(false)
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("ApproveRequest with unchecked terms after recovery = %v, want ErrApprovalTermsChanged", err)
 	}
 
@@ -462,7 +462,7 @@ func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshed ApprovePageView: %v", err)
 	}
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, refreshed.Terms), req.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, refreshed), req.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
 	beforeSnap := lookups.Load()

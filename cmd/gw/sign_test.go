@@ -1509,8 +1509,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
-	if err := os.Remove(cacheFile); err != nil {
-		t.Fatal(err)
+	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("gw init unexpectedly wrote capabilities.json (statErr=%v)", statErr)
 	}
 	sg.resetCounts()
 	sg.failLocked.Store(true)

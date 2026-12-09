@@ -1232,8 +1232,8 @@ clients:
 	proc3 := startProc("locked-missing-cache")
 	defer proc3.stop()
 	f.wait(t)
-	if err := os.Remove(cacheFile); err != nil {
-		t.Fatal(err)
+	if _, statErr := os.Stat(cacheFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("gw init unexpectedly wrote capabilities.json (statErr=%v)", statErr)
 	}
 	logsBeforeLocked := proc3.logs.String()
 	for _, tc := range []struct {
