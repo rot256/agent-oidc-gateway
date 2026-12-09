@@ -512,7 +512,7 @@ clients:
 		// 2. git@ push without github:contents:write (direct git-receive-pack exec)
 		_, stderr, err := runGatewaySSHExec(sshAddr, gwHost.signer.PublicKey(), cred, "git", "git-receive-pack '"+repoSlug+".git'", nil)
 		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw request github:contents:write="+repoSlug) {
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 || !strings.Contains(stderr, "gw request 'github:contents:write="+repoSlug+"@agent/") {
 			t.Fatalf("no-grant git push: err=%v stderr=%q", err, stderr)
 		}
 		// 3. sign@ without sign:commit

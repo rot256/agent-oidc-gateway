@@ -445,7 +445,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected push without github:contents:write to fail, got:\n%s", out)
 		}
-		if !strings.Contains(out, "gw request github:contents:write=acme/widgets") {
+		if !strings.Contains(out, "gw request 'github:contents:write=acme/widgets@agent/") {
 			t.Errorf("push without grant missing hint, got:\n%s", out)
 		}
 		if after := snapshotRefs(t, widgetsBare); after != before {

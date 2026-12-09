@@ -1,0 +1,98 @@
+package grantval
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestPairRequestHintShellQuoting(t *testing.T) {
+	cases := []struct {
+		name     string
+		pair     Pair
+		wantHint string
+		wantArg  string
+	}{
+		{
+			name:     "bare permission without target",
+			pair:     Pair{Permission: "sign:commit", Target: Target{Kind: TargetNone}},
+			wantHint: "gw request sign:commit",
+			wantArg:  "sign:commit",
+		},
+		{
+			name:     "simple repo target unquoted",
+			pair:     Pair{Permission: "github:contents:read", Target: Target{Kind: TargetRepo, Owner: "acme", Repo: "widgets"}},
+			wantHint: "gw request github:contents:read=acme/widgets",
+			wantArg:  "github:contents:read=acme/widgets",
+		},
+		{
+			name:     "simple branch unquoted",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "main"}},
+			wantHint: "gw request github:contents:write=acme/widgets@main",
+			wantArg:  "github:contents:write=acme/widgets@main",
+		},
+		{
+			name:     "wildcard branch pattern quoted",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "agent/bot/*"}},
+			wantHint: "gw request 'github:contents:write=acme/widgets@agent/bot/*'",
+			wantArg:  "github:contents:write=acme/widgets@agent/bot/*",
+		},
+		{
+			name:     "branch delete space quoted",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "release", AllowDelete: true}},
+			wantHint: "gw request 'github:contents:write=acme/widgets@release delete'",
+			wantArg:  "github:contents:write=acme/widgets@release delete",
+		},
+		{
+			name:     "tag with single quote escaped",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "team's-fix"}},
+			wantHint: `gw request 'github:contents:write=acme/widgets@tag:team'\''s-fix'`,
+			wantArg:  "github:contents:write=acme/widgets@tag:team's-fix",
+		},
+		{
+			name:     "tag with single quote and options escaped",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "team's-fix", AllowDelete: true, AllowUpdate: true}},
+			wantHint: `gw request 'github:contents:write=acme/widgets@tag:team'\''s-fix delete update'`,
+			wantArg:  "github:contents:write=acme/widgets@tag:team's-fix delete update",
+		},
+		{
+			name:     "branch with dollar command substitution",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "fix$(id);$HOME"}},
+			wantHint: "gw request 'github:contents:write=acme/widgets@fix$(id);$HOME'",
+			wantArg:  "github:contents:write=acme/widgets@fix$(id);$HOME",
+		},
+		{
+			name:     "branch with backticks and hash",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "fix`whoami`#42"}},
+			wantHint: "gw request 'github:contents:write=acme/widgets@fix`whoami`#42'",
+			wantArg:  "github:contents:write=acme/widgets@fix`whoami`#42",
+		},
+		{
+			name:     "branch with double quotes and pipes",
+			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: `feat/"a"|b&c`}},
+			wantHint: `gw request 'github:contents:write=acme/widgets@feat/"a"|b&c'`,
+			wantArg:  `github:contents:write=acme/widgets@feat/"a"|b&c`,
+		},
+	}
+
+	shPath, shErr := exec.LookPath("sh")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.pair.RequestHint()
+			if got != tc.wantHint {
+				t.Fatalf("RequestHint() = %q, want %q", got, tc.wantHint)
+			}
+			if shErr != nil {
+				return
+			}
+			argExpr := strings.TrimPrefix(got, "gw request ")
+			out, err := exec.Command(shPath, "-c", "printf '%s' "+argExpr).CombinedOutput()
+			if err != nil {
+				t.Fatalf("sh evaluation of %q failed: %v (%q)", got, err, string(out))
+			}
+			if string(out) != tc.wantArg {
+				t.Fatalf("sh unquoted %q = %q, want %q", got, string(out), tc.wantArg)
+			}
+		})
+	}
+}

@@ -390,6 +390,25 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: gw request 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
 		},
 		{
+			name: "push_tag_with_single_quote_and_shell_chars_escaped",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:contents:write",
+						Target:     grants.Target{Kind: grants.TargetRepoTag, Owner: concOwner, Repo: concRepo, Tag: "team's-fix$(id)`x`"},
+					},
+				}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/tags/team's-fix$(id)`x`", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: `ng refs/tags/team's-fix$(id)` + "`x`" + ` gateway: access denied: missing github:contents:write ` + repoSlug + `@tag:team's-fix$(id)` + "`x`" + `; run: gw request 'github:contents:write=` + repoSlug + `@tag:team'\''s-fix$(id)` + "`x`" + `'`,
+		},
+		{
 			name: "push_missing_branch_grant_with_hint",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()

@@ -156,16 +156,38 @@ func (p Pair) String() string {
 	return p.Permission + " " + t
 }
 
-// RequestHint returns the canonical `gw request` command for this pair.
+// RequestHint returns the canonical `gw request` command for this pair,
+// POSIX single-quoting the argument whenever it contains whitespace, quotes,
+// shell metacharacters, or non-ASCII bytes.
 func (p Pair) RequestHint() string {
 	t := p.Target.String()
 	if t == "" {
-		return "gw request " + p.Permission
+		return "gw request " + shellQuote(p.Permission)
 	}
-	if strings.ContainsAny(t, " \t") {
-		return "gw request '" + p.Permission + "=" + t + "'"
+	return "gw request " + shellQuote(p.Permission+"="+t)
+}
+
+func shellQuote(s string) string {
+	if isShellSafe(s) {
+		return s
 	}
-	return "gw request " + p.Permission + "=" + t
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func isShellSafe(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == '@' || c == '+' || c == ',':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // PermissionCapability describes one grantable permission class (§5.1a).

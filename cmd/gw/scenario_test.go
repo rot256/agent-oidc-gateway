@@ -815,10 +815,10 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("unsigned gw git commit after revoke: code=%d err=%q", code, errOut)
 	}
 
-	// Next push fails with `gw request github:contents:write=octo/widgets` hint.
+	// Next push fails with `gw request 'github:contents:write=octo/widgets@agent/<name>/*'` hint.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
 		t.Fatal("gw git push after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request github:contents:write="+scenarioRepoSlug) {
+	} else if !strings.Contains(string(errOut), "gw request 'github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*'") {
 		t.Fatalf("push after revoke missing gw request hint:\n%s", errOut)
 	}
 }
