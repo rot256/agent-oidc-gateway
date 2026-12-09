@@ -277,7 +277,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
 {{if not .UnsafeTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
-<span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
+<span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if and .RemainingRedemptions (not .Extension)}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
 {{end}}
@@ -288,7 +288,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{else if .Scoped}}
 <span class="term">The requested labels do not match any resources allowed by this grant.</span>
 {{end}}
-{{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
+{{if .Extension}}<span class="term">Extends existing grant{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>{{end}}
 {{- end -}}
 {{- define "permissionList" -}}
 {{$list := .}}

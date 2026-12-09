@@ -2013,3 +2013,77 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		)
 	})
 }
+
+func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.Secrets = map[string]secretpolicy.SecretConfig{
+		"deploy": {Value: "secret-val", Raw: true},
+	}
+	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
+	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(3))}
+	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
+	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	peerReq, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "raw-budget")
+	ctx := t.Context()
+	identity, err := mgr.Admit(peerReq)
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+
+	if _, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity:       identity,
+		Lifetime:       "never",
+		MaxRedemptions: new(3),
+		Pairs:          []credservice.PairInput{{Permission: "token:raw", Target: "deploy"}},
+	}); err != nil {
+		t.Fatalf("initial auto raw request: %v", err)
+	}
+	pend, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity:       identity,
+		Lifetime:       "never",
+		MaxRedemptions: new(5),
+		Pairs:          []credservice.PairInput{{Permission: "token:raw", Target: "deploy"}},
+	})
+	if err != nil || pend.Status != credservice.RequestPending {
+		t.Fatalf("pending raw extension: %+v, %v", pend, err)
+	}
+
+	request := renderTestUI(t, mgr, nil)
+	path := "/approve/" + pend.RequestID
+	initial := request(http.MethodGet, path, nil)
+	expectPage(t, initial, http.StatusOK, []string{
+		"Redemption limit 5",
+		"Extends existing grant (3 remaining)",
+	}, nil)
+	staleForm := statusform.Approval(t, initial.Body.String())
+
+	// Spend 1 redemption on the existing raw grant via the agent HTTP API.
+	redeemReq := httptest.NewRequestWithContext(ctx, http.MethodPost, enrolled.Origin+"/gw/v1/raw/redeem",
+		strings.NewReader(`{"items":[{"secret":"deploy","max_value_bytes":32}],"available_value_bytes":32}`))
+	redeemReq.TLS = peerReq.TLS
+	redeemRec := httptest.NewRecorder()
+	mgr.AgentHandler().ServeHTTP(redeemRec, redeemReq)
+	if redeemRec.Code != http.StatusOK {
+		t.Fatalf("raw redeem status = %d body = %s", redeemRec.Code, redeemRec.Body.String())
+	}
+
+	// Submitting the stale form fails with 409 and re-renders the updated remaining count.
+	conflict := request(http.MethodPost, path+"/continue", staleForm)
+	expectPage(t, conflict, http.StatusConflict, []string{
+		approvalTermsChanged,
+		"Redemption limit 5",
+		"Extends existing grant (2 remaining)",
+	}, nil)
+
+	// Approving the refreshed form succeeds.
+	freshForm := statusform.Approval(t, conflict.Body.String())
+	ok := request(http.MethodPost, path+"/continue", freshForm)
+	expectPage(t, ok, http.StatusOK, []string{"<h1>Access approved</h1>"}, nil)
+}

@@ -41,17 +41,17 @@ type requestPage struct {
 
 func (c *memoryCore) pendingPairResultsLocked(s *sessionState, pr *pendingRequest, now time.Time) []RequestPairResult {
 	specs := c.approvalSpecsLocked(pr, s, now)
+	coverage := c.reviewCoverageLocked(pr, specs, s, now)
 	out := make([]RequestPairResult, len(specs))
 	for i, ps := range specs {
 		res := pairResult(ps)
 		b := pr.repoBindings[repoSlug(ps.pair)]
 		res.RepoFullName, res.RepoID = b.slug, b.id
 		res.Outcome = "new"
-		if s != nil {
-			if held, shortfall := c.requestCoverageLocked(s, ps, now, b.id); held != nil || shortfall != nil {
-				res.Outcome = "extension"
-			}
+		if coverage[i].extension {
+			res.Outcome = "extension"
 		}
+		res.RemainingRedemptions = coverage[i].remainingRedemptions
 		out[i] = res
 	}
 	return out

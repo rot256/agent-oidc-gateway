@@ -127,13 +127,16 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 
 // reviewTerms binds the displayed pair terms and provider evidence to the
 // requesting enrollment and the configuration under which they were reviewed.
-func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, extensions []bool, enrollmentExpires time.Time) string {
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
 		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, binding)
-		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, extensions[i])
+		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension)
+		if coverage[i].remainingRedemptions != nil {
+			fmt.Fprintf(digest, " remaining:%d", *coverage[i].remainingRedemptions)
+		}
 		if flags.outsideAgentPrefix || flags.defaultBranch || flags.branchOwner != "" || flags.allowDelete || flags.allowUpdate {
 			fmt.Fprintf(digest, " %t %t %q %q %t %t", flags.outsideAgentPrefix, flags.defaultBranch, flags.defaultBranchName, flags.branchOwner, flags.allowDelete, flags.allowUpdate)
 		}
@@ -163,15 +166,46 @@ func (c *memoryCore) findRequestLocked(id string, now time.Time) *pendingRequest
 	return pr
 }
 
-func (c *memoryCore) reviewExtensionsLocked(pr *pendingRequest, specs []pairWithSpec, s *sessionState, now time.Time) []bool {
-	extensions := make([]bool, len(specs))
-	if s != nil {
-		for i, ps := range specs {
-			held, shortfall := c.requestCoverageLocked(s, ps, now, pr.repoBindings[repoSlug(ps.pair)].id)
-			extensions[i] = held != nil || shortfall != nil
+type reviewCoverage struct {
+	extension            bool
+	remainingRedemptions *int
+}
+
+func (c *memoryCore) liveRawRemainingLocked(s *sessionState, pair grants.Pair, now time.Time) *int {
+	if s == nil || pair.Permission != secretpolicy.PermTokenRaw {
+		return nil
+	}
+	total := 0
+	found := false
+	for _, g := range s.grantIndex[pairIndexKey(pair)] {
+		if !c.isGrantLiveLocked(g, now) {
+			continue
+		}
+		if g.maxRedemptions == 0 {
+			return nil
+		}
+		found = true
+		total += g.rawRemaining
+	}
+	if !found {
+		return nil
+	}
+	return &total
+}
+
+func (c *memoryCore) reviewCoverageLocked(pr *pendingRequest, specs []pairWithSpec, s *sessionState, now time.Time) []reviewCoverage {
+	coverage := make([]reviewCoverage, len(specs))
+	if s == nil {
+		return coverage
+	}
+	for i, ps := range specs {
+		held, shortfall := c.requestCoverageLocked(s, ps, now, pr.repoBindings[repoSlug(ps.pair)].id)
+		if held != nil || shortfall != nil {
+			coverage[i].extension = true
+			coverage[i].remainingRedemptions = c.liveRawRemainingLocked(s, ps.pair, now)
 		}
 	}
-	return extensions
+	return coverage
 }
 
 func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
@@ -214,26 +248,27 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	specs := c.approvalSpecsLocked(pr, active, now)
 	pairViews := make([]ApprovePairView, 0, len(specs))
 	approvedGrantsActive := pr.state == RequestApproved && active != nil
-	extensions := make([]bool, len(specs))
+	coverage := make([]reviewCoverage, len(specs))
 	if pr.state == RequestPending {
-		extensions = c.reviewExtensionsLocked(pr, specs, active, now)
+		coverage = c.reviewCoverageLocked(pr, specs, active, now)
 	}
 	for i, ps := range specs {
 		approvedGrantsActive = approvedGrantsActive && ps.approvedGrantID != "" && active.grants[ps.approvedGrantID] != nil
 		if pr.state != RequestPending {
-			extensions[i] = ps.approvedOutcome == "extension"
+			coverage[i].extension = ps.approvedOutcome == "extension"
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
 			Pair:               ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSIPLocked:    len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
-			AWSSourceIPs:   slices.Clone(ps.awsSourceIPs),
-			AWSSourceIP:    ps.awsSourceIP,
-			Scope:          slices.Clone(ps.scope),
-			Extension:      extensions[i],
-			RawDeliverable: ps.rawDeliverable,
-			MaxRedemptions: ps.maxRedemptions,
+			AWSIPLocked:          len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
+			AWSSourceIPs:         slices.Clone(ps.awsSourceIPs),
+			AWSSourceIP:          ps.awsSourceIP,
+			Scope:                slices.Clone(ps.scope),
+			Extension:            coverage[i].extension,
+			RawDeliverable:       ps.rawDeliverable,
+			MaxRedemptions:       ps.maxRedemptions,
+			RemainingRedemptions: coverage[i].remainingRedemptions,
 		}
 		pairViews = append(pairViews, pv)
 	}
@@ -256,7 +291,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 		Identity:             identity,
 		ActiveGrants:         activeGrants,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, extensions, identity.EnrollmentExpires),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,
@@ -422,8 +457,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, errLiveGrantLimit
 	}
 
-	extensions := c.reviewExtensionsLocked(pr, specs, s, now)
-	if submitted != c.reviewTermsLocked(pr, specs, extensions, c.identityDeadlineLocked(s.principal, now)) {
+	coverage := c.reviewCoverageLocked(pr, specs, s, now)
+	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now)) {
 		return nil, ErrApprovalTermsChanged
 	}
 
@@ -478,7 +513,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	for i := range specs {
 		specs[i].approvedGrantID = grantIDs[i]
 		specs[i].approvedOutcome = "new"
-		if extensions[i] {
+		if coverage[i].extension {
 			specs[i].approvedOutcome = "extension"
 		}
 	}

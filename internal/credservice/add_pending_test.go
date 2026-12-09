@@ -879,6 +879,91 @@ func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 			t.Fatalf("spent auto-grant record still reported remaining budget: %+v", page.Requests)
 		}
 	})
+
+	t.Run("spending raw redemption invalidates pending extension digest and updates status", func(t *testing.T) {
+		cfg3 := concConfig(t)
+		cfg3.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
+		cfg3.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
+		cfg3.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(3))}
+		cfg3.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
+		cfg3.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+
+		m := newConcManager(t, cfg3)
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":3}]}`), http.StatusOK)
+		if initial.Status != RequestApproved || len(initial.Pairs) != 1 || initial.Pairs[0].GrantID == "" {
+			t.Fatalf("initial auto grant = %+v", initial)
+		}
+		gid := initial.Pairs[0].GrantID
+
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":5}]}`), http.StatusOK)
+		if pend.Status != RequestPending || pend.RequestID == "" {
+			t.Fatalf("pending extension = %+v", pend)
+		}
+
+		checkBudget := func(wantExt bool, wantRem *int) *ApprovePageView {
+			t.Helper()
+			view, err := m.ApprovePageView(ctx, pend.RequestID)
+			if err != nil || len(view.PairViews) != 1 {
+				t.Fatalf("ApprovePageView: %+v, %v", view, err)
+			}
+			pv := view.PairViews[0]
+			if pv.Extension != wantExt {
+				t.Fatalf("view.Extension = %v, want %v", pv.Extension, wantExt)
+			}
+			if (pv.RemainingRedemptions == nil) != (wantRem == nil) || (wantRem != nil && *pv.RemainingRedemptions != *wantRem) {
+				t.Fatalf("view.RemainingRedemptions = %v, want %v", pv.RemainingRedemptions, wantRem)
+			}
+
+			status := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID, ""), http.StatusOK)
+			if len(status.Pairs) != 1 {
+				t.Fatalf("status pairs = %+v, want 1", status.Pairs)
+			}
+			wantOutcome := "new"
+			if wantExt {
+				wantOutcome = "extension"
+			}
+			if status.Pairs[0].Outcome != wantOutcome {
+				t.Fatalf("status outcome = %q, want %q", status.Pairs[0].Outcome, wantOutcome)
+			}
+			gotRem := status.Pairs[0].RemainingRedemptions
+			if (gotRem == nil) != (wantRem == nil) || (wantRem != nil && *gotRem != *wantRem) {
+				t.Fatalf("status remaining_redemptions = %v, want %v", gotRem, wantRem)
+			}
+			return view
+		}
+
+		view3 := checkBudget(true, new(3))
+
+		// Spend 1 redemption: live remaining drops 3 -> 2, invalidating view3.
+		pin := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":32}`, gid)
+		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
+
+		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view3), pend.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+			t.Fatalf("stale approval after spending 1 redemption: err = %v, want ErrApprovalTermsChanged", err)
+		}
+		view2 := checkBudget(true, new(2))
+		if view2.Terms == view3.Terms {
+			t.Fatal("terms digest did not change after spending 1 redemption")
+		}
+
+		// Spend remaining 2 redemptions (exhausts and revokes the existing grant):
+		// invalidates view2 and flips extension -> new with nil remaining.
+		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
+		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
+
+		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view2), pend.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+			t.Fatalf("stale approval after exhausting grant: err = %v, want ErrApprovalTermsChanged", err)
+		}
+		view0 := checkBudget(false, nil)
+		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view0), pend.RequestID, concApprover, nil); err != nil {
+			t.Fatalf("ApproveRequest with refreshed view: %v", err)
+		}
+	})
 }
 
 func TestAutoAndHeldOnlyAddsWhilePendingRecordOwnApprovedEntry(t *testing.T) {
