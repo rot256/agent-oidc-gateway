@@ -20,47 +20,42 @@ gateway:
 - `url.ssh://git@gw.invalid/.insteadOf` for GitHub URLs and `GIT_SSH_COMMAND`
   for gateway SSH transport (non-GitHub hosts keep your own SSH launcher).
 - `gpg.ssh.program` pointing to `gw`.
-- `gpg.format=ssh` and `gpg.ssh.defaultKeyCommand` (`'<gw>' --gw-signing-key`)
-  only when unset in your effective Git config.
 
-`gw git` never sets `user.signingKey`, `user.name`, `user.email`,
-`commit.gpgSign`, `tag.gpgSign`, or `push.gpgSign`. Local commands that neither
-sign nor talk to a remote (`status`, `diff`, `log`, unsigned commits) never
-contact the gateway and work while it is locked or unreachable. Plain `git`
-never uses gateway credentials.
+`gw git` never sets `gpg.format`, `gpg.ssh.defaultKeyCommand`,
+`user.signingKey`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`,
+or `push.gpgSign`. Local commands that neither sign nor talk to a remote
+(`status`, `diff`, `log`, unsigned commits) never contact the gateway and work
+while it is locked or unreachable. Plain `git` never uses gateway credentials.
 
 ## Signing with the gateway
 
-Set the sentinel once in your Git config so `gw git` signs via the gateway and
-plain `git` fails instead of signing locally:
-
-```sh
-git config --global user.signingKey gw:gateway
-```
-
-Optionally also set `gpg.format` and default commit signing:
+Gateway commit signing is a one-time opt-in in your own Git config:
 
 ```sh
 git config --global gpg.format ssh
-git config --global commit.gpgSign true
+git config --global user.signingKey gw:gateway
 ```
 
-If both `user.signingKey` and `gpg.ssh.defaultKeyCommand` are unset, `gw git`
-supplies `key::gw:gateway` only when Git signs. Run `gw caps` to print the
-`git config` line and the gateway's real `signing_public_key` for GitHub
-registration or `gpg.ssh.allowedSignersFile` (`<email> <signing_public_key>`).
+Add `git config --global commit.gpgSign true` if you want every commit signed
+automatically. Without this setup, `gw git` signs exactly like plain `git` (or
+not at all). With `user.signingKey` set to `gw:gateway`, `gw git` routes
+signing to the gateway while plain `git` fails instead of signing locally.
+
+Run `gw caps` to print the setup line and the gateway's real
+`signing_public_key` for GitHub registration or `gpg.ssh.allowedSignersFile`
+(`<email> <signing_public_key>`).
 
 ## Signing with your own key
 
-Nothing to configure: your existing signing settings are respected while
-fetching or pushing through `gw git`.
+Your existing signing setups work unchanged while fetching or pushing through
+`gw git`, with zero gateway calls:
 
-- `gpg.format=openpgp` and `gpg.format=x509` are left untouched and sign via
-  your configured OpenPGP/X.509 tool.
-- Your `gpg.ssh.defaultKeyCommand`, `user.signingKey` (key file or `ssh-agent`
-  with `SSH_AUTH_SOCK` preserved), and `gpg.ssh.program` (such as
-  `op-ssh-sign`) pass through unchanged with zero gateway calls.
-- Signature verification (`verify-commit`, `log --show-signature`) also passes
+- `gpg.format=openpgp` and `gpg.format=x509` are untouched and sign via your
+  configured OpenPGP or X.509 tool.
+- Your own SSH `user.signingKey` (key file or `ssh-agent` with `SSH_AUTH_SOCK`
+  preserved), `gpg.ssh.defaultKeyCommand`, and `gpg.ssh.program` (such as
+  `op-ssh-sign`, in global, repo-local, or `-c` config) pass through unchanged.
+- Signature verification (`verify-commit`, `log --show-signature`) passes
   through to your configured `gpg.ssh.program` (or `ssh-keygen`) offline.
 
 ## Grants, identity, tags, and caveats

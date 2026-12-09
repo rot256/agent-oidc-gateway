@@ -1830,6 +1830,8 @@ func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
 		"ssh://git@gw.invalid/",
 		"git remote -v",
 		"git remote get-url",
+		"git config --global gpg.format ssh",
+		"git config --global user.signingKey gw:gateway",
 		"gw docs git",
 		"./gw:gateway",
 	} {

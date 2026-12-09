@@ -69,11 +69,12 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	text := string(raw)
 	for _, want := range []string{
 		"never writes any Git config file",
+		"git config --global gpg.format ssh",
 		"git config --global user.signingKey gw:gateway",
+		"commit.gpgSign true",
 		"gw caps",
 		"allowedSignersFile",
 		"gpg.format=openpgp",
-		"gpg.ssh.defaultKeyCommand",
 		"gpg.ssh.program",
 		"sign:commit",
 		"commit_identity",
@@ -84,5 +85,8 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs topic git missing %q", want)
 		}
+	}
+	if strings.Contains(text, "--gw-signing-key") {
+		t.Error("docs topic git still mentions removed --gw-signing-key")
 	}
 }
