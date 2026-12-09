@@ -454,32 +454,36 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 
-	expiredGW := startMiniSSHGateway(t, now.Add(-10*24*time.Hour), gitSrv.host, gitSrv.port, gitSrv.hostKey, caKey, 2*24*time.Hour)
+	expiredNow := now.Add(-10 * 24 * time.Hour)
+	expiredGW := startMiniSSHGateway(t, expiredNow, gitSrv.host, gitSrv.port, gitSrv.hostKey, caKey, 2*24*time.Hour)
 	expiredWS := filepath.Join(root, "ws-expired")
 	if err := os.Mkdir(expiredWS, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	expiredInitEnv := func(k string) string {
+		switch k {
+		case gwclient.EnvOrigin:
+			return expiredGW.origin
+		case gwclient.EnvServerCert:
+			return expiredGW.pinFile
+		case gwclient.EnvClientToken:
+			return expiredGW.token
+		case gwclient.EnvDir:
+			return filepath.Join(expiredWS, ".gw")
+		default:
+			return ""
+		}
+	}
 	_, err := gwclient.Init(context.Background(), gwclient.InitOptions{
-		Cwd: expiredWS,
-		Getenv: func(k string) string {
-			switch k {
-			case gwclient.EnvOrigin:
-				return expiredGW.origin
-			case gwclient.EnvServerCert:
-				return expiredGW.pinFile
-			case gwclient.EnvClientToken:
-				return expiredGW.token
-			case gwclient.EnvDir:
-				return filepath.Join(expiredWS, ".gw")
-			default:
-				return ""
-			}
-		},
-		Now: func() time.Time { return now.Add(-10 * 24 * time.Hour) },
+		Cwd:    expiredWS,
+		Getenv: expiredInitEnv,
+		Now:    func() time.Time { return expiredNow },
 	})
 	if err != nil {
 		t.Fatalf("expired Init: %v", err)
 	}
+	gwclient.CacheCapabilitiesBestEffort(context.Background(), expiredWS, expiredInitEnv, func() time.Time { return expiredNow })
+	expiredGW.capsHits.Store(0)
 
 	states := []struct {
 		name  string
