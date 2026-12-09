@@ -148,14 +148,14 @@ func newDiscoverer(issuer string, httpClient *http.Client, now func() time.Time)
 
 func validateIssuerURL(raw string) (issuer string, discoveryURL string, err error) {
 	if raw == "" {
-		return "", "", errors.New("idp: issuer URL is required")
+		return "", "", fmt.Errorf("%w: issuer URL is required", ErrInvalidIssuerURL)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", "", errors.New("idp: invalid issuer URL")
+		return "", "", ErrInvalidIssuerURL
 	}
 	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" {
-		return "", "", errors.New("idp: issuer must be https://host[/path]")
+		return "", "", fmt.Errorf("%w: issuer must be https://host[/path]", ErrInvalidIssuerURL)
 	}
 	discURL := strings.TrimRight(raw, "/") + discoveryWellKnownPath
 	return raw, discURL, nil

@@ -37,6 +37,9 @@ const (
 )
 
 var (
+	// ErrInvalidIssuerURL indicates the configured OIDC issuer URL is missing,
+	// malformed, or does not satisfy the https://host[/path] requirement.
+	ErrInvalidIssuerURL = errors.New("idp: invalid issuer URL")
 	// ErrDiscoveryFailed indicates OIDC discovery failed or lacks required capabilities.
 	ErrDiscoveryFailed = errors.New("idp: discovery failed")
 	// ErrRedirectBlocked indicates the provider attempted an HTTP redirect, which is forbidden.

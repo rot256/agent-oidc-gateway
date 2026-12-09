@@ -838,3 +838,38 @@ func TestDiscoveryTLSProtocolVersionFailureClassifiedAsTLS(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateIssuerURLTypedErrors(t *testing.T) {
+	const canary = "canary-secret-issuer"
+	cases := []struct {
+		name   string
+		issuer string
+	}{
+		{name: "empty", issuer: ""},
+		{name: "malformed_scheme", issuer: "://" + canary},
+		{name: "control_byte_in_url", issuer: "https://idp.example/\x7f" + canary},
+		{name: "http_scheme", issuer: "http://idp.example/" + canary},
+		{name: "missing_host", issuer: "https:///path/" + canary},
+		{name: "userinfo", issuer: "https://user:" + canary + "@idp.example"},
+		{name: "query", issuer: "https://idp.example?token=" + canary},
+		{name: "fragment", issuer: "https://idp.example#" + canary},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewClient(Config{Issuer: tc.issuer, ClientID: "gw-ui"})
+			if !errors.Is(err, ErrInvalidIssuerURL) {
+				t.Fatalf("NewClient(%s) = %v, want ErrInvalidIssuerURL", tc.name, err)
+			}
+			if strings.Contains(err.Error(), canary) {
+				t.Fatalf("NewClient(%s) leaked issuer text: %q", tc.name, err.Error())
+			}
+		})
+	}
+
+	_, err1 := NewClient(Config{Issuer: "://bad-a", ClientID: "gw-ui"})
+	_, err2 := NewClient(Config{Issuer: "://bad-b", ClientID: "gw-ui"})
+	if !errors.Is(err1, err2) {
+		t.Fatalf("parse failures returned distinct untyped errors: %v vs %v", err1, err2)
+	}
+}
