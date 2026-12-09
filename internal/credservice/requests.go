@@ -343,17 +343,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		seen[pair] = item
 		specs = append(specs, item)
 	}
-	batch := make([]grants.Pair, len(specs))
-	for i, item := range specs {
-		batch[i] = item.pair
-	}
-	for i := range specs {
-		specs[i].scope = hetznerGrantScope(specs[i].pair, batch)
-		item := specs[i]
-		if item.scope != nil && len(item.scope) == 0 {
-			bad.add(item.index, item.pair.Permission, "conflicting_scope", "This dangerous permission does not overlap the write scope in the batch.", "Use the same project and scope label for the write and dangerous permissions.")
-		}
-	}
 	return specs, bad
 }
 

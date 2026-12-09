@@ -606,6 +606,109 @@ func TestPendingManualWriteDoesNotWidenAutoDangerousScope(t *testing.T) {
 	})
 }
 
+func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
+	newCfg := func(autoIncoming bool) *config.Config {
+		cfg := concConfig(t)
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+		}
+		cfg.CredentialGroups["hetzner-dev-write"] = []string{"hcloud:write staging[env=dev]"}
+		cfg.Access["hetzner-dev-write"] = &config.AccessEntry{None: true}
+		cfg.CredentialGroups["hetzner-rest"] = []string{
+			"hcloud:write staging[env=prod]",
+			"hcloud:dangerous staging*",
+		}
+		if autoIncoming {
+			cfg.Access["hetzner-rest"] = &config.AccessEntry{None: true}
+		} else {
+			cfg.Access["hetzner-rest"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+		}
+		return cfg
+	}
+
+	prodWrite := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`
+	devDanger := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
+	combinedValid := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
+	qaDanger := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
+	combinedConflict := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
+
+	for _, autoIncoming := range []bool{true, false} {
+		mode := "manual"
+		if autoIncoming {
+			mode = "auto"
+		}
+		t.Run(mode+"/overlapping-with-live-write-succeeds", func(t *testing.T) {
+			runGrouping := func(t *testing.T, name string, bodies ...string) []string {
+				t.Helper()
+				m := newConcManager(t, newCfg(autoIncoming))
+				peer, identity := enrollTestPeer(t, m)
+				ctx := t.Context()
+
+				// Seed live dev write.
+				controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+					`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+
+				var lastSub submission
+				for _, body := range bodies {
+					lastSub = controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
+				}
+				if !autoIncoming {
+					if lastSub.Status != RequestPending || lastSub.RequestID == "" {
+						t.Fatalf("%s: expected pending, got %+v", name, lastSub)
+					}
+					approveRequest(t, m, lastSub.RequestID)
+				}
+				caps, err := m.Capabilities(ctx, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, g := range caps.LiveGrantTerms {
+					if g.Permission == hetznerpolicy.PermHCloudDangerous {
+						if g.Scope == nil {
+							t.Fatalf("%s: dangerous grant has nil scope", name)
+						}
+						return *g.Scope
+					}
+				}
+				t.Fatalf("%s: missing dangerous grant in %+v", name, caps.LiveGrantTerms)
+				return nil
+			}
+
+			single := runGrouping(t, "single-batch", combinedValid)
+			prodThenDev := runGrouping(t, "prod-then-dev", prodWrite, devDanger)
+			devThenProd := runGrouping(t, "dev-then-prod", devDanger, prodWrite)
+			want := []string{"staging[env=dev]"}
+			if !slices.Equal(single, want) || !slices.Equal(prodThenDev, want) || !slices.Equal(devThenProd, want) {
+				t.Fatalf("scope mismatch across groupings: single=%v prodThenDev=%v devThenProd=%v want=%v",
+					single, prodThenDev, devThenProd, want)
+			}
+		})
+
+		t.Run(mode+"/disjoint-from-live-write-rejected", func(t *testing.T) {
+			checkConflict := func(t *testing.T, name string, setup []string, failing string) {
+				t.Helper()
+				m := newConcManager(t, newCfg(autoIncoming))
+				peer, _ := enrollTestPeer(t, m)
+				ctx := t.Context()
+
+				controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+					`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+				for _, body := range setup {
+					controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
+				}
+				p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, failing), http.StatusBadRequest)
+				if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
+					t.Fatalf("%s: expected conflicting_scope, got %+v", name, p)
+				}
+			}
+
+			checkConflict(t, "single-batch", nil, combinedConflict)
+			checkConflict(t, "prod-then-qa", []string{prodWrite}, qaDanger)
+			checkConflict(t, "qa-direct", nil, qaDanger)
+		})
+	}
+}
+
 func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
