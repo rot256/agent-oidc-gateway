@@ -2,6 +2,7 @@ package hcloudproxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -92,6 +93,7 @@ func safePostcheckReason(reason string) string {
 		"preflight_invalid_resource",
 		"read_not_granted",
 		"refused_operation",
+		DecisionReasonResponseTooLarge,
 		"scope_label_denied",
 		"unclassified_action",
 		"unclassified_body_schema",
@@ -189,6 +191,8 @@ func postDispatchScopeCheck(
 			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, primaryID, rt.WrapperKey, granted); pErr != nil {
 				add(rt.ResourceType, primaryID, pErr.reason)
 			}
+		} else if errors.Is(err, ErrResponseBodyTooLarge) {
+			add(rt.ResourceType, primaryID, DecisionReasonResponseTooLarge)
 		}
 	} else if primaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
 		obj, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, primaryID, rt.WrapperKey, granted)

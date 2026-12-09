@@ -1,7 +1,6 @@
 package hcloudproxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -583,7 +582,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var outBodyReader io.Reader = http.NoBody
 	if len(forwardBody) > 0 {
-		outBodyReader = bytes.NewReader(forwardBody)
+		outBodyReader = &releaseOnEOFReader{b: forwardBody}
 	}
 	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBodyReader)
 	if err != nil {
@@ -658,7 +657,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			confirmedPairs = recheck.Pairs
 			confirmed = applyOperationDeadline(recheck.ExpiresAt)
 		}
+		preflightWatch.stop()
 	}
+	// Release pre-flight state (evidence cache, resolver, zone names, and raw
+	// request bytes) before dispatching upstream.
+	evidence = nil
+	policyResolver = nil
+	policyClient = nil
+	client.onZonesPage = nil
+	rawBody = nil
 	if !confirmed || ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -684,8 +691,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue.Reveal())
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
+	outReq = nil
+	outBodyReader = nil
 	unlockProject()
 	if err != nil {
+		forwardBody = nil
 		if errors.Is(err, tokenproxy.ErrPrivateAddress) {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "private_address", http.StatusForbidden)
 			http.Error(w, "destination address is not public", http.StatusForbidden)
@@ -700,26 +710,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
+	// Release resp.Request so outReq.Body's bytes.Reader does not pin
+	// forwardBody in memory for the duration of response streaming.
+	resp.Request = nil
 	defer resp.Body.Close()
 
 	if ended() {
+		forwardBody = nil
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
 
-	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		len(postDispatchScope(confirmedPairs, project, matched.Route)) > 0 {
 		pairs, clientID, sessionID, grantID := confirmedPairs, authRes.Client, authRes.SessionID, authRes.GrantID
+		postBody := forwardBody
+		forwardBody = nil
 		postClient := &handlerUpstreamClient{
 			h:            h,
 			tr:           tr,
 			baseURL:      baseURL,
 			projectToken: authRes.TokenValue.Reveal(),
-			budget:       newResponseBudget(h.bufferedResponseLimit()),
+			budget:       budget,
 		}
 		defer func() {
-			h.verifyAfterDispatch(r.Context(), postClient, pairs, clientID, sessionID, grantID, project, matched, forwardBody)
+			h.verifyAfterDispatch(r.Context(), postClient, pairs, clientID, sessionID, grantID, project, matched, postBody)
+			postBody = nil
 		}()
+	} else {
+		forwardBody = nil
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
@@ -898,9 +918,33 @@ func isZoneRoute(rt Route) bool {
 	return rt.API == APICloud && (rt.Template == "/zones" || strings.HasPrefix(rt.Template, "/zones/"))
 }
 
+// releaseOnEOFReader streams a buffered request body once and drops its slice
+// reference on EOF or Close so net/http's transport does not retain the body
+// while streaming the upstream response.
+type releaseOnEOFReader struct {
+	b []byte
+}
+
+func (r *releaseOnEOFReader) Read(p []byte) (int, error) {
+	if len(r.b) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b)
+	r.b = r.b[n:]
+	if len(r.b) == 0 {
+		r.b = nil
+	}
+	return n, nil
+}
+
+func (r *releaseOnEOFReader) Close() error {
+	r.b = nil
+	return nil
+}
+
 // responseBudget enforces a single shared cap across all buffered upstream
-// responses for one request (pre-flight policy lookups and record-scoped zone
-// projection).
+// responses for one request (pre-flight policy lookups, record-scoped zone
+// projection, and deferred post-dispatch verification).
 type responseBudget struct {
 	mu        sync.Mutex
 	remaining int64
@@ -911,38 +955,76 @@ func newResponseBudget(limit int64) *responseBudget {
 	return &responseBudget{remaining: limit, limit: limit}
 }
 
-func (b *responseBudget) read(r io.Reader) ([]byte, error) {
-	b.mu.Lock()
-	rem := b.remaining
-	b.mu.Unlock()
-
-	data, err := readLimitedBody(r, rem)
-	if err != nil {
-		if errors.Is(err, ErrResponseBodyTooLarge) {
-			return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
-		}
-		return nil, err
-	}
-
-	b.mu.Lock()
-	if int64(len(data)) > b.remaining {
-		b.mu.Unlock()
-		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
-	}
-	b.remaining -= int64(len(data))
-	b.mu.Unlock()
-	return data, nil
+type budgetReader struct {
+	b        *responseBudget
+	r        io.Reader
+	exceeded bool
 }
 
-func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
+func (b *responseBudget) newReader(r io.Reader) *budgetReader {
+	return &budgetReader{b: b, r: r}
+}
+
+func (br *budgetReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, limit)
+	br.b.mu.Lock()
+	rem := br.b.remaining
+	br.b.mu.Unlock()
+
+	maxRead := len(p)
+	if int64(maxRead) > rem+1 {
+		maxRead = int(rem + 1)
 	}
-	return data, nil
+	n, err := br.r.Read(p[:maxRead])
+	if n > 0 {
+		br.b.mu.Lock()
+		if int64(n) > br.b.remaining {
+			br.b.remaining = 0
+			br.b.mu.Unlock()
+			br.exceeded = true
+			return 0, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, br.b.limit)
+		}
+		br.b.remaining -= int64(n)
+		br.b.mu.Unlock()
+	}
+	return n, err
+}
+
+// decodeJSONObject decodes a single JSON object directly from r through the
+// shared response budget without an intermediate ReadAll copy. It returns
+// empty=true if r contains only whitespace/EOF.
+func (b *responseBudget) decodeJSONObject(r io.Reader) (map[string]any, bool, error) {
+	br := b.newReader(r)
+	dec := json.NewDecoder(br)
+	dec.UseNumber()
+	var root map[string]any
+	if err := dec.Decode(&root); err != nil {
+		if br.exceeded || errors.Is(err, ErrResponseBodyTooLarge) {
+			return nil, false, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
+		}
+		if errors.Is(err, io.EOF) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if br.exceeded || errors.Is(err, ErrResponseBodyTooLarge) {
+			return nil, false, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
+		}
+		if err == nil {
+			return nil, false, errors.New("trailing data after JSON object")
+		}
+		return nil, false, err
+	}
+	if br.exceeded {
+		return nil, false, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
+	}
+	if root == nil {
+		return nil, false, errors.New("JSON value must be an object")
+	}
+	return root, false, nil
 }
 
 func (h *Handler) serveProjectedZoneResponse(
@@ -955,8 +1037,9 @@ func (h *Handler) serveProjectedZoneResponse(
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
-	rawResp, readErr := budget.read(body)
+	root, empty, readErr := budget.decodeJSONObject(body)
 	if ended() {
+		root = nil
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
@@ -968,8 +1051,9 @@ func (h *Handler) serveProjectedZoneResponse(
 	}
 	var filtered []byte
 	err := readErr
-	if err == nil {
-		filtered, err = projectZoneResponse(matched, resp.StatusCode, rawResp)
+	if err == nil && !empty {
+		filtered, err = projectZoneObject(matched, resp.StatusCode, root)
+		root = nil
 	}
 	if err != nil {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)
@@ -1097,7 +1181,7 @@ func (h *Handler) listResources(
 			cancel()
 			return nil, errUpstreamFailed
 		}
-		body, readErr := budget.read(resp.Body)
+		root, empty, readErr := budget.decodeJSONObject(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
 
@@ -1110,14 +1194,7 @@ func (h *Handler) listResources(
 			}
 			return nil, errUpstreamFailed
 		}
-
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.UseNumber()
-		var root map[string]any
-		if err := dec.Decode(&root); err != nil {
-			return nil, errUpstreamFailed
-		}
-		if _, err := dec.Token(); err != io.EOF {
+		if empty {
 			return nil, errUpstreamFailed
 		}
 		rawItems, ok := root[listKey]
@@ -1249,7 +1326,7 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed
 	}
-	body, err := budget.read(resp.Body)
+	root, empty, err := budget.decodeJSONObject(resp.Body)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1259,13 +1336,7 @@ func (h *Handler) fetchResource(
 		}
 		return nil, errUpstreamFailed
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var root map[string]any
-	if err := dec.Decode(&root); err != nil {
-		return nil, errUpstreamFailed
-	}
-	if _, err := dec.Token(); err != io.EOF {
+	if empty {
 		return nil, errUpstreamFailed
 	}
 	rawWrapped, ok := root[wrapperKey]
@@ -1616,7 +1687,11 @@ func (w *preflightGrantWatch) requireZone(zoneName string) {
 	if w == nil || zoneName == "" {
 		return
 	}
-	next := *w.req.Load()
+	cur := w.req.Load()
+	if cur == nil {
+		return
+	}
+	next := *cur
 	next.zoneName = zoneName
 	w.update(next)
 }
@@ -1625,7 +1700,11 @@ func (w *preflightGrantWatch) requireManagedCertDomains(domains []string) {
 	if w == nil {
 		return
 	}
-	next := *w.req.Load()
+	cur := w.req.Load()
+	if cur == nil {
+		return
+	}
+	next := *cur
 	next.needsManagedCertDNS = true
 	next.managedCertDomains = slices.Clone(domains)
 	w.update(next)
@@ -1635,7 +1714,11 @@ func (w *preflightGrantWatch) addProjectZones(zones []string) {
 	if w == nil || len(zones) == 0 {
 		return
 	}
-	next := *w.req.Load()
+	cur := w.req.Load()
+	if cur == nil {
+		return
+	}
+	next := *cur
 	if next.projectZonesComplete {
 		return
 	}
@@ -1650,7 +1733,11 @@ func (w *preflightGrantWatch) requireProjectZones(zones []string) {
 	if w == nil {
 		return
 	}
-	next := *w.req.Load()
+	cur := w.req.Load()
+	if cur == nil {
+		return
+	}
+	next := *cur
 	next.projectZones = slices.Clone(zones)
 	next.projectZonesComplete = true
 	w.update(next)
@@ -1681,7 +1768,11 @@ func (w *preflightGrantWatch) check() {
 	if w == nil || w.authRes == nil || len(w.authRes.PairContexts) == 0 {
 		return
 	}
-	req := *w.req.Load()
+	cur := w.req.Load()
+	if cur == nil {
+		return
+	}
+	req := *cur
 	// Only cancel when the initial authorization could permit the operation
 	// and grant endings have since left no live authorizing set; otherwise let
 	// evaluatePolicy emit its specific denial reason.
@@ -1702,6 +1793,9 @@ func (w *preflightGrantWatch) stop() {
 		for _, cancel := range w.cancelChecks {
 			cancel()
 		}
+		w.cancelChecks = nil
+		w.req.Store(nil)
+		w.authRes = nil
 	})
 }
 

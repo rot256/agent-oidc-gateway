@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1220,6 +1223,335 @@ func TestSharedRequestEvidenceBudget(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
 			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+	})
+}
+
+// TestPreflightAndDeferredVerificationShareBudget verifies that pre-flight
+// policy lookups and deferred post-dispatch verification share ONE per-request
+// responseBudget (no fresh 64 MiB allowance for deferred verification).
+func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
+	pad := strings.Repeat(" ", 400)
+	serverBody := `{"server":{"id":10,"name":"web-1","labels":{"env":"dev"}}}` + pad
+
+	var getCalls atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/servers/10":
+			getCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, serverBody)
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/servers/10":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"server":{"id":10,"name":"renamed","labels":{"env":"dev"}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"not found"}}`)
+		}
+	}))
+	defer upstream.Close()
+	upstreamCA := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: upstream.Certificate().Raw,
+	}))
+
+	h := newTestHarness(t)
+	h.proxy.CloseIdleConnections()
+	h.proxy = NewHandler(
+		h.auth,
+		h.proxy.log,
+		WithCloudBaseURL(upstream.URL+"/v1"),
+		WithHetznerBaseURL(upstream.URL+"/v1"),
+		WithUpstreamCA(upstreamCA),
+	)
+	t.Cleanup(h.proxy.CloseIdleConnections)
+
+	tok, _, _ := h.grantToken(credservice.PairInput{
+		Permission: "hcloud:write",
+		Target:     "staging[env=dev]",
+	})
+
+	t.Run("handler_preflight_plus_postcheck_exceeds_shared_budget", func(t *testing.T) {
+		// Pre-flight GET /servers/10 and deferred post-dispatch GET /servers/10
+		// each fit individually under limit, but together exceed it.
+		limit := int64(len(serverBody) + 10)
+		if limit >= int64(2*len(serverBody)) {
+			t.Fatalf("bad test setup: limit %d >= 2*serverBody %d", limit, 2*len(serverBody))
+		}
+		h.proxy.maxBufferedRespBytes = limit
+		getCalls.Store(0)
+
+		rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"name":"renamed"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mutation status = %d (%q), want 200", rec.Code, rec.Body.String())
+		}
+		if got := getCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 GET /servers/10 calls (preflight + postcheck), got %d", got)
+		}
+		logs := h.logBuf.String()
+		if !strings.Contains(logs, `"msg":"hcloud_post_dispatch_scope_mismatch"`) ||
+			!strings.Contains(logs, `"reason":"`+DecisionReasonResponseTooLarge+`"`) {
+			t.Fatalf("expected post-dispatch scope mismatch with reason %q when shared budget is exceeded; logs:\n%s", DecisionReasonResponseTooLarge, logs)
+		}
+	})
+
+	t.Run("shared_64mib_budget_returns_typed_error", func(t *testing.T) {
+		// Combined pre-flight (40 MiB) + deferred verification (30 MiB) > 64 MiB
+		// must fail with typed ErrResponseBodyTooLarge.
+		const (
+			preflightPayload = 40 << 20
+			postcheckPayload = 30 << 20
+		)
+		var call atomic.Int32
+		bigSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			n := call.Add(1)
+			size := preflightPayload
+			if n > 1 {
+				size = postcheckPayload
+			}
+			_, _ = io.WriteString(w, `{"server":{"id":10,"labels":{"env":"dev"},"pad":"`)
+			chunk := strings.Repeat("a", 64<<10)
+			for rem := size; rem > 0; {
+				writeN := min(rem, len(chunk))
+				_, _ = io.WriteString(w, chunk[:writeN])
+				rem -= writeN
+			}
+			_, _ = io.WriteString(w, `"}}`)
+		}))
+		defer bigSrv.Close()
+		bigCA := string(pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: bigSrv.Certificate().Raw,
+		}))
+		ph := NewHandler(h.auth, nil, WithCloudBaseURL(bigSrv.URL+"/v1"), WithUpstreamCA(bigCA))
+		defer ph.CloseIdleConnections()
+		tr, err := ph.getTransport()
+		if err != nil {
+			t.Fatalf("getTransport: %v", err)
+		}
+		budget := newResponseBudget(maxBufferedResponseBytes)
+		if _, err := ph.fetchResource(context.Background(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget); err != nil {
+			t.Fatalf("first 40 MiB fetch failed unexpectedly: %v", err)
+		}
+		_, err = ph.fetchResource(context.Background(), tr, bigSrv.URL+"/v1", "tok", "/servers", "10", "server", budget)
+		if !errors.Is(err, ErrResponseBodyTooLarge) {
+			t.Fatalf("second 30 MiB fetch on shared 64 MiB budget err = %v, want ErrResponseBodyTooLarge", err)
+		}
+	})
+}
+
+// TestRetainedMemoryNearBudgetCap verifies that streaming budget decoding
+// avoids an extra ReadAll copy and that ServeHTTP drops temporary references
+// (rawBody, forwardBody, evidence, preflightWatch zone names) before streaming
+// the upstream response.
+func TestRetainedMemoryNearBudgetCap(t *testing.T) {
+	t.Run("streaming_decode_avoids_readall_copy", func(t *testing.T) {
+		const payloadSize = 16 << 20
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"server":{"id":10,"labels":{"env":"dev"},"pad":"`)
+			chunk := strings.Repeat("x", 64<<10)
+			for rem := payloadSize; rem > 0; {
+				writeN := min(rem, len(chunk))
+				_, _ = io.WriteString(w, chunk[:writeN])
+				rem -= writeN
+			}
+			_, _ = io.WriteString(w, `"}}`)
+		}))
+		defer srv.Close()
+		ca := string(pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: srv.Certificate().Raw,
+		}))
+		h := NewHandler(&testAuthorizer{}, nil, WithCloudBaseURL(srv.URL+"/v1"), WithUpstreamCA(ca))
+		defer h.CloseIdleConnections()
+		tr, err := h.getTransport()
+		if err != nil {
+			t.Fatalf("getTransport: %v", err)
+		}
+
+		// Warm up transport/TLS pools before measuring.
+		if _, err := h.fetchResource(context.Background(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes)); err != nil {
+			t.Fatalf("warmup fetch: %v", err)
+		}
+		runtime.GC()
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		obj, err := h.fetchResource(context.Background(), tr, srv.URL+"/v1", "tok", "/servers", "10", "server", newResponseBudget(maxBufferedResponseBytes))
+		if err != nil {
+			t.Fatalf("fetchResource: %v", err)
+		}
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		runtime.KeepAlive(obj)
+
+		// Without ReadAll, live retained heap for the decoded object is ~1x
+		// payloadSize (16 MiB), and total allocations avoid the ~2x+ ReadAll
+		// growth copy (keeping TotalAlloc well below 4.5x payloadSize, vs ~6x+
+		// with ReadAll + json.Decoder.buf + decoded string).
+		var liveDelta int64
+		if after.HeapAlloc > before.HeapAlloc {
+			liveDelta = int64(after.HeapAlloc - before.HeapAlloc)
+		}
+		totalDelta := after.TotalAlloc - before.TotalAlloc
+		t.Logf("16 MiB fetchResource: liveDelta=%.1f MiB totalDelta=%.1f MiB",
+			float64(liveDelta)/(1<<20), float64(totalDelta)/(1<<20))
+		if liveDelta > int64(payloadSize*3/2) {
+			t.Fatalf("live retained heap delta = %.1f MiB, want <= %.1f MiB",
+				float64(liveDelta)/(1<<20), float64(payloadSize*3/2)/(1<<20))
+		}
+		if totalDelta > uint64(payloadSize)*13/2 {
+			t.Fatalf("total allocations delta = %.1f MiB, want <= %.1f MiB (no ReadAll copy)",
+				float64(totalDelta)/(1<<20), float64(payloadSize*13/2)/(1<<20))
+		}
+	})
+
+	t.Run("drops_request_body_and_preflight_zones_before_streaming", func(t *testing.T) {
+		const (
+			bodyPadBytes = 12 << 20
+			zoneCount    = 2000
+		)
+		// Build a multi-megabyte project zone list response for managed cert
+		// pre-flight, plus a 12 MiB mutation request body.
+		var zonePages [][]string
+		for i := 0; i < zoneCount; i += 50 {
+			var page []string
+			for j := i; j < min(i+50, zoneCount); j++ {
+				name := fmt.Sprintf("z-%04d.%s.%s.example.com", j, strings.Repeat("a", 50), strings.Repeat("b", 50))
+				if j == 0 {
+					name = "example.com"
+				}
+				page = append(page, fmt.Sprintf(`{"id":%d,"name":%q}`, j+1, name))
+			}
+			zonePages = append(zonePages, page)
+		}
+
+		streamEntered := make(chan struct{})
+		releaseStream := make(chan struct{})
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/zones":
+				pageIdx := 1
+				if p := r.URL.Query().Get("page"); p != "" {
+					_, _ = fmt.Sscanf(p, "%d", &pageIdx)
+				}
+				if pageIdx < 1 || pageIdx > len(zonePages) {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				nextField := "null"
+				if pageIdx < len(zonePages) {
+					nextField = fmt.Sprintf("%d", pageIdx+1)
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(w, `{"zones":[%s],"meta":{"pagination":{"page":%d,"next_page":%s,"last_page":%d}}}`,
+					strings.Join(zonePages[pageIdx-1], ","), pageIdx, nextField, len(zonePages))
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/certificates":
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"certificate":{"id":99}}`)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				close(streamEntered)
+				<-releaseStream
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer upstream.Close()
+		upstreamCA := string(pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: upstream.Certificate().Raw,
+		}))
+
+		h := newTestHarness(t)
+		h.proxy.CloseIdleConnections()
+		h.proxy = NewHandler(
+			h.auth,
+			nil,
+			WithCloudBaseURL(upstream.URL+"/v1"),
+			WithHetznerBaseURL(upstream.URL+"/v1"),
+			WithUpstreamCA(upstreamCA),
+		)
+		t.Cleanup(h.proxy.CloseIdleConnections)
+
+		tok, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging"},
+			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
+		)
+
+		// Stream a 12 MiB POST /certificates body through a pipe so req.Body
+		// itself does not retain the payload after ServeHTTP reads it.
+		pr, pw := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(pw, `{"name":"`)
+			chunk := strings.Repeat("c", 64<<10)
+			for rem := bodyPadBytes; rem > 0; {
+				n := min(rem, len(chunk))
+				_, _ = io.WriteString(pw, chunk[:n])
+				rem -= n
+			}
+			_, _ = io.WriteString(pw, `","type":"managed","domain_names":["app.example.com"]}`)
+			_ = pw.Close()
+		}()
+		req := httptest.NewRequest(http.MethodPost, "https://gateway.internal/hcloud/staging/v1/certificates", pr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+
+		runtime.GC()
+		runtime.GC()
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-streamEntered:
+		case <-done:
+			t.Fatalf("ServeHTTP returned early before upstream stream: status=%d body=%q", rec.Code, rec.Body.String())
+		case <-time.After(15 * time.Second):
+			t.Fatal("timed out waiting for upstream stream")
+		}
+		// Wait briefly for ServeHTTP to write the flushed chunk and enter the
+		// response streaming loop, then measure live heap.
+		time.Sleep(50 * time.Millisecond)
+		runtime.GC()
+		runtime.GC()
+		var during runtime.MemStats
+		runtime.ReadMemStats(&during)
+		close(releaseStream)
+		<-done
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d (%q), want 201", rec.Code, rec.Body.String())
+		}
+		var retained int64
+		if during.HeapAlloc > before.HeapAlloc {
+			retained = int64(during.HeapAlloc - before.HeapAlloc)
+		}
+		t.Logf("retained heap during response stream (12 MiB body + %d preflight zones): %.1f MiB",
+			zoneCount, float64(retained)/(1<<20))
+		// With rawBody, forwardBody, evidence, and preflightWatch zone names
+		// dropped before streaming, live heap delta must be well below the
+		// 12 MiB request body size (on pre-fix code, rawBody + forwardBody
+		// remain pinned for >= 12 MiB).
+		if retained > 6<<20 {
+			t.Fatalf("retained heap during response stream = %.1f MiB, want <= 6.0 MiB (body/preflight references not dropped)",
+				float64(retained)/(1<<20))
 		}
 	})
 }

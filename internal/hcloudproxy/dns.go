@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -764,6 +765,14 @@ func zoneReadNeedsProjection(matched *MatchedRoute, caps grantCapabilities) bool
 // caller whose only authority on the zone is a record-scoped grant. An empty
 // body is passed through. A body that is not a JSON object is an error so the
 // caller fails closed instead of forwarding unprojected bytes.
+func projectZoneObject(matched *MatchedRoute, status int, root map[string]any) ([]byte, error) {
+	projected, err := projectRecordScopedRead(matched, status, root)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(projected)
+}
+
 func projectZoneResponse(matched *MatchedRoute, status int, body []byte) ([]byte, error) {
 	if isJSONContentEmpty(body) {
 		return body, nil
@@ -774,14 +783,13 @@ func projectZoneResponse(matched *MatchedRoute, status int, body []byte) ([]byte
 	if err := dec.Decode(&root); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, errors.New("trailing data after zone response")
 	}
-	projected, err := projectRecordScopedRead(matched, status, root)
-	if err != nil {
-		return nil, err
+	if root == nil {
+		return nil, errors.New("zone response must be a JSON object")
 	}
-	return json.Marshal(projected)
+	return projectZoneObject(matched, status, root)
 }
 
 // resolvedZoneParam is the MatchedRoute parameter in which DNS policy records
