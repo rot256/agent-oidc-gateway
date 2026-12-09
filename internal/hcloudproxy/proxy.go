@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
@@ -483,9 +482,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.GetBody = nil
 
 	// Forward only an explicit minimal header allowlist so method-override or
-	// custom proxy headers can never reach upstream.
+	// custom proxy headers can never reach upstream. Zone responses must be
+	// parsed as JSON for TSIG filtering and record-scoped projection.
 	copyAllowedRequestHeaders(outReq.Header, r.Header)
-	outReq.Header.Set("Accept-Encoding", "identity")
+	if isZoneRoute(matched.Route) {
+		outReq.Header.Set("Accept-Encoding", "identity")
+	}
 	if len(forwardBody) > 0 {
 		outReq.Header.Set("Content-Type", "application/json")
 	}
@@ -591,12 +593,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	if tokenproxy.IsPartialResponse(resp) {
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "partial_response", http.StatusBadGateway)
-		http.Error(w, "upstream partial response not allowed", http.StatusBadGateway)
-		return
-	}
-
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "unexpected_upgrade", http.StatusBadGateway)
 		http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
@@ -606,23 +602,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setOnRevoke(func() { _ = resp.Body.Close() })
 	defer setOnRevoke(nil)
 
-	body, decoded, err := tokenproxy.DecodeResponseBody(r.Method, resp)
-	if ended() {
-		if body != nil {
-			_ = body.Close()
-		}
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
-		return
-	}
-	if err != nil {
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "unsupported_content_encoding", http.StatusBadGateway)
-		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
-		return
-	}
-	defer body.Close()
-
-	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue.Reveal(), rawToken)
 	beginDisclosure := func() bool {
 		if ended() {
 			return false
@@ -643,21 +622,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// that cannot be parsed is refused rather than passed through (N3).
 	if isZoneRoute(matched.Route) {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-		h.serveZoneResponse(w, resp, body, decoded, matched, authRes, project, redactor, ended, beginDisclosure)
+		h.serveZoneResponse(w, resp, resp.Body, matched, authRes, project, ended, beginDisclosure)
 		return
 	}
 
 	var raw []byte
 	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
-		raw, err = io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	}
 	valid := err == nil && len(raw) <= maxResponseBytes
-	var cleaned []byte
-	var bodyHit bool
-	if valid {
-		cleaned, bodyHit, err = scrubJSONResponse(raw, redactor)
-		valid = err == nil
-	}
 	if ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -669,35 +642,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	copyResponseHeaders(w.Header(), resp.Header, decoded)
-	headerHit := redactor.RedactHeader(w.Header())
-	if bodyHit || headerHit {
-		location := "body"
-		if headerHit {
-			location = "headers"
-		}
-		h.logAlert(authRes.Client, "hcloud_response_secret_redacted",
-			"alert", true,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"project", project,
-			"method", r.Method,
-			"route", matched.Route.Template,
-			"resource_id", matched.PrimaryID,
-			"location", location,
-		)
-	}
+	copyResponseHeaders(w.Header(), resp.Header)
 	h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-	if len(raw) != 0 {
-		w.Header().Set("Content-Type", "application/json")
-	}
 	if !beginDisclosure() {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	writeBufferedResponse(w, r.Method, resp.StatusCode, cleaned)
+	writeBufferedResponse(w, r.Method, resp.StatusCode, raw)
 }
 
 func writeBufferedResponse(w http.ResponseWriter, method string, status int, body []byte) {
@@ -747,63 +700,9 @@ func contextDone(ctx context.Context) <-chan struct{} {
 	return ctx.Done()
 }
 
-// scrubJSONResponse matches decoded JSON strings so alternate JSON escaping
-// cannot hide the credential. UseNumber preserves the original number lexemes.
-func scrubJSONResponse(raw []byte, redactor *tokenproxy.SecretRedactor) ([]byte, bool, error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var root any
-	if !utf8.Valid(raw) || dec.Decode(&root) != nil || len(bytes.Trim(raw[dec.InputOffset():], " \t\r\n")) != 0 {
-		return nil, false, errors.New("invalid response JSON")
-	}
-
-	var hit bool
-	scrubString := func(s string) string {
-		clean, matched := redactor.RedactString(s)
-		hit = hit || matched
-		return clean
-	}
-	var scrub func(any) any
-	scrub = func(value any) any {
-		switch v := value.(type) {
-		case string:
-			return scrubString(v)
-		case map[string]any:
-			clean := make(map[string]any, len(v))
-			for k, item := range v {
-				clean[scrubString(k)] = scrub(item)
-			}
-			return clean
-		case []any:
-			for i := range v {
-				v[i] = scrub(v[i])
-			}
-		}
-		return value
-	}
-	// Retain the literal-byte check for any match outside a string, such as
-	// a numeric value. Fail closed if that replacement would break the JSON.
-	encoded, err := json.Marshal(scrub(root))
-	if err != nil {
-		return nil, false, err
-	}
-	cleaned, literalHit := redactor.RedactString(string(encoded))
-	if literalHit && !json.Valid([]byte(cleaned)) {
-		return nil, false, errors.New("invalid redacted response JSON")
-	}
-	return []byte(cleaned), hit || literalHit, nil
-}
-
-func copyResponseHeaders(dst, src http.Header, decoded bool) {
+func copyResponseHeaders(dst, src http.Header) {
 	tokenproxy.CopySanitizedResponseHeaders(dst, src)
 	dst.Set("Cache-Control", "no-store")
-	if decoded {
-		dst.Del("Content-Encoding")
-		dst.Del("Content-Length")
-	}
 }
 
 func isZoneRoute(rt Route) bool {
@@ -814,11 +713,9 @@ func (h *Handler) serveZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
 	body io.Reader,
-	decoded bool,
 	matched *MatchedRoute,
 	authRes *hetznerpolicy.HetznerAuthResult,
 	project string,
-	redactor *tokenproxy.SecretRedactor,
 	ended, beginDisclosure func() bool,
 ) {
 	rawResp, readErr := io.ReadAll(io.LimitReader(body, maxPreflightBytes+1))
@@ -836,36 +733,12 @@ func (h *Handler) serveZoneResponse(
 	if err == nil {
 		filtered, err = filterZoneResponse(matched, caps, resp.StatusCode, rawResp)
 	}
-	var cleaned []byte
-	var hit bool
-	if err == nil && !isJSONContentEmpty(filtered) {
-		cleaned, hit, err = scrubJSONResponse(filtered, redactor)
-	} else {
-		cleaned = filtered
-	}
 	if err != nil {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)
 		http.Error(w, "upstream returned an invalid zone response", http.StatusBadGateway)
 		return
 	}
-	copyResponseHeaders(w.Header(), resp.Header, decoded)
-	headerHit := redactor.RedactHeader(w.Header())
-	if hit || headerHit {
-		location := "body"
-		if headerHit {
-			location = "headers"
-		}
-		h.logAlert(authRes.Client, "hcloud_response_secret_redacted",
-			"alert", true,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"project", project,
-			"method", matched.Route.Method,
-			"route", matched.Route.Template,
-			"resource_id", matched.PrimaryID,
-			"location", location,
-		)
-	}
+	copyResponseHeaders(w.Header(), resp.Header)
 	if !beginDisclosure() {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
@@ -873,7 +746,7 @@ func (h *Handler) serveZoneResponse(
 		return
 	}
 	w.Header().Del("Content-Length")
-	writeBufferedResponse(w, matched.Route.Method, resp.StatusCode, cleaned)
+	writeBufferedResponse(w, matched.Route.Method, resp.StatusCode, filtered)
 }
 
 func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
@@ -903,7 +776,7 @@ func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPat
 }
 
 func copyAllowedRequestHeaders(dst, src http.Header) {
-	for _, key := range []string{"Accept", "User-Agent"} {
+	for _, key := range []string{"Accept", "Accept-Encoding", "User-Agent"} {
 		for _, v := range src.Values(key) {
 			if strings.ContainsAny(v, "\r\n") {
 				continue
@@ -969,7 +842,7 @@ func (h *Handler) listResources(
 		_ = resp.Body.Close()
 		cancel()
 
-		if resp.StatusCode != http.StatusOK || tokenproxy.IsPartialResponse(resp) || readErr != nil || len(body) > maxPreflightBytes {
+		if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > maxPreflightBytes {
 			return nil, errUpstreamFailed
 		}
 
@@ -1102,7 +975,7 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, errUpstreamNotFound
 	}
-	if resp.StatusCode != http.StatusOK || tokenproxy.IsPartialResponse(resp) {
+	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))

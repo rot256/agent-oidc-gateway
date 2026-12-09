@@ -8,5 +8,4 @@ var UILogFields = map[string][]string{
 	"hcloud_proxy_denied":                 {"session", "grant", "status", "reason"},
 	"hcloud_proxy_panic":                  {},
 	"hcloud_proxy_request":                {"session", "grant", "status"},
-	"hcloud_response_secret_redacted":     {"session", "grant", "location", "alert"},
 }

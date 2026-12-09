@@ -86,7 +86,6 @@ var clientAlertUILogEvents = map[string]struct{}{
 	"github_repo_identity_mismatch":          {},
 	"hcloud_post_dispatch_scope_mismatch":    {},
 	"hcloud_project_mismatch":                {},
-	"hcloud_response_secret_redacted":        {},
 	"token_destination_mismatch":             {},
 	"token_response_secret_redacted":         {},
 }

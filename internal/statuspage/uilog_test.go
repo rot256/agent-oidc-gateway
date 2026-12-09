@@ -1391,7 +1391,6 @@ func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
 	log.Info("aws_credentials_issued", "session", "sess-aws", "grant", "gr-aws", "source_identity", "private-src", "expires_at", "2026-12-08T01:00:00Z")
 	log.Info("hcloud_proxy_request", "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "route", "/servers", "resource_id", "9999", "status", 200)
 	log.Error("hcloud_project_mismatch", "alert", true, "session", "sess-hc", "grant", "gr-hc", "project", "wrong-proj", "approved_project", "private-hcloud-proj", "status", 403)
-	log.Error("hcloud_response_secret_redacted", "alert", true, "session", "sess-hc", "grant", "gr-hc", "project", "private-hcloud-proj", "location", "headers")
 	log.Info("cloudflare_token_minted", "grant", "gr-cf", "scope", "dns", "target", "secret-zone.example", "cloudflare_id", "cf-id-1", "expires_on", "2026-12-08T02:00:00Z")
 	log.Warn("cloudflare_resource_mismatch", "alert", true, "session", "sess-cf", "principal_id", "pid-cf", "grant", "gr-cf", "bearer_id", "br-cf")
 	log.Info("bearer_issued", "principal_id", "pid-br", "grant", "gr-br", "bearer_id", "br-1", "project", "private-hcloud-proj")
@@ -1410,7 +1409,6 @@ func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
 			"AWS Credentials Issued", "sess-aws", "gr-aws",
 			"Hetzner Proxy Request", "sess-hc", "gr-hc",
 			"Hetzner Project Mismatch",
-			"Hetzner Response Secret Redacted", "headers",
 			"Cloudflare Token Minted", "gr-cf",
 			"Cloudflare Resource Mismatch", "sess-cf", "pid-cf", "br-cf",
 			"Bearer Issued", "pid-br", "gr-br", "br-1",
@@ -1434,8 +1432,8 @@ func TestUILogBackendFieldAllowlistsAndRedactionAlerts(t *testing.T) {
 	)
 
 	got := filterLogForUI(log.Tail())
-	if len(got) != 14 {
-		t.Fatalf("filtered count = %d, want 14", len(got))
+	if len(got) != 13 {
+		t.Fatalf("filtered count = %d, want 13", len(got))
 	}
 	for _, e := range got {
 		if slices.Equal(uiLogFields[e.Message], []string{}) {

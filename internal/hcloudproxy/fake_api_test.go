@@ -54,22 +54,18 @@ type fakeHetznerAPI struct {
 	caPEM   string
 	matcher *routeMatcher
 
-	mu             sync.Mutex
-	tokens         map[string]string                             // bearer token -> project name
-	resources      map[string]map[string]map[int64]*fakeResource // project -> collectionPath -> id -> resource
-	nextID         int64
-	recorded       []recordedUpstreamReq
-	onRequest      func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
-	echoSecretBody bool
-	echoSecretHdr  bool
-	omitPageMeta   bool   // list responses without meta.pagination
-	listMangle     string // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
-	getMangle      string // "wrong_id" or "trailing": corrupt single-resource responses
-	keepOnDelete   bool   // DELETE succeeds but the resource stays (asynchronous deletion)
-	zoneSecret     string // when set, every zone route response carries this TSIG key
-	zoneGarbage    string // "mutations" or "all": those zone route responses are not JSON
-
-	partialResponse bool
+	mu           sync.Mutex
+	tokens       map[string]string                             // bearer token -> project name
+	resources    map[string]map[string]map[int64]*fakeResource // project -> collectionPath -> id -> resource
+	nextID       int64
+	recorded     []recordedUpstreamReq
+	onRequest    func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
+	omitPageMeta bool                                         // list responses without meta.pagination
+	listMangle   string                                       // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
+	getMangle    string                                       // "wrong_id" or "trailing": corrupt single-resource responses
+	keepOnDelete bool                                         // DELETE succeeds but the resource stays (asynchronous deletion)
+	zoneSecret   string                                       // when set, every zone route response carries this TSIG key
+	zoneGarbage  string                                       // "mutations" or "all": those zone route responses are not JSON
 }
 
 func (f *fakeHetznerAPI) setZoneResponseMode(secret string, garbage string) {
@@ -277,9 +273,6 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	proj, ok := f.tokens[auth]
 	hook := f.onRequest
-	echoBody := f.echoSecretBody
-	echoHdr := f.echoSecretHdr
-	partial := f.partialResponse
 	f.mu.Unlock()
 
 	if !ok {
@@ -334,17 +327,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		defer rewriteZoneResponse(out, rec, zoneSecret, garble)
 	}
 
-	if echoHdr {
-		w.Header().Set("X-Debug-Auth", auth)
-	}
 	w.Header().Set("Content-Type", "application/json")
-
-	if partial {
-		w.Header().Set("X-Upstream", "example")
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = io.WriteString(w, `{"ok":true}`)
-		return
-	}
 
 	if !found {
 		w.WriteHeader(http.StatusNotFound)
@@ -425,9 +408,6 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				obj["id"] = res.ID + 1
 			}
 			respObj := map[string]any{wrapper: obj}
-			if echoBody {
-				respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
-			}
 			_ = json.NewEncoder(w).Encode(respObj)
 			if f.getMangle == "trailing" {
 				_, _ = w.Write([]byte(`{"x":1}`))
@@ -506,9 +486,6 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 					"total_entries": total,
 				},
 			},
-		}
-		if echoBody {
-			respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
 		}
 		if f.omitPageMeta {
 			delete(respObj, "meta")
