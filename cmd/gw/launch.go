@@ -53,6 +53,13 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
+	if cleanup != nil {
+		childCode, started := runChildProgramPaths(paths, code, argv, env)
+		if started {
+			return childCode
+		}
+		return runExecFailure(opts.stderr, childCode)
+	}
 	code = execProgramPaths(paths, code, argv, env)
 	return runExecFailure(opts.stderr, code)
 }

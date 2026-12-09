@@ -173,9 +173,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err != nil {
 		return nil, nil, err
 	}
-	var batch *fixedBearerBatch
+	var minted *mintedBearers
 	abort := func() {
-		batch.finish(ctx, false)
+		minted.release(ctx)
 		_ = s.Close()
 	}
 	defer func() {
@@ -201,9 +201,8 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err := checkAWSGrant(); err != nil {
 		return nil, nil, err
 	}
-	var projectGrants [32]byte
 	if wantHCloudBearer {
-		project, projectGrants, err = matchHCloudProject(project, caps.LiveGrants, s.now())
+		project, err = matchHCloudProject(project, caps.LiveGrants, s.now())
 		if !explicitHCloud && errors.Is(err, ErrHCloudGrant) {
 			wantHCloudBearer = false
 			err = nil
@@ -246,16 +245,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 
 	if useBearers {
-		batch, err = s.openFixedBearerBatch(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
+		minted = &mintedBearers{session: s}
 	}
 	issued := make(map[string]fixedBearer)
 	for _, ref := range refs {
 		b, ok := issued[ref.selector.audience]
 		if !ok {
-			b, err = batch.get(ctx, ref.selector.bearerRequest())
+			b, err = minted.issue(ctx, ref.selector.bearerRequest())
 			if err != nil {
 				return nil, nil, err
 			}
@@ -264,7 +260,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env[ref.envIndex] = ref.name + "=" + b.Token.Reveal()
 	}
 	if wantHCloudBearer {
-		if err := hcloud.prepareBearer(ctx, batch, project, projectGrants); err != nil {
+		if err := hcloud.prepareBearer(ctx, minted, project); err != nil {
 			return nil, nil, err
 		}
 		for i, entry := range env {
@@ -272,11 +268,6 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 				env[i] = "HCLOUD_TOKEN=" + hcloud.token.Reveal()
 				break
 			}
-		}
-	}
-	if batch != nil {
-		if err := batch.stage(); err != nil {
-			return nil, nil, err
 		}
 	}
 	deadline, expiring := hcloud.expiresAt, "Hetzner bearer"
@@ -319,6 +310,10 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 			return nil, nil, err
 		}
+	}
+	if !useBearers {
+		_ = s.Close()
+		return env, nil, nil
 	}
 	return env, abort, nil
 }

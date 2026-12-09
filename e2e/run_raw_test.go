@@ -63,7 +63,6 @@ func TestIntegrationRunRaw(t *testing.T) {
 	var delayReply atomic.Bool
 	var replyStatus atomic.Int32
 	var expectedPin atomic.Pointer[string]
-	var blockCacheStage atomic.Pointer[string]
 	f := newConfiguredBearerFixture(t, 3*time.Second, func(cfg *config.Config) {
 		cfg.Secrets["deploy-key"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New(secret)}
 		cfg.Secrets["short"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New(shortValue)}
@@ -85,11 +84,6 @@ func TestIntegrationRunRaw(t *testing.T) {
 			switch {
 			case r.Method == http.MethodPost && r.URL.Path == bearerRoute:
 				record("mint")
-				if path := blockCacheStage.Swap(nil); path != nil {
-					if err := os.Mkdir(*path, 0o700); err != nil {
-						t.Error(err)
-					}
-				}
 			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/"):
 				record("delete")
 			case r.URL.Path == route:
@@ -363,17 +357,6 @@ exit 42
 	requireEvents("mint")
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)
 	requireEvents()
-	gen, err := os.ReadFile(filepath.Join(work, ".gw", "current"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := filepath.Join(work, ".gw", "gens", strings.TrimSpace(string(gen)), "fixed-bearers.json")
-	blockCacheStage.Store(&cache)
-	fail(1, "save fixed bearer cache", mixed, target...)
-	requireEvents("mint", "mint", "delete", "delete")
-	if err := os.Remove(cache); err != nil {
-		t.Fatal(err)
-	}
 	fail(4, "raw grant is missing or exhausted", append(slices.Clone(mixed), "RAW_MISSING=gwref:raw/missing"), target...)
 	requireEvents("mint", "mint", "raw 2", "delete", "delete")
 	requireBudget(maxUses - 2)
@@ -404,7 +387,7 @@ printf 'mixed launch\n'
 	got = run(append(slices.Clone(mixed), digest, "AWS_ACCESS_KEY_ID=ambient",
 		"FORWARD_HOST="+strings.TrimPrefix(f.upstream.URL, "https://")), "run", "/bin/sh", "-c", mixedCommand)
 	requireCommandResult(t, got, commandResult{out: "mixed launch\n"})
-	requireEvents("mint", "mint", "raw 1")
+	requireEvents("mint", "mint", "raw 1", "delete", "delete")
 
 	fail(4, "raw grant is missing or exhausted", []string{"RAW_PRIMARY=" + pinned}, target...)
 	requireEvents("raw 1")

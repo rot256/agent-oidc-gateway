@@ -58,5 +58,8 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "gw hcloud", err)
 	}
+	if wiring.HasHandoff() {
+		return runChildNativeTool(path, "hcloud", args, wiring.Environ(os.Environ()), stderr)
+	}
 	return execNativeTool(path, "hcloud", args, wiring.Environ(os.Environ()), stderr)
 }

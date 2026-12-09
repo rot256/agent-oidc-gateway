@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -16,10 +15,44 @@ import (
 
 const fixedBearerRoute = "/gw/v1/bearers"
 
+type fixedBearerRequest struct {
+	audience     string
+	prefix       string
+	missingGrant error
+}
+
 type fixedBearer struct {
 	ID        string        `json:"id"`
 	Token     secret.String `json:"token"`
 	ExpiresAt time.Time     `json:"expires_at"`
+}
+
+// mintedBearers tracks per-run fixed bearers so they can be deleted once the
+// child exits or if launch fails before handoff.
+type mintedBearers struct {
+	session *GatewaySession
+	ids     []string
+}
+
+func (m *mintedBearers) issue(ctx context.Context, req fixedBearerRequest) (fixedBearer, error) {
+	b, err := m.session.issueFixedBearer(ctx, req.audience, req.prefix, req.missingGrant)
+	if err != nil {
+		return fixedBearer{}, err
+	}
+	m.ids = append(m.ids, b.ID)
+	return b, nil
+}
+
+func (m *mintedBearers) release(ctx context.Context) {
+	if m == nil || m.session == nil || len(m.ids) == 0 {
+		return
+	}
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	for _, id := range m.ids {
+		m.session.deleteFixedBearerBeforeDeadline(deleteCtx, id)
+	}
+	m.ids = nil
 }
 
 func (s *GatewaySession) issueFixedBearer(ctx context.Context, audience, prefix string, missingGrant error) (fixedBearer, error) {
@@ -85,21 +118,4 @@ func (s *GatewaySession) deleteFixedBearerBeforeDeadline(ctx context.Context, id
 			_ = resp.Body.Close()
 		}
 	}
-}
-
-func (s *GatewaySession) getFixedBearer(ctx context.Context, id string, req fixedBearerRequest) (fixedBearer, bool, error) {
-	out := fixedBearer{ID: id}
-	query := url.Values{"audience": {req.audience}, "include": {"value"}}
-	endpoint := s.Endpoint.Origin.Canonical + fixedBearerRoute + "/" + id + "?" + query.Encode()
-	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodGet, endpoint, "", nil, maxControlResponseBytes, &out); err != nil {
-		var remote *RemoteAPIError
-		if errors.As(err, &remote) && remote.Status == http.StatusNotFound && remote.Code == "bearer_not_found" {
-			return fixedBearer{}, false, nil
-		}
-		return fixedBearer{}, false, fmt.Errorf("check cached bearer: %w", err)
-	}
-	if out.ID != id || !validFixedBearerToken(out.Token.Reveal(), req.prefix) || out.ExpiresAt.IsZero() {
-		return fixedBearer{}, false, safeError("gateway returned an invalid cached bearer")
-	}
-	return out, true, nil
 }

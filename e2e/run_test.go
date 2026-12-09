@@ -138,8 +138,8 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		envRef, "ALIAS=" + ref + "/", "CF=gwref:cloudflare/dns@example.com",
 		"GW_RUN_TEST_CHILD=reference", "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
 	}, "run", executable, childTest)
-	if mints.Load() != 6 || deletes.Load() != 2 || f.calls.Load() != 1 {
-		t.Fatalf("expected two exact audiences and one forwarded request, got %d mints, %d deletions, %d upstream calls",
+	if mints.Load() != 6 || deletes.Load() != 4 || f.calls.Load() != 1 {
+		t.Fatalf("expected two exact audiences minted and deleted and one forwarded request, got %d mints, %d deletions, %d upstream calls",
 			mints.Load(), deletes.Load(), f.calls.Load())
 	}
 
@@ -170,38 +170,50 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	if project.code != 0 || !strings.HasPrefix(project.out, bearer.HetznerPrefix) || len(project.out) != bearer.HetznerLength {
 		t.Fatal("gw hcloud did not hand off a project bearer")
 	}
-	start := mints.Load()
+	// Each run deletes its per-run bearer on exit.
+	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusUnauthorized)
+
+	startMints := mints.Load()
+	startDeletes := deletes.Load()
 	for range 65 {
 		must([]string{envRef, cloudRef}, "run", "/bin/true")
 	}
-	t.Run("parallel cache hits", func(t *testing.T) {
+	if mints.Load() != startMints+130 || deletes.Load() != startDeletes+130 {
+		t.Fatalf("65 runs minted %d and deleted %d bearers", mints.Load()-startMints, deletes.Load()-startDeletes)
+	}
+	t.Run("parallel runs", func(t *testing.T) {
 		for i := range 8 {
-			t.Run(fmt.Sprintf("parallel reuse %d", i), func(t *testing.T) {
+			t.Run(fmt.Sprintf("parallel run %d", i), func(t *testing.T) {
 				t.Parallel()
 				result := runCommand(t, work, append(slices.Clone(env), envRef, cloudRef), gw, "run", "/bin/true")
-				if result.code != 0 || result.err != "" || mints.Load() != start {
-					t.Fatalf("parallel cache reuse failed: exit %d, unexpected count %d", result.code, mints.Load())
+				if result.code != 0 || result.err != "" {
+					t.Fatalf("parallel run failed: exit %d, stderr %q", result.code, result.err)
 				}
 			})
 		}
 	})
-	if mints.Load() != start {
-		t.Fatalf("repeated references minted %d extra bearers", mints.Load()-start)
-	}
-	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", project.out, http.StatusOK)
 	assertNoRunCredentialsOnDisk(t, work, append(slices.Clone(initial), project.out)...)
+	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
+		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
+	}
 
+	mintsBeforeBad := mints.Load()
+	deletesBeforeBad := deletes.Load()
 	got = run([]string{envRef}, "run", badExec)
-	if got.code != 126 || deletes.Load() != 2 {
-		t.Fatal("failed handoff deleted a reused bearer")
+	if got.code != 126 || mints.Load() != mintsBeforeBad+1 || deletes.Load() != deletesBeforeBad+1 {
+		t.Fatalf("failed handoff must delete its minted bearer: exit %d, mints=%d, deletes=%d",
+			got.code, mints.Load()-mintsBeforeBad, deletes.Load()-deletesBeforeBad)
 	}
 	// Forwarding via GW_TOKEN (e.g. for a separate program or shell pipeline)
 	// uses gw run directly with zero credentials written to disk.
+	mintsBeforeGWToken := mints.Load()
+	deletesBeforeGWToken := deletes.Load()
 	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token"},
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
-	if consumer.code != 0 || f.calls.Load() != 3 || mints.Load() != start {
-		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d)",
-			consumer.code, consumer.out, consumer.err, f.calls.Load(), mints.Load())
+	if consumer.code != 0 || f.calls.Load() != 2 || mints.Load() != mintsBeforeGWToken+1 || deletes.Load() != deletesBeforeGWToken+1 {
+		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d, deletes=%d)",
+			consumer.code, consumer.out, consumer.err, f.calls.Load(),
+			mints.Load()-mintsBeforeGWToken, deletes.Load()-deletesBeforeGWToken)
 	}
 	must(nil, "rm", "token:use="+selector)
 	denied := run([]string{envRef}, "run", "/bin/true")
@@ -209,20 +221,20 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		t.Fatalf("released audience was reused: exit %d", denied.code)
 	}
 	must(nil, "add", "token:use="+selector)
-	t.Run("parallel cache miss", func(t *testing.T) {
+	t.Run("parallel regrant runs", func(t *testing.T) {
 		for i := range 8 {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {
 				t.Parallel()
 				result := runCommand(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
-					t.Fatalf("parallel cache miss: exit %d, stderr %q", result.code, result.err)
+					t.Fatalf("parallel regrant run: exit %d, stderr %q", result.code, result.err)
 				}
 			})
 		}
 	})
 	replacement := getTokens()
-	if replacement[0] == initial[0] || replacement[1] != initial[1] || mints.Load() != start+2 {
-		t.Fatal("release and regrant did not replace only the dead audience")
+	if replacement[0] == initial[0] || replacement[1] == initial[1] {
+		t.Fatal("subsequent run did not mint fresh per-run bearers")
 	}
 	assertNoRunCredentialsOnDisk(t, work, append(initial, replacement...)...)
 

@@ -9,23 +9,6 @@ import (
 	"time"
 )
 
-func TestHCloudCacheRefreshMargin(t *testing.T) {
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ ttl, margin time.Duration }{
-		{2 * time.Hour, 10 * time.Minute}, {time.Minute, 6 * time.Second},
-	} {
-		b := cachedBearer{
-			ID: strings.Repeat("a", 64), ExpiresAt: now.Add(tc.ttl),
-			IssuedAt: now, Grants: "original grants",
-		}
-		refresh := b.ExpiresAt.Add(-tc.margin)
-		if !b.reusable(refresh.Add(-time.Nanosecond), "original grants") || b.reusable(refresh, "original grants") ||
-			b.reusable(now, "changed grants") || b.reusable(now.Add(-time.Second), "original grants") {
-			t.Fatalf("incorrect refresh boundary for TTL %s", tc.ttl)
-		}
-	}
-}
-
 func TestHCloudConfigPublicationCancelsWhileLocked(t *testing.T) {
 	w := createValidTestWorkspace(t, filepath.Join(t.TempDir(), ".gw"))
 	defer w.Close()

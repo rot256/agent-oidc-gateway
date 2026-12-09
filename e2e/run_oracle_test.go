@@ -250,15 +250,15 @@ exec "$@"
 	second := runCommand(t, work, wrapped, gw, append([]string{"run", "/bin/sh"}, args...)...)
 	second.out = normalizeTerraformTiming(second.out)
 	requireCommandResult(t, second, want)
-	if f.mints.Load() != issued+1 || vends.Load() != 3 {
-		t.Fatal("repeat launch did not reuse the live project bearer and STS lease")
+	if f.mints.Load() != issued+2 || vends.Load() != 3 {
+		t.Fatalf("repeat launch mints=%d (want %d), vends=%d (want 3)", f.mints.Load(), issued+2, vends.Load())
 	}
 
 	targetless := runCommand(t, work, append(slices.Clone(wrapped), "GW_AWS_TARGET="), gw, append([]string{"run", "/bin/sh"}, args...)...)
 	targetless.out = normalizeTerraformTiming(targetless.out)
 	requireCommandResult(t, targetless, want)
-	if f.mints.Load() != issued+1 {
-		t.Fatal("targetless combined launch did not reuse the live project bearer")
+	if f.mints.Load() != issued+3 {
+		t.Fatalf("targetless combined launch mints=%d, want %d", f.mints.Load(), issued+3)
 	}
 
 	awsOnly := runCommand(t, work, append(slices.Clone(wrapped), "SSL_CERT_FILE=/dev/null", "GW_HCLOUD_PROJECT="), gw, "run", "/bin/sh", "-c",
@@ -266,7 +266,7 @@ exec "$@"
 	requireCommandResult(t, awsOnly, commandResult{out: runOracleAccount + "\n"})
 	namedAWS := runCommand(t, work, wrapped, gw, "aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text")
 	requireCommandResult(t, namedAWS, awsOnly)
-	if f.mints.Load() != issued+1 {
+	if f.mints.Load() != issued+3 {
 		t.Fatal("AWS-only launches used the fixed-bearer route")
 	}
 	assertNoRunCredentialsOnDisk(t, work, expected.AccessKeyID, expected.SecretAccessKey, expected.SessionToken)

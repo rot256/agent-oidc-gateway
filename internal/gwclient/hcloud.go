@@ -2,8 +2,6 @@ package gwclient
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -55,17 +53,17 @@ func hcloudGrantMissing(project string) error {
 	return safeSentinel(ErrHCloudGrant, fmt.Sprintf("; use \"gw add hcloud:read=%s\" or \"gw add hetzner:storage:read=%s\"", project, project))
 }
 
-func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, [32]byte, error) {
-	matches := make(map[string][]string)
+func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, error) {
+	matches := make(map[string]struct{})
 	for _, grant := range grants {
 		if !hetznerpolicy.IsPermission(grant.Permission) || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
 			continue
 		}
 		pair, err := hetznerpolicy.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil {
-			return "", [32]byte{}, errors.New("invalid Hetzner grant in gateway response")
+			return "", errors.New("invalid Hetzner grant in gateway response")
 		}
-		matches[pair.Target.Project] = append(matches[pair.Target.Project], grant.GrantID)
+		matches[pair.Target.Project] = struct{}{}
 	}
 	if project == "" {
 		switch len(matches) {
@@ -74,22 +72,20 @@ func matchHCloudProject(project string, grants []RequestPairResult, now time.Tim
 				project = name
 			}
 		case 0:
-			return "", [32]byte{}, hcloudGrantMissing("")
+			return "", hcloudGrantMissing("")
 		default:
 			projects := make([]string, 0, len(matches))
 			for name := range matches {
 				projects = append(projects, name)
 			}
 			slices.Sort(projects)
-			return "", [32]byte{}, safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set GW_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
+			return "", safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set GW_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
 		}
 	}
-	grantIDs := matches[project]
-	if len(grantIDs) == 0 {
-		return "", [32]byte{}, hcloudGrantMissing(project)
+	if _, ok := matches[project]; !ok {
+		return "", hcloudGrantMissing(project)
 	}
-	slices.Sort(grantIDs)
-	return project, sha256.Sum256([]byte(strings.Join(grantIDs, "\n"))), nil
+	return project, nil
 }
 
 // HCloudWiring is the environment of a cloud/storage client using one fixed
@@ -100,8 +96,14 @@ type HCloudWiring struct {
 	token           secret.String
 	caFile          string
 	expiresAt       time.Time
-	pending         *fixedBearerBatch
+	pending         *mintedBearers
 	ownedSession    *GatewaySession
+}
+
+// HasHandoff reports whether this wiring holds per-run resources (minted
+// bearer or session) that must be cleaned up after the child finishes.
+func (w HCloudWiring) HasHandoff() bool {
+	return w.pending != nil || w.ownedSession != nil
 }
 
 // PrepareHCloud acquires a project bearer and the matching environment. Call
@@ -141,7 +143,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	project, grants, err := matchHCloudProject(project, caps.LiveGrants, s.now())
+	project, err = matchHCloudProject(project, caps.LiveGrants, s.now())
 	if err != nil {
 		return HCloudWiring{}, err
 	}
@@ -154,19 +156,12 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 		return HCloudWiring{}, err
 	}
 	wiring = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
-	batch, err := s.openFixedBearerBatch(ctx)
-	if err != nil {
+	minted := &mintedBearers{session: s}
+	if err := wiring.prepareBearer(ctx, minted, project); err != nil {
+		minted.release(ctx)
 		return HCloudWiring{}, err
 	}
-	if err := wiring.prepareBearer(ctx, batch, project, grants); err != nil {
-		batch.finish(ctx, false)
-		return HCloudWiring{}, err
-	}
-	if err := batch.stage(); err != nil {
-		batch.finish(ctx, false)
-		return HCloudWiring{}, err
-	}
-	wiring.pending = batch
+	wiring.pending = minted
 	wiring.ownedSession = s
 	return wiring, nil
 }
@@ -179,10 +174,10 @@ func newHCloudWiring(origin, project, caFile string) HCloudWiring {
 	}
 }
 
-func (w *HCloudWiring) prepareBearer(ctx context.Context, batch *fixedBearerBatch, project string, grants [32]byte) error {
-	result, err := batch.get(ctx, fixedBearerRequest{
+func (w *HCloudWiring) prepareBearer(ctx context.Context, minted *mintedBearers, project string) error {
+	result, err := minted.issue(ctx, fixedBearerRequest{
 		audience: "hetzner/" + project, prefix: bearer.HetznerPrefix,
-		grants: hex.EncodeToString(grants[:]), missingGrant: hcloudGrantMissing(project),
+		missingGrant: hcloudGrantMissing(project),
 	})
 	if err != nil {
 		return err
@@ -192,9 +187,12 @@ func (w *HCloudWiring) prepareBearer(ctx context.Context, batch *fixedBearerBatc
 	return nil
 }
 
-// FinishHandoff releases newly minted bearers if publication or exec fails.
+// FinishHandoff releases newly minted bearers if not delivered (or after a
+// child finishes) and closes the backing session.
 func (w *HCloudWiring) FinishHandoff(ctx context.Context, delivered bool) {
-	w.pending.finish(ctx, delivered)
+	if !delivered {
+		w.pending.release(ctx)
+	}
 	w.pending = nil
 	_ = w.ownedSession.Close()
 	w.ownedSession = nil

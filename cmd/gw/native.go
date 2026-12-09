@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -171,6 +173,96 @@ func execNativeTool(path, tool string, args, environ []string, stderr io.Writer)
 	}
 	fmt.Fprintf(stderr, "gw %s: could not execute %s\n", tool, tool)
 	return 126
+}
+
+// runChildNativeTool runs tool as a child process so callers can clean up
+// per-run temp files or minted bearers after the tool exits.
+func runChildNativeTool(path, tool string, args, environ []string, stderr io.Writer) int {
+	nextEnv, err := withIncrementedWrapDepth(environ)
+	if err != nil {
+		fmt.Fprintf(stderr, "gw %s: %s\n", tool, err)
+		return exitError
+	}
+	code, started := runChildProgramPaths([]string{path}, 127, append([]string{tool}, args...), nextEnv)
+	if started {
+		return code
+	}
+	if code == 127 {
+		fmt.Fprintf(stderr, "gw %s: %s not found\n", tool, tool)
+		return 127
+	}
+	fmt.Fprintf(stderr, "gw %s: could not execute %s\n", tool, tool)
+	return 126
+}
+
+func runChildProgramPaths(paths []string, status int, argv, environ []string) (int, bool) {
+	var startedCmd *exec.Cmd
+	for _, path := range paths {
+		cmd := &exec.Cmd{
+			Path:   path,
+			Args:   argv,
+			Env:    environ,
+			Stdin:  os.Stdin,
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+		}
+		err := cmd.Start()
+		if err == nil {
+			startedCmd = cmd
+			break
+		}
+		switch {
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR),
+			errors.Is(err, syscall.ESTALE), errors.Is(err, syscall.ENODEV), errors.Is(err, syscall.ETIMEDOUT):
+			continue
+		case errors.Is(err, syscall.EACCES):
+			status = 126
+		default:
+			return 126, false
+		}
+	}
+	if startedCmd == nil {
+		return status, false
+	}
+
+	var forward []os.Signal
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+		if !slices.Contains(inheritedIgnoredSignals, sig) {
+			forward = append(forward, sig)
+		}
+	}
+	sigCh := make(chan os.Signal, 4)
+	done := make(chan struct{})
+	if len(forward) > 0 {
+		signal.Notify(sigCh, forward...)
+		go func() {
+			for {
+				select {
+				case sig := <-sigCh:
+					_ = startedCmd.Process.Signal(sig)
+				case <-done:
+					return
+				}
+			}
+		}()
+	}
+	err := startedCmd.Wait()
+	if len(forward) > 0 {
+		signal.Stop(sigCh)
+	}
+	close(done)
+
+	if err == nil {
+		return 0, true
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), true
+		}
+		return exitErr.ExitCode(), true
+	}
+	return exitError, true
 }
 
 func execProgram(path string, argv, environ []string) int {

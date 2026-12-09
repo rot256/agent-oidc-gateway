@@ -154,16 +154,27 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	gateway.Advance(25 * time.Hour)
 	gateway.renewalOffline.Store(true)
 	first := prepareToken()
-	if cached := prepareToken(); first != cached {
-		t.Fatal("PrepareHCloud did not reuse the cached bearer")
+	if second := prepareToken(); first == second {
+		t.Fatal("PrepareHCloud reused a cached bearer instead of minting per use")
 	}
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")
 	}
-	// This is within the ten-minute renewal margin for a two-hour bearer.
-	gateway.Advance(115 * time.Minute)
-	if fresh := prepareToken(); first == fresh {
-		t.Fatal("PrepareHCloud reused a bearer close to expiry")
+	// Verify no fixed-bearers.json cache file was written, and a legacy
+	// corrupt fixed-bearers.json is ignored without error.
+	genBytes, err := os.ReadFile(filepath.Join(dir, ".gw", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBearerCache := filepath.Join(dir, ".gw", "gens", strings.TrimSpace(string(genBytes)), "fixed-bearers.json")
+	if _, err := os.Stat(legacyBearerCache); !os.IsNotExist(err) {
+		t.Fatalf("unexpected fixed-bearers.json created: err=%v", err)
+	}
+	if err := os.WriteFile(legacyBearerCache, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if third := prepareToken(); third == "" || third == first {
+		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q", third)
 	}
 	gateway.Advance(7 * 24 * time.Hour)
 	env := func(key string) string {

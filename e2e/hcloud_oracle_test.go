@@ -68,7 +68,6 @@ type hcloudOracleGateway struct {
 	*bearerFixture
 	data, cloud, storage hcloudOracleTrace
 	mints, deletes       atomic.Int32
-	failStatus           atomic.Bool
 	interruptReady       atomic.Pointer[chan struct{}]
 	serverOffset         atomic.Int64
 }
@@ -155,10 +154,6 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		}
 		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/") {
 			f.deletes.Add(1)
-		}
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, bearerRoute+"/") && f.failStatus.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
 		}
 		providerPath := strings.TrimPrefix(r.URL.Path, "/oracle-override")
 		if strings.HasPrefix(providerPath, "/hcloud/") || strings.HasPrefix(providerPath, "/hetzner/") {
@@ -587,8 +582,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			t.Fatal("an unused bearer remained cached")
 		}
 	})
-	t.Run("parallel gw run shares one bearer", func(t *testing.T) {
+	t.Run("parallel gw run mints and deletes per run", func(t *testing.T) {
 		mintsBefore := mints.Load()
+		deletesBefore := f.deletes.Load()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		var commands [2]*exec.Cmd
@@ -610,8 +606,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 				t.Errorf("parallel run %d failed: %v %q", i, err, stderr[i].String())
 			}
 		}
-		if mints.Load() != mintsBefore+1 || f.deletes.Load() != 2 {
-			t.Fatalf("parallel runs issued %d bearers (deletes=%d)", mints.Load()-mintsBefore, f.deletes.Load())
+		if mints.Load() != mintsBefore+2 || f.deletes.Load() != deletesBefore+2 {
+			t.Fatalf("parallel runs issued %d bearers and deleted %d", mints.Load()-mintsBefore, f.deletes.Load()-deletesBefore)
 		}
 		if len(gateway.take()) != 2 || len(cloud.take()) != 2 {
 			t.Fatal("parallel runs did not both reach the Cloud recorder")
@@ -754,31 +750,29 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatal("gw run did not report a missing project grant")
 	}
 
-	issued := mints.Load()
+	// 65 consecutive invocations succeed without hitting the 64-bearer cap
+	// because each invocation deletes its bearer on exit and writes no cache.
+	mintsBefore := mints.Load()
+	deletesBefore := f.deletes.Load()
 	for range 65 {
 		checkOK(gwRun(wrapped, "hcloud", "server", "list"))
 	}
-	if mints.Load() != issued || issued != 4 {
-		t.Fatalf("expected one reused bearer after the two failed handoffs and native oracle mint, got %d then %d mints", issued, mints.Load())
+	if mints.Load() != mintsBefore+65 || f.deletes.Load() != deletesBefore+65 {
+		t.Fatalf("65 invocations minted %d and deleted %d bearers", mints.Load()-mintsBefore, f.deletes.Load()-deletesBefore)
 	}
-	cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json"))
-	if err != nil || len(cacheFiles) != 1 {
-		t.Fatal("expected one generation-scoped bearer cache")
-	}
-	if stat, err := os.Stat(cacheFiles[0]); err != nil || stat.Mode().Perm() != 0o600 {
-		t.Fatal("bearer cache is not a private file")
+	if cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(cacheFiles) != 0 {
+		t.Fatalf("unexpected fixed-bearers.json files: %v (err=%v)", cacheFiles, err)
 	}
 	session, err := gwclient.OpenGatewaySession(t.Context(), options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	// Consume the other 63 slots over the control API. The cached bearer
-	// should keep working via gw hcloud and gw run, while an uncached project fails.
-	for range 63 {
+	// Consume all 64 slots over the control API so new invocations report the
+	// live bearer limit and retry hint.
+	for range 64 {
 		f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "hetzner/other"}, http.StatusOK, nil)
 	}
-	checkOK(gwRun(wrapped, "hcloud", "server", "list"))
 	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=other"), verb...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "live bearer limit reached; retry in ") {
@@ -790,68 +784,19 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	cloud.take()
 	t.Run("Terraform", func(t *testing.T) {
 		issued := mints.Load()
+		deleted := f.deletes.Load()
 		testHCloudTerraform(t, work, gw, terraform, provider, native, wrapped, f)
-		if mints.Load() != issued+1 {
-			t.Fatalf("expected Terraform to reuse the cached bearer until expiry refresh, got %d new mints", mints.Load()-issued)
+		if mints.Load() != issued+7 || f.deletes.Load() != deleted+7 {
+			t.Fatalf("expected Terraform to mint and delete one bearer per gw run, got %d mints and %d deletes", mints.Load()-issued, f.deletes.Load()-deleted)
 		}
 	})
-	t.Run("cached bearer revalidation", func(t *testing.T) {
-		cachedID := func() string {
-			t.Helper()
-			raw, err := os.ReadFile(cacheFiles[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cache map[string]struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(raw, &cache); err != nil || cache["hetzner/fixture"].ID == "" {
-				t.Fatal("missing cached ID for fixture project")
-			}
-			return cache["hetzner/fixture"].ID
-		}
+	t.Run("revoked grants stop handoff", func(t *testing.T) {
 		cloudCommand := []string{"hcloud", "server", "list", "-o", "json"}
 		checkOK(gwRun(wrapped, cloudCommand...))
 		gateway.take()
 		cloud.take()
 
-		id := cachedID()
-		statusPath := bearerRoute + "/" + id + "?audience=hetzner%2Ffixture"
-		f.request(t, f.owner, http.MethodGet, statusPath, "", http.StatusNotFound)
-		f.request(t, f.plain, http.MethodGet, statusPath, "", http.StatusUnauthorized)
-		f.request(t, session.HTTPClient, http.MethodDelete, bearerRoute+"/"+id, "", http.StatusNoContent)
 		before := mints.Load()
-		checkOK(gwRun(wrapped, cloudCommand...))
-		if mints.Load() != before+1 || cachedID() == id || len(gateway.take()) != 1 || len(cloud.take()) != 1 {
-			t.Fatal("wrapper did not replace the deleted bearer and reach the Cloud recorder")
-		}
-
-		id = cachedID()
-		f.request(t, session.HTTPClient, http.MethodDelete, bearerRoute+"/"+id, "", http.StatusNoContent)
-		before = mints.Load()
-		checkOK(gwRun(wrapped, "run", "hcloud", "storage-box", "list", "-o", "json"))
-		if mints.Load() != before+1 || cachedID() == id {
-			t.Fatal("gw run did not replace the deleted bearer")
-		}
-		if len(gateway.take()) != 1 || len(storage.take()) != 1 {
-			t.Fatal("replacement gw run did not reach the Storage recorder")
-		}
-
-		before = mints.Load()
-		f.failStatus.Store(true)
-		for _, call := range []struct {
-			args   []string
-			stderr string
-		}{
-			{cloudCommand, "gw hcloud: gateway error (HTTP 503)\n"},
-			{append([]string{"run"}, cloudCommand...), "gw run: gateway error (HTTP 503)\n"},
-		} {
-			got := gwRun(wrapped, call.args...)
-			if got != (commandResult{code: 1, err: call.stderr}) {
-				t.Fatalf("a failed liveness check did not stop the handoff: %d %q", got.code, got.err)
-			}
-		}
-		f.failStatus.Store(false)
 		caps, err := session.GetCapabilities(t.Context())
 		if err != nil {
 			t.Fatal(err)
