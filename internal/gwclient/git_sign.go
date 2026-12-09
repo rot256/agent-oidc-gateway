@@ -26,12 +26,12 @@ const (
 	envGitSignGen = "GW_INTERNAL_SIGN_GENERATION"
 
 	// uncachedSigningKeySentinel is placed in transient `user.signingKey`
-	// (`key::<sentinel>`) when an enrolled workspace has no cached capabilities
-	// signing snapshot yet, so Git still invokes `gw -Y sign` on a signing
-	// attempt instead of aborting before reaching `gw` or falling back to a
-	// local key. `RunSignHelper` recognizes it, refreshes capabilities, and
-	// returns ErrSigningCacheStale (or ErrMissingSignCommitGrant /
-	// ErrSigningNotConfigured).
+	// (`key::<sentinel>`) when an enrolled workspace has no valid v2
+	// capabilities cache yet, so Git still invokes `gw -Y sign` on a commit
+	// signing attempt instead of falling back to a local key. Once the cache is
+	// populated, `user.signingKey` carries the gateway's real SSH public key
+	// because Git invokes native `ssh-keygen -lf -` on `user.signingKey` before
+	// invoking `gpg.ssh.program` for signed pushes (push.gpgSign).
 	uncachedSigningKeySentinel = "gw-signing-cache-missing"
 
 	maxSignKeyFileBytes  = 64 << 10
@@ -128,49 +128,19 @@ func (e *MissingSignCommitGrantError) Error() string {
 func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMissingSignCommitGrant }
 func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
 
-// SigningCacheStaleReason describes why the local signing cache was rejected.
-type SigningCacheStaleReason int
-
-const (
-	// SigningCacheMissing means no cached signing snapshot existed locally.
-	SigningCacheMissing SigningCacheStaleReason = iota
-	// SigningCacheKeyRotated means the gateway's active signing public key
-	// changed since the cache was written.
-	SigningCacheKeyRotated
-	// SigningCacheIdentityChanged means the gateway's active commit identity
-	// changed since the cache was written.
-	SigningCacheIdentityChanged
-)
-
-// SigningCacheStaleError is returned after refreshing the local signing cache
-// when the signing invocation used missing or outdated cached values.
-type SigningCacheStaleError struct {
-	Reason    SigningCacheStaleReason
-	WantName  string
-	WantEmail string
-}
+// SigningCacheStaleError is returned after refreshing the local capabilities
+// cache when cached gateway signing settings no longer match the gateway.
+type SigningCacheStaleError struct{}
 
 func (e *SigningCacheStaleError) Error() string {
-	switch e.Reason {
-	case SigningCacheMissing:
-		return "gateway signing configuration was not cached locally; cache has been refreshed, retry the git command"
-	case SigningCacheKeyRotated:
-		return "cached gateway signing key is stale (gateway signing key changed); cache has been refreshed, retry the git command"
-	case SigningCacheIdentityChanged:
-		return fmt.Sprintf("cached gateway commit identity is stale (gateway now uses %s <%s>); cache has been refreshed, retry the git command",
-			SanitizeDisplayText(e.WantName),
-			SanitizeDisplayText(e.WantEmail))
-	default:
-		return "cached gateway signing configuration is stale; cache has been refreshed, retry the git command"
-	}
+	return "gateway signing settings changed; cache has been refreshed, retry the command"
 }
 
 func (e *SigningCacheStaleError) Unwrap() error            { return ErrSigningCacheStale }
 func (e *SigningCacheStaleError) hasRemediationHint() bool { return true }
 
 // SigningKeyMismatchError is returned when the requested signing public key
-// differs from the gateway's active signing key and did not come from a stale
-// local cache.
+// differs from the gateway's active signing key.
 type SigningKeyMismatchError struct{}
 
 func (e *SigningKeyMismatchError) Error() string {
@@ -188,9 +158,12 @@ type CommitIdentityMismatchError struct {
 }
 
 func (e *CommitIdentityMismatchError) Error() string {
-	return fmt.Sprintf("commit author/committer does not match gateway commit identity (%s <%s>); check GIT_AUTHOR_*/GIT_COMMITTER_* or pass --no-gpg-sign",
-		SanitizeDisplayText(e.WantName),
-		SanitizeDisplayText(e.WantEmail))
+	name := SanitizeDisplayText(e.WantName)
+	email := SanitizeDisplayText(e.WantEmail)
+	return fmt.Sprintf(
+		"commit author/committer does not match gateway commit identity (%s <%s>); set git config user.name %q and git config user.email %q (or pass -c user.name=... -c user.email=...), or commit without signing with --no-gpg-sign",
+		name, email, name, email,
+	)
 }
 
 func (e *CommitIdentityMismatchError) Unwrap() error            { return sshpolicy.ErrCommitIdentityMismatch }
@@ -483,25 +456,16 @@ func resolveTransientSigningConfig(
 		return nil, "", fmt.Errorf("invalid gw executable path for commit signing: %w; move gw to a clean path without control characters", err)
 	}
 
+	// Inject only signing routing settings. Never inject user.name, user.email,
+	// commit.gpgSign, tag.gpgSign, or push.gpgSign.
+	signingKeyVal := "key::" + uncachedSigningKeySentinel
 	if hasSigningCache && cachedSigning.Configured {
-		entries := []GitConfigEntry{
-			{Key: "gpg.format", Value: "ssh"},
-			{Key: "gpg.ssh.program", Value: exe},
-			{Key: "user.signingKey", Value: "key::" + cachedSigning.PublicKey},
-			{Key: "user.name", Value: cachedSigning.CommitIdentity.Name},
-			{Key: "user.email", Value: cachedSigning.CommitIdentity.Email},
-		}
-		return entries, gen.ID, nil
+		signingKeyVal = "key::" + cachedSigning.PublicKey
 	}
-
-	// Enrolled workspace without a cached signing snapshot yet (e.g. cache
-	// missing or from an older gw version). Route signing through gw using the
-	// uncached sentinel so non-signing commands stay offline while any signing
-	// attempt reaches RunSignHelper, refreshes the cache, and fails cleanly.
 	entries := []GitConfigEntry{
 		{Key: "gpg.format", Value: "ssh"},
 		{Key: "gpg.ssh.program", Value: exe},
-		{Key: "user.signingKey", Value: "key::" + uncachedSigningKeySentinel},
+		{Key: "user.signingKey", Value: signingKeyVal},
 	}
 	return entries, gen.ID, nil
 }
@@ -669,9 +633,9 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	defer sess.Close()
 
-	// Snapshot the previously cached signing settings before GetCapabilities
-	// refreshes capabilities.json so stale-cache mismatches can be distinguished
-	// from explicit caller overrides.
+	// Snapshot the previously cached signing public key before GetCapabilities
+	// refreshes capabilities.json so a stale cached key can be distinguished
+	// from an explicit caller override.
 	var prevCached CachedSigningConfig
 	var hasPrevCache bool
 	if gen := sess.generation(); gen != nil {
@@ -689,7 +653,19 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			fmt.Errorf("could not fetch gateway signing capabilities: %w; check gateway connectivity or run \"gw status\"", err)
 	}
+	matchesPrevCachedKey := func() bool {
+		if !hasPrevCache || !prevCached.Configured || prevCached.PublicKey == "" || requestedPub == nil {
+			return false
+		}
+		prevPub, pErr := parseValidatedSigningPublicKey([]byte(prevCached.PublicKey))
+		return pErr == nil && requestedPub.Type() == prevPub.Type() && bytes.Equal(requestedPub.Marshal(), prevPub.Marshal())
+	}
+
+	hasSignCommit, grantErr := inspectSignCommitGrant(caps.LiveGrants)
 	if caps.SigningPublicKey == "" {
+		if grantErr == nil && !hasSignCommit && (isUncachedSentinel || matchesPrevCachedKey()) {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningCacheStaleError{}
+		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &signingNotConfiguredError{}
 	}
 	if caps.CommitIdentity == nil || gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) != nil {
@@ -701,10 +677,8 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			withHint(errors.New("gateway advertised an unsupported signing public key; ask the gateway operator to configure a supported signing.key"))
 	}
-
-	hasSignCommit, err := inspectSignCommitGrant(caps.LiveGrants)
-	if err != nil {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
+	if grantErr != nil {
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, grantErr
 	}
 	if !hasSignCommit {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
@@ -712,17 +686,12 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 
 	if isUncachedSentinel {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			&SigningCacheStaleError{Reason: SigningCacheMissing}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningCacheStaleError{}
 	}
 
 	if requestedPub.Type() != gatewayPub.Type() || !bytes.Equal(requestedPub.Marshal(), gatewayPub.Marshal()) {
-		if hasPrevCache && prevCached.Configured && prevCached.PublicKey != "" {
-			if prevPub, pErr := parseValidatedSigningPublicKey([]byte(prevCached.PublicKey)); pErr == nil &&
-				requestedPub.Type() == prevPub.Type() && bytes.Equal(requestedPub.Marshal(), prevPub.Marshal()) {
-				return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-					&SigningCacheStaleError{Reason: SigningCacheKeyRotated}
-			}
+		if matchesPrevCachedKey() {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningCacheStaleError{}
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningKeyMismatchError{}
 	}
@@ -730,16 +699,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	wantName := caps.CommitIdentity.Name
 	wantEmail := caps.CommitIdentity.Email
 	if authorName != wantName || authorEmail != wantEmail || committerName != wantName || committerEmail != wantEmail {
-		if hasPrevCache && prevCached.Configured && prevCached.CommitIdentity != nil &&
-			authorName == prevCached.CommitIdentity.Name && authorEmail == prevCached.CommitIdentity.Email &&
-			committerName == prevCached.CommitIdentity.Name && committerEmail == prevCached.CommitIdentity.Email {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				&SigningCacheStaleError{
-					Reason:    SigningCacheIdentityChanged,
-					WantName:  wantName,
-					WantEmail: wantEmail,
-				}
-		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
 			&CommitIdentityMismatchError{WantName: wantName, WantEmail: wantEmail}
 	}

@@ -18,7 +18,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 const maxRequestJSONFileBytes = 256 << 10
@@ -449,9 +448,6 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 			printControlAPIError(opts.stderr, "gw request", waitErr, false)
 			return exitError
 		}
-		if view.Status == gwclient.RequestStateApproved && hasSignCommitPairResult(view.Pairs) {
-			sess.RefreshCapabilitiesCacheBestEffort(ctx)
-		}
 		var waitBuf bytes.Buffer
 		printRequestView(&waitBuf, view, false)
 		waitNote := fmt.Sprintf("request %s reached status %s on the gateway",
@@ -464,29 +460,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 		return exitCodeForRequestState(view.Status)
 	}
 
-	if hasGrantedSignCommitPair(res.Status, res.Pairs) {
-		sess.RefreshCapabilitiesCacheBestEffort(ctx)
-	}
-
 	return exitCodeForRequestState(res.Status)
-}
-
-func hasSignCommitPairResult(pairs []gwclient.RequestPairResult) bool {
-	for _, p := range pairs {
-		if p.Permission == sshpolicy.PermSignCommit {
-			return true
-		}
-	}
-	return false
-}
-
-func hasGrantedSignCommitPair(status gwclient.RequestState, pairs []gwclient.RequestPairResult) bool {
-	for _, p := range pairs {
-		if p.Permission == sshpolicy.PermSignCommit && (status == gwclient.RequestStateApproved || p.GrantID != "") {
-			return true
-		}
-	}
-	return false
 }
 
 type deadlineReader interface {
@@ -639,9 +613,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 			printControlAPIError(opts.stderr, "gw status", err, false)
 			return exitError
 		}
-		if view.Status == gwclient.RequestStateApproved && hasSignCommitPairResult(view.Pairs) {
-			sess.RefreshCapabilitiesCacheBestEffort(ctx)
-		}
 		var outBuf bytes.Buffer
 		printRequestView(&outBuf, view, true)
 		if !writeCheckedOutput(opts.stdout, opts.stderr, "gw status", outBuf.Bytes(), "") {
@@ -673,9 +644,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 			if waitErr != nil {
 				printControlAPIError(opts.stderr, "gw status", waitErr, false)
 				return exitError
-			}
-			if view.Status == gwclient.RequestStateApproved && hasSignCommitPairResult(view.Pairs) {
-				sess.RefreshCapabilitiesCacheBestEffort(ctx)
 			}
 			var outBuf bytes.Buffer
 			printRequestView(&outBuf, view, true)

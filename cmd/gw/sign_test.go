@@ -427,7 +427,11 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	baseEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
+	userGlobalCfg := filepath.Join(homeDir, "user.gitconfig")
+	if err := os.WriteFile(userGlobalCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseEnv := signBaseEnv(homeDir, fullPATH, userGlobalCfg,
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
@@ -480,6 +484,8 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig ") {
 		t.Fatalf("commit was unexpectedly signed without sign:commit:\n%s", raw)
+	} else if !strings.Contains(raw, "author Local Dev <local@example.com>") || !strings.Contains(raw, "committer Local Dev <local@example.com>") {
+		t.Fatalf("unsigned commit identity was altered by gw git:\n%s", raw)
 	}
 	if code, _, errOut := runSubprocess(t, repo, unreachableEnv, nil, gwBin, "git", "log", "-n", "1", "--oneline"); code != 0 {
 		t.Fatalf("gw git log failed with unreachable gateway: code=%d err=%q", code, errOut)
@@ -496,7 +502,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// fails with both remedies and leaves HEAD unchanged (no silent fallback).
 	headNoGrant := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 	signGlobalCfg := filepath.Join(homeDir, "sign.gitconfig")
-	if err := os.WriteFile(signGlobalCfg, []byte("[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(signGlobalCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	signEnabledEnv := signBaseEnv(homeDir, fullPATH, signGlobalCfg,
@@ -648,7 +654,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 
 	// 3. Git alias (`[alias] ci = commit`) signs when commit.gpgSign=true without argv parsing.
 	aliasCfg := filepath.Join(homeDir, "alias.gitconfig")
-	if err := os.WriteFile(aliasCfg, []byte("[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(aliasCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[alias]\n\tci = commit\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	aliasEnv := signBaseEnv(homeDir, fullPATH, aliasCfg,
@@ -686,7 +692,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	// tag.gpgSign=true must fail locally with tag-signing message (not silently forced false).
 	tagSignCfg := filepath.Join(homeDir, "tagsign.gitconfig")
-	if err := os.WriteFile(tagSignCfg, []byte("[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(tagSignCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[tag]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tagSignEnv := signBaseEnv(homeDir, fullPATH, tagSignCfg,
@@ -706,7 +712,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	mustRunGitBin(t, gitBin, root, baseEnv, "init", "--bare", "-b", "main", pushBare)
 	mustRunGitBin(t, gitBin, pushBare, baseEnv, "config", "receive.certNonceSeed", "test-nonce-seed")
 	pushSignCfg := filepath.Join(homeDir, "pushsign.gitconfig")
-	if err := os.WriteFile(pushSignCfg, []byte("[push]\n\tgpgSign = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(pushSignCfg, []byte("[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n[push]\n\tgpgSign = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pushSignEnv := signBaseEnv(homeDir, fullPATH, pushSignCfg,
@@ -1200,7 +1206,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 
 	code, _, errOut = runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--author=Wrong Author <wrong@example.com>", "-m", "wrong author flag")
-	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") {
+	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") || !strings.Contains(string(errOut), `git config user.name "Gateway Signer"`) {
 		t.Fatalf("wrong --author: code=%d err=%q", code, errOut)
 	}
 
@@ -1209,7 +1215,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GIT_AUTHOR_EMAIL=wrong@example.com",
 	)
 	code, _, errOut = runSubprocess(t, repo, inheritedBadEnv, nil, gwBin, "git", "commit", "-m", "inherited wrong author")
-	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") {
+	if code == 0 || !strings.Contains(string(errOut), "does not match gateway commit identity") || !strings.Contains(string(errOut), `git config user.email "signer@example.com"`) {
 		t.Fatalf("inherited GIT_AUTHOR_*: code=%d err=%q", code, errOut)
 	}
 	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
@@ -1288,7 +1294,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 12. Key rotation + stale cache refresh + verification history + revocation file:
+	// 12. Key rotation (stale cached key refreshes and retry succeeds),
+	// gateway commit_identity change (refuses until user sets the new identity),
+	// verification history, and revocation file:
 	key2Pub := sg.rotateSigningKey(t)
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
 		t.Fatalf("gw request sign:commit after key rotation failed: %s", errOut)
@@ -1297,43 +1305,37 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "rotated.txt")
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "signed with key2"); code == 0 {
+		t.Fatal("first commit after key rotation with stale cache unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "gateway signing settings changed") || !strings.Contains(string(errOut), "retry") {
+		t.Fatalf("stale key after rotation missing expected diagnostic:\n%s", errOut)
+	}
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "-m", "signed with key2"); code != 0 {
-		t.Fatalf("commit after key rotation failed: %s", errOut)
+		t.Fatalf("retry commit after key rotation cache refresh failed: %s", errOut)
 	}
 	commit2OID := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD"))
 
-	// Stale cached commit_identity: gateway changes identity while local cache
-	// still holds the old identity -> first signed commit refuses with
-	// stale-cache diagnostic AND refreshes capabilities.json; retry succeeds
-	// immediately with the new identity.
-	curGenBytes, err := os.ReadFile(filepath.Join(wsDir, ".gw", "current"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheFile := filepath.Join(wsDir, ".gw", "gens", strings.TrimSpace(string(curGenBytes)), "capabilities.json")
-	staleCacheSnapshot, err := os.ReadFile(cacheFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Gateway changes commit_identity: gw never injects user.name/user.email, so
+	// signing with the old user config fails with CommitIdentityMismatchError
+	// naming the new identity to configure; passing -c user.name/email succeeds.
 	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
 		t.Fatalf("gw request sign:commit after identity change failed: %s", errOut)
 	}
-	// Restore pre-change cache snapshot to simulate a live gateway identity
-	// reload while sign:commit remains held.
-	if err := os.WriteFile(cacheFile, staleCacheSnapshot, 0o600); err != nil {
-		t.Fatal(err)
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "mismatched after identity change"); code == 0 {
+		t.Fatal("commit with mismatched identity after gateway identity change unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "Rotated Identity <rotated@example.com>") ||
+		!strings.Contains(string(errOut), `git config user.name "Rotated Identity"`) ||
+		!strings.Contains(string(errOut), `git config user.email "rotated@example.com"`) {
+		t.Fatalf("identity mismatch after change missing expected guidance:\n%s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "stale identity first try"); code == 0 {
-		t.Fatal("commit with stale cached commit_identity unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "stale") || !strings.Contains(string(errOut), "refreshed") {
-		t.Fatalf("stale cached identity missing stale/refreshed diagnostic:\n%s", errOut)
-	}
-	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "signed after identity refresh"); code != 0 {
-		t.Fatalf("retry after stale identity refresh failed: %s", errOut)
+	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git",
+		"-c", "user.name=Rotated Identity", "-c", "user.email=rotated@example.com",
+		"commit", "--allow-empty", "-m", "signed with explicit updated identity"); code != 0 {
+		t.Fatalf("commit with updated -c identity failed: %s", errOut)
 	}
 	if raw := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "author Rotated Identity <rotated@example.com>") {
-		t.Fatalf("retried commit missing refreshed identity:\n%s", raw)
+		t.Fatalf("signed commit missing updated identity:\n%s", raw)
 	}
 	// Restore original identity for allowed_signers verification below.
 	sg.setCommitIdentity(t, "Gateway Signer", "signer@example.com")

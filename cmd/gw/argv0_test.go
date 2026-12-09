@@ -327,6 +327,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.name", sg.signName)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.email", sg.signEmail)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "commit.gpgSign", "true")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -437,6 +439,8 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	// outer invocation's transient config and signs cleanly.
 	outsideRepo := filepath.Join(root, "outside-repo")
 	mustRunGitBin(t, gitBin, root, baseEnv, "init", "-b", "main", outsideRepo)
+	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "user.name", sg.signName)
+	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "user.email", sg.signEmail)
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "commit.gpgSign", "true")
 	mustRunGitBin(t, gitBin, outsideRepo, baseEnv, "config", "alias.reenter-commit", "!PATH="+strconv.Quote(fullPATH)+" git commit -m 'outside signed'")
 	if err := os.WriteFile(filepath.Join(outsideRepo, "o.txt"), []byte("outside\n"), 0o600); err != nil {

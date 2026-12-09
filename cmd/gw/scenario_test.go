@@ -623,7 +623,9 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("gw git clone failed: %s", errOut)
 	}
 
-	// 4. Commit on agent/<name>/... with commit.gpgSign=true and verify signature with git verify-commit
+	// 4. Commit on agent/<name>/... with user identity and commit.gpgSign=true and verify signature with git verify-commit
+	mustRunGitBin(t, gitBin, cloneDir, env, "config", "user.name", caps.CommitIdentity.Name)
+	mustRunGitBin(t, gitBin, cloneDir, env, "config", "user.email", caps.CommitIdentity.Email)
 	mustRunGitBin(t, gitBin, cloneDir, env, "config", "commit.gpgSign", "true")
 	ownBranch := "agent/" + agentName + "/feature"
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", "-b", ownBranch)

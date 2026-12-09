@@ -259,14 +259,16 @@ func TestHelpFiltersWrappersByCachedCapabilities(t *testing.T) {
 	cacheFile := filepath.Join(workDir, ".gw", "gens", strings.TrimSpace(string(genIDBytes)), "capabilities.json")
 	for _, badPayload := range []string{
 		`{corrupt`,
-		`{"version":1}`,
-		`{"version":1,"services":null}`,
-		`{"version":1,"services":{}}`,
-		`{"version":1,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false}}`,
-		`{"version":1,"services":{"aws":null,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
-		`{"version":1,"services":{"aws":true,"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
-		`{"version":1,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false,"extra":true}}`,
+		`{"version":1,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
+		`{"version":2}`,
+		`{"version":2,"services":null,"signing":{"configured":false}}`,
+		`{"version":2,"services":{},"signing":{"configured":false}}`,
+		`{"version":2,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false},"signing":{"configured":false}}`,
+		`{"version":2,"services":{"aws":null,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"configured":false}}`,
+		`{"version":2,"services":{"aws":true,"aws":false,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"configured":false}}`,
+		`{"version":2,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false,"extra":true},"signing":{"configured":false}}`,
 		`{"version":2,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false}}`,
+		`{"version":3,"services":{"aws":true,"ssh":false,"hcloud":false,"git":false,"gh":false},"signing":{"configured":false}}`,
 	} {
 		if err := os.WriteFile(cacheFile, []byte(badPayload), 0o600); err != nil {
 			t.Fatal(err)
