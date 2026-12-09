@@ -485,6 +485,11 @@ func TestReviewRequiresDisplayableIdentity(t *testing.T) {
 	if svc.approved != 0 {
 		t.Fatal("approval reached the decision handler without displayed identity")
 	}
+
+	// Only Name and Client are required; absent key type, fingerprint, dates, and grant count still render.
+	svc.view.Identity = credservice.IdentityView{Name: "workspace-1", Client: "test-agent"}
+	minimal := request(http.MethodGet, path, nil)
+	expectPage(t, minimal, http.StatusOK, []string{"<h1>Approve access</h1>", "workspace-1", "test-agent", "approval_terms"}, nil)
 }
 
 func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
