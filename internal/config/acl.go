@@ -177,8 +177,31 @@ var forbiddenRulePerms = map[string]struct{}{
 	"offline_access": {},
 }
 
+// RuleWhitespaceError reports disallowed whitespace (anything other than ASCII
+// space U+0020) in a credential group rule token.
+type RuleWhitespaceError struct {
+	Rule  string
+	Rune  rune
+	Where string
+}
+
+func (e *RuleWhitespaceError) Error() string {
+	return fmt.Sprintf("invalid credential group rule %q: disallowed whitespace %U (%q) in %s (tokens must be separated by ASCII space U+0020)", e.Rule, e.Rune, e.Rune, e.Where)
+}
+
+func checkRuleTokenWhitespace(raw, token, where string) error {
+	for _, r := range token {
+		if unicode.IsSpace(r) && r != ' ' {
+			return &RuleWhitespaceError{Rule: raw, Rune: r, Where: where}
+		}
+	}
+	return nil
+}
+
 // ParseCredentialRule strictly parses and validates one entry in a
-// `credential_groups:` list (§5.7).
+// `credential_groups:` list (§5.7). Tokens are separated by ASCII spaces
+// (U+0020) only; any other whitespace in a permission name, non-ref target, or
+// option fails with *RuleWhitespaceError.
 func ParseCredentialRule(raw string) (CredentialRule, error) {
 	if !utf8.ValidString(raw) {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: invalid UTF-8", raw)
@@ -188,12 +211,8 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
 	}
 	perm := fields[0]
-	if perm != githubpolicy.PermContentsWrite {
-		for _, r := range raw {
-			if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || (unicode.IsSpace(r) && r != ' ') {
-				return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: contains control or format character", raw)
-			}
-		}
+	if err := checkRuleTokenWhitespace(raw, perm, "permission"); err != nil {
+		return CredentialRule{}, err
 	}
 	var target string
 	var opts []string
@@ -202,6 +221,31 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	}
 	if len(fields) >= 3 {
 		opts = fields[2:]
+	}
+	if perm == githubpolicy.PermContentsWrite {
+		repoPart, _, _ := strings.Cut(target, "@")
+		if err := checkRuleTokenWhitespace(raw, repoPart, "target"); err != nil {
+			return CredentialRule{}, err
+		}
+		for _, opt := range opts {
+			if err := checkRuleTokenWhitespace(raw, opt, "option"); err != nil {
+				return CredentialRule{}, err
+			}
+		}
+	} else {
+		if err := checkRuleTokenWhitespace(raw, target, "target"); err != nil {
+			return CredentialRule{}, err
+		}
+		for _, opt := range opts {
+			if err := checkRuleTokenWhitespace(raw, opt, "option"); err != nil {
+				return CredentialRule{}, err
+			}
+		}
+		for _, r := range raw {
+			if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) {
+				return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: contains control or format character", raw)
+			}
+		}
 	}
 	if !strings.HasPrefix(perm, githubpolicy.PermissionPrefix) && len(fields) > 2 {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)

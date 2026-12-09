@@ -81,7 +81,7 @@ access:
 
 ### Credential rules
 
-Each entry in `credential_groups:` has the form `<permission>`, `<permission> <target>`, or (for `github:contents:write`) `<permission> <target> [delete] [update]`. Repo wildcards (`*`) and the `{agent}` placeholder are supported only in admin-side credential group rules; `github:contents:write` branch and tag patterns allow a single trailing `*` in both rules and requests.
+Each entry in `credential_groups:` has the form `<permission>`, `<permission> <target>`, or (for `github:contents:write`) `<permission> <target> [delete] [update]`. Rule tokens are separated by ASCII spaces (`U+0020`) only; any other whitespace character (such as tab, NBSP, or EM SPACE) in a permission name, non-ref target, or option is rejected, while valid non-ASCII characters inside a `github:contents:write` `@<ref>` pattern are preserved verbatim. Repo wildcards (`*`) and the `{agent}` placeholder are supported only in admin-side credential group rules; `github:contents:write` branch and tag patterns allow a single trailing `*` in both rules and requests.
 
 - **GitHub rules** mirror GitHub's repository permission categories:
   - `github:contents:read` (whole repo: git fetch/clone, `repo-view`) and `github:contents:write` (branch or tag pattern with optional `delete` and, for tags, `update`: git push and the base-branch half of `pr-merge`). `github:contents:write` also permits modifying `.github/workflows/` over SSH Git, just as an SSH key on GitHub does; the gateway intentionally does not offer a separate `github:workflows:write` permission because SSH pushes would not enforce it.

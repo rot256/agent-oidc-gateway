@@ -896,3 +896,69 @@ func TestParseCredentialRuleGitValidContentsRefs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCredentialRuleDisallowedWhitespace(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantRune  rune
+		wantWhere string
+	}{
+		{
+			name:      "em_space_between_permission_and_target",
+			raw:       "github:read\u2003acme/*",
+			wantRune:  '\u2003',
+			wantWhere: "permission",
+		},
+		{
+			name:      "em_space_between_contents_write_and_target",
+			raw:       "github:contents:write\u2003acme/app@main",
+			wantRune:  '\u2003',
+			wantWhere: "permission",
+		},
+		{
+			name:      "tab_between_permission_and_target",
+			raw:       "github:read\tacme/*",
+			wantRune:  '\t',
+			wantWhere: "permission",
+		},
+		{
+			name:      "nbsp_in_non_ref_target",
+			raw:       "github:read acme/app\u00a0",
+			wantRune:  '\u00a0',
+			wantWhere: "target",
+		},
+		{
+			name:      "em_space_in_contents_write_repo_part",
+			raw:       "github:contents:write acme\u2003/app@main",
+			wantRune:  '\u2003',
+			wantWhere: "target",
+		},
+		{
+			name:      "tab_in_contents_write_option",
+			raw:       "github:contents:write acme/app@main delete\t",
+			wantRune:  '\t',
+			wantWhere: "option",
+		},
+		{
+			name:      "em_space_in_aws_target",
+			raw:       "aws:assume deploy\u2003role",
+			wantRune:  '\u2003',
+			wantWhere: "target",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseCredentialRule(tc.raw)
+			var wsErr *RuleWhitespaceError
+			if !errors.As(err, &wsErr) {
+				t.Fatalf("ParseCredentialRule(%q) = %v, want *RuleWhitespaceError", tc.raw, err)
+			}
+			if wsErr.Rune != tc.wantRune || wsErr.Where != tc.wantWhere {
+				t.Fatalf("RuleWhitespaceError = {Rune:%U Where:%q}, want {Rune:%U Where:%q}",
+					wsErr.Rune, wsErr.Where, tc.wantRune, tc.wantWhere)
+			}
+		})
+	}
+}
