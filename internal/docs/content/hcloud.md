@@ -54,5 +54,8 @@ until expiry or loss of access.
 `gw hcloud` and `gw run` mint a project bearer (`audience: "hetzner/<project>"`)
 from `POST /gw/v1/bearers` and point tools at `/hcloud/<project>/v1` (Hetzner
 Cloud) and `/hetzner/<project>/v1` (Hetzner Storage Boxes) with
-`Authorization: Bearer <token>`. See [Fixed bearers](/gw/v1/docs/bearers) for
-bearer issuance, inspection, and deletion routes.
+`Authorization: Bearer <token>`. Request bodies buffered for policy inspection
+are capped at 64 MiB (returning HTTP 413 when exceeded), while upstream
+responses stream without a gateway size limit. See
+[Fixed bearers](/gw/v1/docs/bearers) for bearer issuance, inspection, and
+deletion routes.

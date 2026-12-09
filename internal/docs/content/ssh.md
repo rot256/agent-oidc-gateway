@@ -117,7 +117,9 @@ exchange and a pinned host key:
 - `git@<host>` serves `git-upload-pack` (`github:read`) and `git-receive-pack`
   (`github:write`) for configured repositories, including Git protocol v2 and
   `--filter` partial clones (which require `SendEnv GIT_PROTOCOL`; protocol
-  v0/v1 connections receive complete clones).
+  v0/v1 connections receive complete clones). Pushes cap the buffered
+  receive-pack command list and push options at 64 MiB before forwarding, while
+  pack data and fetches stream without a gateway size limit.
 - `sign@<host>` serves `exec sign` (`sign:commit`) for commits matching the
   configured `commit_identity`.
 - `<box>+<account>@<host>` runs exec commands on a configured box
