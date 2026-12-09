@@ -866,7 +866,7 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	if pf.bools["json"] {
-		encoded, err := strictjson.Marshal(gwclient.SanitizeCapabilities(caps), jsontext.WithIndent("  "))
+		encoded, err := strictjson.Marshal(caps, jsontext.WithIndent("  "))
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "gw caps: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitError

@@ -940,18 +940,12 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(capsJSON), &decodedCaps); err != nil {
 		t.Fatalf("gw caps --json produced invalid JSON: %v\n%s", err, capsJSON)
 	}
-	for _, want := range []string{`\\x1b[31m`, `\\u009b33m`, `\\u202e`} {
-		if !strings.Contains(capsJSON, want) {
-			t.Fatalf("gw caps --json missing escaped %q:\n%s", want, capsJSON)
-		}
+	if decodedCaps.Name != "clean-00000000\x1b[31m" {
+		t.Fatalf("gw caps --json altered name: got %q, want %q", decodedCaps.Name, "clean-00000000\x1b[31m")
 	}
-	for _, r := range capsJSON {
-		if r == '\n' {
-			continue
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			t.Fatalf("gw caps --json emitted unsafe control/format rune U+%04X in:\n%q", r, capsJSON)
-		}
+	wantDesc := "Read repo \x1b[31mANSI\x1b[0m \u009b33mC1 \u202eBIDI"
+	if len(decodedCaps.Permissions) != 1 || decodedCaps.Permissions[0].Description != wantDesc {
+		t.Fatalf("gw caps --json altered description: got %+v, want %q", decodedCaps.Permissions, wantDesc)
 	}
 
 	// 3. Branch targets and URLs remain distinct and unmangled in gw add and gw status <id>.
@@ -2416,5 +2410,57 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 	}
 	if !strings.Contains(statusOut, "new sign:commit grant_id=") || !strings.Contains(statusOut, " disposition=sent_for_approval ") {
 		t.Fatalf("gw status missing sent_for_approval disposition:\n%s", statusOut)
+	}
+}
+
+func TestCLICapsJSONPreservesRawValues(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "caps-json")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "capsjson"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	orig := gwclient.CapabilitiesResponse{
+		Name:        "capsjson-00000000",
+		Client:      "cli-client",
+		PrincipalID: "agent:capsjson",
+		Lifetimes:   gwclient.LifetimesCapability{Default: "1h", Maximum: "1h", Options: []string{"1h"}},
+		Permissions: []gwclient.PermissionCapability{{
+			Permission:   "github:read",
+			TargetFormat: "owner/repo",
+			Description:  "Read repo \x1b[31mANSI\x1b[0m \u202eBIDI path\\to\\file",
+		}},
+		Secrets: []gwclient.SecretCapability{{
+			Name:        "svc-api",
+			Description: `literal \u202e and backslash \x`,
+		}},
+		LiveGrants: []gwclient.RequestPairResult{},
+	}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg.mu.Lock()
+	cg.overrideCapsRaw = raw
+	cg.mu.Unlock()
+
+	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps --json failed: code=%d err=%q", code, errOut)
+	}
+	var decoded gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(capsJSON), &decoded); err != nil {
+		t.Fatalf("decode gw caps --json: %v\n%s", err, capsJSON)
+	}
+	if len(decoded.Permissions) != 1 || decoded.Permissions[0].Description != orig.Permissions[0].Description {
+		t.Fatalf("description changed: got %q, want %q", decoded.Permissions[0].Description, orig.Permissions[0].Description)
+	}
+	if len(decoded.Secrets) != 1 || decoded.Secrets[0].Description != orig.Secrets[0].Description {
+		t.Fatalf("secret description changed: got %q, want %q", decoded.Secrets[0].Description, orig.Secrets[0].Description)
 	}
 }
