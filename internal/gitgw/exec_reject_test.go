@@ -1,0 +1,500 @@
+package gitgw
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"net"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+)
+
+type rawExecResult struct {
+	stdout   string
+	stderr   string
+	exitCode int
+}
+
+// runRawExec invokes h.HandleExec over an in-memory framed channel, optionally
+// waiting for a receive-pack advertisement flush ("0000") before sending stdin.
+func runRawExec(t *testing.T, h *Handler, req sshgw.GitExecRequest, waitForFlush bool, stdin []byte) rawExecResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	server, client := net.Pipe()
+	req.Channel = &frameChannel{conn: server}
+	req.Transport = server
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.HandleExec(ctx, req)
+	}()
+
+	var (
+		outBuf    bytes.Buffer
+		errBuf    bytes.Buffer
+		exitCode  = -1
+		flushOnce sync.Once
+		flushSeen = make(chan struct{})
+		readDone  = make(chan struct{})
+	)
+	go func() {
+		defer close(readDone)
+		for {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				return
+			}
+			switch typ {
+			case frameStdout:
+				outBuf.Write(payload)
+				if waitForFlush && bytes.Contains(outBuf.Bytes(), []byte("0000")) {
+					flushOnce.Do(func() { close(flushSeen) })
+				}
+			case frameStderr:
+				errBuf.Write(payload)
+			case frameExit:
+				if len(payload) == 4 {
+					exitCode = int(binary.BigEndian.Uint32(payload))
+				}
+			}
+		}
+	}()
+
+	if waitForFlush {
+		select {
+		case <-flushSeen:
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for advertisement flush")
+		}
+	}
+	if len(stdin) > 0 {
+		_ = writeFrame(client, frameStdin, stdin)
+	}
+	_ = writeFrame(client, frameStdinEOF, nil)
+
+	<-done
+	_ = client.Close()
+	<-readDone
+
+	return rawExecResult{
+		stdout:   outBuf.String(),
+		stderr:   errBuf.String(),
+		exitCode: exitCode,
+	}
+}
+
+type rejectStubAuth struct {
+	mu           sync.Mutex
+	live         bool
+	sessDone     chan struct{}
+	grantDone    chan struct{}
+	readErr      error
+	pushAdmitErr error
+	pushRefErr   error
+	repoID       int64
+	prefix       string
+	revokeBefore bool
+}
+
+func (a *rejectStubAuth) SessionLive(string) (<-chan struct{}, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.live {
+		return nil, false
+	}
+	return a.sessDone, true
+}
+
+func (a *rejectStubAuth) AuthorizeSession(_ context.Context, sid string, _ grants.Pair) (*credservice.AuthorizationResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readErr != nil {
+		return nil, a.readErr
+	}
+	return &credservice.AuthorizationResult{
+		SessionID: sid,
+		GrantID:   "grant-read",
+		RepoID:    a.repoID,
+		ExpiresAt: time.Now().Add(time.Hour),
+		Done:      a.grantDone,
+	}, nil
+}
+
+func (a *rejectStubAuth) AuthorizeGitPush(_ context.Context, sid, _, _ string, branches ...string) (*credservice.AuthorizationResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(branches) == 0 {
+		if a.pushAdmitErr != nil {
+			return nil, a.pushAdmitErr
+		}
+	} else {
+		if a.revokeBefore {
+			revoked := make(chan struct{})
+			close(revoked)
+			return &credservice.AuthorizationResult{
+				SessionID:    sid,
+				GrantID:      "grant-write-branch",
+				RepoID:       a.repoID,
+				BranchPrefix: enrolled.BranchPrefix(&testing.T{}, a.prefix),
+				ExpiresAt:    time.Now().Add(time.Hour),
+				Done:         revoked,
+			}, nil
+		}
+		if a.pushRefErr != nil {
+			return nil, a.pushRefErr
+		}
+	}
+	return &credservice.AuthorizationResult{
+		SessionID:    sid,
+		GrantID:      "grant-write",
+		RepoID:       a.repoID,
+		BranchPrefix: enrolled.BranchPrefix(&testing.T{}, a.prefix),
+		ExpiresAt:    time.Now().Add(time.Hour),
+		Done:         a.grantDone,
+	}, nil
+}
+
+func TestExecRejectionPaths(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	repoSlug := concOwner + "/" + concRepo
+	repoID := githubrepo.ID(repoSlug)
+	prefix := enrolled.BranchPrefix(t, "alice-00000000")
+	oidNew := e.commit(e.mainOID, "reject test commit")
+	oidOld := e.mainOID
+
+	makeCmd := func(oldOID, newOID, ref, caps string) []byte {
+		line := oldOID + " " + newOID + " " + ref
+		if caps != "" {
+			line += "\x00" + caps
+		}
+		return []byte(testPktLine(line+"\n") + "0000")
+	}
+
+	type testCase struct {
+		name       string
+		setup      func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte)
+		wantExit   int
+		wantStdout string
+		wantStderr string
+		checkLog   func(t *testing.T, res rawExecResult, logText string)
+	}
+
+	newHandler := func(t *testing.T, auth Authorizer, customize ...func(*Config)) (*Handler, *sshtest.SyncBuffer) {
+		t.Helper()
+		var buf sshtest.SyncBuffer
+		cfg := Config{
+			SSHKeyPEM:    e.up.ownerPEM,
+			UpstreamAddr: e.up.addr,
+			UpstreamUser: "git",
+			HostKeys:     []string{e.up.hostKey},
+		}
+		for _, fn := range customize {
+			fn(&cfg)
+		}
+		h, err := New(cfg, auth, auditlog.New(&buf, 200))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+		return h, &buf
+	}
+
+	newLiveAuth := func() *rejectStubAuth {
+		return &rejectStubAuth{
+			live:      true,
+			sessDone:  make(chan struct{}),
+			grantDone: make(chan struct{}),
+			repoID:    repoID,
+			prefix:    "alice-00000000",
+		}
+	}
+
+	cases := []testCase{
+		{
+			name: "shutting_down",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				_ = h.Close()
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: shutting down",
+		},
+		{
+			name: "invalid_command",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "sh -c id",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: invalid git command",
+		},
+		{
+			name: "invalid_git_protocol",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID:   "s1",
+					Command:     "git-upload-pack '" + repoSlug + ".git'",
+					GitProtocol: "version=2;id",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: invalid GIT_PROTOCOL",
+		},
+		{
+			name: "session_ended",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.live = false
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: session ended",
+		},
+		{
+			name: "missing_read_grant",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = errors.New("access denied")
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: access denied: missing github:read " + repoSlug + "; run: gw request github:read=" + repoSlug,
+		},
+		{
+			name: "missing_write_grant",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.pushAdmitErr = errors.New("access denied")
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: access denied: missing github:write " + repoSlug + "; run: gw request github:write=" + repoSlug,
+		},
+		{
+			name: "repo_identity_unverified",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrRepositoryIdentity
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: GitHub repository identity does not match the grant",
+		},
+		{
+			name: "push_disallowed_namespace",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/notes/commits", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/notes/commits gateway: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/",
+		},
+		{
+			name: "push_foreign_agent_prefix",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/heads/agent/bob-00000000/feat", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/heads/agent/bob-00000000/feat gateway: ref \"refs/heads/agent/bob-00000000/feat\" is outside allowed prefix \"" + prefix.RefsPrefix() + "\"",
+		},
+		{
+			name: "push_delete_denied",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(oidOld, zeroOID, "refs/heads/"+prefix.String()+"feat", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: branch deletion is not allowed",
+		},
+		{
+			name: "push_tag_without_rule",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/tags/v1.0.0 gateway: pushing tags is not allowed",
+		},
+		{
+			name: "push_tag_update",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(oidOld, oidNew, "refs/tags/v1.0.0", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/tags/v1.0.0 gateway: updating existing tags is not allowed",
+		},
+		{
+			name: "push_missing_branch_grant_with_hint",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: grants.Pair{
+						Permission: "github:write",
+						Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: "main"},
+					},
+				}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/heads/main gateway: access denied: missing github:write " + repoSlug + "@main; run: gw request github:write=" + repoSlug + "@main",
+		},
+		{
+			name: "push_no_report_status_fallback",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "")
+			},
+			wantExit:   1,
+			wantStderr: "gateway: pushing tags is not allowed",
+		},
+		{
+			name: "push_unknown_section_push_cert",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, []byte(testPktLine("push-cert\x00report-status\n") + "0000")
+			},
+			wantExit:   1,
+			wantStderr: "gateway: unsupported push protocol section: push certificates are not supported",
+		},
+		{
+			name: "push_grant_revoked_before_forwarding",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.revokeBefore = true
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/heads/"+prefix.String()+"feat", "report-status")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: Git grant ended; retry",
+		},
+		{
+			name: "upstream_connect_failure_with_log_id",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				// Use a wrong host key so handshake fails deterministically.
+				_, wrongHostPub := sshtest.GenerateEd25519KeyPair(t)
+				h, buf := newHandler(t, newLiveAuth(), func(cfg *Config) {
+					cfg.HostKeys = []string{wrongHostPub}
+				})
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not connect to GitHub (log ",
+			checkLog: func(t *testing.T, res rawExecResult, logText string) {
+				re := regexp.MustCompile(`gateway: could not connect to GitHub \(log ([0-9a-f]{8})\)`)
+				m := re.FindStringSubmatch(res.stderr)
+				if len(m) != 2 {
+					t.Fatalf("stderr %q missing 8-hex log id", res.stderr)
+				}
+				logID := m[1]
+				if !strings.Contains(logText, `"log_id":"`+logID+`"`) {
+					t.Errorf("audit log missing matching log_id %q:\n%s", logID, logText)
+				}
+				if !strings.Contains(logText, "upstream ssh host key mismatch") {
+					t.Errorf("audit log missing underlying connect error:\n%s", logText)
+				}
+			},
+		},
+	}
+
+	beforeRefs := refsOf(t, e.upRepo)
+	beforeLog := len(e.upstreamPushLog())
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, logBuf, req, waitFlush, stdin := tc.setup(t)
+			res := runRawExec(t, h, req, waitFlush, stdin)
+			if res.exitCode != tc.wantExit {
+				t.Errorf("exitCode = %d, want %d (stdout=%q stderr=%q)", res.exitCode, tc.wantExit, res.stdout, res.stderr)
+			}
+			if tc.wantStdout != "" && !strings.Contains(res.stdout, tc.wantStdout) {
+				t.Errorf("stdout = %q, want substring %q", res.stdout, tc.wantStdout)
+			}
+			if tc.wantStderr != "" && !strings.Contains(res.stderr, tc.wantStderr) {
+				t.Errorf("stderr = %q, want substring %q", res.stderr, tc.wantStderr)
+			}
+			if tc.checkLog != nil {
+				tc.checkLog(t, res, logBuf.String())
+			}
+		})
+	}
+
+	if got := len(e.upstreamPushLog()); got != beforeLog {
+		t.Fatalf("rejected execs mutated upstream push log: got %d, want %d", got, beforeLog)
+	}
+	if after := refsOf(t, e.upRepo); len(after) != len(beforeRefs) {
+		t.Fatalf("rejected execs mutated upstream refs: got %v, want %v", after, beforeRefs)
+	}
+}

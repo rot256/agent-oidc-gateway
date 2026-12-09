@@ -1,0 +1,266 @@
+package gitgw
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	env := e.clientEnv("alice")
+
+	// Seed a tag and a non-default branch on upstream so both v0 and v2 fetches
+	// observe identical live upstream state.
+	extraOID := e.commit(e.mainOID, "extra branch")
+	tagOID := extraOID
+	concGitMust(t, e.local, "push", "--quiet", e.upRepo, extraOID+":refs/heads/extra", tagOID+":refs/tags/v1.0.0")
+	_ = os.Remove(filepath.Join(e.upRepo, "push.log"))
+
+	// 1. Protocol v0 and v2 ls-remote and fetch/clone.
+	for _, proto := range []string{"0", "2"} {
+		t.Run("protocol_v"+proto+"_clone_and_fetch", func(t *testing.T) {
+			ls, err := concGit("", env, "-c", "protocol.version="+proto, "ls-remote", e.url())
+			if err != nil {
+				t.Fatalf("v%s ls-remote: %v\n%s", proto, err, ls)
+			}
+			for _, want := range []string{
+				e.mainOID + "\trefs/heads/main",
+				extraOID + "\trefs/heads/extra",
+				tagOID + "\trefs/tags/v1.0.0",
+			} {
+				if !strings.Contains(ls, want) {
+					t.Errorf("v%s ls-remote missing %q:\n%s", proto, want, ls)
+				}
+			}
+
+			cloneDir := filepath.Join(t.TempDir(), "clone-v"+proto)
+			args := []string{"-c", "protocol.version=" + proto, "clone", "--quiet"}
+			if proto == "2" {
+				args = append(args, "--filter=blob:none")
+			}
+			args = append(args, e.url(), cloneDir)
+			if out, err := concGit("", env, args...); err != nil {
+				t.Fatalf("v%s clone: %v\n%s", proto, err, out)
+			}
+			gotHead := concGitMust(t, cloneDir, "rev-parse", "HEAD")
+			if gotHead != e.mainOID {
+				t.Fatalf("v%s cloned HEAD = %s, want %s", proto, gotHead, e.mainOID)
+			}
+
+			// Advance upstream directly and verify incremental fetch picks it up immediately.
+			adv := e.commit(extraOID, "upstream advance v"+proto)
+			concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, adv+":refs/heads/extra")
+			if out, err := concGit(cloneDir, env, "-c", "protocol.version="+proto, "fetch", "--quiet", "origin", "extra"); err != nil {
+				t.Fatalf("v%s incremental fetch: %v\n%s", proto, err, out)
+			}
+			if got := concGitMust(t, cloneDir, "rev-parse", "FETCH_HEAD"); got != adv {
+				t.Fatalf("v%s FETCH_HEAD = %s, want %s", proto, got, adv)
+			}
+			extraOID = adv
+		})
+	}
+
+	// 2. Allowed push with push-options and empty up-to-date push.
+	t.Run("allowed_push_with_push_options_and_noop", func(t *testing.T) {
+		ownRef := concRef("alice", "feature")
+		c1 := e.commit(e.mainOID, "feature c1")
+		if out, err := concGit(e.local, env, "push", "--quiet", "-o", "ci.skip", e.url(), c1+":"+ownRef); err != nil {
+			t.Fatalf("push with push-option: %v\n%s", err, out)
+		}
+		if got := refsOf(t, e.upRepo)[ownRef]; got != c1 {
+			t.Fatalf("upstream %s = %q, want %s", ownRef, got, c1)
+		}
+		// Pushing the same OID again sends an empty command list (flush only).
+		if out, err := concGit(e.local, env, "push", e.url(), c1+":"+ownRef); err != nil {
+			t.Fatalf("no-op push: %v\n%s", err, out)
+		}
+	})
+
+	// 3. Refused pushes show native `[remote rejected] ... (gateway: ...)` to real git
+	//    and never touch upstream.
+	t.Run("refused_push_native_ng_output", func(t *testing.T) {
+		ownRef := concRef("alice", "feature")
+		before := refsOf(t, e.upRepo)
+		beforeLog := len(e.upstreamPushLog())
+
+		cases := []struct {
+			name       string
+			args       []string
+			wantSubstr string
+		}{
+			{
+				name:       "branch_delete",
+				args:       []string{"push", e.url(), ":" + ownRef},
+				wantSubstr: "(gateway: branch deletion is not allowed)",
+			},
+			{
+				name:       "tag_push",
+				args:       []string{"push", e.url(), e.mainOID + ":refs/tags/v2.0.0"},
+				wantSubstr: "(gateway: pushing tags is not allowed)",
+			},
+			{
+				name:       "tag_update",
+				args:       []string{"push", "--force", e.url(), e.mainOID + ":refs/tags/v1.0.0"},
+				wantSubstr: "(gateway: updating existing tags is not allowed)",
+			},
+			{
+				name:       "foreign_agent_prefix",
+				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob-00000000/x"},
+				wantSubstr: "(gateway: ref \"refs/heads/agent/bob-00000000/x\" is outside allowed prefix",
+			},
+			{
+				name:       "notes_namespace",
+				args:       []string{"push", e.url(), e.mainOID + ":refs/notes/commits"},
+				wantSubstr: "(gateway: ref \"refs/notes/commits\" is not under refs/heads/ or refs/tags/)",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := concGit(e.local, env, tc.args...)
+				if err == nil {
+					t.Fatalf("expected %s to fail, got:\n%s", tc.name, out)
+				}
+				if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, tc.wantSubstr) {
+					t.Fatalf("%s output missing native ng rejection %q:\n%s", tc.name, tc.wantSubstr, out)
+				}
+			})
+		}
+
+		if got := len(e.upstreamPushLog()); got != beforeLog {
+			t.Fatalf("refused pushes reached upstream: log len %d, want %d", got, beforeLog)
+		}
+		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Fatalf("upstream refs changed after refused pushes: got %v, want %v", after, before)
+		}
+	})
+
+	// 4. Concurrent upstream change: GitHub's native receive-pack compare-and-set
+	//    rejects a stale old-OID update without overwriting the upstream ref.
+	t.Run("concurrent_upstream_change_stale_ref", func(t *testing.T) {
+		ownRef := concRef("alice", "stale-test")
+		base := e.commit(e.mainOID, "stale base")
+		if out, err := e.push("alice", base, ownRef); err != nil {
+			t.Fatalf("seed %s: %v\n%s", ownRef, err, out)
+		}
+
+		cloneDir := filepath.Join(t.TempDir(), "stale-work")
+		concGitMust(t, "", "init", "--quiet", "-b", "main", cloneDir)
+		concGitMust(t, cloneDir, "remote", "add", "origin", e.url())
+		if out, err := concGit(cloneDir, env, "fetch", "--quiet", "origin", ownRef+":refs/remotes/origin/stale"); err != nil {
+			t.Fatalf("fetch stale ref: %v\n%s", err, out)
+		}
+		concGitMust(t, cloneDir, "checkout", "--quiet", "-B", "work", "refs/remotes/origin/stale")
+		if err := os.WriteFile(filepath.Join(cloneDir, "local.txt"), []byte("local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		concGitMust(t, cloneDir, "add", "local.txt")
+		concGitMust(t, cloneDir, "commit", "--quiet", "-m", "local change")
+
+		// Concurrently advance upstream directly behind the agent's back.
+		upstreamWin := e.commit(base, "concurrent upstream update")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, upstreamWin+":"+ownRef)
+
+		// Agent pushes with --force-with-lease=<ref>:<base> (expecting base);
+		// upstream receive-pack must reject because the ref is now upstreamWin.
+		out, err := concGit(cloneDir, env, "push", "--force-with-lease="+ownRef+":"+base, "origin", "HEAD:"+ownRef)
+		if err == nil {
+			t.Fatalf("stale push unexpectedly succeeded:\n%s", out)
+		}
+		if got := refsOf(t, e.upRepo)[ownRef]; got != upstreamWin {
+			t.Fatalf("upstream %s overwritten: got %s, want %s", ownRef, got, upstreamWin)
+		}
+	})
+}
+
+// TestRelaySeededUpstreamChurn interleaves seeded upstream churn (D/F ref
+// swaps, force pushes, tags, HEAD changes including unborn, gc) with agent
+// fetches and allowed/refused pushes through the stateless relay.
+func TestRelaySeededUpstreamChurn(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	env := e.clientEnv("alice")
+	rng := rand.New(rand.NewPCG(20261209, 23))
+
+	steps := concSize(30, 12)
+	tip := e.mainOID
+	ownBase := concRef("alice", "churn")
+	dfAsFile := true
+
+	for step := range steps {
+		// Upstream churn event.
+		switch rng.IntN(6) {
+		case 0: // D/F ref swap: refs/heads/topic <-> refs/heads/topic/sub
+			c := e.commit(tip, fmt.Sprintf("df %d", step))
+			if dfAsFile {
+				_, _ = concGit(e.upRepo, concGitEnv(), "update-ref", "-d", "refs/heads/topic/sub")
+				concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/heads/topic")
+			} else {
+				_, _ = concGit(e.upRepo, concGitEnv(), "update-ref", "-d", "refs/heads/topic")
+				concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/heads/topic/sub")
+			}
+			dfAsFile = !dfAsFile
+		case 1: // Upstream force push on main
+			c := e.commit(e.mainOID, fmt.Sprintf("force main %d", step))
+			concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/heads/main")
+			tip = c
+		case 2: // Tag creation or rewrite
+			c := e.commit(tip, fmt.Sprintf("tag %d", step))
+			concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/tags/v"+fmt.Sprintf("%d", step%3))
+		case 3: // HEAD switch (including unborn branch)
+			if step%2 == 0 {
+				concGitMust(t, e.upRepo, "symbolic-ref", "HEAD", "refs/heads/unborn-branch")
+			} else {
+				concGitMust(t, e.upRepo, "symbolic-ref", "HEAD", "refs/heads/main")
+			}
+		case 4: // Upstream pack-refs / gc
+			concGitMust(t, e.upRepo, "pack-refs", "--all")
+		case 5: // Ordinary upstream branch advance
+			c := e.commit(tip, fmt.Sprintf("advance %d", step))
+			concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/heads/main")
+			tip = c
+		}
+
+		// Invariant 1: every fetch (alternating v0 and v2) sees exact upstream refs.
+		proto := "2"
+		if step%2 == 0 {
+			proto = "0"
+		}
+		ls, err := concGit("", env, "-c", "protocol.version="+proto, "ls-remote", "--heads", "--tags", e.url())
+		if err != nil {
+			t.Fatalf("step %d v%s ls-remote failed: %v\n%s", step, proto, err, ls)
+		}
+		gotRefs := make(map[string]string)
+		for _, line := range strings.Split(strings.TrimSpace(ls), "\n") {
+			if oid, ref, ok := strings.Cut(line, "\t"); ok {
+				gotRefs[ref] = oid
+			}
+		}
+		wantRefs := refsOf(t, e.upRepo)
+		if fmt.Sprint(gotRefs) != fmt.Sprint(wantRefs) {
+			t.Fatalf("step %d v%s fetch refs mismatch:\ngot:  %v\nwant: %v", step, proto, gotRefs, wantRefs)
+		}
+
+		// Invariant 2: allowed agent push succeeds (force or create).
+		agentOID := e.commit(tip, fmt.Sprintf("agent %d", step))
+		if out, err := concGit(e.local, env, "push", "--quiet", "--force", e.url(), agentOID+":"+ownBase); err != nil {
+			t.Fatalf("step %d allowed push failed: %v\n%s", step, err, out)
+		}
+		if got := refsOf(t, e.upRepo)[ownBase]; got != agentOID {
+			t.Fatalf("step %d upstream %s = %q, want %s", step, ownBase, got, agentOID)
+		}
+
+		// Invariant 3: refused push keeps its reason and leaves upstream unchanged.
+		before := refsOf(t, e.upRepo)
+		out, err := concGit(e.local, env, "push", e.url(), ":"+ownBase)
+		if err == nil || !strings.Contains(out, "(gateway: branch deletion is not allowed)") {
+			t.Fatalf("step %d delete push unexpected result: err=%v\n%s", step, err, out)
+		}
+		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Fatalf("step %d refused push mutated upstream: got %v, want %v", step, after, before)
+		}
+	}
+}
