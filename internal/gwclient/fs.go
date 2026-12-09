@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	dirModePrivate  = 0o700
-	fileModePrivate = 0o600
-	modePermMask    = 0o7777
+	dirModePrivate   = 0o700
+	fileModePrivate  = 0o600
+	fileModeReadOnly = 0o400
+	modePermMask     = 0o7777
 )
 
 var (
@@ -339,10 +340,14 @@ func readPrivateFileAtMode(dirFD int, name string, maxBytes int64, mode uint32) 
 // creation (O_CREAT|O_EXCL|O_NOFOLLOW, 0600), fsync, atomic Renameat, and
 // dirFD fsync.
 func writeFileAtomicAt(dirFD int, name string, data []byte) error {
+	return writeFileAtomicAtMode(dirFD, name, data, fileModePrivate)
+}
+
+func writeFileAtomicAtMode(dirFD int, name string, data []byte, mode uint32) error {
 	if err := validateSingleName(name); err != nil {
 		return err
 	}
-	tmpName, err := writeExclusiveTempAt(dirFD, ".tmp."+name+".", data)
+	tmpName, err := writeExclusiveTempAtMode(dirFD, ".tmp."+name+".", data, mode)
 	if err != nil {
 		return err
 	}

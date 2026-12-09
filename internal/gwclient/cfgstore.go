@@ -47,10 +47,11 @@ func isValidGeneratedConfigName(name string) bool {
 }
 
 // writeGeneratedConfig atomically writes a generated config file inside
-// .gw/gens/<gen>/cfg/<name> (0700 dir, 0600 file), skipping the rewrite when
-// the existing private file already matches content. CA bundles are named by a
-// hash of their content so concurrent runs with different trust roots never
-// overwrite each other; files retire with the generation.
+// .gw/gens/<gen>/cfg/<name> (0700 dir; 0400 for aws-config, 0600 for CA
+// bundles), skipping the rewrite when the existing private file already
+// matches content and mode. CA bundles are named by a hash of their content so
+// concurrent runs with different trust roots never overwrite each other; files
+// retire with the generation.
 func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string, content []byte) (string, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return "", err
@@ -86,12 +87,16 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 		return "", fmt.Errorf("fsync generation directory for %s: %w", name, err)
 	}
 
+	mode := uint32(fileModePrivate)
+	if name == awsConfigFilename {
+		mode = fileModeReadOnly
+	}
 	target := filepath.Join(w.Path, gensDirName, genID, cfgDirName, name)
-	if existing, err := readPrivateFileAt(cfgFD, name, int64(len(content))); err == nil && bytes.Equal(existing, content) {
+	if existing, err := readPrivateFileAtMode(cfgFD, name, int64(len(content)), mode); err == nil && bytes.Equal(existing, content) {
 		return target, nil
 	}
 
-	if err := writeFileAtomicAt(cfgFD, name, content); err != nil {
+	if err := writeFileAtomicAtMode(cfgFD, name, content, mode); err != nil {
 		return "", fmt.Errorf("write generated config %s: %w", name, err)
 	}
 	return target, nil

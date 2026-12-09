@@ -242,8 +242,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if awsCfg != wantAWS {
 		t.Fatalf("AWS_CONFIG_FILE = %q, want %q", awsCfg, wantAWS)
 	}
-	if info, err := os.Lstat(awsCfg); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("aws-config stat = %v (err=%v), want 0600", info, err)
+	if info, err := os.Lstat(awsCfg); err != nil || info.Mode().Perm() != 0o400 {
+		t.Fatalf("aws-config stat = %v (err=%v), want 0400", info, err)
 	}
 	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		var stdout, stderr bytes.Buffer

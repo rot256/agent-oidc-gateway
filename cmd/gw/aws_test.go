@@ -1467,8 +1467,8 @@ exec aws eks get-token
 	if cfg != wantCfg {
 		t.Fatalf("AWS_CONFIG_FILE = %q, want %q", cfg, wantCfg)
 	}
-	if info, err := os.Lstat(cfg); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("fixed AWS_CONFIG_FILE stat = %v (err=%v), want 0600", info, err)
+	if info, err := os.Lstat(cfg); err != nil || info.Mode().Perm() != 0o400 {
+		t.Fatalf("fixed AWS_CONFIG_FILE stat = %v (err=%v), want 0400", info, err)
 	}
 	if home != root {
 		t.Fatalf("gw run /bin/sh did not preserve caller HOME: got %q, want %q", home, root)
@@ -1491,7 +1491,7 @@ exec aws eks get-token
 	if err != nil || !isolated.IsDir() || isolated.Mode().Perm() != 0o700 {
 		t.Fatalf("isolated home: path=%q info=%v err=%v", wantHome, isolated, err)
 	}
-	// Inspect the fixed generated config: mode 0600, same fixed path per run,
+	// Inspect the fixed generated config: mode 0400 (read-only), same fixed path per run,
 	// valid credential_process targeting the workspace with spaces.
 	liveProbe := runAWSFixture(t, gw, work, env, []string{"run", "/bin/sh", "-c",
 		`printf '%s\n' "$AWS_CONFIG_FILE"; stat -c '%a' "$AWS_CONFIG_FILE"; cat "$AWS_CONFIG_FILE"`}, "")
@@ -1500,7 +1500,7 @@ exec aws eks get-token
 	}
 	livePath, liveRest, ok := strings.Cut(liveProbe.stdout, "\n")
 	liveMode, cfgText, ok2 := strings.Cut(liveRest, "\n")
-	if !ok || !ok2 || livePath != cfg || liveMode != "600" ||
+	if !ok || !ok2 || livePath != cfg || liveMode != "400" ||
 		!strings.Contains(cfgText, "work space") ||
 		!strings.Contains(cfgText, gwclient.AWSCredentialProcessInternalFlag) ||
 		strings.Contains(cfgText, "/usr/bin/env") {

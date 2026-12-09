@@ -569,8 +569,8 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatalf("cfg dir mode = %v (err=%v), want 0700", dirInfo.Mode().Perm(), err)
 	}
 	fileInfo, err := os.Lstat(path1)
-	if err != nil || fileInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("aws-config mode = %v (err=%v), want 0600", fileInfo.Mode().Perm(), err)
+	if err != nil || fileInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("aws-config mode = %v (err=%v), want 0400", fileInfo.Mode().Perm(), err)
 	}
 	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, content1) {
 		t.Fatalf("aws-config content = %q (err=%v), want %q", got, err, content1)
@@ -589,22 +589,25 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatalf("unchanged aws-config was rewritten: inode %d != %d", gotIno, inoBefore)
 	}
 
-	// Wrong file mode forces an atomic rewrite back to 0600 even if content matches.
-	if err := os.Chmod(wantAWS, 0o644); err != nil {
+	// Wrong file mode (including 0600) forces an atomic rewrite back to 0400 even if content matches.
+	if err := os.Chmod(wantAWS, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content1); err != nil {
 		t.Fatalf("rewrite aws-config with wrong mode: %v", err)
 	}
-	if fixedInfo, err := os.Lstat(wantAWS); err != nil || fixedInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("aws-config mode after repair = %v (err=%v), want 0600", fixedInfo.Mode().Perm(), err)
+	if fixedInfo, err := os.Lstat(wantAWS); err != nil || fixedInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("aws-config mode after repair = %v (err=%v), want 0400", fixedInfo.Mode().Perm(), err)
 	}
 
-	// Atomically overwriting when content changes replaces content at the same fixed path.
+	// Atomically overwriting a read-only 0400 file replaces content via temp file + rename and keeps 0400.
 	content2 := []byte("[default]\ncredential_process = /bin/echo\n")
 	path2, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content2)
 	if err != nil || path2 != wantAWS {
 		t.Fatalf("overwrite aws-config: path=%q err=%v", path2, err)
+	}
+	if info2, err := os.Lstat(path2); err != nil || info2.Mode().Perm() != 0o400 {
+		t.Fatalf("overwritten aws-config mode = %v (err=%v), want 0400", info2.Mode().Perm(), err)
 	}
 	if got, err := os.ReadFile(path2); err != nil || !bytes.Equal(got, content2) {
 		t.Fatalf("overwritten aws-config content = %q (err=%v), want %q", got, err, content2)
