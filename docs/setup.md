@@ -16,7 +16,7 @@ From the gateway operator:
 | Agent HTTPS origin | `GW_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
 | Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for the gateway. |
 | Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only by `gw init`. See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
-| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for `gw git` remote transport (clone/fetch/push), gateway commit signing, and `gw ssh` to configured boxes; `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those operations fail before connecting. |
+| Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
 | Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
 And the `gw` binary. It builds and runs on Linux only (`amd64`, `arm64`):
@@ -65,7 +65,7 @@ from every child process it starts.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GW_SSH_HOST` | host of `GW_ORIGIN` | Gateway SSH hostname, when it differs from the origin host. |
-| `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file (needed for `gw git` remote transport, gateway signing, and `gw ssh`). |
+| `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `GW_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
 | `GW_AWS_SOURCE_IP` | — | Source IP bound to the AWS grant (requires `GW_AWS_TARGET`). |
 | `GW_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
@@ -88,10 +88,14 @@ export PATH=/usr/local/lib/gw/bin:$PATH     # wrapper symlinks, see below
 ## 3. Wrapper symlinks
 
 When `gw` is invoked through a symlink whose basename is `aws`, `gh`, `git`,
-`hcloud` or `ssh`, it behaves exactly like `gw <tool> <args...>`. No other
-names are recognised. Put the links in a dedicated directory that comes
-before the native tools in `PATH`, and use plain `ln -s` (no `-f`) so native
-binaries are never overwritten:
+`hcloud` or `ssh`, it runs `gw <tool> <args...>`, with one exception for `gh`
+help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
+(including group/subcommand help) forwards to native `gh` and exits `127` when
+native `gh` is absent, whereas `gw gh --help` (and bare `gw gh` / `gw gh help`
+for gateway-supported commands) prints `gw`'s built-in help without needing
+native `gh`. No other names are recognised. Put the links in a dedicated
+directory that comes before the native tools in `PATH`, and use plain `ln -s`
+(no `-f`) so native binaries are never overwritten:
 
 ```sh
 install -d -m 0755 /usr/local/lib/gw/bin
@@ -125,8 +129,9 @@ gw status   # grants and requests
 ```
 
 - `--name` (optional) sets the workspace name prefix (1–40 lowercase letters,
-  digits, hyphens); the gateway appends an eight-digit suffix. Default: the
-  current directory's name with `GW_DIR`, or the directory holding `.gw`.
+  digits, and single internal hyphens; leading, trailing, or consecutive
+  hyphens are rejected); the gateway appends an eight-digit suffix. Default:
+  the current directory's name with `GW_DIR`, or the directory holding `.gw`.
 - `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
@@ -136,10 +141,11 @@ gw status   # grants and requests
   `gw init` even before `enrollment_expires_at`.
 - **State location.** With `GW_DIR` set, `gw` uses that exact path and creates
   it `0700` on `gw init`; the parent directory of `GW_DIR` must already exist,
-  pass ownership and permission checks, and be writable by the agent. Otherwise
-  `gw` searches upward from the working directory for `.gw` (stopping at
-  `GW_CEILING_DIRECTORIES`), and `gw init` creates `.gw` in the current
-  directory.
+  pass ownership and permission checks, and be writable by the agent. With
+  `GW_DIR` unset, `gw` searches upward from the working directory for `.gw`
+  (stopping at `GW_CEILING_DIRECTORIES`); `gw init` reuses an existing ancestor
+  `.gw` if one is found, and creates `.gw` in the current directory only when
+  no ancestor `.gw` exists.
 - **Do not commit `.gw`.** `gw` does not write `.gitignore` files or check Git
   tracking. Prefer `GW_DIR` outside the workspace; otherwise add `.gw/` to
   your ignore file. Sandboxed or shared setups should always use `GW_DIR`
@@ -166,13 +172,14 @@ This needs a `sign:commit` grant and the gateway SSH host-key pin file
 rather than signing locally. Tag signing and signed pushes are not supported.
 
 **Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
-Replace `OWNER/REPO` and `my-app-00000001` with your repository and
-`branch_prefix` from `gw caps`:
+Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps`
+already ends with `/`:
 
 ```sh
+PREFIX=$(gw caps | awk '/^branch_prefix: / { print $2; exit }')
 gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
-gw git -C REPO checkout -b agent/my-app-00000001/change
+gw git -C REPO checkout -b "${PREFIX}change"
 gw git -C REPO commit --allow-empty -S -m "fix: handle empty response"
 gw git -C REPO push -u origin HEAD
 ```
@@ -212,7 +219,7 @@ Details: `gw docs git`, `gw docs ssh`.
 | `gw request <perm>[=<target>]... [--wait]` | Request access. Options: `--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`. |
 | `gw request --json <file\|-> [--wait]` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`). |
 | `gw status [<request_id>] [--wait]` | List grants and requests, or check/wait on one request. |
-| `gw release <perm>[=<target>]... \| --grant <id>... \| --all` | Release grants or cancel pending requests. |
+| `gw release <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release grants or cancel pending requests (repeat `--grant` for each grant ID). |
 
 Exit codes: `0` approved/done, `10` pending approval, `11` declined, `12`
 expired, `4` no matching provider grant. Details: `gw docs requests`.
@@ -242,6 +249,6 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `missing sign:commit grant` | `gw request sign:commit --wait`, or commit with `--no-gpg-sign`. |
 | `gw <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate gw binaries` | Remove duplicate `gw` installs or wrapper directories from `PATH`. |
-| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for `gw git` remote transport, gateway signing, and `gw ssh`). |
+| `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `SSH destination host does not match gateway SSH host; ...` | Use the gateway SSH hostname in the destination and in `GW_SSH_HOST`. |
 | `invalid gateway service CA: set GW_CA_FILE ...` | Set `GW_CA_FILE` to the service CA PEM or `system`. |
