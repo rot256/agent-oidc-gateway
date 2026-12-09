@@ -1,0 +1,58 @@
+name: Real GitHub E2E
+
+# Runs only on manual dispatch or land/* pushes so regular PRs do not touch
+# GitHub or incur runner cost.
+on:
+  push:
+    branches: ['land/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize runs because the test fast-forwards a single canary heartbeat branch.
+concurrency:
+  group: real-github-e2e
+  cancel-in-progress: false
+
+jobs:
+  real-github:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run real-GitHub gateway e2e test
+        env:
+          GW_E2E_REAL_GITHUB: "1"
+          GW_E2E_GITHUB_REPO: ${{ vars.GW_E2E_GITHUB_REPO || 'gw-test-user/gw-canary' }}
+          GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
+          GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
+          GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          events="$(mktemp)"
+          trap 'rm -f "$events"' EXIT
+          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 5m ./e2e | tee "$events"
+          python3 - "$events" <<'PY'
+          import json, sys
+          passed = False
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              for line in f:
+                  ev = json.loads(line)
+                  if ev.get("Test") == "TestRealGitHubE2E" and ev.get("Action") == "pass":
+                      passed = True
+          if not passed:
+              print("ERROR: TestRealGitHubE2E did not emit a pass event", file=sys.stderr)
+              sys.exit(1)
+          PY
