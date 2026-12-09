@@ -219,7 +219,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		return err
 	}
 
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return ErrInvalidResponse
 	}

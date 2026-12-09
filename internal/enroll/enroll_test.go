@@ -1770,8 +1770,8 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 		{name: "nil_allowed", body: nil, allowEmpty: true},
 		{name: "empty_disallowed", body: strings.NewReader(""), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
 		{name: "empty_allowed", body: strings.NewReader(""), allowEmpty: true},
-		{name: "whitespace_disallowed", body: strings.NewReader(" \t\r\n\u00a0 "), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
-		{name: "whitespace_allowed", body: strings.NewReader(" \t\r\n\u00a0 "), allowEmpty: true},
+		{name: "whitespace_disallowed", body: strings.NewReader(" \t\r\n "), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
+		{name: "whitespace_allowed", body: strings.NewReader(" \t\r\n "), allowEmpty: true},
 		{name: "read_error", body: failingReader{}, allowEmpty: true, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "failed to read request body"},
 		{name: "exact_limit_valid", body: strings.NewReader(exactBody), allowEmpty: false, wantOrigin: "https://gw.internal"},
 		{name: "oversized_json", body: strings.NewReader(exactBody + " "), allowEmpty: false, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "body_too_large", wantMsg: "request body exceeds size limit"},
@@ -1828,6 +1828,49 @@ func TestDecodeStrictJSONRejectsStrictViolations(t *testing.T) {
 				t.Fatalf("decodeStrictJSON(%s) = %+v (dst=%+v), want 400 invalid_json", tc.name, apiErr, dst)
 			}
 		})
+	}
+}
+
+func TestDecodeStrictJSONRejectsNonJSONWhitespace(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		allowEmpty bool
+	}{
+		{name: "leading_nbsp_before_object", body: "\u00a0{\"origin\":\"https://gw.internal\"}", allowEmpty: false},
+		{name: "trailing_vertical_tab_after_object", body: "{\"origin\":\"https://gw.internal\"}\v", allowEmpty: false},
+		{name: "nbsp_only_renewal_body", body: "\u00a0", allowEmpty: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &http.Request{
+				Method: http.MethodPost,
+				Body:   io.NopCloser(strings.NewReader(tc.body)),
+			}
+			var dst enrollproto.CheckRequest
+			apiErr := decodeStrictJSON(req, maxCheckBodyBytes, &dst, tc.allowEmpty)
+			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+				t.Fatalf("decodeStrictJSON(%s) = %+v (dst=%+v), want 400 invalid_json", tc.name, apiErr, dst)
+			}
+		})
+	}
+
+	// RFC 8259 JSON whitespace (space, tab, LF, CR) remains accepted.
+	reqObj := &http.Request{
+		Method: http.MethodPost,
+		Body:   io.NopCloser(strings.NewReader(" \t\r\n{\"origin\":\"https://gw.internal\"}\r\n\t ")),
+	}
+	var check enrollproto.CheckRequest
+	if apiErr := decodeStrictJSON(reqObj, maxCheckBodyBytes, &check, false); apiErr != nil || check.Origin != "https://gw.internal" {
+		t.Fatalf("decodeStrictJSON(valid JSON whitespace) = (%+v, %+v), want nil with origin", apiErr, check)
+	}
+	reqRenew := &http.Request{
+		Method: http.MethodPost,
+		Body:   io.NopCloser(strings.NewReader(" \t\r\n")),
+	}
+	var renew enrollproto.RenewRequest
+	if apiErr := decodeStrictJSON(reqRenew, maxRenewBodyBytes, &renew, true); apiErr != nil {
+		t.Fatalf("decodeStrictJSON(valid whitespace renewal) = %+v, want nil", apiErr)
 	}
 }
 

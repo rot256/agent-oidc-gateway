@@ -559,7 +559,7 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		return nil, exitError
 	}
 
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		fmt.Fprintln(opts.stderr, "gw request: --json input must be a JSON object")
 		return nil, exitUsage

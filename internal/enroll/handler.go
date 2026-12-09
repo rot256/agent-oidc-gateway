@@ -1,7 +1,6 @@
 package enroll
 
 import (
-	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/hex"
@@ -95,7 +94,7 @@ func decodeStrictJSON(r *http.Request, maxBytes int64, dst any, allowEmpty bool)
 	if int64(len(raw)) > maxBytes {
 		return &APIError{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large", Message: "request body exceeds size limit"}
 	}
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 {
 		if allowEmpty {
 			return nil

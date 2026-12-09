@@ -136,3 +136,24 @@ func TestMarshalUsesJSONv2Defaults(t *testing.T) {
 		t.Fatal("Unmarshal with RejectUnknownMembers(true) accepted case-mismatched field")
 	}
 }
+
+func TestTrimWhitespaceTrimsOnlyJSONWhitespace(t *testing.T) {
+	if got := string(TrimWhitespace([]byte(" \t\r\n{\"a\":1}\r\n\t "))); got != `{"a":1}` {
+		t.Fatalf("TrimWhitespace(RFC 8259 whitespace) = %q, want %q", got, `{"a":1}`)
+	}
+	for _, tc := range []struct {
+		name string
+		in   string
+	}{
+		{name: "leading_nbsp", in: "\u00a0{\"a\":1}"},
+		{name: "trailing_vtab", in: "{\"a\":1}\v"},
+		{name: "nbsp_only", in: "\u00a0"},
+		{name: "form_feed", in: "\f{\"a\":1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(TrimWhitespace([]byte(tc.in))); got != tc.in {
+				t.Fatalf("TrimWhitespace(%q) = %q, want unchanged %q", tc.in, got, tc.in)
+			}
+		})
+	}
+}

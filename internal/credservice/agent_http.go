@@ -348,7 +348,7 @@ func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, max
 	if errors.As(err, &tooLarge) {
 		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds "+strconv.FormatInt(maxBytes>>10, 10)+" KiB.", nil)
 	}
-	trimmed := bytes.Trim(raw, " \t\n\r")
+	trimmed := strictjson.TrimWhitespace(raw)
 	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
 		strictjson.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
 		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Send one JSON object with the fields documented for this route.", nil)

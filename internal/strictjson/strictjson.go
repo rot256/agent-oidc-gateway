@@ -5,9 +5,19 @@
 package strictjson
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 )
+
+// TrimWhitespace trims only RFC 8259 JSON insignificant whitespace (space,
+// horizontal tab, line feed, carriage return) from both ends of raw. Unlike
+// bytes.TrimSpace, it preserves Unicode whitespace (such as NBSP) and non-JSON
+// ASCII whitespace (such as vertical tab or form feed) so strict decoders
+// reject them.
+func TrimWhitespace(raw []byte) []byte {
+	return bytes.Trim(raw, " \t\n\r")
+}
 
 // Marshal encodes in as JSON using encoding/json/v2 defaults while always
 // rejecting invalid UTF-8 and duplicate object member names. Callers may

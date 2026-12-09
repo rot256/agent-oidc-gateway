@@ -243,7 +243,7 @@ func LoadCachedServices(ctx context.Context, cwd string, getenv GetenvFunc) (Ena
 	if err != nil {
 		return EnabledServices{}, false
 	}
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return EnabledServices{}, false
 	}
