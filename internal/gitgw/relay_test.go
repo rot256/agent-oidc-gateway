@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	mathrand "math/rand/v2"
 	"net"
 	"os"
@@ -599,5 +600,156 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 				t.Fatalf("expected 1 git_op entry total, got %d", len(all))
 			}
 		})
+	}
+}
+
+type blockingStderrChannel struct {
+	*frameChannel
+	blockedOnce sync.Once
+	blocked     chan struct{}
+	release     <-chan struct{}
+}
+
+type blockingStderrRW struct {
+	ch *blockingStderrChannel
+}
+
+func (blockingStderrRW) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (w blockingStderrRW) Write(p []byte) (int, error) {
+	w.ch.blockedOnce.Do(func() { close(w.ch.blocked) })
+	<-w.ch.release
+	return w.ch.frameChannel.Stderr().Write(p)
+}
+
+func (c *blockingStderrChannel) Stderr() io.ReadWriter { return blockingStderrRW{ch: c} }
+
+// TestRefusedPushLogsBeforeStderrWait verifies that a client stalling stderr
+// reads (blocking the upstream-to-client stderr copy and stderrWG.Wait) cannot
+// delay the refusal audit log.
+func TestRefusedPushLogsBeforeStderrWait(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	c1 := e.commit(e.mainOID, "stderr-blocked refusal")
+	e.up.setReceiveStderrBanner("upstream banner\n")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	server, client := net.Pipe()
+	defer client.Close()
+
+	stderrBlocked := make(chan struct{})
+	releaseStderr := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseStderr:
+		default:
+			close(releaseStderr)
+		}
+	}()
+
+	ch := &blockingStderrChannel{
+		frameChannel: &frameChannel{conn: server},
+		blocked:      stderrBlocked,
+		release:      releaseStderr,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.h.HandleExec(ctx, sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+			Channel:   ch,
+			Transport: server,
+		})
+	}()
+
+	var (
+		outBuf    bytes.Buffer
+		flushOnce sync.Once
+		flushSeen = make(chan struct{})
+		replyOnce sync.Once
+		replySeen = make(chan struct{})
+		readDone  = make(chan struct{})
+	)
+	go func() {
+		defer close(readDone)
+		for {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				return
+			}
+			if typ == frameStdout {
+				outBuf.Write(payload)
+				if bytes.Contains(outBuf.Bytes(), []byte("0000")) {
+					flushOnce.Do(func() { close(flushSeen) })
+				}
+				if bytes.Contains(outBuf.Bytes(), []byte("ng refs/tags/v-stderr-blocked")) {
+					replyOnce.Do(func() { close(replySeen) })
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-flushSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for advertisement flush")
+	}
+	select {
+	case <-stderrBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for stderr copy goroutine to block on client stderr")
+	}
+
+	cmd := testPktLine(fmt.Sprintf("%s %s refs/tags/v-stderr-blocked\x00report-status\n", zeroOID, c1)) + "0000"
+	if err := writeFrame(client, frameStdin, []byte(cmd)); err != nil {
+		t.Fatalf("write command: %v", err)
+	}
+
+	// Refusal audit log must appear while stderrWG.Wait is still blocked.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if strings.Contains(e.logBuf.String(), `"msg":"git_op"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("refusal audit log did not appear while stderrWG.Wait was blocked; logBuf=%q", e.logBuf.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	select {
+	case <-done:
+		t.Fatal("HandleExec returned while stderr copy was still blocked")
+	default:
+	}
+
+	g := collectPushAuditGroup(t, e.logBuf.String())
+	if g.Main.Result != "rejected" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != 0 {
+		t.Fatalf("pre-stderr-wait audit = %+v, want rejected/tag_denied/exit=0", g.Main)
+	}
+
+	// Unblock stderr and finish stdin cleanly; HandleExec must exit with no duplicate logs.
+	close(releaseStderr)
+	select {
+	case <-replySeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for refusal reply after unblocking stderr")
+	}
+	if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+		t.Fatalf("write stdin EOF: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HandleExec did not exit after unblocking stderr and closing stdin")
+	}
+	_ = client.Close()
+	<-readDone
+
+	if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+		t.Fatalf("expected 1 git_op entry total, got %d", len(all))
 	}
 }

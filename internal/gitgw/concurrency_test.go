@@ -351,6 +351,7 @@ type fakeUpstream struct {
 	gate             *execGate
 	gates            []*execGate
 	beforeReceiveCmd func()
+	stderrBanner     string
 
 	execRequests atomic.Int64
 	receivePacks atomic.Int64
@@ -508,6 +509,20 @@ func (f *fakeUpstream) takeBeforeReceiveCommand() func() {
 	return fn
 }
 
+func (f *fakeUpstream) setReceiveStderrBanner(msg string) {
+	f.mu.Lock()
+	f.stderrBanner = msg
+	f.mu.Unlock()
+}
+
+func (f *fakeUpstream) takeReceiveStderrBanner() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	msg := f.stderrBanner
+	f.stderrBanner = ""
+	return msg
+}
+
 func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer ch.Close()
 	var runWG sync.WaitGroup
@@ -578,8 +593,10 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath,
 	}
 
 	var beforeCmd func()
+	var stderrBanner string
 	if sub == "receive-pack" {
 		beforeCmd = f.takeBeforeReceiveCommand()
+		stderrBanner = f.takeReceiveStderrBanner()
 	}
 
 	args := []string{sub, repoPath}
@@ -619,7 +636,13 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath,
 		var outWG sync.WaitGroup
 		outWG.Add(2)
 		go func() { defer outWG.Done(); _, _ = io.Copy(ch, stdout) }()
-		go func() { defer outWG.Done(); _, _ = io.Copy(ch.Stderr(), stderr) }()
+		go func() {
+			defer outWG.Done()
+			if stderrBanner != "" {
+				_, _ = io.WriteString(ch.Stderr(), stderrBanner)
+			}
+			_, _ = io.Copy(ch.Stderr(), stderr)
+		}()
 		outWG.Wait()
 		if err := cmd.Wait(); err != nil {
 			code = 1

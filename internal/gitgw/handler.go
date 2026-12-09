@@ -677,13 +677,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	parsedPush, parseErr := parsePushCommands(br)
 
 	refusePush := func(outcome, reason string, updates []RefUpdate, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string) {
-		// End upstream receive-pack cleanly with zero updates before replying to the agent.
-		_, _ = io.WriteString(up.ch, "0000")
-		_ = up.ch.CloseWrite()
-		up.Abort()
-		up.Close()
-		stderrWG.Wait()
-
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
 		exitCode := uint32(1)
 		if useReportStatus {
@@ -691,8 +684,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		}
 
 		// Outcome and exit status are already decided; emit the audit entries
-		// before replying and draining the agent's stream so a stalled client
-		// cannot delay audit logging.
+		// before upstream teardown, waiting on stderr copy, replying, or
+		// draining the agent's stream so no client behaviour can delay refusal
+		// logging.
 		h.logPushAudit(pushAuditEntry{
 			Client:     req.Client,
 			SessionID:  req.SessionID,
@@ -705,6 +699,13 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			ExitStatus: int(exitCode),
 			Warn:       true,
 		})
+
+		// End upstream receive-pack cleanly with zero updates before replying to the agent.
+		_, _ = io.WriteString(up.ch, "0000")
+		_ = up.ch.CloseWrite()
+		up.Abort()
+		up.Close()
+		stderrWG.Wait()
 
 		// Drain any pack bytes the agent sends until its EOF or operation
 		// cancellation (disconnect, revocation, or gateway shutdown) so git
