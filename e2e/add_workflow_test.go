@@ -211,9 +211,17 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
 		t.Fatalf("gw clear must not touch live grants: %+v", st)
 	}
+	// Auto-only gw add after clear records an approved request so gw wait exits 0.
+	if autoAdd := runGW(nil, "add", "token:use=fixture@https://api.example.com"); autoAdd.code != 0 || autoAdd.err != "" || !strings.Contains(autoAdd.out, "status: approved") {
+		t.Fatalf("auto-only gw add after clear: %+v", autoAdd)
+	}
+	if waitAuto := runGW(nil, "wait"); waitAuto.code != 0 || waitAuto.err != "" || !strings.Contains(waitAuto.out, "status: approved") ||
+		!strings.Contains(waitAuto.out, "token:use fixture@https://api.example.com grant_id=gr_") {
+		t.Fatalf("gw wait after clear + auto-only add: %+v", waitAuto)
+	}
 
 	// 5. gw rm --all releases all remaining live grants.
-	if rmAll := runGW(nil, "rm", "--all"); rmAll.code != 0 || !strings.Contains(rmAll.out, "released_grants: 1") || !strings.Contains(rmAll.out, "remaining_grants: 0") {
+	if rmAll := runGW(nil, "rm", "--all"); rmAll.code != 0 || !strings.Contains(rmAll.out, "released_grants: 2") || !strings.Contains(rmAll.out, "remaining_grants: 0") {
 		t.Fatalf("gw rm --all: %+v", rmAll)
 	}
 	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 0") {

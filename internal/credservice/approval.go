@@ -12,19 +12,47 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// approvalSpecsLocked resolves each pending pair's configured default for
-// both review and issuance. Finalized requests retain their approved terms.
-func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest) []pairWithSpec {
+func (c *memoryCore) scopePairsLocked(s *sessionState, pending []pairWithSpec, extra []requestPair, now time.Time) []grants.Pair {
+	var pairs []grants.Pair
+	if s != nil {
+		for _, gid := range s.grantOrder {
+			if g := s.grants[gid]; g != nil && c.isGrantLiveLocked(g, now) {
+				pairs = append(pairs, g.projectPairs()...)
+			}
+		}
+	}
+	for _, ps := range pending {
+		pairs = append(pairs, ps.pair)
+	}
+	for _, item := range extra {
+		pairs = append(pairs, item.pair)
+	}
+	return pairs
+}
+
+// approvalSpecsLocked resolves each pending pair's live terms and derived scope
+// against the current config and live grants. Finalized requests retain their
+// frozen terms.
+func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest, s *sessionState, now time.Time) []pairWithSpec {
 	if pr.state != RequestPending {
 		return pr.pairSpecs
 	}
 	specs := slices.Clone(pr.pairSpecs)
+	scopePairs := c.scopePairsLocked(s, specs, nil, now)
 	for i := range specs {
 		if specs[i].spec.lifetimeLabel == "default" {
 			specs[i].spec.accessDur = c.cfg.Lifetimes.Access.Std()
 		}
+		if aws.IsPermission(specs[i].pair.Permission) {
+			specs[i].awsSourceIPs = c.cfg.AWS.Templates[specs[i].pair.Target.AWS.Template].CanonicalSourceIPs()
+		}
+		if specs[i].pair.Permission == secretpolicy.PermTokenUse {
+			specs[i].rawDeliverable = c.cfg.Secrets[specs[i].pair.Target.Secret].Raw
+		}
+		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
 	}
 	return specs
 }
@@ -183,7 +211,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 		identity.EnrollmentExpires = c.identityDeadlineLocked(s.principal, now)
 	}
 
-	specs := c.approvalSpecsLocked(pr)
+	specs := c.approvalSpecsLocked(pr, active, now)
 	pairViews := make([]ApprovePairView, 0, len(specs))
 	approvedGrantsActive := pr.state == RequestApproved && active != nil
 	extensions := make([]bool, len(specs))
@@ -193,7 +221,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	for i, ps := range specs {
 		approvedGrantsActive = approvedGrantsActive && ps.approvedGrantID != "" && active.grants[ps.approvedGrantID] != nil
 		if pr.state != RequestPending {
-			extensions[i] = ps.approvedExtension
+			extensions[i] = ps.approvedOutcome == "extension"
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
@@ -360,15 +388,13 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			return nil, ErrNotAuthorized
 		}
 	}
-	specs := c.approvalSpecsLocked(pr)
-
 	submitted, _ := ctx.Value(approvalTermsCtxKey{}).(string)
 	if submitted == "" {
 		return nil, ErrApprovalTermsChanged
 	}
 
 	// Allocate IDs before the final expiry check and before installing any grants.
-	grantIDs := make([]string, len(specs))
+	grantIDs := make([]string, len(pr.pairSpecs))
 	for i := range grantIDs {
 		id, err := generateRandomID("gr_")
 		if err != nil {
@@ -391,6 +417,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	if !c.pruneSessionLocked(s, now) {
 		return nil, ErrInvalidSession
 	}
+	specs := c.approvalSpecsLocked(pr, s, now)
 	if len(s.grants)+len(specs) > maxLiveGrantsPerIdentity {
 		return nil, errLiveGrantLimit
 	}
@@ -412,7 +439,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id:                 grantID,
-			repoBindings:       pr.repoBindings,
+			repoBindings:       bindingsForPairs(pr.repoBindings, []grants.Pair{item.pair}),
 			branchPrefix:       s.principal.BranchPrefix(),
 			agentName:          s.principal.Name(),
 			sessionID:          pr.sessionID,
@@ -450,21 +477,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	s.lastUsedAt.record(now)
 	for i := range specs {
 		specs[i].approvedGrantID = grantIDs[i]
-		specs[i].approvedExtension = extensions[i]
-	}
-	pr.pairSpecs = specs
-	for i, ps := range specs {
-		for j := range pr.outcomes {
-			if pr.outcomes[j].GrantID == "" && pr.outcomes[j].Permission == ps.pair.Permission && pr.outcomes[j].Target == ps.pair.Target.String() {
-				result := liveGrantResult(s, s.grants[grantIDs[i]], ps.pair)
-				result.Outcome = "new"
-				if extensions[i] {
-					result.Outcome = "extension"
-				}
-				pr.outcomes[j] = result
-			}
+		specs[i].approvedOutcome = "new"
+		if extensions[i] {
+			specs[i].approvedOutcome = "extension"
 		}
 	}
+	pr.pairSpecs = specs
 	c.markPendingTerminalLocked(pr, RequestApproved, "", now)
 
 	return &ApproveRequestResult{

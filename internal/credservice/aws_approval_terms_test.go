@@ -480,7 +480,7 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 				t.Fatalf("mixed request modified existing grants: %+v, %v", caps, err)
 			}
 			page, err := identity.core.listRequests(t.Context(), identity, 100, "")
-			if err != nil || len(page.Requests) != 0 {
+			if err != nil || len(page.Requests) != 1 || page.Requests[0].Status != RequestApproved {
 				t.Fatalf("mixed request created a review: %+v, %v", page, err)
 			}
 		})

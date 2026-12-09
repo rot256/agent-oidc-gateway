@@ -230,7 +230,7 @@ type pairWithSpec struct {
 	maxRedemptions     int
 	rawDeliverable     bool
 	approvedGrantID    string
-	approvedExtension  bool
+	approvedOutcome    string
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
@@ -300,7 +300,6 @@ type pendingRequest struct {
 	sessionID    string
 	pairs        []grants.Pair
 	pairSpecs    []pairWithSpec
-	scopePairs   []pairWithSpec
 	lifetime     string
 	refresh      bool
 	privateRead  bool
@@ -309,7 +308,6 @@ type pendingRequest struct {
 	terminalAt   time.Time
 	state        RequestState
 	reason       string // terminal reason
-	outcomes     []RequestPairResult
 	done         chan struct{}
 	expiryTimer  *time.Timer
 }
@@ -1105,13 +1103,17 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 		pr.expiryTimer = nil
 	}
 	if pr.state == RequestPending {
+		s := c.sessionsByID[pr.sessionID]
+		if state != RequestApproved {
+			pr.pairSpecs = c.approvalSpecsLocked(pr, s, now)
+		}
 		pr.state = state
 		pr.reason = reason
 		pr.terminalAt = now
 		if pr.done != nil {
 			close(pr.done)
 		}
-		if s := c.sessionsByID[pr.sessionID]; s != nil {
+		if s != nil {
 			delete(s.pending, pr.id)
 			if len(s.pending) == 0 {
 				s.nextPendingExpiry = time.Time{}

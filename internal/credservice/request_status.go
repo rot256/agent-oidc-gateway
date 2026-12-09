@@ -39,30 +39,61 @@ type requestPage struct {
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
+func (c *memoryCore) pendingPairResultsLocked(s *sessionState, pr *pendingRequest, now time.Time) []RequestPairResult {
+	specs := c.approvalSpecsLocked(pr, s, now)
+	out := make([]RequestPairResult, len(specs))
+	for i, ps := range specs {
+		res := pairResult(ps)
+		b := pr.repoBindings[repoSlug(ps.pair)]
+		res.RepoFullName, res.RepoID = b.slug, b.id
+		res.Outcome = "new"
+		if s != nil {
+			if held, shortfall := c.requestCoverageLocked(s, ps, now, b.id); held != nil || shortfall != nil {
+				res.Outcome = "extension"
+			}
+		}
+		out[i] = res
+	}
+	return out
+}
+
 func (c *memoryCore) viewRequestLocked(pr *pendingRequest) requestView {
+	s := c.active[pr.principalID]
+	now := c.now().UTC()
+	if s != nil && !now.Before(s.deadline) {
+		s = nil
+	}
 	view := requestView{
 		RequestID: pr.id, Status: pr.state, CreatedAt: pr.createdAt, ExpiresAt: pr.expiresAt,
 		TerminalAt: deadlinePointer(pr.terminalAt), TerminalReason: pr.reason,
-		Pairs: slices.Clone(pr.outcomes),
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)
+		view.Pairs = c.pendingPairResultsLocked(s, pr, now)
+		return view
 	}
-	s := c.active[pr.principalID]
-	now := c.now().UTC()
-	for i := range view.Pairs {
-		pair := &view.Pairs[i]
-		if pr.state == RequestPending && pair.GrantID == "" && pair.Lifetime == "default" {
-			pair.AccessDuration = c.cfg.Lifetimes.Access.Std().String()
+	view.Pairs = make([]RequestPairResult, len(pr.pairSpecs))
+	for i, ps := range pr.pairSpecs {
+		outcome := ps.approvedOutcome
+		if outcome == "" {
+			outcome = "new"
 		}
-		if pair.RemainingRedemptions != nil {
-			pair.RemainingRedemptions = nil
-			if s != nil && now.Before(s.deadline) {
-				if g := s.grants[pair.GrantID]; g != nil && c.isGrantLiveLocked(g, now) {
-					pair.RemainingRedemptions = g.remainingRawBudget()
-				}
+		if pr.state == RequestApproved && ps.approvedGrantID != "" && s != nil {
+			if g := s.grants[ps.approvedGrantID]; g != nil && c.isGrantLiveLocked(g, now) {
+				res := liveGrantResult(s, g, ps.pair)
+				res.Outcome = outcome
+				view.Pairs[i] = res
+				continue
 			}
 		}
+		res := pairResult(ps)
+		b := pr.repoBindings[repoSlug(ps.pair)]
+		res.RepoFullName, res.RepoID = b.slug, b.id
+		res.Outcome = outcome
+		if pr.state == RequestApproved {
+			res.GrantID = ps.approvedGrantID
+		}
+		view.Pairs[i] = res
 	}
 	return view
 }
@@ -147,40 +178,33 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 }
 
 func encodeCursor(pr *pendingRequest) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(pr.createdAt.Format(time.RFC3339Nano) + "/" + strconv.FormatUint(pr.seq, 10) + "/" + pr.id))
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatUint(pr.seq, 10) + "/" + pr.id))
 }
 
-func decodeCursor(cursor string) (time.Time, uint64, string, error) {
+func decodeCursor(cursor string) (uint64, error) {
 	if len(cursor) > 160 {
-		return time.Time{}, 0, "", errCursor
+		return 0, errCursor
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	date, rest, ok := strings.Cut(string(raw), "/")
-	if err != nil || !ok {
-		return time.Time{}, 0, "", errCursor
+	if err != nil {
+		return 0, errCursor
 	}
-	seqStr, id, ok := strings.Cut(rest, "/")
+	seqStr, id, ok := strings.Cut(string(raw), "/")
 	if !ok || !requestid.Valid(id) {
-		return time.Time{}, 0, "", errCursor
+		return 0, errCursor
 	}
 	seq, err := strconv.ParseUint(seqStr, 10, 64)
-	if err != nil {
-		return time.Time{}, 0, "", errCursor
+	if err != nil || seq == 0 {
+		return 0, errCursor
 	}
-	created, err := time.Parse(time.RFC3339Nano, date)
-	if err != nil || created.IsZero() {
-		return time.Time{}, 0, "", errCursor
-	}
-	return created, seq, id, nil
+	return seq, nil
 }
 
 func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit int, cursor string) (requestPage, error) {
-	var after time.Time
 	var afterSeq uint64
-	var afterID string
 	if cursor != "" {
 		var err error
-		after, afterSeq, afterID, err = decodeCursor(cursor)
+		afterSeq, err = decodeCursor(cursor)
 		if err != nil {
 			return requestPage{}, err
 		}
@@ -213,23 +237,14 @@ func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit 
 		}
 	}
 	slices.SortFunc(records, func(a, b *pendingRequest) int {
-		if order := b.createdAt.Compare(a.createdAt); order != 0 {
-			return order
-		}
-		if order := cmp.Compare(b.seq, a.seq); order != 0 {
-			return order
-		}
-		return cmp.Compare(b.id, a.id)
+		return cmp.Compare(b.seq, a.seq)
 	})
 
 	page := requestPage{Requests: make([]requestView, 0, min(limit, len(records)))}
 	var last *pendingRequest
 	for _, pr := range records {
-		if !after.IsZero() {
-			if pr.createdAt.After(after) ||
-				(pr.createdAt.Equal(after) && (pr.seq > afterSeq || (pr.seq == afterSeq && pr.id >= afterID))) {
-				continue
-			}
+		if afterSeq != 0 && pr.seq >= afterSeq {
+			continue
 		}
 		if len(page.Requests) == limit {
 			page.NextCursor = encodeCursor(last)

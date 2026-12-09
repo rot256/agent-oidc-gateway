@@ -200,8 +200,9 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 
 	// Same request ID with a different source_ip must produce a different digest.
 	core.mu.RLock()
-	specsA := core.approvalSpecsLocked(core.pendingByID[reqA.RequestID])
-	specsB := core.approvalSpecsLocked(core.pendingByID[reqB.RequestID])
+	now := core.now().UTC()
+	specsA := core.approvalSpecsLocked(core.pendingByID[reqA.RequestID], core.sessionsByID[reqA.SessionID], now)
+	specsB := core.approvalSpecsLocked(core.pendingByID[reqB.RequestID], core.sessionsByID[reqB.SessionID], now)
 	core.mu.RUnlock()
 	if approvalTerms(reqA.RequestID, specsA) == approvalTerms(reqA.RequestID, specsB) {
 		t.Fatal("approvalTerms digest did not change when source_ip changed")

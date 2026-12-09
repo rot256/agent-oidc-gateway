@@ -366,154 +366,169 @@ func TestConcurrentAddAndApproveNeverApprovesUnreviewedPair(t *testing.T) {
 	}
 }
 
-func TestAppendNeverWidensPendingHetznerScope(t *testing.T) {
-	t.Run("unrelated append keeps scope and manual label widening refused", func(t *testing.T) {
+func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
+	newCfg := func(autoWrite bool) *config.Config {
 		cfg := concConfig(t)
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
 			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
 		}
-		cfg.CredentialGroups["hetzner-write-auto"] = []string{"hcloud:write staging[env=dev]"}
-		cfg.Access["hetzner-write-auto"] = &config.AccessEntry{None: true}
-		cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*", "hcloud:write staging[env=prod]"}
+		if autoWrite {
+			cfg.CredentialGroups["hetzner-write-auto"] = []string{"hcloud:write staging[env=dev]"}
+			cfg.Access["hetzner-write-auto"] = &config.AccessEntry{None: true}
+			cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*", "hcloud:write staging[env=prod]"}
+		} else {
+			cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*", "hcloud:write staging*"}
+		}
 		cfg.Access["hetzner-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+		return cfg
+	}
 
-		m := newConcManager(t, cfg)
-		peer, identity := enrollTestPeer(t, m)
-		ctx := t.Context()
-
-		// Batch 1: auto-granted label-scoped write restricts manual hcloud:dangerous to staging[env=dev].
-		first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
-		if first.Status != RequestPending || first.RequestID == "" {
-			t.Fatalf("first batch = %+v, want pending", first)
+	assertDangerousScope := func(t *testing.T, label string, scope []grants.Pair, want ...string) {
+		t.Helper()
+		var got []string
+		for _, p := range scope {
+			got = append(got, p.Target.String())
 		}
-		checkDangerousScope := func(label string, pairs []RequestPairResult) {
-			t.Helper()
-			for _, p := range pairs {
-				if p.Permission == hetznerpolicy.PermHCloudDangerous && p.GrantID == "" {
-					if p.Scope == nil || !slices.Equal(*p.Scope, []string{"staging[env=dev]"}) {
-						t.Fatalf("%s: dangerous pending scope = %v, want [staging[env=dev]]", label, p.Scope)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: dangerous scope = %v, want %v", label, got, want)
+		}
+	}
+
+	for _, autoWrite := range []bool{true, false} {
+		mode := "manual-write"
+		if autoWrite {
+			mode = "auto-write"
+		}
+		t.Run(mode, func(t *testing.T) {
+			writeBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
+			dangerBody := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`
+			combinedBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:dangerous","target":"staging"}]}`
+
+			runSequence := func(t *testing.T, name string, bodies ...string) []string {
+				t.Helper()
+				m := newConcManager(t, newCfg(autoWrite))
+				peer, identity := enrollTestPeer(t, m)
+				ctx := t.Context()
+
+				var lastSub submission
+				var staleView *ApprovePageView
+				for i, body := range bodies {
+					lastSub = controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
+					if i == 0 && len(bodies) > 1 && lastSub.Status == RequestPending {
+						var err error
+						staleView, err = m.ApprovePageView(ctx, lastSub.RequestID)
+						if err != nil {
+							t.Fatalf("%s: initial ApprovePageView: %v", name, err)
+						}
 					}
-					return
 				}
-			}
-			t.Fatalf("%s: missing pending hcloud:dangerous outcome in %+v", label, pairs)
-		}
-		checkDangerousScope("batch 1", first.Pairs)
-
-		// Batch 2: appending an unrelated manual pair must preserve the staging[env=dev] scope.
-		second := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
-		if second.Status != RequestPending || second.RequestID != first.RequestID {
-			t.Fatalf("batch 2 = %+v, want same pending request %q", second, first.RequestID)
-		}
-		checkDangerousScope("batch 2", second.Pairs)
-
-		view, err := m.ApprovePageView(ctx, first.RequestID)
-		if err != nil {
-			t.Fatalf("ApprovePageView: %v", err)
-		}
-		foundViewScope := false
-		for _, pv := range view.PairViews {
-			if pv.Pair.Permission == hetznerpolicy.PermHCloudDangerous {
-				foundViewScope = true
-				if len(pv.Scope) != 1 || pv.Scope[0].Target.String() != "staging[env=dev]" {
-					t.Fatalf("approval page dangerous scope = %+v, want [staging[env=dev]]", pv.Scope)
+				if lastSub.Status != RequestPending || lastSub.RequestID == "" {
+					t.Fatalf("%s: final submission = %+v, want pending", name, lastSub)
 				}
-			}
-		}
-		if !foundViewScope {
-			t.Fatalf("approval page missing hcloud:dangerous: %+v", view.PairViews)
-		}
-
-		// Appending a manual write for another label would widen dangerous scope and must be refused atomically.
-		p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusBadRequest)
-		if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
-			t.Fatalf("expected conflicting_scope, got %+v", p)
-		}
-		afterView, err := m.ApprovePageView(ctx, first.RequestID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if afterView.Terms != view.Terms || len(afterView.PairViews) != len(view.PairViews) {
-			t.Fatalf("refused widening append mutated pending request: %+v", afterView)
-		}
-
-		// Approving the request installs hcloud:dangerous restricted to staging[env=dev].
-		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), first.RequestID, concApprover, nil); err != nil {
-			t.Fatalf("ApproveRequest: %v", err)
-		}
-		caps, err := m.Capabilities(ctx, identity)
-		if err != nil {
-			t.Fatal(err)
-		}
-		foundDangerousGrant := false
-		for _, g := range caps.LiveGrantTerms {
-			if g.Permission == hetznerpolicy.PermHCloudDangerous {
-				foundDangerousGrant = true
-				if g.Scope == nil || !slices.Equal(*g.Scope, []string{"staging[env=dev]"}) {
-					t.Fatalf("approved hcloud:dangerous grant scope = %v, want [staging[env=dev]]", g.Scope)
+				if staleView != nil {
+					if _, err := m.ApproveRequest(viewApproveCtx(ctx, staleView), lastSub.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+						t.Fatalf("%s: stale approval err = %v, want ErrApprovalTermsChanged", name, err)
+					}
 				}
+				view, err := m.ApprovePageView(ctx, lastSub.RequestID)
+				if err != nil {
+					t.Fatalf("%s: ApprovePageView: %v", name, err)
+				}
+				var viewScope []grants.Pair
+				for _, pv := range view.PairViews {
+					if pv.Pair.Permission == hetznerpolicy.PermHCloudDangerous {
+						viewScope = pv.Scope
+					}
+				}
+				assertDangerousScope(t, name+" approve page", viewScope, "staging[env=dev]")
+
+				if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), lastSub.RequestID, concApprover, nil); err != nil {
+					t.Fatalf("%s: ApproveRequest: %v", name, err)
+				}
+				caps, err := m.Capabilities(ctx, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, g := range caps.LiveGrantTerms {
+					if g.Permission == hetznerpolicy.PermHCloudDangerous {
+						if g.Scope == nil {
+							t.Fatalf("%s: approved grant has nil scope", name)
+						}
+						return *g.Scope
+					}
+				}
+				t.Fatalf("%s: missing approved hcloud:dangerous grant in %+v", name, caps.LiveGrantTerms)
+				return nil
 			}
-		}
-		if !foundDangerousGrant {
-			t.Fatalf("approved live grants missing hcloud:dangerous: %+v", caps.LiveGrantTerms)
+
+			single := runSequence(t, "single", combinedBody)
+			writeFirst := runSequence(t, "write-then-dangerous", writeBody, dangerBody)
+			dangerFirst := runSequence(t, "dangerous-then-write", dangerBody, writeBody)
+			if !slices.Equal(single, writeFirst) || !slices.Equal(single, dangerFirst) {
+				t.Fatalf("scope mismatch across add orders: single=%v writeFirst=%v dangerFirst=%v", single, writeFirst, dangerFirst)
+			}
+		})
+	}
+
+	t.Run("disjoint write and dangerous refused in both orders", func(t *testing.T) {
+		for _, dangerFirst := range []bool{false, true} {
+			m := newConcManager(t, newCfg(true))
+			peer, _ := enrollTestPeer(t, m)
+			ctx := t.Context()
+
+			writeBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
+			dangerBody := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=prod]"}]}`
+			firstBody, secondBody := writeBody, dangerBody
+			if dangerFirst {
+				firstBody, secondBody = dangerBody, writeBody
+			}
+			controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, firstBody), http.StatusOK)
+			p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, secondBody), http.StatusBadRequest)
+			if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
+				t.Fatalf("dangerFirst=%t: expected conflicting_scope, got %+v", dangerFirst, p)
+			}
 		}
 	})
 
-	t.Run("unlabeled auto write with manual pair cannot widen pending dangerous", func(t *testing.T) {
-		cfg := concConfig(t)
-		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
-		}
-		cfg.CredentialGroups["hetzner-write-auto"] = []string{"hcloud:write staging"}
-		cfg.Access["hetzner-write-auto"] = &config.AccessEntry{None: true}
-		cfg.CredentialGroups["hetzner-manual"] = []string{"hcloud:dangerous staging*"}
-		cfg.Access["hetzner-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
-
-		m := newConcManager(t, cfg)
-		peer, identity := enrollTestPeer(t, m)
+	t.Run("releasing live write invalidates pending dangerous approval digest", func(t *testing.T) {
+		m := newConcManager(t, newCfg(true))
+		peer, _ := enrollTestPeer(t, m)
 		ctx := t.Context()
 
-		first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
-		view, err := m.ApprovePageView(ctx, first.RequestID)
+		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+		view1, err := m.ApprovePageView(ctx, pend.RequestID)
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertDangerousScope(t, "before rm", view1.PairViews[0].Scope, "staging[env=dev]")
 
-		p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging"},{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusBadRequest)
-		if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
-			t.Fatalf("expected conflicting_scope, got %+v", p)
+		controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+		if _, err := m.ApproveRequest(viewApproveCtx(ctx, view1), pend.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+			t.Fatalf("stale approval after live write rm = %v, want ErrApprovalTermsChanged", err)
 		}
-		afterView, err := m.ApprovePageView(ctx, first.RequestID)
+		view2, err := m.ApprovePageView(ctx, pend.RequestID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if afterView.Terms != view.Terms || len(afterView.PairViews) != len(view.PairViews) {
-			t.Fatalf("refused widening append mutated pending request: %+v", afterView)
-		}
-		caps, err := m.Capabilities(ctx, identity)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(caps.LiveGrantTerms) != 1 || caps.LiveGrantTerms[0].Target != "staging[env=dev]" {
-			t.Fatalf("refused batch altered live grants: %+v", caps.LiveGrantTerms)
+		if view2.PairViews[0].Scope != nil {
+			t.Fatalf("scope after write rm = %+v, want nil (unrestricted)", view2.PairViews[0].Scope)
 		}
 	})
 }
 
-func TestAppendReportsPendingExtensionAndGrantedOutcomes(t *testing.T) {
+func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
-	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(1))}
+	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(2))}
 	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
 	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
 
-	t.Run("held then pending extension", func(t *testing.T) {
+	t.Run("held then pending extension does not copy held pair into request", func(t *testing.T) {
 		m := newConcManager(t, cfg)
 		peer, _ := enrollTestPeer(t, m)
 		ctx := t.Context()
@@ -526,48 +541,44 @@ func TestAppendReportsPendingExtensionAndGrantedOutcomes(t *testing.T) {
 		}
 		gr1 := initial.Pairs[0].GrantID
 
-		// Batch 1: held max=1 plus pending sign:commit.
+		// Batch 1: held max=1 plus pending sign:commit. Batch 1 reports held + pending,
+		// while the pending request itself holds only sign:commit.
 		b1 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":1},{"permission":"sign:commit"}]}`), http.StatusOK)
-		if b1.Status != RequestPending || b1.RequestID == "" {
-			t.Fatalf("batch 1 = %+v, want pending", b1)
+		if b1.Status != RequestPending || b1.RequestID == "" || len(b1.Pairs) != 2 {
+			t.Fatalf("batch 1 = %+v, want pending with held + pending outcomes", b1)
+		}
+		reqView1 := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+b1.RequestID, ""), http.StatusOK)
+		if len(reqView1.Pairs) != 1 || reqView1.Pairs[0].Permission != "sign:commit" {
+			t.Fatalf("pending request stored non-pending pair: %+v", reqView1.Pairs)
 		}
 
 		// Batch 2: append manual extension token:raw=deploy with max_redemptions=5.
 		b2 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":5}]}`), http.StatusOK)
-		if b2.Status != RequestPending || b2.RequestID != b1.RequestID {
-			t.Fatalf("batch 2 = %+v, want same pending request %q", b2, b1.RequestID)
+		if b2.Status != RequestPending || b2.RequestID != b1.RequestID || len(b2.Pairs) != 2 {
+			t.Fatalf("batch 2 = %+v, want same pending request %q with 2 pending pairs", b2, b1.RequestID)
 		}
 
-		var sawHeld, sawPendingExt, sawSign bool
+		var sawPendingExt, sawSign bool
 		for _, p := range b2.Pairs {
+			if p.GrantID != "" {
+				t.Fatalf("batch 2 copied granted pair into pending response: %+v", b2.Pairs)
+			}
 			switch {
-			case p.Permission == "token:raw" && p.GrantID == gr1 && p.Outcome == "held" && p.MaxRedemptions == 1:
-				sawHeld = true
-			case p.Permission == "token:raw" && p.GrantID == "" && p.Outcome == "extension" && p.MaxRedemptions == 5:
+			case p.Permission == "token:raw" && p.Outcome == "extension" && p.MaxRedemptions == 5:
 				sawPendingExt = true
-			case p.Permission == "sign:commit" && p.GrantID == "" && p.Outcome == "new":
+			case p.Permission == "sign:commit" && p.Outcome == "new":
 				sawSign = true
 			}
 		}
-		if !sawHeld || !sawPendingExt || !sawSign {
-			t.Fatalf("batch 2 outcomes missing expected held/pending extension entries: %+v", b2.Pairs)
+		if !sawPendingExt || !sawSign {
+			t.Fatalf("batch 2 outcomes missing expected pending entries: %+v", b2.Pairs)
 		}
 
-		// Approval page and final approved view reflect the extension grant accurately.
 		view, err := m.ApprovePageView(ctx, b1.RequestID)
 		if err != nil {
 			t.Fatal(err)
-		}
-		var sawViewExt bool
-		for _, pv := range view.PairViews {
-			if pv.Pair.Permission == "token:raw" && pv.Extension && pv.MaxRedemptions == 5 {
-				sawViewExt = true
-			}
-		}
-		if !sawViewExt {
-			t.Fatalf("approval page missing extension max_redemptions=5: %+v", view.PairViews)
 		}
 		approved, err := m.ApproveRequest(viewApproveCtx(ctx, view), b1.RequestID, concApprover, nil)
 		if err != nil {
@@ -575,13 +586,6 @@ func TestAppendReportsPendingExtensionAndGrantedOutcomes(t *testing.T) {
 		}
 		if len(approved.GrantIDs) != 2 {
 			t.Fatalf("approved GrantIDs = %+v, want 2", approved.GrantIDs)
-		}
-		afterApproveView, err := m.ApprovePageView(ctx, b1.RequestID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !afterApproveView.ApprovedGrantsActive {
-			t.Fatalf("ApprovedGrantsActive = false after approval")
 		}
 		reqView := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+b1.RequestID, ""), http.StatusOK)
 		var sawNewGrant bool
@@ -623,6 +627,68 @@ func TestAppendReportsPendingExtensionAndGrantedOutcomes(t *testing.T) {
 		}
 		if !sawGranted || !sawPendingExt {
 			t.Fatalf("batch 2 outcomes did not distinguish granted max=1 from pending max=5: %+v", b2.Pairs)
+		}
+	})
+
+	t.Run("spent raw budget is read live and never copied", func(t *testing.T) {
+		m := newConcManager(t, cfg)
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		// Auto-only raw grant with max_redemptions=2 records an approved request.
+		sub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":2}]}`), http.StatusOK)
+		if sub.Status != RequestApproved || len(sub.Pairs) != 1 || sub.Pairs[0].RemainingRedemptions == nil || *sub.Pairs[0].RemainingRedemptions != 2 {
+			t.Fatalf("auto raw grant = %+v", sub)
+		}
+		gid := sub.Pairs[0].GrantID
+
+		checkListedRemaining := func(want *int) {
+			t.Helper()
+			page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+			if len(page.Requests) != 1 || len(page.Requests[0].Pairs) != 1 {
+				t.Fatalf("requests = %+v, want 1 approved record with 1 pair", page.Requests)
+			}
+			got := page.Requests[0].Pairs[0].RemainingRedemptions
+			if want == nil {
+				if got != nil {
+					t.Fatalf("remaining_redemptions = %d, want nil after spending grant", *got)
+				}
+				return
+			}
+			if got == nil || *got != *want {
+				t.Fatalf("remaining_redemptions = %v, want %d", got, *want)
+			}
+		}
+
+		checkListedRemaining(new(2))
+
+		// Spend 1 redemption: live remaining drops to 1 in GET /gw/v1/requests.
+		pin := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":32}`, gid)
+		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
+		checkListedRemaining(new(1))
+
+		// Start a pending request alongside the 1-remaining grant, spend the final redemption,
+		// and append another pair: the spent grant must never appear with stale remaining budget.
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"token:raw","target":"deploy","lifetime":"never","max_redemptions":1},{"permission":"sign:commit"}]}`), http.StatusOK)
+		if pend.Status != RequestPending || len(pend.Pairs) != 2 || pend.Pairs[0].Outcome != "held" ||
+			pend.Pairs[0].RemainingRedemptions == nil || *pend.Pairs[0].RemainingRedemptions != 1 {
+			t.Fatalf("mixed held+pending = %+v", pend)
+		}
+		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
+
+		appended := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		for _, p := range appended.Pairs {
+			if p.Permission == "token:raw" {
+				t.Fatalf("spent grant leaked into appended pending response: %+v", appended.Pairs)
+			}
+		}
+		// Original approved record now reports remaining_redemptions == nil (grant spent/revoked).
+		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+		if len(page.Requests) != 2 || page.Requests[1].Pairs[0].RemainingRedemptions != nil {
+			t.Fatalf("spent auto-grant record still reported remaining budget: %+v", page.Requests)
 		}
 	})
 }
@@ -733,6 +799,105 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	}
 	if len(caps.LiveGrantTerms) != 0 {
 		t.Fatalf("refused append installed auto-grant: %+v", caps.LiveGrantTerms)
+	}
+}
+
+func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
+	repoID := int64(11)
+	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		return repoID, nil
+	}))
+	peer, identity := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	// Auto-granted pair pins concAutoRepo to ID 11 on a live grant.
+	first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"sign:commit"}]}`), http.StatusOK)
+	if first.Status != RequestPending || len(first.Pairs) != 2 || first.Pairs[0].RepoID != 11 {
+		t.Fatalf("first add = %+v, want auto-granted repo_id=11 and pending sign:commit", first)
+	}
+
+	// Repository identity changes on GitHub for the auto-granted slug.
+	repoID = 22
+
+	_, err := m.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: concAutoRepo}},
+	})
+	var changed *RepositoryIdentityChangedError
+	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
+		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError", err)
+	}
+	if changed.Repository != concAutoRepo || changed.ExpectedID != 11 || changed.ActualID != 22 {
+		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22", changed, concAutoRepo)
+	}
+
+	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
+	if problem.Code != "repository_identity_changed" {
+		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
+	}
+}
+
+func TestAutoAndHeldOnlyAddsOrderByMonotonicSeqAfterClear(t *testing.T) {
+	now := time.Now().UTC()
+	var mu sync.Mutex
+	m := newConcManager(t, concConfig(t), WithClock(func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}))
+	peer, _ := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	// Advance past leaf NotBefore so stepping wall-clock backwards stays inside cert validity.
+	mu.Lock()
+	now = now.Add(30 * time.Minute)
+	mu.Unlock()
+
+	// 1. Create and clear a pending request at T+30m.
+	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+	controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
+
+	// 2. Step wall-clock backwards before an auto-only add; monotonic sequence must still order it newest.
+	mu.Lock()
+	now = now.Add(-10 * time.Minute)
+	mu.Unlock()
+	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+	if auto.Status != RequestApproved || auto.RequestID != "" {
+		t.Fatalf("auto-only add = %+v, want approved without request_id", auto)
+	}
+
+	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+	if len(page.Requests) != 2 {
+		t.Fatalf("requests = %+v, want 2", page.Requests)
+	}
+	if page.Requests[0].Status != RequestApproved || page.Requests[1].RequestID != pend.RequestID || page.Requests[1].Status != RequestCanceled {
+		t.Fatalf("ordering after wall-clock step backwards = %+v, want approved first then canceled %s", page.Requests, pend.RequestID)
+	}
+
+	// 3. Held-only add also records an approved request ordered newest by monotonic sequence.
+	mu.Lock()
+	now = now.Add(-10 * time.Minute)
+	mu.Unlock()
+	held := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+	if held.Status != RequestApproved || len(held.Pairs) != 1 || held.Pairs[0].Outcome != "held" {
+		t.Fatalf("held-only add = %+v, want approved/held", held)
+	}
+	p1 := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
+	if len(p1.Requests) != 1 || p1.Requests[0].Status != RequestApproved || p1.Requests[0].Pairs[0].Outcome != "held" || p1.NextCursor == "" {
+		t.Fatalf("page 1 = %+v, want held approved request first", p1)
+	}
+	p2 := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1&cursor="+p1.NextCursor, ""), http.StatusOK)
+	if len(p2.Requests) != 1 || p2.Requests[0].RequestID != page.Requests[0].RequestID || p2.NextCursor == "" {
+		t.Fatalf("page 2 = %+v, want auto approved request %s", p2, page.Requests[0].RequestID)
+	}
+	p3 := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1&cursor="+p2.NextCursor, ""), http.StatusOK)
+	if len(p3.Requests) != 1 || p3.Requests[0].RequestID != pend.RequestID || p3.NextCursor != "" {
+		t.Fatalf("page 3 = %+v, want canceled request %s", p3, pend.RequestID)
 	}
 }
 

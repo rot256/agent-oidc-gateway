@@ -33,7 +33,7 @@ If `git`, `gh`, `ssh`, `aws`, or `hcloud` are installed as symlinks to `gw` earl
 ## Commands
 
 - `gw init [--name <slug>]` — enroll the workspace once (prints `<name>` and `agent/<name>/`). Never print, copy, or commit `.gw/`.
-- `gw add <pair>...` — add pairs to the pending request (or start one) and print the approval link. Calling `gw add` again while pending appends to the same request and prints the same link (the human must refresh an open page before approving). Once decided or cleared, the next `gw add` starts a new request with a new link. Exits `0` if approved with nothing pending, `10` when pending.
+- `gw add <pair>...` — add pairs to the pending request (or start one) and print the approval link. Calling `gw add` again while pending appends to the same request and prints the same link (the human must refresh an open page before approving). Processes sharing one enrollment share that single pending request. Once decided or cleared, the next `gw add` starts a new request with a new link. Exits `0` if approved with nothing pending, `10` when pending.
 - `gw wait` — wait until the pending request is decided, or report the most recent request's outcome if it was already decided (`0` approved, `11` declined, `12` expired, `1` canceled or none).
 - `gw clear` — cancel the pending request without touching active grants.
 - `gw rm <pair>...` / `gw rm --all` — release matching grants or all grants without touching any pending request.

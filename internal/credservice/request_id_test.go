@@ -150,7 +150,7 @@ func TestAgentRoutesRejectOldAndMalformedRequestIDs(t *testing.T) {
 		if p.Code != "request_not_found" {
 			t.Errorf("GET %s/%s code = %q, want request_not_found", routeRequests, id, p.Code)
 		}
-		cursor := base64.RawURLEncoding.EncodeToString([]byte("2026-12-08T12:00:00Z/" + id))
+		cursor := base64.RawURLEncoding.EncodeToString([]byte("1/" + id))
 		p = controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"?cursor="+cursor, ""), http.StatusBadRequest)
 		if p.Code != "invalid_request" {
 			t.Errorf("GET %s?cursor=(%s) code = %q, want invalid_request", routeRequests, id, p.Code)

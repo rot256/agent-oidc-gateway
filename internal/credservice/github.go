@@ -17,7 +17,7 @@ import (
 var ErrRepositoryIdentity = errors.New("GitHub repository identity not verified")
 
 // RepositoryIdentityChangedError reports that a GitHub repository resolved to a
-// different repository ID than the one already bound to the pending request.
+// different repository ID than the one already bound to a live grant or pending request.
 type RepositoryIdentityChangedError struct {
 	Repository string
 	ExpectedID int64
@@ -25,7 +25,7 @@ type RepositoryIdentityChangedError struct {
 }
 
 func (e *RepositoryIdentityChangedError) Error() string {
-	return fmt.Sprintf("GitHub repository %s identity changed (pending request is bound to %d, now resolves to %d)", e.Repository, e.ExpectedID, e.ActualID)
+	return fmt.Sprintf("GitHub repository %s identity changed (bound to %d, now resolves to %d)", e.Repository, e.ExpectedID, e.ActualID)
 }
 
 func (e *RepositoryIdentityChangedError) Unwrap() error {

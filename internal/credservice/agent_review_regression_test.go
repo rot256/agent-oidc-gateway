@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -206,7 +207,12 @@ func TestAgentHeldHetznerScopeAtCapacity(t *testing.T) {
 			prodDanger := PairInput{Permission: danger.Permission, Target: prodWrite.Target}
 			submit(prodWrite, prodDanger)
 			fillBranchGrants(t, m, peer, maxLiveGrantsPerIdentity-4)
-			assertHeld()
+			explicitHeld := submit(write, PairInput{Permission: danger.Permission, Target: write.Target})
+			for i, original := range initial.Pairs {
+				if got := explicitHeld.Pairs[i]; got.Outcome != "held" || got.GrantID != original.GrantID {
+					t.Fatalf("explicit label pair %d should reuse %s: %+v", i, original.GrantID, got)
+				}
+			}
 			problem := controlProblem(t, submitNeverPairs(t, m, peer, []PairInput{write, prodWrite, danger}), http.StatusTooManyRequests)
 			if problem.Code != "limit_reached" {
 				t.Fatalf("expected a new grant to require capacity: %+v", problem)
@@ -251,8 +257,14 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 		t.Fatalf("manual approval bypassed live grant cap: %v", err)
 	}
 	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
-	if len(page.Requests) != 1 {
-		t.Fatalf("pending request count = %d, want 1", len(page.Requests))
+	pendingCount := 0
+	for _, r := range page.Requests {
+		if r.Status == RequestPending {
+			pendingCount++
+		}
+	}
+	if pendingCount != 1 {
+		t.Fatalf("pending request count = %d, want 1", pendingCount)
 	}
 }
 
@@ -402,12 +414,33 @@ func TestAgentRejectsDisjointHetznerPairs(t *testing.T) {
 func TestAgentReleaseOmitsObsoleteRepoCoverage(t *testing.T) {
 	repoID := int64(11)
 	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) { return repoID, nil }))
-	peer, _ := enrollTestPeer(t, m)
+	peer, owner := enrollTestPeer(t, m)
 	ctx := t.Context()
-	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}]}`), http.StatusOK)
+	oldSub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}]}`), http.StatusOK)
 	repoID = 22
 	narrow := `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`
+	// Requesting a changed repo ID while the old live grant is held is refused.
+	if p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusConflict); p.Code != "repository_identity_changed" {
+		t.Fatalf("changed repo ID code = %q, want repository_identity_changed", p.Code)
+	}
+	// Release the old grant, acquire the narrow grant for ID 22, and verify release ignores any grant bound to a different repo ID.
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, fmt.Sprintf(`{"grant_ids":[%q]}`, oldSub.Pairs[0].GrantID)), http.StatusOK)
 	fresh := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusOK)
+	// Seed a broader grant bound to the obsolete repo ID 11 directly on the slot to verify release filters by repo ID.
+	m.core.mu.Lock()
+	s := m.core.active[owner.ID()]
+	obsoleteCtx, obsoleteCancel := context.WithCancel(s.ctx)
+	obsoletePair := concPair(t, "github:contents:write", concAutoRepo+"@*")
+	obsolete := &grantState{
+		id: "gr_obsolete", sessionID: s.id, pairs: []grants.Pair{obsoletePair},
+		repoBindings: map[string]repoBinding{concAutoRepo: {slug: concAutoRepo, id: 11}},
+		approvedAt:   m.core.now().UTC(), ctx: obsoleteCtx, cancel: obsoleteCancel,
+	}
+	s.grants[obsolete.id] = obsolete
+	s.grantOrder = append(s.grantOrder, obsolete.id)
+	m.core.indexGrantLocked(s, obsolete)
+	m.core.mu.Unlock()
+
 	released := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, narrow), http.StatusOK)
 	if len(released.Remaining) != 0 || !slices.Equal(released.ReleasedGrantIDs, []string{fresh.Pairs[0].GrantID}) {
 		t.Fatalf("old repository shown as remaining coverage: %+v", released)

@@ -9,10 +9,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
-// hetznerGrantScope preserves the intersection with a scoped write permission
-// approved in the same batch. If that write grant expires first, the dangerous
-// grant must not acquire permissions outside the scope the batch conferred.
-func hetznerGrantScope(pair grants.Pair, batch []pairWithSpec) []grants.Pair {
+// hetznerGrantScope preserves the intersection with scoped write permissions
+// held or requested alongside pair. If that write grant expires first, the
+// dangerous grant must not acquire permissions outside the scope conferred.
+func hetznerGrantScope(pair grants.Pair, pairs []grants.Pair) []grants.Pair {
 	var write string
 	switch pair.Permission {
 	case hetznerpolicy.PermHCloudDangerous:
@@ -24,9 +24,9 @@ func hetznerGrantScope(pair grants.Pair, batch []pairWithSpec) []grants.Pair {
 	}
 	var restricted []grants.Pair
 	scopedWrite := false
-	for _, item := range batch {
-		target := item.pair.Target
-		if item.pair.Permission != write || target.Project != pair.Target.Project {
+	for _, item := range pairs {
+		target := item.Target
+		if item.Permission != write || target.Project != pair.Target.Project {
 			continue
 		}
 		if !target.HasLabel {
@@ -39,6 +39,9 @@ func hetznerGrantScope(pair grants.Pair, batch []pairWithSpec) []grants.Pair {
 	}
 	if scopedWrite && restricted == nil {
 		return []grants.Pair{}
+	}
+	if len(restricted) > 1 {
+		restricted, _ = grants.CanonicalizePairs(restricted)
 	}
 	return restricted
 }

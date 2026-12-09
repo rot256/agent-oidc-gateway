@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -509,20 +510,22 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 	})
 }
 
-func TestAgentRepoReplacementIsNewAuthority(t *testing.T) {
+func TestAgentRepoReplacementRefusedUntilReleased(t *testing.T) {
 	id := int64(11)
 	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) { return id, nil }))
 	peer, _ := enrollTestPeer(t, m)
-	send := func() RequestPairResult {
-		t.Helper()
-		return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`), http.StatusOK).Pairs[0]
-	}
-	a := send()
+	body := `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`
+	a := controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK).Pairs[0]
 	id = 22
-	b := send()
+	p := controlProblem(t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusConflict)
+	if p.Code != "repository_identity_changed" {
+		t.Fatalf("replaced repo code = %q, want repository_identity_changed", p.Code)
+	}
+	controlResult[releaseResult](t, control(m, t.Context(), peer, http.MethodPost, routeRelease,
+		fmt.Sprintf(`{"grant_ids":[%q]}`, a.GrantID)), http.StatusOK)
+	b := controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK).Pairs[0]
 	if a.Outcome != "new" || b.Outcome != "new" || a.GrantID == b.GrantID || a.RepoID != 11 || b.RepoID != 22 {
-		t.Fatalf("replaced repo inherited old grant: %+v %+v", a, b)
+		t.Fatalf("replaced repo after release did not grant fresh authority: %+v %+v", a, b)
 	}
 }
 
@@ -620,6 +623,15 @@ func TestAgentHetznerScopeUsesFullBatch(t *testing.T) {
 		repeat.Outcome != "held" || repeat.GrantID != before.GrantID {
 		t.Fatalf("scoped batch did not remain held: %+v, %+v", before, repeat)
 	}
+	// While the label-scoped write grant is live, dangerous stays restricted to that label.
+	stillScoped := send(`{"pairs":[` + pair + `],"defaults":{"lifetime":"1h"}}`).Pairs[0]
+	if stillScoped.Outcome != "held" || stillScoped.GrantID != before.GrantID ||
+		stillScoped.Scope == nil || !slices.Equal(*stillScoped.Scope, []string{"staging[env=dev]"}) {
+		t.Fatalf("live scoped write did not scope split dangerous request: %+v", stillScoped)
+	}
+	// Once the label-scoped write is released, dangerous requests wide authority and is not held by the scoped grant.
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
+		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 	broad := send(`{"pairs":[` + pair + `]}`).Pairs[0]
 	if broad.Outcome != "new" || broad.GrantID == before.GrantID || broad.Scope != nil {
 		t.Fatalf("scoped batch was mistaken for wide authority: %+v", broad)

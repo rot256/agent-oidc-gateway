@@ -17,14 +17,15 @@ gw add aws:assume=readonly
 gw add token:raw=deploy-key --max-redemptions 2
 ```
 
-Each identity has at most one pending request at a time. Calling `gw add`
-creates a pending request when none is pending, or appends new pairs to the
-current pending request and prints the same approval link. An open approval page
-must refresh before approving when new pairs are added. Pairs matching an
-`approval_free` rule are granted immediately (exit 0); pairs needing human
-approval return the approval link and exit 10. Once the pending request is
-decided (approved, declined, expired, or cleared), the next `gw add` starts a
-new request with a new link.
+Each identity has at most one pending request at a time; processes sharing one
+enrollment share that pending request. Calling `gw add` creates a pending
+request when none is pending, or appends new pairs to the current pending
+request and prints the same approval link. An open approval page must refresh
+before approving when new pairs are added. Pairs matching an `approval_free`
+rule are granted immediately (exit 0); pairs needing human approval return the
+approval link and exit 10. Once the pending request is decided (approved,
+declined, expired, or cleared), the next `gw add` starts a new request with a
+new link.
 
 Wait for the pending request with `gw wait`, cancel it without touching active
 grants with `gw clear`, check grants and requests with `gw status`, and release
@@ -94,10 +95,13 @@ a single configured secret.
 
 GitHub pair results include `repo_full_name` and verified `repo_id` alongside
 the normalized target. Automatic grants appear immediately in `live_grants`
-from `GET /gw/v1/capabilities` without creating a request record. Pairs needing
-human review create a pending request—or append atomically to the identity's
-existing pending request, changing its approval terms digest while keeping the
-same 8-character lowercase base32 `request_id` (`[a-z2-7]`) and `approval_url`.
+from `GET /gw/v1/capabilities` and are not added to any pending request; when
+nothing is pending, an automatic or held-only submission still records an
+already-approved request so `gw wait` reports the most recent outcome. Pairs
+needing human review create a pending request—or append atomically to the
+identity's existing pending request, changing its approval terms digest while
+keeping the same 8-character lowercase base32 `request_id` (`[a-z2-7]`) and
+`approval_url`.
 
 `GET /gw/v1/requests` lists the pending request and recent terminal requests
 newest first (pass `limit` 1–100 and `cursor` from `next_cursor`).
