@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -47,7 +48,7 @@ type mergeGuard struct {
 
 // PRMerge needs an owned PR and separate merge authority. The caller's SHA is
 // checked against the freshly read tip and sent unchanged as GitHub's CAS.
-func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult, error) {
+func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -160,7 +161,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 	if !merged.Merged || ValidateSHA(merged.SHA) != nil {
 		return nil, errMergeRefused
 	}
-	return &PRMergeResult{Merged: true, SHA: merged.SHA}, nil
+	return &api.PRMergeResult{Merged: true, SHA: merged.SHA}, nil
 }
 
 func slicesForPR(pairs []grants.Pair, number int) []grants.Pair {

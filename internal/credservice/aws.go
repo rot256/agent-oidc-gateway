@@ -34,12 +34,6 @@ type awsCredentialsInput struct {
 	SourceIP string `json:"source_ip,omitempty"`
 }
 
-type grantNeed struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip,omitempty"`
-}
-
 func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	var in awsCredentialsInput
 	if status := readControlJSON(w, r, &in); status != 0 {
@@ -192,7 +186,7 @@ func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantSta
 	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
 			Code: "grant_missing", Message: "Request this exact AWS grant before fetching credentials.",
-			Need: []grantNeed{{Permission: aws.Permission, Target: target, SourceIP: ip}},
+			Need: []GrantNeed{{Permission: aws.Permission, Target: target, SourceIP: ip}},
 		})
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, "grant_expiring", "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)

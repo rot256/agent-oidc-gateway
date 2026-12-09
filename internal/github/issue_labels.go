@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
 var (
@@ -14,7 +15,7 @@ var (
 	errIssueLabelsRefused = errors.New("GitHub refused issue labels")
 )
 
-func (s *Service) createLabeledIssue(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, in IssueCreateInput) (*IssueMutationResult, error) {
+func (s *Service) createLabeledIssue(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, in IssueCreateInput) (*api.IssueMutationResult, error) {
 	const tool = "issue_create"
 	if len(in.Labels) > collectionPageSize {
 		return nil, ErrInvalidInput
@@ -63,7 +64,7 @@ func (s *Service) createLabeledIssue(ctx context.Context, auth *credservice.Auth
 	if len(want) != 0 {
 		return nil, errIssueLabelsRefused
 	}
-	return &IssueMutationResult{Number: issue.Number, Title: issue.Title, State: strings.ToLower(issue.State),
+	return &api.IssueMutationResult{Number: issue.Number, Title: issue.Title, State: strings.ToLower(issue.State),
 		StateReason: strings.ToLower(issue.StateReason), HTMLURL: issue.URL}, nil
 }
 

@@ -14,7 +14,11 @@ import (
 type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 
 // GrantNeed names a missing grant when its target can be safely disclosed.
-type GrantNeed = grantNeed
+type GrantNeed struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target"`
+	SourceIP   string `json:"source_ip,omitempty"`
+}
 
 // AgentProblem describes a provider error using only agent-safe data.
 type AgentProblem struct {

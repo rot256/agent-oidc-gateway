@@ -61,9 +61,6 @@ type GitHubGrantCandidate struct {
 	number     int
 }
 
-// PROwnershipCandidate is a capture narrowed to one numbered PR.
-type PROwnershipCandidate = GitHubGrantCandidate
-
 // LiveFetchAuth returns a still-live authorization from the originally
 // captured candidate grants, or ErrAccessDenied once all captured candidates
 // have ended.
@@ -364,7 +361,7 @@ func coversGitHubCandidate(g *grantState, pair grants.Pair, number int, branch s
 // the verified repository ID (repo-wide, #number, or a branch strictly under
 // the identity's typed branch prefix) and captures those grants and the active
 // authority generation before fetching PR metadata from GitHub.
-func (c *memoryCore) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*PROwnershipCandidate, error) {
+func (c *memoryCore) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*GitHubGrantCandidate, error) {
 	if number <= 0 {
 		return nil, ErrAccessDenied
 	}
@@ -494,14 +491,14 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 // generation captured in cand before authorizing a mutation or disclosure.
 // Repository identity resolution occurs before the final PR GET so no network
 // round trip happens between reading PR ownership and issuing the mutation.
-func (c *memoryCore) VerifyOwnedPR(ctx context.Context, identity Identity, cand *PROwnershipCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
+func (c *memoryCore) VerifyOwnedPR(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
 	if cand == nil || cand.permission != "github:pr" || cand.number <= 0 {
 		return nil, ErrAccessDenied
 	}
 	return c.verifyGitHubCandidate(ctx, identity, cand, cand.number, meta)
 }
 
-func (c *memoryCore) verifyGitHubCandidate(ctx context.Context, identity Identity, cand *PROwnershipCandidate, number int, meta OwnedPRMetadata) (*AuthorizationResult, error) {
+func (c *memoryCore) verifyGitHubCandidate(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, number int, meta OwnedPRMetadata) (*AuthorizationResult, error) {
 	if cand.RepoID <= 0 || cand.BranchPrefix.IsZero() {
 		return nil, ErrAccessDenied
 	}

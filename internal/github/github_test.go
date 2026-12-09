@@ -106,7 +106,7 @@ func (s *stubAuth) CaptureCIRerun(ctx context.Context, id credservice.Identity, 
 		if err != nil {
 			return nil, err
 		}
-		return &credservice.PROwnershipCandidate{BranchPrefix: auth.BranchPrefix, SessionID: auth.SessionID, RepoID: auth.RepoID, FetchAuth: auth}, nil
+		return &credservice.GitHubGrantCandidate{BranchPrefix: auth.BranchPrefix, SessionID: auth.SessionID, RepoID: auth.RepoID, FetchAuth: auth}, nil
 	}
 	return nil, credservice.ErrAccessDenied
 }
@@ -122,7 +122,7 @@ func (s *stubAuth) VerifyCIRerun(ctx context.Context, id credservice.Identity, c
 	return nil, credservice.ErrAccessDenied
 }
 
-func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error) {
+func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity, owner, repo string, number int) (*credservice.GitHubGrantCandidate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revoked {
@@ -136,7 +136,7 @@ func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity,
 		if held.Target.Kind == grants.TargetRepo ||
 			(held.Target.Kind == grants.TargetRepoPR && held.Target.PR == number) ||
 			(held.Target.Kind == grants.TargetRepoBranch && s.branchPrefix.OwnsBranch(held.Target.Branch)) {
-			return &credservice.PROwnershipCandidate{
+			return &credservice.GitHubGrantCandidate{
 				BranchPrefix: s.branchPrefix,
 				SessionID:    s.sessionID,
 				RepoID:       1001,
@@ -155,7 +155,7 @@ func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity,
 	return nil, credservice.ErrAccessDenied
 }
 
-func (s *stubAuth) VerifyOwnedPR(_ context.Context, _ credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+func (s *stubAuth) VerifyOwnedPR(_ context.Context, _ credservice.Identity, cand *credservice.GitHubGrantCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revoked {

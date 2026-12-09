@@ -216,7 +216,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	scoped := awsFixed + "@" + awsResource
 	f.grant(t, f.peer, awsFixed, "", "never")
 	if p := controlProblem(t, f.vend(f.peer, scoped, ""), http.StatusForbidden); p.Code != "grant_missing" ||
-		len(p.Need) != 1 || p.Need[0] != (grantNeed{Permission: aws.Permission, Target: scoped}) {
+		len(p.Need) != 1 || p.Need[0] != (GrantNeed{Permission: aws.Permission, Target: scoped}) {
 		t.Fatalf("unscoped grant used for scoped target: %+v", p)
 	}
 	f.elapsed.Add(1)

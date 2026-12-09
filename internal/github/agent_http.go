@@ -32,7 +32,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 			}),
 		api.Prefix + api.PRView: agentOperation("github:read", "Supply a repository and a positive pull request number.", viewTarget,
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.PRViewResult, error) {
-				return s.PRView(ctx, PRViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
+				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
 			}),
 		api.Prefix + api.PRList: agentOperation("github:read", "Supply a repository, valid pull request filters and a limit of at most 100.",
 			func(i api.PRListInput) string { return branchTarget(i.Repo, i.Head) }, s.PRList),
@@ -149,7 +149,7 @@ func numberedTarget(repo string, n int) string { return repo + "#" + strconv.Ito
 func viewTarget(i api.ViewInput) string        { return numberedTarget(i.Repo, i.Number) }
 func commentTarget(i api.CommentInput) string  { return numberedTarget(i.Repo, i.Number) }
 
-func commentResponse(out *CommentResult, err error) (*CommentResult, error) {
+func commentResponse(out *api.CommentResult, err error) (*api.CommentResult, error) {
 	if err == nil && (out.HTMLURL == "") {
 		return nil, ErrUpstream
 	}

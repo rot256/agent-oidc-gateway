@@ -569,7 +569,7 @@ func (m *Manager) Authorize(ctx context.Context, identity Identity, pair grants.
 	return c.Authorize(ctx, identity, pair)
 }
 
-func (m *Manager) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*PROwnershipCandidate, error) {
+func (m *Manager) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*GitHubGrantCandidate, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
@@ -577,7 +577,7 @@ func (m *Manager) CapturePROwnership(ctx context.Context, identity Identity, own
 	return c.CapturePROwnership(ctx, identity, owner, repo, number)
 }
 
-func (m *Manager) VerifyOwnedPR(ctx context.Context, identity Identity, cand *PROwnershipCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
+func (m *Manager) VerifyOwnedPR(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err

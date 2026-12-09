@@ -42,7 +42,7 @@ type workflowJob struct {
 
 // CILog reads one job log or the logs of failed jobs in a run. Every download
 // contributes to the same compressed, expanded and excerpt budgets.
-func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error) {
+func (s *Service) CILog(ctx context.Context, in CILogInput) (*api.CILogResult, error) {
 	if in.StepLogs {
 		return s.ciStepLog(ctx, in)
 	}
@@ -68,7 +68,7 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 	}
 	base := append(repositoryPath(auth.RepoID), "actions")
 	jobs := []workflowJob{{ID: in.JobID}}
-	result := &CILogResult{RunID: in.RunID, JobID: in.JobID}
+	result := &api.CILogResult{RunID: in.RunID, JobID: in.JobID}
 	if in.RunID > 0 {
 		jobs, result.Truncated, err = s.failedJobs(ctx, auth, owner, repo, base, in.RunID)
 		if err != nil {
@@ -306,7 +306,7 @@ func truncateTail(s string, maxBytes int) (string, bool) {
 	return tail, true
 }
 
-func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*CILogResult, error) {
+func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResult, error) {
 	if (in.RunID > 0) == (in.JobID > 0) || in.RunID < 0 || in.JobID < 0 ||
 		in.Attempt < 0 || in.Attempt > 2147483647 {
 		return nil, ErrInvalidInput
@@ -421,7 +421,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*CILogResult, e
 		return nil, credservice.ErrAccessDenied
 	}
 
-	res := &CILogResult{
+	res := &api.CILogResult{
 		RunID:     runID,
 		JobID:     in.JobID,
 		Excerpt:   excerpt,

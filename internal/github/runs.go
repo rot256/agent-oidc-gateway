@@ -24,7 +24,7 @@ type workflow struct {
 
 // CIRuns returns the selected run rows, resolving workflow names separately
 // from the REST run's name and display title.
-func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, error) {
+func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 		segments = append(workflowBase, strconv.FormatInt(selected.ID, 10), "runs")
 	}
 
-	out := &CIRunsResult{Runs: make([]CIRunItem, 0, limit)}
+	out := &api.CIRunsResult{Runs: make([]api.CIRunItem, 0, limit)}
 	seen := make(map[int64]bool)
 	for page := 1; page <= maxCollectionPages; page++ {
 		filters.Set("page", strconv.Itoa(page))
@@ -222,12 +222,12 @@ func (s *Service) listWorkflows(ctx context.Context, auth *credservice.Authoriza
 	return out, errResultLimit
 }
 
-func (r ghWorkflowRun) item() CIRunItem {
+func (r ghWorkflowRun) item() api.CIRunItem {
 	var message string
 	if r.HeadCommit != nil {
 		message = r.HeadCommit.Message
 	}
-	return CIRunItem{ID: r.ID, Name: r.Name, DisplayTitle: r.DisplayTitle, HeadCommitMessage: message,
+	return api.CIRunItem{ID: r.ID, Name: r.Name, DisplayTitle: r.DisplayTitle, HeadCommitMessage: message,
 		WorkflowID: r.WorkflowID, Number: r.Number, Event: r.Event, Status: r.Status, Conclusion: r.Conclusion,
 		HeadBranch: r.HeadBranch, HeadSHA: r.HeadSHA, HTMLURL: r.HTMLURL, CreatedAt: r.CreatedAt,
 		UpdatedAt: r.UpdatedAt, StartedAt: r.StartedAt}

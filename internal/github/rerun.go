@@ -8,11 +8,12 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
 // CIRerun admits only same-repository push and owned-PR runs under captured
 // rerun authority. The preliminary metadata reads do not refresh grants.
-func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult, error) {
+func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*api.CIRerunResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -96,7 +97,7 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	if err != nil {
 		return nil, rerunLookupError(err)
 	}
-	return &CIRerunResult{RunID: in.RunID, RerunRequested: true}, nil
+	return &api.CIRerunResult{RunID: in.RunID, RerunRequested: true}, nil
 }
 
 func (s *Service) verifyRerunPR(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, number int, meta credservice.OwnedPRMetadata) error {

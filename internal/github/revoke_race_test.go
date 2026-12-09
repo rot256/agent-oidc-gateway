@@ -225,7 +225,7 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 				return r.URL.Path == "/graphql" && testGraphRequest(r).Variables.Cursor != ""
 			},
 			call: func(s *Service, key credservice.Identity) (any, error) {
-				return s.PRView(liveCtx(), PRViewInput{Identity: key, Repo: "acme/widgets", Number: 42, IncludeComments: true})
+				return s.PRView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			},
 		},
 		{

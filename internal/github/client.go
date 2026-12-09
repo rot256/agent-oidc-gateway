@@ -76,8 +76,8 @@ type Authorizer interface {
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
 	CaptureCIRerun(ctx context.Context, identity credservice.Identity, owner, repo string) (*credservice.GitHubGrantCandidate, error)
 	VerifyCIRerun(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
-	CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error)
-	VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
+	CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.GitHubGrantCandidate, error)
+	VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
 }
 
 // ConfigProvider returns the active decrypted gateway Config once unlocked.

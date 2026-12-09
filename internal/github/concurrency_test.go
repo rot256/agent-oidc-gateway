@@ -73,14 +73,14 @@ func (h *hookAuthorizer) Authorize(ctx context.Context, identity credservice.Ide
 	return h.Manager.Authorize(ctx, identity, pair)
 }
 
-func (h *hookAuthorizer) CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error) {
+func (h *hookAuthorizer) CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.GitHubGrantCandidate, error) {
 	if f := h.before.Load(); f != nil {
 		(*f)()
 	}
 	return h.Manager.CapturePROwnership(ctx, identity, owner, repo, number)
 }
 
-func (h *hookAuthorizer) VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+func (h *hookAuthorizer) VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
 	if f := h.before.Load(); f != nil {
 		(*f)()
 	}
@@ -300,7 +300,7 @@ var multiCallTools = []multiCallTool{
 		name:       "pr_view",
 		pinnedRead: true,
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.PRView(liveCtx(), PRViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, IncludeComments: true})
+			_, err := s.PRView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			return err
 		},
 		first: func(int) string { return "POST /graphql" },

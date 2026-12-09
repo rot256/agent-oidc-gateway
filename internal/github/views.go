@@ -307,7 +307,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 }
 
 // PRView projects one pull request and its review data.
-func (s *Service) PRView(ctx context.Context, in PRViewInput) (*api.PRViewResult, error) {
+func (s *Service) PRView(ctx context.Context, in IssueViewInput) (*api.PRViewResult, error) {
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, true)
 	if err != nil {
 		return nil, err

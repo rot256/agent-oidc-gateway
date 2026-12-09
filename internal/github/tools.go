@@ -24,8 +24,6 @@ type IssueViewInput struct {
 	IncludeComments bool
 }
 
-type PRViewInput = IssueViewInput
-
 // CIRunsInput are the arguments for ci_runs (github:read).
 type CIRunsInput struct {
 	Identity credservice.Identity
@@ -40,12 +38,6 @@ type CIRunsInput struct {
 	Commit   string
 }
 
-// CIRunItem describes a single GitHub Actions workflow run with author attribution.
-type CIRunItem = api.CIRunItem
-
-// CIRunsResult is the structured output of ci_runs.
-type CIRunsResult = api.CIRunsResult
-
 // CILogInput are the arguments for ci_log (github:read).
 type CILogInput struct {
 	Identity   credservice.Identity
@@ -57,9 +49,6 @@ type CILogInput struct {
 	StepLogs   bool
 }
 
-// CILogResult is the structured output of ci_log.
-type CILogResult = api.CILogResult
-
 // IssueCommentInput are the arguments for issue_comment (github:comment).
 type IssueCommentInput struct {
 	Identity credservice.Identity
@@ -67,9 +56,6 @@ type IssueCommentInput struct {
 	Number   int
 	Body     string
 }
-
-// CommentResult is the structured output of issue_comment and pr_comment.
-type CommentResult = api.CommentResult
 
 // IssueCreateInput are the arguments for issue_create (github:issue).
 type IssueCreateInput struct {
@@ -88,9 +74,6 @@ type IssueSetStateInput struct {
 	State       string
 	StateReason string
 }
-
-// IssueMutationResult is the structured output of issue_create and issue_set_state.
-type IssueMutationResult = api.IssueMutationResult
 
 // PRCreateInput are the arguments for pr_create (github:pr).
 type PRCreateInput struct {
@@ -122,9 +105,6 @@ type PRCommentInput struct {
 	Body     string
 }
 
-// PRMutationResult is the structured output of pr_create and pr_edit.
-type PRMutationResult = api.PRMutationResult
-
 // PRMergeInput are the arguments for pr_merge (github:merge).
 type PRMergeInput struct {
 	Identity        credservice.Identity
@@ -134,9 +114,6 @@ type PRMergeInput struct {
 	ExpectedHeadSHA string
 }
 
-// PRMergeResult is the structured output of pr_merge.
-type PRMergeResult = api.PRMergeResult
-
 // CIRerunInput are the arguments for ci_rerun (github:ci-rerun).
 type CIRerunInput struct {
 	Identity   credservice.Identity
@@ -144,9 +121,6 @@ type CIRerunInput struct {
 	RunID      int64
 	FailedOnly bool
 }
-
-// CIRerunResult is the structured output of ci_rerun.
-type CIRerunResult = api.CIRerunResult
 
 // Wire types for GitHub REST responses.
 type ghUser struct {
@@ -300,7 +274,7 @@ func (s *Service) authorizePair(ctx context.Context, identity credservice.Identi
 }
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:comment).
-func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*CommentResult, error) {
+func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -359,11 +333,11 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 	if err != nil {
 		return nil, err
 	}
-	return &CommentResult{HTMLURL: created.HTMLURL}, nil
+	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
 // IssueCreate opens a new issue (requires github:issue).
-func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueMutationResult, error) {
+func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.IssueMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -401,7 +375,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 	if err != nil {
 		return nil, err
 	}
-	return &IssueMutationResult{
+	return &api.IssueMutationResult{
 		Number:      created.Number,
 		Title:       created.Title,
 		State:       created.State,
@@ -411,7 +385,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 }
 
 // IssueSetState opens or closes a GitHub issue, refusing pull requests (requires github:issue).
-func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*IssueMutationResult, error) {
+func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*api.IssueMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -463,7 +437,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		return nil, err
 	}
 	if existing.State == in.State {
-		return &IssueMutationResult{Number: existing.Number, Title: existing.Title, State: existing.State,
+		return &api.IssueMutationResult{Number: existing.Number, Title: existing.Title, State: existing.State,
 			StateReason: existing.StateReason, HTMLURL: existing.HTMLURL, Outcome: api.StateUnchanged}, nil
 	}
 
@@ -481,7 +455,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 	if err != nil {
 		return nil, err
 	}
-	return &IssueMutationResult{
+	return &api.IssueMutationResult{
 		Number:      updated.Number,
 		Title:       updated.Title,
 		State:       updated.State,
@@ -493,7 +467,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 
 // PRCreate creates a pull request from a session-owned branch targeting the
 // repository's default branch (requires github:pr).
-func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationResult, error) {
+func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -581,7 +555,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		return nil, err
 	}
 
-	return &PRMutationResult{
+	return &api.PRMutationResult{
 		Number:  created.Number,
 		Title:   created.Title,
 		State:   created.State,
@@ -745,7 +719,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 
 // PREdit edits title, body, or state of a PR created by this session (requires github:pr).
 // Base is intentionally excluded so an agent cannot retarget a PR to another branch.
-func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult, error) {
+func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -780,7 +754,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 		if meta.pr.Merged {
 			outcome = api.StateMerged
 		}
-		return &PRMutationResult{Number: in.Number, Title: meta.pr.Title, State: meta.pr.State,
+		return &api.PRMutationResult{Number: in.Number, Title: meta.pr.Title, State: meta.pr.State,
 			Draft: meta.pr.Draft, HeadRef: meta.HeadRef, HeadSHA: meta.pr.Head.SHA,
 			BaseRef: meta.BaseRef, HTMLURL: meta.pr.HTMLURL, Outcome: outcome}, nil
 	}
@@ -808,7 +782,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 	verifiedResponse := updated.Head.Repo != nil && updated.Head.Repo.ID == meta.HeadRepoID &&
 		updated.Base.Repo != nil && updated.Base.Repo.ID == meta.BaseRepoID &&
 		updated.Head.Ref == meta.HeadRef && updated.Base.Ref == meta.BaseRef && updated.Number == in.Number
-	res := &PRMutationResult{
+	res := &api.PRMutationResult{
 		Number:  in.Number,
 		HeadRef: meta.HeadRef,
 		BaseRef: meta.BaseRef,
@@ -828,7 +802,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 }
 
 // PRComment posts a comment on a PR created by this session (requires github:pr).
-func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentResult, error) {
+func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.CommentResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -866,7 +840,7 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentRes
 	if err != nil {
 		return nil, err
 	}
-	return &CommentResult{HTMLURL: created.HTMLURL}, nil
+	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
 func (s *Service) liveRepoPairs(ctx context.Context, identity credservice.Identity, permission, owner, repo string, kinds ...grants.TargetKind) ([]grants.Pair, error) {

@@ -304,7 +304,7 @@ func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiP
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var need grantNeed
+	var need GrantNeed
 	switch {
 	case aud.project != "":
 		if _, ok := c.cfg.Hetzner.Projects[aud.project]; ok && grantID == "" {
@@ -312,15 +312,15 @@ func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiP
 		}
 	case aud.pair.Target.Kind == grants.TargetCloudflare:
 		if _, ok := cloudflare.CatalogScopes(c.cfg.Cloudflare)[strings.TrimPrefix(aud.pair.Permission, cloudflare.PermissionPrefix)]; ok {
-			need = grantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+			need = GrantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
 		}
 	default:
 		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, aud.pair.Target.Destination); ok {
-			need = grantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+			need = GrantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
 		}
 	}
 	if need.Permission != "" {
-		problem.Need = []grantNeed{need}
+		problem.Need = []GrantNeed{need}
 	}
 	return problem
 }
