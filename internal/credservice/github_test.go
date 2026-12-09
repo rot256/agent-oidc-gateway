@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,55 +67,44 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 	}
 }
 
-func TestGitHubApprovalRechecksIdentityAfterRepositoryLookup(t *testing.T) {
-	tests := []struct {
-		name      string
-		principal string
-		username  string
-		groups    []string
-	}{
-		{name: "username changed", principal: "user:approver-1", username: "renamed", groups: []string{"repo-approvers"}},
-		{name: "group removed", principal: "idp:repo-approvers", username: "approver-1"},
+func TestGitHubApprovalRechecksPolicyAfterRepositoryLookup(t *testing.T) {
+	cfg := testConfig()
+	cfg.Access["all-github"].Principals = []string{"idp:repo-approvers", "user:fallback"}
+	var mgr *Manager
+	var onLookup func()
+	mgr = newTimingManager(t, cfg, WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		if onLookup != nil {
+			onLookup()
+		}
+		return 100, nil
+	}))
+	defer mgr.Close()
+
+	ctx := WithActorIdentity(t.Context(), cfg.IDP.Issuer, "stable-subject")
+	groups := []string{"repo-approvers"}
+	req := timingRequest(t, mgr, newTestIdentity(t, mgr), "", nil)
+
+	reloaded := false
+	onLookup = func() {
+		reloaded = true
+		next := *mgr.core.cfg
+		next.Access = maps.Clone(next.Access)
+		next.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:fallback"}}
+		if err := mgr.applyConfig(mgr.core, &next, nil); err != nil {
+			t.Errorf("applyConfig: %v", err)
+		}
 	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			cfg := testConfig()
-			cfg.Access["all-github"].Principals = []string{test.principal}
-			issuer, subject := cfg.IDP.Issuer, "stable-subject"
-			var nextLogin func()
-			mgr := newTimingManager(t, cfg, WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
-				if nextLogin != nil {
-					nextLogin()
-				}
-				return 100, nil
-			}))
-			defer mgr.Close()
-
-			ctx := WithActorIdentity(t.Context(), issuer, subject)
-			groups := []string{"repo-approvers"}
-			mgr.RecordUserIdentity(issuer, subject, "approver-1", groups)
-			req := timingRequest(t, mgr, newTestIdentity(t, mgr), "", nil)
-
-			// Complete a verified login while approval is checking the repository.
-			loginRecorded := false
-			nextLogin = func() {
-				mgr.RecordUserIdentity(issuer, subject, test.username, test.groups)
-				loginRecorded = true
-			}
-			if _, err := mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, req.RequestID), req.RequestID, "approver-1", groups); !errors.Is(err, ErrNotAuthorized) {
-				t.Fatalf("approval after login during repository lookup = %v, want ErrNotAuthorized", err)
-			}
-			if !loginRecorded {
-				t.Fatal("repository lookup did not record the new identity")
-			}
-			if state, ok := pendingState(t, mgr, req.RequestID); !ok || state != RequestPending {
-				t.Fatalf("denied approval left request state %q, want pending", state)
-			}
-			if got := sessionGrants(t, mgr, req.SessionID); len(got) != 0 {
-				t.Fatalf("denied approval installed %d grants", len(got))
-			}
-		})
+	if _, err := mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, req.RequestID), req.RequestID, "approver-1", groups); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("approval after policy reload during repository lookup = %v, want ErrNotAuthorized", err)
+	}
+	if !reloaded {
+		t.Fatal("repository lookup did not trigger policy reload")
+	}
+	if state, ok := pendingState(t, mgr, req.RequestID); !ok || state != RequestPending {
+		t.Fatalf("denied approval left request state %q, want pending", state)
+	}
+	if got := sessionGrants(t, mgr, req.SessionID); len(got) != 0 {
+		t.Fatalf("denied approval installed %d grants", len(got))
 	}
 }
 

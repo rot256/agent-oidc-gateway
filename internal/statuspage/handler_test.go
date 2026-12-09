@@ -461,10 +461,6 @@ func (m *mockLockableService) CanUnlock(sub string, _ []string) bool   { return 
 func (m *mockLockableService) CanViewSessions(sub string, _ []string) bool {
 	return sub == "approver-1"
 }
-func (m *mockLockableService) RecordUserIdentity(string, string, string, []string) {}
-func (m *mockLockableService) UserIdentity(string, string) (string, []string, bool) {
-	return "", nil, false
-}
 func (m *mockLockableService) CanRevokeAll(sub string, _ []string) bool { return sub == "approver-1" }
 func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool {
 	return false
@@ -1615,7 +1611,7 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 	}
 }
 
-func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testing.T) {
+func TestGroupRemovalAtNextLoginInvalidatesOldUISession(t *testing.T) {
 	uiAuth := &stubUIAuth{sub: "mallory", groups: []string{"gh-approvers"}}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
@@ -1653,8 +1649,8 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 		t.Fatalf("initial approval = %d, want 200", respPost1.StatusCode)
 	}
 
-	// 2. IdP removes mallory from gh-approvers; mallory logs in again (now gets 403,
-	//    but the callback records her updated empty group list for (issuer, sub)).
+	// 2. IdP removes mallory from gh-approvers; mallory logs in again (403),
+	//    which drops her existing UI session.
 	uiAuth.mu.Lock()
 	uiAuth.groups = nil
 	uiAuth.mu.Unlock()
@@ -1692,7 +1688,7 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 		t.Fatalf("second login after group removal = %d, want 403", respCB.StatusCode)
 	}
 
-	// 3. Mallory's OLD UI session cookie can no longer access or approve requests.
+	// 3. Mallory's OLD UI session cookie is invalidated and redirected to login.
 	r2, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Identity: r1Identity,
 		Pairs:    []credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra"}},
@@ -1704,13 +1700,13 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	reqGet2.AddCookie(oldCookie)
 	resp2, _ := client.Do(reqGet2)
 	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusForbidden {
-		t.Fatalf("stale UI cookie GET /approve after group removal = %d, want 403", resp2.StatusCode)
+	if resp2.StatusCode != http.StatusSeeOther {
+		t.Fatalf("stale UI cookie GET /approve after group removal = %d, want 303 redirect to login", resp2.StatusCode)
 	}
 
-	// 4. Refreshing grant #1 immediately revokes it because mallory's latest recorded groups lack gh-approvers.
-	if caps, err := svc.Capabilities(context.Background(), r1Identity); err != nil || len(caps.LiveGrants) != 0 {
-		t.Fatalf("grant survived approver change: %+v, %v", caps, err)
+	// 4. Grant #1 was validly approved while mallory held gh-approvers and stays live.
+	if caps, err := svc.Capabilities(context.Background(), r1Identity); err != nil || len(caps.LiveGrants) != 1 {
+		t.Fatalf("previously approved grant: %+v, %v, want 1 live grant", caps, err)
 	}
 }
 
@@ -2181,7 +2177,7 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 	}
 }
 
-func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
+func TestUsernameChangeInvalidatesUISessions(t *testing.T) {
 	const subject = "stable-subject"
 	auth := &stubUIAuth{sub: subject, username: "old-name", groups: []string{"viewers"}}
 	cfg := testStatusConfig()
@@ -2202,8 +2198,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 		signIn(t, client, ts.URL, auth),
 	}
 	ctx := context.Background()
-	actorCtx := credservice.WithActorIdentity(ctx, auth.Issuer(), subject)
-	request := func() *credservice.RequestAccessResult {
+	pending := func() *credservice.RequestAccessResult {
 		t.Helper()
 		identity := newUIIdentity(t, svc)
 		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
@@ -2213,14 +2208,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		return res
-	}
-	approved := request()
-	if view, err := svc.ApprovePageView(ctx, approved.RequestID); err != nil {
-		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(approveCtx(actorCtx, view), approved.RequestID, "old-name", nil); err != nil {
-		t.Fatal(err)
-	}
-	pending := request()
+	}()
 
 	auth.mu.Lock()
 	auth.username = "new-name"
@@ -2252,16 +2240,6 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 	}
 	if code, page := getPage(newCookie); code != http.StatusForbidden || !strings.Contains(page, "Your account cannot review this request.") || strings.Contains(page, "approval_terms") {
 		t.Errorf("new cookie approval page = %d, want generic 403", code)
-	}
-	pendingView, err := svc.ApprovePageView(ctx, pending.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveRequest(approveCtx(actorCtx, pendingView), pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
-		t.Errorf("stale username approval: %v, want ErrNotAuthorized", err)
-	}
-	if count, _ := sessionGrantCount(t, svc, approved.SessionID); count > 0 {
-		t.Fatalf("grant survived approver change: %d", count)
 	}
 }
 
@@ -2637,46 +2615,37 @@ func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {
 	}
 }
 
-func TestUnauthorizedLoginDoesNotGrowUserIdentityStore(t *testing.T) {
+func TestUISessionExpiresAfterOneHour(t *testing.T) {
 	svc, err := credservice.NewUnlocked(testStatusConfig(), auditlog.New(&bytes.Buffer{}, 50))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
 
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	h := NewHandler(svc, &stubUIAuth{sub: "approver-1"}, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
-	const issuer = "https://idp.example.com"
+	h.now = func() time.Time { return now }
 
-	// Brand-new unauthorized IdP users must not be inserted into userIdentityStore.
-	for i := range 5 {
-		sub := "outsider-" + string(rune('a'+i))
-		rec := httptest.NewRecorder()
-		err := h.createSession(rec, issuer, idp.User{Sub: sub, Username: sub})
-		if !errors.Is(err, credservice.ErrNotAuthorized) {
-			t.Fatalf("outsider %d: err = %v, want ErrNotAuthorized", i, err)
-		}
-		if _, _, ok := svc.UserIdentity(issuer, sub); ok {
-			t.Fatalf("unauthorized user %q was recorded in userIdentityStore", sub)
-		}
-	}
-
-	// An authorized user is recorded on login.
 	rec := httptest.NewRecorder()
-	if err := h.createSession(rec, issuer, idp.User{Sub: "known-sub", Username: "approver-1", Groups: []string{"ops"}}); err != nil {
-		t.Fatalf("authorized login: %v", err)
+	if err := h.createSession(rec, "https://idp.example.com", idp.User{Sub: "s1", Username: "approver-1", Groups: []string{"ops"}}); err != nil {
+		t.Fatalf("createSession: %v", err)
 	}
-	if user, groups, ok := svc.UserIdentity(issuer, "known-sub"); !ok || user != "approver-1" || len(groups) != 1 || groups[0] != "ops" {
-		t.Fatalf("UserIdentity after authorized login = (%q, %v, %v)", user, groups, ok)
+	cookie := rec.Result().Cookies()[0]
+	if cookie.MaxAge != int(time.Hour/time.Second) {
+		t.Fatalf("session cookie MaxAge = %d, want %d", cookie.MaxAge, int(time.Hour/time.Second))
 	}
 
-	// If that known user later loses UI access (e.g. renamed or removed from groups),
-	// their existing record is still updated on denial so stale rights cannot linger.
-	rec = httptest.NewRecorder()
-	if err := h.createSession(rec, issuer, idp.User{Sub: "known-sub", Username: "former-approver", Groups: nil}); !errors.Is(err, credservice.ErrNotAuthorized) {
-		t.Fatalf("revoked user login: err = %v, want ErrNotAuthorized", err)
+	reqAt := func(at time.Time) (*uiSession, bool) {
+		now = at
+		r := httptest.NewRequest(http.MethodGet, "https://ui.example.com/", nil)
+		r.AddCookie(cookie)
+		return h.authenticatedSession(r)
 	}
-	if user, groups, ok := svc.UserIdentity(issuer, "known-sub"); !ok || user != "former-approver" || len(groups) != 0 {
-		t.Fatalf("UserIdentity after revoked login = (%q, %v, %v), want updated identity", user, groups, ok)
+	if sess, ok := reqAt(now.Add(59 * time.Minute)); !ok || len(sess.groups) != 1 || sess.groups[0] != "ops" {
+		t.Fatalf("session at 59m = (%+v, %v), want active with session groups", sess, ok)
+	}
+	if sess, ok := reqAt(now.Add(time.Hour)); ok {
+		t.Fatalf("session at 1h = %+v, want expired", sess)
 	}
 }
 

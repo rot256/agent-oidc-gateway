@@ -50,8 +50,7 @@ type actorIdentity struct {
 type actorIdentityCtxKey struct{}
 
 // WithActorIdentity attaches the verified OIDC (issuer, subject) to ctx so
-// approvals, revocations, and grant refresh re-checks resolve the latest
-// login-recorded username and groups keyed by (issuer, subject) (§5.4, §5.6).
+// approvals and revocations track grant ownership by (issuer, subject) (§5.4, §5.6).
 func WithActorIdentity(ctx context.Context, issuer, subject string) context.Context {
 	return context.WithValue(ctx, actorIdentityCtxKey{}, actorIdentity{issuer: issuer, subject: subject})
 }
@@ -62,49 +61,6 @@ func actorIdentityFromContext(ctx context.Context) (actorIdentity, bool) {
 	}
 	id, ok := ctx.Value(actorIdentityCtxKey{}).(actorIdentity)
 	return id, ok && id.subject != ""
-}
-
-type userIdentity struct {
-	username string
-	groups   []string
-}
-
-type userIdentityStore struct {
-	mu    sync.RWMutex
-	users map[actorIdentity]userIdentity
-}
-
-func newUserIdentityStore() *userIdentityStore {
-	return &userIdentityStore{users: make(map[actorIdentity]userIdentity)}
-}
-
-func (s *userIdentityStore) record(issuer, subject, username string, groups []string) {
-	if subject == "" {
-		return
-	}
-	s.mu.Lock()
-	s.users[actorIdentity{issuer: issuer, subject: subject}] = userIdentity{username, slices.Clone(groups)}
-	s.mu.Unlock()
-}
-
-func (s *userIdentityStore) recordIfAbsent(issuer, subject, username string, groups []string) {
-	if subject == "" {
-		return
-	}
-	key := actorIdentity{issuer: issuer, subject: subject}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.users[key]; !ok {
-		s.users[key] = userIdentity{username, slices.Clone(groups)}
-	}
-}
-
-func (s *userIdentityStore) get(issuer, subject string) (userIdentity, bool) {
-	s.mu.RLock()
-	user, ok := s.users[actorIdentity{issuer: issuer, subject: subject}]
-	s.mu.RUnlock()
-	user.groups = slices.Clone(user.groups)
-	return user, ok
 }
 
 type memoryCore struct {
@@ -120,7 +76,6 @@ type memoryCore struct {
 	sshCASigner     ssh.Signer
 	signingSigner   ssh.Signer
 	signingPubKey   string
-	userIdentities  *userIdentityStore
 	repoResolver    githubpolicy.RepoIdentityResolver
 	cf              *cloudflare.Manager // nil unless cloudflare: is configured
 	cfHandoff       cloudflare.Handoff
@@ -165,9 +120,10 @@ type memoryCore struct {
 }
 
 type grantApproval struct {
-	terms           config.ApprovalPair
-	issuer, subject string
-	auto            bool
+	terms    config.ApprovalPair
+	username string
+	groups   []string
+	auto     bool
 }
 
 func (g *grantState) approval() grantApproval {
@@ -178,7 +134,9 @@ func (g *grantState) approval() grantApproval {
 			BranchPrefix:   g.branchPrefix,
 			AgentName:      g.agentName,
 		},
-		issuer: g.approverIssuer, subject: g.approverSub, auto: g.autoApproved,
+		username: g.approvedBy,
+		groups:   g.approverGroups,
+		auto:     g.autoApproved,
 	}
 }
 
@@ -261,6 +219,7 @@ type grantState struct {
 	id             string
 	sessionID      string
 	approvedBy     string
+	approverGroups []string
 	approverIssuer string
 	approverSub    string
 	pairs          []grants.Pair
@@ -372,10 +331,7 @@ type requestRecord struct {
 	identityEntry *list.Element
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
-	if userIdentities == nil {
-		userIdentities = newUserIdentityStore()
-	}
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
@@ -419,7 +375,6 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		sshCASigner:     sshCASigner,
 		signingSigner:   signingSigner,
 		signingPubKey:   signingPubKey,
-		userIdentities:  userIdentities,
 		cf:              cf,
 		awsVendor:       aws.NewVendor(cfg.AWS, providerLog, nowFn),
 		baseCtx:         baseCtx,
@@ -908,7 +863,6 @@ func (c *memoryCore) sweeperLoop() {
 		case <-ticker.C:
 			c.mu.Lock()
 			if !c.closed {
-				c.recheckGrantPoliciesLocked(nil)
 				c.pruneAllLocked(c.now().UTC())
 			}
 			c.unlockAsync()
@@ -1095,25 +1049,6 @@ func (c *memoryCore) expireGrantContext(g *grantState) {
 	}
 	if !g.revoked {
 		c.revokeGrantLocked(g)
-	}
-}
-
-// recheckGrantPoliciesLocked runs on the sweeper and on approver login.
-func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
-	now := c.now().UTC()
-	for _, s := range c.sessionsByID {
-		for _, g := range s.grants {
-			if !c.isGrantLiveLocked(g, now) {
-				continue
-			}
-			if actor != nil && (g.autoApproved || !g.ownedBy(actor.issuer, actor.subject)) {
-				continue
-			}
-			if !c.approvalStillAllowed(c.cfg, g.approval()) {
-				c.revokeGrantLocked(g)
-				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client)
-			}
-		}
 	}
 }
 
@@ -1594,7 +1529,7 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 		c.mu.Unlock()
 		return ErrClosed
 	}
-	issuer, subject, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
+	issuer, subject := c.actorSubject(ctx, actorUsername)
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
 		c.mu.Unlock()
@@ -1605,7 +1540,7 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || g.ownedBy(issuer, subject)
+	allowed := c.canRevokeAll(actorUsername, actorGroups) || g.ownedBy(issuer, subject)
 	if !allowed {
 		c.queueWarnLocked("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
 		c.unlockAsync()
@@ -1625,8 +1560,7 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 		c.mu.Unlock()
 		return ErrClosed
 	}
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
-	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+	if !c.canRevokeAll(actorUsername, actorGroups) {
 		if _, known := c.sessionsByID[sessionID]; known {
 			c.queueWarnLocked("session_revoke_denied", "session", sessionID, "actor", actorUsername)
 		} else {
@@ -1652,8 +1586,7 @@ func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsern
 		c.mu.Unlock()
 		return ErrClosed
 	}
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
-	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+	if !c.canRevokeAll(actorUsername, actorGroups) {
 		if _, known := c.principalPeerLocked(principalID); known {
 			c.queueWarnLocked("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
 		} else {
@@ -1679,8 +1612,7 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 		c.mu.Unlock()
 		return 0, ErrClosed
 	}
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
-	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+	if !c.canRevokeAll(actorUsername, actorGroups) {
 		c.queueWarnLocked("all_revoke_denied", "actor", actorUsername)
 		c.unlockAsync()
 		return 0, ErrNotAuthorized

@@ -140,7 +140,7 @@ func (f *agentOperationFence) check() error {
 			return ErrAccessDenied
 		}
 		g := s.grants[auth.GrantID]
-		if g == nil || g.ctx != auth.Ctx || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+		if g == nil || g.ctx != auth.Ctx || !c.isGrantLiveLocked(g, now) {
 			return ErrAccessDenied
 		}
 	}
@@ -162,7 +162,7 @@ func (a *AuthorizationResult) BindRequestCancellation(cancel context.CancelFunc)
 		return nil, ErrAccessDenied
 	}
 	g := s.grants[a.GrantID]
-	if g == nil || g.ctx != a.Ctx || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+	if g == nil || g.ctx != a.Ctx || !c.isGrantLiveLocked(g, now) {
 		return nil, ErrAccessDenied
 	}
 	if g.requestCancels == nil {

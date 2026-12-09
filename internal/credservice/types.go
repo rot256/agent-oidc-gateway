@@ -101,10 +101,6 @@ type Service interface {
 	Unlock(ctx context.Context, in config.UnlockInput) error
 	UnlockPlan() *config.UnlockPlan
 
-	// Login-recorded group membership keyed by (issuer, subject) (§5.4, §5.6).
-	RecordUserIdentity(issuer, subject, username string, groups []string)
-	UserIdentity(issuer, subject string) (string, []string, bool)
-
 	// ACL checks for UI and approval access (§5.7, §10b).
 	CanAccessUI(username string, groups []string) bool
 	CanUnlock(username string, groups []string) bool

@@ -114,7 +114,6 @@ type Manager struct {
 	opts             managerOpts
 	hasUnlock        bool
 	unlockPrincipals []string
-	userIdentities   *userIdentityStore
 
 	unlockMu      sync.Mutex
 	reloadMu      sync.Mutex
@@ -169,7 +168,6 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
-		userIdentities:   newUserIdentityStore(),
 		encryptedYAML:    append([]byte(nil), encryptedYAML...),
 		loadOpts:         loadOpts,
 	}
@@ -223,7 +221,7 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 		fn(&mo)
 	}
 	m := &Manager{
-		log: log, audit: newAuditEmitter(log), opts: mo, userIdentities: newUserIdentityStore(),
+		log: log, audit: newAuditEmitter(log), opts: mo,
 	}
 	m.initEnrollment(nil)
 	if err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
@@ -278,7 +276,7 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 }
 
 func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) error {
-	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userIdentities, m.opts.cloudflareOpts, m.opts.repoResolver)
+	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.opts.cloudflareOpts, m.opts.repoResolver)
 	core.closing = &m.closing
 
 	m.mu.Lock()
@@ -377,47 +375,6 @@ func (m *Manager) HasUnlock() bool {
 // gateway while locked according to the cleartext `unlock:` principal list (§5.7).
 func (m *Manager) CanUnlock(username string, groups []string) bool {
 	return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
-}
-
-// RecordUserIdentity records the latest verified IdP username and groups
-// for (issuer, subject) from a login callback (§5.4, §5.6).
-func (m *Manager) RecordUserIdentity(issuer, subject, username string, groups []string) {
-	if m.closing.Load() {
-		return
-	}
-	// Keep the core stable across this write, including during unlock.
-	m.mu.RLock()
-	if m.closed || m.closing.Load() {
-		m.mu.RUnlock()
-		return
-	}
-	c := m.core
-	var hasAudit bool
-	if c != nil {
-		// Serialize login updates with approval ACL checks and grant installation.
-		c.mu.Lock()
-		if c.isClosedLocked() {
-			c.mu.Unlock()
-			m.mu.RUnlock()
-			return
-		}
-	}
-	m.userIdentities.record(issuer, subject, username, groups)
-	if c != nil {
-		c.recheckGrantPoliciesLocked(&actorIdentity{issuer: issuer, subject: subject})
-		hasAudit = c.enqueuePendingAuditLocked()
-		c.mu.Unlock()
-	}
-	m.mu.RUnlock()
-	if hasAudit {
-		c.audit.drain()
-	}
-}
-
-// UserIdentity returns the latest recorded IdP username and groups for (issuer, subject).
-func (m *Manager) UserIdentity(issuer, subject string) (string, []string, bool) {
-	user, ok := m.userIdentities.get(issuer, subject)
-	return user.username, user.groups, ok
 }
 
 // CanAccessUI reports whether (username, groups) may establish a UI session
@@ -665,8 +622,7 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 		return nil, err
 	}
 	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) bool {
-		_, _, username, groups := c.resolveActor(ctx, actor, groups)
-		return c.canApproveAllPairs(username, groups, pairs)
+		return c.canApproveAllPairs(actor, groups, pairs)
 	})
 }
 

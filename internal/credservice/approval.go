@@ -301,18 +301,11 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	}, nil
 }
 
-func (c *memoryCore) resolveActor(ctx context.Context, actorUsername string, fallbackGroups []string) (issuer, subject, username string, groups []string) {
+func (c *memoryCore) actorSubject(ctx context.Context, actorUsername string) (issuer, subject string) {
 	if id, ok := actorIdentityFromContext(ctx); ok {
-		issuer = id.issuer
-		subject = id.subject
-	} else {
-		issuer = c.cfg.IDP.Issuer
-		subject = actorUsername
+		return id.issuer, id.subject
 	}
-	if latest, ok := c.userIdentities.get(issuer, subject); ok {
-		return issuer, subject, latest.username, latest.groups
-	}
-	return issuer, subject, actorUsername, fallbackGroups
+	return c.cfg.IDP.Issuer, actorUsername
 }
 
 // ApproveRequest approves a pending request directly on behalf of the signed-in
@@ -327,7 +320,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, ErrClosed
 	}
 	now := c.now().UTC()
-	actorIssuer, actorSub, effectiveUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
+	actorIssuer, actorSub := c.actorSubject(ctx, actorUsername)
 
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
@@ -349,8 +342,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
 		return nil, ErrInvalidSession
 	}
-	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
-		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", effectiveUsername)
+	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
 		return &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
@@ -407,10 +400,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		if hasCloudflare && cf != c.cf {
 			return nil, ErrApprovalTermsChanged
 		}
-		// Use the latest login after the lookup. RecordUserIdentity shares
-		// this lock, so the checked identity remains current through installation.
-		_, _, effectiveUsername, effectiveGroups = c.resolveActor(ctx, actorUsername, actorGroups)
-		if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
+		// Recheck approval eligibility in case config reloaded during the lookup.
+		if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 			return nil, ErrNotAuthorized
 		}
 	}
@@ -453,9 +444,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, ErrApprovalTermsChanged
 	}
 
-	// Seed identities for direct callers while keeping a recorded login current.
-	c.userIdentities.recordIfAbsent(actorIssuer, actorSub, effectiveUsername, effectiveGroups)
-
 	firstGrantID := grantIDs[0]
 	var earliestExp time.Time
 	for i, item := range specs {
@@ -469,7 +457,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			branchPrefix:       s.principal.BranchPrefix(),
 			agentName:          s.principal.Name(),
 			sessionID:          pr.sessionID,
-			approvedBy:         effectiveUsername,
+			approvedBy:         actorUsername,
+			approverGroups:     slices.Clone(actorGroups),
 			approverIssuer:     actorIssuer,
 			approverSub:        actorSub,
 			pairs:              []grants.Pair{item.pair},
@@ -531,7 +520,6 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 		return ErrClosed
 	}
 	now := c.now().UTC()
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
@@ -543,7 +531,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairSpecs) {
+	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized
 	}

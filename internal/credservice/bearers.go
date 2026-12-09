@@ -147,7 +147,7 @@ func (c *memoryCore) scheduleBearerExpiryLocked(b *derivedBearer, now time.Time)
 func (c *memoryCore) findBearerGrantLocked(s *sessionState, aud bearerAudience, id string, now time.Time) *grantState {
 	var best *grantState
 	for _, g := range s.grants {
-		if (id != "" && g.id != id) || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+		if (id != "" && g.id != id) || !c.isGrantLiveLocked(g, now) {
 			continue
 		}
 		pair := g.pairs[0]
@@ -427,7 +427,7 @@ func (c *memoryCore) bearerLiveLocked(b *derivedBearer, now time.Time) bool {
 		c.removeBearerLocked(b)
 		return false
 	}
-	return s.grants[b.grant.id] == b.grant && c.approvalStillAllowed(c.cfg, b.grant.approval())
+	return s.grants[b.grant.id] == b.grant
 }
 
 func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*derivedBearer, error) {

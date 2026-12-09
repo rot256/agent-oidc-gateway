@@ -351,8 +351,7 @@ func rawSizeFailure() ([]byte, apiProblem, int, error) {
 func (c *memoryCore) rawGrantLocked(s *sessionState, pair grants.Pair, pin *string, now time.Time) *grantState {
 	var best *grantState
 	for _, g := range s.grantIndex[pairIndexKey(pair)] {
-		if (pin != nil && g.id != *pin) || !c.isGrantLiveLocked(g, now) || !g.coversRawBudget(1) ||
-			!c.approvalStillAllowed(c.cfg, g.approval()) {
+		if (pin != nil && g.id != *pin) || !c.isGrantLiveLocked(g, now) || !g.coversRawBudget(1) {
 			continue
 		}
 		if best == nil || rawGrantBefore(g, best, s.deadline) {

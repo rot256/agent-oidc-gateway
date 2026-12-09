@@ -41,7 +41,7 @@ const (
 	sessionCookieName      = "__Host-gw_session"
 	loginCSRFCookieName    = "__Host-gw_login_csrf"
 	loginTxCookieName      = "__Host-gw_login_tx"
-	sessionLifetime        = 12 * time.Hour
+	sessionLifetime        = time.Hour
 	loginStateTTL          = 10 * time.Minute
 	csrfTTL                = 30 * time.Minute
 	maxSessionCSRFTokens   = 64
@@ -65,7 +65,7 @@ type uiSession struct {
 	rawSub     string
 	sub        string
 	display    string   // UI label only; never used for authorization.
-	groups     []string // Populated only on the authenticated request copy.
+	groups     []string // Verified IdP groups from this login session.
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
@@ -399,13 +399,8 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 		delete(h.sessions, sum)
 		return nil, false
 	}
-	username, groups, ok := h.svc.UserIdentity(sess.issuer, sess.rawSub)
-	if ok && username != sess.sub {
-		delete(h.sessions, sum)
-		return nil, false
-	}
 	cp := *sess
-	cp.groups = groups
+	cp.groups = slices.Clone(sess.groups)
 	return &cp, true
 }
 
@@ -430,17 +425,10 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	}
 
 	h.sessMu.Lock()
-	_, _, known := h.svc.UserIdentity(issuer, rawSub)
 	allowed := h.svc.CanAccessUI(principal, user.Groups)
-	if known || allowed {
-		// Record new verified identities only after UI authorization passes,
-		// while still updating already-known identities on denial so removed
-		// rights or renames take effect immediately.
-		h.svc.RecordUserIdentity(issuer, rawSub, principal, user.Groups)
-	}
 	for k, s := range h.sessions {
-		renamed := s.issuer == issuer && s.rawSub == rawSub && s.sub != principal
-		if renamed || !now.Before(s.expiresAt) {
+		sameUser := s.issuer == issuer && s.rawSub == rawSub
+		if (sameUser && (!allowed || s.sub != principal)) || !now.Before(s.expiresAt) {
 			delete(h.sessions, k)
 		}
 	}
@@ -501,6 +489,7 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		rawSub:     rawSub,
 		sub:        principal,
 		display:    user.DisplayName,
+		groups:     slices.Clone(user.Groups),
 		createdAt:  now,
 		expiresAt:  now.Add(sessionLifetime),
 		csrfTokens: make(map[string]time.Time),

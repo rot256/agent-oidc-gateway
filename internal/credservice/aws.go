@@ -120,7 +120,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 			}
 		} else {
 			g := members[0]
-			if s.grants[g.id] != g || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+			if s.grants[g.id] != g || !c.isGrantLiveLocked(g, now) {
 				return time.Time{}, errOperationFenced
 			}
 		}
@@ -285,7 +285,7 @@ func (c *memoryCore) liveAWSGrantsLocked(s *sessionState, now time.Time) []*gran
 	best := make(map[selector]*grantState)
 	for _, id := range s.grantOrder {
 		g := s.grants[id]
-		if g != nil && g.awsLease != nil && c.isGrantLiveLocked(g, now) && c.approvalStillAllowed(c.cfg, g.approval()) {
+		if g != nil && g.awsLease != nil && c.isGrantLiveLocked(g, now) {
 			key := selector{g.awsLease.Target, g.awsSourceIP()}
 			if preferredGrant(g, best[key]) {
 				best[key] = g
@@ -321,8 +321,7 @@ func (c *memoryCore) awsGrantLocked(identity Identity, pair grants.Pair, sourceI
 	var best *grantState
 	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
 		for _, g := range s.grantIndex[pairIndexKey(pair)] {
-			if g.awsLease == nil || g.awsLease.Target != target || g.awsSourceIP() != ip ||
-				!c.approvalStillAllowed(c.cfg, g.approval()) {
+			if g.awsLease == nil || g.awsLease.Target != target || g.awsSourceIP() != ip {
 				continue
 			}
 			if preferredGrant(g, best) {

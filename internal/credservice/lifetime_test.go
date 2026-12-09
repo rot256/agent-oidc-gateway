@@ -3,6 +3,7 @@ package credservice
 import (
 	"bytes"
 	"context"
+	"maps"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -105,50 +106,48 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 	})
 }
 
-func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.CredentialGroups["free"] = []string{"github:read acme/auto"}
-		cfg.Access["free"] = &config.AccessEntry{None: true}
-		mgr := newTimingManager(t, cfg, WithSweeperInterval(time.Minute))
-		defer mgr.Close()
-		ctx := t.Context()
-		hard := false
-		auto := []PairInput{{Permission: "github:contents:read", Target: "acme/auto", Lifetime: "never"}}
-		c := timingCore(t, mgr)
-		identity := newTestIdentity(t, mgr)
-		free, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: auto})
-		if err != nil || !free.GrantedImmediately {
-			t.Fatalf("approval-free never = %+v, %v", free, err)
-		}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
-			{Permission: "github:contents:read", Target: "acme/hard", Lifetime: "3d", Refresh: &hard},
-			{Permission: "github:contents:read", Target: "acme/sliding", Lifetime: "1h"},
-			{Permission: "github:contents:read", Target: "acme/never", Lifetime: "never"},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		approveRequest(t, mgr, r.RequestID)
-		c.mu.Lock()
-		cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:other"}}
-		delete(cfg.Access, "free")
-		c.mu.Unlock()
+func TestReloadRechecksAllGrantModes(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["free"] = []string{"github:read acme/auto"}
+	cfg.Access["free"] = &config.AccessEntry{None: true}
+	mgr := newTimingManager(t, cfg, WithSweeperInterval(time.Minute))
+	defer mgr.Close()
+	ctx := t.Context()
+	hard := false
+	auto := []PairInput{{Permission: "github:contents:read", Target: "acme/auto", Lifetime: "never"}}
+	c := timingCore(t, mgr)
+	identity := newTestIdentity(t, mgr)
+	free, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: auto})
+	if err != nil || !free.GrantedImmediately {
+		t.Fatalf("approval-free never = %+v, %v", free, err)
+	}
+	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "github:contents:read", Target: "acme/hard", Lifetime: "3d", Refresh: &hard},
+		{Permission: "github:contents:read", Target: "acme/sliding", Lifetime: "1h"},
+		{Permission: "github:contents:read", Target: "acme/never", Lifetime: "never"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveRequest(t, mgr, r.RequestID)
 
-		start := time.Now()
-		synctest.Wait()
-		sleepUntil(t, start.Add(c.sweeperInterval))
-		// Read the state directly so the test cannot pass via a request path.
-		c.mu.RLock()
-		n := 0
-		if slot := c.sessionsByID[r.SessionID]; slot != nil {
-			n = len(slot.grants)
-		}
-		c.mu.RUnlock()
-		if n != 0 {
-			t.Fatalf("sweeper retained %d grants after policy removal", n)
-		}
-	})
+	next := *c.cfg
+	next.Access = maps.Clone(c.cfg.Access)
+	next.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:other"}}
+	delete(next.Access, "free")
+	if err := mgr.applyConfig(c, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.RLock()
+	n := 0
+	if slot := c.sessionsByID[r.SessionID]; slot != nil {
+		n = len(slot.grants)
+	}
+	c.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("reload retained %d grants after policy removal", n)
+	}
 }
 
 func TestShadowedSlidingGrantRecordsEveryAuthorizedUse(t *testing.T) {

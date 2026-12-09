@@ -8,11 +8,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -715,26 +715,16 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 }
 
-func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
-	var mu sync.Mutex
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+func TestGrantRevokedWhenReloadRemovesApproverGroup(t *testing.T) {
 	cfg := testConfig()
 	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
 
-	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
+	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
 	identity := newTestIdentity(t, mgr)
 
 	ctx := context.Background()
 	const issuer = "https://idp.example.com"
 	const sub = "sub-mallory-42"
-
-	// Initial login records mallory as a member of gh-approvers under (issuer, sub).
-	mgr.RecordUserIdentity(issuer, sub, "mallory", []string{"gh-approvers"})
 
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/infra", Lifetime: "never"}},
@@ -744,7 +734,7 @@ func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
 	}
 	actCtx := approveCtxWithTerms(WithActorIdentity(ctx, issuer, sub), mgr, res.RequestID)
 	if _, err := mgr.ApproveRequest(actCtx, res.RequestID, "mallory", []string{"gh-approvers"}); err != nil {
-		t.Fatalf("ApproveRequest with recorded group: %v", err)
+		t.Fatalf("ApproveRequest with approver group: %v", err)
 	}
 
 	pair, _ := grants.ParsePair("github:pull-requests:write", "acme/infra", nil)
@@ -752,13 +742,25 @@ func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr.RecordUserIdentity("https://other-idp.example.com", sub, "mallory", nil)
-	if isClosed(auth.Done) {
-		t.Fatal("unrelated issuer ended the grant")
+	// Reloading with the group still allowed keeps the grant live.
+	same := *core.cfg
+	same.Access = maps.Clone(core.cfg.Access)
+	same.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers", "user:other"}}
+	if err := mgr.applyConfig(core, &same, nil); err != nil {
+		t.Fatal(err)
 	}
-	mgr.RecordUserIdentity(issuer, sub, "mallory", nil)
+	if isClosed(auth.Done) {
+		t.Fatal("grant revoked even though approver's recorded group is still allowed")
+	}
+	// Reloading without the approver's recorded group revokes the grant.
+	removed := same
+	removed.Access = maps.Clone(same.Access)
+	removed.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:other"}}
+	if err := mgr.applyConfig(core, &removed, nil); err != nil {
+		t.Fatal(err)
+	}
 	if !isClosed(auth.Done) {
-		t.Fatal("login did not end the never grant before returning")
+		t.Fatal("reload removing approver's recorded group did not revoke the grant")
 	}
 }
 

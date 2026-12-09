@@ -1941,21 +1941,6 @@ func TestCloseHonorsDeadlineWhenEnrollmentHoldsLock(t *testing.T) {
 	}
 }
 
-func TestRecordUserIdentityIgnoredAfterClose(t *testing.T) {
-	cfg := enrolled.Config(t, concConfig(t), time.Now())
-	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 200), WithGitHubRepoResolver(githubrepo.Resolve))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	mgr.RecordUserIdentity(cfg.IDP.Issuer, "post-close-sub", "alice", []string{"ops"})
-	if u, g, ok := mgr.UserIdentity(cfg.IDP.Issuer, "post-close-sub"); ok {
-		t.Fatalf("RecordUserIdentity mutated state after Close: user=%q groups=%v", u, g)
-	}
-}
-
 func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 	t.Run("RevokeAll then Close delivers all_revoked", func(t *testing.T) {
 		w := &yieldingAuditWriter{}

@@ -85,7 +85,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	backing := make(map[grants.Pair][]*grantState)
 	for _, g := range s.grants {
 		if (b != nil && b.grant != nil && g != b.grant) || !matchesHetznerProject(g, project) ||
-			!c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+			!c.isGrantLiveLocked(g, now) {
 			continue
 		}
 		if preferredGrant(g, best) {
@@ -140,7 +140,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	// Selected grants are request-local and are never replaced during use.
 	var selected []*grantState
 	live := func(g *grantState, now time.Time) bool {
-		return s.grants[g.id] == g && c.isGrantLiveLocked(g, now) && c.approvalStillAllowed(c.cfg, g.approval())
+		return s.grants[g.id] == g && c.isGrantLiveLocked(g, now)
 	}
 	bearerDeadline := meta.ExpiresAt
 	deadline := func() time.Time {

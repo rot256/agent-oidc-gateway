@@ -283,11 +283,11 @@ func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	approveRequest(t, m, r.RequestID)
-	// Losing approver eligibility revokes the manual grant. Removing the
-	// approval-free rule on reload revokes the automatic grant.
-	m.RecordUserIdentity(cfg.IDP.Issuer, concApprover, "former-approver", nil)
+	// Removing the approver and the approval-free rule on reload revokes
+	// both the manual and automatic grants.
 	next := *m.Config()
 	next.Access = maps.Clone(next.Access)
+	delete(next.Access, "all-github")
 	delete(next.Access, "auto-read")
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
