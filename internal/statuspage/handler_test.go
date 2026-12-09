@@ -357,7 +357,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") {
 		t.Errorf("approve page must not contain inline styles")
 	}
-	const wantScript = `<script defer src="/static/countdown.js"></script>`
+	wantScript := `<script defer src="` + countdownAssetURL + `"></script>`
 	if strings.Count(apHTML, "<script") != 1 || !strings.Contains(apHTML, wantScript) {
 		t.Errorf("approve page must load only the deferred countdown script, no inline scripts")
 	}

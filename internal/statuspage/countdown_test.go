@@ -1,6 +1,7 @@
 package statuspage
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -25,18 +26,26 @@ func TestCountdownScriptUpToDate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ts/tsconfig.json: %v", err)
 	}
-	sum := sha256.New()
-	sum.Write(tsSrc)
-	sum.Write(tsCfg)
-	wantHeader := "// Code generated from ts/countdown.ts (sha256:" + hex.EncodeToString(sum.Sum(nil)) + "); DO NOT EDIT."
+	srcSum := sha256.New()
+	srcSum.Write(tsSrc)
+	srcSum.Write(tsCfg)
+	srcHash := hex.EncodeToString(srcSum.Sum(nil))
 
 	jsSrc, err := os.ReadFile("countdown.js")
 	if err != nil {
 		t.Fatalf("read countdown.js: %v", err)
 	}
-	firstLine, _, _ := strings.Cut(string(jsSrc), "\n")
+	firstLine, body, found := strings.Cut(string(jsSrc), "\n")
+	if !found || body == "" {
+		t.Fatal("countdown.js is missing generated header or body")
+	}
+	normalizedBody := bytes.ReplaceAll([]byte(body), []byte("\r\n"), []byte("\n"))
+	outSum := sha256.Sum256(normalizedBody)
+	outHash := hex.EncodeToString(outSum[:])
+
+	wantHeader := "// Code generated from ts/countdown.ts (src:sha256:" + srcHash + " out:sha256:" + outHash + "); DO NOT EDIT."
 	if strings.TrimRight(firstLine, "\r") != wantHeader {
-		t.Fatalf("countdown.js is out of date with ts/countdown.ts (run `go generate ./internal/statuspage`)\ngot:  %s\nwant: %s", firstLine, wantHeader)
+		t.Fatalf("countdown.js is out of date or hand-edited (run `go generate ./internal/statuspage`)\ngot:  %s\nwant: %s", firstLine, wantHeader)
 	}
 	if len(countdownJS) == 0 {
 		t.Fatal("embedded countdownJS is empty")
@@ -45,25 +54,44 @@ func TestCountdownScriptUpToDate(t *testing.T) {
 
 func TestCountdownAssetRouteAndCSP(t *testing.T) {
 	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "test", WithBaseURL("https://ui.example"))
+	for _, tc := range []struct {
+		url         string
+		contentType string
+	}{
+		{countdownAssetURL, "text/javascript; charset=utf-8"},
+		{styleAssetURL, "text/css; charset=utf-8"},
+	} {
+		if !strings.Contains(tc.url, "?v=") {
+			t.Fatalf("asset URL %q is missing content-hash query param", tc.url)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://ui.example"+tc.url, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", tc.url, w.Code)
+		}
+		if got := w.Header().Get("Content-Type"); got != tc.contentType {
+			t.Fatalf("GET %s Content-Type = %q, want %q", tc.url, got, tc.contentType)
+		}
+		if got := w.Header().Get("Cache-Control"); !strings.Contains(got, "max-age=") || strings.Contains(got, "no-store") {
+			t.Fatalf("GET %s Cache-Control = %q, want cacheable directive", tc.url, got)
+		}
+		if got := w.Header().Get("Content-Security-Policy"); got != cspHeaderValue {
+			t.Fatalf("GET %s CSP = %q, want %q", tc.url, got, cspHeaderValue)
+		}
+	}
+
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://ui.example/static/countdown.js", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /static/countdown.js = %d, want 200", w.Code)
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://ui.example"+countdownAssetURL, nil))
+	body := w.Body.String()
+	for _, want := range []string{"data-remaining-seconds", "performance.now()", "window.location.reload()", "window.close()", `"submit"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("countdown.js missing %q:\n%s", want, body)
+		}
 	}
-	if got := w.Header().Get("Content-Type"); got != "text/javascript; charset=utf-8" {
-		t.Fatalf("Content-Type = %q, want text/javascript; charset=utf-8", got)
-	}
-	if got := w.Header().Get("Cache-Control"); !strings.Contains(got, "max-age=") || strings.Contains(got, "no-store") {
-		t.Fatalf("Cache-Control = %q, want cacheable directive", got)
-	}
-	if got := w.Header().Get("Content-Security-Policy"); got != cspHeaderValue {
-		t.Fatalf("CSP = %q, want %q", got, cspHeaderValue)
-	}
-	if !strings.Contains(w.Body.String(), "data-expires-at") || !strings.Contains(w.Body.String(), "window.close()") {
-		t.Fatalf("countdown.js body does not look like the approval script:\n%s", w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "window.open") {
-		t.Fatalf("countdown.js must not use window.open hacks:\n%s", w.Body.String())
+	for _, forbid := range []string{"window.open", "Date.now()", "Date.parse", `location.replace("/")`, "aria-label"} {
+		if strings.Contains(body, forbid) {
+			t.Fatalf("countdown.js must not contain %q:\n%s", forbid, body)
+		}
 	}
 }
 
@@ -92,11 +120,11 @@ func TestApprovePageCountdownAttributeAndPendingOnly(t *testing.T) {
 	}
 	wantTS := deadline.Format(time.RFC3339)
 	expectPage(t, pending, http.StatusOK, []string{
-		`<script defer src="/static/countdown.js"></script>`,
-		`data-expires-at="` + wantTS + `"`,
-		`aria-label="Request expires in 11 min"`,
+		`<link rel="stylesheet" href="` + styleAssetURL + `">`,
+		`<script defer src="` + countdownAssetURL + `"></script>`,
+		`data-remaining-seconds="660"`,
 		`<time class="countdown-clock" datetime="` + wantTS + `">11 min</time>`,
-	}, []string{"aria-live"})
+	}, []string{"aria-live", "aria-label=\"Request expires", "data-expires-at"})
 
 	for _, state := range []credservice.RequestState{
 		credservice.RequestApproved,
@@ -107,7 +135,7 @@ func TestApprovePageCountdownAttributeAndPendingOnly(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			svc.view.State = state
 			page := request(http.MethodGet, "/approve/deadbeef", nil)
-			expectPage(t, page, http.StatusOK, nil, []string{"data-expires-at", "data-close-tab", "You can close this tab.", "<script", "countdown.js"})
+			expectPage(t, page, http.StatusOK, nil, []string{"data-remaining-seconds", "data-close-tab", "You can close this tab.", "<script", "countdown.js"})
 		})
 	}
 }
@@ -152,8 +180,8 @@ func TestApproveAndDeclineRenderCloseTabConfirmation(t *testing.T) {
 				tc.wantHeading,
 				tc.wantConfirm,
 				`<main class="wrap review" data-close-tab>`,
-				`<script defer src="/static/countdown.js"></script>`,
-			}, []string{"data-expires-at"})
+				`<script defer src="` + countdownAssetURL + `"></script>`,
+			}, []string{"data-remaining-seconds"})
 
 			// Revisiting the decided request via GET must not attempt to close the tab.
 			revisit := request(http.MethodGet, "/approve/deadbeef", nil)

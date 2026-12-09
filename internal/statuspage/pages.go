@@ -310,16 +310,18 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 
 type approveViewData struct {
 	pageData
-	View           *credservice.ApprovePageView
-	Rows           []permissionRow
-	Entries        []permissionEntry
-	SharedLifetime *lifetimeView
-	ExpiresAt      string
-	CloseTab       bool
-	AllVerified    bool
-	Notice         string
-	NoticeClass    string
-	CanDecide      bool
+	View             *credservice.ApprovePageView
+	Rows             []permissionRow
+	Entries          []permissionEntry
+	SharedLifetime   *lifetimeView
+	ExpiresAt        string
+	HasRemaining     bool
+	RemainingSeconds int
+	CloseTab         bool
+	AllVerified      bool
+	Notice           string
+	NoticeClass      string
+	CanDecide        bool
 }
 
 func (h *Handler) approvalView(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string) (*credservice.ApprovePageView, bool) {
@@ -600,16 +602,26 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	page, ok := h.authPage(w, r, sess, title)
 	if ok {
 		if data.View.State == credservice.RequestPending {
-			page.Script = "/static/countdown.js"
+			page.Script = countdownAssetURL
+			remaining := data.View.ExpiresIn
 			deadline := data.View.ExpiresAt
-			if deadline.IsZero() && data.View.ExpiresIn > 0 {
-				deadline = h.now().UTC().Add(data.View.ExpiresIn)
+			if remaining <= 0 && !deadline.IsZero() {
+				remaining = deadline.Sub(h.now())
+			}
+			if deadline.IsZero() && remaining > 0 {
+				deadline = h.now().UTC().Add(remaining)
 			}
 			if !deadline.IsZero() {
 				data.ExpiresAt = deadline.UTC().Format(time.RFC3339)
 			}
+			if remaining > 0 || !deadline.IsZero() {
+				data.HasRemaining = true
+				if remaining > 0 {
+					data.RemainingSeconds = int((remaining + time.Second - 1) / time.Second)
+				}
+			}
 		} else if data.CloseTab {
-			page.Script = "/static/countdown.js"
+			page.Script = countdownAssetURL
 		}
 		data.pageData = page
 		renderPage(w, status, h.approveTmpl, data)

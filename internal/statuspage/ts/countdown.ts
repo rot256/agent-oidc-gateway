@@ -4,23 +4,25 @@
     return;
   }
 
-  const container = document.querySelector<HTMLElement>("[data-expires-at]");
+  const container = document.querySelector<HTMLElement>("[data-remaining-seconds]");
   if (container === null) {
     return;
   }
-  const rawDeadline = container.dataset["expiresAt"];
-  if (rawDeadline === undefined) {
+  const rawSeconds = container.dataset["remainingSeconds"];
+  if (rawSeconds === undefined) {
     return;
   }
-  const deadline = Date.parse(rawDeadline);
-  if (!Number.isFinite(deadline)) {
+  const initialSeconds = Number(rawSeconds);
+  if (!Number.isFinite(initialSeconds) || initialSeconds < 0) {
     return;
   }
 
   const clock = container.querySelector<HTMLElement>(".countdown-clock") ?? container;
+  const loadedAt = performance.now();
+  const totalMs = initialSeconds * 1000;
   const warnMs = 2 * 60 * 1000;
   let timer: number | undefined;
-  let lastMinuteLabel = "";
+  let submitting = false;
 
   const pad = (value: number): string => String(value).padStart(2, "0");
 
@@ -34,38 +36,27 @@
     return `${minutes}:${pad(seconds)}`;
   };
 
-  const formatAccessible = (remainingMs: number): string => {
-    if (remainingMs < 60 * 1000) {
-      return "Request expires in less than 1 min";
-    }
-    const minutes = Math.ceil(remainingMs / (60 * 1000));
-    return `Request expires in ${minutes} min`;
-  };
-
-  const leave = (): void => {
+  const clearTimer = (): void => {
     if (timer !== undefined) {
       window.clearTimeout(timer);
       timer = undefined;
     }
-    window.location.replace("/");
   };
 
   const tick = (): void => {
-    const remainingMs = deadline - Date.now();
+    timer = undefined;
+    if (submitting) {
+      return;
+    }
+    const remainingMs = totalMs - (performance.now() - loadedAt);
     if (remainingMs <= 0) {
       clock.textContent = "0:00";
-      leave();
+      window.location.reload();
       return;
     }
 
     const totalSeconds = Math.ceil(remainingMs / 1000);
     clock.textContent = formatClock(totalSeconds);
-
-    const minuteLabel = formatAccessible(remainingMs);
-    if (minuteLabel !== lastMinuteLabel) {
-      lastMinuteLabel = minuteLabel;
-      container.setAttribute("aria-label", minuteLabel);
-    }
 
     const soon = remainingMs < warnMs;
     container.classList.toggle("warning-text", soon);
@@ -75,12 +66,14 @@
     timer = window.setTimeout(tick, Math.min(nextDelay, remainingMs));
   };
 
+  document.addEventListener("submit", () => {
+    submitting = true;
+    clearTimer();
+  });
+
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-        timer = undefined;
-      }
+    if (!document.hidden && !submitting) {
+      clearTimer();
       tick();
     }
   });

@@ -1,7 +1,9 @@
 package statuspage
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"strings"
@@ -10,7 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
-//go:generate sh ts/build.sh
+//go:generate go run ./ts/gen.go
 
 //go:embed style.css
 var statusCSS string
@@ -42,6 +44,16 @@ var staticAssets = map[string]staticAsset{
 	"/favicon.ico":          {"image/x-icon", faviconICO},
 	"/apple-touch-icon.png": {"image/png", appleTouchIconPNG},
 }
+
+func assetVersion(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:6])
+}
+
+var (
+	styleAssetURL     = "/static/style.css?v=" + assetVersion([]byte(statusCSS))
+	countdownAssetURL = "/static/countdown.js?v=" + assetVersion(countdownJS)
+)
 
 var (
 	loginTemplate    = parsePage("login", loginPageHTML)
@@ -79,6 +91,7 @@ func parsePage(name, body string) *template.Template {
 			}
 		},
 		"eventLabel": eventLabel,
+		"styleURL":   func() string { return styleAssetURL },
 		"count": func(n int, singular, plural string) string {
 			if n == 1 {
 				return "1 " + singular
@@ -153,7 +166,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{{styleURL}}">
   {{if .Script}}<script defer src="{{.Script}}"></script>{{end}}
 </head>
 <body>
@@ -293,7 +306,7 @@ const approvePageHTML = `
   <div class="page-heading">
     <h1>{{.Title}}</h1>
     {{if eq .View.State "pending"}}
-    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}"{{if .ExpiresAt}} data-expires-at="{{.ExpiresAt}}"{{end}} aria-label="Request expires in {{remaining .View.ExpiresIn}}">Request expires in <time class="countdown-clock"{{if .ExpiresAt}} datetime="{{.ExpiresAt}}"{{end}}>{{remaining .View.ExpiresIn}}</time></span>
+    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}"{{if .HasRemaining}} data-remaining-seconds="{{.RemainingSeconds}}"{{end}}>Request expires in <time class="countdown-clock"{{if .ExpiresAt}} datetime="{{.ExpiresAt}}"{{end}}>{{remaining .View.ExpiresIn}}</time></span>
     {{end}}
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
