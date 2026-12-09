@@ -130,19 +130,26 @@ func truncateEscapedLogString(s string, maxLen int, withHash bool) string {
 		}
 	}
 
-	const ellipsis = "..."
-	suffixLen := len(ellipsis)
+	// Prefix the truncation marker with a single backslash so it cannot be
+	// forged by literal input (nextEscapedLogUnit doubles literal backslashes
+	// and uses \xNN for non-printable bytes). Account for the extra JSON escape
+	// byte emitted for '\'.
+	const ellipsis = `\...`
+	suffixJSONLen := len(ellipsis) + 1
 	if withHash {
-		suffixLen = len(ellipsis) + 1 + loggedRefHashBytes*2
+		suffixJSONLen += 1 + loggedRefHashBytes*2
 	}
-	if maxLen <= suffixLen {
+	if maxLen <= suffixJSONLen {
 		suffix := ellipsis
 		if withHash {
 			suffix = ellipsis + "#" + loggedRefHash(s)
 		}
-		return suffix[:maxLen]
+		if maxLen <= 1 {
+			return ""
+		}
+		return suffix[:maxLen-1]
 	}
-	prefixLimit := maxLen - suffixLen
+	prefixLimit := maxLen - suffixJSONLen
 
 	var b strings.Builder
 	b.Grow(min(len(s), maxLen))
@@ -230,13 +237,18 @@ func capRawReason(s string, maxLen int) string {
 	return s[:cut]
 }
 
+// redactedRefPrefix starts with a single backslash so a literal ref named
+// "[REDACTED]#<hash>" or "\[REDACTED]#<hash>" cannot forge a redacted entry
+// (escaping leaves the former unprefixed and doubles the backslash in the latter).
+const redactedRefPrefix = `\[REDACTED]#`
+
 func formatLoggedRef(ref string) string {
 	if refContainsSecret(ref) {
-		return "[REDACTED]#" + loggedRefHash(ref)
+		return redactedRefPrefix + loggedRefHash(ref)
 	}
 	out := truncateEscapedLogString(ref, maxLoggedRefLen, true)
 	if logscrub.ContainsSecret(out) {
-		return "[REDACTED]#" + loggedRefHash(ref)
+		return redactedRefPrefix + loggedRefHash(ref)
 	}
 	return out
 }

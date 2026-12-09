@@ -618,7 +618,7 @@ func TestAuditLogBounds(t *testing.T) {
 	t.Run("truncate_utf8_boundary", func(t *testing.T) {
 		in := strings.Repeat("é", 200) // 400 bytes
 		got := truncateLogString(in, 20)
-		if len(got) > 20 || !strings.HasSuffix(got, "...") || !utf8.ValidString(got) {
+		if len(got) > 20 || !strings.HasSuffix(got, `\...`) || !utf8.ValidString(got) {
 			t.Fatalf("truncateLogString = %q (len=%d valid=%v)", got, len(got), utf8.ValidString(got))
 		}
 	})
@@ -636,9 +636,9 @@ func TestAuditLogBounds(t *testing.T) {
 
 		sum1 := sha256.Sum256([]byte(ref1))
 		sum2 := sha256.Sum256([]byte(ref2))
-		wantSuffix1 := "...#" + hex.EncodeToString(sum1[:16])
-		wantSuffix2 := "...#" + hex.EncodeToString(sum2[:16])
-		if len(wantSuffix1) != 4+32 {
+		wantSuffix1 := `\...#` + hex.EncodeToString(sum1[:16])
+		wantSuffix2 := `\...#` + hex.EncodeToString(sum2[:16])
+		if len(wantSuffix1) != 5+32 {
 			t.Fatalf("unexpected suffix length: %d", len(wantSuffix1))
 		}
 
@@ -728,7 +728,7 @@ func TestAuditLogBounds(t *testing.T) {
 				if jsonBodyLen > maxLoggedRefLen {
 					t.Fatalf("JSON-encoded ref len = %d > %d: %s", jsonBodyLen, maxLoggedRefLen, refBuf.String())
 				}
-				if !strings.Contains(gotRef, "...#") {
+				if !strings.Contains(gotRef, `\...#`) {
 					t.Fatalf("expected truncated hash suffix, got %q", gotRef)
 				}
 
@@ -774,6 +774,65 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 		if len(out.RefStatus) != 1 || out.RefStatus[0] != `ng refs/heads/a \x02bad` {
 			t.Fatalf("ref_status = %v, want single-escaped reason", out.RefStatus)
+		}
+	})
+
+	t.Run("markers_are_unforgeable_by_literal_refs", func(t *testing.T) {
+		// 1. Redaction marker forgery: literal "[REDACTED]#<hash>" and
+		// "\[REDACTED]#<hash>" cannot match a genuine redacted ref "\[REDACTED]#<hash>".
+		secretRef := "refs/heads/agent/alice-00000000/ghp_" + strings.Repeat("a", 36)
+		redactedLogged := formatLoggedRef(secretRef)
+		hash := loggedRefHash(secretRef)
+		wantRedacted := `\[REDACTED]#` + hash
+		if redactedLogged != wantRedacted {
+			t.Fatalf("formatLoggedRef(secret) = %q, want %q", redactedLogged, wantRedacted)
+		}
+
+		forgedPlain := "[REDACTED]#" + hash
+		if got := formatLoggedRef(forgedPlain); got != forgedPlain || got == redactedLogged {
+			t.Fatalf("literal %q logged as %q (collides with redacted=%v)", forgedPlain, got, got == redactedLogged)
+		}
+		forgedBackslash := `\[REDACTED]#` + hash
+		if got := formatLoggedRef(forgedBackslash); got != `\\[REDACTED]#`+hash || got == redactedLogged {
+			t.Fatalf("literal %q logged as %q, want %q", forgedBackslash, got, `\\[REDACTED]#`+hash)
+		}
+
+		// 2. Truncation marker forgery: literal refs mimicking "...#<hash>" or
+		// "\...#<hash>" (even copying the exact prefix and hash of a truncated
+		// ref) cannot log identically to a truncated ref.
+		longRef := "refs/heads/agent/alice-00000000/" + strings.Repeat("x", 400)
+		truncatedLogged := formatLoggedRef(longRef)
+		if !strings.Contains(truncatedLogged, `\...#`+loggedRefHash(longRef)) {
+			t.Fatalf("formatLoggedRef(longRef) = %q, missing unforgeable truncation marker", truncatedLogged)
+		}
+
+		forgedTruncPlain := strings.Replace(truncatedLogged, `\...#`, "...#", 1)
+		if got := formatLoggedRef(forgedTruncPlain); got == truncatedLogged || got != forgedTruncPlain {
+			t.Fatalf("forged plain truncation %q logged as %q (collides=%v)", forgedTruncPlain, got, got == truncatedLogged)
+		}
+
+		// Feed the exact truncated output string as a literal ref name: its
+		// backslash is doubled (and if doubling pushes it past maxLoggedRefLen,
+		// it gets its own hash), so it can never equal truncatedLogged.
+		if got := formatLoggedRef(truncatedLogged); got == truncatedLogged {
+			t.Fatalf("forged backslash truncation %q logged identically to truncated ref", truncatedLogged)
+		}
+
+		// Shorter literal ref containing "\...#<hash>" has its backslash doubled.
+		shortForgedTrunc := `refs/heads/a\...#` + loggedRefHash(longRef)
+		wantShortForged := `refs/heads/a\\...#` + loggedRefHash(longRef)
+		if got := formatLoggedRef(shortForgedTrunc); got != wantShortForged {
+			t.Fatalf("formatLoggedRef(%q) = %q, want %q", shortForgedTrunc, got, wantShortForged)
+		}
+
+		// Truncated reason marker "\..." is also unforgeable by literal "\...".
+		longReason := strings.Repeat("r", maxLoggedReasonLen+20)
+		truncReason := formatLoggedReason(longReason)
+		if !strings.HasSuffix(truncReason, `\...`) {
+			t.Fatalf("formatLoggedReason(long) = %q, want trailing \\...", truncReason)
+		}
+		if got := formatLoggedReason(`short\...`); got != `short\\...` {
+			t.Fatalf("formatLoggedReason(literal) = %q, want %q", got, `short\\...`)
 		}
 	})
 
@@ -1164,7 +1223,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			t.Fatalf("huge ref produced oversized audit log line: %d bytes", len(newLine))
 		}
 		gHuge := collectPushAuditGroup(t, newLine)
-		if gHuge.Main.RefCount != 1 || len(gHuge.Main.RefusedRefs) != 1 || !strings.Contains(gHuge.Main.RefusedRefs[0], "...") {
+		if gHuge.Main.RefCount != 1 || len(gHuge.Main.RefusedRefs) != 1 || !strings.Contains(gHuge.Main.RefusedRefs[0], `\...#`) {
 			t.Fatalf("huge ref audit record = %+v", gHuge.Main)
 		}
 	})
@@ -1374,7 +1433,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		decisions := make([]pushRefDecision, 0, len(secretRefs)+1)
 		for _, raw := range secretRefs {
 			got := formatLoggedRef(raw)
-			want := "[REDACTED]#" + loggedRefHash(raw)
+			want := `\[REDACTED]#` + loggedRefHash(raw)
 			if got != want {
 				t.Fatalf("formatLoggedRef(%q) = %q, want %q", raw, got, want)
 			}
@@ -1422,7 +1481,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if !slices.Contains(out.RefStatus, wantCrossStatus) {
 			t.Fatalf("cross-boundary PEM status = %v, want entry %q", out.RefStatus, wantCrossStatus)
 		}
-		wantNGSecretStatus := "ng [REDACTED]#" + loggedRefHash(ghpA) + " [REDACTED]"
+		wantNGSecretStatus := `ng \[REDACTED]#` + loggedRefHash(ghpA) + " [REDACTED]"
 		if !slices.Contains(out.RefStatus, wantNGSecretStatus) {
 			t.Fatalf("secret ng status = %v, want entry %q", out.RefStatus, wantNGSecretStatus)
 		}
@@ -1538,15 +1597,15 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 		rec := lastPushLog(t, rawLog)
 		wantRefs := []string{
-			"[REDACTED]#" + loggedRefHash(refA) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-			"[REDACTED]#" + loggedRefHash(refB) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
-			"[REDACTED]#" + loggedRefHash(refPK) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
+			`\[REDACTED]#` + loggedRefHash(refA) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
+			`\[REDACTED]#` + loggedRefHash(refB) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
+			`\[REDACTED]#` + loggedRefHash(refPK) + ":" + shortOID(zeroOID) + "->" + shortOID(c1),
 		}
 		assertExactSet(t, "refs", rec.Refs, wantRefs)
 		wantStatuses := []string{
-			"ok [REDACTED]#" + loggedRefHash(refA),
-			"ok [REDACTED]#" + loggedRefHash(refB),
-			"ok [REDACTED]#" + loggedRefHash(refPK),
+			`ok \[REDACTED]#` + loggedRefHash(refA),
+			`ok \[REDACTED]#` + loggedRefHash(refB),
+			`ok \[REDACTED]#` + loggedRefHash(refPK),
 		}
 		assertExactSet(t, "ref_status", rec.RefStatus, wantStatuses)
 	})
