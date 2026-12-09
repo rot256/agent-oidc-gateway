@@ -102,7 +102,7 @@ func (h *Handler) handleUpgradeResponse(
 	authRes *credservice.TokenAuthResult,
 	revoked func() bool,
 	setOnRevoke func(func(string)),
-) {
+) (hijacked bool) {
 	logMethod := safeLogMethod(r.Method)
 	if !isWebSocketUpgrade(resp.Header) {
 		h.logWarn(authRes.Client, "token_proxy_denied",
@@ -164,8 +164,9 @@ func (h *Handler) handleUpgradeResponse(
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "upgrade not supported", http.StatusBadGateway)
-		return
+		return false
 	}
+	hijacked = true
 
 	var (
 		closeOnce   sync.Once
@@ -320,6 +321,7 @@ func (h *Handler) handleUpgradeResponse(
 		"bytes", bytesIn+bytesOut,
 		"close_reason", finalReason,
 	)
+	return true
 }
 
 func (h *Handler) watchGrant(
