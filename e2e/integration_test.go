@@ -562,7 +562,7 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("active agents returned %d: %v", resp.StatusCode, err)
 	}
-	for _, term := range []string{"AWS role", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
+	for _, term := range []string{"AWS Role", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
 		if !bytes.Contains(page, []byte(term)) {
 			t.Errorf("active AWS grant is missing %q", term)
 		}
