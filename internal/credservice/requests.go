@@ -711,6 +711,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s = nil
 		}
 		existing := c.activePendingLocked(s, now)
+		// Preflight Hetzner scope check avoids provider evidence lookups for
+		// doomed adds; the commit-time check under the lock is authoritative.
 		combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
 		heldFlags := make([]bool, len(specs))
 		var manual []requestPair
@@ -767,6 +769,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
 		return nil, err
 	}
+	// Authoritative commit-time Hetzner scope check under the lock (re-runs
+	// after any evidence lookup that released c.mu).
 	combinedScopePairs := c.projectHetznerScopesLocked(s, existing, specs, now)
 	heldGrants := make([]*grantState, len(specs))
 	heldFlags := make([]bool, len(specs))
