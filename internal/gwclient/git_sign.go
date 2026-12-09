@@ -32,8 +32,6 @@ const (
 )
 
 var (
-	// ErrEmptyGWDir indicates GW_DIR is present in the environment but empty.
-	ErrEmptyGWDir = errors.New(EnvDir + " is empty; unset it or set it to the workspace path")
 
 	// ErrMissingSignCommitGrant indicates Git asked to sign a commit but the
 	// active workspace does not hold a live sign:commit grant.
@@ -400,11 +398,24 @@ func isSelfExecutablePath(val string) bool {
 
 // stripInjectedSignProgramEnv returns a copy of environ with bootstrap
 // credentials removed and every GIT_CONFIG_* entry whose key is
-// gpg.ssh.program (case-insensitive) and whose value is the gw executable path
+// gpg.ssh.program (section and variable name case-insensitive, subsection
+// exact, as git reads it) and whose value is the gw executable path
 // removed, renumbering remaining GIT_CONFIG_* entries sequentially and
 // updating (or omitting when zero) GIT_CONFIG_COUNT.
 func stripInjectedSignProgramEnv(environ []string) []string {
 	return stripInjectedSignProgramEnvMatch(environ, isSelfExecutablePath)
+}
+
+// isGPGSSHProgramKey reports whether key names gpg.ssh.program the way git
+// matches config keys: section and variable name case-insensitively, the
+// subsection ("ssh") exactly.
+func isGPGSSHProgramKey(key string) bool {
+	first := strings.IndexByte(key, '.')
+	last := strings.LastIndexByte(key, '.')
+	if first < 0 || first == last {
+		return false
+	}
+	return strings.EqualFold(key[:first], "gpg") && key[first+1:last] == "ssh" && strings.EqualFold(key[last+1:], "program")
 }
 
 func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool) []string {
@@ -425,7 +436,7 @@ func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool
 		idxStr := strconv.Itoa(i)
 		key, hasKey := lookupEnvSlice(base, "GIT_CONFIG_KEY_"+idxStr)
 		val, hasVal := lookupEnvSlice(base, "GIT_CONFIG_VALUE_"+idxStr)
-		if hasKey && hasVal && strings.EqualFold(key, "gpg.ssh.program") && isSelf(val) {
+		if hasKey && hasVal && isGPGSSHProgramKey(key) && isSelf(val) {
 			remap[i] = -1
 			dropped = true
 			continue
@@ -474,7 +485,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc
 	if err != nil {
 		return "", &SignProgramLookupError{Cause: err}
 	}
-	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
+	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "--type=path", "gpg.ssh.program")
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", &SignProgramLookupError{Cause: err}
@@ -702,10 +713,6 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 
 	sessOpts := resolveSignSessionOptions(opts)
 	envDir, dirPresent := lookupExplicitGWDir(opts.Environ, opts.Getenv, sessOpts.Getenv)
-	if dirPresent && envDir == "" {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, withHint(ErrEmptyGWDir)
-	}
-
 	sessCtx, cancelSess := context.WithTimeout(ctx, defaultControlTimeout)
 	defer cancelSess()
 

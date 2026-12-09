@@ -59,10 +59,10 @@ func TestStripInjectedSignProgramEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("drops-middle-and-case-insensitive-multiple-entries", func(t *testing.T) {
+	t.Run("drops-middle-and-git-case-rules-multiple-entries", func(t *testing.T) {
 		env := []string{
 			"GIT_CONFIG_COUNT=5",
-			"GIT_CONFIG_KEY_0=GPG.SSH.PROGRAM",
+			"GIT_CONFIG_KEY_0=GPG.ssh.PROGRAM",
 			"GIT_CONFIG_VALUE_0=/usr/local/bin/gw",
 			"GIT_CONFIG_KEY_1=user.name",
 			"GIT_CONFIG_VALUE_1=Alice",
@@ -337,25 +337,15 @@ func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
 		})
 	}
 
-	// At sentinel sign time inside RunSignHelper, empty GW_DIR and missing
+	// At sentinel sign time inside RunSignHelper, a missing
 	// explicit GW_DIR report typed errors with clear remedies.
 	buf := filepath.Join(work, "commit.buf")
 	if err := os.WriteFile(buf, testUnsignedCommitPayload("Signer", "signer@example.com"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	emptyEnv := []string{ceiling, EnvDir + "="}
-	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
-		Cwd:     work,
-		Getenv:  func(k string) string { v, _ := lookupEnvSlice(emptyEnv, k); return v },
-		Environ: emptyEnv,
-	})
-	if !errors.Is(err, ErrEmptyGWDir) {
-		t.Fatalf("RunSignHelper empty GW_DIR err = %v, want ErrEmptyGWDir", err)
-	}
-
 	missingPath := filepath.Join(root, "no-such-gw")
 	missingEnv := []string{ceiling, EnvDir + "=" + missingPath}
-	_, err = RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
+	_, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", GitSigningKeySentinel, buf}, SignHelperOptions{
 		Cwd:     work,
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(missingEnv, k); return v },
 		Environ: missingEnv,
@@ -1697,6 +1687,21 @@ func TestParseSigningPublicKeyNoAlgorithmValidation(t *testing.T) {
 	for _, bad := range []string{"", "   \n", "not-a-key", edAuth + "\n" + edAuth + "\n"} {
 		if pub, err := parseSigningPublicKey([]byte(bad)); err == nil {
 			t.Fatalf("parseSigningPublicKey(%q) = %v, want error", bad, pub)
+		}
+	}
+}
+
+func TestIsGPGSSHProgramKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"gpg.ssh.program":   true,
+		"GPG.ssh.PROGRAM":   true,
+		"gpg.SSH.program":   false, // git treats the subsection case-sensitively
+		"gpg.program":       false,
+		"gpg.ssh.x.program": false,
+		"gpgssh.program":    false,
+	} {
+		if got := isGPGSSHProgramKey(key); got != want {
+			t.Errorf("isGPGSSHProgramKey(%q) = %v, want %v", key, got, want)
 		}
 	}
 }
