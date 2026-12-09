@@ -303,25 +303,26 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	type pvFlags struct {
-		outside, def, del bool
-		owner             string
+		outside, del bool
+		def          DefaultBranchEvidence
+		owner        string
 	}
 	flagsByTarget := make(map[string]pvFlags, len(view.PairViews))
 	for _, pv := range view.PairViews {
 		flagsByTarget[pv.Pair.Target.String()] = pvFlags{
 			outside: pv.OutsideAgentPrefix,
-			def:     pv.DefaultBranch,
 			del:     pv.AllowDelete,
+			def:     pv.DefaultBranch,
 			owner:   pv.BranchOwner,
 		}
 	}
 	want := map[string]pvFlags{
-		"acme/widgets@*":                   {true, true, false, ""},
-		"acme/widgets@" + ownBranch:        {false, false, false, ""},
-		"acme/widgets@" + otherAgentBranch: {true, false, false, "other-2"},
-		"acme/widgets@release/v1 delete":   {true, false, true, ""},
-		"acme/widgets@mas*":                {true, true, false, ""},
-		"acme/widgets@master":              {true, true, false, ""},
+		"acme/widgets@*":                   {true, false, DefaultBranchConfirmedDefault, ""},
+		"acme/widgets@" + ownBranch:        {false, false, DefaultBranchNone, ""},
+		"acme/widgets@" + otherAgentBranch: {true, false, DefaultBranchConfirmedNotDefault, "other-2"},
+		"acme/widgets@release/v1 delete":   {true, true, DefaultBranchConfirmedNotDefault, ""},
+		"acme/widgets@mas*":                {true, false, DefaultBranchConfirmedDefault, ""},
+		"acme/widgets@master":              {true, false, DefaultBranchConfirmedDefault, ""},
 	}
 	for target, w := range want {
 		if got := flagsByTarget[target]; got != w {
@@ -340,8 +341,8 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 		t.Fatalf("RequestAccess(main): %v", err)
 	}
 	before, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
-	if err != nil || len(before.PairViews) != 1 || !before.PairViews[0].OutsideAgentPrefix || before.PairViews[0].DefaultBranch {
-		t.Fatalf("before view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=false", before, err)
+	if err != nil || len(before.PairViews) != 1 || !before.PairViews[0].OutsideAgentPrefix || before.PairViews[0].DefaultBranch != DefaultBranchConfirmedNotDefault {
+		t.Fatalf("before view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=not_default", before, err)
 	}
 
 	defaultBranch.Store("main")
@@ -349,8 +350,8 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 		t.Fatalf("ApproveRequest after default_branch flip = %v, want ErrApprovalTermsChanged", err)
 	}
 	after, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
-	if err != nil || len(after.PairViews) != 1 || !after.PairViews[0].OutsideAgentPrefix || !after.PairViews[0].DefaultBranch {
-		t.Fatalf("after view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=true", after, err)
+	if err != nil || len(after.PairViews) != 1 || !after.PairViews[0].OutsideAgentPrefix || after.PairViews[0].DefaultBranch != DefaultBranchConfirmedDefault {
+		t.Fatalf("after view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=default", after, err)
 	}
 	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, after), mainReq.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
@@ -362,8 +363,8 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StatusSnapshot(main): %v", err)
 	}
-	if snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch || snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranchUnchecked {
-		t.Fatalf("StatusSnapshot unexpectedly set default-branch flags: %+v", snapMain.Sessions[0].Grants[0].ReviewPairs[0])
+	if snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch != DefaultBranchNone {
+		t.Fatalf("StatusSnapshot unexpectedly set default-branch evidence: %+v", snapMain.Sessions[0].Grants[0].ReviewPairs[0])
 	}
 }
 
@@ -442,11 +443,11 @@ func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	for _, pv := range view.PairViews {
 		byTarget[pv.Pair.Target.String()] = pv
 	}
-	if !byTarget["acme/alpha@main"].DefaultBranch || byTarget["acme/alpha@main"].DefaultBranchUnchecked {
-		t.Fatalf("acme/alpha@main flags = %+v, want DefaultBranch=true, Unchecked=false", byTarget["acme/alpha@main"])
+	if byTarget["acme/alpha@main"].DefaultBranch != DefaultBranchConfirmedDefault {
+		t.Fatalf("acme/alpha@main evidence = %v, want default", byTarget["acme/alpha@main"].DefaultBranch)
 	}
-	if byTarget["acme/beta@main"].DefaultBranch || !byTarget["acme/beta@main"].DefaultBranchUnchecked {
-		t.Fatalf("acme/beta@main flags = %+v, want DefaultBranch=false, Unchecked=true", byTarget["acme/beta@main"])
+	if byTarget["acme/beta@main"].DefaultBranch != DefaultBranchUnchecked {
+		t.Fatalf("acme/beta@main evidence = %v, want unchecked", byTarget["acme/beta@main"].DefaultBranch)
 	}
 
 	// Once GitHub recovers, approving with the unchecked terms must fail with
@@ -471,6 +472,87 @@ func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	}
 	if lookups.Load() != beforeSnap {
 		t.Fatalf("StatusSnapshot made %d GitHub repo lookups, want 0", lookups.Load()-beforeSnap)
+	}
+}
+
+func TestDefaultBranchEvidenceThreeStatesAndTermsDigest(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
+
+	// Modes: "ok" returns DefaultBranch="main", "fail" returns error, "empty" returns ID with empty DefaultBranch.
+	var mode atomic.Value
+	mode.Store("ok")
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		switch mode.Load().(string) {
+		case "fail":
+			return githubpolicy.RepoIdentity{}, errors.New("upstream unavailable")
+		case "empty":
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug)}, nil
+		default:
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: "main"}, nil
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/beta@release/v1"}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess: %v", err)
+	}
+
+	// 1. Render while lookup fails -> unchecked. When GitHub recovers and confirms
+	//    the branch is NOT default, approving with the old unchecked digest must fail.
+	mode.Store("fail")
+	uncheckedView, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView (fail): %v", err)
+	}
+	if got := uncheckedView.PairViews[0].DefaultBranch; got != DefaultBranchUnchecked {
+		t.Fatalf("failed lookup evidence = %v, want unchecked", got)
+	}
+
+	mode.Store("ok")
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, uncheckedView), req.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("ApproveRequest with unchecked digest after recovery to non-default = %v, want ErrApprovalTermsChanged", err)
+	}
+
+	// 2. Repo ID returned without default_branch must also be treated as unchecked
+	//    and produce a digest distinct from confirmed non-default.
+	mode.Store("empty")
+	emptyBranchView, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView (empty default_branch): %v", err)
+	}
+	if got := emptyBranchView.PairViews[0].DefaultBranch; got != DefaultBranchUnchecked {
+		t.Fatalf("empty default_branch evidence = %v, want unchecked", got)
+	}
+
+	mode.Store("ok")
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, emptyBranchView), req.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("ApproveRequest with empty-branch digest after recovery to non-default = %v, want ErrApprovalTermsChanged", err)
+	}
+
+	// 3. Refreshed view confirms not default and approval succeeds.
+	confirmedView, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView (ok): %v", err)
+	}
+	if got := confirmedView.PairViews[0].DefaultBranch; got != DefaultBranchConfirmedNotDefault {
+		t.Fatalf("confirmed non-default evidence = %v, want not_default", got)
+	}
+	if confirmedView.Terms == uncheckedView.Terms {
+		t.Fatal("confirmed non-default and unchecked produced identical terms digests")
+	}
+	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, confirmedView), req.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("ApproveRequest with confirmed non-default digest: %v", err)
 	}
 }
 

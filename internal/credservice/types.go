@@ -279,29 +279,68 @@ type IdentityView struct {
 	EnrollmentExpires  time.Time
 }
 
+// DefaultBranchEvidence reports what the gateway confirmed about whether an
+// outside-agent-prefix github:write branch matches the repository's default branch.
+type DefaultBranchEvidence uint8
+
+const (
+	// DefaultBranchNone means default-branch evidence is not applicable
+	// (not an outside-agent-prefix github:write pair, or an active-session
+	// snapshot that performs no live GitHub lookup).
+	DefaultBranchNone DefaultBranchEvidence = iota
+	// DefaultBranchUnchecked means the default branch could not be confirmed
+	// (lookup failed, repo ID mismatch, resolver unavailable, or GitHub
+	// omitted default_branch).
+	DefaultBranchUnchecked
+	// DefaultBranchConfirmedNotDefault means GitHub returned a non-empty
+	// default_branch that differs from the requested branch.
+	DefaultBranchConfirmedNotDefault
+	// DefaultBranchConfirmedDefault means GitHub returned a non-empty
+	// default_branch that matches the requested branch.
+	DefaultBranchConfirmedDefault
+)
+
+func (e DefaultBranchEvidence) IsDefault() bool    { return e == DefaultBranchConfirmedDefault }
+func (e DefaultBranchEvidence) IsNotDefault() bool { return e == DefaultBranchConfirmedNotDefault }
+func (e DefaultBranchEvidence) IsUnchecked() bool  { return e == DefaultBranchUnchecked }
+
+func (e DefaultBranchEvidence) String() string {
+	switch e {
+	case DefaultBranchNone:
+		return "none"
+	case DefaultBranchUnchecked:
+		return "unchecked"
+	case DefaultBranchConfirmedNotDefault:
+		return "not_default"
+	case DefaultBranchConfirmedDefault:
+		return "default"
+	default:
+		return fmt.Sprintf("invalid(%d)", uint8(e))
+	}
+}
+
 type ApprovePairView struct {
-	CloudflareResource     string
-	RepoFullName           string
-	RepoID                 int64
-	Pair                   grants.Pair
-	AccessDuration         time.Duration
-	Lifetime               string
-	Refresh                bool
-	AWSIPLocked            bool
-	AWSSourceIPs           []string
-	AWSSourceIP            string
-	Scope                  []grants.Pair
-	Extension              bool
-	RawDeliverable         bool
-	MaxRedemptions         int // Zero is unlimited for token:raw.
-	RemainingRedemptions   *int
-	OutsideAgentPrefix     bool
-	DefaultBranch          bool
-	DefaultBranchName      string
-	BranchOwner            string
-	AllowDelete            bool
-	AllowUpdate            bool
-	DefaultBranchUnchecked bool
+	CloudflareResource   string
+	RepoFullName         string
+	RepoID               int64
+	Pair                 grants.Pair
+	AccessDuration       time.Duration
+	Lifetime             string
+	Refresh              bool
+	AWSIPLocked          bool
+	AWSSourceIPs         []string
+	AWSSourceIP          string
+	Scope                []grants.Pair
+	Extension            bool
+	RawDeliverable       bool
+	MaxRedemptions       int // Zero is unlimited for token:raw.
+	RemainingRedemptions *int
+	OutsideAgentPrefix   bool
+	DefaultBranch        DefaultBranchEvidence
+	DefaultBranchName    string
+	BranchOwner          string
+	AllowDelete          bool
+	AllowUpdate          bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

@@ -158,13 +158,13 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 	for i, ps := range specs {
 		key := repoSlug(ps.pair)
 		binding := pr.repoBindings[key]
-		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, defaultBranches[key])
+		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, defaultBranches[key], true)
 		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension)
 		if coverage[i].remainingRedemptions != nil {
 			fmt.Fprintf(digest, " remaining:%d", *coverage[i].remainingRedemptions)
 		}
-		if flags.outsideAgentPrefix || flags.defaultBranch || flags.branchOwner != "" || flags.allowDelete || flags.allowUpdate {
-			fmt.Fprintf(digest, " %t %t %q %q %t %t", flags.outsideAgentPrefix, flags.defaultBranch, flags.defaultBranchName, flags.branchOwner, flags.allowDelete, flags.allowUpdate)
+		if flags.outsideAgentPrefix || flags.defaultBranch != DefaultBranchNone || flags.branchOwner != "" || flags.allowDelete || flags.allowUpdate {
+			fmt.Fprintf(digest, " %t %s %q %q %t %t", flags.outsideAgentPrefix, flags.defaultBranch, flags.defaultBranchName, flags.branchOwner, flags.allowDelete, flags.allowUpdate)
 		}
 		for _, scope := range ps.scope {
 			fmt.Fprintf(digest, " %q", scope.Target.String())
@@ -237,7 +237,7 @@ func (c *memoryCore) reviewCoverageLocked(pr *pendingRequest, specs []pairWithSp
 func defaultBranchBindingsForSpecs(bindings map[string]repoBinding, specs []pairWithSpec) map[string]repoBinding {
 	var needed map[string]repoBinding
 	for _, ps := range specs {
-		if !computeGitHubWriteFlags(ps.pair, ps.agentName, "").outsideAgentPrefix {
+		if !computeGitHubWriteFlags(ps.pair, ps.agentName, "", false).outsideAgentPrefix {
 			continue
 		}
 		key := repoSlug(ps.pair)
@@ -284,7 +284,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
 	resolver := c.repoResolver
 
-	var defaultBranches map[string]defaultBranchResult
+	var defaultBranches map[string]string
 	if len(needed) > 0 && resolver != nil {
 		c.unlock()
 		defaultBranches = c.resolveDefaultBranches(ctx, needed, resolver)
@@ -351,36 +351,25 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		pairViews = append(pairViews, pv)
 	}
 
-	var defaultBranchNames map[string]string
-	if len(defaultBranches) > 0 {
-		defaultBranchNames = make(map[string]string, len(defaultBranches))
-		for key, res := range defaultBranches {
-			if !res.failed && res.branch != "" {
-				defaultBranchNames[key] = res.branch
-			}
-		}
-	}
 	for i := range pairViews {
 		key := repoSlug(pairViews[i].Pair)
 		b := pr.repoBindings[key]
 		if b.id > 0 || b.slug != "" {
 			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
 		}
-		res := defaultBranches[key]
-		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, res.branch)
+		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, defaultBranches[key], true)
 		pairViews[i].OutsideAgentPrefix = flags.outsideAgentPrefix
 		pairViews[i].DefaultBranch = flags.defaultBranch
 		pairViews[i].DefaultBranchName = flags.defaultBranchName
 		pairViews[i].BranchOwner = flags.branchOwner
 		pairViews[i].AllowDelete = flags.allowDelete
 		pairViews[i].AllowUpdate = flags.allowUpdate
-		pairViews[i].DefaultBranchUnchecked = flags.outsideAgentPrefix && res.failed
 	}
 
 	return &ApprovePageView{
 		Identity:             identity,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranchNames),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,

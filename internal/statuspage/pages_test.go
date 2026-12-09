@@ -669,26 +669,34 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
 			approveWant,
-			[]string{`Default branch: couldn't check`},
+			[]string{`Default branch: couldn't check`, `Not the default branch`},
 			sessionsWant,
-			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`},
+			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`, `Not the default branch`},
 		)
 	})
-	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
-		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
-		absent := []string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`}
+	t.Run("non-default non-agent branch shows confirmed non-default note on approval only", func(t *testing.T) {
+		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Not the default branch`}
+		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			want, absent, want, absent)
+			approveWant,
+			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`},
+			sessionsWant,
+			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`, `Not the default branch`},
+		)
 	})
-	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
-		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
-		absent := []string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`}
+	t.Run("repo ID without default branch shows unchecked note on approval only", func(t *testing.T) {
+		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Default branch: couldn't check`}
+		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			want, absent, want, absent)
+			approveWant,
+			[]string{`Default branch of this repository.`, `Default Branch`, `Not the default branch`},
+			sessionsWant,
+			[]string{`Default branch of this repository.`, `Default Branch`, `Default branch: couldn't check`, `Not the default branch`},
+		)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`}
-		absent := []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `Default branch: couldn't check`, `class="right-badge right-write"`}
+		absent := []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `Default branch: couldn't check`, `Not the default branch`, `class="right-badge right-write"`}
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
 			want, absent, want, absent)
 	})
@@ -703,7 +711,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		run(t, withoutDefault, func(string) string { return "acme/widgets" },
 			want, nil, want, nil)
 	})
-	t.Run("failed default branch lookup shows unchecked note on approval page", func(t *testing.T) {
+	t.Run("failed default branch lookup shows unchecked note and refuses stale digest on recovery", func(t *testing.T) {
 		var failLookup atomic.Bool
 		opt := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
 			if failLookup.Load() {
@@ -722,7 +730,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		identity := newUIIdentity(t, svc)
 		req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 			Identity: identity,
-			Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@main"}},
+			Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@release/v1"}},
 		})
 		if err != nil {
 			t.Fatalf("RequestAccess: %v", err)
@@ -731,9 +739,22 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
 		expectPage(t, page, http.StatusOK,
-			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Default branch: couldn't check`},
-			[]string{`Default branch of this repository.`, `Default Branch`},
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Default branch: couldn't check`},
+			[]string{`Default branch of this repository.`, `Default Branch`, `Not the default branch`},
 		)
+		form := statusform.Approval(t, page.Body.String())
+
+		// GitHub recovers and confirms release/v1 is not the default branch.
+		// Posting the old unchecked digest must be refused with terms changed.
+		failLookup.Store(false)
+		post := request(http.MethodPost, "/approve/"+req.RequestID+"/continue", form)
+		expectPage(t, post, http.StatusConflict,
+			[]string{approvalTermsChanged, `Not the default branch`},
+			[]string{`Default branch: couldn't check`},
+		)
+		if _, err := svc.AuthorizeSession(t.Context(), req.SessionID, req.Pairs[0]); err == nil {
+			t.Fatal("AuthorizeSession succeeded after stale unchecked digest POST")
+		}
 	})
 }
 
@@ -1182,7 +1203,7 @@ func TestReviewWriteAndBranchScopedPermissionsLayout(t *testing.T) {
 		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "rot256", Repo: "app", Tag: "v*", AllowUpdate: true}},
 	}
 	pairViews := []credservice.ApprovePairView{
-		{Pair: pairs[0], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true},
+		{Pair: pairs[0], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
 		{Pair: pairs[1], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
 		{Pair: pairs[2], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
 	}
@@ -1479,7 +1500,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: "main"}},
 				RepoFullName: "rot256/gateway", RepoID: 101,
 				AccessDuration:     30 * time.Minute,
-				OutsideAgentPrefix: true, DefaultBranch: true,
+				OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 			}},
 		},
 		{
@@ -1625,7 +1646,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-a-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
 				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{
-					{Pair: grants.Pair{Permission: "github:contents:write", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: true},
+					{Pair: grants.Pair{Permission: "github:contents:write", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
 				},
 			},
 		},
@@ -1781,7 +1802,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 					AccessDuration: 30 * time.Minute, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{{
 						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
-						AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true,
+						AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 					}},
 				},
 				{
@@ -1799,7 +1820,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 					AccessDuration: 15 * time.Minute, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{{
 						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
-						AccessDuration: 15 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true,
+						AccessDuration: 15 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 					}},
 				},
 				{

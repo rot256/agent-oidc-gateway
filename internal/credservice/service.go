@@ -1668,7 +1668,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				for _, pair := range g.pairs {
 					key := repoSlug(pair)
 					binding := g.repoBindings[key]
-					flags := computeGitHubWriteFlags(pair, s.principal.Name(), "")
+					flags := computeGitHubWriteFlags(pair, s.principal.Name(), "", false)
 					awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,

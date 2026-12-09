@@ -194,25 +194,24 @@ type rightBadge struct {
 }
 
 type permissionRow struct {
-	IconKind               string
-	EvidenceKind           string
-	CloudflareResource     string
-	HideVerifiedID         bool
-	UnsafeTipID            string
-	Action                 string
-	Target                 string
-	EscapedTarget          string
-	Dangerous              bool
-	DefaultBranch          bool
-	DefaultBranchPattern   bool
-	DefaultBranchName      string
-	DefaultBranchUnchecked bool
-	BranchOwner            string
-	AllowDelete            bool
-	AllowUpdate            bool
-	IsTag                  bool
-	CanApprovePR           bool
-	Unverified             bool
+	IconKind             string
+	EvidenceKind         string
+	CloudflareResource   string
+	HideVerifiedID       bool
+	UnsafeTipID          string
+	Action               string
+	Target               string
+	EscapedTarget        string
+	Dangerous            bool
+	DefaultBranch        credservice.DefaultBranchEvidence
+	DefaultBranchPattern bool
+	DefaultBranchName    string
+	BranchOwner          string
+	AllowDelete          bool
+	AllowUpdate          bool
+	IsTag                bool
+	CanApprovePR         bool
+	Unverified           bool
 	// Unavailable marks a grant the page cannot describe.
 	Unavailable          bool
 	RepoID               int64
@@ -241,22 +240,21 @@ type repoRightItem struct {
 }
 
 type repoSubtargetRow struct {
-	Target                 string
-	HasWrite               bool
-	Rights                 []rightBadge
-	EscapedTarget          string
-	Dangerous              bool
-	DefaultBranch          bool
-	DefaultBranchPattern   bool
-	DefaultBranchName      string
-	DefaultBranchUnchecked bool
-	BranchOwner            string
-	AllowDelete            bool
-	AllowUpdate            bool
-	IsTag                  bool
-	Extension              bool
-	Term                   grantTerm
-	Grant                  *grantAction
+	Target               string
+	HasWrite             bool
+	Rights               []rightBadge
+	EscapedTarget        string
+	Dangerous            bool
+	DefaultBranch        credservice.DefaultBranchEvidence
+	DefaultBranchPattern bool
+	DefaultBranchName    string
+	BranchOwner          string
+	AllowDelete          bool
+	AllowUpdate          bool
+	IsTag                bool
+	Extension            bool
+	Term                 grantTerm
+	Grant                *grantAction
 }
 
 type repoPermissionGroup struct {
@@ -705,7 +703,7 @@ func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadg
 				existing.Rights = append(existing.Rights, badge)
 			}
 			existing.Dangerous = existing.Dangerous || row.Dangerous
-			existing.DefaultBranch = existing.DefaultBranch || row.DefaultBranch
+			existing.DefaultBranch = mergeDefaultBranchEvidence(existing.DefaultBranch, row.DefaultBranch)
 			existing.DefaultBranchPattern = existing.DefaultBranchPattern || row.DefaultBranchPattern
 			if existing.DefaultBranchName == "" {
 				existing.DefaultBranchName = row.DefaultBranchName
@@ -713,7 +711,6 @@ func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadg
 			if existing.BranchOwner == "" {
 				existing.BranchOwner = row.BranchOwner
 			}
-			existing.DefaultBranchUnchecked = existing.DefaultBranchUnchecked || row.DefaultBranchUnchecked
 			return list
 		}
 	}
@@ -722,23 +719,35 @@ func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadg
 		rights = []rightBadge{badge}
 	}
 	return append(list, repoSubtargetRow{
-		Target:                 target,
-		HasWrite:               isWrite,
-		Rights:                 rights,
-		EscapedTarget:          row.EscapedTarget,
-		Dangerous:              row.Dangerous,
-		DefaultBranch:          row.DefaultBranch,
-		DefaultBranchPattern:   row.DefaultBranchPattern,
-		DefaultBranchName:      row.DefaultBranchName,
-		DefaultBranchUnchecked: row.DefaultBranchUnchecked,
-		BranchOwner:            row.BranchOwner,
-		AllowDelete:            row.AllowDelete,
-		AllowUpdate:            row.AllowUpdate,
-		IsTag:                  row.IsTag,
-		Extension:              row.Extension,
-		Term:                   row.Term,
-		Grant:                  row.Grant,
+		Target:               target,
+		HasWrite:             isWrite,
+		Rights:               rights,
+		EscapedTarget:        row.EscapedTarget,
+		Dangerous:            row.Dangerous,
+		DefaultBranch:        row.DefaultBranch,
+		DefaultBranchPattern: row.DefaultBranchPattern,
+		DefaultBranchName:    row.DefaultBranchName,
+		BranchOwner:          row.BranchOwner,
+		AllowDelete:          row.AllowDelete,
+		AllowUpdate:          row.AllowUpdate,
+		IsTag:                row.IsTag,
+		Extension:            row.Extension,
+		Term:                 row.Term,
+		Grant:                row.Grant,
 	})
+}
+
+func mergeDefaultBranchEvidence(a, b credservice.DefaultBranchEvidence) credservice.DefaultBranchEvidence {
+	switch {
+	case a == credservice.DefaultBranchConfirmedDefault || b == credservice.DefaultBranchConfirmedDefault:
+		return credservice.DefaultBranchConfirmedDefault
+	case a == credservice.DefaultBranchUnchecked || b == credservice.DefaultBranchUnchecked:
+		return credservice.DefaultBranchUnchecked
+	case a == credservice.DefaultBranchConfirmedNotDefault || b == credservice.DefaultBranchConfirmedNotDefault:
+		return credservice.DefaultBranchConfirmedNotDefault
+	default:
+		return credservice.DefaultBranchNone
+	}
 }
 
 func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
@@ -747,14 +756,13 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 		row.Dangerous = true
 	}
 	row.DefaultBranch = pv.DefaultBranch
-	row.DefaultBranchPattern = pv.DefaultBranch && strings.Contains(pv.Pair.Target.Branch, "*")
+	row.DefaultBranchPattern = pv.DefaultBranch.IsDefault() && strings.Contains(pv.Pair.Target.Branch, "*")
 	row.DefaultBranchName = pv.DefaultBranchName
 	row.BranchOwner = pv.BranchOwner
 	row.AllowDelete = pv.AllowDelete
 	row.AllowUpdate = pv.AllowUpdate
 	row.IsTag = pv.Pair.Target.Kind == grants.TargetRepoTag
 	row.CanApprovePR = pv.Pair.Permission == githubpolicy.PermPullRequestsWrite
-	row.DefaultBranchUnchecked = pv.DefaultBranchUnchecked
 	row.IPRestricted = pv.AWSIPLocked
 	row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
 	row.ReportedIP = pv.AWSSourceIP
@@ -955,7 +963,7 @@ func agentRiskMarkers(inputs []permissionInput) []string {
 		if in.Row.Unavailable || in.Row.Unverified {
 			hasUnknown = true
 		}
-		if in.Row.DefaultBranch {
+		if in.Row.DefaultBranch.IsDefault() {
 			hasDefaultBranch = true
 		} else if in.Row.Dangerous {
 			hasDangerous = true

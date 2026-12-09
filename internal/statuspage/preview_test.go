@@ -83,7 +83,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ReviewPairs: []credservice.ApprovePairView{{
 				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "agent-oidc-gateway", Branch: "main"}},
 				RepoFullName: "rot256/agent-oidc-gateway", RepoID: 101,
-				AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true,
+				AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 			}},
 		},
 		{

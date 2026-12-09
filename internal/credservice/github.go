@@ -60,14 +60,18 @@ type repoBinding struct {
 
 type gitHubWriteFlags struct {
 	outsideAgentPrefix bool
-	defaultBranch      bool
+	defaultBranch      DefaultBranchEvidence
 	defaultBranchName  string
 	branchOwner        string
 	allowDelete        bool
 	allowUpdate        bool
 }
 
-func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string) gitHubWriteFlags {
+// computeGitHubWriteFlags derives the approval warnings for a contents:write
+// pair. lookedUp reports whether the caller looked up the repository's default
+// branch; defaultBranch is the name it returned (empty when the lookup failed
+// or GitHub omitted it). A bare "*" pattern always reaches the default branch.
+func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string, lookedUp bool) gitHubWriteFlags {
 	if pair.Permission != githubpolicy.PermContentsWrite {
 		return gitHubWriteFlags{}
 	}
@@ -75,38 +79,45 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string) 
 		allowDelete: pair.Target.AllowDelete,
 		allowUpdate: pair.Target.AllowUpdate,
 	}
-	if pair.Target.Kind == grants.TargetRepoBranch {
-		ownPattern := "agent/" + agentName + "/*"
-		insideOwn := agentName != "" && githubpolicy.PatternCovers(ownPattern, pair.Target.Branch)
-		if !insideOwn {
-			flags.outsideAgentPrefix = true
-			if owner, ok := githubpolicy.BranchOwnerFromPattern(pair.Target.Branch); ok && owner != agentName {
-				flags.branchOwner = owner
-			}
-		}
-		if pair.Target.Branch == "*" || (defaultBranch != "" && githubpolicy.MatchRefPattern(pair.Target.Branch, defaultBranch)) {
-			flags.defaultBranch = true
-			flags.defaultBranchName = defaultBranch
-		}
+	if pair.Target.Kind != grants.TargetRepoBranch {
+		return flags
+	}
+	ownPattern := "agent/" + agentName + "/*"
+	if agentName != "" && githubpolicy.PatternCovers(ownPattern, pair.Target.Branch) {
+		return flags
+	}
+	flags.outsideAgentPrefix = true
+	if owner, ok := githubpolicy.BranchOwnerFromPattern(pair.Target.Branch); ok && owner != agentName {
+		flags.branchOwner = owner
+	}
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	switch {
+	case pair.Target.Branch == "*":
+		flags.defaultBranch = DefaultBranchConfirmedDefault
+		flags.defaultBranchName = defaultBranch
+	case !lookedUp:
+		flags.defaultBranch = DefaultBranchNone
+	case defaultBranch == "":
+		flags.defaultBranch = DefaultBranchUnchecked
+	case githubpolicy.MatchRefPattern(pair.Target.Branch, defaultBranch):
+		flags.defaultBranch = DefaultBranchConfirmedDefault
+		flags.defaultBranchName = defaultBranch
+	default:
+		flags.defaultBranch = DefaultBranchConfirmedNotDefault
 	}
 	return flags
 }
 
 const defaultBranchLookupTimeout = 3 * time.Second
 
-type defaultBranchResult struct {
-	branch string
-	failed bool
-}
-
-func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) map[string]defaultBranchResult {
+func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) map[string]string {
 	if len(bindings) == 0 || resolver == nil {
 		return nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, defaultBranchLookupTimeout)
 	defer cancel()
 
-	results := make(map[string]defaultBranchResult, len(bindings))
+	results := make(map[string]string, len(bindings))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for key, b := range bindings {
@@ -117,14 +128,12 @@ func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[st
 		go func(key string, b repoBinding) {
 			defer wg.Done()
 			resolved, err := c.resolveRepo(lookupCtx, b.slug, resolver)
-			var res defaultBranchResult
-			if err != nil || (b.id > 0 && resolved.ID != b.id) {
-				res.failed = true
-			} else {
-				res.branch = resolved.DefaultBranch
+			branch := strings.TrimSpace(resolved.DefaultBranch)
+			if err != nil || (b.id > 0 && resolved.ID != b.id) || branch == "" {
+				return
 			}
 			mu.Lock()
-			results[key] = res
+			results[key] = branch
 			mu.Unlock()
 		}(key, b)
 	}
@@ -181,11 +190,11 @@ func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[strin
 		if err != nil || resolved.ID != b.id {
 			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
 		}
-		if resolved.DefaultBranch != "" {
+		if branch := strings.TrimSpace(resolved.DefaultBranch); branch != "" {
 			if defaults == nil {
 				defaults = make(map[string]string)
 			}
-			defaults[key] = resolved.DefaultBranch
+			defaults[key] = branch
 		}
 	}
 	return defaults, nil

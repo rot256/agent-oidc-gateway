@@ -259,9 +259,9 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		}
 		switch i {
 		case 2:
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true false \"\" \"\" false false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true unchecked \"\" \"\" false false\n", slug, id)
 		case 3:
-			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true true \"\" \"\" false false\n", slug, id)
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true default \"\" \"\" false false\n", slug, id)
 		default:
 			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
 		}
