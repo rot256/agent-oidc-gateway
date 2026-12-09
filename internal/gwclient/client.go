@@ -496,7 +496,7 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
 	switch {
 	case rem <= 0:
 		msg := fmt.Sprintf(
-			"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"",
+			"gw: warning: enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"",
 			exp.UTC().Format(time.RFC3339),
 		)
 		fmt.Fprintln(w, SanitizeDisplayText(msg))
@@ -515,85 +515,6 @@ func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
 	}
 }
 
-// UpdateEnrollmentExpiresAt persists an updated advisory enrollment_expires_at
-// timestamp from an authenticated gateway response (such as capabilities),
-// serialized under the workspace lock and never overwriting a replaced
-// generation.
-func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
-	return s.UpdateEnrollmentExpiresAtContext(context.Background(), newExp)
-}
-
-// UpdateEnrollmentExpiresAtContext persists an updated advisory
-// enrollment_expires_at timestamp under the workspace lock, aborting if ctx is
-// canceled while waiting for the lock. When the on-disk active generation
-// already records newExp (or has been replaced), it returns under a shared
-// read lock without acquiring an exclusive lock.
-func (s *GatewaySession) UpdateEnrollmentExpiresAtContext(ctx context.Context, newExp time.Time) error {
-	gen := s.generation()
-	if s == nil || s.Workspace == nil || gen == nil {
-		return errors.New("session is not initialized")
-	}
-	newExp = newExp.UTC()
-	if newExp.IsZero() {
-		return errors.New("enrollment_expires_at is zero")
-	}
-
-	shLock, err := s.Workspace.LockSharedContext(ctx)
-	if err != nil {
-		return err
-	}
-	curID, curErr := s.Workspace.CurrentGenerationID()
-	unchanged := false
-	if curErr == nil && curID == gen.ID {
-		if fresh, lErr := s.Workspace.loadGenerationFilesLocked(curID); lErr == nil && fresh.EnrollmentExpiresAt.Equal(newExp) {
-			unchanged = true
-		}
-	}
-	_ = shLock.Unlock()
-	if curErr != nil {
-		return curErr
-	}
-	if curID != gen.ID || unchanged {
-		return nil
-	}
-
-	lock, err := s.Workspace.LockExclusiveContext(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-
-	curID, err = s.Workspace.CurrentGenerationID()
-	if err != nil {
-		return err
-	}
-	if curID != gen.ID {
-		return nil // never overwrite a replaced generation
-	}
-	return s.updateEnrollmentExpiresAtLocked(curID, newExp)
-}
-
-func (s *GatewaySession) updateEnrollmentExpiresAtLocked(curID string, newExp time.Time) error {
-	fresh, err := s.Workspace.loadGenerationFilesLocked(curID)
-	if err != nil {
-		return err
-	}
-	if fresh.EnrollmentExpiresAt.Equal(newExp) {
-		return nil
-	}
-	rec := fresh.Record
-	rec.EnrollmentExpiresAt = newExp.Format(time.RFC3339Nano)
-	rec.UpdatedAt = s.now().Format(time.RFC3339Nano)
-	updated, err := s.Workspace.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, rec)
-	if err != nil {
-		return err
-	}
-	s.genMu.Lock()
-	s.Generation = updated
-	s.genMu.Unlock()
-	return nil
-}
-
 func (s *GatewaySession) now() time.Time {
 	if s != nil && s.nowFn != nil {
 		return s.nowFn().UTC()
@@ -602,19 +523,15 @@ func (s *GatewaySession) now() time.Time {
 }
 
 // NeedsRenewal reports whether gen should request a daily renewal at now:
-// after 24h since issuance, or sooner if an unexpired leaf has <=24h left,
-// and ONLY if its NotAfter can extend given the recorded enrollment_expires_at
-// ceiling at certificate whole-second precision.
+// after 24h since issuance, or sooner if an unexpired leaf has <=24h left.
+// The gateway itself decides whether the leaf can be extended against its
+// enrollment deadline.
 func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	if gen == nil {
 		return false
 	}
 	now = now.UTC()
 	if now.Before(gen.NotBefore) || !now.Before(gen.NotAfter) {
-		return false
-	}
-	ceiling := agentpki.FloorWholeSecond(gen.EnrollmentExpiresAt)
-	if !ceiling.After(gen.NotAfter) {
 		return false
 	}
 	// Server sets NotBefore = FloorWholeSecond(issuedAt - 1m).
@@ -737,7 +654,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 
-	rec, err := verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, slug, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
+	rec, enrollmentExpiresAt, err := verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, slug, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -764,7 +681,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		PrincipalID:         loaded.Record.PrincipalID,
 		NotBefore:           loaded.NotBefore,
 		NotAfter:            loaded.NotAfter,
-		EnrollmentExpiresAt: loaded.EnrollmentExpiresAt,
+		EnrollmentExpiresAt: enrollmentExpiresAt,
 		Replaced:            replaced,
 	}, nil
 }
@@ -820,14 +737,6 @@ func checkReplacementEligibleLocked(
 			capsResp.Name != existing.Record.Name ||
 			capsResp.Client != existing.Record.Client {
 			return "", errors.New("active enrollment probe returned mismatched identity; keeping current workspace state")
-		}
-		if !capsResp.EnrollmentExpiresAt.IsZero() && !capsResp.EnrollmentExpiresAt.UTC().Equal(existing.EnrollmentExpiresAt) {
-			rec := existing.Record
-			rec.EnrollmentExpiresAt = capsResp.EnrollmentExpiresAt.UTC().Format(time.RFC3339Nano)
-			rec.UpdatedAt = nowFn().UTC().Format(time.RFC3339Nano)
-			if _, err := ws.updateGenerationRecordLocked(existing.ID, existing.PrivateKey, rec); err != nil {
-				return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
-			}
 		}
 		return "", safeSentinel(ErrActiveEnrollment, fmt.Sprintf(" (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir))
 	}
@@ -1033,8 +942,9 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 
 	renewed := false
 	renewPosted := false
+	var enrollmentExpiresAt time.Time
 	if NeedsRenewal(gen, now) {
-		updatedGen, newClient, didRenew, didPost, fatalErr, advisoryErr := performRenewal(ctx, ws, gen, endpoint, httpClient, nowFn)
+		updatedGen, newClient, renewExp, didRenew, didPost, fatalErr, advisoryErr := performRenewal(ctx, ws, gen, endpoint, httpClient, nowFn)
 		if fatalErr != nil {
 			httpClient.CloseIdleConnections()
 			if newClient != nil && newClient != httpClient {
@@ -1044,6 +954,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		}
 		gen = updatedGen
 		httpClient = newClient
+		enrollmentExpiresAt = renewExp
 		renewed = didRenew
 		renewPosted = didPost
 		if advisoryErr != nil {
@@ -1061,10 +972,16 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		}
 	}
 
-	// Emit <=3d enrollment age warning ONLY on gw's own control verbs.
+	// Emit <=3d enrollment age warning ONLY on gw's own control verbs, using
+	// the live deadline from renewal or capabilities rather than a cached copy.
 	warnedExpiry := false
 	if opts.Mode == CallModeControl && opts.Warnings != nil {
-		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC())
+		if enrollmentExpiresAt.IsZero() {
+			if caps, err := getCapabilities(ctx, httpClient, endpoint.Origin.Canonical); err == nil {
+				enrollmentExpiresAt = caps.EnrollmentExpiresAt
+			}
+		}
+		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, enrollmentExpiresAt, nowFn().UTC())
 	}
 
 	success = true
@@ -1095,31 +1012,31 @@ func performRenewal(
 	endpoint EndpointConfig,
 	curClient *http.Client,
 	nowFn func() time.Time,
-) (outGen *LoadedGeneration, outClient *http.Client, didRenew bool, didPost bool, fatalErr error, advisoryErr error) {
+) (outGen *LoadedGeneration, outClient *http.Client, enrollmentExpiresAt time.Time, didRenew bool, didPost bool, fatalErr error, advisoryErr error) {
 	lock, err := ws.LockExclusiveContext(ctx)
 	if err != nil {
-		return gen, curClient, false, false, err, nil
+		return gen, curClient, time.Time{}, false, false, err, nil
 	}
 	defer lock.Unlock()
 
 	// Reread the current generation under the workspace lock before renewing.
 	fresh, err := ws.loadCurrentGenerationLocked()
 	if err != nil {
-		return gen, curClient, false, false, err, nil
+		return gen, curClient, time.Time{}, false, false, err, nil
 	}
 	if fresh.ID != gen.ID {
-		return gen, curClient, false, false, withHint(fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired)), nil
+		return gen, curClient, time.Time{}, false, false, withHint(fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired)), nil
 	}
 	if fresh.Record.Origin != endpoint.Origin.Canonical {
-		return gen, curClient, false, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
+		return gen, curClient, time.Time{}, false, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
 	}
 
 	now := nowFn().UTC()
 	if !now.Before(fresh.NotAfter) {
-		return gen, curClient, false, false, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
+		return gen, curClient, time.Time{}, false, false, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
 	}
 	if now.Before(fresh.NotBefore) {
-		return gen, curClient, false, false, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", fresh.NotBefore.Format(time.RFC3339))), nil
+		return gen, curClient, time.Time{}, false, false, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", fresh.NotBefore.Format(time.RFC3339))), nil
 	}
 
 	// Same generation, leaf refreshed concurrently by another invocation: adopt
@@ -1134,38 +1051,42 @@ func performRenewal(
 			},
 		)
 		if err != nil {
-			return gen, curClient, false, false, err, nil
+			return gen, curClient, time.Time{}, false, false, err, nil
 		}
 		curClient.CloseIdleConnections()
 		gen = fresh
 		curClient = newClient
 		if !NeedsRenewal(fresh, now) {
-			return fresh, curClient, false, false, nil, nil
+			return fresh, curClient, time.Time{}, false, false, nil, nil
 		}
 	} else if !NeedsRenewal(fresh, now) {
-		return fresh, curClient, false, false, nil, nil
+		return fresh, curClient, time.Time{}, false, false, nil, nil
 	}
 
 	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
 	if err != nil {
 		if isFatalIdentityError(err) || isUpgradeRequired(err) {
-			return gen, curClient, false, true, err, nil
+			return gen, curClient, time.Time{}, false, true, err, nil
 		}
-		return fresh, curClient, false, true, nil, err
+		return fresh, curClient, time.Time{}, false, true, nil, err
 	}
 
-	updatedRec, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
+	updatedRec, renewExp, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
 	if err != nil {
-		return fresh, curClient, false, true, nil, err
+		return fresh, curClient, time.Time{}, false, true, nil, err
+	}
+
+	if !resp.Renewed && resp.IssuerCert == fresh.Record.IssuerCertPEM {
+		return fresh, curClient, renewExp, false, true, nil, nil
 	}
 
 	updatedGen, err := ws.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, updatedRec)
 	if err != nil {
-		return gen, curClient, false, true, err, nil
+		return gen, curClient, renewExp, false, true, err, nil
 	}
 
 	if !resp.Renewed {
-		return updatedGen, curClient, false, true, nil, nil
+		return updatedGen, curClient, renewExp, false, true, nil, nil
 	}
 
 	// Switch to a fresh client transport using the newly installed leaf and
@@ -1179,10 +1100,10 @@ func performRenewal(
 		},
 	)
 	if err != nil {
-		return updatedGen, curClient, true, true, err, nil
+		return updatedGen, curClient, renewExp, true, true, err, nil
 	}
 	curClient.CloseIdleConnections()
-	return updatedGen, freshClient, true, true, nil, nil
+	return updatedGen, freshClient, renewExp, true, true, nil, nil
 }
 
 func isUpgradeRequired(err error) bool {
@@ -1232,35 +1153,35 @@ func verifyAndBuildEnrollRecord(
 	expectedOrigin, requestedSlug, expectedIssuerSPKI string,
 	pubKey *mldsa.PublicKey,
 	now time.Time,
-) (GenerationRecord, error) {
+) (GenerationRecord, time.Time, error) {
 	if resp.Origin != expectedOrigin {
-		return GenerationRecord{}, errors.New("gateway returned mismatched origin")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned mismatched origin")
 	}
 	if expectedIssuerSPKI != "" && !agentpki.EqualSPKIDigest(resp.IssuerSPKI, expectedIssuerSPKI) {
-		return GenerationRecord{}, errors.New("gateway returned unexpected issuer SPKI")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned unexpected issuer SPKI")
 	}
 	nonce, err := agentpki.ParseNonceHex(resp.Nonce)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway returned invalid nonce")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned invalid nonce")
 	}
 	enrolledAt, err := time.Parse(time.RFC3339Nano, resp.EnrolledAt)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway returned invalid enrolled_at")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned invalid enrolled_at")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway returned invalid not_before")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned invalid not_before")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway returned invalid not_after")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned invalid not_after")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway returned invalid enrollment_expires_at")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned invalid enrollment_expires_at")
 	}
 	if !now.Before(enrollmentExpiresAt) {
-		return GenerationRecord{}, errors.New("gateway returned already-expired enrollment_expires_at")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway returned already-expired enrollment_expires_at")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1280,73 +1201,71 @@ func verifyAndBuildEnrollRecord(
 		now,
 	)
 	if err != nil {
-		return GenerationRecord{}, fmt.Errorf("verify enrolled certificate: %w", err)
+		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify enrolled certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, errors.New("gateway response validity timestamps do not match signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway response validity timestamps do not match signed certificate")
 	}
 
 	return GenerationRecord{
-		Version:             recordSchemaVersion,
-		Origin:              resp.Origin,
-		Name:                principal.Name(),
-		Client:              principal.Client(),
-		PrincipalID:         principal.ID(),
-		Nonce:               resp.Nonce,
-		IssuerSPKI:          principal.IssuerSPKIDigest(),
-		LeafSPKI:            principal.LeafSPKIDigest(),
-		EnrolledAt:          enrolledAt.UTC().Format(time.RFC3339Nano),
-		NotBefore:           principal.NotBefore().Format(time.RFC3339Nano),
-		NotAfter:            principal.NotAfter().Format(time.RFC3339Nano),
-		EnrollmentExpiresAt: enrollmentExpiresAt.UTC().Format(time.RFC3339Nano),
-		CertificatePEM:      resp.Certificate,
-		IssuerCertPEM:       resp.IssuerCert,
-		UpdatedAt:           now.UTC().Format(time.RFC3339Nano),
-	}, nil
+		Version:        recordSchemaVersion,
+		Origin:         resp.Origin,
+		Name:           principal.Name(),
+		Client:         principal.Client(),
+		PrincipalID:    principal.ID(),
+		Nonce:          resp.Nonce,
+		IssuerSPKI:     principal.IssuerSPKIDigest(),
+		LeafSPKI:       principal.LeafSPKIDigest(),
+		EnrolledAt:     enrolledAt.UTC().Format(time.RFC3339Nano),
+		NotBefore:      principal.NotBefore().Format(time.RFC3339Nano),
+		NotAfter:       principal.NotAfter().Format(time.RFC3339Nano),
+		CertificatePEM: resp.Certificate,
+		IssuerCertPEM:  resp.IssuerCert,
+		UpdatedAt:      now.UTC().Format(time.RFC3339Nano),
+	}, enrollmentExpiresAt.UTC(), nil
 }
 
 func verifyAndBuildRenewRecord(
 	resp enrollproto.RenewResponse,
 	existing *LoadedGeneration,
 	now time.Time,
-) (GenerationRecord, error) {
+) (GenerationRecord, time.Time, error) {
 	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
-		return GenerationRecord{}, errors.New("gateway renewal response does not match enrolled identity")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response does not match enrolled identity")
 	}
 	if !agentpki.EqualSPKIDigest(resp.IssuerSPKI, existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, errors.New("gateway renewal response changed issuer SPKI")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response changed issuer SPKI")
 	}
 	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(resp.IssuerCert))
 	if err != nil {
-		return GenerationRecord{}, fmt.Errorf("gateway renewal response issuer cert invalid: %w", err)
+		return GenerationRecord{}, time.Time{}, fmt.Errorf("gateway renewal response issuer cert invalid: %w", err)
 	}
 	if !agentpki.EqualSPKIDigest(agentpki.SPKIDigest(issuerCert.RawSubjectPublicKeyInfo), existing.Record.IssuerSPKI) {
-		return GenerationRecord{}, errors.New("gateway renewal response issuer cert SPKI mismatch")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response issuer cert SPKI mismatch")
 	}
 	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway renewal response enrollment_expires_at invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response enrollment_expires_at invalid")
 	}
 
 	rec := existing.Record
 	rec.IssuerCertPEM = resp.IssuerCert
-	rec.EnrollmentExpiresAt = enrollmentExpiresAt.UTC().Format(time.RFC3339Nano)
 	rec.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
 
 	if !resp.Renewed {
-		return rec, nil
+		return rec, enrollmentExpiresAt.UTC(), nil
 	}
 
 	if resp.Certificate == "" || resp.NotBefore == "" || resp.NotAfter == "" {
-		return GenerationRecord{}, errors.New("gateway renewal response missing renewed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response missing renewed certificate")
 	}
 	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway renewal response not_before invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response not_before invalid")
 	}
 	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
 	if err != nil {
-		return GenerationRecord{}, errors.New("gateway renewal response not_after invalid")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal response not_after invalid")
 	}
 
 	claims := agentpki.IdentityClaims{
@@ -1367,14 +1286,14 @@ func verifyAndBuildRenewRecord(
 		now,
 	)
 	if err != nil {
-		return GenerationRecord{}, fmt.Errorf("verify renewed certificate: %w", err)
+		return GenerationRecord{}, time.Time{}, fmt.Errorf("verify renewed certificate: %w", err)
 	}
 	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
-		return GenerationRecord{}, errors.New("gateway renewal timestamps do not match signed certificate")
+		return GenerationRecord{}, time.Time{}, errors.New("gateway renewal timestamps do not match signed certificate")
 	}
 
 	rec.CertificatePEM = resp.Certificate
 	rec.NotBefore = principal.NotBefore().Format(time.RFC3339Nano)
 	rec.NotAfter = principal.NotAfter().Format(time.RFC3339Nano)
-	return rec, nil
+	return rec, enrollmentExpiresAt.UTC(), nil
 }

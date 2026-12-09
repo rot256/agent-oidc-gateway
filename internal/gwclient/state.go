@@ -378,43 +378,40 @@ func (w *Workspace) ensureFormatMarkerLocked() error {
 }
 
 // GenerationRecord is the single atomic JSON file storing one generation's
-// certificate, issuer certificate, identity metadata, origin, creation path,
-// and advisory enrollment_expires_at ceiling.
+// certificate, issuer certificate, identity metadata, origin, and creation path.
 type GenerationRecord struct {
-	Version             int    `json:"version"`
-	Generation          string `json:"generation"`
-	Origin              string `json:"origin"`
-	WorkspacePath       string `json:"workspace_path"`
-	Name                string `json:"name"`
-	Client              string `json:"client"`
-	PrincipalID         string `json:"principal_id"`
-	Nonce               string `json:"nonce"`
-	IssuerSPKI          string `json:"issuer_spki"`
-	LeafSPKI            string `json:"leaf_spki"`
-	EnrolledAt          string `json:"enrolled_at"`
-	NotBefore           string `json:"not_before"`
-	NotAfter            string `json:"not_after"`
-	EnrollmentExpiresAt string `json:"enrollment_expires_at"`
-	CertificatePEM      string `json:"certificate_pem"`
-	IssuerCertPEM       string `json:"issuer_cert_pem"`
-	UpdatedAt           string `json:"updated_at"`
+	Version        int    `json:"version"`
+	Generation     string `json:"generation"`
+	Origin         string `json:"origin"`
+	WorkspacePath  string `json:"workspace_path"`
+	Name           string `json:"name"`
+	Client         string `json:"client"`
+	PrincipalID    string `json:"principal_id"`
+	Nonce          string `json:"nonce"`
+	IssuerSPKI     string `json:"issuer_spki"`
+	LeafSPKI       string `json:"leaf_spki"`
+	EnrolledAt     string `json:"enrolled_at"`
+	NotBefore      string `json:"not_before"`
+	NotAfter       string `json:"not_after"`
+	CertificatePEM string `json:"certificate_pem"`
+	IssuerCertPEM  string `json:"issuer_cert_pem"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // LoadedGeneration holds the verified private key, certificates, TLS client
 // cert, and parsed timestamps for a workspace generation.
 type LoadedGeneration struct {
-	ID                  string
-	Dir                 string
-	Record              GenerationRecord
-	PrivateKey          *mldsa.PrivateKey
-	LeafCert            *x509.Certificate
-	IssuerCert          *x509.Certificate
-	ClientTLSCert       tls.Certificate
-	Nonce               [16]byte
-	EnrolledAt          time.Time
-	NotBefore           time.Time
-	NotAfter            time.Time
-	EnrollmentExpiresAt time.Time
+	ID            string
+	Dir           string
+	Record        GenerationRecord
+	PrivateKey    *mldsa.PrivateKey
+	LeafCert      *x509.Certificate
+	IssuerCert    *x509.Certificate
+	ClientTLSCert tls.Certificate
+	Nonce         [16]byte
+	EnrolledAt    time.Time
+	NotBefore     time.Time
+	NotAfter      time.Time
 }
 
 func validateGenerationID(id string) error {
@@ -593,10 +590,6 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 	if err != nil {
 		return nil, fmt.Errorf("generation record not_after invalid: %w", err)
 	}
-	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, rec.EnrollmentExpiresAt)
-	if err != nil {
-		return nil, fmt.Errorf("generation record enrollment_expires_at invalid: %w", err)
-	}
 
 	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(rec.IssuerCertPEM))
 	if err != nil {
@@ -659,11 +652,10 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 			PrivateKey:  privKey,
 			Leaf:        leafCert,
 		},
-		Nonce:               nonce,
-		EnrolledAt:          enrolledAt.UTC(),
-		NotBefore:           notBefore.UTC(),
-		NotAfter:            notAfter.UTC(),
-		EnrollmentExpiresAt: enrollmentExpiresAt.UTC(),
+		Nonce:      nonce,
+		EnrolledAt: enrolledAt.UTC(),
+		NotBefore:  notBefore.UTC(),
+		NotAfter:   notAfter.UTC(),
 	}, nil
 }
 

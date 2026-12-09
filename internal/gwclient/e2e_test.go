@@ -570,9 +570,7 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("expected <=3d enrollment warning directing re-enroll after expiry, got %q", warnBuf.String())
 	}
 
-	// Wrapper mode emits NO warning and does NOT re-call /gw/v1/renew once leaf
-	// NotAfter has reached enrollment_expires_at.
-	hitsBefore := gw.renewHits.Load()
+	// Wrapper mode emits NO warning even near the enrollment deadline.
 	warnBuf.Reset()
 	sWrap, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:      workDir,
@@ -587,9 +585,6 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	_ = sWrap.Close()
 	if warnBuf.Len() != 0 {
 		t.Fatalf("wrapper mode must never emit enrollment expiry warning, got %q", warnBuf.String())
-	}
-	if gw.renewHits.Load() != hitsBefore {
-		t.Fatalf("expected 0 extra renew calls at enrollment ceiling, got %d", gw.renewHits.Load()-hitsBefore)
 	}
 }
 
@@ -1191,19 +1186,10 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	if sess.Renewed {
 		t.Fatal("expected no-op renewal when lowered ceiling <= current NotAfter")
 	}
-	wantCeiling := baseNow.Add(4 * 24 * time.Hour)
-	if !sess.Generation.EnrollmentExpiresAt.Equal(wantCeiling) {
-		t.Fatalf("enrollment_expires_at = %s, want %s", sess.Generation.EnrollmentExpiresAt, wantCeiling)
-	}
 	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") {
 		t.Fatalf("expected <=3d warning after lowered max_identity_age, got %q", warnBuf.String())
 	}
-
-	// UpdateEnrollmentExpiresAt updates active generation and ignores replaced ones.
-	newExp := baseNow.Add(3 * 24 * time.Hour)
-	if err := sess.UpdateEnrollmentExpiresAt(newExp); err != nil {
-		t.Fatalf("UpdateEnrollmentExpiresAt: %v", err)
-	}
+	_ = sess.Close()
 
 	// gw init against a different origin (gwB) replaces cleanly and retires gen A.
 	gwB.Advance(25 * time.Hour)
@@ -1220,12 +1206,6 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 		t.Fatalf("unexpected replacement result: %+v", second)
 	}
 
-	// Calling UpdateEnrollmentExpiresAt on the old session must NOT overwrite gwB's generation.
-	if err := sess.UpdateEnrollmentExpiresAt(baseNow.Add(2 * 24 * time.Hour)); err != nil {
-		t.Fatalf("UpdateEnrollmentExpiresAt on superseded session: %v", err)
-	}
-	_ = sess.Close()
-
 	wsCheck, err := DiscoverExisting(context.Background(), workDir, gwB.envNoToken(gwDir))
 	if err != nil {
 		t.Fatal(err)
@@ -1236,11 +1216,11 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cur.ID != second.Generation || cur.Record.Origin != gwB.origin {
-		t.Fatalf("superseded UpdateEnrollmentExpiresAt corrupted active generation: %+v", cur.Record)
+		t.Fatalf("active generation mismatch: %+v", cur.Record)
 	}
 }
 
-func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
+func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
@@ -1257,8 +1237,7 @@ func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// Lower max_identity_age from 30d to 4d, advance +25h, and persist the 4d
-	// advisory ceiling via a genuine renewal no-op.
+	// Lower max_identity_age from 30d to 4d, advance +25h, and hit renewal no-op.
 	gw.reload(nil, nil, 7*24*time.Hour, 4*24*time.Hour)
 	gw.Advance(25 * time.Hour)
 	s1, err := OpenGatewaySession(context.Background(), SessionOptions{
@@ -1270,9 +1249,6 @@ func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenGatewaySession during lowered ceiling: %v", err)
 	}
-	if !s1.Generation.EnrollmentExpiresAt.Equal(baseNow.Add(4 * 24 * time.Hour)) {
-		t.Fatalf("expected persisted 4d ceiling, got %s", s1.Generation.EnrollmentExpiresAt)
-	}
 	_ = s1.Close()
 
 	// Restore 30d max_identity_age on the gateway, then advance past day 4
@@ -1280,7 +1256,8 @@ func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
 	gw.reload(nil, nil, 7*24*time.Hour, 30*24*time.Hour)
 	gw.Advance(4 * 24 * time.Hour) // now at baseNow + 5d 1h (< 7d leaf expiry)
 
-	// OpenGatewaySession MUST NOT reject locally based on stale cached 4d deadline.
+	// Without a cached enrollment_expires_at, OpenGatewaySession asks the gateway,
+	// renews cleanly, and emits no stale expiry warning.
 	var warnBuf bytes.Buffer
 	s2, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:      workDir,
@@ -1290,7 +1267,13 @@ func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
 		Warnings: &warnBuf,
 	})
 	if err != nil {
-		t.Fatalf("OpenGatewaySession rejected live identity on stale advisory deadline: %v", err)
+		t.Fatalf("OpenGatewaySession after restored max_identity_age: %v", err)
+	}
+	if !s2.Renewed {
+		t.Fatal("expected leaf renewal once gateway restored 30d max_identity_age")
+	}
+	if warnBuf.Len() != 0 {
+		t.Fatalf("unexpected warning after restored 30d max_identity_age: %q", warnBuf.String())
 	}
 	resp, err := s2.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
 	if err != nil {

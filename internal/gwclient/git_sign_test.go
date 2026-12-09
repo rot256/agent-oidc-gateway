@@ -549,13 +549,12 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
 
-	initRes, err := Init(context.Background(), InitOptions{
+	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "git-lock",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 
@@ -615,33 +614,20 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	if _, err := sess.GetCapabilities(preflightCtx); err != nil {
 		t.Fatalf("GetCapabilities blocked or failed under concurrent shared lock: %v", err)
 	}
-	if err := sess.UpdateEnrollmentExpiresAtContext(preflightCtx, initRes.EnrollmentExpiresAt); err != nil {
-		t.Fatalf("UpdateEnrollmentExpiresAtContext(unchanged) blocked under concurrent shared lock: %v", err)
-	}
 
-	// Change enrollment_expires_at on the gateway, release LOCK_SH, and verify
-	// GetCapabilities upgrades to LOCK_EX and persists the new deadline.
+	// Changing enrollment_expires_at on the gateway is reflected live without
+	// needing an exclusive workspace lock.
 	gw.mu.Lock()
 	gw.maxAge = 20 * 24 * time.Hour
 	gw.mu.Unlock()
 	wantNewExp := baseNow.Add(20 * 24 * time.Hour)
 
-	_ = shLock.Unlock()
-	locked = false
-
-	caps, err := sess.GetCapabilities(context.Background())
+	caps, err := sess.GetCapabilities(preflightCtx)
 	if err != nil {
-		t.Fatalf("GetCapabilities after maxAge change: %v", err)
+		t.Fatalf("GetCapabilities after maxAge change under shared lock: %v", err)
 	}
 	if !caps.EnrollmentExpiresAt.Equal(wantNewExp) {
 		t.Fatalf("caps.EnrollmentExpiresAt = %s, want %s", caps.EnrollmentExpiresAt, wantNewExp)
-	}
-	reloaded, err := readerWS.LoadCurrentGeneration()
-	if err != nil {
-		t.Fatalf("LoadCurrentGeneration: %v", err)
-	}
-	if !reloaded.EnrollmentExpiresAt.Equal(wantNewExp) {
-		t.Fatalf("persisted EnrollmentExpiresAt = %s, want %s", reloaded.EnrollmentExpiresAt, wantNewExp)
 	}
 }
 

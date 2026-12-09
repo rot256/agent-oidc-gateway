@@ -3,6 +3,7 @@ package gwclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -771,5 +772,54 @@ func TestPartialLayoutRejectsGitignore(t *testing.T) {
 				t.Fatalf("partial layout with a %s .gitignore: err = %v, want ErrPathRejected", name, err)
 			}
 		})
+	}
+}
+
+func TestRecordDropsAndIgnoresLegacyEnrollmentExpiresAt(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	res, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "upgrade-check",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	recPath := filepath.Join(gwDir, gensDirName, res.Generation, recordFilename)
+	raw, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "enrollment_expires_at") {
+		t.Fatalf("newly written record.json must not contain enrollment_expires_at: %s", raw)
+	}
+
+	// Inject a legacy enrollment_expires_at field as written by older gw versions
+	// and verify LoadCurrentGeneration ignores it cleanly.
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj["enrollment_expires_at"] = baseNow.Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	legacyRaw, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recPath, append(legacyRaw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if _, err := ws.LoadCurrentGeneration(); err != nil {
+		t.Fatalf("LoadCurrentGeneration rejected legacy record.json with enrollment_expires_at: %v", err)
 	}
 }

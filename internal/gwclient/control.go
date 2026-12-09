@@ -292,9 +292,8 @@ func getCapabilities(ctx context.Context, client *http.Client, origin string) (C
 }
 
 // GetCapabilities fetches GET /gw/v1/capabilities over the session's pinned
-// mTLS connection, updates the stored advisory enrollment_expires_at deadline,
-// and emits a <=3-day expiry warning in CallModeControl if newly brought within
-// the warning window.
+// mTLS connection and emits a <=3-day expiry warning in CallModeControl if
+// within the warning window.
 func (s *GatewaySession) GetCapabilities(ctx context.Context) (CapabilitiesResponse, error) {
 	if err := s.requireInitialized(); err != nil {
 		return CapabilitiesResponse{}, err
@@ -304,7 +303,6 @@ func (s *GatewaySession) GetCapabilities(ctx context.Context) (CapabilitiesRespo
 		return CapabilitiesResponse{}, err
 	}
 	if !caps.EnrollmentExpiresAt.IsZero() {
-		_ = s.UpdateEnrollmentExpiresAtContext(ctx, caps.EnrollmentExpiresAt)
 		s.maybeEmitExpiryWarning(caps.EnrollmentExpiresAt)
 	}
 	return caps, nil
