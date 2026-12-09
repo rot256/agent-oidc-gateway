@@ -503,11 +503,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	budget := newResponseBudget(h.bufferedResponseLimit())
 	client := &handlerUpstreamClient{
 		h:            h,
 		tr:           tr,
 		baseURL:      baseURL,
 		projectToken: authRes.TokenValue.Reveal(),
+		budget:       budget,
 		onZonesPage: func(items []map[string]any) {
 			names := make([]string, 0, len(items))
 			for _, item := range items {
@@ -615,6 +617,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if evidence != nil {
 			live := liveAuthPairs(authRes)
 			used = evidence.authorizedPairs(upstreamCtx, live, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody, len(live) != len(authRes.Pairs))
+			evidence = nil
 		}
 		var end time.Time
 		selected, end, confirmed = authRes.ConfirmUse(upstreamCtx, used)
@@ -707,8 +710,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		pairs, clientID, sessionID, grantID := confirmedPairs, authRes.Client, authRes.SessionID, authRes.GrantID
+		postClient := &handlerUpstreamClient{
+			h:            h,
+			tr:           tr,
+			baseURL:      baseURL,
+			projectToken: authRes.TokenValue.Reveal(),
+			budget:       newResponseBudget(h.bufferedResponseLimit()),
+		}
 		defer func() {
-			h.verifyAfterDispatch(r.Context(), client, pairs, clientID, sessionID, grantID, project, matched, forwardBody)
+			h.verifyAfterDispatch(r.Context(), postClient, pairs, clientID, sessionID, grantID, project, matched, forwardBody)
 		}()
 	}
 
@@ -745,7 +755,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the response body.
 	if projectZoneRead {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-		h.serveProjectedZoneResponse(w, resp, resp.Body, matched, authRes, project, ended, beginDisclosure)
+		h.serveProjectedZoneResponse(w, resp, resp.Body, budget, matched, authRes, project, ended, beginDisclosure)
 		return
 	}
 
@@ -888,6 +898,42 @@ func isZoneRoute(rt Route) bool {
 	return rt.API == APICloud && (rt.Template == "/zones" || strings.HasPrefix(rt.Template, "/zones/"))
 }
 
+// responseBudget enforces a single shared cap across all buffered upstream
+// responses for one request (pre-flight policy lookups and record-scoped zone
+// projection).
+type responseBudget struct {
+	mu        sync.Mutex
+	remaining int64
+	limit     int64
+}
+
+func newResponseBudget(limit int64) *responseBudget {
+	return &responseBudget{remaining: limit, limit: limit}
+}
+
+func (b *responseBudget) read(r io.Reader) ([]byte, error) {
+	b.mu.Lock()
+	rem := b.remaining
+	b.mu.Unlock()
+
+	data, err := readLimitedBody(r, rem)
+	if err != nil {
+		if errors.Is(err, ErrResponseBodyTooLarge) {
+			return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
+		}
+		return nil, err
+	}
+
+	b.mu.Lock()
+	if int64(len(data)) > b.remaining {
+		b.mu.Unlock()
+		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, b.limit)
+	}
+	b.remaining -= int64(len(data))
+	b.mu.Unlock()
+	return data, nil
+}
+
 func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
@@ -903,12 +949,13 @@ func (h *Handler) serveProjectedZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
 	body io.Reader,
+	budget *responseBudget,
 	matched *MatchedRoute,
 	authRes *hetznerpolicy.HetznerAuthResult,
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
-	rawResp, readErr := readLimitedBody(body, h.bufferedResponseLimit())
+	rawResp, readErr := budget.read(body)
 	if ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -960,11 +1007,12 @@ type handlerUpstreamClient struct {
 	tr           *http.Transport
 	baseURL      string
 	projectToken string
+	budget       *responseBudget
 	onZonesPage  func([]map[string]any)
 }
 
 func (c *handlerUpstreamClient) GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error) {
-	return c.h.fetchResource(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, id, wrapperKey)
+	return c.h.fetchResource(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, id, wrapperKey, c.budget)
 }
 
 func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPath, listKey string, query url.Values) ([]map[string]any, error) {
@@ -972,7 +1020,7 @@ func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPat
 	if collectionPath == "/zones" && c.onZonesPage != nil {
 		onPage = c.onZonesPage
 	}
-	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query, onPage)
+	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query, c.budget, onPage)
 }
 
 func copyAllowedRequestHeaders(dst, src http.Header, allowRange bool) {
@@ -995,13 +1043,13 @@ func (h *Handler) listResources(
 	tr *http.Transport,
 	baseURL, projectToken, collectionPath, listKey string,
 	query url.Values,
+	budget *responseBudget,
 	onPage func([]map[string]any),
 ) ([]map[string]any, error) {
 	const perPage = 50
 	var all []map[string]any
 	page := 1
 	visitedPages := make(map[int]struct{})
-	remaining := h.bufferedResponseLimit()
 
 	for {
 		if _, seen := visitedPages[page]; seen {
@@ -1049,7 +1097,7 @@ func (h *Handler) listResources(
 			cancel()
 			return nil, errUpstreamFailed
 		}
-		body, readErr := readLimitedBody(resp.Body, remaining)
+		body, readErr := budget.read(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
 
@@ -1062,7 +1110,6 @@ func (h *Handler) listResources(
 			}
 			return nil, errUpstreamFailed
 		}
-		remaining -= int64(len(body))
 
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
@@ -1164,6 +1211,7 @@ func (h *Handler) fetchResource(
 	ctx context.Context,
 	tr *http.Transport,
 	baseURL, projectToken, collectionPath, id, wrapperKey string,
+	budget *responseBudget,
 ) (map[string]any, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, defaultPreflightWait)
 	defer cancel()
@@ -1201,7 +1249,7 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed
 	}
-	body, err := readLimitedBody(resp.Body, h.bufferedResponseLimit())
+	body, err := budget.read(resp.Body)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

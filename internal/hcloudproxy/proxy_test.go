@@ -908,7 +908,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		h.proxy.maxBufferedRespBytes = int64(len(baseJSON))
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("exact-at-cap projected zone = %d (%q), want 200", rec.Code, rec.Body.String())
 		}
@@ -926,7 +926,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(over), matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(over), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("cap+1 projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
 		}
@@ -954,7 +954,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		cr := &countingBodyReader{r: strings.NewReader(huge)}
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, cr, matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, cr, newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("huge projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
 		}
@@ -1067,8 +1067,9 @@ func TestPolicyLookupResponseByteCap(t *testing.T) {
 	})
 
 	t.Run("collection_lookup_single_and_multipage_cap_enforced", func(t *testing.T) {
+		const imageResp = `{"image":{"id":1,"type":"system"}}`
 		singlePage := `{"ssh_keys":[{"id":40,"name":"dev-key","labels":{"env":"dev"}}],"meta":{"pagination":{"page":1,"next_page":null,"last_page":1}}}`
-		limit := int64(len(singlePage))
+		limit := int64(len(imageResp) + len(singlePage))
 		h.proxy.maxBufferedRespBytes = limit
 
 		createBody := `{"name":"new-srv","server_type":"cx22","image":1,"ssh_keys":["dev-key"],"labels":{"env":"dev"}}`
@@ -1105,7 +1106,7 @@ func TestPolicyLookupResponseByteCap(t *testing.T) {
 		// Cumulative multi-page total exceeding cap also fails with 502.
 		page1 := `{"ssh_keys":[{"id":40,"name":"dev-key","labels":{"env":"dev"}}],"meta":{"pagination":{"page":1,"next_page":2,"last_page":2}}}`
 		page2 := `{"ssh_keys":[{"id":41,"name":"dev-key-2","labels":{"env":"dev"}}],"meta":{"pagination":{"page":2,"next_page":null,"last_page":2}}}`
-		h.proxy.maxBufferedRespBytes = int64(len(page1) + len(page2) - 1)
+		h.proxy.maxBufferedRespBytes = int64(len(imageResp) + len(page1) + len(page2) - 1)
 		mu.Lock()
 		listPages = map[string]string{"1": page1, "2": page2}
 		mu.Unlock()
@@ -1119,6 +1120,106 @@ func TestPolicyLookupResponseByteCap(t *testing.T) {
 		}
 		if mutationCalled.Load() != 0 {
 			t.Fatalf("multi-page over-cap collection lookup still dispatched mutation (%d)", mutationCalled.Load())
+		}
+	})
+}
+
+// TestSharedRequestEvidenceBudget verifies that one per-request budget is
+// shared across all pre-flight lookups and any record-scoped zone projection so
+// multiple lookups that individually fit under the cap cannot together exceed it.
+func TestSharedRequestEvidenceBudget(t *testing.T) {
+	pad := strings.Repeat(" ", 400)
+	imageBody := `{"image":{"id":1,"type":"system"}}` + pad
+	sshKeysBody := `{"ssh_keys":[{"id":40,"name":"dev-key-1","labels":{"env":"dev"}}],"meta":{"pagination":{"page":1,"next_page":null,"last_page":1}}}` + pad
+	zoneBody := `{"zone":{"id":200,"name":"example.com","mode":"primary","status":"ok","ttl":3600,"labels":{"env":"dev"},"primary_nameservers":[]}}` + pad
+
+	var mutationCalled atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/1":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, imageBody)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/ssh_keys":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, sshKeysBody)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/servers":
+			mutationCalled.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"server":{"id":11,"name":"created","labels":{"env":"dev"}}}`)
+		case r.Method == http.MethodGet && (r.URL.Path == "/v1/zones/example.com" || r.URL.Path == "/v1/zones/200"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, zoneBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"not found"}}`)
+		}
+	}))
+	defer upstream.Close()
+	upstreamCA := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: upstream.Certificate().Raw,
+	}))
+
+	h := newTestHarness(t)
+	h.proxy.CloseIdleConnections()
+	h.proxy = NewHandler(
+		h.auth,
+		h.proxy.log,
+		WithCloudBaseURL(upstream.URL+"/v1"),
+		WithHetznerBaseURL(upstream.URL+"/v1"),
+		WithUpstreamCA(upstreamCA),
+	)
+	t.Cleanup(h.proxy.CloseIdleConnections)
+
+	tokMulti, _, _ := h.grantToken(
+		credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+		credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+	)
+	tokDNS, _, _ := h.grantToken(credservice.PairInput{
+		Permission: "hcloud:dns",
+		Target:     "staging/example.com/www",
+	})
+
+	t.Run("multiple_preflight_lookups_share_budget", func(t *testing.T) {
+		// Both GET /images/1 and GET /ssh_keys fit individually under limit,
+		// but their combined retained evidence exceeds limit.
+		total := int64(len(imageBody) + len(sshKeysBody))
+		limit := int64(max(len(imageBody), len(sshKeysBody)) + 10)
+		if limit >= total {
+			t.Fatalf("bad test setup: limit %d >= total %d", limit, total)
+		}
+		h.proxy.maxBufferedRespBytes = limit
+		mutationCalled.Store(0)
+
+		createBody := `{"name":"new-srv","server_type":"cx22","image":1,"ssh_keys":["dev-key-1"],"labels":{"env":"dev"}}`
+		rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tokMulti, createBody)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("combined lookups over shared budget status = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+		if mutationCalled.Load() != 0 {
+			t.Fatalf("over-budget request dispatched mutation (%d)", mutationCalled.Load())
+		}
+	})
+
+	t.Run("preflight_and_projected_zone_share_budget", func(t *testing.T) {
+		// Pre-flight GET /zones/example.com and projected response GET /zones/example.com
+		// each fit individually under limit, but together exceed it.
+		limit := int64(len(zoneBody) + 10)
+		if limit >= int64(2*len(zoneBody)) {
+			t.Fatalf("bad test setup: limit %d >= 2*zoneBody %d", limit, 2*len(zoneBody))
+		}
+		h.proxy.maxBufferedRespBytes = limit
+
+		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", tokDNS, "")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("preflight + projected zone over shared budget status = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
 		}
 	})
 }
