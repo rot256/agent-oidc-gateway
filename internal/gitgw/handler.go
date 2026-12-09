@@ -26,7 +26,6 @@ import (
 const (
 	defaultDialTimeout     = 15 * time.Second
 	defaultRecheckInterval = 60 * time.Second
-	rejectDrainIdleTimeout = 2 * time.Second
 )
 
 // Authorizer is the narrow subset of credservice.Service needed by gitgw.
@@ -685,23 +684,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		up.Close()
 		stderrWG.Wait()
 
-		// Drain any pack bytes the agent is sending concurrently so git finishes
-		// pack-objects and reads our report-status cleanly instead of hitting SIGPIPE.
-		var lastRead atomic.Int64
-		lastRead.Store(time.Now().UnixNano())
+		// Drain any pack bytes the agent sends until its EOF or operation
+		// cancellation (disconnect, revocation, or gateway shutdown) so git
+		// finishes pack-objects and reads our report-status cleanly instead of
+		// hitting SIGPIPE.
 		drainDone := make(chan struct{})
 		go func() {
 			defer close(drainDone)
-			buf := make([]byte, 32*1024)
-			for {
-				n, rerr := br.Read(buf)
-				if n > 0 {
-					lastRead.Store(time.Now().UnixNano())
-				}
-				if rerr != nil {
-					return
-				}
-			}
+			_, _ = io.Copy(io.Discard, br)
 		}()
 
 		var exitCode uint32
@@ -717,7 +707,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			exitCode = 1
 		}
 
-		waitForDrain(ctx, drainDone, &lastRead, rejectDrainIdleTimeout)
+		select {
+		case <-drainDone:
+		case <-ctx.Done():
+		}
 		_ = req.Channel.Close()
 		<-drainDone
 
@@ -947,25 +940,6 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 			if perr != nil {
 				return false, perr
 			}
-		}
-	}
-}
-
-func waitForDrain(ctx context.Context, drainDone <-chan struct{}, lastRead *atomic.Int64, idle time.Duration) {
-	timer := time.NewTimer(idle)
-	defer timer.Stop()
-	for {
-		select {
-		case <-drainDone:
-			return
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			elapsed := time.Since(time.Unix(0, lastRead.Load()))
-			if elapsed >= idle {
-				return
-			}
-			timer.Reset(idle - elapsed)
 		}
 	}
 }

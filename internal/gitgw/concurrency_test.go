@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,9 +48,10 @@ const (
 	concOwner = "test-owner"
 	concRepo  = "test-repo"
 
-	testEnvBridgeHelper = "GW_TEST_BRIDGE_HELPER"
-	testEnvBridgeAddr   = "GW_TEST_BRIDGE_ADDR"
-	testEnvBridgeToken  = "GW_TEST_BRIDGE_TOKEN"
+	testEnvBridgeHelper      = "GW_TEST_BRIDGE_HELPER"
+	testEnvBridgeAddr        = "GW_TEST_BRIDGE_ADDR"
+	testEnvBridgeToken       = "GW_TEST_BRIDGE_TOKEN"
+	testEnvBridgeDelayPackMS = "GW_TEST_BRIDGE_DELAY_PACK_MS"
 
 	frameInit     byte = 1
 	frameStdin    byte = 2
@@ -134,7 +136,44 @@ func maybeRunTestBridgeClient(args []string) (int, bool) {
 		return 255, true
 	}
 
+	var delayPack time.Duration
+	if ms, err := strconv.Atoi(os.Getenv(testEnvBridgeDelayPackMS)); err == nil && ms > 0 {
+		delayPack = time.Duration(ms) * time.Millisecond
+	}
+
 	go func() {
+		if delayPack > 0 {
+			for {
+				var hdr [4]byte
+				if _, err := io.ReadFull(os.Stdin, hdr[:]); err != nil {
+					_ = send(frameStdinEOF, nil)
+					return
+				}
+				pktLen, ok := parsePktLineLen(hdr[:])
+				if !ok || pktLen == 0 {
+					if send(frameStdin, hdr[:]) != nil {
+						return
+					}
+					break
+				}
+				if pktLen < 4 {
+					if send(frameStdin, hdr[:]) != nil {
+						return
+					}
+					break
+				}
+				pkt := make([]byte, pktLen)
+				copy(pkt[:4], hdr[:])
+				if _, err := io.ReadFull(os.Stdin, pkt[4:]); err != nil {
+					_ = send(frameStdinEOF, nil)
+					return
+				}
+				if send(frameStdin, pkt) != nil {
+					return
+				}
+			}
+			time.Sleep(delayPack)
+		}
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := os.Stdin.Read(buf)
@@ -165,7 +204,9 @@ func maybeRunTestBridgeClient(args []string) (int, bool) {
 			if len(payload) == 4 {
 				exitCode = int(binary.BigEndian.Uint32(payload))
 			}
-			return exitCode, true
+			if delayPack == 0 {
+				return exitCode, true
+			}
 		}
 	}
 	return exitCode, true

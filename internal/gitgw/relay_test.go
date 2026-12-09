@@ -1,12 +1,21 @@
 package gitgw
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
 	"fmt"
-	"math/rand/v2"
+	mathrand "math/rand/v2"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
 func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
@@ -193,7 +202,7 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 func TestRelaySeededUpstreamChurn(t *testing.T) {
 	e := newConcEnv(t, "alice")
 	env := e.clientEnv("alice")
-	rng := rand.New(rand.NewPCG(20261209, 23))
+	rng := mathrand.New(mathrand.NewPCG(20261209, 23))
 
 	steps := concSize(30, 12)
 	tip := e.mainOID
@@ -272,5 +281,165 @@ func TestRelaySeededUpstreamChurn(t *testing.T) {
 		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(before) {
 			t.Fatalf("step %d refused push mutated upstream: got %v, want %v", step, after, before)
 		}
+	}
+}
+
+// TestRefusalDrainSlowPackNoTimeout verifies that a refused push does not impose
+// an idle timeout while draining the client's pack: a client that pauses > 2 s
+// after sending its command section before streaming a large pack still receives
+// clean `[remote rejected]` output from git.
+func TestRefusalDrainSlowPackNoTimeout(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	env := append(e.clientEnv("alice"), testEnvBridgeDelayPackMS+"=2300")
+
+	// Build a commit with a 512 KiB incompressible blob so git's pack exceeds
+	// OS pipe buffers and must be drained by the gateway to avoid SIGPIPE.
+	raw := make([]byte, 512*1024)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	blobFile := filepath.Join(t.TempDir(), "blob.bin")
+	if err := os.WriteFile(blobFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oid := concGitMust(t, e.local, "hash-object", "-w", blobFile)
+	treeOID := concGitMustWithStdin(t, e.local, fmt.Sprintf("100644 blob %s\tbig.dat\n", oid), "mktree")
+	commitOID := concGitMust(t, e.local, "commit-tree", treeOID, "-p", e.mainOID, "-m", "slow pack refused push")
+
+	beforeRefs := refsOf(t, e.upRepo)
+	beforeLog := len(e.upstreamPushLog())
+
+	start := time.Now()
+	out, err := concGit(e.local, env, "push", e.url(), commitOID+":refs/tags/v-slow-pack")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected tag push refusal, got success:\n%s", out)
+	}
+	if elapsed < 2200*time.Millisecond {
+		t.Fatalf("push finished too early (%v), expected > 2.2s delay before pack", elapsed)
+	}
+	if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "(gateway: pushing tags is not allowed)") {
+		t.Fatalf("slow refused push lost clean [remote rejected] output:\n%s", out)
+	}
+	if got := len(e.upstreamPushLog()); got != beforeLog {
+		t.Fatalf("refused push reached upstream: log len %d, want %d", got, beforeLog)
+	}
+	if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(beforeRefs) {
+		t.Fatalf("upstream refs changed: got %v, want %v", after, beforeRefs)
+	}
+	e.assertHandlersReturned()
+}
+
+func concGitMustWithStdin(t testing.TB, dir, stdin string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = concGitEnv()
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown verifies that a
+// stalled client refusing to send EOF after a gateway refusal unblocks promptly
+// on disconnect, grant revocation, or gateway shutdown.
+func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
+	for _, cause := range []string{"disconnect", "revoke", "shutdown"} {
+		t.Run(cause, func(t *testing.T) {
+			e := newConcEnv(t, "alice")
+			c1 := e.commit(e.mainOID, "stalled refusal "+cause)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			server, client := net.Pipe()
+			defer client.Close()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.h.HandleExec(ctx, sshgw.GitExecRequest{
+					SessionID: "alice",
+					Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+					Channel:   &frameChannel{conn: server},
+					Transport: server,
+				})
+			}()
+
+			var (
+				outBuf    bytes.Buffer
+				flushOnce sync.Once
+				flushSeen = make(chan struct{})
+				ngOnce    sync.Once
+				ngSeen    = make(chan struct{})
+				readDone  = make(chan struct{})
+			)
+			go func() {
+				defer close(readDone)
+				for {
+					typ, payload, err := readFrame(client)
+					if err != nil {
+						return
+					}
+					if typ == frameStdout {
+						outBuf.Write(payload)
+						if bytes.Contains(outBuf.Bytes(), []byte("0000")) {
+							flushOnce.Do(func() { close(flushSeen) })
+						}
+						if bytes.Contains(outBuf.Bytes(), []byte("ng refs/tags/v-stall")) {
+							ngOnce.Do(func() { close(ngSeen) })
+						}
+					}
+				}
+			}()
+
+			select {
+			case <-flushSeen:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for advertisement flush")
+			}
+
+			// Send refused command without sending frameStdinEOF so the handler
+			// blocks waiting for client EOF or cancellation.
+			cmd := testPktLine(zeroOID+" "+c1+" refs/tags/v-stall\x00report-status\n") + "0000"
+			if err := writeFrame(client, frameStdin, []byte(cmd)); err != nil {
+				t.Fatalf("write command: %v", err)
+			}
+
+			select {
+			case <-ngSeen:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for gateway ng report-status")
+			}
+
+			switch cause {
+			case "disconnect":
+				cancel()
+			case "revoke":
+				e.auth.Revoke("alice")
+			case "shutdown":
+				closeDone := make(chan struct{})
+				go func() {
+					_ = e.h.Close()
+					close(closeDone)
+				}()
+				select {
+				case <-closeDone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Handler.Close timed out during stalled refusal drain")
+				}
+			}
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("HandleExec did not exit after %s", cause)
+			}
+			_ = client.Close()
+			<-readDone
+		})
 	}
 }
