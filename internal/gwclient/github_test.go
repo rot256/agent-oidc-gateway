@@ -722,27 +722,34 @@ func TestCurrentGitBranchAmbiguousTagAndNonBranchHead(t *testing.T) {
 	// Create a tag with the exact same name as the current branch.
 	runGit(repoDir, "tag", "release")
 
-	got, err := CurrentGitBranch(t.Context(), repoDir, func(string) string { return "" })
+	getenv := func(key string) string {
+		if key == "PATH" {
+			return os.Getenv("PATH")
+		}
+		return ""
+	}
+
+	got, err := CurrentGitBranch(t.Context(), repoDir, getenv)
 	if err != nil || got != "release" {
 		t.Fatalf("CurrentGitBranch(branch+tag release) = (%q, %v), want (%q, nil)", got, err, "release")
 	}
 
 	// A branch literally named heads/release preserves its name (only refs/heads/ is stripped).
 	runGit(repoDir, "checkout", "-b", "heads/release")
-	got, err = CurrentGitBranch(t.Context(), repoDir, func(string) string { return "" })
+	got, err = CurrentGitBranch(t.Context(), repoDir, getenv)
 	if err != nil || got != "heads/release" {
 		t.Fatalf("CurrentGitBranch(heads/release) = (%q, %v), want (%q, nil)", got, err, "heads/release")
 	}
 
 	// Symbolic ref pointing outside refs/heads/ fails with typed ErrNotOnLocalBranch.
 	runGit(repoDir, "symbolic-ref", "HEAD", "refs/tags/release")
-	if got, err := CurrentGitBranch(t.Context(), repoDir, func(string) string { return "" }); !errors.Is(err, ErrNotOnLocalBranch) {
+	if got, err := CurrentGitBranch(t.Context(), repoDir, getenv); !errors.Is(err, ErrNotOnLocalBranch) {
 		t.Fatalf("CurrentGitBranch(HEAD->refs/tags/release) = (%q, %v), want ErrNotOnLocalBranch", got, err)
 	}
 
 	// Detached HEAD fails with typed ErrNotOnLocalBranch.
 	runGit(repoDir, "checkout", "--detach", "refs/heads/release")
-	if got, err := CurrentGitBranch(t.Context(), repoDir, func(string) string { return "" }); !errors.Is(err, ErrNotOnLocalBranch) {
+	if got, err := CurrentGitBranch(t.Context(), repoDir, getenv); !errors.Is(err, ErrNotOnLocalBranch) {
 		t.Fatalf("CurrentGitBranch(detached) = (%q, %v), want ErrNotOnLocalBranch", got, err)
 	}
 }
