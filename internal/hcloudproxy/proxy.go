@@ -1879,7 +1879,7 @@ func logMethod(method string) string {
 		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect:
 		return method
 	default:
-		return "OTHER"
+		return "other"
 	}
 }
 
@@ -1891,7 +1891,7 @@ func (h *Handler) logDecision(client, sessionID, grantID, project, method, route
 		"session", sessionID,
 		"grant", grantID,
 		"project", project,
-		"method", method,
+		"method", logMethod(method),
 		"route", route,
 		"resource_id", resourceID,
 		"decision", decision,

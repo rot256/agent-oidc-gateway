@@ -358,3 +358,47 @@ func liveGrantID(n int) string { return fmt.Sprintf("gr_%064x", n) }
 func orphanName(instance string, n int) string {
 	return "gateway-" + instance + "-" + liveGrantID(1000+n)
 }
+
+func TestCloudflareVerifyStatusAndOrphanAuditEnumOnly(t *testing.T) {
+	f := newFakeCloudflare(t)
+	var logBuf syncBuffer
+	m := newTestManager(t, f, auditlog.New(&logBuf, 200), cloudflare.WithSweepInterval(20*time.Millisecond))
+	grantCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Verify status string from provider response on cloudflare_token_gone.
+	const bearerVerifyStatus = "Bearer ghp_SecretCFVerifyStatus1234567890"
+	val, err := m.Token(context.Background(), grantCtx, liveGrantID(1), "dns-edit", "example.com", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toks := f.Snapshot()
+	if len(toks) != 1 {
+		t.Fatalf("expected 1 minted token, got %d", len(toks))
+	}
+	tok := toks[0]
+	tok.Status = bearerVerifyStatus
+	f.AddToken(tok)
+	m.Rejected(liveGrantID(1), "dns-edit", "example.com", val, http.StatusUnauthorized)
+	waitFor(t, "cloudflare_token_gone log", func() bool {
+		return strings.Contains(logBuf.String(), `"msg":"cloudflare_token_gone"`)
+	})
+
+	// 2. Orphan token status string from provider list response.
+	const bearerOrphanStatus = "Bearer ghp_SecretCFOrphanStatus1234567890"
+	f.Seed(orphanName("default", 99), bearerOrphanStatus)
+	m.Start()
+	waitFor(t, "cloudflare_orphan_deleted log", func() bool {
+		return strings.Contains(logBuf.String(), `"msg":"cloudflare_orphan_deleted"`)
+	})
+
+	logs := logBuf.String()
+	for _, secret := range []string{bearerVerifyStatus, bearerOrphanStatus, "ghp_"} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("cloudflare audit log leaked provider status %q:\n%s", secret, logs)
+		}
+	}
+	if strings.Count(logs, `"status":"other"`) < 2 {
+		t.Fatalf("expected status=other for unknown Cloudflare statuses, got:\n%s", logs)
+	}
+}

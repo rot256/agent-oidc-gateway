@@ -805,7 +805,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
-			bc.logRefused("ssh_channel_refused", newChannel.ChannelType())
+			bc.logRefused("ssh_channel_refused", safeSSHRequestType(newChannel.ChannelType()))
 			_ = newChannel.Reject(ssh.Prohibited, "channel type not permitted")
 			continue
 		}
@@ -818,7 +818,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		}
 
 		if !s.tryAcquireChannel(bc, bc.sessionID) {
-			bc.logRefused("ssh_channel_limit_reached", newChannel.ChannelType())
+			bc.logRefused("ssh_channel_limit_reached", safeSSHRequestType(newChannel.ChannelType()))
 			_ = newChannel.Reject(ssh.ResourceShortage, "channel limit reached")
 			continue
 		}

@@ -1555,3 +1555,18 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 		}
 	})
 }
+
+func TestHCloudAuditDecisionLogsOnlyKnownMethods(t *testing.T) {
+	h := newTestHarness(t)
+	const bearerMethod = "Bearer-ghp_SecretMethodToken1234567890"
+	req := httptest.NewRequest(bearerMethod, "https://gateway.internal/hcloud/staging/v1/servers", nil)
+	rec := httptest.NewRecorder()
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+	logs := h.logBuf.String()
+	if strings.Contains(logs, bearerMethod) {
+		t.Fatalf("audit log leaked raw HTTP method %q:\n%s", bearerMethod, logs)
+	}
+	if !strings.Contains(logs, `"msg":"hcloud_proxy_denied"`) || !strings.Contains(logs, `"method":"other"`) {
+		t.Fatalf("expected hcloud_proxy_denied with method=other, got:\n%s", logs)
+	}
+}

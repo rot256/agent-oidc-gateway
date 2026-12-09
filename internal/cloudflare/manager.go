@@ -123,9 +123,10 @@ func appendClientAttr(client string, args ...any) []any {
 // scopeInfo is a scope's resolved permission groups and resource level, or
 // why the scope is refused.
 type scopeInfo struct {
-	ids   []string
-	level string // zoneLevel or accountLevel
-	err   *Error
+	ids    []string
+	level  string // zoneLevel or accountLevel
+	reason string // gateway-defined refusal enum for audit logs
+	err    *Error
 }
 
 type zoneEntry struct {
@@ -556,6 +557,24 @@ func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end tim
 	m.mu.Unlock()
 }
 
+func logTokenStatus(status string) string {
+	switch status {
+	case "active":
+		return "active"
+	case "disabled", "expired", "not_active":
+		return "not_active"
+	default:
+		return "other"
+	}
+}
+
+func logCloudflareID(id string) string {
+	if reHexID.MatchString(id) {
+		return id
+	}
+	return "other"
+}
+
 func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) error {
 	req := t.req
 	req.ExpiresOn = formatTime(need)
@@ -979,7 +998,7 @@ func (m *Manager) resolveScopes(ctx context.Context) error {
 	for name, s := range m.cfg.Scopes {
 		info := resolveScope(name, s, byID, byName)
 		if info.err != nil {
-			m.log.Error("cloudflare_scope_refused", "scope", name, "reason", info.err.public)
+			m.log.Error("cloudflare_scope_refused", "scope", name, "reason", info.reason)
 		}
 		out[name] = info
 	}
@@ -997,6 +1016,7 @@ func resolveScope(name string, s Scope, byID map[string]permissionGroup, byName 
 		if reHexID.MatchString(entry) {
 			found, ok := byID[entry]
 			if !ok {
+				info.reason = "missing_group"
 				info.err = scopeError("cloudflare scope %q is disabled: permission group %s does not exist", name, entry)
 				return info
 			}
@@ -1005,16 +1025,19 @@ func resolveScope(name string, s Scope, byID map[string]permissionGroup, byName 
 			matches := byName[strings.ToLower(strings.TrimSpace(entry))]
 			switch len(matches) {
 			case 0:
+				info.reason = "unknown_group"
 				info.err = scopeError("cloudflare scope %q is disabled: unknown permission group %q", name, entry)
 				return info
 			case 1:
 				g = matches[0]
 			default:
+				info.reason = "ambiguous_group"
 				info.err = scopeError("cloudflare scope %q is disabled: permission group name %q is ambiguous; use its ID", name, entry)
 				return info
 			}
 		}
 		if ForbiddenGroup(g.Name) {
+			info.reason = "forbidden_group"
 			info.err = scopeError("cloudflare scope %q is disabled: permission group %q is forbidden (token, member, role, user, billing or account administration)", name, g.Name)
 			return info
 		}
@@ -1025,10 +1048,12 @@ func resolveScope(name string, s Scope, byID map[string]permissionGroup, byName 
 		case len(g.Scopes) == 1 && g.Scopes[0] == accountLevel:
 			level = accountLevel
 		default:
+			info.reason = "unsupported_scope"
 			info.err = scopeError("cloudflare scope %q is disabled: permission group %q applies to %s, not to zones or the account", name, g.Name, strings.Join(g.Scopes, ", "))
 			return info
 		}
 		if info.level != "" && info.level != level {
+			info.reason = "mixed_scope"
 			info.err = scopeError("cloudflare scope %q is disabled: it mixes zone-level and account-level permission groups", name)
 			return info
 		}
