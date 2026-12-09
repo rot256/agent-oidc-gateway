@@ -159,34 +159,19 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")
 	}
-	// Verify no fixed-bearers.json cache file was written, and a legacy
-	// corrupt fixed-bearers.json is ignored without error.
+	// Verify no fixed-bearers.json cache file was written.
 	genBytes, err := os.ReadFile(filepath.Join(dir, ".gw", "current"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	genID := strings.TrimSpace(string(genBytes))
-	legacyBearerCache := filepath.Join(dir, ".gw", "gens", genID, "fixed-bearers.json")
-	if _, err := os.Stat(legacyBearerCache); !os.IsNotExist(err) {
+	bearerCache := filepath.Join(dir, ".gw", "gens", genID, "fixed-bearers.json")
+	if _, err := os.Stat(bearerCache); !os.IsNotExist(err) {
 		t.Fatalf("unexpected fixed-bearers.json created: err=%v", err)
 	}
-	if err := os.WriteFile(legacyBearerCache, []byte("{corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if third := prepareToken(); third != first {
-		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q, want reused bearer", third)
-	}
 	// Verify service CA is written to a content-addressed path per generation (0700 dir, 0600 file),
-	// removes legacy fixed-bearers.json on upgrade, preserves legacy hcloud-ca.pem
-	// for any running child of an older gw, and keeps distinct CA bundles separate.
+	// and keeps distinct CA bundles separate.
 	wantCADir := filepath.Join(dir, ".gw", "gens", genID, "cfg")
-	if err := os.MkdirAll(wantCADir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyHCloudCA := filepath.Join(wantCADir, "hcloud-ca.pem")
-	if err := os.WriteFile(legacyHCloudCA, []byte("legacy-ca\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	caGetenv := func(key string) string {
 		if key == gwclient.EnvServiceCAFile {
 			return gateway.pinFile
@@ -208,12 +193,6 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	}
 	if info, err := os.Lstat(caPath); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("CA bundle stat = %v (err=%v), want 0600", info, err)
-	}
-	if _, err := os.Stat(legacyBearerCache); !os.IsNotExist(err) {
-		t.Fatalf("legacy fixed-bearers.json was not removed on upgrade: err=%v", err)
-	}
-	if got, err := os.ReadFile(legacyHCloudCA); err != nil || string(got) != "legacy-ca\n" {
-		t.Fatalf("legacy hcloud-ca.pem = %q (err=%v), want preserved", got, err)
 	}
 	// A different SSL_CERT_FILE input writes a distinct bundle without clobbering the first.
 	caDevNullGetenv := func(key string) string {

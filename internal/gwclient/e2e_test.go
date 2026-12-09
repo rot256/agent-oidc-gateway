@@ -694,17 +694,17 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("initial Init: %v", err)
 	}
 
-	// Init must not create a cfg/ directory; plant a legacy cfg/ file to verify
-	// pruning removes legacy generated config directories cleanly on rotation.
-	legacyCfgDir := filepath.Join(gwDir, "gens", first.Generation, "cfg")
-	if _, err := os.Stat(legacyCfgDir); !errors.Is(err, os.ErrNotExist) {
+	// Init must not create a cfg/ directory; plant a generated config file to verify
+	// pruning removes cfg/ cleanly on rotation.
+	cfgDir := filepath.Join(gwDir, "gens", first.Generation, "cfg")
+	if _, err := os.Stat(cfgDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Init unexpectedly created cfg/ directory: %v", err)
 	}
-	if err := os.Mkdir(legacyCfgDir, 0o700); err != nil {
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(legacyCfgDir, "aws-config-legacy.cfg")
-	if err := os.WriteFile(cfgPath, []byte("[default]\nregion=us-west-2\n"), 0o400); err != nil {
+	cfgPath := filepath.Join(cfgDir, awsConfigFilename)
+	if err := os.WriteFile(cfgPath, []byte("[default]\nregion=us-west-2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

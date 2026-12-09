@@ -502,14 +502,14 @@ func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. A legacy cfg/ directory (even containing a FIFO) is ignored by
+	// 1. A cfg/ directory (even containing a FIFO) is ignored by
 	// workspace discovery and generation operations.
 	cfgFIFO := filepath.Join(cfgDir, "evil.cfg")
 	if err := syscall.Mkfifo(cfgFIFO, 0o600); err != nil {
 		t.Fatalf("mkfifo cfg: %v", err)
 	}
 	if gotID, err := ws.CurrentGenerationID(); err != nil || gotID != genID {
-		t.Fatalf("CurrentGenerationID with legacy cfg FIFO: (%q, %v)", gotID, err)
+		t.Fatalf("CurrentGenerationID with cfg FIFO: (%q, %v)", gotID, err)
 	}
 	_ = os.Remove(cfgFIFO)
 	_ = ws.Close()
@@ -552,39 +552,8 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant legacy cfg files written by older gw versions (including an old 0400
-	// file and a stray subdirectory) plus fixed-bearers.json to verify that the
-	// upgrade removes only fixed-bearers.json and leaves config files in place
-	// for long-running children of an older gw; they retire with the generation.
 	genDir := filepath.Join(wsDir, gensDirName, genID)
 	cfgDir := filepath.Join(genDir, cfgDirName)
-	if err := os.Mkdir(cfgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyAWS := filepath.Join(cfgDir, "aws-config-deadbeef.cfg")
-	legacyCA := filepath.Join(cfgDir, "hcloud-ca-cafebabe.cfg")
-	legacySharedCA := filepath.Join(cfgDir, "hcloud-ca.pem")
-	legacyTmp := filepath.Join(cfgDir, ".tmp.abandoned")
-	legacyBearers := filepath.Join(genDir, legacyFixedBearersFilename)
-	strayDir := filepath.Join(cfgDir, "stray-dir")
-	if err := os.WriteFile(legacyAWS, []byte("old"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyCA, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacySharedCA, []byte("old-shared"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyTmp, []byte("tmp"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyBearers, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(strayDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	content1 := []byte("[default]\ncredential_process = /bin/true\n")
 	path1, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content1)
@@ -605,14 +574,6 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, content1) {
 		t.Fatalf("aws-config content = %q (err=%v), want %q", got, err, content1)
-	}
-	if _, err := os.Stat(legacyBearers); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("legacy fixed-bearers.json was not removed: err=%v", err)
-	}
-	for _, legacy := range []string{legacyAWS, legacyCA, legacySharedCA, legacyTmp, strayDir} {
-		if _, err := os.Stat(legacy); err != nil {
-			t.Fatalf("legacy cfg entry %q was removed: err=%v", legacy, err)
-		}
 	}
 
 	// Repeat write with unchanged content skips rewriting (inode stays identical).
@@ -686,8 +647,8 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if caInfo1After, err := os.Lstat(caPath1); err != nil || caInfo1After.Sys().(*syscall.Stat_t).Ino != ca1Ino {
 		t.Fatalf("unchanged CA bundle was rewritten: err=%v", err)
 	}
-	// Legacy or malformed filenames are rejected.
-	for _, bad := range []string{"hcloud-ca.pem", "ca-bundle-short.pem", "ca-bundle-" + strings.Repeat("G", 32) + ".pem", "../escape"} {
+	// Invalid filenames are rejected.
+	for _, bad := range []string{"ca-bundle-short.pem", "ca-bundle-" + strings.Repeat("G", 32) + ".pem", "../escape"} {
 		if _, err := w.writeGeneratedConfig(t.Context(), genID, bad, bundle1); err == nil {
 			t.Fatalf("writeGeneratedConfig(%q) unexpectedly succeeded", bad)
 		}
@@ -817,7 +778,7 @@ func TestPartialLayoutRejectsGitignore(t *testing.T) {
 	}
 }
 
-func TestRecordDropsAndIgnoresLegacyEnrollmentExpiresAt(t *testing.T) {
+func TestRecordOmitsAndRejectsEnrollmentExpiresAt(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
@@ -825,7 +786,7 @@ func TestRecordDropsAndIgnoresLegacyEnrollmentExpiresAt(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "upgrade-check",
+		Slug:   "schema-check",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -841,18 +802,17 @@ func TestRecordDropsAndIgnoresLegacyEnrollmentExpiresAt(t *testing.T) {
 		t.Fatalf("newly written record.json must not contain enrollment_expires_at: %s", raw)
 	}
 
-	// Inject a legacy enrollment_expires_at field as written by older gw versions
-	// and verify LoadCurrentGeneration ignores it cleanly.
+	// Unknown fields such as enrollment_expires_at fail normal JSON decoding.
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		t.Fatal(err)
 	}
 	obj["enrollment_expires_at"] = baseNow.Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
-	legacyRaw, err := json.Marshal(obj)
+	badRaw, err := json.Marshal(obj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(recPath, append(legacyRaw, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(recPath, append(badRaw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -861,7 +821,7 @@ func TestRecordDropsAndIgnoresLegacyEnrollmentExpiresAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	if _, err := ws.LoadCurrentGeneration(); err != nil {
-		t.Fatalf("LoadCurrentGeneration rejected legacy record.json with enrollment_expires_at: %v", err)
+	if _, err := ws.LoadCurrentGeneration(); err == nil {
+		t.Fatal("LoadCurrentGeneration accepted record.json with unknown enrollment_expires_at field")
 	}
 }

@@ -9,17 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
-	cfgDirName                 = "cfg"
-	awsConfigFilename          = "aws-config"
-	caBundlePrefix             = "ca-bundle-"
-	caBundleSuffix             = ".pem"
-	caBundleHashBytes          = 16
-	legacyFixedBearersFilename = "fixed-bearers.json"
+	cfgDirName        = "cfg"
+	awsConfigFilename = "aws-config"
+	caBundlePrefix    = "ca-bundle-"
+	caBundleSuffix    = ".pem"
+	caBundleHashBytes = 16
 )
 
 func caBundleFilename(content []byte) string {
@@ -53,11 +50,7 @@ func isValidGeneratedConfigName(name string) bool {
 // .gw/gens/<gen>/cfg/<name> (0700 dir, 0600 file), skipping the rewrite when
 // the existing private file already matches content. CA bundles are named by a
 // hash of their content so concurrent runs with different trust roots never
-// overwrite each other. Stale bundles and config files written by older gw
-// versions (hcloud-ca-<digest>.cfg, aws-config-<digest>.cfg) are left in place,
-// since a long-running child may still read them, and are retired with the
-// generation. The legacy fixed-bearers.json holds no live state and is
-// best-effort removed.
+// overwrite each other; files retire with the generation.
 func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string, content []byte) (string, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return "", err
@@ -83,8 +76,6 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 		return "", fmt.Errorf("open generation directory for %s: %w", name, err)
 	}
 	defer syscall.Close(genFD)
-
-	_ = unix.Unlinkat(genFD, legacyFixedBearersFilename, 0)
 
 	cfgFD, err := ensurePrivateSubdir(genFD, cfgDirName)
 	if err != nil {
