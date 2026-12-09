@@ -226,8 +226,8 @@ func TestRelaySeededUpstreamChurn(t *testing.T) {
 			} else {
 				concGitMust(t, e.upRepo, "symbolic-ref", "HEAD", "refs/heads/main")
 			}
-		case 4: // Upstream pack-refs / gc
-			concGitMust(t, e.upRepo, "pack-refs", "--all")
+		case 4: // Upstream gc and pack-refs
+			concGitMust(t, e.upRepo, "gc", "--quiet", "--prune=now")
 		case 5: // Ordinary upstream branch advance
 			c := e.commit(tip, fmt.Sprintf("advance %d", step))
 			concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, c+":refs/heads/main")

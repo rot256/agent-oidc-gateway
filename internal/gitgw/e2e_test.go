@@ -562,8 +562,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 6b. Push to default branch (main) succeeds under an exact github:write=acme/widgets@main grant,
-	//     while non-fast-forward to main stays rejected.
+	// 6b. Push to default branch (main) succeeds under an exact github:write=acme/widgets@main grant.
 	t.Run("push_default_branch_with_exact_grant", func(t *testing.T) {
 		requestAndApprove(t, []credservice.PairInput{
 			{Permission: "github:write", Target: "acme/widgets@main"},

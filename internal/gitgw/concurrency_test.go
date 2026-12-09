@@ -1008,9 +1008,7 @@ func sortedKeys(m map[string]string) []string {
 // Tests
 
 // Concurrent pushes of distinct new branches from several sessions must all
-// be accepted, each must reach upstream exactly once, upstream receive-packs
-// must never overlap for the repo, and the mirror must end up matching
-// upstream.
+// be accepted and each must reach upstream exactly once.
 func TestConcurrencyPushDistinctBranches(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 	n := concSize(8, 2)
@@ -1138,8 +1136,8 @@ const zeroOID = "0000000000000000000000000000000000000000"
 
 // Concurrent pushes racing to create, and then to fast-forward, the same
 // ref: upstream must accept exactly one update per round, the client whose
-// update landed must be told it succeeded, every other client must be told
-// its push failed, and the mirror must end up matching upstream.
+// update landed must be told it succeeded, and every other client must be told
+// its push failed.
 func TestConcurrencyPushSameRefConflict(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 	n := concSize(6, 2)
