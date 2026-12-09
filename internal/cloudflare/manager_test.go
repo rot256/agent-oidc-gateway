@@ -183,7 +183,8 @@ func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 			t.Fatalf("cached token: %v", err)
 		}
 	}
-	// Even near expiry, the token is reused with no background renewal.
+	// Even near expiry (outside the 5s early-expiry skew), the token is reused
+	// with no background renewal.
 	offset.Store(int64(56 * time.Minute))
 	for range 10 {
 		if got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later); err != nil || got != val {
@@ -194,17 +195,103 @@ func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 	if _, n := f.Counts(); n != 0 {
 		t.Fatalf("unexpected background updates before expiry: %d", n)
 	}
-	// Once expired, an agent request renews synchronously.
-	offset.Store(int64(time.Hour))
+	// Within the 5s early-expiry window, an on-demand request extends the still-live token.
+	offset.Store(int64(time.Hour - 3*time.Second))
 	got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later)
 	if err != nil || got != val {
-		t.Fatalf("expired token renewal: %v", err)
+		t.Fatalf("early-expiry extension: got=%q want=%q err=%v", got, val, err)
 	}
 	if s := f.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(later) {
-		t.Fatalf("snapshot after renewal = %+v, want expires_on=%v", s, later)
+		t.Fatalf("snapshot after extension = %+v, want expires_on=%v", s, later)
 	}
 	if _, n := f.Counts(); n != 1 {
 		t.Fatalf("updates=%d, want 1", n)
+	}
+
+	// Once a token is past its actual expiry, an on-demand request mints a fresh
+	// token instead of trying to extend the expired one.
+	evenLater := later.Add(time.Hour)
+	offset.Store(int64(2 * time.Hour))
+	fresh, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", evenLater)
+	if err != nil || fresh == val {
+		t.Fatalf("post-expiry mint: got=%q old=%q err=%v", fresh, val, err)
+	}
+	if _, n := f.Counts(); n != 1 {
+		t.Fatalf("updates=%d after post-expiry mint, want 1 (no extend on expired token)", n)
+	}
+	waitFor(t, "replaced expired token deletion", func() bool {
+		s := f.Snapshot()
+		return len(s) == 1 && s[0].Value == fresh && s[0].ExpiresOn.Equal(evenLater)
+	})
+}
+
+func TestExtendRecordsScrubExpiryBeforeUpdate(t *testing.T) {
+	f := newFakeCloudflare(t)
+	start := time.Now().Truncate(time.Second)
+	var offset atomic.Int64
+	var logBuf syncBuffer
+	m := newTestManager(t, f, auditlog.New(&logBuf, 200),
+		cloudflare.WithClock(func() time.Time { return start.Add(time.Duration(offset.Load())) }))
+	grantCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	end := start.Add(time.Hour)
+	val, err := m.Token(t.Context(), grantCtx, "gr_scrub", "dns-edit", "example.com", end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make updateToken fail while still leaking val in the error path, and make
+	// delete fail so val stays in the scrub map only until its recorded expiry.
+	f.SetUpdateFailure("upstream " + val)
+	f.SetDeleteFailures(10)
+	later := end.Add(time.Hour)
+	offset.Store(int64(time.Hour - 2*time.Second))
+	fresh, err := m.Token(t.Context(), grantCtx, "gr_scrub", "dns-edit", "example.com", later)
+	if err != nil || fresh == val {
+		t.Fatalf("fallback mint after update failure: fresh=%q err=%v", fresh, err)
+	}
+	waitFor(t, "abandoned delete of old token", func() bool {
+		return strings.Contains(logBuf.String(), "cloudflare_token_delete_abandoned")
+	})
+	if strings.Contains(logBuf.String(), val) {
+		t.Fatal("failed updateToken leaked token value into audit log")
+	}
+	// Advance past the old expiry (end) but before the prospective extended expiry (later):
+	// val must remain scrubbed because the prospective expiry was recorded before updateToken.
+	offset.Store(int64(time.Hour + time.Minute))
+	f.SetCreateFailure("echo " + val)
+	_, _ = m.Token(t.Context(), grantCtx, "gr_scrub2", "dns-edit", "example.com", later.Add(time.Hour))
+	if strings.Contains(logBuf.String(), val) {
+		t.Fatal("token value was pruned from scrub map before prospective extended expiry")
+	}
+}
+
+func TestStartValidatesScopesOnce(t *testing.T) {
+	f := newFakeCloudflare(t)
+	cfg := testConfig()
+	cfg.Scopes["bad-scope"] = cloudflare.Scope{PermissionGroups: []string{"No Such Group"}}
+	var logBuf syncBuffer
+	m, err := cloudflare.New(cfg, auditlog.New(&logBuf, 200),
+		cloudflare.WithBaseURL(f.BaseURL()),
+		cloudflare.WithUpstreamCA(f.CAPEM),
+		cloudflare.WithSweepInterval(20*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.Start()
+	waitFor(t, "startup scope validation error", func() bool {
+		return strings.Contains(logBuf.String(), "cloudflare_scope_refused")
+	})
+	// Wait through several sweep ticks to confirm startup validation logs only once.
+	time.Sleep(80 * time.Millisecond)
+	logs := logBuf.String()
+	if got := strings.Count(logs, "cloudflare_scope_refused"); got != 1 {
+		t.Fatalf("cloudflare_scope_refused logged %d times, want 1:\n%s", got, logs)
+	}
+	if !strings.Contains(logs, `"level":"ERROR"`) {
+		t.Fatalf("expected startup cloudflare_scope_refused at ERROR level:\n%s", logs)
 	}
 }
 

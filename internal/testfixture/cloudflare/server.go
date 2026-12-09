@@ -52,6 +52,7 @@ type Fake struct {
 	order                 []string
 	deleteFailures        int // fail this many deletes with HTTP 500
 	createFailure         string
+	updateFailure         string
 	omitCondition         bool // leave condition out of the create response
 	createGate            map[string]*createGate
 	deletes               int
@@ -239,6 +240,12 @@ func (f *Fake) SetDeleteFailures(n int) {
 func (f *Fake) SetCreateFailure(msg string) {
 	f.mu.Lock()
 	f.createFailure = msg
+	f.mu.Unlock()
+}
+
+func (f *Fake) SetUpdateFailure(msg string) {
+	f.mu.Lock()
+	f.updateFailure = msg
 	f.mu.Unlock()
 }
 
@@ -539,6 +546,10 @@ func (f *Fake) update(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.updateFailure != "" {
+		writeErr(w, 500, 1001, f.updateFailure)
+		return
+	}
 	tok, exists := f.tokens[id]
 	if !exists {
 		writeErr(w, 404, 1003, "token not found")

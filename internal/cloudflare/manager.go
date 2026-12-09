@@ -29,6 +29,7 @@ const (
 	maxRetryDelay        = time.Minute
 	closeGrace           = 10 * time.Second
 	verifyInterval       = 30 * time.Second
+	expirySkew           = 5 * time.Second
 	maxTokenName         = 120
 
 	// Cloudflare resource scopes of zone-level and account-level groups.
@@ -259,10 +260,10 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	return m, nil
 }
 
-// Start deletes leftover tokens of this instance now and periodically.
-// The gateway keeps no state across restarts, so every token named for this
-// instance that this process did not mint is an orphan. Start runs when the
-// config is decrypted, i.e. after unlock.
+// Start validates configured scopes once and deletes leftover tokens of this
+// instance now and periodically. The gateway keeps no state across restarts,
+// so every token named for this instance that this process did not mint is an
+// orphan. Start runs when the config is decrypted, i.e. after unlock or reload.
 func (m *Manager) Start() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -274,6 +275,7 @@ func (m *Manager) Start() {
 	m.sweepCancel, m.sweepDone = cancel, done
 	go func() {
 		defer close(done)
+		m.validateScopes(ctx)
 		if ready != nil {
 			select {
 			case <-ready:
@@ -472,6 +474,7 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	}
 	unlock := m.lockKey(k)
 	defer unlock()
+	now = m.now()
 	if v, ok := m.cached(grantCtx, k, now, need); ok {
 		return v, nil
 	}
@@ -486,11 +489,17 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 
 	m.mu.Lock()
 	cur, closed := m.tokens[k], m.closed
+	var curExpires time.Time
+	if cur != nil {
+		curExpires = cur.expiresOn
+	}
 	m.mu.Unlock()
 	if closed || grantCtx.Err() != nil {
 		return "", ErrGrantEnded
 	}
-	if cur != nil {
+	// Only extend a token that is still live (within expirySkew of its
+	// deadline); once expired, mint a fresh token instead of extending it.
+	if cur != nil && m.now().Before(curExpires) {
 		if err := m.extend(callCtx, k, cur, need); err == nil {
 			m.mu.Lock()
 			live := !m.closed && !cur.released && grantCtx.Err() == nil
@@ -505,13 +514,18 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	return m.mint(callCtx, grantCtx, k, resource, need)
 }
 
-// cached serves a still-valid token until its expiry. Tokens are never
-// renewed in the background; renewal happens only when an agent asks after expiry.
+// cached serves a still-valid token until its expiry (treating it as expired
+// expirySkew early on demand when a longer deadline is available so an active
+// token is refreshed before Cloudflare rejects it). Tokens are never renewed
+// in the background.
 func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t := m.tokens[k]
 	if m.closed || t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
+		return "", false
+	}
+	if need.After(t.expiresOn) && !now.Add(expirySkew).Before(t.expiresOn) {
 		return "", false
 	}
 	return t.value.Reveal(), true
@@ -862,14 +876,34 @@ func (m *Manager) sweep(parent context.Context) {
 	}
 }
 
-// scopeInfo fetches Cloudflare's permission groups for this request and checks
-// the requested scope: each entry (ID or name) must exist, must not manage
-// tokens or members, and must apply to zones or to the account without mixing.
-func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error) {
-	s, ok := m.cfg.Scopes[scope]
-	if !ok {
-		return scopeInfo{}, scopeError("unknown cloudflare scope %q", scope)
+// validateScopes checks every configured scope once at startup/reload without
+// caching permission groups so misconfigured scopes are reported to the
+// operator immediately.
+func (m *Manager) validateScopes(parent context.Context) {
+	if parent.Err() != nil || len(m.cfg.Scopes) == 0 {
+		return
 	}
+	ctx, cancel := context.WithTimeout(parent, apiTimeout)
+	defer cancel()
+	byID, byName, err := m.fetchPermissionGroups(ctx, "")
+	if err != nil {
+		m.log.Warn("cloudflare_permission_groups_failed", "error", m.errText(err))
+		return
+	}
+	names := make([]string, 0, len(m.cfg.Scopes))
+	for name := range m.cfg.Scopes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		info := resolveScope(name, m.cfg.Scopes[name], byID, byName)
+		if info.err != nil {
+			m.log.Error("cloudflare_scope_refused", "scope", name, "reason", info.err.public)
+		}
+	}
+}
+
+func (m *Manager) fetchPermissionGroups(ctx context.Context, scope string) (map[string]permissionGroup, map[string][]permissionGroup, error) {
 	var list []permissionGroup
 	err := m.retry(ctx, "list_permission_groups", key{scope: scope}, func() error {
 		var lerr error
@@ -877,7 +911,7 @@ func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error
 		return lerr
 	})
 	if err != nil {
-		return scopeInfo{}, apiFailure("list permission groups", err)
+		return nil, nil, apiFailure("list permission groups", err)
 	}
 	byID := make(map[string]permissionGroup, len(list))
 	byName := make(map[string][]permissionGroup, len(list))
@@ -886,9 +920,24 @@ func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error
 		n := strings.ToLower(strings.TrimSpace(g.Name))
 		byName[n] = append(byName[n], g)
 	}
+	return byID, byName, nil
+}
+
+// scopeInfo fetches Cloudflare's permission groups for this request and checks
+// the requested scope: each entry (ID or name) must exist, must not manage
+// tokens or members, and must apply to zones or to the account without mixing.
+func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error) {
+	s, ok := m.cfg.Scopes[scope]
+	if !ok {
+		return scopeInfo{}, scopeError("unknown cloudflare scope %q", scope)
+	}
+	byID, byName, err := m.fetchPermissionGroups(ctx, scope)
+	if err != nil {
+		return scopeInfo{}, err
+	}
 	info := resolveScope(scope, s, byID, byName)
 	if info.err != nil {
-		m.log.Error("cloudflare_scope_refused", "scope", scope, "reason", info.reason)
+		m.log.Warn("cloudflare_scope_refused", "scope", scope, "reason", info.reason)
 		return scopeInfo{}, info.err
 	}
 	return info, nil
