@@ -290,7 +290,7 @@ func startFakeGitHubAPI(t *testing.T, pki *e2ePKI, token, owner, repo string, re
 	return srv.URL
 }
 
-func unlockGatewayUI(t *testing.T, f lifecycle, passphrase string) {
+func unlockGatewayUI(t *testing.T, f lifecycle, passphrase string) *http.Client {
 	t.Helper()
 	ui := f.pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)
@@ -299,6 +299,7 @@ func unlockGatewayUI(t *testing.T, f lifecycle, passphrase string) {
 	unlock := loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
 	unlock.Fields.Set("passphrase", passphrase)
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
+	return ui
 }
 
 func assertSignAndVerify(t *testing.T, sshAddr string, hostPub ssh.PublicKey, cred *agentSSHCred, allowedSigners string) {
@@ -449,7 +450,7 @@ clients:
 
 	proc1 := startProc("run1")
 	f.wait(t)
-	unlockGatewayUI(t, f, lifecyclePassphrase)
+	ui1 := unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForTCPAddr(t, sshAddr)
 
 	bootstrap := f.agent(t, nil)
@@ -626,13 +627,18 @@ clients:
 		t.Fatalf("box exec after release: err=%v stderr=%q", err, stderr)
 	}
 
-	// Generation fence: release all, re-grant, verify cert1 is refused at SSH handshake.
+	// Release all removes only grants: cert1 remains valid with no-grant hints.
 	f.expect(t, agentClient, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
+	assertNoGrantHints(cert1, gitEnv1)
+
+	// Generation fence: owner revocation resets authority, re-granting refuses cert1 at SSH handshake.
+	revokeForm := loadForm(t, ui1, f.uiOrigin+"/", "/revoke/identity")
+	submitForm(t, ui1, f.uiOrigin, revokeForm, http.StatusOK)
 	grantAll()
 	for _, user := range []string{"git", "sign", "box+" + boxAccount} {
 		if c, err := dialGatewaySSH(sshAddr, gwHost.signer.PublicKey(), cert1, user); err == nil {
 			_ = c.Close()
-			t.Fatalf("old SSH cert1 authenticated as %s after generation reset and recreate", user)
+			t.Fatalf("old SSH cert1 authenticated as %s after owner revoke and recreate", user)
 		}
 	}
 	cert2 := mintSSHCert(t, f, agentClient)
