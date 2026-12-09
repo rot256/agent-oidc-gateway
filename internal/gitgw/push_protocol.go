@@ -77,11 +77,10 @@ func (c pushCapabilities) supportsReportStatus() bool {
 }
 
 type pushCommandList struct {
-	Shallow     []string
-	Updates     []RefUpdate
-	PushOptions []string
-	Caps        pushCapabilities
-	RawBytes    []byte
+	Shallow  []string
+	Updates  []RefUpdate
+	Caps     pushCapabilities
+	RawBytes []byte
 }
 
 // parsePushCommands reads the client's receive-pack command section (optional
@@ -105,13 +104,14 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 		limit = maxPushCommandBytes
 	}
 	var (
-		raw      bytes.Buffer
-		oidLen   int
-		shallow  []string
-		updates  []RefUpdate
-		caps     pushCapabilities
-		seenRefs = make(map[string]struct{})
-		lenBuf   [4]byte
+		raw        bytes.Buffer
+		oidLen     int
+		shallow    []string
+		updates    []RefUpdate
+		caps       pushCapabilities
+		seenRefs   = make(map[string]struct{})
+		lenBuf     [4]byte
+		payloadBuf []byte
 	)
 
 	readPacket := func(allowInitialEOF bool) (payload []byte, isFlush bool, initialEOF bool, err error) {
@@ -151,7 +151,10 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 		if raw.Len()+pktLen > limit {
 			return nil, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
 		}
-		payload = make([]byte, pktLen-4)
+		if cap(payloadBuf) < pktLen-4 {
+			payloadBuf = make([]byte, pktLen-4)
+		}
+		payload = payloadBuf[:pktLen-4]
 		if _, perr := io.ReadFull(r, payload); perr != nil {
 			return nil, false, false, fmt.Errorf("%w: truncated packet payload", ErrPushMalformedPktLine)
 		}
@@ -252,7 +255,8 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 		})
 	}
 
-	var pushOpts []string
+	// Validate push-options framing and NUL-byte rules without allocating
+	// per-option strings; raw bytes are already buffered in raw for forwarding.
 	if caps.PushOptions && len(updates) > 0 {
 		for {
 			payload, isFlush, _, err := readPacket(false)
@@ -266,16 +270,14 @@ func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error
 			if bytes.IndexByte(opt, 0) >= 0 {
 				return nil, fmt.Errorf("%w: NUL byte in push option", ErrPushMalformedCommand)
 			}
-			pushOpts = append(pushOpts, string(opt))
 		}
 	}
 
 	return &pushCommandList{
-		Shallow:     shallow,
-		Updates:     updates,
-		PushOptions: pushOpts,
-		Caps:        caps,
-		RawBytes:    raw.Bytes(),
+		Shallow:  shallow,
+		Updates:  updates,
+		Caps:     caps,
+		RawBytes: raw.Bytes(),
 	}, nil
 }
 

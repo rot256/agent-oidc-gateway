@@ -76,9 +76,6 @@ func TestParsePushCommands(t *testing.T) {
 		if !got.Caps.ReportStatusV2 || !got.Caps.PushOptions {
 			t.Fatalf("caps = %+v", got.Caps)
 		}
-		if len(got.PushOptions) != 2 || got.PushOptions[0] != "ci.skip" || got.PushOptions[1] != "mr.create" {
-			t.Fatalf("push options = %v", got.PushOptions)
-		}
 		if string(got.RawBytes) != hdr {
 			t.Fatalf("raw bytes mismatch")
 		}
@@ -99,8 +96,8 @@ func TestParsePushCommands(t *testing.T) {
 		if !got.Caps.ReportStatus || !got.Caps.SideBand64k || !got.Caps.PushOptions || !got.Caps.Atomic || !got.Caps.Quiet {
 			t.Fatalf("caps = %+v", got.Caps)
 		}
-		if len(got.PushOptions) != 1 || got.PushOptions[0] != "ci.skip" {
-			t.Fatalf("push options = %v, want [ci.skip]", got.PushOptions)
+		if string(got.RawBytes) != hdr {
+			t.Fatalf("raw bytes mismatch")
 		}
 		rem, err := io.ReadAll(br)
 		if err != nil {
@@ -652,8 +649,8 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parsePushCommandsWithLimit(exact+opts=%d): %v", len(hdr), err)
 		}
-		if len(got.RawBytes) != len(hdr) || len(got.PushOptions) != 1 || got.PushOptions[0] != "ci.skip" {
-			t.Fatalf("unexpected result: raw=%d opts=%v", len(got.RawBytes), got.PushOptions)
+		if len(got.RawBytes) != len(hdr) || string(got.RawBytes) != hdr {
+			t.Fatalf("unexpected raw bytes len=%d, want %d", len(got.RawBytes), len(hdr))
 		}
 		if cr.n != int64(len(hdr)) {
 			t.Fatalf("bytes read = %d, want %d", cr.n, len(hdr))
@@ -745,6 +742,34 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 		pushCommandByteLimit = len(hdr) - 1
 		if _, err := parsePushCommands(strings.NewReader(hdr)); !errors.Is(err, ErrPushCommandListTooLarge) {
 			t.Fatalf("over package var limit err = %v, want ErrPushCommandListTooLarge", err)
+		}
+	})
+
+	t.Run("many_short_push_options_no_per_option_allocs", func(t *testing.T) {
+		const numOpts = 20000
+		var b strings.Builder
+		b.WriteString(testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status push-options\n"))
+		b.WriteString("0000")
+		for range numOpts {
+			b.WriteString("0005\n")
+		}
+		b.WriteString("0000")
+		hdr := b.String()
+
+		got, err := parsePushCommandsWithLimit(strings.NewReader(hdr), len(hdr))
+		if err != nil {
+			t.Fatalf("parsePushCommandsWithLimit: %v", err)
+		}
+		if string(got.RawBytes) != hdr {
+			t.Fatalf("RawBytes len=%d, want %d matching input", len(got.RawBytes), len(hdr))
+		}
+		allocs := testing.AllocsPerRun(2, func() {
+			if _, err := parsePushCommandsWithLimit(strings.NewReader(hdr), len(hdr)); err != nil {
+				t.Fatalf("parsePushCommandsWithLimit: %v", err)
+			}
+		})
+		if allocs > 200 {
+			t.Fatalf("parsePushCommandsWithLimit allocated %.0f times for %d push options, expected O(1) allocs", allocs, numOpts)
 		}
 	})
 }
