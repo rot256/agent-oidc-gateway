@@ -222,7 +222,7 @@ func FormatGitHubAPIError(err error) string {
 
 // EncodeGitHubRequest marshals a typed GitHub operation input to JSON,
 // rejecting invalid UTF-8 bytes instead of substituting U+FFFD, and verifies
-// that the exact encoded wire payload (including JSON escaping such as \u003c)
+// that the exact encoded wire payload (including JSON escaping such as \u0001)
 // fits within githubapi.MaxRequestBytes (256 KiB).
 func EncodeGitHubRequest(in any) ([]byte, error) {
 	payload, err := strictjson.Marshal(in)

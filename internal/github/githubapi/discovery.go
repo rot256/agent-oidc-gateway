@@ -2,6 +2,7 @@ package githubapi
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
@@ -14,9 +15,9 @@ type PRListInput struct {
 	Author   string   `json:"author,omitempty"`
 	Assignee string   `json:"assignee,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
-	Draft    *bool    `json:"draft,omitempty"`
+	Draft    *bool    `json:"draft,omitzero"`
 	Search   string   `json:"search,omitempty"`
-	Limit    int      `json:"limit,omitempty"`
+	Limit    int      `json:"limit,omitzero"`
 	Fields   []string `json:"fields,omitempty"`
 }
 
@@ -29,13 +30,13 @@ type IssueListInput struct {
 	Milestone string   `json:"milestone,omitempty"`
 	Mention   string   `json:"mention,omitempty"`
 	Search    string   `json:"search,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
+	Limit     int      `json:"limit,omitzero"`
 	Fields    []string `json:"fields,omitempty"`
 }
 
 type PRListResult struct {
 	PullRequests []PRListItem `json:"pull_requests"`
-	TotalCount   int          `json:"total_count,omitempty"`
+	TotalCount   int          `json:"total_count,omitzero"`
 	Fields       []string     `json:"-"`
 }
 
@@ -46,13 +47,13 @@ func (r PRListResult) MarshalJSON() ([]byte, error) {
 	}
 	return strictjson.Marshal(struct {
 		PullRequests []map[string]json.RawMessage `json:"pull_requests"`
-		TotalCount   int                          `json:"total_count,omitempty"`
-	}{rows, r.TotalCount})
+		TotalCount   int                          `json:"total_count,omitzero"`
+	}{rows, r.TotalCount}, jsonv2.Deterministic(true))
 }
 
 type IssueListResult struct {
 	Issues     []IssueViewResult `json:"issues"`
-	TotalCount int               `json:"total_count,omitempty"`
+	TotalCount int               `json:"total_count,omitzero"`
 	Fields     []string          `json:"-"`
 }
 
@@ -63,8 +64,8 @@ func (r IssueListResult) MarshalJSON() ([]byte, error) {
 	}
 	return strictjson.Marshal(struct {
 		Issues     []map[string]json.RawMessage `json:"issues"`
-		TotalCount int                          `json:"total_count,omitempty"`
-	}{rows, r.TotalCount})
+		TotalCount int                          `json:"total_count,omitzero"`
+	}{rows, r.TotalCount}, jsonv2.Deterministic(true))
 }
 
 // Keep list projections on the same field types as their numbered views.
@@ -122,34 +123,34 @@ type CommitAuthor struct {
 type PRDiffInput struct {
 	Repo     string `json:"repo"`
 	Number   int    `json:"number"`
-	NameOnly bool   `json:"name_only,omitempty"`
+	NameOnly bool   `json:"name_only,omitzero"`
 }
 
 type PRDiffResult struct {
-	Diff       *string   `json:"diff,omitempty"`
+	Diff       *string   `json:"diff,omitzero"`
 	DiffBase64 []byte    `json:"diff_base64,omitempty"`
-	Files      *[]string `json:"files,omitempty"`
+	Files      *[]string `json:"files,omitzero"`
 }
 
 type CIRunViewInput struct {
 	Repo             string `json:"repo"`
-	RunID            int64  `json:"run_id,omitempty"`
-	JobID            int64  `json:"job_id,omitempty"`
-	Attempt          int    `json:"attempt,omitempty"`
-	MetadataOnly     bool   `json:"metadata_only,omitempty"`
-	IncludeDetails   bool   `json:"include_details,omitempty"`
-	ExcludeArtifacts bool   `json:"exclude_artifacts,omitempty"`
+	RunID            int64  `json:"run_id,omitzero"`
+	JobID            int64  `json:"job_id,omitzero"`
+	Attempt          int    `json:"attempt,omitzero"`
+	MetadataOnly     bool   `json:"metadata_only,omitzero"`
+	IncludeDetails   bool   `json:"include_details,omitzero"`
+	ExcludeArtifacts bool   `json:"exclude_artifacts,omitzero"`
 }
 
 type CIRunViewResult struct {
 	Run     CIRunItem     `json:"run"`
 	Attempt int           `json:"attempt"`
-	Jobs    []CIJob       `json:"jobs"`
-	Details *CIRunDetails `json:"details,omitempty"`
+	Jobs    []CIJob       `json:"jobs,omitzero"`
+	Details *CIRunDetails `json:"details,omitzero"`
 }
 
 type CIRunDetails struct {
-	PullRequest int            `json:"pull_request,omitempty"`
+	PullRequest int            `json:"pull_request,omitzero"`
 	Artifacts   []CIArtifact   `json:"artifacts"`
 	Annotations []CIAnnotation `json:"annotations"`
 }
@@ -188,7 +189,7 @@ type CIStep struct {
 
 type RepoViewInput struct {
 	Repo          string `json:"repo"`
-	IncludeReadme bool   `json:"include_readme,omitempty"`
+	IncludeReadme bool   `json:"include_readme,omitzero"`
 	Branch        string `json:"branch,omitempty"`
 }
 
@@ -209,7 +210,7 @@ type RepoViewResult struct {
 	DefaultBranchRef *Ref    `json:"defaultBranchRef"`
 	StargazerCount   int     `json:"stargazerCount"`
 	ForkCount        int     `json:"forkCount"`
-	Readme           *string `json:"readme,omitempty"`
+	Readme           *string `json:"readme,omitzero"`
 }
 
 type Ref struct {

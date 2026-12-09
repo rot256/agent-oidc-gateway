@@ -136,7 +136,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 		{
 			name: "escaped diff exceeds encoded cap", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
 			code: "result_too_large", status: 502,
-			transport: rawTestDiff(t, id, strings.Repeat("<", api.MaxResultBytes/6+1)),
+			transport: rawTestDiff(t, id, strings.Repeat("\x01", api.MaxResultBytes/6+1)),
 		},
 		{
 			name: "diff preserves non-UTF-8 bytes", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,

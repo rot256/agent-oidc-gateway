@@ -130,3 +130,48 @@ func TestIsInvalidUTF8ClassifiesOnlyUTF8Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestMarshalUsesJSONv2Defaults(t *testing.T) {
+	emptyStr := ""
+	in := struct {
+		HTML      string         `json:"html"`
+		NilSlice  []string       `json:"nil_slice"`
+		NullSlice *[]string      `json:"null_slice"`
+		NilMap    map[string]int `json:"nil_map"`
+		EmptyBool bool           `json:"empty_bool,omitempty"`
+		ZeroBool  bool           `json:"zero_bool,omitzero"`
+		EmptyInt  int            `json:"empty_int,omitempty"`
+		ZeroInt   int            `json:"zero_int,omitzero"`
+		EmptyPtr  *string        `json:"empty_ptr,omitempty"`
+		ZeroPtr   *string        `json:"zero_ptr,omitzero"`
+		NilPtr    *string        `json:"nil_ptr,omitzero"`
+	}{
+		HTML:     "<a>&b",
+		EmptyPtr: &emptyStr,
+		ZeroPtr:  &emptyStr,
+	}
+
+	got, err := Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"html":"<a>&b","nil_slice":[],"null_slice":null,"nil_map":{},"empty_bool":false,"empty_int":0,"zero_ptr":""}`
+	if string(got) != want {
+		t.Fatalf("Marshal v2 defaults:\n got: %s\nwant: %s", got, want)
+	}
+
+	// Unmarshal ignores unknown and case-mismatched fields by default, and
+	// rejects them when RejectUnknownMembers(true) is supplied.
+	var dst struct {
+		Branch string `json:"branch"`
+	}
+	if err := Unmarshal([]byte(`{"branch":"main","Branch":"other","extra":1}`), &dst); err != nil {
+		t.Fatalf("Unmarshal default unknown/case-mismatch: %v", err)
+	}
+	if dst.Branch != "main" {
+		t.Fatalf("dst.Branch = %q, want %q", dst.Branch, "main")
+	}
+	if err := Unmarshal([]byte(`{"Branch":"main"}`), &dst, jsonv2.RejectUnknownMembers(true)); err == nil {
+		t.Fatal("Unmarshal with RejectUnknownMembers(true) accepted case-mismatched field")
+	}
+}

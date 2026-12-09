@@ -2,7 +2,7 @@ package main
 
 import (
 	"cmp"
-	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
 	"sort"
@@ -646,7 +646,7 @@ func exportItemField(item *githubapi.ItemView, field string) any {
 	case "closedAt":
 		return item.ClosedAt
 	case "comments":
-		return exportComments(item.Comments)
+		return exportComments(item.CommentsSlice())
 	case "createdAt":
 		return item.CreatedAt
 	case "id":
@@ -765,7 +765,7 @@ func exportStatusCheckRollup(in []githubapi.CheckContext) []any {
 }
 
 func marshalCompactJSONLine(v any) ([]byte, error) {
-	raw, err := strictjson.Marshal(v, jsontext.EscapeForHTML(false))
+	raw, err := strictjson.Marshal(v, jsonv2.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}

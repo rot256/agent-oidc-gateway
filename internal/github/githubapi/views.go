@@ -6,25 +6,34 @@ import "encoding/json"
 // views. Comments is null when not requested and an empty array when loaded
 // and empty. The count is available regardless.
 type ItemView struct {
-	ID                string                `json:"id"`
-	Number            int                   `json:"number"`
-	Title             string                `json:"title"`
-	Body              string                `json:"body"`
-	State             string                `json:"state"`
-	Closed            bool                  `json:"closed"`
-	URL               string                `json:"url"`
-	Author            *Actor                `json:"author"`
-	AuthorAssociation string                `json:"authorAssociation"`
-	Assignees         []Actor               `json:"assignees"`
-	Labels            []Label               `json:"labels"`
-	Milestone         *Milestone            `json:"milestone"`
-	ProjectItems      []ProjectItem         `json:"projectItems"`
-	CreatedAt         string                `json:"createdAt"`
-	UpdatedAt         string                `json:"updatedAt"`
-	ClosedAt          *string               `json:"closedAt"`
-	ReactionGroups    []ReactionGroup       `json:"reactionGroups"`
-	CommentsCount     int                   `json:"commentsCount"`
-	Comments          []ConversationComment `json:"comments"`
+	ID                string                 `json:"id"`
+	Number            int                    `json:"number"`
+	Title             string                 `json:"title"`
+	Body              string                 `json:"body"`
+	State             string                 `json:"state"`
+	Closed            bool                   `json:"closed"`
+	URL               string                 `json:"url"`
+	Author            *Actor                 `json:"author"`
+	AuthorAssociation string                 `json:"authorAssociation"`
+	Assignees         []Actor                `json:"assignees"`
+	Labels            []Label                `json:"labels"`
+	Milestone         *Milestone             `json:"milestone"`
+	ProjectItems      []ProjectItem          `json:"projectItems"`
+	CreatedAt         string                 `json:"createdAt"`
+	UpdatedAt         string                 `json:"updatedAt"`
+	ClosedAt          *string                `json:"closedAt"`
+	ReactionGroups    []ReactionGroup        `json:"reactionGroups"`
+	CommentsCount     int                    `json:"commentsCount"`
+	Comments          *[]ConversationComment `json:"comments"`
+}
+
+// CommentsSlice returns the loaded comments slice, or nil when comments were
+// not requested.
+func (v ItemView) CommentsSlice() []ConversationComment {
+	if v.Comments == nil {
+		return nil
+	}
+	return *v.Comments
 }
 
 type IssueViewResult struct {
@@ -63,9 +72,9 @@ type PRViewResult struct {
 
 type Actor struct {
 	Type  string  `json:"__typename,omitempty"`
-	ID    *string `json:"id,omitempty"`
+	ID    *string `json:"id,omitzero"`
 	Login string  `json:"login"`
-	Name  *string `json:"name,omitempty"`
+	Name  *string `json:"name,omitzero"`
 }
 
 type Label struct {
@@ -139,11 +148,11 @@ type ReviewRequest struct {
 type Reviewer struct {
 	Type         string  `json:"__typename"`
 	Login        string  `json:"login,omitempty"`
-	Name         *string `json:"name,omitempty"`
+	Name         *string `json:"name,omitzero"`
 	Slug         string  `json:"slug,omitempty"`
 	Organization *struct {
 		Login string `json:"login"`
-	} `json:"organization,omitempty"`
+	} `json:"organization,omitzero"`
 }
 
 // RESTActor preserves GitHub's numeric REST user ID, which is not the

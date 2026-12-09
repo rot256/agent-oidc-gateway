@@ -1802,7 +1802,7 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 			}
 			out = encoded
 		} else if pf.comments {
-			out = []byte(renderCommentsText(res.Comments, res.Reviews))
+			out = []byte(renderCommentsText(res.CommentsSlice(), res.Reviews))
 		} else {
 			out = []byte(renderPRViewText(&res))
 		}
@@ -1825,7 +1825,7 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 		}
 		out = encoded
 	} else if pf.comments {
-		out = []byte(renderCommentsText(res.Comments, nil))
+		out = []byte(renderCommentsText(res.CommentsSlice(), nil))
 	} else {
 		out = []byte(renderIssueViewText(&res))
 	}

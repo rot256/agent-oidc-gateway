@@ -37,8 +37,8 @@ type rawRedeemInput struct {
 
 type rawRedeemResult struct {
 	Index int         `json:"index"`
-	Value *string     `json:"value,omitempty"`
-	Error *apiProblem `json:"error,omitempty"`
+	Value *string     `json:"value,omitzero"`
+	Error *apiProblem `json:"error,omitzero"`
 }
 
 func (g *grantState) coversRawBudget(limit int) bool {

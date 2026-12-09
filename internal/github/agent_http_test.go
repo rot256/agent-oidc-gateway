@@ -265,7 +265,7 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 		}, code: "upstream_unavailable", calls: 1},
 		{name: "encoded result cap", change: func(r graphTestRequest, item map[string]any) {
 			if r.Variables.Cursor == "" {
-				item["body"] = strings.Repeat("<", api.MaxResultBytes/6+1)
+				item["body"] = strings.Repeat("\x01", api.MaxResultBytes/6+1)
 			}
 		}, code: "result_too_large", calls: 1},
 	} {

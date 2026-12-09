@@ -38,7 +38,7 @@ type apiProblem struct {
 	Pairs             []PairIssue           `json:"pairs,omitempty"`
 	Need              []GrantNeed           `json:"need,omitempty"`
 	Candidates        []awsCredentialsInput `json:"candidates,omitempty"`
-	OmittedCandidates int                   `json:"omitted_candidates,omitempty"`
+	OmittedCandidates int                   `json:"omitted_candidates,omitzero"`
 }
 
 type requestOptions struct {

@@ -71,17 +71,17 @@ type RequestPairResult struct {
 	Permission           string     `json:"permission"`
 	Target               string     `json:"target"`
 	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitempty"`
+	RepoID               int64      `json:"repo_id,omitzero"`
 	SourceIP             string     `json:"source_ip,omitempty"`
-	MaxRedemptions       int        `json:"max_redemptions,omitempty"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitempty"`
+	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
 	Lifetime             string     `json:"lifetime"`
 	AccessDuration       string     `json:"access_duration,omitempty"`
 	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitempty"`
+	Scope                *[]string  `json:"scope,omitzero"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
+	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
 }
 
 func deadlinePointer(t time.Time) *time.Time {

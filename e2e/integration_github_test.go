@@ -591,7 +591,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	t.Run("typed operations", func(t *testing.T) {
 		before := gh.calls.Load()
 		call(t, api.IssueCreate, map[string]string{"repo": githubRepo, "title": "Missing body"}, http.StatusBadRequest, nil)
-		call(t, api.IssueCreate, map[string]any{"repo": githubRepo, "title": "Oversized", "body": strings.Repeat("<", api.MaxRequestBytes/6+1)}, http.StatusRequestEntityTooLarge, nil)
+		call(t, api.IssueCreate, map[string]any{"repo": githubRepo, "title": "Oversized", "body": strings.Repeat("\x01", api.MaxRequestBytes/6+1)}, http.StatusRequestEntityTooLarge, nil)
 		call(t, api.PRMerge, api.PRMergeInput{Repo: githubRepo, Number: 42, Method: "squash"}, http.StatusBadRequest, nil)
 		call(t, api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100, JobID: 101}, http.StatusBadRequest, nil)
 		if gh.calls.Load() != before {
@@ -652,7 +652,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 
 		var viewed api.PRViewResult
 		call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42, IncludeComments: true}, http.StatusOK, &viewed)
-		if viewed.Additions != 31 || viewed.Deletions != 4 || len(viewed.Assignees) != 2 || len(viewed.Reviews) != 1 || len(viewed.ReviewRequests) != 1 || len(viewed.ReviewComments) != 1 || viewed.ReviewComments[0].User == nil || viewed.ReviewComments[0].User.ID != 88 || len(viewed.Comments) != 2 || viewed.Comments[1].ID != "C2" || viewed.Milestone == nil || viewed.Milestone.DueOn != nil {
+		if viewed.Additions != 31 || viewed.Deletions != 4 || len(viewed.Assignees) != 2 || len(viewed.Reviews) != 1 || len(viewed.ReviewRequests) != 1 || len(viewed.ReviewComments) != 1 || viewed.ReviewComments[0].User == nil || viewed.ReviewComments[0].User.ID != 88 || len(viewed.CommentsSlice()) != 2 || viewed.CommentsSlice()[1].ID != "C2" || viewed.Milestone == nil || viewed.Milestone.DueOn != nil {
 			t.Fatalf("incomplete PR view: %+v", viewed)
 		}
 		if len(viewed.StatusCheckRollup) != 1 || viewed.StatusCheckRollup[0].WorkflowName == nil ||

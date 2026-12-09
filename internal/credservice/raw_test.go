@@ -141,7 +141,7 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 
 func TestRawRedeemBoundsAndFinalSpendRace(t *testing.T) {
 	cfg := rawConfig()
-	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New(strings.Repeat("<", secretpolicy.MaxRawValueBytes))}
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New(strings.Repeat("\x01", secretpolicy.MaxRawValueBytes))}
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	sub := rawRequest(t, m, p, `{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)

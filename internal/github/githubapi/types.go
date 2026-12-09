@@ -28,7 +28,7 @@ const (
 type ViewInput struct {
 	Repo            string `json:"repo"`
 	Number          int    `json:"number"`
-	IncludeComments bool   `json:"include_comments,omitempty"`
+	IncludeComments bool   `json:"include_comments,omitzero"`
 }
 
 type PRCreateInput struct {
@@ -37,16 +37,16 @@ type PRCreateInput struct {
 	Body  *string `json:"body"`
 	Head  string  `json:"head"`
 	Base  string  `json:"base,omitempty"`
-	Draft bool    `json:"draft,omitempty"`
+	Draft bool    `json:"draft,omitzero"`
 }
 
 type PREditInput struct {
 	Repo   string  `json:"repo"`
 	Number int     `json:"number"`
-	Title  *string `json:"title,omitempty"`
-	Body   *string `json:"body,omitempty"`
+	Title  *string `json:"title,omitzero"`
+	Body   *string `json:"body,omitzero"`
 	State  string  `json:"state,omitempty"`
-	Draft  *bool   `json:"draft,omitempty"`
+	Draft  *bool   `json:"draft,omitzero"`
 }
 
 type CommentInput struct {
@@ -105,22 +105,22 @@ type CIRunsInput struct {
 	Actor    string `json:"actor,omitempty"`
 	Created  string `json:"created,omitempty"`
 	Commit   string `json:"commit,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	Limit    int    `json:"limit,omitzero"`
 }
 
 type CILogInput struct {
 	Repo       string `json:"repo"`
-	RunID      int64  `json:"run_id,omitempty"`
-	JobID      int64  `json:"job_id,omitempty"`
-	Attempt    int    `json:"attempt,omitempty"`
-	FailedOnly bool   `json:"failed_only,omitempty"`
-	StepLogs   bool   `json:"step_logs,omitempty"`
+	RunID      int64  `json:"run_id,omitzero"`
+	JobID      int64  `json:"job_id,omitzero"`
+	Attempt    int    `json:"attempt,omitzero"`
+	FailedOnly bool   `json:"failed_only,omitzero"`
+	StepLogs   bool   `json:"step_logs,omitzero"`
 }
 
 type CIRerunInput struct {
 	Repo       string `json:"repo"`
 	RunID      int64  `json:"run_id"`
-	FailedOnly bool   `json:"failed_only,omitempty"`
+	FailedOnly bool   `json:"failed_only,omitzero"`
 }
 
 // State outcomes describe whether a request wrote to GitHub.
@@ -185,8 +185,8 @@ type CIRunsResult struct {
 }
 
 type CILogResult struct {
-	RunID     int64  `json:"run_id,omitempty"`
-	JobID     int64  `json:"job_id,omitempty"`
+	RunID     int64  `json:"run_id,omitzero"`
+	JobID     int64  `json:"job_id,omitzero"`
 	JobName   string `json:"job_name,omitempty"`
 	Excerpt   string `json:"excerpt"`
 	Truncated bool   `json:"truncated"`

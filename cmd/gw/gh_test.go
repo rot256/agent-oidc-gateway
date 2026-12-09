@@ -3380,7 +3380,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	const jsonPrefix = `{"repo":"Acme/widgets","title":"CapTest","body":"`
 	const jsonSuffix = `"}`
 	budget := githubapi.MaxRequestBytes - len(jsonPrefix) - len(jsonSuffix)
-	exactEscapedBody := strings.Repeat("<", budget/6) + strings.Repeat("z", budget%6)
+	exactEscapedBody := strings.Repeat("\x01", budget/6) + strings.Repeat("z", budget%6)
 
 	code, out, _ = runCLI(t.Context(), exactEscapedBody+"x", nil, "gh", "issue", "create", "-t", "CapTest", "-F", "-")
 	if code != 1 || out != "" || h.gatewayHits.Load() != gwBefore || st.writes.Load() != 0 {

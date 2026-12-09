@@ -28,7 +28,7 @@ type requestView struct {
 	ApprovalURL    string              `json:"approval_url,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
 	ExpiresAt      time.Time           `json:"expires_at"`
-	TerminalAt     *time.Time          `json:"terminal_at,omitempty"`
+	TerminalAt     *time.Time          `json:"terminal_at,omitzero"`
 	TerminalReason string              `json:"terminal_reason,omitempty"`
 	Reason         string              `json:"reason,omitempty"`
 	Pairs          []RequestPairResult `json:"pairs"`

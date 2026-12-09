@@ -146,7 +146,7 @@ type AgentCapability struct {
 	HTTPSOrigin string `json:"https_origin,omitempty"`
 	// SSHHost and SSHPort locate the direct SSH listener.
 	SSHHost string `json:"ssh_host,omitempty"`
-	SSHPort int    `json:"ssh_port,omitempty"`
+	SSHPort int    `json:"ssh_port,omitzero"`
 	// KnownHostsPath pins the gateway SSH host key on the agent machine.
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
 }
@@ -174,15 +174,15 @@ type CapabilitiesResult struct {
 	SigningPublicKey    string                                   `json:"signing_public_key,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// gateway signs (github.identity). Present only when signing is configured.
-	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitempty"`
+	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`
 	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
-	Agent          *AgentCapability                    `json:"agent,omitempty"`
+	Agent          *AgentCapability                    `json:"agent,omitzero"`
 	// SSHCertificateLifetime is the configured maximum for SSH certificates.
 	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
 	LiveGrants             []GrantView            `json:"-"`
 	LiveGrantTerms         []RequestPairResult    `json:"live_grants"`
-	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitempty"`
+	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitzero"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -190,9 +190,9 @@ type PairInput struct {
 	Permission     string `json:"permission"`
 	Target         string `json:"target"`
 	Lifetime       string `json:"lifetime,omitempty"`
-	Refresh        *bool  `json:"refresh,omitempty"`
+	Refresh        *bool  `json:"refresh,omitzero"`
 	SourceIP       string `json:"source_ip,omitempty"`
-	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
 // RequestAccessInput is the request payload for RequestAccess.

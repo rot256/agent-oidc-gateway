@@ -141,7 +141,7 @@ type ghIssue struct {
 	AuthorAssociation string           `json:"author_association"`
 	Labels            []ghLabel        `json:"labels"`
 	Comments          int              `json:"comments"`
-	PullRequest       *json.RawMessage `json:"pull_request,omitempty"`
+	PullRequest       *json.RawMessage `json:"pull_request,omitzero"`
 	HTMLURL           string           `json:"html_url"`
 	CreatedAt         string           `json:"created_at"`
 	UpdatedAt         string           `json:"updated_at"`
@@ -534,7 +534,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		Head  string `json:"head"`
 		Base  string `json:"base"`
 		Body  string `json:"body,omitempty"`
-		Draft bool   `json:"draft,omitempty"`
+		Draft bool   `json:"draft,omitzero"`
 	}{
 		Title: in.Title,
 		Head:  in.Head,
@@ -647,8 +647,8 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 	}
 
 	payload := struct {
-		Title *string `json:"title,omitempty"`
-		Body  *string `json:"body,omitempty"`
+		Title *string `json:"title,omitzero"`
+		Body  *string `json:"body,omitzero"`
 		State string  `json:"state,omitempty"`
 	}{
 		Title: in.Title,

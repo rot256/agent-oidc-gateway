@@ -507,11 +507,11 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 }
 
 func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
-	// Raw body is well under 256 KiB (~44 KiB), but '<' escapes to 6-byte `\u003c`.
+	// Raw body is well under 256 KiB (~44 KiB), but control byte 0x01 escapes to 6-byte `\u0001`.
 	const prefix = `{"repo":"Acme/widgets","title":"Title","body":"`
 	const suffix = `"}`
 	budget := githubapi.MaxRequestBytes - len(prefix) - len(suffix)
-	exactBody := strings.Repeat("<", budget/6) + strings.Repeat("a", budget%6)
+	exactBody := strings.Repeat("\x01", budget/6) + strings.Repeat("a", budget%6)
 
 	payload, err := EncodeGitHubRequest(githubapi.IssueCreateInput{
 		Repo:  "Acme/widgets",

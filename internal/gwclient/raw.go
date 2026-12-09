@@ -45,7 +45,7 @@ type rawRedeemItem struct {
 
 type rawRedeemRequest struct {
 	Items               []rawRedeemItem `json:"items"`
-	AllowMissing        bool            `json:"allow_missing,omitempty"`
+	AllowMissing        bool            `json:"allow_missing,omitzero"`
 	AvailableValueBytes int             `json:"available_value_bytes"`
 	payload             []byte
 }

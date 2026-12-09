@@ -422,12 +422,16 @@ func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool)
 		}
 	}
 	if fields["comments"] {
-		out.Comments, err = itemPages(r, out.CommentPage, commentSelection, func(c api.ConversationComment) string {
+		var comments []api.ConversationComment
+		comments, err = itemPages(r, out.CommentPage, commentSelection, func(c api.ConversationComment) string {
 			if c.CreatedAt == "" || c.URL == "" || c.AuthorAssociation == "" {
 				return ""
 			}
 			return c.ID
 		})
+		if err == nil {
+			out.Comments = &comments
+		}
 	}
 	return err
 }

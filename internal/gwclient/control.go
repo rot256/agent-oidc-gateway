@@ -71,17 +71,17 @@ type PairInput struct {
 	Permission     string `json:"permission"`
 	Target         string `json:"target"`
 	Lifetime       string `json:"lifetime,omitempty"`
-	Refresh        *bool  `json:"refresh,omitempty"`
+	Refresh        *bool  `json:"refresh,omitzero"`
 	SourceIP       string `json:"source_ip,omitempty"`
-	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
 // RequestDefaults holds optional batch-wide default terms for POST /gw/v1/requests.
 type RequestDefaults struct {
 	Lifetime       string `json:"lifetime,omitempty"`
-	Refresh        *bool  `json:"refresh,omitempty"`
+	Refresh        *bool  `json:"refresh,omitzero"`
 	SourceIP       string `json:"source_ip,omitempty"`
-	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
 // RequestSubmissionInput is the JSON body sent to POST /gw/v1/requests.
@@ -96,17 +96,17 @@ type RequestPairResult struct {
 	Permission           string     `json:"permission"`
 	Target               string     `json:"target"`
 	RepoFullName         string     `json:"repo_full_name,omitempty"`
-	RepoID               int64      `json:"repo_id,omitempty"`
+	RepoID               int64      `json:"repo_id,omitzero"`
 	SourceIP             string     `json:"source_ip,omitempty"`
 	Lifetime             string     `json:"lifetime"`
 	AccessDuration       string     `json:"access_duration,omitempty"`
 	Refresh              bool       `json:"refresh"`
-	Scope                *[]string  `json:"scope,omitempty"`
+	Scope                *[]string  `json:"scope,omitzero"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
-	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
-	MaxRedemptions       int        `json:"max_redemptions,omitempty"`
-	RemainingRedemptions *int       `json:"remaining_redemptions,omitempty"`
+	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
+	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
 }
 
 // RequestSubmission is the JSON response returned by POST /gw/v1/requests.
@@ -125,7 +125,7 @@ type RequestView struct {
 	ApprovalURL    string              `json:"approval_url,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
 	ExpiresAt      time.Time           `json:"expires_at"`
-	TerminalAt     *time.Time          `json:"terminal_at,omitempty"`
+	TerminalAt     *time.Time          `json:"terminal_at,omitzero"`
 	TerminalReason string              `json:"terminal_reason,omitempty"`
 	Reason         string              `json:"reason,omitempty"`
 	Pairs          []RequestPairResult `json:"pairs"`
@@ -147,7 +147,7 @@ type ReleasePair struct {
 
 // ReleaseInput is the JSON body sent to POST /gw/v1/release.
 type ReleaseInput struct {
-	All      bool          `json:"all,omitempty"`
+	All      bool          `json:"all,omitzero"`
 	GrantIDs []string      `json:"grant_ids,omitempty"`
 	Pairs    []ReleasePair `json:"pairs,omitempty"`
 }
@@ -194,8 +194,8 @@ type SecretCapability struct {
 	Name         string   `json:"name"`
 	Destinations []string `json:"destinations,omitempty"`
 	Description  string   `json:"description,omitempty"`
-	Upgrade      bool     `json:"upgrade,omitempty"`
-	Raw          bool     `json:"raw,omitempty"`
+	Upgrade      bool     `json:"upgrade,omitzero"`
+	Raw          bool     `json:"raw,omitzero"`
 }
 
 // HetznerProjectCapability describes a configured Hetzner project.
@@ -223,7 +223,7 @@ type LifetimesCapability struct {
 type AgentCapability struct {
 	HTTPSOrigin    string `json:"https_origin,omitempty"`
 	SSHHost        string `json:"ssh_host,omitempty"`
-	SSHPort        int    `json:"ssh_port,omitempty"`
+	SSHPort        int    `json:"ssh_port,omitzero"`
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
 }
 
@@ -260,13 +260,13 @@ type CapabilitiesResponse struct {
 	HetznerProjects        []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree           []string                   `json:"approval_free,omitempty"`
 	SigningPublicKey       string                     `json:"signing_public_key,omitempty"`
-	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitempty"`
+	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitzero"`
 	Lifetimes              LifetimesCapability        `json:"lifetimes"`
-	Agent                  *AgentCapability           `json:"agent,omitempty"`
+	Agent                  *AgentCapability           `json:"agent,omitzero"`
 	SSHCertificateLifetime string                     `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix           string                     `json:"branch_prefix,omitempty"`
 	LiveGrants             []RequestPairResult        `json:"live_grants"`
-	Cloudflare             *CloudflareCapability      `json:"cloudflare,omitempty"`
+	Cloudflare             *CloudflareCapability      `json:"cloudflare,omitzero"`
 }
 
 func getCapabilities(ctx context.Context, client *http.Client, origin string) (CapabilitiesResponse, error) {
