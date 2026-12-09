@@ -64,8 +64,9 @@ type Attr struct {
 // Logger emits structured JSON logs via log/slog and retains a bounded rolling
 // tail in memory. Callers must not pass credentials to the logger.
 type Logger struct {
-	slog *slog.Logger
-	tail *ringBuffer
+	slog   *slog.Logger
+	stderr *slog.Logger // writes to the output stream only, bypassing the in-memory ring
+	tail   *ringBuffer
 }
 
 // New creates an audit Logger writing JSON to w (defaults to os.Stderr if nil)
@@ -86,8 +87,9 @@ func New(w io.Writer, tailSize int) *Logger {
 		tail: rb,
 	}
 	return &Logger{
-		slog: slog.New(h),
-		tail: rb,
+		slog:   slog.New(h),
+		stderr: slog.New(jsonHandler),
+		tail:   rb,
 	}
 }
 
@@ -111,27 +113,64 @@ func (l *Logger) Error(msg string, args ...any) {
 	l.slog.Error(msg, args...)
 }
 
-type fixedEventWriter struct {
-	log   *Logger
-	event string
-	attrs []any
+// HTTPServerErrorKind classifies net/http.Server ErrorLog messages by their
+// fixed standard-library prefixes so logs record an enum instead of raw text.
+type HTTPServerErrorKind string
+
+const (
+	HTTPServerErrorTLSHandshake           HTTPServerErrorKind = "tls_handshake"
+	HTTPServerErrorAccept                 HTTPServerErrorKind = "accept"
+	HTTPServerErrorSuperfluousWriteHeader HTTPServerErrorKind = "superfluous_write_header"
+	HTTPServerErrorPanic                  HTTPServerErrorKind = "panic"
+	HTTPServerErrorOther                  HTTPServerErrorKind = "other"
+)
+
+func classifyHTTPServerError(msg string) HTTPServerErrorKind {
+	s := strings.TrimSpace(msg)
+	s = strings.TrimPrefix(s, "http: ")
+	switch {
+	case strings.HasPrefix(s, "TLS handshake error"):
+		return HTTPServerErrorTLSHandshake
+	case strings.HasPrefix(s, "Accept error"):
+		return HTTPServerErrorAccept
+	case strings.HasPrefix(s, "superfluous response.WriteHeader"):
+		return HTTPServerErrorSuperfluousWriteHeader
+	case strings.HasPrefix(s, "panic serving"):
+		return HTTPServerErrorPanic
+	default:
+		return HTTPServerErrorOther
+	}
 }
 
-func (w *fixedEventWriter) Write(p []byte) (int, error) {
+type httpServerErrorWriter struct {
+	log    *Logger
+	server string
+}
+
+func (w *httpServerErrorWriter) Write(p []byte) (int, error) {
 	if w.log != nil {
-		w.log.Warn(w.event, w.attrs...)
+		kind := classifyHTTPServerError(string(p))
+		if kind == HTTPServerErrorTLSHandshake {
+			if w.log.stderr != nil {
+				w.log.stderr.Warn("http_server_error", "server", w.server, "kind", string(kind))
+			}
+		} else {
+			w.log.Warn("http_server_error", "server", w.server, "kind", string(kind))
+		}
 	}
 	return len(p), nil
 }
 
-// FixedEventLogger returns a standard library *log.Logger that discards all
-// message text written to it and emits one fixed audit warning event per write.
+// HTTPServerErrorLogger returns a standard library *log.Logger for
+// net/http.Server.ErrorLog. It classifies messages by net/http's fixed
+// prefixes into a "kind" enum without logging raw message text, and writes
+// TLS handshake noise to the output stream only (bypassing the in-memory
+// audit ring) so scanners cannot evict useful entries.
 // It is nil-safe: calling it on a nil Logger returns a discarding logger.
-func (l *Logger) FixedEventLogger(event string, attrs ...any) *stdlog.Logger {
-	return stdlog.New(&fixedEventWriter{
-		log:   l,
-		event: event,
-		attrs: append([]any(nil), attrs...),
+func (l *Logger) HTTPServerErrorLogger(server string) *stdlog.Logger {
+	return stdlog.New(&httpServerErrorWriter{
+		log:    l,
+		server: server,
 	}, "", 0)
 }
 
@@ -148,8 +187,9 @@ func (l *Logger) Emit(level slog.Level, msg string, args ...any) error {
 // record to enqueue without performing synchronous sink I/O.
 func (l *Logger) NewQueued(enqueue func(level slog.Level, msg string, args ...any)) *Logger {
 	return &Logger{
-		slog: slog.New(&queuedHandler{enqueue: enqueue}),
-		tail: l.tail,
+		slog:   slog.New(&queuedHandler{enqueue: enqueue}),
+		stderr: l.stderr,
+		tail:   l.tail,
 	}
 }
 

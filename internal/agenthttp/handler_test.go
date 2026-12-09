@@ -21,11 +21,16 @@ func TestNewServerErrorLogEmitsFixedEventWithoutText(t *testing.T) {
 	srv.ErrorLog.Printf("http: TLS handshake error with %s", canary)
 
 	out := buf.String()
-	if !strings.Contains(out, `"msg":"http_server_error"`) || !strings.Contains(out, `"server":"agent"`) {
-		t.Fatalf("expected fixed http_server_error event, got: %s", out)
+	if !strings.Contains(out, `"msg":"http_server_error"`) ||
+		!strings.Contains(out, `"server":"agent"`) ||
+		!strings.Contains(out, `"kind":"tls_handshake"`) {
+		t.Fatalf("expected classified http_server_error event, got: %s", out)
 	}
 	if strings.Contains(out, canary) || strings.Contains(out, "TLS handshake") {
 		t.Fatalf("ErrorLog leaked raw message text: %s", out)
+	}
+	if len(log.Tail()) != 0 {
+		t.Fatalf("TLS handshake noise entered in-memory audit ring: %+v", log.Tail())
 	}
 }
 

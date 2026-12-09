@@ -53,7 +53,7 @@ func NewServer(h *Handler) *http.Server {
 	}
 	return &http.Server{
 		Handler:           h,
-		ErrorLog:          log.FixedEventLogger("http_server_error", "server", "agent"),
+		ErrorLog:          log.HTTPServerErrorLogger("agent"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

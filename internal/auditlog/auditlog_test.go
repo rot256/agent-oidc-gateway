@@ -145,3 +145,70 @@ func TestAuditLog_ClientRingKeyTracksValidClients(t *testing.T) {
 		t.Fatalf("invalid client names produced non-empty ClientKey: %q, %q", tail[3].ClientKey, tail[4].ClientKey)
 	}
 }
+
+func TestHTTPServerErrorLoggerClassifiesAndSkipsRingForTLS(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 5)
+	errLog := log.HTTPServerErrorLogger("status")
+
+	log.Info("important_event", "k", "v")
+
+	const canary = "raw-secret-canary-4242"
+	cases := []struct {
+		raw      string
+		wantKind HTTPServerErrorKind
+		inRing   bool
+	}{
+		{"http: TLS handshake error from 1.2.3.4: " + canary, HTTPServerErrorTLSHandshake, false},
+		{"TLS handshake error from 1.2.3.4: " + canary, HTTPServerErrorTLSHandshake, false},
+		{"http: Accept error: " + canary, HTTPServerErrorAccept, true},
+		{"http: superfluous response.WriteHeader call from " + canary, HTTPServerErrorSuperfluousWriteHeader, true},
+		{"http: panic serving 1.2.3.4: " + canary, HTTPServerErrorPanic, true},
+		{"http: unexpected something " + canary, HTTPServerErrorOther, true},
+	}
+
+	// Flood TLS handshake noise well beyond ring capacity (5) first.
+	for range 20 {
+		errLog.Print("http: TLS handshake error from 10.0.0.1: " + canary)
+	}
+	if tail := log.Tail(); len(tail) != 1 || tail[0].Message != "important_event" {
+		t.Fatalf("TLS handshake noise evicted or entered ring: %+v", tail)
+	}
+
+	for _, tc := range cases {
+		buf.Reset()
+		beforeLen := len(log.Tail())
+		errLog.Print(tc.raw)
+
+		out := buf.String()
+		if strings.Contains(out, canary) {
+			t.Fatalf("ErrorLog leaked raw message for %q: %s", tc.wantKind, out)
+		}
+		var entry struct {
+			Msg    string `json:"msg"`
+			Server string `json:"server"`
+			Kind   string `json:"kind"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("unmarshal log JSON for %q: %v (%s)", tc.raw, err, out)
+		}
+		if entry.Msg != "http_server_error" || entry.Server != "status" || entry.Kind != string(tc.wantKind) {
+			t.Fatalf("got %+v, want msg=http_server_error server=status kind=%s", entry, tc.wantKind)
+		}
+
+		after := log.Tail()
+		if tc.inRing {
+			if len(after) != beforeLen+1 {
+				t.Fatalf("kind %s did not enter ring: before=%d after=%d", tc.wantKind, beforeLen, len(after))
+			}
+		} else {
+			if len(after) != beforeLen {
+				t.Fatalf("kind %s should bypass ring: before=%d after=%d", tc.wantKind, beforeLen, len(after))
+			}
+		}
+	}
+
+	// Nil logger must remain nil-safe.
+	var nilLogger *Logger
+	nilLogger.HTTPServerErrorLogger("agent").Print("http: TLS handshake error")
+}

@@ -547,7 +547,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	statusHandler := recoverHTTPMiddleware(log, "status", statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)))
 	statusSrv := &http.Server{
 		Handler:           statusHandler,
-		ErrorLog:          log.FixedEventLogger("http_server_error", "server", "status"),
+		ErrorLog:          log.HTTPServerErrorLogger("status"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
