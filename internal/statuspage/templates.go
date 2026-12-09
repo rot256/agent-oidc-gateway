@@ -289,7 +289,7 @@ const unlockPageHTML = `
 const approvePageHTML = `
 {{template "head" .}}
 {{template "bar" .}}
-<main class="wrap review">
+<main class="wrap review"{{if .CloseTab}} data-close-tab{{end}}>
   <div class="page-heading">
     <h1>{{.Title}}</h1>
     {{if eq .View.State "pending"}}
@@ -298,9 +298,9 @@ const approvePageHTML = `
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
   {{if eq .View.State "approved"}}
-  <p class="notice success">{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
+  <p class="notice success">{{if .CloseTab}}Approved. You can close this tab. {{end}}{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
   {{else if eq .View.State "declined"}}
-  <p class="notice">No grants were created for the permissions below.</p>
+  <p class="notice">{{if .CloseTab}}Declined. You can close this tab. {{end}}No grants were created for the permissions below.</p>
   {{else if eq .View.State "expired"}}
   <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
   {{else if eq .View.State "canceled"}}

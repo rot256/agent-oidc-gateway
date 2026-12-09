@@ -1,6 +1,10 @@
-// Code generated from ts/countdown.ts (sha256:fc6844652cc77a249ee499e54415096f77afbd8e3a55d88db564d7cbecb24fcb); DO NOT EDIT.
+// Code generated from ts/countdown.ts (sha256:093fa0816feab1ba9d757d44b7a82a6e2b40863cd5e668101d470a574ab8477f); DO NOT EDIT.
 "use strict";
 (() => {
+    if (document.querySelector("[data-close-tab]") !== null) {
+        window.close();
+        return;
+    }
     const container = document.querySelector("[data-expires-at]");
     if (container === null) {
         return;

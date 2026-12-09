@@ -311,6 +311,7 @@ type approveViewData struct {
 	Entries        []permissionEntry
 	SharedLifetime *lifetimeView
 	ExpiresAt      string
+	CloseTab       bool
 	AllVerified    bool
 	Notice         string
 	NoticeClass    string
@@ -520,7 +521,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	var failed *credservice.ApprovalEvidenceError
 	switch {
 	case err == nil:
-		h.renderApprove(ctx, w, r, sess, id, http.StatusOK, "", "", nil)
+		h.renderApproveDecision(ctx, w, r, sess, id, http.StatusOK)
 	case errors.As(err, &failed):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "", "", failed)
 	case errors.Is(err, credservice.ErrRequestReplaced):
@@ -540,6 +541,14 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 }
 
 func (h *Handler) renderApprove(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int, notice, class string, failed *credservice.ApprovalEvidenceError) {
+	h.renderApprovePage(ctx, w, r, sess, id, status, notice, class, failed, false)
+}
+
+func (h *Handler) renderApproveDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int) {
+	h.renderApprovePage(ctx, w, r, sess, id, status, "", "", nil, true)
+}
+
+func (h *Handler) renderApprovePage(ctx context.Context, w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int, notice, class string, failed *credservice.ApprovalEvidenceError, closeTab bool) {
 	view, ok := h.approvalView(ctx, w, r, sess, id)
 	if !ok {
 		return
@@ -550,6 +559,7 @@ func (h *Handler) renderApprove(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	data.Notice, data.NoticeClass = notice, class
+	data.CloseTab = closeTab && (view.State == credservice.RequestApproved || view.State == credservice.RequestDeclined)
 	h.writeReview(w, r, sess, status, data)
 }
 
@@ -581,6 +591,8 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 			if !deadline.IsZero() {
 				data.ExpiresAt = deadline.UTC().Format(time.RFC3339)
 			}
+		} else if data.CloseTab {
+			page.Script = "/static/countdown.js"
 		}
 		data.pageData = page
 		renderPage(w, status, h.approveTmpl, data)

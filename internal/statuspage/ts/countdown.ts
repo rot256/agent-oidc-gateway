@@ -1,4 +1,9 @@
 (() => {
+  if (document.querySelector("[data-close-tab]") !== null) {
+    window.close();
+    return;
+  }
+
   const container = document.querySelector<HTMLElement>("[data-expires-at]");
   if (container === null) {
     return;
