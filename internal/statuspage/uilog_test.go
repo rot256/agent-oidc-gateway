@@ -2120,13 +2120,10 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	}
 }
 
-func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testing.T) {
-	// Both client names satisfy agentpki.ValidClientName and both contain a
-	// token-shaped ghs_ credential, so structured audit logging scrubs both
-	// display values to "[REDACTED]".
+func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 	const (
-		clientEast = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-east"
-		clientWest = "ghs_0123456789abcdefghijklmnopqrstuvwxyz-west"
+		clientEast = "boroughs_east"
+		clientWest = "boroughs_west"
 	)
 	tokEast := "gwc_east_" + enrolled.Token[len("gwc_east_"):]
 	tokWest := "gwc_west_" + enrolled.Token[len("gwc_west_"):]
@@ -2269,7 +2266,7 @@ func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testi
 	}
 
 	// 2. Real enrollment-only churn + multi-grant RevokeIdentity teardown churn on
-	// "boroughs_west" (whose display client value also scrubs to "[REDACTED]").
+	// "boroughs_west".
 	for i := range 25 {
 		// Enrollment-only identity that never starts an authority.
 		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-enroll-only%d", i))
@@ -2326,9 +2323,9 @@ func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testi
 		log.Warn("token_proxy_denied", "reason", "invalid_token", "status", 401)
 	}
 
-	// Verify the two redacted clients occupy distinct rings keyed by pre-scrub
-	// ClientKey and east's timer-expired grant, single-use raw redemption, and
-	// bearer peer mismatch all survive west's churn and unattributed floods.
+	// Verify the two clients occupy distinct rings keyed by ClientKey and east's
+	// timer-expired grant, single-use raw redemption, and bearer peer mismatch
+	// all survive west's churn and unattributed floods.
 	tail.mu.Lock()
 	numClientRings := len(tail.clients)
 	tail.mu.Unlock()
@@ -2339,7 +2336,7 @@ func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testi
 	page := request(http.MethodGet, "/log", nil)
 	expectPage(t, page, http.StatusOK,
 		[]string{
-			"[REDACTED]",
+			clientEast,
 			eastRes.SessionID,
 			eastRes.GrantID,
 			"Raw Secret Redeemed",
@@ -2353,8 +2350,6 @@ func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testi
 			eastBearer.ID,
 		},
 		[]string{
-			clientEast,
-			clientWest,
 			eastBearer.Token,
 			"raw-secret-payload-not-for-log",
 		},

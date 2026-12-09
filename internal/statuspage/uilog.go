@@ -131,8 +131,8 @@ type clientLogRing struct {
 }
 
 // uiLogTail retains allowlisted /log entries across fixed operator,
-// unattributed, and per-client rings keyed strictly by the pre-scrub opaque
-// ClientKey derived from the trusted "client" attribute set at emission time.
+// unattributed, and per-client rings keyed by the opaque ClientKey derived
+// from the trusted "client" attribute set at emission time.
 type uiLogTail struct {
 	mu           sync.Mutex
 	seq          uint64
