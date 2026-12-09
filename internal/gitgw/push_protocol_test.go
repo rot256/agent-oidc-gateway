@@ -177,7 +177,7 @@ func TestParsePushCommands(t *testing.T) {
 
 	t.Run("no_gateway_ref_count_or_1mib_command_cap", func(t *testing.T) {
 		// Verify more than 1000 refs and >1 MiB command section parse cleanly
-		// (only git's pkt-line protocol max and GitHub's own limits apply).
+		// under the 64 MiB command-list cap.
 		var hdr bytes.Buffer
 		const refCount = 1200
 		longSeg := strings.Repeat("a", 900)
@@ -590,6 +590,161 @@ func TestWriteReportStatus(t *testing.T) {
 		}
 		if !strings.HasPrefix(demuxed.String(), testPktLine("unpack ok\n")) || !strings.HasSuffix(demuxed.String(), "0000") {
 			t.Fatalf("unexpected demuxed payload prefix/suffix")
+		}
+	})
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func TestParsePushCommandsByteCap(t *testing.T) {
+	if maxPushCommandBytes != 64<<20 {
+		t.Fatalf("maxPushCommandBytes = %d, want %d", maxPushCommandBytes, 64<<20)
+	}
+	if pushCommandByteLimit != maxPushCommandBytes {
+		t.Fatalf("pushCommandByteLimit = %d, want %d", pushCommandByteLimit, maxPushCommandBytes)
+	}
+
+	zero40 := strings.Repeat("0", 40)
+	oidA := strings.Repeat("a", 40)
+
+	t.Run("exact_at_cap_command_list_leaves_large_pack_untouched", func(t *testing.T) {
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/feat\x00report-status\n") + "0000"
+		pack := bytes.Repeat([]byte("P"), len(hdr)*16)
+		cr := &countingReader{r: bytes.NewReader(append([]byte(hdr), pack...))}
+
+		got, err := parsePushCommandsWithLimit(cr, len(hdr))
+		if err != nil {
+			t.Fatalf("parsePushCommandsWithLimit(exact=%d): %v", len(hdr), err)
+		}
+		if len(got.RawBytes) != len(hdr) {
+			t.Fatalf("RawBytes len = %d, want %d", len(got.RawBytes), len(hdr))
+		}
+		if cr.n != int64(len(hdr)) {
+			t.Fatalf("bytes read = %d, want exact %d (pack must remain unread)", cr.n, len(hdr))
+		}
+		rem, err := io.ReadAll(cr)
+		if err != nil {
+			t.Fatalf("read remaining pack: %v", err)
+		}
+		if !bytes.Equal(rem, pack) {
+			t.Fatalf("remaining pack len = %d, want %d", len(rem), len(pack))
+		}
+	})
+
+	t.Run("exact_at_cap_with_push_options", func(t *testing.T) {
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/feat\x00report-status push-options\n") +
+			"0000" +
+			testPktLine("ci.skip\n") +
+			"0000"
+		pack := []byte("PACK-unbounded-tail")
+		cr := &countingReader{r: bytes.NewReader(append([]byte(hdr), pack...))}
+
+		got, err := parsePushCommandsWithLimit(cr, len(hdr))
+		if err != nil {
+			t.Fatalf("parsePushCommandsWithLimit(exact+opts=%d): %v", len(hdr), err)
+		}
+		if len(got.RawBytes) != len(hdr) || len(got.PushOptions) != 1 || got.PushOptions[0] != "ci.skip" {
+			t.Fatalf("unexpected result: raw=%d opts=%v", len(got.RawBytes), got.PushOptions)
+		}
+		if cr.n != int64(len(hdr)) {
+			t.Fatalf("bytes read = %d, want %d", cr.n, len(hdr))
+		}
+	})
+
+	t.Run("cap_plus_one_variants_stop_without_draining", func(t *testing.T) {
+		bigTail := strings.Repeat(testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/"+strings.Repeat("z", 200)+"\n"), 1024) + "0000"
+
+		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status\n")
+		cmd2 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/b\n")
+		cmdOpts := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status push-options\n")
+		opt1 := testPktLine("opt=" + strings.Repeat("x", 40) + "\n")
+
+		cases := []struct {
+			name  string
+			limit int
+			input string
+		}{
+			{
+				name:  "flush_crosses_by_one_rem_3",
+				limit: len(cmd1) + 3, // cmd1 + "0000" == limit + 1
+				input: cmd1 + "0000" + bigTail,
+			},
+			{
+				name:  "flush_crosses_rem_2",
+				limit: len(cmd1) + 2,
+				input: cmd1 + "0000" + bigTail,
+			},
+			{
+				name:  "flush_crosses_rem_1",
+				limit: len(cmd1) + 1,
+				input: cmd1 + "0000" + bigTail,
+			},
+			{
+				name:  "flush_crosses_rem_0",
+				limit: len(cmd1),
+				input: cmd1 + "0000" + bigTail,
+			},
+			{
+				name:  "second_packet_crosses_by_one",
+				limit: len(cmd1) + len(cmd2) - 1,
+				input: cmd1 + cmd2 + bigTail,
+			},
+			{
+				name:  "push_option_crosses_by_one",
+				limit: len(cmdOpts) + 4 + len(opt1) - 1,
+				input: cmdOpts + "0000" + opt1 + bigTail,
+			},
+			{
+				name:  "push_option_flush_crosses_by_one",
+				limit: len(cmdOpts) + 4 + len(opt1) + 3,
+				input: cmdOpts + "0000" + opt1 + "0000" + bigTail,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cr := &countingReader{r: strings.NewReader(tc.input)}
+				_, err := parsePushCommandsWithLimit(cr, tc.limit)
+				if !errors.Is(err, ErrPushCommandListTooLarge) {
+					t.Fatalf("err = %v, want ErrPushCommandListTooLarge", err)
+				}
+				if cr.n > int64(tc.limit+1) {
+					t.Fatalf("reader drained %d bytes, exceeds cap+1 (%d)", cr.n, tc.limit+1)
+				}
+			})
+		}
+	})
+
+	t.Run("truncated_within_cap_remains_malformed", func(t *testing.T) {
+		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status\n")
+		for _, limit := range []int{len(cmd1), len(cmd1) + 1, len(cmd1) + 2, len(cmd1) + 3, len(cmd1) + 4} {
+			if _, err := parsePushCommandsWithLimit(strings.NewReader(cmd1), limit); !errors.Is(err, ErrPushMalformedPktLine) {
+				t.Fatalf("limit=%d truncated err = %v, want ErrPushMalformedPktLine", limit, err)
+			}
+		}
+	})
+
+	t.Run("package_var_override_controls_parsePushCommands", func(t *testing.T) {
+		orig := pushCommandByteLimit
+		t.Cleanup(func() { pushCommandByteLimit = orig })
+
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/a\x00report-status\n") + "0000"
+		pushCommandByteLimit = len(hdr)
+		if _, err := parsePushCommands(strings.NewReader(hdr)); err != nil {
+			t.Fatalf("exact at package var limit: %v", err)
+		}
+		pushCommandByteLimit = len(hdr) - 1
+		if _, err := parsePushCommands(strings.NewReader(hdr)); !errors.Is(err, ErrPushCommandListTooLarge) {
+			t.Fatalf("over package var limit err = %v, want ErrPushCommandListTooLarge", err)
 		}
 	})
 }

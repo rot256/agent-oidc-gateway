@@ -1,7 +1,6 @@
 package gitgw
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -55,13 +54,14 @@ type Config struct {
 
 // Handler implements sshgw.GitHandler as a stateless SSH relay to GitHub.
 type Handler struct {
-	auth            Authorizer
-	liveConfig      func() *githubpolicy.GitHubConfig
-	operationConfig *githubpolicy.GitHubConfig
-	log             *auditlog.Logger
-	now             func() time.Time
-	dialTimeout     time.Duration
-	recheckInterval time.Duration
+	auth                Authorizer
+	liveConfig          func() *githubpolicy.GitHubConfig
+	operationConfig     *githubpolicy.GitHubConfig
+	log                 *auditlog.Logger
+	now                 func() time.Time
+	dialTimeout         time.Duration
+	recheckInterval     time.Duration
+	maxPushCommandBytes int
 
 	ownerSigner  ssh.Signer
 	upstreamAddr string
@@ -625,6 +625,13 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	)
 }
 
+func (h *Handler) pushCommandLimit() int {
+	if h.maxPushCommandBytes > 0 {
+		return h.maxPushCommandBytes
+	}
+	return pushCommandByteLimit
+}
+
 func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
@@ -665,10 +672,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
-	br := bufio.NewReaderSize(req.Channel, 32*1024)
-	parsedPush, parseErr := parsePushCommands(br)
+	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
-	refusePush := func(outcome, reason string, updates []RefUpdate, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string) {
+	refusePush := func(outcome, reason string, updates []RefUpdate, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
 		exitCode := uint32(1)
 		if useReportStatus {
@@ -700,15 +706,18 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		<-stderrRelay.readDone
 		<-stderrRelay.deliverDone
 
-		// Drain any pack bytes the agent sends until its EOF or operation
-		// cancellation (disconnect, revocation, or gateway shutdown) so git
-		// finishes pack-objects and reads our report-status cleanly instead of
-		// hitting SIGPIPE.
-		drainDone := make(chan struct{})
-		go func() {
-			defer close(drainDone)
-			_, _ = io.Copy(io.Discard, br)
-		}()
+		var drainDone chan struct{}
+		if drainStdin {
+			// Drain any pack bytes the agent sends until its EOF or operation
+			// cancellation (disconnect, revocation, or gateway shutdown) so git
+			// finishes pack-objects and reads our report-status cleanly instead of
+			// hitting SIGPIPE.
+			drainDone = make(chan struct{})
+			go func() {
+				defer close(drainDone)
+				_, _ = io.Copy(io.Discard, req.Channel)
+			}()
+		}
 
 		if useReportStatus {
 			_ = writeReportStatus(req.Channel, caps, decisions)
@@ -720,17 +729,21 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			sendExitStatus(req.Channel, 1)
 		}
 
-		select {
-		case <-drainDone:
-		case <-ctx.Done():
+		if drainDone != nil {
+			select {
+			case <-drainDone:
+			case <-ctx.Done():
+			}
 		}
 		_ = req.Channel.Close()
-		<-drainDone
+		if drainDone != nil {
+			<-drainDone
+		}
 	}
 
 	if parseErr != nil {
 		reason, msg := classifyPushParseError(parseErr)
-		refusePush("rejected", reason, nil, pushCapabilities{}, nil, msg)
+		refusePush("rejected", reason, nil, pushCapabilities{}, nil, msg, !errors.Is(parseErr, ErrPushCommandListTooLarge))
 		return
 	}
 
@@ -771,7 +784,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// agent prefix, deletes, and tags).
 	branches, decisions, firstReason, allAllowed := evaluatePushUpdates(parsedPush.Updates, auth.BranchPrefix)
 	if !allAllowed {
-		refusePush("rejected", firstReason, parsedPush.Updates, parsedPush.Caps, decisions, firstDeniedMessage(decisions))
+		refusePush("rejected", firstReason, parsedPush.Updates, parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
 		return
 	}
 
@@ -779,19 +792,19 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// live configuration snapshot before forwarding anything to GitHub.
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
 		msg := "gateway: session ended"
-		refusePush("denied", "session_not_live", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "session_not_live", msg), msg)
+		refusePush("denied", "session_not_live", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "session_not_live", msg), msg, true)
 		return
 	}
 
 	pushAuth, authErr := h.auth.AuthorizeGitPush(ctx, req.SessionID, parsed.Owner, parsed.Repo, branches...)
 	if outcome, reason, authDecisions, msg, ok := gitPushAuthFailure(pushAuth, authErr, parsed.Owner, parsed.Repo, auth.RepoID, auth.BranchPrefix, parsedPush.Updates); !ok {
-		refusePush(outcome, reason, parsedPush.Updates, parsedPush.Caps, authDecisions, msg)
+		refusePush(outcome, reason, parsedPush.Updates, parsedPush.Caps, authDecisions, msg, true)
 		return
 	}
 
 	if !h.configStillCurrent() {
 		msg := "gateway: Git configuration changed; retry"
-		refusePush("denied", "config_changed", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "config_changed", msg), msg)
+		refusePush("denied", "config_changed", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "config_changed", msg), msg, true)
 		return
 	}
 
@@ -799,7 +812,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	defer cancelPush()
 	if pushCtx.Err() != nil {
 		msg := "gateway: Git grant ended; retry"
-		refusePush("denied", "grant_ended", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "grant_ended", msg), msg)
+		refusePush("denied", "grant_ended", parsedPush.Updates, parsedPush.Caps, denyAllUpdates(parsedPush.Updates, "grant_ended", msg), msg, true)
 		return
 	}
 
@@ -816,7 +829,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	go func() {
 		defer stdinWG.Done()
 		if _, werr := up.ch.Write(parsedPush.RawBytes); werr == nil {
-			_, _ = io.Copy(up.ch, br)
+			_, _ = io.Copy(up.ch, req.Channel)
 		}
 		_ = up.ch.CloseWrite()
 	}()
@@ -1012,6 +1025,8 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 
 func classifyPushParseError(err error) (reason, msg string) {
 	switch {
+	case errors.Is(err, ErrPushCommandListTooLarge):
+		return PushReasonCommandListTooLarge, "gateway: " + err.Error()
 	case errors.Is(err, ErrPushUnsupportedSection):
 		return "unsupported_push_section", "gateway: " + err.Error()
 	default:

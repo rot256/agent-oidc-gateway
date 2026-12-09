@@ -15,6 +15,18 @@ import (
 // prefix the longest valid packet is 65523 bytes.
 const maxPktLineLen = 65523
 
+// maxPushCommandBytes is the fixed cap on the receive-pack command list and
+// push options accumulated in memory before deciding whether to forward a push.
+const maxPushCommandBytes = 64 << 20
+
+// pushCommandByteLimit is maxPushCommandBytes in production; tests override it
+// to test boundary and oversized behavior without 64 MiB fixtures.
+var pushCommandByteLimit = maxPushCommandBytes
+
+// PushReasonCommandListTooLarge is the audit reason recorded when a push's
+// receive-pack command list plus push options exceeds maxPushCommandBytes.
+const PushReasonCommandListTooLarge = "push_command_list_too_large"
+
 func parsePktLineLen(b []byte) (int, bool) {
 	if len(b) != 4 {
 		return 0, false
@@ -46,6 +58,9 @@ var (
 	ErrPushMalformedCommand = errors.New("malformed ref update command")
 	// ErrPushDuplicateRef indicates the same ref appeared more than once in one push.
 	ErrPushDuplicateRef = errors.New("duplicate ref in push")
+	// ErrPushCommandListTooLarge indicates the receive-pack command list and
+	// push options exceed the gateway's 64 MiB buffering cap.
+	ErrPushCommandListTooLarge = errors.New("push command list exceeds size limit")
 )
 
 type pushCapabilities struct {
@@ -76,10 +91,19 @@ type pushCommandList struct {
 // and captures the unmodified raw bytes for forwarding when policy allows.
 //
 // The command list and push options must be held in memory before deciding
-// whether to forward the push, so packets are bounded only by git's pkt-line
-// protocol maximum (maxPktLineLen); GitHub's own ref count, command-list, and
-// pack size limits apply.
+// whether to forward the push, so their combined size is capped at
+// maxPushCommandBytes (64 MiB) and individual packets are bounded by git's
+// pkt-line protocol maximum (maxPktLineLen). Pack data continues streaming
+// unbounded after this section; GitHub's own ref count, command-list, and pack
+// size limits still apply.
 func parsePushCommands(r io.Reader) (*pushCommandList, error) {
+	return parsePushCommandsWithLimit(r, pushCommandByteLimit)
+}
+
+func parsePushCommandsWithLimit(r io.Reader, limit int) (*pushCommandList, error) {
+	if limit <= 0 {
+		limit = maxPushCommandBytes
+	}
 	var (
 		raw      bytes.Buffer
 		oidLen   int
@@ -91,6 +115,21 @@ func parsePushCommands(r io.Reader) (*pushCommandList, error) {
 	)
 
 	readPacket := func(allowInitialEOF bool) (payload []byte, isFlush bool, initialEOF bool, err error) {
+		rem := limit - raw.Len()
+		if rem < 4 {
+			// Even a 4-byte flush cannot fit within limit. Probe at most rem+1
+			// bytes so truncated <=limit inputs still report malformed pkt-line
+			// while oversized inputs fail immediately without reading past limit+1.
+			probe := lenBuf[:rem+1]
+			n, rerr := io.ReadFull(r, probe)
+			if rerr != nil {
+				if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && raw.Len() == 0 {
+					return nil, false, true, nil
+				}
+				return nil, false, false, fmt.Errorf("%w: unexpected EOF reading packet length", ErrPushMalformedPktLine)
+			}
+			return nil, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
+		}
 		n, rerr := io.ReadFull(r, lenBuf[:])
 		if rerr != nil {
 			if allowInitialEOF && errors.Is(rerr, io.EOF) && n == 0 && raw.Len() == 0 {
@@ -108,6 +147,9 @@ func parsePushCommands(r io.Reader) (*pushCommandList, error) {
 		if pktLen == 0 {
 			raw.Write(lenBuf[:])
 			return nil, true, false, nil
+		}
+		if raw.Len()+pktLen > limit {
+			return nil, false, false, fmt.Errorf("%w: exceeds %d bytes", ErrPushCommandListTooLarge, limit)
 		}
 		payload = make([]byte, pktLen-4)
 		if _, perr := io.ReadFull(r, payload); perr != nil {

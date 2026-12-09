@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -978,6 +980,203 @@ func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
 		}
 		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
 			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+		}
+	})
+}
+
+type countingPushChannel struct {
+	stdin  io.Reader
+	readN  atomic.Int64
+	mu     sync.Mutex
+	stdout bytes.Buffer
+	stderr bytes.Buffer
+	exit   int
+	closed atomic.Bool
+}
+
+func (c *countingPushChannel) Read(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, io.EOF
+	}
+	n, err := c.stdin.Read(p)
+	c.readN.Add(int64(n))
+	return n, err
+}
+
+func (c *countingPushChannel) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stdout.Write(p)
+}
+
+type countingChannelStderr struct{ c *countingPushChannel }
+
+func (countingChannelStderr) Read([]byte) (int, error) { return 0, io.EOF }
+func (s countingChannelStderr) Write(p []byte) (int, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.c.stderr.Write(p)
+}
+
+func (c *countingPushChannel) Stderr() io.ReadWriter { return countingChannelStderr{c} }
+func (c *countingPushChannel) CloseWrite() error     { return nil }
+func (c *countingPushChannel) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+func (c *countingPushChannel) SendRequest(name string, _ bool, payload []byte) (bool, error) {
+	if name == "exit-status" && len(payload) == 4 {
+		c.mu.Lock()
+		c.exit = int(binary.BigEndian.Uint32(payload))
+		c.mu.Unlock()
+		return true, nil
+	}
+	return false, nil
+}
+
+// TestPushCommandListByteCap verifies that the receive-pack command list plus
+// push options cap allows exact-at-cap pushes with unbounded packs, refuses
+// cap+1 pushes with a typed audit reason and client error, and stops reading
+// without draining oversized input.
+func TestPushCommandListByteCap(t *testing.T) {
+	makePack := func(t *testing.T, e *concEnv, oid string) []byte {
+		t.Helper()
+		packCmd := exec.Command("git", "pack-objects", "--revs", "--stdout", "--quiet")
+		packCmd.Dir = e.local
+		packCmd.Env = concGitEnv()
+		packCmd.Stdin = strings.NewReader(oid + "\n^" + e.mainOID + "\n")
+		out, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("git pack-objects: %v", err)
+		}
+		return out
+	}
+
+	t.Run("exact_at_cap_forwards_and_streams_pack_larger_than_cap", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+
+		// Build a commit with a 64 KiB incompressible blob so the pack is orders
+		// of magnitude larger than the overridden command-list cap.
+		raw := make([]byte, 64*1024)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		blobFile := filepath.Join(t.TempDir(), "pack-blob.bin")
+		if err := os.WriteFile(blobFile, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		blobOID := concGitMust(t, e.local, "hash-object", "-w", blobFile)
+		treeOID := concGitMustWithStdin(t, e.local, fmt.Sprintf("100644 blob %s\tbig.bin\n", blobOID), "mktree")
+		commitOID := concGitMust(t, e.local, "commit-tree", treeOID, "-p", e.mainOID, "-m", "exact-at-cap push with large pack")
+		packBytes := makePack(t, e, commitOID)
+
+		ref := concRef("alice", "exact-cap")
+		cmdSection := testPktLine(fmt.Sprintf("%s %s %s\x00report-status push-options\n", zeroOID, commitOID, ref)) +
+			"0000" +
+			testPktLine("ci.skip\n") +
+			"0000"
+		if len(packBytes) <= len(cmdSection)*10 {
+			t.Fatalf("expected pack (%d bytes) much larger than command section (%d bytes)", len(packBytes), len(cmdSection))
+		}
+
+		e.h.maxPushCommandBytes = len(cmdSection)
+		ch := &countingPushChannel{
+			stdin: bytes.NewReader(append([]byte(cmdSection), packBytes...)),
+			exit:  -1,
+		}
+		e.h.HandleExec(t.Context(), sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+			Channel:   ch,
+		})
+
+		if ch.exit != 0 {
+			t.Fatalf("exact-at-cap push exit = %d, want 0 (stderr=%q stdout=%q)", ch.exit, ch.stderr.String(), ch.stdout.String())
+		}
+		if got := refsOf(t, e.upRepo)[ref]; got != commitOID {
+			t.Fatalf("upstream %s = %q, want %s", ref, got, commitOID)
+		}
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "ok" || rec.ExitStatus != 0 {
+			t.Fatalf("exact-at-cap audit log = %+v, want ok/0", rec)
+		}
+	})
+
+	t.Run("cap_plus_one_refused_without_draining_stream", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "oversized command list")
+		beforeRefs := refsOf(t, e.upRepo)
+		beforeLog := len(e.upstreamPushLog())
+
+		ref := concRef("alice", "cap-plus-one")
+		cmdSection := testPktLine(fmt.Sprintf("%s %s %s\x00report-status push-options\n", zeroOID, c1, ref)) +
+			"0000" +
+			testPktLine("ci.skip\n") +
+			"0000"
+		// Follow with 4 MiB of extra data to prove HandleExec does not drain past cap+1.
+		hugeTail := bytes.Repeat([]byte("A"), 4<<20)
+		limit := len(cmdSection) - 1
+		e.h.maxPushCommandBytes = limit
+
+		ch := &countingPushChannel{
+			stdin: bytes.NewReader(append([]byte(cmdSection), hugeTail...)),
+			exit:  -1,
+		}
+		e.h.HandleExec(t.Context(), sshgw.GitExecRequest{
+			SessionID: "alice",
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+			Channel:   ch,
+		})
+
+		if ch.exit != 1 {
+			t.Fatalf("over-cap push exit = %d, want 1", ch.exit)
+		}
+		if !strings.Contains(ch.stderr.String(), "gateway: push command list exceeds size limit") {
+			t.Fatalf("over-cap stderr = %q, want size-limit refusal", ch.stderr.String())
+		}
+		if readN := ch.readN.Load(); readN > int64(limit+1) {
+			t.Fatalf("handler read %d bytes from channel, exceeds cap+1 (%d)", readN, limit+1)
+		}
+		if got := len(e.upstreamPushLog()); got != beforeLog {
+			t.Fatalf("over-cap push reached upstream: log len %d, want %d", got, beforeLog)
+		}
+		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(beforeRefs) {
+			t.Fatalf("upstream refs changed: got %v, want %v", after, beforeRefs)
+		}
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+			t.Fatalf("over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
+		}
+	})
+
+	t.Run("real_git_push_over_cap_reports_error_to_client", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		env := e.clientEnv("alice")
+		c1 := e.commit(e.mainOID, "real git over cap")
+		ref := concRef("alice", "git-over-cap")
+		beforeRefs := refsOf(t, e.upRepo)
+		beforeLog := len(e.upstreamPushLog())
+
+		// Cap small enough that one ref + a large push option exceeds it.
+		e.h.maxPushCommandBytes = 300
+		out, err := concGit(e.local, env, "push", "-o", "pad="+strings.Repeat("x", 300), e.url(), c1+":"+ref)
+		if err == nil {
+			t.Fatalf("expected oversized git push to fail, got success:\n%s", out)
+		}
+		if !strings.Contains(out, "gateway: push command list exceeds size limit") {
+			t.Fatalf("git push output missing gateway size limit message:\n%s", out)
+		}
+		if got := len(e.upstreamPushLog()); got != beforeLog {
+			t.Fatalf("oversized git push reached upstream: log len %d, want %d", got, beforeLog)
+		}
+		if after := refsOf(t, e.upRepo); fmt.Sprint(after) != fmt.Sprint(beforeRefs) {
+			t.Fatalf("upstream refs changed: got %v, want %v", after, beforeRefs)
+		}
+		e.assertHandlersReturned()
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "rejected" || rec.Reason != PushReasonCommandListTooLarge || rec.ExitStatus != 1 {
+			t.Fatalf("real git over-cap audit log = %+v, want rejected/%s/1", rec, PushReasonCommandListTooLarge)
 		}
 	})
 }
