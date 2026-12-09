@@ -1180,8 +1180,8 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAllRequests: %v", err)
 	}
-	if len(allReqs) != 3 {
-		t.Fatalf("len(allReqs) = %d, want 3", len(allReqs))
+	if len(allReqs) != 6 || allReqs[0].RequestID != pending3.RequestID || allReqs[1].RequestID != pending2.RequestID || allReqs[2].RequestID != pending1.RequestID {
+		t.Fatalf("allReqs = %d entries (%+v), want 6 newest-first", len(allReqs), allReqs)
 	}
 
 	p1, err := sess.ListRequests(context.Background(), 1, "")

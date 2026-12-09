@@ -52,7 +52,23 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 		t.Fatalf("old grant reached the replacement: %d upstream requests", requests)
 	}
 
-	// Explicit approval in the same session gives access to the new ID,
+	// While the old repo-ID grants remain live, requesting the same slug under a
+	// different repository ID is refused with RepositoryIdentityChangedError.
+	_, err := mgr.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Identity: g.identity,
+		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+	})
+	var repoChanged *credservice.RepositoryIdentityChangedError
+	if !errors.As(err, &repoChanged) || repoChanged.ExpectedID != 100 || repoChanged.ActualID != 101 {
+		t.Fatalf("expected RepositoryIdentityChangedError(100->101), got %v", err)
+	}
+	for _, gid := range g.grantIDs {
+		if err := mgr.RevokeGrant(t.Context(), g.sessionID, gid, "alice", nil); err != nil {
+			t.Fatalf("RevokeGrant(%s): %v", gid, err)
+		}
+	}
+
+	// Explicit approval after releasing the old grants gives access to the new ID,
 	// without accepting a PR whose head/base repo ID belongs to the old repository.
 	grantLive(t, mgr, g.identity, [2]string{"github:issues:read", "acme/widgets"}, [2]string{"github:pull-requests:write", "acme/widgets"})
 	if _, err := s.IssueView(liveCtx(), in); err != nil {

@@ -51,13 +51,15 @@ func reviewProvider(mgr *credservice.Manager, log *auditlog.Logger, rt roundTrip
 func TestCIRerunRepositoryIdentityAndGrantActivity(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	currentID := repoID - 1
-	mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
-		return currentID, nil
+	mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
+		if strings.EqualFold(slug, "acme/widgets") {
+			return currentID, nil
+		}
+		return githubrepo.ID(slug), nil
 	}))
 	peer, id := reviewAgent(t, mgr)
 	stale := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
-	currentID = repoID
-	covered := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
+	other := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/other"})
 	liveGrants := func() map[string]credservice.GrantView {
 		t.Helper()
 		caps, err := mgr.Capabilities(t.Context(), id)
@@ -70,7 +72,6 @@ func TestCIRerunRepositoryIdentityAndGrantActivity(t *testing.T) {
 		}
 		return out
 	}
-	initial := liveGrants()
 	var post int
 	upstream := reviewProvider(mgr, nil, func(r *http.Request) (*http.Response, error) {
 		if r.Method+" "+r.URL.Path == "POST "+concRepoPath+"/actions/runs/12/rerun" {
@@ -81,12 +82,35 @@ func TestCIRerunRepositoryIdentityAndGrantActivity(t *testing.T) {
 		return nil, ErrUpstream
 	})
 	h := mgr.AgentHandler(upstream.AgentOperations())
+
+	// Grant bound to stale repo ID cannot authorize rerun against current repo ID.
+	currentID = repoID
+	beforeStale := liveGrants()
 	w := reviewCall(t, h, peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
+	if w.Code != http.StatusForbidden || post != 0 {
+		t.Fatalf("stale repo ID rerun returned %d (posts=%d) %s, want 403", w.Code, post, w.Body.String())
+	}
+	if afterStale := liveGrants(); afterStale[stale.grantIDs[0]].LastUsedAt != beforeStale[stale.grantIDs[0]].LastUsedAt {
+		t.Fatal("denied stale-repo rerun refreshed stale grant")
+	}
+
+	// Releasing the stale grant allows binding the current repo ID; rerun refreshes only the matching grant.
+	if err := mgr.ReleaseAccess(t.Context(), id); err != nil {
+		t.Fatalf("ReleaseAccess: %v", err)
+	}
+	id, err := mgr.Admit(peer)
+	if err != nil {
+		t.Fatalf("Admit after ReleaseAccess: %v", err)
+	}
+	other = grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/other"})
+	covered := grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
+	initial := liveGrants()
+	w = reviewCall(t, h, peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
 	if w.Code != http.StatusOK || post != 1 {
 		t.Fatalf("allowed rerun returned %d %s", w.Code, w.Body.String())
 	}
 	after := liveGrants()
-	if after[stale.grantIDs[0]].LastUsedAt != initial[stale.grantIDs[0]].LastUsedAt ||
+	if after[other.grantIDs[0]].LastUsedAt != initial[other.grantIDs[0]].LastUsedAt ||
 		!after[covered.grantIDs[0]].LastUsedAt.After(initial[covered.grantIDs[0]].LastUsedAt) {
 		t.Fatal("rerun must refresh exactly the grant matching current repo ID")
 	}
