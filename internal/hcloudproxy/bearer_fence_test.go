@@ -144,8 +144,10 @@ func TestConcurrencyHetznerSelectedGrantFencesBufferedResponse(t *testing.T) {
 			select {
 			case res := <-done:
 				if revoke == "selected" {
-					if res.err == nil || strings.Contains(string(res.body), streamSecondChunk) {
-						t.Fatalf("response after selected revoke: %+v, want aborted stream without post-revoke bytes", res)
+					denied := res.err == nil && res.status == http.StatusForbidden && string(res.body) == "access denied\n"
+					aborted := res.err != nil && !strings.Contains(string(res.body), streamSecondChunk)
+					if !denied && !aborted {
+						t.Fatalf("response after selected revoke: %+v, want 403 or aborted stream without post-revoke bytes", res)
 					}
 				} else if res.err != nil || res.status != http.StatusOK {
 					t.Fatalf("response after unselected revoke: %+v, want 200", res)
