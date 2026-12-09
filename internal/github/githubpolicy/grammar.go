@@ -218,7 +218,7 @@ func ValidateBranchName(b string) error {
 		return fmt.Errorf("invalid branch name %q", b)
 	}
 	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {
-		return fmt.Errorf("invalid branch name %q", b)
+		return fmt.Errorf("reserved branch name %q", b)
 	}
 	if strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
 		strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".") ||
