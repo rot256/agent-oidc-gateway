@@ -1463,14 +1463,12 @@ exec aws eks get-token
 		t.Fatalf("read current generation: %v", err)
 	}
 	genID := strings.TrimSpace(string(currentBytes))
-	if cfg == "" || strings.HasPrefix(cfg, wsDir+string(filepath.Separator)) {
-		t.Fatalf("expected temp AWS_CONFIG_FILE outside workspace, got %q", cfg)
+	wantCfg := filepath.Join(wsDir, "gens", genID, "cfg", "aws-config")
+	if cfg != wantCfg {
+		t.Fatalf("AWS_CONFIG_FILE = %q, want %q", cfg, wantCfg)
 	}
-	if _, err := os.Stat(cfg); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temp AWS_CONFIG_FILE %q was not deleted on exit: %v", cfg, err)
-	}
-	if cfgDirs, err := filepath.Glob(filepath.Join(wsDir, "gens", "*", "cfg")); err != nil || len(cfgDirs) != 0 {
-		t.Fatalf("unexpected workspace cfg directories: %v (err=%v)", cfgDirs, err)
+	if info, err := os.Lstat(cfg); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("fixed AWS_CONFIG_FILE stat = %v (err=%v), want 0600", info, err)
 	}
 	if home != root {
 		t.Fatalf("gw run /bin/sh did not preserve caller HOME: got %q, want %q", home, root)
