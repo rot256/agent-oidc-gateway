@@ -52,7 +52,6 @@ type pushCapabilities struct {
 	ReportStatus   bool
 	ReportStatusV2 bool
 	SideBand64k    bool
-	SideBand       bool
 	PushOptions    bool
 	Atomic         bool
 	Quiet          bool
@@ -266,16 +265,16 @@ func parsePushCapabilities(raw string) (pushCapabilities, error) {
 			caps.ReportStatusV2 = true
 		case "side-band-64k":
 			caps.SideBand64k = true
-		case "side-band":
-			caps.SideBand = true
 		case "push-options":
 			caps.PushOptions = true
 		case "atomic":
 			caps.Atomic = true
 		case "quiet":
 			caps.Quiet = true
-		case "agent", "object-format", "session-id", "ofs-delta", "delete-refs", "no-thin", "no-progress":
-			// Known receive-pack capabilities that do not alter command/pack framing.
+		case "side-band", "agent", "object-format", "session-id", "ofs-delta", "delete-refs", "no-thin", "no-progress":
+			// Known receive-pack capabilities that do not alter command/pack or
+			// report-status framing (receive-pack only enables side-band framing
+			// for side-band-64k).
 		default:
 			return pushCapabilities{}, fmt.Errorf("%w: unsupported capability %q", ErrPushUnsupportedSection, name)
 		}
@@ -389,7 +388,7 @@ func sanitizeStatusMessage(msg string) string {
 
 // writeReportStatus writes a receive-pack report-status / report-status-v2
 // refusal (`unpack ok` followed by `ng <ref> <message>` lines and flush),
-// framed on side-band channel 1 when the client negotiated side-band.
+// framed on side-band channel 1 when the client negotiated side-band-64k.
 func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDecision) error {
 	var inner []byte
 	inner = appendPktLine(inner, "unpack ok\n")
@@ -406,15 +405,12 @@ func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDe
 	}
 	inner = append(inner, "0000"...)
 
-	if !caps.SideBand64k && !caps.SideBand {
+	if !caps.SideBand64k {
 		_, err := w.Write(inner)
 		return err
 	}
 
-	maxChunk := 65515 // 65520 - 4 (length) - 1 (band byte)
-	if !caps.SideBand64k {
-		maxChunk = 995 // 1000 - 4 - 1
-	}
+	const maxChunk = 65515 // 65520 - 4 (length) - 1 (band byte)
 	for len(inner) > 0 {
 		chunk := inner
 		if len(chunk) > maxChunk {

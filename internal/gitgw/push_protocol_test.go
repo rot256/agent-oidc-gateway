@@ -111,6 +111,17 @@ func TestParsePushCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("sideband_without_64k_does_not_enable_sideband_framing", func(t *testing.T) {
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status side-band\n") + "0000"
+		got, err := parsePushCommands(bytes.NewReader([]byte(hdr)))
+		if err != nil {
+			t.Fatalf("parsePushCommands(side-band): %v", err)
+		}
+		if !got.Caps.ReportStatus || got.Caps.SideBand64k {
+			t.Fatalf("caps = %+v, want ReportStatus=true SideBand64k=false", got.Caps)
+		}
+	})
+
 	t.Run("empty_flush_and_initial_eof", func(t *testing.T) {
 		got, err := parsePushCommands(bytes.NewReader([]byte("0000")))
 		if err != nil {
@@ -514,20 +525,38 @@ func TestWriteReportStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("sideband_1000_chunks_large_status", func(t *testing.T) {
-		many := make([]pushRefDecision, 30)
+	t.Run("sideband_alone_uses_plain_framing", func(t *testing.T) {
+		caps, err := parsePushCapabilities("report-status side-band")
+		if err != nil {
+			t.Fatalf("parsePushCapabilities: %v", err)
+		}
+		var buf bytes.Buffer
+		if err := writeReportStatus(&buf, caps, decisions); err != nil {
+			t.Fatalf("writeReportStatus: %v", err)
+		}
+		want := testPktLine("unpack ok\n") +
+			testPktLine("ng refs/heads/agent/a/ok gateway: push rejected because another ref was denied\n") +
+			testPktLine("ng refs/heads/main gateway: missing grant next line\n") +
+			"0000"
+		if buf.String() != want {
+			t.Fatalf("got %q, want plain report-status %q", buf.String(), want)
+		}
+	})
+
+	t.Run("sideband_64k_chunks_large_status", func(t *testing.T) {
+		many := make([]pushRefDecision, 800)
 		for i := range many {
 			many[i] = pushRefDecision{
-				Ref:     fmt.Sprintf("refs/heads/branch-%02d", i),
+				Ref:     fmt.Sprintf("refs/heads/branch-%04d", i),
 				Allowed: false,
-				Message: "gateway: denied " + strings.Repeat("x", 40),
+				Message: "gateway: denied " + strings.Repeat("x", 60),
 			}
 		}
 		var buf bytes.Buffer
-		if err := writeReportStatus(&buf, pushCapabilities{ReportStatus: true, SideBand: true}, many); err != nil {
+		if err := writeReportStatus(&buf, pushCapabilities{ReportStatus: true, SideBand64k: true}, many); err != nil {
 			t.Fatalf("writeReportStatus: %v", err)
 		}
-		// Demux side-band packets and verify every packet is <= 1000 bytes.
+		// Demux side-band-64k packets and verify every packet is <= 65520 bytes.
 		r := bytes.NewReader(buf.Bytes())
 		var demuxed bytes.Buffer
 		packets := 0
@@ -543,8 +572,8 @@ func TestWriteReportStatus(t *testing.T) {
 			if n == 0 {
 				break
 			}
-			if n > 1000 {
-				t.Fatalf("side-band packet len %d > 1000", n)
+			if n > 65520 {
+				t.Fatalf("side-band-64k packet len %d > 65520", n)
 			}
 			payload := make([]byte, n-4)
 			if _, err := io.ReadFull(r, payload); err != nil {
@@ -557,10 +586,10 @@ func TestWriteReportStatus(t *testing.T) {
 			packets++
 		}
 		if packets < 2 {
-			t.Fatalf("expected chunked side-band packets, got %d", packets)
+			t.Fatalf("expected chunked side-band-64k packets, got %d", packets)
 		}
 		if !strings.HasPrefix(demuxed.String(), testPktLine("unpack ok\n")) || !strings.HasSuffix(demuxed.String(), "0000") {
-			t.Fatalf("unexpected demuxed payload: %q", demuxed.String())
+			t.Fatalf("unexpected demuxed payload prefix/suffix")
 		}
 	})
 }

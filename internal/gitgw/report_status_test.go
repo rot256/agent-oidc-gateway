@@ -2,9 +2,11 @@ package gitgw
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,20 +77,98 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		}
 	})
 
-	t.Run("sideband_1000_partial_ok_and_ng", func(t *testing.T) {
+	t.Run("sideband_64k_partial_ok_and_ng", func(t *testing.T) {
 		inner := testPktLine("unpack ok\n") +
 			testPktLine("ok "+refA+"\n") +
 			testPktLine("ng "+refB+" non-fast-forward\n") +
 			"0000"
 		raw := testSideBandPkt(1, inner[:20]) + testSideBandPkt(1, inner[20:]) + "0000"
 
-		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand: true})
+		p := newReportStatusParser(pushCapabilities{ReportStatus: true, SideBand64k: true})
 		_, _ = p.Write([]byte(raw))
 		sum := p.Summary()
 		out := classifyPushOutcome(false, 0, updatesTwo, &sum)
 		wantRefs := []string{"ok " + refA, "ng " + refB + " non-fast-forward"}
 		if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" || out.Unpack != "ok" || !slices.Equal(out.RefStatus, wantRefs) {
 			t.Fatalf("outcome = %+v", out)
+		}
+	})
+
+	t.Run("sideband_without_64k_matches_real_git_receive_pack", func(t *testing.T) {
+		// Verify against real git-receive-pack that requesting `side-band` without
+		// `side-band-64k` produces plain pkt-line report-status, whereas
+		// `side-band-64k` produces channel-1 side-band framing.
+		bare := filepath.Join(t.TempDir(), "bare.git")
+		concGitMust(t, "", "init", "--bare", "--quiet", bare)
+
+		emptyPack := func() []byte {
+			hdr := []byte("PACK\x00\x00\x00\x02\x00\x00\x00\x00")
+			sum := sha1.Sum(hdr)
+			return append(hdr, sum[:]...)
+		}
+
+		for _, tc := range []struct {
+			name     string
+			caps     string
+			wantBand bool
+		}{
+			{name: "side_band_alone", caps: "report-status side-band", wantBand: false},
+			{name: "side_band_64k", caps: "report-status side-band-64k", wantBand: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				parsedCaps, err := parsePushCapabilities(tc.caps)
+				if err != nil {
+					t.Fatalf("parsePushCapabilities(%q): %v", tc.caps, err)
+				}
+				if parsedCaps.SideBand64k != tc.wantBand {
+					t.Fatalf("SideBand64k = %v, want %v", parsedCaps.SideBand64k, tc.wantBand)
+				}
+
+				cmd := exec.Command("git", "receive-pack", bare)
+				cmd.Env = concGitEnv()
+				stdin, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				stdout, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+
+				sawFlush, err := relayAdvertisement(io.Discard, stdout)
+				if err != nil || !sawFlush {
+					t.Fatalf("relayAdvertisement: sawFlush=%v err=%v", sawFlush, err)
+				}
+
+				reqLine := zeroOID + " " + strings.Repeat("1", 40) + " " + refA + "\x00" + tc.caps + "\n"
+				payload := append([]byte(testPktLine(reqLine)+"0000"), emptyPack()...)
+				if _, err := stdin.Write(payload); err != nil {
+					t.Fatal(err)
+				}
+				_ = stdin.Close()
+
+				reportBytes, err := io.ReadAll(stdout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Wait(); err != nil {
+					t.Fatalf("git receive-pack: %v", err)
+				}
+
+				p := newReportStatusParser(parsedCaps)
+				_, _ = p.Write(reportBytes)
+				sum := p.Summary()
+				if !sum.Complete || sum.Malformed || !sum.UnpackOK {
+					t.Fatalf("summary = %+v (raw=%q)", sum, string(reportBytes))
+				}
+				out := classifyPushOutcome(false, 0, updatesOne, &sum)
+				if out.Result != "rejected_upstream" || out.Reason != "ref_rejected" {
+					t.Fatalf("outcome = %+v (raw=%q)", out, string(reportBytes))
+				}
+			})
 		}
 	})
 

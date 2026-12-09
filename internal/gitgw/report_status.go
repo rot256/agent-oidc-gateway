@@ -58,7 +58,7 @@ type reportStatusParser struct {
 func newReportStatusParser(caps pushCapabilities) *reportStatusParser {
 	return &reportStatusParser{
 		caps:     caps,
-		sideBand: caps.SideBand64k || caps.SideBand,
+		sideBand: caps.SideBand64k,
 	}
 }
 
