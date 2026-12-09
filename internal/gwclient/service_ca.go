@@ -31,7 +31,7 @@ func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (s
 	if bundle == nil {
 		return "", nil
 	}
-	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, serviceCAFilename, bundle)
+	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, caBundleFilename(bundle), bundle)
 }
 
 func serviceCABundle(getenv GetenvFunc) ([]byte, error) {

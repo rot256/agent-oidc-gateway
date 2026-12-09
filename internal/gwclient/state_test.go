@@ -552,15 +552,19 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant legacy accumulated cfg files (including an old 0400 file and a stray
-	// subdirectory) to verify upgrade cleanup removes legacy files without error.
-	cfgDir := filepath.Join(wsDir, gensDirName, genID, cfgDirName)
+	// Plant legacy accumulated cfg files (including an old 0400 file, legacy
+	// hcloud-ca.pem, fixed-bearers.json, and a stray subdirectory) to verify
+	// upgrade cleanup removes legacy files without error.
+	genDir := filepath.Join(wsDir, gensDirName, genID)
+	cfgDir := filepath.Join(genDir, cfgDirName)
 	if err := os.Mkdir(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	legacyAWS := filepath.Join(cfgDir, "aws-config-deadbeef.cfg")
 	legacyCA := filepath.Join(cfgDir, "hcloud-ca-cafebabe.cfg")
+	legacySharedCA := filepath.Join(cfgDir, "hcloud-ca.pem")
 	legacyTmp := filepath.Join(cfgDir, ".tmp.abandoned")
+	legacyBearers := filepath.Join(genDir, legacyFixedBearersFilename)
 	strayDir := filepath.Join(cfgDir, "stray-dir")
 	if err := os.WriteFile(legacyAWS, []byte("old"), 0o400); err != nil {
 		t.Fatal(err)
@@ -568,7 +572,13 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if err := os.WriteFile(legacyCA, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(legacySharedCA, []byte("old-shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(legacyTmp, []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyBearers, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(strayDir, 0o700); err != nil {
@@ -595,13 +605,37 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, content1) {
 		t.Fatalf("aws-config content = %q (err=%v), want %q", got, err, content1)
 	}
-	for _, legacy := range []string{legacyAWS, legacyCA, legacyTmp} {
+	for _, legacy := range []string{legacyAWS, legacyCA, legacySharedCA, legacyTmp, legacyBearers} {
 		if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("legacy file %q was not removed: err=%v", legacy, err)
 		}
 	}
 
-	// Atomically overwriting on a repeat run replaces content at the same fixed path.
+	// Repeat write with unchanged content skips rewriting (inode stays identical).
+	inoBefore := fileInfo.Sys().(*syscall.Stat_t).Ino
+	if pathSame, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content1); err != nil || pathSame != wantAWS {
+		t.Fatalf("repeat unchanged aws-config: path=%q err=%v", pathSame, err)
+	}
+	afterInfo, err := os.Lstat(wantAWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotIno := afterInfo.Sys().(*syscall.Stat_t).Ino; gotIno != inoBefore {
+		t.Fatalf("unchanged aws-config was rewritten: inode %d != %d", gotIno, inoBefore)
+	}
+
+	// Wrong file mode forces an atomic rewrite back to 0600 even if content matches.
+	if err := os.Chmod(wantAWS, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content1); err != nil {
+		t.Fatalf("rewrite aws-config with wrong mode: %v", err)
+	}
+	if fixedInfo, err := os.Lstat(wantAWS); err != nil || fixedInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("aws-config mode after repair = %v (err=%v), want 0600", fixedInfo.Mode().Perm(), err)
+	}
+
+	// Atomically overwriting when content changes replaces content at the same fixed path.
 	content2 := []byte("[default]\ncredential_process = /bin/echo\n")
 	path2, err := w.writeGeneratedConfig(t.Context(), genID, awsConfigFilename, content2)
 	if err != nil || path2 != wantAWS {
@@ -611,16 +645,48 @@ func TestWriteGeneratedConfig(t *testing.T) {
 		t.Fatalf("overwritten aws-config content = %q (err=%v), want %q", got, err, content2)
 	}
 
-	// Writing the second fixed kind keeps both without accumulating extra files.
-	caPath, err := w.writeGeneratedConfig(t.Context(), genID, serviceCAFilename, []byte("ca-pem\n"))
-	if err != nil || caPath != filepath.Join(cfgDir, serviceCAFilename) {
-		t.Fatalf("writeGeneratedConfig(hcloud-ca.pem): path=%q err=%v", caPath, err)
+	// Content-addressed CA bundles with different contents coexist without
+	// overwriting each other or removing aws-config.
+	bundle1 := []byte("ca-pem-one\n")
+	bundle2 := []byte("ca-pem-two\n")
+	name1, name2 := caBundleFilename(bundle1), caBundleFilename(bundle2)
+	if name1 == name2 || !isCABundleFilename(name1) || !isCABundleFilename(name2) {
+		t.Fatalf("unexpected CA bundle names: %q, %q", name1, name2)
 	}
-	if info, err := os.Lstat(caPath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("hcloud-ca.pem mode = %v (err=%v), want 0600", info.Mode().Perm(), err)
+	caPath1, err := w.writeGeneratedConfig(t.Context(), genID, name1, bundle1)
+	if err != nil || caPath1 != filepath.Join(cfgDir, name1) {
+		t.Fatalf("writeGeneratedConfig(%s): path=%q err=%v", name1, caPath1, err)
+	}
+	caInfo1, err := os.Lstat(caPath1)
+	if err != nil || caInfo1.Mode().Perm() != 0o600 {
+		t.Fatalf("%s mode = %v (err=%v), want 0600", name1, caInfo1.Mode().Perm(), err)
+	}
+	caPath2, err := w.writeGeneratedConfig(t.Context(), genID, name2, bundle2)
+	if err != nil || caPath2 != filepath.Join(cfgDir, name2) {
+		t.Fatalf("writeGeneratedConfig(%s): path=%q err=%v", name2, caPath2, err)
+	}
+	if got, err := os.ReadFile(caPath1); err != nil || !bytes.Equal(got, bundle1) {
+		t.Fatalf("first CA bundle altered after writing second: got=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(caPath2); err != nil || !bytes.Equal(got, bundle2) {
+		t.Fatalf("second CA bundle content = %q (err=%v), want %q", got, err, bundle2)
 	}
 	if _, err := os.Stat(wantAWS); err != nil {
-		t.Fatalf("aws-config removed when writing hcloud-ca.pem: %v", err)
+		t.Fatalf("aws-config removed when writing CA bundle: %v", err)
+	}
+	// Repeat write of identical CA bundle skips rewrite.
+	ca1Ino := caInfo1.Sys().(*syscall.Stat_t).Ino
+	if _, err := w.writeGeneratedConfig(t.Context(), genID, name1, bundle1); err != nil {
+		t.Fatalf("repeat unchanged CA bundle: %v", err)
+	}
+	if caInfo1After, err := os.Lstat(caPath1); err != nil || caInfo1After.Sys().(*syscall.Stat_t).Ino != ca1Ino {
+		t.Fatalf("unchanged CA bundle was rewritten: err=%v", err)
+	}
+	// Legacy or malformed filenames are rejected.
+	for _, bad := range []string{"hcloud-ca.pem", "ca-bundle-short.pem", "ca-bundle-" + strings.Repeat("G", 32) + ".pem", "../escape"} {
+		if _, err := w.writeGeneratedConfig(t.Context(), genID, bad, bundle1); err == nil {
+			t.Fatalf("writeGeneratedConfig(%q) unexpectedly succeeded", bad)
+		}
 	}
 
 	// Retired generation is refused.
@@ -633,11 +699,26 @@ func TestWriteGeneratedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	if _, err := w.writeGeneratedConfig(ctx, genID, serviceCAFilename, []byte("blocked")); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := w.writeGeneratedConfig(ctx, genID, name1, bundle1); !errors.Is(err, context.DeadlineExceeded) {
+		lock.Unlock()
 		t.Fatalf("locked writeGeneratedConfig err = %v, want DeadlineExceeded", err)
+	}
+
+	// Retiring the generation removes its stale CA bundles when pruned.
+	nextGen := strings.Repeat("b", 32)
+	if err := os.WriteFile(filepath.Join(wsDir, currentFilename), []byte(nextGen+"\n"), 0o600); err != nil {
+		lock.Unlock()
+		t.Fatal(err)
+	}
+	if err := w.pruneGenerationsLocked(); err != nil {
+		lock.Unlock()
+		t.Fatalf("pruneGenerationsLocked: %v", err)
+	}
+	lock.Unlock()
+	if _, err := os.Stat(genDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retired generation directory with stale CA bundles still exists: err=%v", err)
 	}
 }
 

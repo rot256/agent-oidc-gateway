@@ -176,7 +176,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if third := prepareToken(); third != first {
 		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q, want reused bearer", third)
 	}
-	// Verify service CA is written to one fixed path per generation (0700 dir, 0600 file).
+	// Verify service CA is written to a content-addressed path per generation (0700 dir, 0600 file),
+	// removes legacy fixed-bearers.json on upgrade, and keeps distinct CA bundles separate.
 	caGetenv := func(key string) string {
 		if key == gwclient.EnvServiceCAFile {
 			return gateway.pinFile
@@ -193,12 +194,38 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 			caPath = v
 		}
 	}
-	wantCA := filepath.Join(dir, ".gw", "gens", genID, "cfg", "hcloud-ca.pem")
-	if caPath != wantCA {
-		t.Fatalf("SSL_CERT_FILE = %q, want %q", caPath, wantCA)
+	wantCADir := filepath.Join(dir, ".gw", "gens", genID, "cfg")
+	if filepath.Dir(caPath) != wantCADir || !strings.HasPrefix(filepath.Base(caPath), "ca-bundle-") || !strings.HasSuffix(caPath, ".pem") {
+		t.Fatalf("SSL_CERT_FILE = %q, want %s/ca-bundle-<hash>.pem", caPath, wantCADir)
 	}
 	if info, err := os.Lstat(caPath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("hcloud-ca.pem stat = %v (err=%v), want 0600", info, err)
+		t.Fatalf("CA bundle stat = %v (err=%v), want 0600", info, err)
+	}
+	if _, err := os.Stat(legacyBearerCache); !os.IsNotExist(err) {
+		t.Fatalf("legacy fixed-bearers.json was not removed on upgrade: err=%v", err)
+	}
+	// A different SSL_CERT_FILE input writes a distinct bundle without clobbering the first.
+	caDevNullGetenv := func(key string) string {
+		if key == "SSL_CERT_FILE" {
+			return "/dev/null"
+		}
+		return caGetenv(key)
+	}
+	caWiring2, err := gwclient.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: caDevNullGetenv, Now: gateway.Now})
+	if err != nil {
+		t.Fatalf("PrepareHCloud with SSL_CERT_FILE=/dev/null: %v", err)
+	}
+	var caPath2 string
+	for _, kv := range caWiring2.Environ(nil) {
+		if v, ok := strings.CutPrefix(kv, "SSL_CERT_FILE="); ok {
+			caPath2 = v
+		}
+	}
+	if filepath.Dir(caPath2) != wantCADir || !strings.HasPrefix(filepath.Base(caPath2), "ca-bundle-") || !strings.HasSuffix(caPath2, ".pem") {
+		t.Fatalf("second SSL_CERT_FILE = %q, want %s/ca-bundle-<hash>.pem", caPath2, wantCADir)
+	}
+	if _, err := os.Stat(caPath); err != nil {
+		t.Fatalf("first CA bundle disappeared after second run: %v", err)
 	}
 
 	gateway.Advance(7 * 24 * time.Hour)
