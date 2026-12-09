@@ -42,8 +42,10 @@ workspace client certificate and JSON `audience` set to one of:
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
 audience, extending its expiry up to `now + derived_ttl` (any extension is
-capped by the grant, enrollment, and presenting client certificate deadlines;
-an already-later expiry is kept), minting a new bearer only if none matches.
+capped by the enrollment and presenting client certificate deadlines, plus the
+grant deadline for grant-bound bearers — a project-wide Hetzner bearer requested
+without `grant_id` has none; an already-later expiry is kept), minting a new
+bearer only if none matches.
 Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
@@ -68,7 +70,8 @@ bearer lifetime: a bearer initially expires at the earliest of
 deadline, and (when restricted to one grant) that grant's current deadline.
 Each `"reuse": true` call extends that expiry forward up to `now + derived_ttl`,
 with any extension capped by the presenting client certificate's expiry, the
-enrollment deadline, and the grant; reuse never shortens a bearer, so an
-already-later expiry is kept (proxy use does not extend it). Deleting the
+enrollment deadline, and (for grant-bound bearers) the grant; reuse never
+shortens a bearer, so an already-later expiry is kept (proxy use does not extend
+it). Deleting the
 bearer, releasing or revoking its backing grants, or ending the identity's
 authority stops active proxy use immediately.
