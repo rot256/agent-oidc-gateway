@@ -93,6 +93,7 @@ func parsePage(name, body string) *template.Template {
 		"eventLabel": eventLabel,
 		"styleURL":   func() string { return styleAssetURL },
 		"icon":       permissionIcon,
+		"revokeIcon": func() template.HTML { return revokeIconSVG },
 		"count": func(n int, singular, plural string) string {
 			if n == 1 {
 				return "1 " + singular
@@ -197,6 +198,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <dl class="identity-details">
   {{if .Identity.Fingerprint}}<div class="identity-fingerprint"><dt>SPKI Fingerprint</dt><dd><code>{{.Identity.Fingerprint}}</code></dd></div>{{end}}
   {{if not .Identity.EnrolledAt.IsZero}}<div><dt>Enrolled</dt><dd>{{date .Identity.EnrolledAt}}</dd></div>{{end}}
+  {{if not .LastUsedAt.IsZero}}<div><dt>Last Seen</dt><dd>{{date .LastUsedAt}}</dd></div>{{end}}
   {{if not .Identity.CertificateExpires.IsZero}}<div><dt>Certificate Expires</dt><dd>{{date .Identity.CertificateExpires}}</dd></div>{{end}}
   {{if not .Identity.EnrollmentExpires.IsZero}}<div><dt>Enrollment Expires</dt><dd>{{date .Identity.EnrollmentExpires}}</dd></div>{{end}}
   {{if not .AuthorityExpires.IsZero}}<div><dt>Current Access Ends</dt><dd>{{date .AuthorityExpires}}</dd></div>{{end}}
@@ -209,10 +211,14 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
 {{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
 {{- define "revokeButton" -}}
-<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="button-compact decline" type="submit" aria-label="{{.Grant.RevokeLabel}}">Revoke</button></form>
+<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="revoke-x" type="submit" aria-label="{{.Grant.RevokeLabel}}" title="{{.Grant.RevokeLabel}}">{{revokeIcon}}</button></form>
+{{- end -}}
+{{- define "badgeRevokeButton" -}}
+<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="badge-revoke" type="submit" aria-label="{{.Grant.RevokeLabel}}" title="{{.Grant.RevokeLabel}}">{{revokeIcon}}</button></form>
 {{- end -}}
 {{- define "termAside" -}}
 <div class="row-aside">
+  {{if .ShowMeta}}<span class="row-meta">{{template "grantRowMeta" .Meta}}</span>{{end}}
   {{if .ShowTerm}}
   <div class="aside-term">
     {{template "lifetime" .Term.Lifetime}}
@@ -232,7 +238,6 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
     </div>
     {{if .Row.EscapedTarget}}<span class="term">Escaped Target <code>{{.Row.EscapedTarget}}</code></span>{{end}}
     {{if .Row.Extension}}<span class="term">Extends existing grant</span>{{end}}
-    {{if .ShowMeta}}<span class="term">{{template "grantRowMeta" .Meta}}</span>{{end}}
   </div>
   {{if .Aside.HasContent}}{{template "termAside" .Aside}}{{end}}
 </li>
@@ -291,18 +296,22 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       {{$aside := $list.RowAside .Term .Grant}}
       {{if $repo.DetailedRepoRights}}
       <li{{if $aside.HasContent}} class="has-aside"{{end}}>
-        <div>
-          <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+        <div class="repo-right-main">
+          <div class="repo-right-line">
+            <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+          </div>
           {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
           {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
-          {{if $list.ShowGrantMeta .Grant}}<span class="term">{{template "grantRowMeta" ($list.GrantMeta .Grant)}}</span>{{end}}
         </div>
         {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
       </li>
       {{else}}
       <li class="repo-right-chip">
+        {{if and .Grant .Grant.CanRevoke}}
+        <div class="right-badge {{.Badge.Class}} has-revoke"><span>{{.Badge.Label}}</span>{{template "badgeRevokeButton" ($list.Revoke .Grant)}}</div>
+        {{else}}
         <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>
-        {{if and .Grant .Grant.CanRevoke}}{{template "revokeButton" ($list.Revoke .Grant)}}{{end}}
+        {{end}}
       </li>
       {{end}}
       {{end}}
@@ -336,9 +345,8 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{else}}
   {{$aside := $list.RowAside .Row.Term .Row.Grant}}
   <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}">
-    <div>
+    <div class="permission-main">
       {{template "permission" .Row}}
-      {{if $list.ShowGrantMeta .Row.Grant}}<span class="term">{{template "grantRowMeta" ($list.GrantMeta .Row.Grant)}}</span>{{end}}
     </div>
     {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
   </li>
@@ -504,22 +512,15 @@ const sessionsPageHTML = `
       <span class="agent-summary-id">
         <strong class="agent-name"><code><bdi>{{.Identity.Name}}</bdi></code></strong>{{if .Identity.Client}} <span class="muted">· <bdi>{{.Identity.Client}}</bdi></span>{{end}}
       </span>
-      <span class="agent-summary-meta muted">{{.Summary}}</span>
+      <span class="agent-summary-meta muted">
+        <span>{{.Summary}}</span>
+        {{- with .Permissions.SharedApprover}}<span class="sep" aria-hidden="true">·</span><span>{{template "approver" .}}</span>{{end -}}
+        {{- with .Permissions.SharedTerm}}<span class="sep" aria-hidden="true">·</span><span class="summary-term">{{template "lifetime" .Lifetime}}{{if .ExpiresAt}}<span>Expires {{.ExpiresAt}}</span>{{else if .Lifetime.Note}}<span>{{.Lifetime.Note}}</span>{{end}}</span>{{end -}}
+        {{- if and (not .Permissions.SharedTerm) .ExpirySummary}}<span class="sep" aria-hidden="true">·</span><span>{{.ExpirySummary}}</span>{{end -}}
+      </span>
     </summary>
     <div class="agent-body">
       {{if .Permissions.Entries}}
-      <div class="agent-section-heading">
-        <h2>Permissions</h2>
-        {{if or .Permissions.SharedApprover .Permissions.SharedTerm}}
-        <div class="shared-lifetime">
-          {{with .Permissions.SharedApprover}}<span class="term-inline">{{template "approver" .}}</span>{{end}}
-          {{with .Permissions.SharedTerm}}
-          {{template "lifetime" .Lifetime}}
-          {{if .ExpiresAt}}<span class="term-inline">Expires {{.ExpiresAt}}</span>{{else if .Lifetime.Note}}<span class="term-inline">{{.Lifetime.Note}}</span>{{end}}
-          {{end}}
-        </div>
-        {{end}}
-      </div>
       {{template "permissionList" .Permissions}}
       {{else}}
       <p class="agent-empty muted">No active grants.</p>
@@ -527,13 +528,13 @@ const sessionsPageHTML = `
       {{if or .HasDetails $.CanRevokeAll}}
       <div class="agent-footer">
         {{if .HasDetails}}
-        <div class="agent-details-block">
-          <h3 class="agent-details-heading">Agent Details</h3>
+        <details class="agent-details">
+          <summary>Details</summary>
           {{template "identityDetails" .}}
-        </div>
+        </details>
         {{end}}
         {{if $.CanRevokeAll}}
-        <form method="post" action="/revoke/identity">
+        <form class="agent-end-form" method="post" action="/revoke/identity">
           {{template "csrf" $}}
           <input type="hidden" name="principal_id" value="{{.PrincipalID}}">
           <button class="button-compact decline agent-end-button" type="submit" aria-label="End Current Access for {{.Identity.Name}}">End Current Access</button>

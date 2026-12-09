@@ -257,6 +257,8 @@ type permissionInput struct {
 }
 
 type asideContext struct {
+	ShowMeta  bool
+	Meta      grantMetaContext
 	ShowTerm  bool
 	Term      grantTerm
 	Grant     *grantAction
@@ -264,7 +266,7 @@ type asideContext struct {
 }
 
 func (a asideContext) HasContent() bool {
-	return a.ShowTerm || (a.Grant != nil && a.Grant.CanRevoke)
+	return a.ShowMeta || a.ShowTerm || (a.Grant != nil && a.Grant.CanRevoke)
 }
 
 type grantMetaContext struct {
@@ -273,10 +275,8 @@ type grantMetaContext struct {
 }
 
 type subtargetContext struct {
-	Row      repoSubtargetRow
-	ShowMeta bool
-	Meta     grantMetaContext
-	Aside    asideContext
+	Row   repoSubtargetRow
+	Aside asideContext
 }
 
 type revokeContext struct {
@@ -293,31 +293,30 @@ type permissionListView struct {
 }
 
 func (v permissionListView) RowAside(term grantTerm, grant *grantAction) asideContext {
+	meta := v.GrantMeta(grant)
+	showMeta := grant != nil && (meta.ShowApprover || grant.LastUsedAt != "")
+	showTerm := v.SharedTerm == nil || term != *v.SharedTerm
 	return asideContext{
-		ShowTerm:  v.SharedTerm == nil,
+		ShowMeta:  showMeta,
+		Meta:      meta,
+		ShowTerm:  showTerm,
 		Term:      term,
 		Grant:     grant,
 		CSRFToken: v.CSRFToken,
 	}
 }
 
-func (v permissionListView) ShowGrantMeta(grant *grantAction) bool {
-	return grant != nil && (v.SharedApprover == nil || grant.LastUsedAt != "")
-}
-
 func (v permissionListView) GrantMeta(grant *grantAction) grantMetaContext {
 	return grantMetaContext{
-		ShowApprover: v.SharedApprover == nil,
+		ShowApprover: hasGrantApprover(grant) && (v.SharedApprover == nil || !sameGrantApprover(grant, v.SharedApprover)),
 		Grant:        grant,
 	}
 }
 
 func (v permissionListView) Subtarget(row repoSubtargetRow) subtargetContext {
 	return subtargetContext{
-		Row:      row,
-		ShowMeta: v.ShowGrantMeta(row.Grant),
-		Meta:     v.GrantMeta(row.Grant),
-		Aside:    v.RowAside(row.Term, row.Grant),
+		Row:   row,
+		Aside: v.RowAside(row.Term, row.Grant),
 	}
 }
 
@@ -479,8 +478,12 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 	return data, ""
 }
 
+func hasGrantApprover(g *grantAction) bool {
+	return g != nil && (g.AutoApproved || g.Approver != "")
+}
+
 func sameGrantApprover(a, b *grantAction) bool {
-	if a == nil || b == nil {
+	if !hasGrantApprover(a) || !hasGrantApprover(b) {
 		return false
 	}
 	return a.AutoApproved == b.AutoApproved && a.Approver == b.Approver && a.ApproverName == b.ApproverName
@@ -513,7 +516,7 @@ func buildPermissionEntries(inputs []permissionInput) ([]permissionEntry, *grant
 	}
 
 	var sharedApprover *grantAction
-	if len(inputs) > 0 && inputs[0].Row.Grant != nil {
+	if len(inputs) > 0 && hasGrantApprover(inputs[0].Row.Grant) {
 		first := inputs[0].Row.Grant
 		same := true
 		for _, in := range inputs[1:] {
@@ -573,8 +576,9 @@ func buildPermissionEntries(inputs []permissionInput) ([]permissionEntry, *grant
 				Term:          row.Term,
 				Grant:         row.Grant,
 			}
-			if sharedTerm == nil || item.EscapedTarget != "" || item.Extension || item.Dangerous ||
-				(item.Grant != nil && (sharedApprover == nil || item.Grant.LastUsedAt != "")) {
+			showApprover := hasGrantApprover(item.Grant) && (sharedApprover == nil || !sameGrantApprover(item.Grant, sharedApprover))
+			if (sharedTerm == nil || item.Term != *sharedTerm) || item.EscapedTarget != "" || item.Extension || item.Dangerous ||
+				showApprover || (item.Grant != nil && item.Grant.LastUsedAt != "") {
 				group.DetailedRepoRights = true
 			}
 			group.RepoRights = append(group.RepoRights, item)
@@ -801,13 +805,15 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 
 type activeAgent struct {
 	credservice.SessionView
-	Summary     string
-	Permissions permissionListView
+	Summary       string
+	ExpirySummary string
+	Permissions   permissionListView
 }
 
 func (a activeAgent) HasDetails() bool {
 	return a.Identity.Fingerprint != "" ||
 		!a.Identity.EnrolledAt.IsZero() ||
+		!a.LastUsedAt.IsZero() ||
 		!a.Identity.CertificateExpires.IsZero() ||
 		!a.Identity.EnrollmentExpires.IsZero() ||
 		!a.AuthorityExpires.IsZero()
@@ -827,7 +833,7 @@ func countText(n int, singular, plural string) string {
 	return fmt.Sprintf("%d %s", n, plural)
 }
 
-func agentSummaryLine(identity credservice.SessionView, entries []permissionEntry) string {
+func agentSummaryParts(identity credservice.SessionView, entries []permissionEntry) (string, string) {
 	var parts []string
 	if len(identity.Grants) > 0 {
 		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
@@ -867,19 +873,20 @@ func agentSummaryLine(identity credservice.SessionView, entries []permissionEntr
 			}
 		}
 	}
+	var expiry string
 	switch {
 	case !soonest.IsZero():
 		if len(expiries) > 1 || hasNever {
-			parts = append(parts, "Soonest expiry "+displayDate(soonest))
+			expiry = "Soonest expiry " + displayDate(soonest)
 		} else {
-			parts = append(parts, "Expires "+displayDate(soonest))
+			expiry = "Expires " + displayDate(soonest)
 		}
 	case hasNever:
-		parts = append(parts, "No Expiry")
+		expiry = "No Expiry"
 	case !identity.AuthorityExpires.IsZero():
-		parts = append(parts, "Ends by "+displayDate(identity.AuthorityExpires))
+		expiry = "Ends by " + displayDate(identity.AuthorityExpires)
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, " · "), expiry
 }
 
 func grantRevokeLabel(agentName string, row permissionRow) string {
@@ -965,9 +972,11 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				entries = append(entries, permissionEntry{Row: &r})
 			}
 		}
+		summary, expirySummary := agentSummaryParts(identity, entries)
 		agent := activeAgent{
-			SessionView: identity,
-			Summary:     agentSummaryLine(identity, entries),
+			SessionView:   identity,
+			Summary:       summary,
+			ExpirySummary: expirySummary,
 			Permissions: permissionListView{
 				Entries:        entries,
 				SharedTerm:     sharedTerm,

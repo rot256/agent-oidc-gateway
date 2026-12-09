@@ -2668,3 +2668,104 @@ func TestUnauthorizedLoginDoesNotGrowUserIdentityStore(t *testing.T) {
 		t.Fatalf("UserIdentity after revoked login = (%q, %v, %v), want updated identity", user, groups, ok)
 	}
 }
+
+func TestCompactRevokeXFormsPostExactGrant(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.CredentialGroups["all-github"] = []string{
+		"github:read acme/*",
+		"github:pr acme/*",
+		"github:write acme/*@*",
+	}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	identity := newUIIdentity(t, svc)
+	approveOne := func(perm, target string) (string, string) {
+		t.Helper()
+		req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: identity,
+			Pairs:    []credservice.PairInput{{Permission: perm, Target: target}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess(%s %s): %v", perm, target, err)
+		}
+		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.ApproveRequest(approveCtx(t.Context(), view), req.RequestID, "approver-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req.SessionID, res.GrantID
+	}
+
+	authID, gRead := approveOne("github:read", "acme/widgets")
+	_, gPR := approveOne("github:pr", "acme/widgets")
+	branchTarget := "acme/widgets@" + identity.BranchPrefix().String() + "feature"
+	_, gBranch := approveOne("github:write", branchTarget)
+
+	snap, err := svc.StatusSnapshot(t.Context())
+	if err != nil || len(snap.Sessions) != 1 {
+		t.Fatalf("StatusSnapshot: err=%v sessions=%d", err, len(snap.Sessions))
+	}
+	agentName := snap.Sessions[0].Identity.Name
+
+	request := renderTestUI(t, svc, log)
+	page := request(http.MethodGet, "/", nil)
+	if page.Code != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", page.Code)
+	}
+	body := page.Body.String()
+	csrf := extractCSRF(t, body)
+
+	// Repo-level Read and Pull Requests share the compact badge+✕ layout; branch write uses row-end revoke-x.
+	for _, want := range []string{
+		`<div class="right-badge right-read has-revoke"><span>Read</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gRead + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Read acme/widgets for ` + agentName + `" title="Revoke GitHub Read acme/widgets for ` + agentName + `">`,
+		`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gPR + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Pull Requests acme/widgets for ` + agentName + `" title="Revoke GitHub Pull Requests acme/widgets for ` + agentName + `">`,
+		`<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gBranch + `"><button class="revoke-x" type="submit" aria-label="Revoke GitHub Write ` + branchTarget + ` for ` + agentName + `" title="Revoke GitHub Write ` + branchTarget + ` for ` + agentName + `">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("GET / missing expected revoke form:\nwant: %s\ngot:\n%s", want, body)
+		}
+	}
+
+	// Submitting the Pull Requests badge-revoke form revokes ONLY gPR.
+	post := request(http.MethodPost, "/revoke/grant", url.Values{
+		"csrf_token":   {csrf},
+		"authority_id": {authID},
+		"grant_id":     {gPR},
+	})
+	if post.Code != http.StatusSeeOther {
+		t.Fatalf("POST /revoke/grant (gPR) = %d, want 303", post.Code)
+	}
+	afterPR := request(http.MethodGet, "/", nil).Body.String()
+	if strings.Contains(afterPR, gPR) {
+		t.Fatalf("revoked grant %s still present after badge-revoke POST", gPR)
+	}
+	if !strings.Contains(afterPR, gRead) || !strings.Contains(afterPR, gBranch) {
+		t.Fatalf("sibling grants should remain active after revoking %s", gPR)
+	}
+
+	// Submitting the branch revoke-x form revokes ONLY gBranch, leaving gRead active.
+	csrf2 := extractCSRF(t, afterPR)
+	post2 := request(http.MethodPost, "/revoke/grant", url.Values{
+		"csrf_token":   {csrf2},
+		"authority_id": {authID},
+		"grant_id":     {gBranch},
+	})
+	if post2.Code != http.StatusSeeOther {
+		t.Fatalf("POST /revoke/grant (gBranch) = %d, want 303", post2.Code)
+	}
+	afterBranch := request(http.MethodGet, "/", nil).Body.String()
+	if strings.Contains(afterBranch, gBranch) {
+		t.Fatalf("revoked grant %s still present after revoke-x POST", gBranch)
+	}
+	if !strings.Contains(afterBranch, gRead) {
+		t.Fatalf("read grant %s should still be active", gRead)
+	}
+}

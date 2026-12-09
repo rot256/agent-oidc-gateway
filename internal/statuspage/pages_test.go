@@ -686,9 +686,10 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			want, want, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`})
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
-		want := []string{`<span class="right-badge right-write">Write</span>`}
+		approveWant := []string{`<span class="right-badge right-write">Write</span>`}
+		sessionsWant := []string{`<div class="right-badge right-write has-revoke"><span>Write</span>`, `class="badge-revoke"`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			want, want, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`})
+			approveWant, sessionsWant, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`})
 	})
 }
 
@@ -1351,7 +1352,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
 		Sessions: []credservice.SessionView{
-			{ID: "auth-1", PrincipalID: "pid-1", Identity: id1, AuthorityExpires: base.Add(12 * time.Hour), Grants: a1Grants},
+			{ID: "auth-1", PrincipalID: "pid-1", Identity: id1, LastUsedAt: base.Add(-5 * time.Minute), AuthorityExpires: base.Add(12 * time.Hour), Grants: a1Grants},
 			{ID: "auth-2", PrincipalID: "pid-2", Identity: id2, AuthorityExpires: base.Add(12 * time.Hour), Grants: a2Grants},
 			{ID: "auth-3", PrincipalID: "pid-3", Identity: id3, AuthorityExpires: base.Add(3 * time.Hour), PendingRequests: 1},
 		},
@@ -1360,42 +1361,58 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	body := page.Body.String()
 
-	// All 3 agents collapsed by default via <details>, none open.
+	// All 3 agents and their nested Details sections are collapsed by default.
 	if got := strings.Count(body, `<details class="card agent">`); got != 3 {
 		t.Fatalf("got %d collapsed agent details, want 3", got)
 	}
+	if got := strings.Count(body, `<details class="agent-details">`); got != 3 {
+		t.Fatalf("got %d collapsed nested Details sections, want 3", got)
+	}
 	want := []string{
-		// Summary lines
-		`9 grants · 1 repository · Expires 2026-12-09 21:00 UTC`,
-		`5 grants · 2 repositories · Soonest expiry 2026-12-09 09:15 UTC`,
-		`No active grants · 1 pending request · Ends by 2026-12-09 12:00 UTC`,
+		// Summary lines (shared approver + expiry hoisted on Agent 1; soonest on Agent 2)
+		`<span>9 grants · 1 repository</span>`,
+		`<span class="pill">12h Idle</span><span>Expires 2026-12-09 21:00 UTC</span>`,
+		`<span>5 grants · 2 repositories</span>`,
+		`<span>Soonest expiry 2026-12-09 09:15 UTC</span>`,
+		`<span>No active grants · 1 pending request</span>`,
+		`<span>Ends by 2026-12-09 12:00 UTC</span>`,
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
 		`<ul class="repo-rights compact">`,
-		`<span class="right-badge right-read">Read</span>`,
-		`<span class="right-badge right-pr">Pull Requests</span>`,
+		`<div class="right-badge right-read has-revoke"><span>Read</span>`,
+		`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span>`,
 		`<span class="right-badge right-merge">Merge</span>`,
+		`class="badge-revoke"`,
+		`class="revoke-x"`,
+		`title="Revoke GitHub Read rot256/gateway for worker-01"`,
+		`title="Revoke Sign Commits for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`<h3 class="repo-sublist-heading">Branch Permissions</h3>`,
 		// Safety signals
 		`<span class="pill danger">Dangerous: Default Branch</span>`,
 		`tabindex="0" aria-describedby="unsafe-tip-1-4">Unsafe</span>`,
 		`<span class="tip-body" role="tooltip" id="unsafe-tip-1-4">`,
-		// Identity details condensed inside expanded body
-		`Agent Details`, `<dt>SPKI Fingerprint</dt>`, `<dt>Enrolled</dt>`, `<dt>Certificate Expires</dt>`, `<dt>Enrollment Expires</dt>`,
+		// Identity metadata nested inside collapsed <details><summary>Details</summary>
+		`<summary>Details</summary>`, `<dt>SPKI Fingerprint</dt>`, `<dt>Enrolled</dt>`, `<dt>Last Seen</dt><dd>2026-12-09 08:55 UTC</dd>`,
+		`<dt>Certificate Expires</dt>`, `<dt>Enrollment Expires</dt>`,
 		// Agent-level End Current Access forms
 		`name="principal_id" value="pid-1"`, `name="principal_id" value="pid-2"`, `name="principal_id" value="pid-3"`,
 		`End Current Access for worker-01`, `End Current Access for release-02`, `End Current Access for idle-03`,
 	}
 	expectPage(t, page, http.StatusOK, want, []string{
 		`<details class="card agent" open`,
+		`<details class="agent-details" open`,
+		`>Revoke</button>`,
 		"Key Type", "Key type", "ML-DSA-65",
 		`class="right-badge right-write"`,
 	})
 
-	// Shared lifetime for Agent 1 is rendered once in the header, not per grant row.
+	// Shared lifetime and expiry for Agent 1 are rendered once in the summary, not repeated per row.
 	if got := strings.Count(body, "12h Idle"); got != 1 {
 		t.Fatalf("shared 12h Idle rendered %d times, want 1", got)
+	}
+	if got := strings.Count(body, "Expires 2026-12-09 21:00 UTC"); got != 1 {
+		t.Fatalf("shared expiry rendered %d times, want 1", got)
 	}
 
 	// Every grant has a revoke form with its authority_id, grant_id, and CSRF token.
@@ -1410,6 +1427,151 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		wantForm := `<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="auth-2"><input type="hidden" name="grant_id" value="` + g.ID + `">`
 		if !strings.Contains(body, wantForm) {
 			t.Errorf("missing revoke form for auth-2 grant %s", g.ID)
+		}
+	}
+}
+
+func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "app"}
+	branchMain := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}
+	branchDev := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "agent/a/dev"}
+
+	// Agent A: shared approver (alice) AND shared expiry (12h Idle, 21:00) + combined write+merge on main.
+	agentA := credservice.SessionView{
+		ID: "auth-a", PrincipalID: "pid-a",
+		Identity: credservice.IdentityView{Name: "agent-uniform", Client: "cli"},
+		Grants: []credservice.GrantView{
+			{
+				ID: "gr-a-read", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
+				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{
+					Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					AccessDuration: 12 * time.Hour, Refresh: true,
+				}},
+			},
+			{
+				ID: "gr-a-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
+				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{
+					{Pair: grants.Pair{Permission: "github:write", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: true},
+					{Pair: grants.Pair{Permission: "github:merge", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true},
+				},
+			},
+		},
+	}
+
+	// Agent B: shared approver (alice), differing expiries (1h Fixed vs 15m Fixed).
+	agentB := credservice.SessionView{
+		ID: "auth-b", PrincipalID: "pid-b",
+		Identity: credservice.IdentityView{Name: "agent-mixed-expiry", Client: "cli"},
+		Grants: []credservice.GrantView{
+			{
+				ID: "gr-b-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+				AccessDuration: time.Hour, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{
+					Pair: grants.Pair{Permission: "github:write", Target: branchDev}, RepoFullName: "rot256/app", RepoID: 7,
+					AccessDuration: time.Hour,
+				}},
+			},
+			{
+				ID: "gr-b-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(15 * time.Minute),
+				AccessDuration: 15 * time.Minute, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{
+					Pair: grants.Pair{Permission: "sign:commit"}, AccessDuration: 15 * time.Minute,
+				}},
+			},
+		},
+	}
+
+	// Agent C: shared expiry (2h Fixed, 11:00), differing approvers (bob vs Auto-Approved).
+	agentC := credservice.SessionView{
+		ID: "auth-c", PrincipalID: "pid-c",
+		Identity: credservice.IdentityView{Name: "agent-mixed-approver", Client: "cli"},
+		Grants: []credservice.GrantView{
+			{
+				ID: "gr-c-1", ApprovedBy: "bob", ApprovedAt: base, ExpiresAt: base.Add(2 * time.Hour),
+				AccessDuration: 2 * time.Hour, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{
+					Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					AccessDuration: 2 * time.Hour,
+				}},
+			},
+			{
+				ID: "gr-c-2", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base, ExpiresAt: base.Add(2 * time.Hour),
+				AccessDuration: 2 * time.Hour, OwnedByActor: true,
+				ReviewPairs: []credservice.ApprovePairView{{
+					Pair: grants.Pair{Permission: "sign:commit"}, AccessDuration: 2 * time.Hour,
+				}},
+			},
+		},
+	}
+
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Sessions: []credservice.SessionView{agentA, agentB, agentC},
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/", nil)
+	body := page.Body.String()
+
+	sections := strings.Split(body, `<details class="card agent">`)
+	if len(sections) != 4 {
+		t.Fatalf("got %d agent cards, want 3", len(sections)-1)
+	}
+	cardA, cardB, cardC := sections[1], sections[2], sections[3]
+
+	// Agent A: approver and expiry hoisted once in summary, absent from rows; main shows Merge + Dangerous + single revoke-x.
+	sumA, bodyA, _ := strings.Cut(cardA, `</summary>`)
+	if !strings.Contains(sumA, `Approved by <code><bdi>alice</bdi></code>`) || !strings.Contains(sumA, `12h Idle`) || !strings.Contains(sumA, `Expires 2026-12-09 21:00 UTC`) {
+		t.Errorf("agent A summary missing hoisted approver/expiry:\n%s", sumA)
+	}
+	if strings.Contains(bodyA, "Approved by") || strings.Contains(bodyA, "12h Idle") || strings.Contains(bodyA, "Expires 2026-12-09 21:00 UTC") {
+		t.Errorf("agent A body repeated hoisted approver/expiry:\n%s", bodyA)
+	}
+	if !strings.Contains(bodyA, `<code class="branch-name"><bdi>main</bdi></code>`) ||
+		!strings.Contains(bodyA, `<span class="right-badge right-merge">Merge</span>`) ||
+		!strings.Contains(bodyA, `<span class="pill danger">Dangerous: Default Branch</span>`) ||
+		strings.Count(bodyA, `value="gr-a-main"`) != 1 {
+		t.Errorf("agent A branch row missing combined pattern/Merge/Dangerous/revoke-x:\n%s", bodyA)
+	}
+
+	// Agent B: approver hoisted once in summary, absent from body; differing expiries shown inline in body.
+	sumB, bodyB, _ := strings.Cut(cardB, `</summary>`)
+	if !strings.Contains(sumB, `Approved by <code><bdi>alice</bdi></code>`) || !strings.Contains(sumB, `Soonest expiry 2026-12-09 09:15 UTC`) {
+		t.Errorf("agent B summary missing hoisted approver / soonest expiry:\n%s", sumB)
+	}
+	if strings.Contains(bodyB, "Approved by") {
+		t.Errorf("agent B body repeated shared approver:\n%s", bodyB)
+	}
+	if !strings.Contains(bodyB, `<span class="pill">1h Fixed</span>`) || !strings.Contains(bodyB, `<span class="term">Expires 2026-12-09 10:00 UTC</span>`) ||
+		!strings.Contains(bodyB, `<span class="pill">15m Fixed</span>`) || !strings.Contains(bodyB, `<span class="term">Expires 2026-12-09 09:15 UTC</span>`) {
+		t.Errorf("agent B differing expiries missing inline:\n%s", bodyB)
+	}
+
+	// Agent C: expiry hoisted once in summary, absent from body; differing approvers shown inline in body.
+	sumC, bodyC, _ := strings.Cut(cardC, `</summary>`)
+	if !strings.Contains(sumC, `2h Fixed`) || !strings.Contains(sumC, `Expires 2026-12-09 11:00 UTC`) || strings.Contains(sumC, "Approved by") {
+		t.Errorf("agent C summary should hoist expiry only:\n%s", sumC)
+	}
+	if strings.Contains(bodyC, "2h Fixed") || strings.Contains(bodyC, "Expires 2026-12-09 11:00 UTC") {
+		t.Errorf("agent C body repeated hoisted expiry:\n%s", bodyC)
+	}
+	if !strings.Contains(bodyC, `<span class="row-meta">Approved by <code><bdi>bob</bdi></code></span>`) ||
+		!strings.Contains(bodyC, `<span class="row-meta">Auto-Approved</span>`) {
+		t.Errorf("agent C differing approvers missing inline:\n%s", bodyC)
+	}
+
+	// Shared tag base in style.css enforces identical height across pills and right badges.
+	for _, cssWant := range []string{
+		".pill,\n.right-badge {",
+		"display: inline-flex;",
+		"align-items: center;",
+		"box-sizing: border-box;",
+		"block-size: 1.5rem;",
+		"line-height: 1;",
+	} {
+		if !strings.Contains(statusCSS, cssWant) {
+			t.Errorf("style.css missing shared tag rule %q", cssWant)
 		}
 	}
 }
