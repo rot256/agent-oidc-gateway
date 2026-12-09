@@ -2,7 +2,6 @@ package githubpolicy
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,31 +9,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 // MaxListPageSize is the per-request maximum limit supported by gateway list routes.
 const MaxListPageSize = 100
 
 var viewerRelativeRE = regexp.MustCompile(`(?i)@me\b`)
-
-// ValidateBranchName validates a git branch name against ref-format,
-// target-length, and delimiter-injection rules for repository owner/repo.
-func ValidateBranchName(owner, repo, branch string) error {
-	if branch == "" || strings.ContainsAny(branch, ":@#?%\\") {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	if len(owner)+1+len(repo)+1+len(branch) > grantval.MaxTargetLength {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	if _, err := ParseRepoTarget(owner + "/" + repo); err != nil {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	if err := validateBranch(branch); err != nil {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	return nil
-}
 
 // IsViewerRelative reports whether s contains a viewer-relative `@me` token.
 func IsViewerRelative(s string) bool {
@@ -84,7 +64,7 @@ func ListStates(state string, pr bool) []string {
 // ValidateListFilters validates all PR/issue list filter fields and returns
 // the GraphQL state enum slice, the repository-scoped GitHub search query (if
 // any), and any numeric milestone ID to resolve before re-running ScopedListSearch.
-func ValidateListFilters(owner, repo, slug string, f ListFilters, pr bool) (states []string, search string, milestoneNum int, hasMilestoneNum bool, err error) {
+func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, search string, milestoneNum int, hasMilestoneNum bool, err error) {
 	limit := f.Limit
 	if limit == 0 {
 		limit = 30
@@ -96,10 +76,10 @@ func ValidateListFilters(owner, repo, slug string, f ListFilters, pr bool) (stat
 	if len(states) == 0 || limit < 1 || limit > MaxListPageSize {
 		return nil, "", 0, false, errors.New("invalid list state or limit")
 	}
-	if f.Head != "" && ValidateBranchName(owner, repo, f.Head) != nil {
+	if f.Head != "" && ValidateBranchName(f.Head) != nil {
 		return nil, "", 0, false, errors.New("invalid head branch filter")
 	}
-	if f.Base != "" && ValidateBranchName(owner, repo, f.Base) != nil {
+	if f.Base != "" && ValidateBranchName(f.Base) != nil {
 		return nil, "", 0, false, errors.New("invalid base branch filter")
 	}
 	search, err = ScopedListSearch(slug, f, pr)
@@ -202,7 +182,7 @@ func unsafeSearchRune(r rune) bool {
 
 // ValidateCIRunsFilters validates all `ci-runs` (`gh run list`) filter values
 // identically on the gateway and the `gw gh` client routing check.
-func ValidateCIRunsFilters(owner, repo string, in githubapi.CIRunsInput) error {
+func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 	limit := in.Limit
 	if limit == 0 {
 		limit = 20
@@ -211,7 +191,7 @@ func ValidateCIRunsFilters(owner, repo string, in githubapi.CIRunsInput) error {
 		return errors.New("invalid run list limit")
 	}
 	if in.Branch != "" {
-		if err := ValidateBranchName(owner, repo, in.Branch); err != nil {
+		if err := ValidateBranchName(in.Branch); err != nil {
 			return err
 		}
 	}

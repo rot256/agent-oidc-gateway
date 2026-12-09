@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -523,7 +524,7 @@ func ValidateTagRef(ref string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("ref %q is not a tag under refs/tags/", ref)
 	}
-	if err := validateBranchSuffix(tag); err != nil {
+	if err := githubpolicy.ValidateBranchName(tag); err != nil {
 		return "", fmt.Errorf("invalid tag name in %q: %w", ref, err)
 	}
 	return tag, nil

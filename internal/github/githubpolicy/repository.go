@@ -120,7 +120,7 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 			return RepoIdentity{}, ErrRepoNotFound
 		}
 		defaultBranch := result.DefaultBranch
-		if defaultBranch != "" && validateBranch(defaultBranch) != nil {
+		if defaultBranch != "" && ValidateBranchName(defaultBranch) != nil {
 			if log != nil {
 				log.Warn("github_invalid_default_branch", "repo", slug, "repo_id", result.ID)
 			}

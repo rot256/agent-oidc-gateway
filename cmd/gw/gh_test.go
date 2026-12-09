@@ -2813,16 +2813,16 @@ exit 23
 			args: []string{"repo", "view", "Acme/widgets", "--json", "usesCustomOpenGraphImage"},
 		},
 		{
-			name: "pr_list_head_branch_with_hash",
-			args: []string{"pr", "list", "--head", "fix#42"},
+			name: "pr_list_head_branch_invalid_ref",
+			args: []string{"pr", "list", "--head", "foo..bar"},
 		},
 		{
-			name: "pr_list_base_branch_with_hash",
-			args: []string{"pr", "list", "--base", "fix#42"},
+			name: "pr_list_base_branch_invalid_ref",
+			args: []string{"pr", "list", "--base", "foo..bar"},
 		},
 		{
-			name: "run_list_branch_with_hash",
-			args: []string{"run", "list", "--branch", "fix#42"},
+			name: "run_list_branch_invalid_ref",
+			args: []string{"run", "list", "--branch", "foo..bar"},
 		},
 		{
 			name: "run_list_branch_257_bytes",
@@ -4836,10 +4836,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				debugTrace bool
 				wantFail   bool
 			}{
-				{name: "run_list_branch_hash", args: []string{"run", "list", "--branch", "fix#42"}},
-				{name: "pr_list_head_hash", args: []string{"pr", "list", "--head", "fix#42"}},
-				{name: "pr_list_base_hash", args: []string{"pr", "list", "--base", "fix#42"}},
-				{name: "repo_view_branch_hash", args: []string{"repo", "view", "Acme/widgets", "--branch", "fix#42"}},
+				{name: "run_list_branch_invalid_ref", args: []string{"run", "list", "--branch", "foo..bar"}},
+				{name: "pr_list_head_invalid_ref", args: []string{"pr", "list", "--head", "foo..bar"}},
+				{name: "pr_list_base_invalid_ref", args: []string{"pr", "list", "--base", "foo..bar"}},
+				{name: "repo_view_branch_invalid_ref", args: []string{"repo", "view", "Acme/widgets", "--branch", "foo..bar"}},
 				{name: "issue_list_milestone_zero", args: []string{"issue", "list", "-m", "0"}},
 				{name: "issue_list_milestone_negative", args: []string{"issue", "list", "-m", "-1"}},
 				{name: "run_list_branch_257", args: []string{"run", "list", "--branch", strings.Repeat("x", 257)}},

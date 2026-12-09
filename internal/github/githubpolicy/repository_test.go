@@ -59,6 +59,7 @@ func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
 		wantWarn   bool
 	}{
 		{name: "with default branch", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"main"}`, wantID: 123, wantBranch: "main"},
+		{name: "with hash in default branch", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"fix#42"}`, wantID: 123, wantBranch: "fix#42"},
 		{name: "omitted default branch", body: `{"id":123,"full_name":"Acme/Widgets"}`, wantID: 123, wantBranch: ""},
 		{name: "invalid default branch ignored", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"../bad"}`, wantID: 123, wantBranch: "", wantWarn: true},
 	} {

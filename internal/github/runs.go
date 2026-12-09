@@ -36,7 +36,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult
 	if limit == 0 {
 		limit = 20
 	}
-	if err := githubpolicy.ValidateCIRunsFilters(owner, repo, api.CIRunsInput{
+	if err := githubpolicy.ValidateCIRunsFilters(api.CIRunsInput{
 		Repo:     in.Repo,
 		Branch:   in.Branch,
 		Event:    in.Event,

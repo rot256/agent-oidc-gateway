@@ -1,6 +1,56 @@
 package githubpolicy
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestValidateBranchName(t *testing.T) {
+	valid := []string{
+		"main",
+		"fix#42",
+		"release/a@b",
+		"100%ok",
+		"agent/alice/fix-1",
+	}
+	for _, b := range valid {
+		if err := ValidateBranchName(b); err != nil {
+			t.Errorf("ValidateBranchName(%q) unexpected error: %v", b, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		strings.Repeat("a", 256),
+		"bad\xffutf8",
+		"-bad",
+		"HEAD",
+		"refs/heads/main",
+		"@",
+		"foo@{bar}",
+		"/leading",
+		"trailing/",
+		".hidden",
+		"trailing.",
+		"foo//bar",
+		"foo..bar",
+		"foo/.hidden",
+		"foo/bar.lock",
+		"has space",
+		"bad:char",
+		"bad?char",
+		"bad*char",
+		"bad[char",
+		"bad~char",
+		"bad^char",
+		`bad\char`,
+	}
+	for _, b := range invalid {
+		if err := ValidateBranchName(b); err == nil {
+			t.Errorf("ValidateBranchName(%q) = nil, want error", b)
+		}
+	}
+}
 
 func TestValidateRefPattern(t *testing.T) {
 	valid := []string{

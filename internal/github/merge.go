@@ -88,12 +88,12 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 	if up.DefaultBranchRef != nil {
 		defaultBranch = strings.TrimSpace(up.DefaultBranchRef.Name)
 	}
-	if defaultBranch == "" {
+	if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
 		return nil, "", fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
 	}
 	fresh := up.Item
 	if fresh.Number != number || fresh.BaseRepo == nil || !repoIDEquals(fresh.BaseRepo.ID, auth.RepoID) ||
-		ValidateBranch(owner, repo, fresh.BaseRef) != nil {
+		ValidateBranch(fresh.BaseRef) != nil {
 		return nil, "", ErrUpstream
 	}
 	return fresh, defaultBranch, nil

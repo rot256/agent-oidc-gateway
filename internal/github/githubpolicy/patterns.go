@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // AgentPlaceholder is the template token in GitHub credential group rules that
@@ -13,7 +14,7 @@ const AgentPlaceholder = "{agent}"
 // ValidateRefPattern validates an exact Git branch or tag name, or a prefix
 // pattern ending in a single trailing '*'.
 func ValidateRefPattern(pattern string) error {
-	if pattern == "" || len(pattern) > 255 {
+	if pattern == "" || len(pattern) > 255 || !utf8.ValidString(pattern) {
 		return fmt.Errorf("invalid ref pattern %q", pattern)
 	}
 	if pattern == "*" {
@@ -21,7 +22,7 @@ func ValidateRefPattern(pattern string) error {
 	}
 	prefix, hasStar := strings.CutSuffix(pattern, "*")
 	if !hasStar {
-		return validateBranch(pattern)
+		return ValidateBranchName(pattern)
 	}
 	if strings.Contains(prefix, "*") {
 		return fmt.Errorf("invalid ref pattern %q: wildcard '*' is only allowed at the end", pattern)

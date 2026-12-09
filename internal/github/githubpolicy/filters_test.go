@@ -8,8 +8,8 @@ import (
 )
 
 func TestValidateListAndRunFilters(t *testing.T) {
-	// Valid PR, issue, and run filter inputs.
-	if _, q, mNum, hasM, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", ListFilters{
+	// Valid PR, issue, and run filter inputs (including legal git refs with #, @, %).
+	if _, q, mNum, hasM, err := ValidateListFilters("Acme/widgets", ListFilters{
 		State:    "open",
 		Head:     "feature/ok",
 		Base:     "main",
@@ -22,7 +22,20 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		t.Fatalf("valid PR list filters failed: q=%q hasM=%v mNum=%d err=%v", q, hasM, mNum, err)
 	}
 
-	if _, _, mNum, hasM, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", ListFilters{
+	for _, branch := range []string{"fix#42", "release/a@b", "100%ok"} {
+		if _, _, _, _, err := ValidateListFilters("Acme/widgets", ListFilters{
+			State: "open",
+			Head:  branch,
+			Base:  branch,
+		}, true); err != nil {
+			t.Fatalf("valid PR list branch %q failed: %v", branch, err)
+		}
+		if err := ValidateCIRunsFilters(githubapi.CIRunsInput{Branch: branch}); err != nil {
+			t.Fatalf("valid CI runs branch %q failed: %v", branch, err)
+		}
+	}
+
+	if _, _, mNum, hasM, err := ValidateListFilters("Acme/widgets", ListFilters{
 		State:     "closed",
 		Milestone: "12",
 		Mention:   "octocat",
@@ -31,7 +44,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		t.Fatalf("valid numeric milestone issue list filters failed: hasM=%v mNum=%d err=%v", hasM, mNum, err)
 	}
 
-	if err := ValidateCIRunsFilters("Acme", "widgets", githubapi.CIRunsInput{
+	if err := ValidateCIRunsFilters(githubapi.CIRunsInput{
 		Branch:   "agent/app-2/fix",
 		Event:    "push",
 		Status:   "completed",
@@ -46,8 +59,8 @@ func TestValidateListAndRunFilters(t *testing.T) {
 
 	// Rejected PR/issue list filter inputs (all must trigger client fallback / gateway 400).
 	badPR := []ListFilters{
-		{Head: "fix#42"},
-		{Base: "fix#42"},
+		{Head: "foo..bar"},
+		{Base: "foo..bar"},
 		{Head: "fork:feat"},
 		{Head: strings.Repeat("a", 256)},
 		{Limit: 101},
@@ -56,7 +69,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		{Labels: []string{""}},
 	}
 	for i, f := range badPR {
-		if _, _, _, _, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", f, true); err == nil {
+		if _, _, _, _, err := ValidateListFilters("Acme/widgets", f, true); err == nil {
 			t.Fatalf("badPR[%d] (%+v) unexpectedly succeeded", i, f)
 		}
 	}
@@ -71,13 +84,13 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		{Milestone: strings.Repeat("m", 257)},
 	}
 	for i, f := range badIssue {
-		if _, _, _, _, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", f, false); err == nil {
+		if _, _, _, _, err := ValidateListFilters("Acme/widgets", f, false); err == nil {
 			t.Fatalf("badIssue[%d] (%+v) unexpectedly succeeded", i, f)
 		}
 	}
 
 	badRuns := []githubapi.CIRunsInput{
-		{Branch: "fix#42"},
+		{Branch: "foo..bar"},
 		{Branch: strings.Repeat("x", 257)},
 		{Workflow: strings.Repeat("w", 257)},
 		{Workflow: ".github/workflows/ci.yml"},
@@ -87,7 +100,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		{Limit: 101},
 	}
 	for i, in := range badRuns {
-		if err := ValidateCIRunsFilters("Acme", "widgets", in); err == nil {
+		if err := ValidateCIRunsFilters(in); err == nil {
 			t.Fatalf("badRuns[%d] (%+v) unexpectedly succeeded", i, in)
 		}
 	}

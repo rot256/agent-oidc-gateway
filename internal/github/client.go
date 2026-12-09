@@ -270,9 +270,9 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// ValidateBranch validates a git branch name against ref-format and injection rules.
-func ValidateBranch(owner, repo, branch string) error {
-	if err := githubpolicy.ValidateBranchName(owner, repo, branch); err != nil {
+// ValidateBranch validates a git branch name against git-check-ref-format rules.
+func ValidateBranch(branch string) error {
+	if err := githubpolicy.ValidateBranchName(branch); err != nil {
 		return fmt.Errorf("%w: invalid branch name", ErrInvalidInput)
 	}
 	return nil

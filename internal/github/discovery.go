@@ -108,8 +108,7 @@ func validateFileCount(changedFiles, total *int) error {
 
 func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, in api.RepoViewInput) (*api.RepoViewResult, error) {
 	if in.Branch != "" {
-		owner, repo, err := ValidateRepo(in.Repo)
-		if err != nil || !in.IncludeReadme || ValidateBranch(owner, repo, in.Branch) != nil {
+		if _, _, err := ValidateRepo(in.Repo); err != nil || !in.IncludeReadme || ValidateBranch(in.Branch) != nil {
 			return nil, ErrInvalidInput
 		}
 	}

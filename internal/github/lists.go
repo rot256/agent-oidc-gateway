@@ -147,7 +147,7 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	if err != nil {
 		return nil, 0, ErrInvalidInput
 	}
-	states, search, milestoneNumber, hasMilestoneNum, err := githubpolicy.ValidateListFilters(owner, repo, slug, f.policyFilters(), pr)
+	states, search, milestoneNumber, hasMilestoneNum, err := githubpolicy.ValidateListFilters(slug, f.policyFilters(), pr)
 	if err != nil {
 		return nil, 0, ErrInvalidInput
 	}

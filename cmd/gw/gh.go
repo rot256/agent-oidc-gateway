@@ -1619,8 +1619,8 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	}
 
 	state := strings.ToLower(pf.state)
-	owner, repoName, slug := filterValidationTarget(pf)
-	if _, _, _, _, err := githubpolicy.ValidateListFilters(owner, repoName, slug, githubpolicy.ListFilters{
+	_, _, slug := filterValidationTarget(pf)
+	if _, _, _, _, err := githubpolicy.ValidateListFilters(slug, githubpolicy.ListFilters{
 		State:    state,
 		Head:     pf.head,
 		Base:     pf.base,
@@ -1696,8 +1696,8 @@ func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) i
 	}
 
 	state := strings.ToLower(pf.state)
-	owner, repoName, slug := filterValidationTarget(pf)
-	if _, _, _, _, err := githubpolicy.ValidateListFilters(owner, repoName, slug, githubpolicy.ListFilters{
+	_, _, slug := filterValidationTarget(pf)
+	if _, _, _, _, err := githubpolicy.ValidateListFilters(slug, githubpolicy.ListFilters{
 		State:     state,
 		Author:    pf.author,
 		Assignee:  pf.assignee,
@@ -2444,8 +2444,7 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		return ghFallbackNative
 	}
 
-	owner, repoName, _ := filterValidationTarget(pf)
-	if err := githubpolicy.ValidateCIRunsFilters(owner, repoName, githubapi.CIRunsInput{
+	if err := githubpolicy.ValidateCIRunsFilters(githubapi.CIRunsInput{
 		Branch:   pf.branch,
 		Event:    pf.event,
 		Status:   pf.status,
@@ -2837,8 +2836,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	jsonFields := pf.resolvedJSON
 	if len(jsonFields) == 0 && pf.branch != "" {
-		owner, repoName, _ := filterValidationTarget(pf)
-		if githubpolicy.ValidateBranchName(owner, repoName, pf.branch) != nil {
+		if githubpolicy.ValidateBranchName(pf.branch) != nil {
 			return ghFallbackNative
 		}
 	}

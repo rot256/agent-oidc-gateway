@@ -158,6 +158,8 @@ func TestValidateBranchRef(t *testing.T) {
 		wantBranch string
 	}{
 		{"refs/heads/main", "main"},
+		{"refs/heads/fix#42", "fix#42"},
+		{"refs/heads/release/a@b", "release/a@b"},
 		{"refs/heads/release/v1.0", "release/v1.0"},
 		{"refs/heads/agent/workspace/work", "agent/workspace/work"},
 	} {
@@ -193,6 +195,7 @@ func TestValidateTagRef(t *testing.T) {
 		wantTag string
 	}{
 		{"refs/tags/v1.0.0", "v1.0.0"},
+		{"refs/tags/v1#rc1", "v1#rc1"},
 		{"refs/tags/release/2026-12", "release/2026-12"},
 	} {
 		got, err := ValidateTagRef(tc.ref)

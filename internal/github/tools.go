@@ -479,11 +479,11 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 	if strings.TrimSpace(in.Title) == "" {
 		return nil, fmt.Errorf("%w: pull request title is required", ErrInvalidInput)
 	}
-	if err := ValidateBranch(owner, repo, in.Head); err != nil {
+	if err := ValidateBranch(in.Head); err != nil {
 		return nil, fmt.Errorf("%w: invalid head branch", ErrInvalidInput)
 	}
 	if in.Base != "" {
-		if err := ValidateBranch(owner, repo, in.Base); err != nil {
+		if err := ValidateBranch(in.Base); err != nil {
 			return nil, fmt.Errorf("%w: invalid base branch", ErrInvalidInput)
 		}
 	}
@@ -509,7 +509,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		return nil, credservice.ErrRepositoryIdentity
 	}
 	defaultBranch := strings.TrimSpace(repoInfo.DefaultBranch)
-	if defaultBranch == "" {
+	if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
 		return nil, fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
 	}
 

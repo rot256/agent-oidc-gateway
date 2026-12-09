@@ -882,3 +882,179 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		}
 	})
 }
+
+func TestBranchWithHash_PRCreateEditAndMerge(t *testing.T) {
+	const (
+		sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	for _, tc := range []struct {
+		name          string
+		defaultBranch string
+		head          string
+		base          string
+		explicitBase  string
+		contentsGrant string
+		allowedBases  []string
+	}{
+		{
+			name:          "fix#42 as head branch",
+			defaultBranch: "main",
+			head:          "fix#42",
+			base:          "main",
+			explicitBase:  "main",
+			contentsGrant: "acme/widgets@main",
+			allowedBases:  []string{"main"},
+		},
+		{
+			name:          "fix#42 as explicit base and default branch",
+			defaultBranch: "fix#42",
+			head:          "feature/work",
+			base:          "fix#42",
+			explicitBase:  "fix#42",
+			contentsGrant: "acme/widgets@fix#42",
+			allowedBases:  []string{"fix#42"},
+		},
+		{
+			name:          "fix#42 as omitted base (default branch) and head",
+			defaultBranch: "fix#42",
+			head:          "fix#42",
+			base:          "fix#42",
+			explicitBase:  "",
+			contentsGrant: "acme/widgets@fix#42",
+			allowedBases:  []string{"fix#42"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Instance:  "test-gw",
+				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				CredentialGroups: map[string][]string{
+					"all-github": {"github:* *", "github:contents:write *@*"},
+				},
+				Access: map[string]*config.AccessEntry{
+					"all-github": {Principals: []string{"user:alice"}},
+				},
+				GitHub: githubpolicy.GitHubConfig{
+					Token: secret.New(liveGitHubToken),
+					Repos: map[string]githubpolicy.RepoPolicy{
+						"acme/widgets": {AllowedBases: tc.allowedBases},
+					},
+				},
+			}
+			mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				return 1001, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			id := enrollGitHub(t, mgr)
+			grantLive(t, mgr, id,
+				[2]string{"github:pull-requests:write", "acme/widgets"},
+				[2]string{"github:contents:write", tc.contentsGrant},
+			)
+
+			var gotCreateHead, gotCreateBase string
+			var merged atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repositories/1001":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":             1001,
+						"full_name":      "acme/widgets",
+						"default_branch": tc.defaultBranch,
+					})
+				case "POST /repositories/1001/pulls":
+					var body struct {
+						Head string `json:"head"`
+						Base string `json:"base"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode create body: %v", err)
+					}
+					gotCreateHead, gotCreateBase = body.Head, body.Base
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"number": 42,
+						"title":  "Fix #42",
+						"state":  "open",
+						"head":   map[string]any{"ref": body.Head, "sha": sha1, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+						"base":   map[string]any{"ref": body.Base, "sha": sha2, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+					})
+				case "GET /repositories/1001/pulls/42":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"number": 42,
+						"title":  "Fix #42",
+						"state":  "open",
+						"head":   map[string]any{"ref": tc.head, "sha": sha1, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+						"base":   map[string]any{"ref": tc.base, "sha": sha2, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+					})
+				case "PATCH /repositories/1001/pulls/42":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"number": 42,
+						"title":  "Updated Fix #42",
+						"state":  "open",
+						"head":   map[string]any{"ref": tc.head, "sha": sha1, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+						"base":   map[string]any{"ref": tc.base, "sha": sha2, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+					})
+				case "POST /graphql":
+					_ = json.NewEncoder(w).Encode(graphMergeResponseWithDefault(42, 1001, tc.defaultBranch, tc.head, tc.base, sha1, false))
+				case "PUT /repositories/1001/pulls/42/merge":
+					merged.Store(true)
+					_ = json.NewEncoder(w).Encode(ghMergeResp{Merged: true, SHA: sha2})
+				default:
+					t.Errorf("unexpected upstream route: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+			created, err := svc.PRCreate(context.Background(), PRCreateInput{
+				Identity: id,
+				Repo:     "acme/widgets",
+				Title:    "Fix #42",
+				Head:     tc.head,
+				Base:     tc.explicitBase,
+			})
+			if err != nil {
+				t.Fatalf("PRCreate: %v", err)
+			}
+			if gotCreateHead != tc.head || gotCreateBase != tc.base || created.HeadRef != tc.head || created.BaseRef != tc.base {
+				t.Fatalf("PRCreate refs = (%q -> %q), result=(%q -> %q), want (%q -> %q)",
+					gotCreateHead, gotCreateBase, created.HeadRef, created.BaseRef, tc.head, tc.base)
+			}
+
+			newTitle := "Updated Fix #42"
+			edited, err := svc.PREdit(context.Background(), PREditInput{
+				Identity: id,
+				Repo:     "acme/widgets",
+				Number:   42,
+				Title:    &newTitle,
+			})
+			if err != nil {
+				t.Fatalf("PREdit: %v", err)
+			}
+			if edited.HeadRef != tc.head || edited.BaseRef != tc.base {
+				t.Fatalf("PREdit refs = (%q -> %q), want (%q -> %q)", edited.HeadRef, edited.BaseRef, tc.head, tc.base)
+			}
+
+			mergeRes, err := svc.PRMerge(context.Background(), PRMergeInput{
+				Identity:        id,
+				Repo:            "acme/widgets",
+				Number:          42,
+				Method:          "squash",
+				ExpectedHeadSHA: sha1,
+			})
+			if err != nil {
+				t.Fatalf("PRMerge: %v", err)
+			}
+			if !merged.Load() || !mergeRes.Merged || mergeRes.SHA != sha2 {
+				t.Fatalf("PRMerge result = %+v (merged=%v)", mergeRes, merged.Load())
+			}
+		})
+	}
+}

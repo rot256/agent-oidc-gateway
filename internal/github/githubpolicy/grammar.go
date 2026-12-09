@@ -211,9 +211,10 @@ func parseWriteOptions(opts []string, isTag bool) (allowDelete, allowUpdate bool
 	return allowDelete, allowUpdate, nil
 }
 
-// validateBranch enforces git-check-ref-format --branch rules for an exact branch or tag name.
-func validateBranch(b string) error {
-	if b == "" || len(b) > 255 {
+// ValidateBranchName enforces git-check-ref-format --branch rules for an exact
+// Git branch or tag name (without a refs/heads/ or refs/tags/ prefix).
+func ValidateBranchName(b string) error {
+	if b == "" || len(b) > 255 || !utf8.ValidString(b) {
 		return fmt.Errorf("invalid branch name %q", b)
 	}
 	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -182,7 +181,7 @@ func ValidateAgentBranchRef(branchPrefix agentpki.BranchPrefix, ref string) erro
 	if !ok {
 		return fmt.Errorf("ref %q is outside allowed prefix %q", ref, prefix)
 	}
-	if err := validateBranchSuffix(suffix); err != nil {
+	if err := githubpolicy.ValidateBranchName(suffix); err != nil {
 		return fmt.Errorf("invalid branch name in %q: %w", ref, err)
 	}
 	return nil
@@ -196,38 +195,8 @@ func ValidateBranchRef(ref string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("ref %q is not a branch under refs/heads/", ref)
 	}
-	if err := validateBranchSuffix(branch); err != nil {
+	if err := githubpolicy.ValidateBranchName(branch); err != nil {
 		return "", fmt.Errorf("invalid branch name in %q: %w", ref, err)
 	}
 	return branch, nil
-}
-
-func validateBranchSuffix(b string) error {
-	if b == "" || len(b) > 255 {
-		return errors.New("branch name length out of range")
-	}
-	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {
-		return errors.New("reserved branch name")
-	}
-	if strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
-		strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".") ||
-		strings.Contains(b, "//") || strings.Contains(b, "..") ||
-		strings.Contains(b, "@{") || b == "@" {
-		return errors.New("disallowed ref syntax")
-	}
-	for _, r := range b {
-		if r <= 0x20 || r == 0x7f || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.IsSpace(r) {
-			return errors.New("disallowed control or whitespace character")
-		}
-		if strings.ContainsRune("~^:?*[\\", r) {
-			return errors.New("disallowed ref character")
-		}
-	}
-	for seg := range strings.SplitSeq(b, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
-			return errors.New("disallowed ref segment")
-		}
-	}
-	return nil
 }
