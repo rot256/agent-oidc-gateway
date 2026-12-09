@@ -168,8 +168,9 @@ git config --global commit.gpgSign true          # optional: sign every commit
 ```
 
 This needs a `sign:commit` grant and the gateway SSH host-key pin file
-(`known_hosts`). With `user.signingKey gw:gateway`, plain `git` fails to sign
-rather than signing locally. Tag signing and signed pushes are not supported.
+(`known_hosts`). With `user.signingKey gw:gateway`, native `git` outside `gw`'s
+environment fails to sign rather than signing locally. Tag signing and signed
+pushes are not supported.
 
 **Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
 Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps`
@@ -187,13 +188,18 @@ gw git -C REPO push -u origin HEAD
 (In real work, stage files with `gw git -C REPO add ...` instead of passing
 `--allow-empty`.)
 
-**What `gw git` changes.** Nothing on disk. For each invocation it adds
+**What `gw git` changes.** No git configuration on disk (when an invocation
+contacts the gateway, `gw` may still renew the workspace certificate and update
+its enrollment record in the state directory). For each invocation it adds
 transient environment settings (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 `GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND`): a `url.ssh://git@gw.invalid/.insteadOf`
 rewrite for GitHub URLs, gateway SSH transport, and `gpg.ssh.program` pointing
 to `gw`. It never sets `gpg.format`, `user.signingKey`, `user.name`,
 `user.email` or `*.gpgSign`. Local commands that neither sign nor contact a
-remote never contact the gateway. Plain `git` never uses gateway credentials.
+remote never contact the gateway. Native `git` run outside `gw`'s environment
+never uses gateway credentials (with the wrapper symlink on `PATH`, bare `git`
+invokes `gw git`, and a native `git` started inside a wrapped `gw git` inherits
+its routing environment).
 
 **Pushing.** A repo-wide `github:write=OWNER/REPO` grant covers only branches
 under your `branch_prefix` (`agent/<name>/`). Non-agent branches require an
