@@ -537,7 +537,7 @@ clients:
 		t.Helper()
 		grantPairs(
 			map[string]string{"permission": "github:read", "target": repoSlug},
-			map[string]string{"permission": "github:contents:write", "target": repoSlug},
+			map[string]string{"permission": "github:contents:write", "target": repoSlug + "@" + wantPrefix + "*"},
 			map[string]string{"permission": "sign:commit"},
 			map[string]string{"permission": "ssh:box:" + boxAccount + ":exec", "target": "box"},
 		)
