@@ -3,6 +3,7 @@ package hcloudproxy
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -845,13 +846,13 @@ func TestRequestBodyByteCap(t *testing.T) {
 }
 
 func TestProjectedZoneResponseByteCap(t *testing.T) {
-	if maxProjectedResponseBytes != 64<<20 {
-		t.Fatalf("maxProjectedResponseBytes = %d, want %d", maxProjectedResponseBytes, 64<<20)
+	if maxBufferedResponseBytes != 64<<20 {
+		t.Fatalf("maxBufferedResponseBytes = %d, want %d", maxBufferedResponseBytes, 64<<20)
 	}
 
 	h := newTestHarness(t)
-	if h.proxy.maxProjectedRespBytes != maxProjectedResponseBytes {
-		t.Fatalf("default Handler.maxProjectedRespBytes = %d, want %d", h.proxy.maxProjectedRespBytes, maxProjectedResponseBytes)
+	if h.proxy.maxBufferedRespBytes != maxBufferedResponseBytes {
+		t.Fatalf("default Handler.maxBufferedRespBytes = %d, want %d", h.proxy.maxBufferedRespBytes, maxBufferedResponseBytes)
 	}
 
 	matched, ok := defaultRouteMatcher.Match(APICloud, http.MethodGet, "/zones/example.com")
@@ -870,7 +871,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 	allowDisclosure := func() bool { return true }
 
 	t.Run("exact_at_cap_projected", func(t *testing.T) {
-		h.proxy.maxProjectedRespBytes = int64(len(baseJSON))
+		h.proxy.maxBufferedRespBytes = int64(len(baseJSON))
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
 		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), matched, authRes, "staging", noopEnded, allowDisclosure)
@@ -884,7 +885,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 
 	t.Run("cap_plus_one_returns_502_and_logs", func(t *testing.T) {
 		limit := int64(len(baseJSON))
-		h.proxy.maxProjectedRespBytes = limit
+		h.proxy.maxBufferedRespBytes = limit
 		over := baseJSON + " "
 		if int64(len(over)) != limit+1 {
 			t.Fatalf("len(over) = %d, want %d", len(over), limit+1)
@@ -914,7 +915,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 
 	t.Run("oversized_response_not_drained_past_cap_plus_one", func(t *testing.T) {
 		const limit = 512
-		h.proxy.maxProjectedRespBytes = limit
+		h.proxy.maxBufferedRespBytes = limit
 		huge := baseJSON + strings.Repeat(" ", 4<<20)
 		cr := &countingBodyReader{r: strings.NewReader(huge)}
 		rec := httptest.NewRecorder()
@@ -925,6 +926,165 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		}
 		if readN := cr.readN.Load(); readN > limit+1 {
 			t.Fatalf("projected zone read drained %d bytes, exceeds cap+1 (%d)", readN, limit+1)
+		}
+	})
+}
+
+func TestPolicyLookupResponseByteCap(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		resourceBody   string
+		listPages      map[string]string
+		mutationCalled atomic.Int32
+	)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		resBody := resourceBody
+		pageBody := listPages[r.URL.Query().Get("page")]
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/servers/10":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, resBody)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/1":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"image":{"id":1,"type":"system"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/ssh_keys":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, pageBody)
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/servers/10":
+			mutationCalled.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"server":{"id":10,"name":"renamed","labels":{"env":"dev"}}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/servers":
+			mutationCalled.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"server":{"id":11,"name":"created","labels":{"env":"dev"}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"not found"}}`)
+		}
+	}))
+	defer upstream.Close()
+	upstreamCA := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: upstream.Certificate().Raw,
+	}))
+
+	h := newTestHarness(t)
+	h.proxy.CloseIdleConnections()
+	h.proxy = NewHandler(
+		h.auth,
+		h.proxy.log,
+		WithCloudBaseURL(upstream.URL+"/v1"),
+		WithHetznerBaseURL(upstream.URL+"/v1"),
+		WithUpstreamCA(upstreamCA),
+	)
+	t.Cleanup(h.proxy.CloseIdleConnections)
+
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+
+	t.Run("resource_lookup_cap_enforced", func(t *testing.T) {
+		base := `{"server":{"id":10,"name":"dev-srv","labels":{"env":"dev"}}}`
+		limit := int64(len(base))
+		h.proxy.maxBufferedRespBytes = limit
+
+		// Exact at cap succeeds.
+		mu.Lock()
+		resourceBody = base
+		mu.Unlock()
+		mutationCalled.Store(0)
+		rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"name":"renamed"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("exact-at-cap resource lookup status = %d (%q), want 200", rec.Code, rec.Body.String())
+		}
+		if mutationCalled.Load() != 1 {
+			t.Fatalf("mutationCalled = %d, want 1", mutationCalled.Load())
+		}
+
+		// Cap+1 fails with 502 ErrResponseBodyTooLarge and logs response_too_large.
+		mu.Lock()
+		resourceBody = base + " "
+		mu.Unlock()
+		mutationCalled.Store(0)
+		rec = h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"name":"renamed"}`)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("cap+1 resource lookup status = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+		if mutationCalled.Load() != 0 {
+			t.Fatalf("over-cap resource lookup still dispatched mutation (%d)", mutationCalled.Load())
+		}
+		logs := h.logBuf.String()
+		for _, want := range []string{
+			`"msg":"hcloud_proxy_denied"`,
+			sessID,
+			grantID,
+			`"reason":"` + DecisionReasonResponseTooLarge + `"`,
+			`"status":502`,
+		} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("audit log missing %s:\n%s", want, logs)
+			}
+		}
+	})
+
+	t.Run("collection_lookup_single_and_multipage_cap_enforced", func(t *testing.T) {
+		singlePage := `{"ssh_keys":[{"id":40,"name":"dev-key","labels":{"env":"dev"}}],"meta":{"pagination":{"page":1,"next_page":null,"last_page":1}}}`
+		limit := int64(len(singlePage))
+		h.proxy.maxBufferedRespBytes = limit
+
+		createBody := `{"name":"new-srv","server_type":"cx22","image":1,"ssh_keys":["dev-key"],"labels":{"env":"dev"}}`
+
+		// Exact at cap succeeds.
+		mu.Lock()
+		listPages = map[string]string{"1": singlePage}
+		mu.Unlock()
+		mutationCalled.Store(0)
+		rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, createBody)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("exact-at-cap collection lookup status = %d (%q), want 201", rec.Code, rec.Body.String())
+		}
+		if mutationCalled.Load() != 1 {
+			t.Fatalf("mutationCalled = %d, want 1", mutationCalled.Load())
+		}
+
+		// Cap+1 on page 1 fails with 502 and logs response_too_large.
+		mu.Lock()
+		listPages = map[string]string{"1": singlePage + " "}
+		mu.Unlock()
+		mutationCalled.Store(0)
+		rec = h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, createBody)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("cap+1 collection lookup status = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+		if mutationCalled.Load() != 0 {
+			t.Fatalf("over-cap collection lookup still dispatched mutation (%d)", mutationCalled.Load())
+		}
+
+		// Cumulative multi-page total exceeding cap also fails with 502.
+		page1 := `{"ssh_keys":[{"id":40,"name":"dev-key","labels":{"env":"dev"}}],"meta":{"pagination":{"page":1,"next_page":2,"last_page":2}}}`
+		page2 := `{"ssh_keys":[{"id":41,"name":"dev-key-2","labels":{"env":"dev"}}],"meta":{"pagination":{"page":2,"next_page":null,"last_page":2}}}`
+		h.proxy.maxBufferedRespBytes = int64(len(page1) + len(page2) - 1)
+		mu.Lock()
+		listPages = map[string]string{"1": page1, "2": page2}
+		mu.Unlock()
+		mutationCalled.Store(0)
+		rec = h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, createBody)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("multi-page over-cap collection lookup status = %d (%q), want 502", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrResponseBodyTooLarge.Error()) {
+			t.Fatalf("multi-page 502 body = %q, want %q", rec.Body.String(), ErrResponseBodyTooLarge.Error())
+		}
+		if mutationCalled.Load() != 0 {
+			t.Fatalf("multi-page over-cap collection lookup still dispatched mutation (%d)", mutationCalled.Load())
 		}
 	})
 }

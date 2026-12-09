@@ -55,7 +55,10 @@ until expiry or loss of access.
 from `POST /gw/v1/bearers` and point tools at `/hcloud/<project>/v1` (Hetzner
 Cloud) and `/hetzner/<project>/v1` (Hetzner Storage Boxes) with
 `Authorization: Bearer <token>`. Request bodies buffered for policy inspection
-are capped at 64 MiB (returning HTTP 413 when exceeded), while upstream
+are capped at 64 MiB (returning HTTP 413 when exceeded). Upstream responses
+buffered in memory — pre-flight policy lookups (resource and collection
+fetches) and record-scoped DNS zone reads buffered for projection — are also
+capped at 64 MiB (returning HTTP 502 when exceeded), while all other upstream
 responses stream without a gateway size limit. See
 [Fixed bearers](/gw/v1/docs/bearers) for bearer issuance, inspection, and
 deletion routes.

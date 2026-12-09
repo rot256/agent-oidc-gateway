@@ -733,6 +733,13 @@ func mapUpstreamFetchError(err error, notFoundReason, notFoundMsg string) *polic
 			message: "access denied",
 		}
 	}
+	if errors.Is(err, ErrResponseBodyTooLarge) {
+		return &policyError{
+			status:  http.StatusBadGateway,
+			reason:  DecisionReasonResponseTooLarge,
+			message: ErrResponseBodyTooLarge.Error(),
+		}
+	}
 	return &policyError{
 		status:  http.StatusBadGateway,
 		reason:  "preflight_fetch_failed",

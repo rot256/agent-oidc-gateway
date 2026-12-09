@@ -39,16 +39,17 @@ const (
 	// for policy inspection before dispatching to Hetzner.
 	maxRequestBodyBytes int64 = 64 << 20
 
-	// maxProjectedResponseBytes is the fixed cap on upstream responses buffered
-	// in memory for record-scoped DNS zone projection.
-	maxProjectedResponseBytes int64 = 64 << 20
+	// maxBufferedResponseBytes is the fixed cap on upstream responses buffered
+	// in memory (pre-flight policy lookups and record-scoped DNS zone
+	// projection).
+	maxBufferedResponseBytes int64 = 64 << 20
 
 	// DecisionReasonBodyTooLarge is the audit decision reason logged when a
 	// proxied Hetzner request body exceeds maxRequestBodyBytes.
 	DecisionReasonBodyTooLarge = "body_too_large"
 
 	// DecisionReasonResponseTooLarge is the audit decision reason logged when a
-	// buffered upstream Hetzner response exceeds maxProjectedResponseBytes.
+	// buffered upstream Hetzner response exceeds maxBufferedResponseBytes.
 	DecisionReasonResponseTooLarge = "response_too_large"
 )
 
@@ -106,14 +107,14 @@ func WithMaxRequestBodyBytes(limit int64) Option {
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
 // /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
-	auth                  HetznerAuthorizer
-	log                   *auditlog.Logger
-	cloudBaseURL          string
-	hetznerBaseURL        string
-	upstreamCA            string
-	matcher               *routeMatcher
-	maxBodyBytes          int64
-	maxProjectedRespBytes int64
+	auth                 HetznerAuthorizer
+	log                  *auditlog.Logger
+	cloudBaseURL         string
+	hetznerBaseURL       string
+	upstreamCA           string
+	matcher              *routeMatcher
+	maxBodyBytes         int64
+	maxBufferedRespBytes int64
 
 	mu        sync.Mutex
 	transport *http.Transport
@@ -139,13 +140,13 @@ func (h *Handler) lockProject(ctx context.Context, project string) (func(), erro
 // NewHandler constructs a policy-aware Hetzner API proxy handler.
 func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
-		auth:                  auth,
-		log:                   log,
-		cloudBaseURL:          DefaultCloudBaseURL,
-		hetznerBaseURL:        DefaultHetznerBaseURL,
-		matcher:               defaultRouteMatcher,
-		maxBodyBytes:          maxRequestBodyBytes,
-		maxProjectedRespBytes: maxProjectedResponseBytes,
+		auth:                 auth,
+		log:                  log,
+		cloudBaseURL:         DefaultCloudBaseURL,
+		hetznerBaseURL:       DefaultHetznerBaseURL,
+		matcher:              defaultRouteMatcher,
+		maxBodyBytes:         maxRequestBodyBytes,
+		maxBufferedRespBytes: maxBufferedResponseBytes,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -213,11 +214,11 @@ func (h *Handler) RequestBodyLimit() int64 {
 	return maxRequestBodyBytes
 }
 
-func (h *Handler) projectedResponseLimit() int64 {
-	if h.maxProjectedRespBytes > 0 {
-		return h.maxProjectedRespBytes
+func (h *Handler) bufferedResponseLimit() int64 {
+	if h.maxBufferedRespBytes > 0 {
+		return h.maxBufferedRespBytes
 	}
-	return maxProjectedResponseBytes
+	return maxBufferedResponseBytes
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -447,8 +448,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer preflightWatch.stop()
 
 	// Read the request body for policy inspection, capped at maxRequestBodyBytes.
-	// Upstream responses stream unbounded, except record-scoped DNS zone reads
-	// buffered for projection (capped at maxProjectedResponseBytes).
+	// Upstream responses buffered in memory (pre-flight policy lookups and
+	// record-scoped DNS zone projection) are capped at maxBufferedResponseBytes;
+	// all other upstream responses stream unbounded.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
@@ -905,7 +907,7 @@ func (h *Handler) serveProjectedZoneResponse(
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
-	rawResp, readErr := readLimitedBody(body, h.projectedResponseLimit())
+	rawResp, readErr := readLimitedBody(body, h.bufferedResponseLimit())
 	if ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -998,6 +1000,7 @@ func (h *Handler) listResources(
 	var all []map[string]any
 	page := 1
 	visitedPages := make(map[int]struct{})
+	remaining := h.bufferedResponseLimit()
 
 	for {
 		if _, seen := visitedPages[page]; seen {
@@ -1040,16 +1043,25 @@ func (h *Handler) listResources(
 			}
 			return nil, errUpstreamFailed
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			cancel()
+			return nil, errUpstreamFailed
+		}
+		body, readErr := readLimitedBody(resp.Body, remaining)
 		_ = resp.Body.Close()
 		cancel()
 
-		if readErr != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if resp.StatusCode != http.StatusOK || readErr != nil {
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(readErr, ErrResponseBodyTooLarge) {
+				return nil, readErr
+			}
 			return nil, errUpstreamFailed
 		}
+		remaining -= int64(len(body))
 
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
@@ -1188,10 +1200,13 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimitedBody(resp.Body, h.bufferedResponseLimit())
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, ErrResponseBodyTooLarge) {
+			return nil, err
 		}
 		return nil, errUpstreamFailed
 	}
