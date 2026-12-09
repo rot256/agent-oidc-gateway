@@ -256,7 +256,7 @@ jobs:
       - name: Run integrated enrollment lifecycle
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -run '^TestIntegration(Bearers)?$' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -run '^TestIntegration(Bearers|AddWaitClearRmWorkflow)?$' -timeout 10m ./e2e
 
       - name: Upload failure logs
         if: failure()
