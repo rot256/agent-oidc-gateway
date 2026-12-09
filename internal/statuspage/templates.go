@@ -195,16 +195,13 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{- define "identityDetails" -}}
 <dl class="identity-details">
-  <div><dt>Client</dt><dd><bdi>{{.Client}}</bdi></dd></div>
-  <div><dt>Key Type</dt><dd>{{.KeyType}}</dd></div>
-  <div><dt>SPKI Fingerprint</dt><dd><code>{{.Fingerprint}}</code></dd></div>
-  <div><dt>Enrolled</dt><dd>{{date .EnrolledAt}}</dd></div>
-  <div><dt>Certificate Expires</dt><dd>{{date .CertificateExpires}}</dd></div>
-  {{if not .EnrollmentExpires.IsZero}}
-  <div><dt>Enrollment Expires</dt><dd>{{date .EnrollmentExpires}}</dd></div>
-  {{end}}
+  {{if .Identity.Fingerprint}}<div class="identity-fingerprint"><dt>SPKI Fingerprint</dt><dd><code>{{.Identity.Fingerprint}}</code></dd></div>{{end}}
+  {{if not .Identity.EnrolledAt.IsZero}}<div><dt>Enrolled</dt><dd>{{date .Identity.EnrolledAt}}</dd></div>{{end}}
+  {{if not .Identity.CertificateExpires.IsZero}}<div><dt>Certificate Expires</dt><dd>{{date .Identity.CertificateExpires}}</dd></div>{{end}}
+  {{if not .Identity.EnrollmentExpires.IsZero}}<div><dt>Enrollment Expires</dt><dd>{{date .Identity.EnrollmentExpires}}</dd></div>{{end}}
+  {{if not .AuthorityExpires.IsZero}}<div><dt>Current Access Ends</dt><dd>{{date .AuthorityExpires}}</dd></div>{{end}}
 </dl>
-{{end}}
+{{- end -}}
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{- end -}}
@@ -502,51 +499,50 @@ const sessionsPageHTML = `
   <p class="muted">No agents currently have active access or pending requests.</p>
   {{end}}
   {{range .Agents}}
-  {{$agent := .}}
-  <article class="card agent">
-    <div class="panel">
-      <div class="agent-heading">
-        <h2 class="identity-name"><code><bdi>{{.Identity.Name}}</bdi></code></h2>
+  <details class="card agent">
+    <summary class="agent-summary-line">
+      <span class="agent-summary-id">
+        <strong class="agent-name"><code><bdi>{{.Identity.Name}}</bdi></code></strong>{{if .Identity.Client}} <span class="muted">· <bdi>{{.Identity.Client}}</bdi></span>{{end}}
+      </span>
+      <span class="agent-summary-meta muted">{{.Summary}}</span>
+    </summary>
+    <div class="agent-body">
+      {{if .Permissions.Entries}}
+      <div class="agent-section-heading">
+        <h2>Permissions</h2>
+        {{if or .Permissions.SharedApprover .Permissions.SharedTerm}}
+        <div class="shared-lifetime">
+          {{with .Permissions.SharedApprover}}<span class="term-inline">{{template "approver" .}}</span>{{end}}
+          {{with .Permissions.SharedTerm}}
+          {{template "lifetime" .Lifetime}}
+          {{if .ExpiresAt}}<span class="term-inline">Expires {{.ExpiresAt}}</span>{{else if .Lifetime.Note}}<span class="term-inline">{{.Lifetime.Note}}</span>{{end}}
+          {{end}}
+        </div>
+        {{end}}
+      </div>
+      {{template "permissionList" .Permissions}}
+      {{else}}
+      <p class="agent-empty muted">No active grants.</p>
+      {{end}}
+      {{if or .HasDetails $.CanRevokeAll}}
+      <div class="agent-footer">
+        {{if .HasDetails}}
+        <div class="agent-details-block">
+          <h3 class="agent-details-heading">Agent Details</h3>
+          {{template "identityDetails" .}}
+        </div>
+        {{end}}
         {{if $.CanRevokeAll}}
         <form method="post" action="/revoke/identity">
           {{template "csrf" $}}
           <input type="hidden" name="principal_id" value="{{.PrincipalID}}">
-          <button class="button decline" type="submit" aria-label="End Current Access for {{.Identity.Name}}">End Current Access</button>
+          <button class="button-compact decline agent-end-button" type="submit" aria-label="End Current Access for {{.Identity.Name}}">End Current Access</button>
         </form>
         {{end}}
       </div>
-      {{template "identityDetails" .Identity}}
-      <p class="grant-count">
-        {{count (len .Grants) "active grant" "active grants"}}
-        {{if .PendingRequests}} · {{count .PendingRequests "pending request" "pending requests"}}{{end}}
-        {{if .TokenizedSecrets}} · {{count .TokenizedSecrets "tokenized secret" "tokenized secrets"}}{{end}}
-        {{if .HasSSHCertificate}} · Live SSH certificate{{end}}
-        · Current access ends by {{date .AuthorityExpires}}
-      </p>
+      {{end}}
     </div>
-    {{range .Grants}}
-    <div class="grant panel">
-      <div class="grant-heading">
-        <div>
-          <strong>{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.ApprovedBy}}</bdi></code>{{end}}{{end}}</strong>
-          <p class="term">{{date .ApprovedAt}} · {{if .LastUsedAt.IsZero}}Unused{{else}}Last used {{date .LastUsedAt}}{{end}}</p>
-        </div>
-        {{if or $.CanRevokeAll .OwnedByActor}}
-        <form method="post" action="/revoke/grant">
-          {{template "csrf" $}}
-          <input type="hidden" name="authority_id" value="{{$agent.ID}}">
-          <input type="hidden" name="grant_id" value="{{.ID}}">
-          <button class="button decline" type="submit" aria-label="Revoke grant {{.Ordinal}} for {{$agent.Identity.Name}}.{{range .Rows}} {{.Action}}{{with .Target}} {{.}}{{end}}.{{end}}">Revoke</button>
-        </form>
-        {{end}}
-      </div>
-      <p class="grant-lifetime">{{template "lifetime" .Duration}}{{if not .ExpiresAt.IsZero}} <span class="term-inline">Expires {{date .ExpiresAt}}</span>{{end}}</p>
-      <ul class="grant-permissions">
-        {{range .Rows}}<li>{{template "permission" .}}</li>{{end}}
-      </ul>
-    </div>
-    {{end}}
-  </article>
+  </details>
   {{end}}
 
   {{with .Snapshot}}

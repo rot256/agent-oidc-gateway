@@ -799,17 +799,18 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	}
 }
 
-type sessionGrant struct {
-	Ordinal int
-	credservice.GrantView
-	ApproverName string
-	Rows         []permissionRow
-	Duration     lifetimeView
-}
-
 type activeAgent struct {
 	credservice.SessionView
-	Grants []sessionGrant
+	Summary     string
+	Permissions permissionListView
+}
+
+func (a activeAgent) HasDetails() bool {
+	return a.Identity.Fingerprint != "" ||
+		!a.Identity.EnrolledAt.IsZero() ||
+		!a.Identity.CertificateExpires.IsZero() ||
+		!a.Identity.EnrollmentExpires.IsZero() ||
+		!a.AuthorityExpires.IsZero()
 }
 
 type sessionsViewData struct {
@@ -817,6 +818,75 @@ type sessionsViewData struct {
 	Snapshot     *credservice.StatusSnapshot
 	Agents       []activeAgent
 	CanRevokeAll bool
+}
+
+func countText(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func agentSummaryLine(identity credservice.SessionView, entries []permissionEntry) string {
+	var parts []string
+	if len(identity.Grants) > 0 {
+		parts = append(parts, countText(len(identity.Grants), "grant", "grants"))
+		repos := 0
+		for _, entry := range entries {
+			if entry.Repo != nil {
+				repos++
+			}
+		}
+		if repos > 0 {
+			parts = append(parts, countText(repos, "repository", "repositories"))
+		}
+	} else {
+		parts = append(parts, "No active grants")
+	}
+	if identity.PendingRequests > 0 {
+		parts = append(parts, countText(identity.PendingRequests, "pending request", "pending requests"))
+	}
+	if identity.TokenizedSecrets > 0 {
+		parts = append(parts, countText(identity.TokenizedSecrets, "tokenized secret", "tokenized secrets"))
+	}
+	if identity.HasSSHCertificate {
+		parts = append(parts, "Live SSH certificate")
+	}
+
+	var soonest time.Time
+	expiries := make(map[string]struct{})
+	hasNever := false
+	for _, g := range identity.Grants {
+		if g.Lifetime == "never" {
+			hasNever = true
+		}
+		if !g.ExpiresAt.IsZero() {
+			expiries[displayDate(g.ExpiresAt)] = struct{}{}
+			if soonest.IsZero() || g.ExpiresAt.Before(soonest) {
+				soonest = g.ExpiresAt
+			}
+		}
+	}
+	switch {
+	case !soonest.IsZero():
+		if len(expiries) > 1 || hasNever {
+			parts = append(parts, "Soonest expiry "+displayDate(soonest))
+		} else {
+			parts = append(parts, "Expires "+displayDate(soonest))
+		}
+	case hasNever:
+		parts = append(parts, "No Expiry")
+	case !identity.AuthorityExpires.IsZero():
+		parts = append(parts, "Ends by "+displayDate(identity.AuthorityExpires))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func grantRevokeLabel(agentName string, row permissionRow) string {
+	if row.Target != "" {
+		return fmt.Sprintf("Revoke %s %s for %s", row.Action, row.Target, agentName)
+	}
+	return fmt.Sprintf("Revoke %s for %s", row.Action, agentName)
 }
 
 func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -836,18 +906,75 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	page.Navigation = "agents"
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
 	names := h.nameDirectory()
-	for _, identity := range snap.Sessions {
-		agent := activeAgent{SessionView: identity}
-		for i, grant := range identity.Grants {
-			entry := sessionGrant{Ordinal: i + 1, GrantView: grant, ApproverName: names[grant.ApprovedBy], Duration: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
-			for _, pair := range grant.ReviewPairs {
-				row, ok := reviewPermission(pair)
-				if !ok {
-					row.Action = "Permission Details Unavailable"
-				}
-				entry.Rows = append(entry.Rows, row)
+	for agentIdx, identity := range snap.Sessions {
+		inputs := make([]permissionInput, 0, len(identity.Grants))
+		itemIdx := 0
+		for _, grant := range identity.Grants {
+			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
+			if !grant.ExpiresAt.IsZero() {
+				term.ExpiresAt = displayDate(grant.ExpiresAt)
 			}
-			agent.Grants = append(agent.Grants, entry)
+			baseAction := grantAction{
+				AuthorityID:  identity.ID,
+				GrantID:      grant.ID,
+				CanRevoke:    data.CanRevokeAll || grant.OwnedByActor,
+				Approver:     grant.ApprovedBy,
+				ApproverName: names[grant.ApprovedBy],
+				AutoApproved: grant.AutoApproved,
+			}
+			if !grant.LastUsedAt.IsZero() {
+				baseAction.LastUsedAt = displayDate(grant.LastUsedAt)
+			}
+			if len(grant.ReviewPairs) == 0 {
+				action := baseAction
+				row := permissionRow{
+					IconKind: "generic",
+					Action:   "Permission Details Unavailable",
+					Term:     term,
+				}
+				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row)
+				row.Grant = &action
+				inputs = append(inputs, permissionInput{Row: row})
+				itemIdx++
+				continue
+			}
+			for _, pv := range grant.ReviewPairs {
+				row, ok := reviewPermission(pv)
+				if !ok {
+					row.IconKind = "generic"
+					row.Action = "Permission Details Unavailable"
+					pv.Pair.Permission = ""
+				}
+				row.HideVerifiedID = true
+				if row.Raw {
+					row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+				}
+				row.Term = term
+				action := baseAction
+				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row)
+				row.Grant = &action
+				inputs = append(inputs, permissionInput{PairView: pv, Row: row})
+				itemIdx++
+			}
+		}
+		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs)
+		if !ok {
+			entries = make([]permissionEntry, 0, len(inputs))
+			for _, in := range inputs {
+				r := in.Row
+				entries = append(entries, permissionEntry{Row: &r})
+			}
+		}
+		agent := activeAgent{
+			SessionView: identity,
+			Summary:     agentSummaryLine(identity, entries),
+			Permissions: permissionListView{
+				Entries:        entries,
+				SharedTerm:     sharedTerm,
+				SharedApprover: sharedApprover,
+				CSRFToken:      page.CSRFToken,
+				CardClass:      "permissions agent-permissions",
+			},
 		}
 		data.Agents = append(data.Agents, agent)
 	}

@@ -1785,7 +1785,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	html, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"No Expiry", "2d Idle", `class="term-inline">Expires `} {
+	for _, want := range []string{"No Expiry", "2d Idle", `class="term">Expires `} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("sessions page missing %s", want)
 		}

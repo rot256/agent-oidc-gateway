@@ -297,15 +297,18 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	expectPage(t, page, http.StatusOK, []string{
 		"Config reload failed at 2026-12-06 09:12 UTC.", "&lt;configuration error&gt;", "The previous configuration is still in use.",
 		"Audit log delivery degraded: 7 dropped, 2 write errors.",
-		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
-		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS Role",
+		`<details class="card agent">`,
+		identity.Name, identity.Fingerprint, identity.Client,
+		"<dt>Current Access Ends</dt><dd>2026-12-07 09:12 UTC</dd>",
+		"Soonest expiry 2026-12-06 11:12 UTC",
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-Approved", "Last used 2026-12-06 10:12 UTC", "AWS Role",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP Ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
-		"Revoke grant 1 for " + identity.Name + ". AWS Role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS Role deploy.",
+		`Revoke AWS Role deploy for ` + identity.Name,
+		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
-	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:"})
-	if strings.Count(page.Body.String(), "Expires 2026-12-06 11:12 UTC") != 1 ||
-		!strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
+	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="card agent" open`})
+	if !strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
 		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
@@ -501,11 +504,13 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 	}}
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-		`<span class="pill danger">Unsafe</span>`,
+		`data-icon="secret-raw"`,
+		`<span class="pill danger" tabindex="0" aria-describedby="unsafe-tip-0-0">Unsafe</span>`,
+		`<span class="tip-body" role="tooltip" id="unsafe-tip-0-0">When the agent redeems this grant`,
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
 		"https://api.example.net", "https://forward.example.net", "raw secret ·",
-	}, []string{"never-render-raw-value", "0 tokenized secret"})
+	}, []string{"never-render-raw-value", "0 tokenized secret", "Key Type", identity.KeyType})
 }
 
 func TestTokenizedSecretsCountRendered(t *testing.T) {
@@ -662,39 +667,28 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 	withoutDefault := credservice.WithGitHubRepoResolver(githubrepo.Resolve)
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
-		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
-			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`},
-			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
-			nil,
-		)
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`}
+		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" }, want, want, nil)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`},
-			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
-			[]string{`Default branch of this repository.`, `Default Branch`},
-		)
+			want, want, []string{`Default branch of this repository.`, `Default Branch`})
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`},
-			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
-			[]string{`Default branch of this repository.`, `Default Branch`},
-		)
+			want, want, []string{`Default branch of this repository.`, `Default Branch`})
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`}
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
-			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`},
-			[]string{`<strong>GitHub Write</strong>`},
-			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`},
-		)
+			want, want, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`})
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
+		want := []string{`<span class="right-badge right-write">Write</span>`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			[]string{`<span class="right-badge right-write">Write</span>`},
-			[]string{`<strong>GitHub Write</strong>`},
-			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
-		)
+			want, want, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`})
 	})
 }
 
@@ -1263,5 +1257,159 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 	fallback := string(permissionIcon(permissionIconKind("unknown:perm")))
 	if !strings.Contains(fallback, `data-icon="generic"`) || !strings.Contains(fallback, `currentColor`) || !strings.Contains(fallback, `aria-hidden="true"`) {
 		t.Fatalf("unexpected fallback icon: %s", fallback)
+	}
+}
+
+func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	remOne := 1
+	repo1 := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
+	repo2 := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "infra"}
+	branches := []string{
+		"agent/worker-01/one",
+		"agent/worker-01/two",
+		"agent/worker-01/three",
+		"agent/worker-01/four",
+		"agent/worker-01/five",
+		"agent/worker-01/six",
+	}
+
+	var a1Grants []credservice.GrantView
+	mk1 := func(id string, p grants.Pair, repoName string, repoID int64) credservice.GrantView {
+		return credservice.GrantView{
+			ID: id, ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
+			AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair: p, RepoFullName: repoName, RepoID: repoID, AccessDuration: 12 * time.Hour, Refresh: true,
+			}},
+		}
+	}
+	a1Grants = append(a1Grants,
+		mk1("gr-read", grants.Pair{Permission: "github:read", Target: repo1}, "rot256/gateway", 101),
+		mk1("gr-pr", grants.Pair{Permission: "github:pr", Target: repo1}, "rot256/gateway", 101),
+	)
+	for i, br := range branches {
+		p := grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: br}}
+		a1Grants = append(a1Grants, mk1("gr-br-"+string(rune('1'+i)), p, "rot256/gateway", 101))
+	}
+	a1Grants = append(a1Grants, mk1("gr-sign", grants.Pair{Permission: "sign:commit"}, "", 0))
+
+	awsPair := grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}}
+	awsPair.Target.AWS.Template = "deploy"
+	rawPair := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "webhook-key"}}
+
+	a2Grants := []credservice.GrantView{
+		{
+			ID: "gr-a2-r1-main-w", ApprovedBy: "approver-1", ApprovedAt: base,
+			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: "main"}},
+				RepoFullName: "rot256/gateway", RepoID: 101,
+				AccessDuration:     30 * time.Minute,
+				OutsideAgentPrefix: true, DefaultBranch: true,
+			}},
+		},
+		{
+			ID: "gr-a2-r1-main-m", ApprovedBy: "approver-1", ApprovedAt: base,
+			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair:         grants.Pair{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: "main"}},
+				RepoFullName: "rot256/gateway", RepoID: 101,
+				AccessDuration: 30 * time.Minute,
+			}},
+		},
+		{
+			ID: "gr-a2-r2-read", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base,
+			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair: grants.Pair{Permission: "github:read", Target: repo2}, RepoFullName: "rot256/infra", RepoID: 202,
+				AccessDuration: time.Hour,
+			}},
+		},
+		{
+			ID: "gr-a2-aws", ApprovedBy: "approver-1", ApprovedAt: base,
+			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair: awsPair, AccessDuration: time.Hour, AWSIPLocked: true, AWSSourceIPs: []string{"198.51.100.0/24"},
+			}},
+		},
+		{
+			ID: "gr-a2-raw", ApprovedBy: "approver-1", ApprovedAt: base,
+			ExpiresAt: base.Add(15 * time.Minute), AccessDuration: 15 * time.Minute, OwnedByActor: true,
+			ReviewPairs: []credservice.ApprovePairView{{
+				Pair: rawPair, AccessDuration: 15 * time.Minute, MaxRedemptions: 1, RemainingRedemptions: &remOne,
+			}},
+		},
+	}
+
+	id1 := testReviewIdentity()
+	id1.Name, id1.Client = "worker-01", "dev-laptop"
+	id2 := testReviewIdentity()
+	id2.Name, id2.Client = "release-02", "ci-runner"
+	id3 := testReviewIdentity()
+	id3.Name, id3.Client = "idle-03", "workstation"
+
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Sessions: []credservice.SessionView{
+			{ID: "auth-1", PrincipalID: "pid-1", Identity: id1, AuthorityExpires: base.Add(12 * time.Hour), Grants: a1Grants},
+			{ID: "auth-2", PrincipalID: "pid-2", Identity: id2, AuthorityExpires: base.Add(12 * time.Hour), Grants: a2Grants},
+			{ID: "auth-3", PrincipalID: "pid-3", Identity: id3, AuthorityExpires: base.Add(3 * time.Hour), PendingRequests: 1},
+		},
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/", nil)
+	body := page.Body.String()
+
+	// All 3 agents collapsed by default via <details>, none open.
+	if got := strings.Count(body, `<details class="card agent">`); got != 3 {
+		t.Fatalf("got %d collapsed agent details, want 3", got)
+	}
+	want := []string{
+		// Summary lines
+		`9 grants · 1 repository · Expires 2026-12-09 21:00 UTC`,
+		`5 grants · 2 repositories · Soonest expiry 2026-12-09 09:15 UTC`,
+		`No active grants · 1 pending request · Ends by 2026-12-09 12:00 UTC`,
+		// Repo grouping & right badges & icons
+		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
+		`<ul class="repo-rights compact">`,
+		`<span class="right-badge right-read">Read</span>`,
+		`<span class="right-badge right-pr">Pull Requests</span>`,
+		`<span class="right-badge right-merge">Merge</span>`,
+		`<h3 class="repo-sublist-heading">Write</h3>`,
+		`<h3 class="repo-sublist-heading">Branch Permissions</h3>`,
+		// Safety signals
+		`<span class="pill danger">Dangerous: Default Branch</span>`,
+		`tabindex="0" aria-describedby="unsafe-tip-1-4">Unsafe</span>`,
+		`<span class="tip-body" role="tooltip" id="unsafe-tip-1-4">`,
+		// Identity details condensed inside expanded body
+		`Agent Details`, `<dt>SPKI Fingerprint</dt>`, `<dt>Enrolled</dt>`, `<dt>Certificate Expires</dt>`, `<dt>Enrollment Expires</dt>`,
+		// Agent-level End Current Access forms
+		`name="principal_id" value="pid-1"`, `name="principal_id" value="pid-2"`, `name="principal_id" value="pid-3"`,
+		`End Current Access for worker-01`, `End Current Access for release-02`, `End Current Access for idle-03`,
+	}
+	expectPage(t, page, http.StatusOK, want, []string{
+		`<details class="card agent" open`,
+		"Key Type", "Key type", "ML-DSA-65",
+		`class="right-badge right-write"`,
+	})
+
+	// Shared lifetime for Agent 1 is rendered once in the header, not per grant row.
+	if got := strings.Count(body, "12h Idle"); got != 1 {
+		t.Fatalf("shared 12h Idle rendered %d times, want 1", got)
+	}
+
+	// Every grant has a revoke form with its authority_id, grant_id, and CSRF token.
+	csrf := extractCSRF(t, body)
+	for _, g := range a1Grants {
+		wantForm := `<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="auth-1"><input type="hidden" name="grant_id" value="` + g.ID + `">`
+		if !strings.Contains(body, wantForm) {
+			t.Errorf("missing revoke form for auth-1 grant %s", g.ID)
+		}
+	}
+	for _, g := range a2Grants {
+		wantForm := `<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="auth-2"><input type="hidden" name="grant_id" value="` + g.ID + `">`
+		if !strings.Contains(body, wantForm) {
+			t.Errorf("missing revoke form for auth-2 grant %s", g.ID)
+		}
 	}
 }
