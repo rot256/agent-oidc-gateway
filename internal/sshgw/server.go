@@ -439,7 +439,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	box, account, ok := parseBastionUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", logtext.Escape(user, maxLoggedSSHFieldLen))
+		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", logtext.EscapeHashed(user, maxLoggedSSHFieldLen))
 		return nil, errors.New("username not permitted")
 	}
 

@@ -189,11 +189,11 @@ var (
 const maxLoggedCloudflareFieldLen = 64
 
 func safeCloudflareID(id string) string {
-	return logtext.Escape(id, maxLoggedCloudflareFieldLen)
+	return logtext.EscapeHashed(id, maxLoggedCloudflareFieldLen)
 }
 
 func safeCloudflareStatus(status string) string {
-	return logtext.Escape(status, maxLoggedCloudflareFieldLen)
+	return logtext.EscapeHashed(status, maxLoggedCloudflareFieldLen)
 }
 
 // New builds a Manager for cfg. Call Start to begin background cleanup.

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
@@ -56,6 +57,42 @@ func TestInvalidSSHUsernameAndRequestTypeLoggedEscapedAndBounded(t *testing.T) {
 		t.Fatalf("unexpected username_bytes field: %s", buf.String())
 	}
 
+	// Long rejected SSH usernames truncate with a 128-bit SHA-256 hash suffix so
+	// distinct long usernames never log identically.
+	longUserA := strings.Repeat("u", 300) + "a"
+	longUserB := strings.Repeat("u", 300) + "b"
+	buf.Reset()
+	if _, err := s.authenticateUser(longUserA, sshPub); err == nil {
+		t.Fatal("expected long username A rejection")
+	}
+	var entryA struct {
+		User string `json:"user"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &entryA); err != nil {
+		t.Fatalf("unmarshal log A: %v", err)
+	}
+	buf.Reset()
+	if _, err := s.authenticateUser(longUserB, sshPub); err == nil {
+		t.Fatal("expected long username B rejection")
+	}
+	var entryB struct {
+		User string `json:"user"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &entryB); err != nil {
+		t.Fatalf("unmarshal log B: %v", err)
+	}
+	wantSuffixA := `\...#` + logtext.HashPrefix(longUserA)
+	wantSuffixB := `\...#` + logtext.HashPrefix(longUserB)
+	if len(entryA.User) > maxLoggedSSHFieldLen || !strings.HasSuffix(entryA.User, wantSuffixA) {
+		t.Fatalf("long user A = %q (len=%d), want suffix %q", entryA.User, len(entryA.User), wantSuffixA)
+	}
+	if len(entryB.User) > maxLoggedSSHFieldLen || !strings.HasSuffix(entryB.User, wantSuffixB) {
+		t.Fatalf("long user B = %q (len=%d), want suffix %q", entryB.User, len(entryB.User), wantSuffixB)
+	}
+	if entryA.User == entryB.User {
+		t.Fatalf("distinct long usernames logged identically: %q", entryA.User)
+	}
+
 	// Custom SSH request type is logged as given (escaped & bounded), not "other".
 	if got := safeSSHRequestType("custom-req@example.com"); got != "custom-req@example.com" {
 		t.Fatalf("safeSSHRequestType(custom) = %q, want verbatim", got)
@@ -63,8 +100,18 @@ func TestInvalidSSHUsernameAndRequestTypeLoggedEscapedAndBounded(t *testing.T) {
 	if got := safeSSHRequestType("bad\ntype"); got != `bad\x0atype` {
 		t.Fatalf("safeSSHRequestType(ctrl) = %q", got)
 	}
-	if got := safeSSHRequestType(strings.Repeat("x", 300)); len(got) > maxLoggedSSHFieldLen || !strings.HasSuffix(got, `\...`) {
-		t.Fatalf("safeSSHRequestType(long) = %q (len=%d)", got, len(got))
+	longReqA := strings.Repeat("x", 300) + "1"
+	longReqB := strings.Repeat("x", 300) + "2"
+	gotA := safeSSHRequestType(longReqA)
+	gotB := safeSSHRequestType(longReqB)
+	if len(gotA) > maxLoggedSSHFieldLen || !strings.HasSuffix(gotA, `\...#`+logtext.HashPrefix(longReqA)) {
+		t.Fatalf("safeSSHRequestType(longA) = %q (len=%d)", gotA, len(gotA))
+	}
+	if len(gotB) > maxLoggedSSHFieldLen || !strings.HasSuffix(gotB, `\...#`+logtext.HashPrefix(longReqB)) {
+		t.Fatalf("safeSSHRequestType(longB) = %q (len=%d)", gotB, len(gotB))
+	}
+	if gotA == gotB {
+		t.Fatalf("distinct long SSH request types logged identically: %q", gotA)
 	}
 }
 

@@ -167,7 +167,7 @@ func (h *Handler) getTransport() (*http.Transport, error) {
 const maxLoggedMethodLen = 64
 
 func safeLogMethod(method string) string {
-	return logtext.Escape(method, maxLoggedMethodLen)
+	return logtext.EscapeHashed(method, maxLoggedMethodLen)
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

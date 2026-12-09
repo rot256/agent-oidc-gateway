@@ -224,7 +224,7 @@ func (bc *bastionConn) logWarn(event string, args ...any) {
 const maxLoggedSSHFieldLen = 128
 
 func safeSSHRequestType(t string) string {
-	return logtext.Escape(t, maxLoggedSSHFieldLen)
+	return logtext.EscapeHashed(t, maxLoggedSSHFieldLen)
 }
 
 func (bc *bastionConn) logRefused(event, reqType string) {
