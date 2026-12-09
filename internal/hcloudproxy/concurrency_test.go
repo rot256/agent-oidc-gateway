@@ -84,6 +84,12 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
 // newStreamingFront serves the proxy over real HTTP/1.
 func newStreamingFront(t *testing.T, h *testHarness, up *streamingUpstream) *httptest.Server {
 	t.Helper()

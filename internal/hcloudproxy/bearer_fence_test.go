@@ -218,6 +218,9 @@ func TestConcurrencyHetznerRevokesBlockedDownstreamWrite(t *testing.T) {
 					if p != http.ErrAbortHandler {
 						t.Errorf("interrupted %s returned %v, want http.ErrAbortHandler", stage, p)
 					}
+					if !strings.Contains(h.logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+						t.Errorf("interrupted %s missing hcloud_proxy_stream_aborted log:\n%s", stage, h.logBuf.String())
+					}
 				case <-time.After(4 * time.Second):
 					t.Fatal("downstream cancellation did not interrupt the response")
 				}

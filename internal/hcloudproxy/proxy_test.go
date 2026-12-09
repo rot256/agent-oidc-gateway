@@ -1,7 +1,6 @@
 package hcloudproxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -32,7 +31,7 @@ type testHarness struct {
 	svc    *credservice.Manager
 	auth   *testAuthorizer
 	proxy  *Handler
-	logBuf *bytes.Buffer
+	logBuf *syncBuffer
 }
 
 func newTestHarness(t *testing.T) *testHarness {
@@ -164,7 +163,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 		adjust(cfg)
 	}
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 500)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, opts...)
 	if err != nil {

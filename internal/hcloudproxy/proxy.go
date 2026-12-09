@@ -696,6 +696,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.streamResponse(w, rc, r.Method, resp, authRes, project, matched, ended)
 }
 
+func (h *Handler) logStreamAborted(authRes *hetznerpolicy.HetznerAuthResult, project, method string, matched *MatchedRoute) {
+	h.logWarn("hcloud_proxy_stream_aborted",
+		appendClientAttr(authRes.Client, []any{
+			"reason", "grant_ended",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"project", project,
+			"method", method,
+			"route", matched.Route.Template,
+			"resource_id", matched.PrimaryID,
+		})...,
+	)
+}
+
 func (h *Handler) streamResponse(
 	w http.ResponseWriter,
 	rc *http.ResponseController,
@@ -707,17 +721,7 @@ func (h *Handler) streamResponse(
 	ended func() bool,
 ) {
 	logAborted := func() {
-		h.logWarn("hcloud_proxy_stream_aborted",
-			appendClientAttr(authRes.Client, []any{
-				"reason", "grant_ended",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"project", project,
-				"method", method,
-				"route", matched.Route.Template,
-				"resource_id", matched.PrimaryID,
-			})...,
-		)
+		h.logStreamAborted(authRes, project, method, matched)
 	}
 	flush := func() {
 		if ended() {
@@ -725,6 +729,9 @@ func (h *Handler) streamResponse(
 			abortResponse()
 		}
 		if err := rc.Flush(); err != nil {
+			if ended() {
+				logAborted()
+			}
 			abortResponse()
 		}
 	}
@@ -748,6 +755,9 @@ func (h *Handler) streamResponse(
 				abortResponse()
 			}
 			if written, writeErr := w.Write(buf[:n]); writeErr != nil || written != n {
+				if ended() {
+					logAborted()
+				}
 				abortResponse()
 			}
 			flush()
@@ -770,7 +780,7 @@ func abortResponse() {
 	panic(http.ErrAbortHandler)
 }
 
-func writeBufferedResponse(w http.ResponseWriter, method string, status int, body []byte) {
+func writeBufferedResponse(w http.ResponseWriter, method string, status int, body []byte, onAbort func()) {
 	// Frame the final bytes explicitly so HTTP/1 does not have a chunk
 	// terminator left to send after the revocation hook is removed.
 	if method != http.MethodHead && status != http.StatusNotModified {
@@ -783,10 +793,16 @@ func writeBufferedResponse(w http.ResponseWriter, method string, status int, bod
 	w.WriteHeader(status)
 	if len(body) != 0 {
 		if n, err := w.Write(body); err != nil || n != len(body) {
+			if onAbort != nil {
+				onAbort()
+			}
 			panic(http.ErrAbortHandler)
 		}
 	}
 	if err := http.NewResponseController(w).Flush(); err != nil {
+		if onAbort != nil {
+			onAbort()
+		}
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -860,7 +876,11 @@ func (h *Handler) serveZoneResponse(
 		return
 	}
 	w.Header().Del("Content-Length")
-	writeBufferedResponse(w, matched.Route.Method, resp.StatusCode, filtered)
+	writeBufferedResponse(w, matched.Route.Method, resp.StatusCode, filtered, func() {
+		if ended() {
+			h.logStreamAborted(authRes, project, matched.Route.Method, matched)
+		}
+	})
 }
 
 func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
