@@ -34,6 +34,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 // The tests in this file drive the real push/fetch path of Handler in
@@ -300,14 +301,15 @@ type fakeUpstream struct {
 	ownerPEM string
 	reposDir string
 
-	ln     net.Listener
-	cfg    *ssh.ServerConfig
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
-	closed bool
-	gate   *execGate
-	gates  []*execGate
+	ln               net.Listener
+	cfg              *ssh.ServerConfig
+	wg               sync.WaitGroup
+	mu               sync.Mutex
+	conns            map[net.Conn]struct{}
+	closed           bool
+	gate             *execGate
+	gates            []*execGate
+	beforeReceiveCmd func()
 
 	execRequests atomic.Int64
 	receivePacks atomic.Int64
@@ -447,6 +449,24 @@ func (f *fakeUpstream) takeGate(cmd string) *execGate {
 	return g
 }
 
+// setBeforeReceiveCommand installs a one-shot callback invoked on the next
+// git-receive-pack exec after the client has sent its first command byte (and
+// therefore after it received the ref advertisement), before forwarding that
+// command to git-receive-pack.
+func (f *fakeUpstream) setBeforeReceiveCommand(fn func()) {
+	f.mu.Lock()
+	f.beforeReceiveCmd = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeUpstream) takeBeforeReceiveCommand() func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn := f.beforeReceiveCmd
+	f.beforeReceiveCmd = nil
+	return fn
+}
+
 func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer ch.Close()
 	var runWG sync.WaitGroup
@@ -516,6 +536,11 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath,
 		f.uploadPacks.Add(1)
 	}
 
+	var beforeCmd func()
+	if sub == "receive-pack" {
+		beforeCmd = f.takeBeforeReceiveCommand()
+	}
+
 	args := []string{sub, repoPath}
 	if sub == "upload-pack" {
 		args = append([]string{"-c", "uploadpack.allowFilter=true"}, args...)
@@ -534,8 +559,21 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath,
 		code = 127
 	} else {
 		go func() {
+			defer stdin.Close()
+			if beforeCmd != nil {
+				var first [1]byte
+				n, err := ch.Read(first[:])
+				if n > 0 {
+					beforeCmd()
+					if _, werr := stdin.Write(first[:n]); werr != nil {
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
 			_, _ = io.Copy(stdin, ch)
-			_ = stdin.Close()
 		}()
 		var outWG sync.WaitGroup
 		outWG.Add(2)
@@ -780,6 +818,7 @@ type concEnv struct {
 	up       *fakeUpstream
 	auth     *concAuth
 	h        *Handler
+	logBuf   *sshtest.SyncBuffer
 	bridge   *gwBridge
 	upRepo   string
 	local    string
@@ -828,13 +867,14 @@ func newConcEnvWithAuthorizer(t testing.TB, auth Authorizer, customize ...func(*
 	for _, apply := range customize {
 		apply(&cfg)
 	}
-	h, err := New(cfg, auth, auditlog.New(io.Discard, 50))
+	var logBuf sshtest.SyncBuffer
+	h, err := New(cfg, auth, auditlog.New(&logBuf, 50))
 	if err != nil {
 		up.Close()
 		t.Fatal(err)
 	}
 	e := &concEnv{
-		t: t, up: up, h: h, upRepo: upRepo, local: local,
+		t: t, up: up, h: h, logBuf: &logBuf, upRepo: upRepo, local: local,
 		mainOID: mainOID, testBin: testBin,
 	}
 	e.bridge = startBridge(t, h)

@@ -139,8 +139,11 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 		}
 	})
 
-	// 4. Concurrent upstream change: GitHub's native receive-pack compare-and-set
-	//    rejects a stale old-OID update without overwriting the upstream ref.
+	// 4. Concurrent upstream change: advance the upstream ref after receive-pack
+	//    sends its advertisement and before the client's command reaches
+	//    receive-pack so GitHub's native compare-and-set rejects the stale old-OID
+	//    server-side with `ng` while exiting 0, and verify the audit log records
+	//    `rejected_upstream` with the per-ref reason.
 	t.Run("concurrent_upstream_change_stale_ref", func(t *testing.T) {
 		ownRef := concRef("alice", "stale-test")
 		base := e.commit(e.mainOID, "stale base")
@@ -148,31 +151,38 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 			t.Fatalf("seed %s: %v\n%s", ownRef, err, out)
 		}
 
-		cloneDir := filepath.Join(t.TempDir(), "stale-work")
-		concGitMust(t, "", "init", "--quiet", "-b", "main", cloneDir)
-		concGitMust(t, cloneDir, "remote", "add", "origin", e.url())
-		if out, err := concGit(cloneDir, env, "fetch", "--quiet", "origin", ownRef+":refs/remotes/origin/stale"); err != nil {
-			t.Fatalf("fetch stale ref: %v\n%s", err, out)
-		}
-		concGitMust(t, cloneDir, "checkout", "--quiet", "-B", "work", "refs/remotes/origin/stale")
-		if err := os.WriteFile(filepath.Join(cloneDir, "local.txt"), []byte("local\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		concGitMust(t, cloneDir, "add", "local.txt")
-		concGitMust(t, cloneDir, "commit", "--quiet", "-m", "local change")
-
-		// Concurrently advance upstream directly behind the agent's back.
+		localNext := e.commit(base, "local change")
 		upstreamWin := e.commit(base, "concurrent upstream update")
-		concGitMust(t, e.local, "push", "--quiet", e.upRepo, upstreamWin+":"+ownRef)
 
-		// Agent pushes with --force-with-lease=<ref>:<base> (expecting base);
-		// upstream receive-pack must reject because the ref is now upstreamWin.
-		out, err := concGit(cloneDir, env, "push", "--force-with-lease="+ownRef+":"+base, "origin", "HEAD:"+ownRef)
+		// Advance upstream between the advertisement the client sees (base) and
+		// receive-pack processing the client's `<base> <localNext> <ownRef>` command.
+		e.up.setBeforeReceiveCommand(func() {
+			concGitMust(t, e.local, "push", "--quiet", e.upRepo, upstreamWin+":"+ownRef)
+		})
+
+		out, err := concGit(e.local, env, "push", e.url(), localNext+":"+ownRef)
 		if err == nil {
 			t.Fatalf("stale push unexpectedly succeeded:\n%s", out)
 		}
+		if !strings.Contains(out, "[remote rejected]") {
+			t.Fatalf("expected server-side [remote rejected] from stale ref race, got:\n%s", out)
+		}
 		if got := refsOf(t, e.upRepo)[ownRef]; got != upstreamWin {
 			t.Fatalf("upstream %s overwritten: got %s, want %s", ownRef, got, upstreamWin)
+		}
+		e.assertHandlersReturned()
+		rec := lastPushLog(t, e.logBuf.String())
+		if rec.Result != "rejected_upstream" || rec.Reason != "ref_rejected" || rec.Unpack != "ok" || rec.ExitStatus != 0 {
+			t.Fatalf("stale-ref race audit log = %+v", rec)
+		}
+		foundNG := false
+		for _, rs := range rec.RefStatus {
+			if strings.HasPrefix(rs, "ng "+ownRef+" ") {
+				foundNG = true
+			}
+		}
+		if !foundNG {
+			t.Fatalf("stale-ref race audit log ref_status = %v, want ng for %s", rec.RefStatus, ownRef)
 		}
 	})
 }

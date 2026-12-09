@@ -843,13 +843,19 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}()
 
 	var (
-		stdoutClean atomic.Bool
-		outWG       sync.WaitGroup
+		stdoutClean  atomic.Bool
+		outWG        sync.WaitGroup
+		statusParser *reportStatusParser
 	)
+	stdoutDst := io.Writer(req.Channel)
+	if parsedPush.Caps.supportsReportStatus() {
+		statusParser = newReportStatusParser(parsedPush.Caps)
+		stdoutDst = io.MultiWriter(req.Channel, statusParser)
+	}
 	outWG.Add(1)
 	go func() {
 		defer outWG.Done()
-		if _, err := io.Copy(req.Channel, up.ch); err == nil {
+		if _, err := io.Copy(stdoutDst, up.ch); err == nil {
 			stdoutClean.Store(true)
 		}
 	}()
@@ -863,14 +869,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	_ = req.Channel.Close()
 	stdinWG.Wait()
 
-	result := "ok"
-	reason := ""
-	if pushCtx.Err() != nil && ctx.Err() == nil {
-		result = "denied"
-		reason = "grant_ended"
-	} else if exitCode != 0 {
-		result = "error"
+	var statusSummary *reportStatusSummary
+	if statusParser != nil {
+		s := statusParser.Summary()
+		statusSummary = &s
 	}
+	outcome := classifyPushOutcome(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush.Updates, statusSummary)
 
 	fields := []any{
 		"session", req.SessionID,
@@ -878,13 +882,19 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		"repo", repoSlug,
 		"direction", DirectionPush,
 		"refs", formatRefUpdates(parsedPush.Updates),
-		"result", result,
+		"result", outcome.Result,
 		"exit_status", int(exitCode),
 	}
-	if reason != "" {
-		fields = append(fields, "reason", reason)
+	if outcome.Reason != "" {
+		fields = append(fields, "reason", outcome.Reason)
 	}
-	if result == "ok" {
+	if outcome.Unpack != "" {
+		fields = append(fields, "unpack", outcome.Unpack)
+	}
+	if len(outcome.RefStatus) > 0 {
+		fields = append(fields, "ref_status", outcome.RefStatus)
+	}
+	if outcome.Result == "ok" {
 		h.logInfo(req.Client, "git_op", fields...)
 	} else {
 		h.logWarn(req.Client, "git_op", fields...)
