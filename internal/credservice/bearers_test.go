@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -118,7 +119,7 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 	cfg.CredentialGroups["dns"] = []string{"cloudflare:dns example.com"}
 	cfg.Access["dns"] = &config.AccessEntry{None: true}
 	cfg.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1/32"},
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1/32"},
 		Scopes: map[string]cloudflare.Scope{"dns": {PermissionGroups: []string{cffake.DNSWriteID}}},
 	}
 	m, err := newTestManager(t, cfg, nil, WithClock(clock), WithCloudflareOptions(
@@ -196,7 +197,7 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
-		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"fixture": {Token: "project-fixture"}}
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"fixture": {Token: secret.New("project-fixture")}}
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hetzner:storage:read fixture"}
 		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
 		m, err := newTestManager(t, cfg, nil)

@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -260,7 +261,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		grantID:      "grant5678",
 		pairs:        []grants.Pair{readPair},
 		cfg: &config.Config{
-			GitHub: githubpolicy.GitHubConfig{Token: testToken},
+			GitHub: githubpolicy.GitHubConfig{Token: secret.New(testToken)},
 		},
 	}
 
@@ -347,7 +348,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 				sessionID:    "sess1234",
 				grantID:      "grant5678",
 				pairs:        []grants.Pair{pair},
-				cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
+				cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: secret.New("ghp_secret")}},
 			}
 			svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 				WithBaseURL(srv.URL),
@@ -380,7 +381,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 		sessionID:    "sess1234",
 		grantID:      "grant5678",
 		pairs:        []grants.Pair{pair},
-		cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
+		cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: secret.New("ghp_secret")}},
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(srv.URL),
@@ -405,7 +406,7 @@ func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 		pairs:        []grants.Pair{pair},
 		cfg: &config.Config{
 			GitHub: githubpolicy.GitHubConfig{
-				Token:      "ghp_secret",
+				Token:      secret.New("ghp_secret"),
 				APIBaseURL: "http://127.0.0.1:9999",
 			},
 		},
@@ -456,7 +457,7 @@ func newTestService(t *testing.T, srv *httptest.Server, cfg *config.Config, rawP
 		pairs = append(pairs, p)
 	}
 	if cfg == nil {
-		cfg = &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}}
+		cfg = &config.Config{GitHub: githubpolicy.GitHubConfig{Token: secret.New("ghp_secret")}}
 	}
 	auth := &stubAuth{
 		branchPrefix: enrolled.BranchPrefix(t, "workspace"),

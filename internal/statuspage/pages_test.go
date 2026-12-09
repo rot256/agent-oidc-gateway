@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -86,7 +87,7 @@ func (s *reviewRenderService) Unlock(ctx context.Context, input config.UnlockInp
 	if s.unlockErr != nil {
 		return s.unlockErr
 	}
-	if s.requireBoth && (!input.HasPassphrase || input.Passphrase != s.pass || input.AgeSecretKey != s.ageKey) {
+	if s.requireBoth && (!input.HasPassphrase || input.Passphrase.Reveal() != s.pass || input.AgeSecretKey.Reveal() != s.ageKey) {
 		return errors.New("both credentials are required")
 	}
 	return s.mockLockableService.Unlock(ctx, input)
@@ -491,7 +492,7 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 	identity := testReviewIdentity()
 	pair := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}}
 	secrets := map[string]secretpolicy.SecretConfig{
-		"deploy-key": {Raw: true, Value: "never-render-raw-value"},
+		"deploy-key": {Raw: true, Value: secret.New("never-render-raw-value")},
 		"dual":       {Raw: true, Destinations: []string{"https://api.example.net"}},
 		"forward":    {Destinations: []string{"https://forward.example.net"}},
 	}

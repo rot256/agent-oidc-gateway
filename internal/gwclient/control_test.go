@@ -37,6 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -782,16 +783,16 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 			},
 		},
 		SSH: sshpolicy.SSHConfig{
-			CAKey: testEd25519KeyPEM(t),
+			CAKey: secret.New(testEd25519KeyPEM(t)),
 		},
 		Signing: sshpolicy.SigningConfig{
-			Key: testEd25519KeyPEM(t),
+			Key: secret.New(testEd25519KeyPEM(t)),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
 				Host:     "box1.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: "k"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New("k")}},
 			},
 		},
 		AWS: aws.Config{
@@ -804,14 +805,14 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"api-token": {
-				Value:        "super-secret-upstream-api-value",
+				Value:        secret.New("super-secret-upstream-api-value"),
 				Destinations: []string{"https://api.example.com"},
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: "hetzner-secret-tok", ScopeLabelKeys: []string{"env"}},
+				"staging": {Token: secret.New("hetzner-secret-tok"), ScopeLabelKeys: []string{"env"}},
 			},
 		},
 		CredentialGroups: map[string][]string{

@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -47,7 +48,7 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(12 * time.Hour),
 		},
-		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
+		GitHub:   githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt: time.Now().UTC(),
 	}
 	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(&bytes.Buffer{}, 50), append([]credservice.ManagerOption{credservice.WithGitHubRepoResolver(githubrepo.Resolve)}, opts...)...)

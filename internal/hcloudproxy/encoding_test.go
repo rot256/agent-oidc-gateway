@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestResponseContentEncoding(t *testing.T) {
@@ -166,7 +167,7 @@ func TestResponseScrubsDecodedJSONStrings(t *testing.T) {
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
 	h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
 		p := cfg.Hetzner.Projects["staging"]
-		p.Token = projectToken
+		p.Token = secret.New(projectToken)
 		cfg.Hetzner.Projects["staging"] = p
 	})
 	h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))

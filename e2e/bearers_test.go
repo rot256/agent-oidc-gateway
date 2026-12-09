@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -125,18 +126,18 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{"fixture": {
-			Value: testForwardSecret, UpstreamCA: ca, Destinations: []string{f.upstream.URL},
+			Value: secret.New(testForwardSecret), UpstreamCA: ca, Destinations: []string{f.upstream.URL},
 			Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		}},
 		Cloudflare: &cloudflare.Config{
-			AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1/32"},
+			AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1/32"},
 			Scopes: map[string]cloudflare.Scope{
 				"dns":     {PermissionGroups: []string{cffake.DNSWriteID}},
 				"workers": {PermissionGroups: []string{cffake.WorkersID}},
 			},
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-			"fixture": {Token: testProjectSecret}, "other": {Token: "other-project-secret"},
+			"fixture": {Token: secret.New(testProjectSecret)}, "other": {Token: secret.New("other-project-secret")},
 		}},
 	}, time.Now())
 	if configure != nil {

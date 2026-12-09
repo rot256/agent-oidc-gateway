@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestAWSProcessLauncher(t *testing.T) {
@@ -143,12 +144,13 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		close(vendEntered)
 		<-releaseVend
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(aws.Credentials{
+		body, _ := (aws.Credentials{
 			AccessKeyID:     "ASIAGATEWAYLOCKTEST1",
-			SecretAccessKey: "secret",
-			Token:           "token",
+			SecretAccessKey: secret.New("secret"),
+			Token:           secret.New("token"),
 			Expiration:      baseNow.Add(15 * time.Minute),
-		})
+		}).MarshalWireJSON()
+		_, _ = w.Write(body)
 	}
 	gw1.mu.Unlock()
 
@@ -407,12 +409,13 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	}
 	gw1.awsHandler = func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(aws.Credentials{
+		body, _ := (aws.Credentials{
 			AccessKeyID:     "ASIAGATEWAYRENEWFALLBACK",
-			SecretAccessKey: "secret",
-			Token:           "token",
+			SecretAccessKey: secret.New("secret"),
+			Token:           secret.New("token"),
 			Expiration:      gw1.Now().Add(15 * time.Minute),
-		})
+		}).MarshalWireJSON()
+		_, _ = w.Write(body)
 	}
 	gw1.mu.Unlock()
 	fallbackCreds, err := ReadAWSCredentialProcess(

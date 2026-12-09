@@ -12,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -31,7 +32,7 @@ func (a *rotatingAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credser
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	res := a.base
-	res.SecretValue = a.secrets[min(a.calls, len(a.secrets)-1)]
+	res.SecretValue = secret.New(a.secrets[min(a.calls, len(a.secrets)-1)])
 	a.calls++
 	res.OnUpstreamStatus = func(s int) {
 		a.mu.Lock()

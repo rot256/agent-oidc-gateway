@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -495,7 +496,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		final := *authRes
-		final.SecretValue, final.OnUpstreamStatus = value, onStatus
+		final.SecretValue, final.OnUpstreamStatus = secret.New(value), onStatus
 		authRes = &final
 		injectedHeaderKey, injectedHeaderVal, reason = substituteCredential(r, rawToken, authRes)
 		if reason != "" {
@@ -586,7 +587,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer body.Close()
 
-	redactor := newSecretRedactor(authRes.SecretValue, firstSecret, rawToken)
+	redactor := newSecretRedactor(authRes.SecretValue.Reveal(), firstSecret.Reveal(), rawToken)
 	if authRes.OnUpstreamStatus != nil {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
@@ -831,7 +832,7 @@ func substituteCredential(r *http.Request, rawToken string, auth *credservice.To
 		return "", "", "invalid_inject_format"
 	}
 	expectedVal := prefix + rawToken + suffix
-	realVal := prefix + auth.SecretValue + suffix
+	realVal := prefix + auth.SecretValue.Reveal() + suffix
 
 	if !bearer.CheckPlacement(r, canonKey, expectedVal) {
 		return "", "", "token_misplaced"

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -69,7 +70,7 @@ func TestSTSClientStaticKeysIgnoreHostEnvAndFiles(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", poisoned.URL)
 	t.Setenv("HTTP_PROXY", poisoned.URL)
 
-	v := NewVendor(Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: "gw-secret"}, nil, time.Now)
+	v := NewVendor(Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: secret.New("gw-secret")}, nil, time.Now)
 	client, err := v.stsClient(t.Context())
 	if err != nil {
 		t.Fatalf("stsClient: %v", err)
@@ -480,12 +481,53 @@ func TestConfigSTSEndpointValidationAndCredentialSummaries(t *testing.T) {
 	if got := CredentialSummaries(Config{}, loadedAt); got != nil {
 		t.Fatalf("empty config CredentialSummaries = %+v, want nil", got)
 	}
-	staticRows := CredentialSummaries(Config{AccessKeyID: "AKIAEXAMPLE", SecretAccessKey: "secret"}, loadedAt)
+	staticRows := CredentialSummaries(Config{AccessKeyID: "AKIAEXAMPLE", SecretAccessKey: secret.New("secret")}, loadedAt)
 	if len(staticRows) != 1 || staticRows[0].Name != "aws_access_key" || staticRows[0].Type != "aws-access-key" || !staticRows[0].LoadedAt.Equal(loadedAt) {
 		t.Fatalf("static CredentialSummaries = %+v", staticRows)
 	}
 	chainRows := CredentialSummaries(Config{Templates: map[string]Template{"read": {}}}, loadedAt)
 	if len(chainRows) != 1 || chainRows[0].Name != "aws_sts" || chainRows[0].Type != "aws-credential-chain" {
 		t.Fatalf("chain CredentialSummaries = %+v", chainRows)
+	}
+}
+
+func TestCredentialsSelfRedactAndMarshalWireJSON(t *testing.T) {
+	const (
+		secretKey    = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+		sessionToken = "FwoGZXIvYXdzEBYaDExampleSessionToken"
+	)
+	creds := Credentials{
+		AccessKeyID:     "ASIAEXAMPLE",
+		SecretAccessKey: secret.New(secretKey),
+		Token:           secret.New(sessionToken),
+		Expiration:      time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC),
+	}
+	jb, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{
+		"%v":           fmt.Sprintf("%v", creds),
+		"%+v":          fmt.Sprintf("%+v", creds),
+		"%#v":          fmt.Sprintf("%#v", creds),
+		"json.Marshal": string(jb),
+	} {
+		if strings.Contains(out, secretKey) || strings.Contains(out, sessionToken) {
+			t.Errorf("%s leaked credentials: %s", name, out)
+		}
+		if !strings.Contains(out, "[REDACTED]") {
+			t.Errorf("%s missing [REDACTED]: %s", name, out)
+		}
+	}
+	wire, err := creds.MarshalWireJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Credentials
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.SecretAccessKey.Reveal() != secretKey || decoded.Token.Reveal() != sessionToken {
+		t.Fatalf("MarshalWireJSON round-trip mismatch")
 	}
 }

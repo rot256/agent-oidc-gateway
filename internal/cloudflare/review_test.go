@@ -20,6 +20,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // A zone-level scope requested on target "account" must be refused locally,
@@ -44,7 +45,7 @@ func TestReviewBugTokenAdminGroupAllowedInScope(t *testing.T) {
 	for _, group := range []string{"Account API Tokens Write", "API Tokens Edit", "account api tokens read", "Memberships Write", "Account Settings Edit"} {
 		cfg := &cloudflare.Config{
 			AccountID: testAccountID,
-			APIToken:  testAdminToken,
+			APIToken:  secret.New(testAdminToken),
 			EgressIPs: []string{"127.0.0.1"},
 			Scopes: map[string]cloudflare.Scope{
 				"oops": {PermissionGroups: []string{group}},

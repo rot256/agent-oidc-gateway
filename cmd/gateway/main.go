@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/procutil"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -134,8 +135,8 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		sshMaxConns = defaultMaxSSHConnections
 	}
 	sshCfg := sshgw.Config{
-		HostKeyPEM:     cfg.SSH.HostKey,
-		CAKeyPEM:       cfg.SSH.CAKey,
+		HostKeyPEM:     cfg.SSH.HostKey.Reveal(),
+		CAKeyPEM:       cfg.SSH.CAKey.Reveal(),
 		MaxConnections: sshMaxConns,
 	}
 	if gitHandler != nil {
@@ -470,7 +471,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 
 	// Bind the owner UI HTTPS listener (external TLS cert outside SOPS, §10b).
-	statusReloader, err := tlsutil.NewCertReloader(statusBS.Cert, statusBS.Key)
+	statusReloader, err := tlsutil.NewCertReloader(statusBS.Cert, statusBS.Key.Reveal())
 	if err != nil {
 		_ = svc.Close()
 		return nil, cfgval.Check("load status page TLS certificate failed", fmt.Errorf("load status page TLS certificate: %w", err))
@@ -499,8 +500,8 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if agentTLSOpts.MaxConnections <= 0 {
 		agentTLSOpts.MaxConnections = defaultMaxAgentConnections
 	}
-	if tlsutil.IsInlinePEM(statusBS.ListenKey) {
-		keyBytes := []byte(statusBS.ListenKey)
+	if tlsutil.IsInlinePEM(statusBS.ListenKey.Reveal()) {
+		keyBytes := []byte(statusBS.ListenKey.Reveal())
 		cert, err := tlsutil.LoadCertFileWithKeyPEM(statusBS.ListenCert, keyBytes)
 		clear(keyBytes)
 		if err != nil {
@@ -516,7 +517,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 	} else {
 		var err error
-		agentReloader, err = tlsutil.NewCertReloader(statusBS.ListenCert, statusBS.ListenKey)
+		agentReloader, err = tlsutil.NewCertReloader(statusBS.ListenCert, statusBS.ListenKey.Reveal())
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -666,7 +667,7 @@ func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, erro
 		statusBS.Cert = opts.statusCert
 	}
 	if opts.statusKey != "" {
-		statusBS.Key = opts.statusKey
+		statusBS.Key = secret.New(opts.statusKey)
 	}
 	if opts.uiClientID != "" {
 		statusBS.UIClientID = opts.uiClientID
@@ -703,7 +704,7 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		if statusBS.ListenCert == "" {
 			statusBS.ListenCert = cfg.Listen.Cert
 		}
-		if statusBS.ListenKey == "" {
+		if statusBS.ListenKey.IsEmpty() {
 			statusBS.ListenKey = cfg.Listen.Key
 		}
 		if statusBS.UIClientID == "" {
@@ -712,7 +713,7 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		if statusBS.Issuer == "" {
 			statusBS.Issuer = cfg.IDP.Issuer
 		}
-		if statusBS.ClientSecret == "" {
+		if statusBS.ClientSecret.IsEmpty() {
 			statusBS.ClientSecret = cfg.IDP.ClientSecret
 		}
 		if statusBS.GroupsClaim == "" {
@@ -727,7 +728,7 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		}
 	}
 
-	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey == "" {
+	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey.IsEmpty() {
 		return statusBS, errors.New("listen.addr, listen.cert, and listen.key must be configured")
 	}
 	return statusBS, nil

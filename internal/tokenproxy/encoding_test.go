@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -22,7 +23,7 @@ func encodingProxy(t *testing.T, handler http.HandlerFunc) (gw *httptest.Server,
 
 func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (gw *httptest.Server, host string) {
 	t.Helper()
-	const secret = "enc-real-secret-0123456789"
+	const secretVal = "enc-real-secret-0123456789"
 	upstream, origin, caPEM := startTLSServerWithCA(t, handler)
 	t.Cleanup(upstream.Close)
 	auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
@@ -31,7 +32,7 @@ func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (g
 			GrantID:     "gr-1",
 			SecretName:  "enc-api",
 			Destination: origin,
-			SecretValue: secret,
+			SecretValue: secret.New(secretVal),
 			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},

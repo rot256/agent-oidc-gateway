@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // DefaultAPIBaseURL is the Cloudflare v4 API.
@@ -25,7 +27,7 @@ const maxResponseBytes = 4 << 20
 type client struct {
 	base      string
 	accountID string
-	token     string
+	token     secret.String
 	http      *http.Client
 }
 
@@ -119,7 +121,7 @@ type envelope struct {
 }
 
 func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
-	return c.doAs(ctx, c.token, method, path, query, body, out)
+	return c.doAs(ctx, c.token.Reveal(), method, path, query, body, out)
 }
 
 // doAs makes the call with bearer instead of the minting token.
@@ -212,7 +214,7 @@ type tokenInfo struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Status    string          `json:"status"`
-	Value     string          `json:"value,omitempty"`
+	Value     secret.String   `json:"value,omitempty"`
 	Condition *tokenCondition `json:"condition,omitempty"`
 }
 
@@ -229,7 +231,7 @@ func (c *client) createToken(ctx context.Context, req tokenRequest) (tokenInfo, 
 	if err := c.do(ctx, http.MethodPost, c.tokensPath(), nil, req, &out); err != nil {
 		return tokenInfo{}, err
 	}
-	if out.ID == "" || out.Value == "" {
+	if out.ID == "" || out.Value.IsEmpty() {
 		return tokenInfo{}, localErrorf("cloudflare API: create token response has no id or value")
 	}
 	return out, nil

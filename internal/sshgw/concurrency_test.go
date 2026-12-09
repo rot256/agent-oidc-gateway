@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -379,8 +380,8 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 		Instance: "gw1",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
-			HostKey: hostKeyPEM,
-			CAKey:   caKeyPEM,
+			HostKey: secret.New(hostKeyPEM),
+			CAKey:   secret.New(caKeyPEM),
 		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
@@ -403,7 +404,7 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(access),
 		},
-		Signing: sshpolicy.SigningConfig{Key: signKeyPEM},
+		Signing: sshpolicy.SigningConfig{Key: secret.New(signKeyPEM)},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{Name: "Example Owner", Email: "owner@example.com"},
 		},
@@ -412,7 +413,7 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 				Host:    boxAddr,
 				HostKey: boxHostKey,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					concAccount: {Key: boxAcctKeyPEM},
+					concAccount: {Key: secret.New(boxAcctKeyPEM)},
 				},
 			},
 		},

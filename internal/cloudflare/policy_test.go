@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestGrantCatalogAndPair(t *testing.T) {
@@ -40,7 +41,7 @@ func TestCredentialSummaries(t *testing.T) {
 	if rows := CredentialSummaries(nil, loadedAt); rows != nil {
 		t.Fatalf("unconfigured rows = %v", rows)
 	}
-	rows := CredentialSummaries(&Config{APIToken: "private"}, loadedAt)
+	rows := CredentialSummaries(&Config{APIToken: secret.New("private")}, loadedAt)
 	if len(rows) != 1 || rows[0].Name != "cloudflare_api_token" || rows[0].Type != "cloudflare-api-token" || rows[0].LoadedAt != loadedAt {
 		t.Fatalf("unexpected credential rows: %v", rows)
 	}

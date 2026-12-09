@@ -9,6 +9,7 @@ import (
 
 	"filippo.io/age/armor"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
@@ -42,7 +43,7 @@ func TestEncryptedAgeIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := encryptedAgeIdentityProvider{blob: tc.blob, recipients: []string{key.recipient}}
-			ids, err := p.Identities(UnlockInput{Passphrase: tc.password})
+			ids, err := p.Identities(UnlockInput{Passphrase: secret.New(tc.password)})
 			defer wipeIdentities(ids)
 			if tc.wantErr == "" {
 				if err != nil || len(ids) != 1 {

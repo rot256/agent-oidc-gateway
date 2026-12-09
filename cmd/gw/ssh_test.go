@@ -43,6 +43,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -1778,15 +1779,15 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    sshLn.Addr().String(),
-			HostKey: gwHostPEM,
-			CAKey:   gwCAPEM,
+			HostKey: secret.New(gwHostPEM),
+			CAKey:   secret.New(gwCAPEM),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box": {
 				Host:    boxLn.Addr().String(),
 				HostKey: boxHostPub,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					"ops": {Key: boxAcctPEM},
+					"ops": {Key: secret.New(boxAcctPEM)},
 				},
 			},
 		},

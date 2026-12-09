@@ -955,7 +955,7 @@ func (s *syncLockableService) Unlock(_ context.Context, in config.UnlockInput) e
 	if !s.isLocked {
 		return credservice.ErrAlreadyUnlocked
 	}
-	if in.HasPassphrase && in.Passphrase == s.pass {
+	if in.HasPassphrase && in.Passphrase.Reveal() == s.pass {
 		s.isLocked = false
 		s.unlocks.Add(1)
 		return nil

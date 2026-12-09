@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
 
@@ -35,7 +36,7 @@ func TestAWSVendTimeoutBackoffAndCancellation(t *testing.T) {
 				return false
 			})
 			var audit bytes.Buffer
-			v := NewVendor(Config{Region: "us-east-1", STSEndpointURL: server.URL, AccessKeyID: "test-issuer", SecretAccessKey: "test-secret",
+			v := NewVendor(Config{Region: "us-east-1", STSEndpointURL: server.URL, AccessKeyID: "test-issuer", SecretAccessKey: secret.New("test-secret"),
 				Templates: map[string]Template{"test": {RoleARN: "arn:aws:iam::123456789012:role/test", SessionPolicy: "{}", SourceIPFromAgent: new(false)}},
 			}, auditlog.New(&audit, 50), clock)
 			v.attemptTimeout = time.Second

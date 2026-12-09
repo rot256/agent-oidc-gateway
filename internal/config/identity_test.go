@@ -67,7 +67,7 @@ func TestCommitIdentitySyntaxOnlyWithSigningKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseStrict without signing key rejected a previously valid identity: %v", err)
 			}
-			if cfg.Signing.Key != "" {
+			if !cfg.Signing.Key.IsEmpty() {
 				t.Fatal("fixture still has a signing key")
 			}
 			enc := encryptSOPSFixture(t, []byte(ok), [][]string{{recipient.recipient}}, 0)

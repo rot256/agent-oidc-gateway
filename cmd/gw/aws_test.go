@@ -39,6 +39,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"golang.org/x/sys/unix"
 )
 
@@ -325,9 +326,10 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 					key += "REFRESH"
 				}
 			}
-			_ = json.NewEncoder(w).Encode(aws.Credentials{
-				AccessKeyID: key, SecretAccessKey: awsFixtureSecret, Token: awsFixtureToken, Expiration: exp,
-			})
+			body, _ := (aws.Credentials{
+				AccessKeyID: key, SecretAccessKey: secret.New(awsFixtureSecret), Token: secret.New(awsFixtureToken), Expiration: exp,
+			}).MarshalWireJSON()
+			_, _ = w.Write(body)
 		default:
 			http.NotFound(w, r)
 		}
@@ -961,7 +963,7 @@ func TestAWSOracle(t *testing.T) {
 		gateway.reset()
 		got := runAWSFixture(t, gw, work, hostile, []string{"aws", "configure", "export-credentials"}, "")
 		var creds gwclient.AWSCredentialProcess
-		if got.code != 0 || json.Unmarshal([]byte(got.stdout), &creds) != nil || creds.AccessKeyID != awsFixtureKey || creds.SessionToken != awsFixtureToken {
+		if got.code != 0 || json.Unmarshal([]byte(got.stdout), &creds) != nil || creds.AccessKeyID != awsFixtureKey || creds.SessionToken.Reveal() != awsFixtureToken {
 			t.Fatalf("export-credentials: exit=%d, stderr=%q", got.code, got.stderr)
 		}
 		got = runAWSFixture(t, gw, work, hostile, []string{"aws", "configure", "list"}, "")

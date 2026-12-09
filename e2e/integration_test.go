@@ -423,7 +423,7 @@ func TestIntegration(t *testing.T) {
 	if replacement.Name != "workspace-2" || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
-	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey, awsCreds.Token, "test-only-raw-secret"} {
+	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey.Reveal(), awsCreds.Token.Reveal(), "test-only-raw-secret"} {
 		if strings.Contains(proc.logs.String(), secret) {
 			t.Fatal("gateway log exposed a credential")
 		}
@@ -512,8 +512,8 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	var out aws.Credentials
 	f.expect(t, agent, route, "", in, http.StatusOK, &out)
 	want := stsfake.VendCredentials(1, "scoped")
-	if len(granted.Pairs) != 1 || out.AccessKeyID != want.AccessKeyID || out.SecretAccessKey != want.SecretAccessKey ||
-		out.Token != want.SessionToken || out.Expiration.After(granted.Pairs[0].ExpiresAt.Truncate(time.Second)) {
+	if len(granted.Pairs) != 1 || out.AccessKeyID != want.AccessKeyID || out.SecretAccessKey.Reveal() != want.SecretAccessKey ||
+		out.Token.Reveal() != want.SessionToken || out.Expiration.After(granted.Pairs[0].ExpiresAt.Truncate(time.Second)) {
 		t.Fatal("mTLS vend returned the wrong credential stage or expiry")
 	}
 	nextCall := func() stsfake.Call {
@@ -567,7 +567,7 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 			t.Errorf("active AWS grant is missing %q", term)
 		}
 	}
-	for _, secret := range []string{out.AccessKeyID, out.SecretAccessKey, out.Token} {
+	for _, secret := range []string{out.AccessKeyID, out.SecretAccessKey.Reveal(), out.Token.Reveal()} {
 		if bytes.Contains(page, []byte(secret)) {
 			t.Fatal("active grant page exposed vended AWS credentials")
 		}

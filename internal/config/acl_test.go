@@ -198,7 +198,7 @@ unlock:
 	if err != nil {
 		t.Fatalf("ParseBootstrapStatusPage: %v", err)
 	}
-	if bs.Addr != "127.0.0.1:8444" || bs.Cert != "/tmp/s.crt" || bs.Key != "/tmp/s.key" {
+	if bs.Addr != "127.0.0.1:8444" || bs.Cert != "/tmp/s.crt" || bs.Key.Reveal() != "/tmp/s.key" {
 		t.Fatalf("unexpected bootstrap values: %+v", bs)
 	}
 	if len(bs.UnlockPrincipals) != 2 || bs.UnlockPrincipals[0] != "user:alice" || bs.UnlockPrincipals[1] != "idp:gateway-ops" {
@@ -208,7 +208,7 @@ unlock:
 		t.Fatalf("minimal bootstrap = %+v, %v", minimal, err)
 	}
 	statusOnly := []byte("\nstatus_page:\n  addr: 100.64.0.10:8444\n  cert: /etc/gateway/certs/ui.example.internal.crt\n  key: /etc/gateway/certs/ui.example.internal.key\n")
-	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/gateway/certs/ui.example.internal.crt" || only.Key != "/etc/gateway/certs/ui.example.internal.key" {
+	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/gateway/certs/ui.example.internal.crt" || only.Key.Reveal() != "/etc/gateway/certs/ui.example.internal.key" {
 		t.Fatalf("status_page-only bootstrap = %+v, %v", only, err)
 	}
 	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base_url: https://ui.example.internal:8444/\n")...)

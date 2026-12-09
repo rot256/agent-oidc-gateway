@@ -145,7 +145,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 // ValidateUpstream checks the Git SSH credentials and trust configuration
 // before a replacement config is published.
 func ValidateUpstream(cfg githubpolicy.GitHubConfig) error {
-	_, _, _, _, err := parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
+	_, _, _, _, err := parseUpstream(cfg.SSHKey.Reveal(), cfg.SSHUpstreamAddr, cfg.HostKeys)
 	return err
 }
 
@@ -180,7 +180,7 @@ func (h *Handler) forOperation() (*Handler, error) {
 	}
 	op.operationConfig = cfg
 	var err error
-	op.ownerSigner, op.hostKeys, op.hostKeyAlgos, op.upstreamAddr, err = parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
+	op.ownerSigner, op.hostKeys, op.hostKeyAlgos, op.upstreamAddr, err = parseUpstream(cfg.SSHKey.Reveal(), cfg.SSHUpstreamAddr, cfg.HostKeys)
 	return &op, err
 }
 

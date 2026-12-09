@@ -1,6 +1,10 @@
 package secretpolicy
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
+)
 
 func TestForwardingChanged(t *testing.T) {
 	const (
@@ -9,7 +13,7 @@ func TestForwardingChanged(t *testing.T) {
 	)
 	base := func() SecretConfig {
 		return SecretConfig{
-			Value:        "v1",
+			Value:        secret.New("v1"),
 			Description:  "d1",
 			Destinations: []string{a, b},
 			Inject:       InjectConfig{Header: "Authorization"},
@@ -29,7 +33,7 @@ func TestForwardingChanged(t *testing.T) {
 		want      bool
 	}{
 		{"identical", one(base()), one(base()), a, false},
-		{"value rotation keeps", one(base()), one(with(func(s *SecretConfig) { s.Value = "v2" })), a, false},
+		{"value rotation keeps", one(base()), one(with(func(s *SecretConfig) { s.Value = secret.New("v2") })), a, false},
 		{"description-only keeps", one(base()), one(with(func(s *SecretConfig) { s.Description = "d2" })), a, false},
 		{"unrelated sibling destination change keeps", one(base()), one(with(func(s *SecretConfig) {
 			s.DestinationCAs = map[string]string{b: "CA-B"}

@@ -47,6 +47,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -2088,7 +2089,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		IDP:       config.IDPConfig{Issuer: "https://idp.example.com", ClientID: "gw"},
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(2 * time.Hour)},
 		GitHub: githubpolicy.GitHubConfig{
-			Token:      testGHGatewayToken,
+			Token:      secret.New(testGHGatewayToken),
 			APIBaseURL: upstream.apiURL,
 			Repos: map[string]githubpolicy.RepoPolicy{
 				"acme/widgets": {AllowedBases: []string{"main"}},

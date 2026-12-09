@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -26,8 +27,8 @@ const rawTestValue = "private-raw-canary"
 
 func rawConfig() *config.Config {
 	cfg := testConfig()
-	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Raw: true, Value: rawTestValue}
-	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: "backup-canary"}
+	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New(rawTestValue)}
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New("backup-canary")}
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy", "token:raw backup"}
 	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(8))}
 	return cfg
@@ -140,7 +141,7 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 
 func TestRawRedeemBoundsAndFinalSpendRace(t *testing.T) {
 	cfg := rawConfig()
-	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: strings.Repeat("<", secretpolicy.MaxRawValueBytes)}
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New(strings.Repeat("<", secretpolicy.MaxRawValueBytes))}
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	sub := rawRequest(t, m, p, `{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)
@@ -275,7 +276,7 @@ func TestRawBackingReloadWithdrawsPendingAndActive(t *testing.T) {
 
 	next := *c.cfg
 	next.Secrets = maps.Clone(next.Secrets)
-	sec.Value = "rotated-canary"
+	sec.Value = secret.New("rotated-canary")
 	next.Secrets["deploy"] = sec
 	if err := m.applyConfig(c, &next, nil); err != nil {
 		t.Fatal(err)
@@ -545,7 +546,7 @@ func TestRawMissingNeedAndCrossSecretPin(t *testing.T) {
 func TestRawInvalidUTF8AbortsPartialBatchWithoutSpending(t *testing.T) {
 	cfg := rawConfig()
 	// A programmatic fixture bypasses YAML validation to exercise the runtime guard.
-	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: "\xff"}
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New("\xff")}
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1},{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)

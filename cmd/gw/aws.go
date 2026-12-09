@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,7 +63,7 @@ func runAWSHelper(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	// The credential_process JSON is a machine protocol, not display text.
-	out, err := json.Marshal(creds)
+	out, err := creds.MarshalWireJSON()
 	if err != nil {
 		fmt.Fprintln(opts.stderr, "gw AWS credentials: could not encode credentials")
 		return exitError

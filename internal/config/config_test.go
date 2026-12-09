@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
@@ -783,7 +784,7 @@ func TestPassphraseIdentityProvider_WipesAndPreservesNewlines(t *testing.T) {
 	}
 
 	// Verify symWipeIdentity wipes the underlying *sym.Passphrase buffer.
-	ids, err := (PassphraseIdentityProvider{}).Identities(UnlockInput{Passphrase: passphrase})
+	ids, err := (PassphraseIdentityProvider{}).Identities(UnlockInput{Passphrase: secret.New(passphrase)})
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("Identities = (%d, %v)", len(ids), err)
 	}
@@ -852,7 +853,7 @@ func TestEmptyPassphraseUnlockAndRepoCaseDuplicates(t *testing.T) {
 	}
 	// Explicit empty passphrase submission unlocks cleanly.
 	submitEmpty := baseOpts
-	submitEmpty.Unlock = UnlockInput{HasPassphrase: true, Passphrase: ""}
+	submitEmpty.Unlock = UnlockInput{HasPassphrase: true, Passphrase: secret.New("")}
 	if _, err := DecryptAndLoad(encEmpty, submitEmpty); err != nil {
 		t.Fatalf("empty passphrase unlock failed: %v", err)
 	}
@@ -973,7 +974,7 @@ func TestSigningConfigOptionalAndValidated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict without signing block failed: %v", err)
 	}
-	if cfg.Signing.Key != "" {
+	if !cfg.Signing.Key.IsEmpty() {
 		t.Fatalf("expected empty signing.key, got non-empty")
 	}
 	for _, s := range cfg.CredentialSummaries() {

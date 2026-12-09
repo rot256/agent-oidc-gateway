@@ -69,7 +69,7 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		},
 	}
 	baseURL := cfg.EffectiveAPIBaseURL()
-	token := strings.TrimSpace(cfg.Token)
+	token := strings.TrimSpace(cfg.Token.Reveal())
 	return func(ctx context.Context, slug string) (RepoIdentity, error) {
 		target, err := ParseRepoTarget(slug)
 		if err != nil || target.Kind != grantval.TargetRepo {

@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -55,8 +56,8 @@ func reserveLoopbackAddr(t *testing.T) string {
 
 func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	cfg := &config.Config{GitHub: githubpolicy.GitHubConfig{
-		Token: "fixture-token", APIBaseURL: "https://api.example.com",
-		SSHKey: "fixture-key",
+		Token: secret.New("fixture-token"), APIBaseURL: "https://api.example.com",
+		SSHKey: secret.New("fixture-key"),
 	}}
 	gw := &runningGateway{}
 	h, err := gw.newGitHandler(cfg, nil)
@@ -84,16 +85,16 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 		Instance: "gw-test",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    sshAddr,
-			HostKey: hostPEM,
-			CAKey:   caPEM,
+			HostKey: secret.New(hostPEM),
+			CAKey:   secret.New(caPEM),
 		},
-		Signing: sshpolicy.SigningConfig{Key: signPEM},
+		Signing: sshpolicy.SigningConfig{Key: secret.New(signPEM)},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box": {
 				Host:    "127.0.0.1:22",
 				HostKey: boxHostPub,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					"ops": {Key: boxAcctPEM},
+					"ops": {Key: secret.New(boxAcctPEM)},
 				},
 			},
 		},

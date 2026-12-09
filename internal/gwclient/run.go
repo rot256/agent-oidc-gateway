@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"golang.org/x/sys/unix"
 )
 
@@ -232,7 +233,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 	if wantHCloudBearer {
 		hcloud = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
-		hcloud.token = strings.Repeat("x", bearer.HetznerLength)
+		hcloud.token = secret.New(strings.Repeat("x", bearer.HetznerLength))
 		env = hcloud.environ(env, false)
 	}
 
@@ -260,7 +261,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 			issued[ref.selector.audience] = b
 		}
-		env[ref.envIndex] = ref.name + "=" + b.Token
+		env[ref.envIndex] = ref.name + "=" + b.Token.Reveal()
 	}
 	if wantHCloudBearer {
 		if err := hcloud.prepareBearer(ctx, batch, project, projectGrants); err != nil {
@@ -268,7 +269,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		for i, entry := range env {
 			if strings.HasPrefix(entry, "HCLOUD_TOKEN=") {
-				env[i] = "HCLOUD_TOKEN=" + hcloud.token
+				env[i] = "HCLOUD_TOKEN=" + hcloud.token.Reveal()
 				break
 			}
 		}

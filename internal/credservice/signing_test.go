@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -59,7 +60,7 @@ func TestReloadRotatesCommitSigningKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := *cfg
-	next.Signing.Key = string(pem.EncodeToMemory(block))
+	next.Signing.Key = secret.New(string(pem.EncodeToMemory(block)))
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatalf("rotate signing key: %v", err)
 	}

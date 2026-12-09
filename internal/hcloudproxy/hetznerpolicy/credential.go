@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // CatalogProjects maps the configured projects to their reserved scope
@@ -72,7 +73,7 @@ type HetznerAuthResult struct {
 	SessionID      string
 	GrantID        string
 	Project        string
-	TokenValue     string
+	TokenValue     secret.String
 	AgentLabelKeys []string
 	Pairs          []grantval.Pair
 	ScopeLabelKeys []string

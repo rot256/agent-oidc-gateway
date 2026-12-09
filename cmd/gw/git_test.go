@@ -34,6 +34,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -1467,12 +1468,12 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    sshLn.Addr().String(),
-			HostKey: gwHostPEM,
-			CAKey:   gwCAPEM,
+			HostKey: secret.New(gwHostPEM),
+			CAKey:   secret.New(gwCAPEM),
 		},
 		GitHub: githubpolicy.GitHubConfig{
-			Token:           "ghp_fixture_token_0123456789",
-			SSHKey:          upOwnerPEM,
+			Token:           secret.New("ghp_fixture_token_0123456789"),
+			SSHKey:          secret.New(upOwnerPEM),
 			SSHUpstreamAddr: upLn.Addr().String(),
 			HostKeys:        []string{upHostPub},
 			Identity: githubpolicy.GitIdentity{

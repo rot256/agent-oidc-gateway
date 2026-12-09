@@ -44,6 +44,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -415,16 +416,16 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			},
 		},
 		SSH: sshpolicy.SSHConfig{
-			CAKey: cliTestEd25519PEM(t),
+			CAKey: secret.New(cliTestEd25519PEM(t)),
 		},
 		Signing: sshpolicy.SigningConfig{
-			Key: cliTestEd25519PEM(t),
+			Key: secret.New(cliTestEd25519PEM(t)),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"prod-box": {
 				Host:     "prod.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]sshpolicy.BoxAccountConfig{"ops": {Key: "k"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"ops": {Key: secret.New("k")}},
 			},
 		},
 		AWS: aws.Config{
@@ -439,14 +440,14 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"svc-api": {
-				Value:        "INTERNAL_UPSTREAM_SECRET_DO_NOT_LEAK",
+				Value:        secret.New("INTERNAL_UPSTREAM_SECRET_DO_NOT_LEAK"),
 				Destinations: []string{"https://svc.example.com"},
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: "HETZNER_SECRET_TOKEN_DO_NOT_LEAK", ScopeLabelKeys: []string{"env"}},
+				"staging": {Token: secret.New("HETZNER_SECRET_TOKEN_DO_NOT_LEAK"), ScopeLabelKeys: []string{"env"}},
 			},
 		},
 		CredentialGroups: map[string][]string{

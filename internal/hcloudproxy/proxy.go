@@ -393,7 +393,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h:            h,
 		tr:           tr,
 		baseURL:      baseURL,
-		projectToken: authRes.TokenValue,
+		projectToken: authRes.TokenValue.Reveal(),
 	}
 
 	// Mutations hold the project lock from the first pre-flight read until the
@@ -551,7 +551,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outReq = outReq.WithContext(operationCtx)
 	}
 	// Never log request headers or credentials injected here.
-	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
+	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue.Reveal())
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	dispatchTimer.Stop()
@@ -622,7 +622,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer body.Close()
 
-	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue, rawToken)
+	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue.Reveal(), rawToken)
 	beginDisclosure := func() bool {
 		if ended() {
 			return false

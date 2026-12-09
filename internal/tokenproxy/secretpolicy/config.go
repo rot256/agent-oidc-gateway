@@ -15,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // MaxRawValueBytes bounds one secret value at configuration and delivery.
@@ -27,7 +28,7 @@ type InjectConfig struct {
 
 // SecretConfig describes a registered tokenized API secret (§6a).
 type SecretConfig struct {
-	Value          string            `yaml:"value"`
+	Value          secret.String     `yaml:"value"`
 	Description    string            `yaml:"description,omitempty"`
 	Destinations   []string          `yaml:"destinations"`
 	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
@@ -172,17 +173,18 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 		if !reSecretName.MatchString(secName) {
 			return fmt.Errorf("config: invalid secret name %q", secName)
 		}
-		if strings.TrimSpace(sec.Value) == "" {
+		val := sec.Value.Reveal()
+		if strings.TrimSpace(val) == "" {
 			return fmt.Errorf("config: secrets.%s.value is required", secName)
 		}
-		if strings.ContainsRune(sec.Value, '\x00') {
+		if strings.ContainsRune(val, '\x00') {
 			return fmt.Errorf("config: secrets.%s.value must not contain NUL bytes", secName)
 		}
 		if sec.Raw {
 			switch {
-			case !utf8.ValidString(sec.Value):
+			case !utf8.ValidString(val):
 				return fmt.Errorf("config: secrets.%s.value must be valid UTF-8 for raw delivery", secName)
-			case len(sec.Value) > MaxRawValueBytes:
+			case len(val) > MaxRawValueBytes:
 				return fmt.Errorf("config: secrets.%s.value exceeds 64 KiB for raw delivery", secName)
 			}
 		}
@@ -243,7 +245,7 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 		if err != nil {
 			return fmt.Errorf("config: secrets.%s.inject.header: %w", secName, err)
 		}
-		if strings.ContainsAny(sec.Value, "\r\n") {
+		if strings.ContainsAny(val, "\r\n") {
 			return fmt.Errorf("config: secrets.%s.value must not contain CR or LF for header injection", secName)
 		}
 		sec.Inject.Header = canonHeader + ": " + format

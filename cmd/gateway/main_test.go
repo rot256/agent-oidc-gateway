@@ -45,6 +45,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -422,14 +423,14 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 	checkEnrollment(t, gw, caPEM, http.StatusServiceUnavailable)
 
 	// Wrong passphrase keeps the gateway locked.
-	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: "wrong-passphrase"}); err == nil {
+	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: secret.New("wrong-passphrase")}); err == nil {
 		t.Fatalf("wrong passphrase unexpectedly unlocked gateway")
 	}
 	if !gw.svc.IsLocked() {
 		t.Fatalf("gateway should remain locked after wrong passphrase")
 	}
 
-	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: passphrase}); err != nil {
+	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: secret.New(passphrase)}); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
 	checkEnrollment(t, gw, caPEM, http.StatusOK)
@@ -464,7 +465,7 @@ func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 	defer cancel()
 	// Submitting an explicit empty passphrase (HasPassphrase: true, Passphrase: "")
 	// unlocks the production sym-encrypted fixture.
-	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: ""}); err != nil {
+	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: secret.New("")}); err != nil {
 		t.Fatalf("empty passphrase Unlock failed: %v", err)
 	}
 
@@ -1250,7 +1251,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}
 
 	// 3. Unlock -> normal enrollment and capabilities work.
-	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	anonCli := newAgentHTTPClient(t, srvCAPEM)
@@ -1425,7 +1426,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		}
 	}
 
-	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		t.Fatalf("Unlock without agent_identity: %v", err)
 	}
 	if gw.svc.IsLocked() || gw.svc.Config().AgentIdentity != nil {
@@ -1470,7 +1471,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start gw1: %v", err)
 	}
-	if err := gw1.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+	if err := gw1.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		_ = gw1.shutdown(context.Background())
 		t.Fatalf("unlock gw1: %v", err)
 	}
@@ -1620,7 +1621,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	}
 
 	// Phase 3: Unlock gw2 without closing the existing TLS connections.
-	if err := gw2.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+	if err := gw2.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		t.Fatalf("unlock gw2: %v", err)
 	}
 

@@ -24,6 +24,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
+
 	"golang.org/x/crypto/ssh"
 )
 
@@ -169,7 +171,7 @@ func TestCommitSigningKeyTypes(t *testing.T) {
 				t.Fatal(err)
 			}
 			key := signingTestPEM(t, priv)
-			if err := ValidateSigning(SigningConfig{Key: key}); err != nil {
+			if err := ValidateSigning(SigningConfig{Key: secret.New(key)}); err != nil {
 				t.Fatal(err)
 			}
 			signer, authorizedKey := ParseSigningKey(key)
@@ -236,7 +238,7 @@ func TestSigningKeyRejections(t *testing.T) {
 		{"security-key", unsupportedOpenSSHTestKey(ssh.KeyAlgoSKED25519, skWire), `unsupported key type "sk-ssh-ed25519@openssh.com"`, publicOnlyTestSigner{key: skPub}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateSigning(SigningConfig{Key: tc.key}); err == nil || err.Error() != "config: signing.key: "+tc.want {
+			if err := ValidateSigning(SigningConfig{Key: secret.New(tc.key)}); err == nil || err.Error() != "config: signing.key: "+tc.want {
 				t.Fatalf("ValidateSigning error = %v, want %q", err, tc.want)
 			}
 			if signer, key := ParseSigningKey(tc.key); signer != nil || key != "" {

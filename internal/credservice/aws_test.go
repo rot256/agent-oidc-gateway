@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
@@ -77,7 +78,7 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 		SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, SourceIPFromAgent: new(false), AllowedRegions: []string{"us-east-1"},
 	}
 	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer-key", SecretAccessKey: "fixture-issuer-secret",
+		Region: "us-east-1", STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer-key", SecretAccessKey: secret.New("fixture-issuer-secret"),
 		Templates: map[string]aws.Template{awsFixed: template},
 	}
 	other := template
@@ -273,8 +274,8 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 			policies = append(policies, resourcePolicy)
 		}
 		expiry := f.assertChain(t, i+1, tc.grant.GrantID, *tc.grant.ExpiresAt, policies...)
-		if res.AccessKeyID != want.AccessKeyID || res.SecretAccessKey != want.SecretAccessKey ||
-			res.Token != want.SessionToken || !res.Expiration.Equal(expiry) {
+		if res.AccessKeyID != want.AccessKeyID || res.SecretAccessKey.Reveal() != want.SecretAccessKey ||
+			res.Token.Reveal() != want.SessionToken || !res.Expiration.Equal(expiry) {
 			t.Fatalf("vend %d: wrong credential stage or expiry", i+1)
 		}
 		if again := controlResult[aws.Credentials](t, f.vend(tc.peer, tc.target, tc.ip), http.StatusOK); again != res {

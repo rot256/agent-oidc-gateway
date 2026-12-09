@@ -138,7 +138,7 @@ func TestRawSecretValueValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := ParseStrict(configWithSecretsYAML(t, "secrets:\n  example-api:\n    raw: true\n    value: "+tc.yamlValue+"\n"))
 			if tc.wantError == "" {
-				if err != nil || len(cfg.Secrets["example-api"].Value) != secretpolicy.MaxRawValueBytes {
+				if err != nil || cfg.Secrets["example-api"].Value.Len() != secretpolicy.MaxRawValueBytes {
 					t.Fatal("configuration rejected or changed a valid 64 KiB raw value")
 				}
 				return

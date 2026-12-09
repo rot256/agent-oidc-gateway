@@ -16,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -111,7 +112,7 @@ func TestForwardingPreDialBackingMismatch(t *testing.T) {
 func forwardingResult(origin, ca string) *credservice.TokenAuthResult {
 	return &credservice.TokenAuthResult{
 		SessionID: "identity-generation", GrantID: "selected-grant", Destination: origin,
-		Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"}, SecretValue: "upstream-secret",
+		Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"}, SecretValue: secret.New("upstream-secret"),
 		Upgrade: true, UpstreamCA: ca,
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	secretpkg "github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -64,14 +65,14 @@ func TestIntegrationRunRaw(t *testing.T) {
 	var expectedPin atomic.Pointer[string]
 	var blockCacheStage atomic.Pointer[string]
 	f := newConfiguredBearerFixture(t, 3*time.Second, func(cfg *config.Config) {
-		cfg.Secrets["deploy-key"] = secretpolicy.SecretConfig{Raw: true, Value: secret}
-		cfg.Secrets["short"] = secretpolicy.SecretConfig{Raw: true, Value: shortValue}
+		cfg.Secrets["deploy-key"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New(secret)}
+		cfg.Secrets["short"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New(shortValue)}
 		cfg.CredentialGroups["raw"] = []string{"token:raw deploy-key", "token:raw short"}
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
 		cfg.AWS = aws.Config{
-			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: "gateway-issuer-secret",
+			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: secretpkg.New("gateway-issuer-secret"),
 			Templates: map[string]aws.Template{"fixture": {
 				RoleARN:           "arn:aws:iam::123456789012:role/fixture",
 				SourceIPFromAgent: new(false),
@@ -385,7 +386,7 @@ exit 42
 	badProgram := filepath.Join(work, "not-an-executable-format")
 	writeHCloudOracleFile(t, badProgram, "no executable header\n", 0o700)
 	postDebit := append(slices.Clone(mixed), "RAW_SHORT=gwref:raw/short")
-	fail(126, "[REDACTED]", postDebit, badProgram)
+	fail(126, "could not execute program", postDebit, badProgram)
 	requireEvents("mint", "mint", "raw 2", "delete", "delete")
 	requireBudget(maxUses - 4)
 

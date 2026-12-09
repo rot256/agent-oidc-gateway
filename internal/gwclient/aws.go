@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const (
@@ -111,11 +113,29 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now t
 // AWSCredentialProcess is the versioned AWS credential_process protocol, not the
 // gateway wire response. Expiration is the gateway's actual effective deadline.
 type AWSCredentialProcess struct {
-	Version         int       `json:"Version"`
-	AccessKeyID     string    `json:"AccessKeyId"`
-	SecretAccessKey string    `json:"SecretAccessKey"`
-	SessionToken    string    `json:"SessionToken"`
-	Expiration      time.Time `json:"Expiration"`
+	Version         int           `json:"Version"`
+	AccessKeyID     string        `json:"AccessKeyId"`
+	SecretAccessKey secret.String `json:"SecretAccessKey"`
+	SessionToken    secret.String `json:"SessionToken"`
+	Expiration      time.Time     `json:"Expiration"`
+}
+
+// MarshalWireJSON encodes AWSCredentialProcess with plaintext credentials for
+// the AWS CLI credential_process stdout protocol. Standard json.Marshal redacts them.
+func (c AWSCredentialProcess) MarshalWireJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Version         int       `json:"Version"`
+		AccessKeyID     string    `json:"AccessKeyId"`
+		SecretAccessKey string    `json:"SecretAccessKey"`
+		SessionToken    string    `json:"SessionToken"`
+		Expiration      time.Time `json:"Expiration"`
+	}{
+		Version:         c.Version,
+		AccessKeyID:     c.AccessKeyID,
+		SecretAccessKey: c.SecretAccessKey.Reveal(),
+		SessionToken:    c.SessionToken.Reveal(),
+		Expiration:      c.Expiration,
+	})
 }
 
 func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelection) (AWSCredentialProcess, error) {
@@ -128,7 +148,7 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 				return AWSCredentialProcess{}, ErrAWSGrant
 			case remote.Status == http.StatusConflict && remote.Code == "grant_expiring":
-				return AWSCredentialProcess{}, errors.New("the AWS grant expires too soon; request a longer grant")
+				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
 			case remote.Status == http.StatusConflict && (remote.Code == "aws_target_required" || remote.Code == "aws_policy_too_large"):
 				return AWSCredentialProcess{}, awsTargetConflict(remote)
 			default:
@@ -138,10 +158,10 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 		if err := ctx.Err(); err != nil {
 			return AWSCredentialProcess{}, err
 		}
-		return AWSCredentialProcess{}, errors.New("could not fetch AWS credentials")
+		return AWSCredentialProcess{}, safeError("could not fetch AWS credentials")
 	}
-	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" || creds.Token == "" || !s.now().Before(creds.Expiration) {
-		return AWSCredentialProcess{}, errors.New("gateway returned missing or expired AWS credentials")
+	if creds.AccessKeyID == "" || creds.SecretAccessKey.IsEmpty() || creds.Token.IsEmpty() || !s.now().Before(creds.Expiration) {
+		return AWSCredentialProcess{}, safeError("gateway returned missing or expired AWS credentials")
 	}
 	return AWSCredentialProcess{1, creds.AccessKeyID, creds.SecretAccessKey, creds.Token, creds.Expiration.UTC()}, nil
 }
@@ -164,13 +184,13 @@ func awsTargetConflict(remote *RemoteAPIError) error {
 		options = append(options, option)
 	}
 	if len(options) == 0 {
-		return fmt.Errorf("%s Set %s to select a grant", message, EnvAWSTarget)
+		return safeError(fmt.Sprintf("%s Set %s to select a grant", message, EnvAWSTarget))
 	}
 	if remote.awsOmittedCandidates > 0 {
-		return fmt.Errorf("%s Set %s to one of %s. Run gw caps to see all live grants (%d more choices)",
-			message, EnvAWSTarget, strings.Join(options, ", "), remote.awsOmittedCandidates)
+		return safeError(fmt.Sprintf("%s Set %s to one of %s. Run gw caps to see all live grants (%d more choices)",
+			message, EnvAWSTarget, strings.Join(options, ", "), remote.awsOmittedCandidates))
 	}
-	return fmt.Errorf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", "))
+	return safeError(fmt.Sprintf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", ")))
 }
 
 const (
@@ -279,7 +299,7 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 		return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", err)
 	}
 	if len(raw) > maxPublicIPv4ResponseBytes {
-		return "", errors.New("public IPv4 lookup response exceeds maximum size; supply the source IP explicitly")
+		return "", safeError("public IPv4 lookup response exceeds maximum size; supply the source IP explicitly")
 	}
 
 	trimmed := strings.TrimSpace(string(raw))
@@ -289,9 +309,9 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 	}
 	if parsed, parseErr := netip.ParseAddr(trimmed); parseErr == nil {
 		if !parsed.Is4() {
-			return "", errors.New("public IPv4 lookup returned an IPv6 address; supply the source IP explicitly")
+			return "", safeError("public IPv4 lookup returned an IPv6 address; supply the source IP explicitly")
 		}
-		return "", errors.New("public IPv4 lookup returned a non-public IPv4 address; supply a public source IP explicitly")
+		return "", safeError("public IPv4 lookup returned a non-public IPv4 address; supply a public source IP explicitly")
 	}
-	return "", errors.New("public IPv4 lookup did not return an IPv4 address; supply the source IP explicitly")
+	return "", safeError("public IPv4 lookup did not return an IPv4 address; supply the source IP explicitly")
 }

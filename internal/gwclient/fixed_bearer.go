@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const fixedBearerRoute = "/gw/v1/bearers"
 
 type fixedBearer struct {
-	ID        string    `json:"id"`
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID        string        `json:"id"`
+	Token     secret.String `json:"token"`
+	ExpiresAt time.Time     `json:"expires_at"`
 }
 
 func (s *GatewaySession) issueFixedBearer(ctx context.Context, audience, prefix string, missingGrant error) (fixedBearer, error) {
@@ -34,17 +35,17 @@ func (s *GatewaySession) issueFixedBearer(ctx context.Context, audience, prefix 
 				return fixedBearer{}, missingGrant
 			case remote.Status == http.StatusTooManyRequests && remote.Code == "bearer_limit":
 				if remote.RetryAfter > 0 {
-					return fixedBearer{}, fmt.Errorf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second)
+					return fixedBearer{}, safeError(fmt.Sprintf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second))
 				}
-				return fixedBearer{}, errors.New("live bearer limit reached; wait for a bearer to expire")
+				return fixedBearer{}, safeError("live bearer limit reached; wait for a bearer to expire")
 			}
 		}
 		s.deleteFixedBearer(ctx, result.ID)
 		return fixedBearer{}, err
 	}
-	if !validFixedBearerID(result.ID) || !validFixedBearerToken(result.Token, prefix) || !s.now().Before(result.ExpiresAt) {
+	if !validFixedBearerID(result.ID) || !validFixedBearerToken(result.Token.Reveal(), prefix) || !s.now().Before(result.ExpiresAt) {
 		s.deleteFixedBearer(ctx, result.ID)
-		return fixedBearer{}, errors.New("gateway returned an invalid or expired bearer")
+		return fixedBearer{}, safeError("gateway returned an invalid or expired bearer")
 	}
 	return result, nil
 }
@@ -97,13 +98,13 @@ func (s *GatewaySession) getFixedBearer(ctx context.Context, id string, req fixe
 			case remote.Status == http.StatusNotFound && remote.Code == "bearer_not_found":
 				return fixedBearer{}, false, nil
 			case remote.Status == http.StatusBadRequest && remote.Code == "invalid_query":
-				return fixedBearer{}, false, errors.New("upgrade the gateway before using cached bearers with this gw client")
+				return fixedBearer{}, false, safeError("upgrade the gateway before using cached bearers with this gw client")
 			}
 		}
 		return fixedBearer{}, false, fmt.Errorf("check cached bearer: %w", err)
 	}
-	if out.ID != id || !validFixedBearerToken(out.Token, req.prefix) || out.ExpiresAt.IsZero() {
-		return fixedBearer{}, false, errors.New("gateway returned an invalid cached bearer")
+	if out.ID != id || !validFixedBearerToken(out.Token.Reveal(), req.prefix) || out.ExpiresAt.IsZero() {
+		return fixedBearer{}, false, safeError("gateway returned an invalid cached bearer")
 	}
 	return out, true, nil
 }

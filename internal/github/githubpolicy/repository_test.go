@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestRepoResolver(t *testing.T) {
@@ -39,7 +40,7 @@ func TestRepoResolver(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			}))
 			defer fake.Close()
-			resolve := newRepoResolver(GitHubConfig{Token: token, APIBaseURL: fake.URL}, fake.Client().Transport)
+			resolve := newRepoResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport)
 			id, err := resolve(t.Context(), "Acme/Widgets")
 			if id != tc.want || (err == nil) != (tc.want > 0) || errors.Is(err, ErrRepoNotFound) != tc.invalid {
 				t.Fatalf("resolve = %d, %v, want ID %d", id, err, tc.want)
@@ -67,7 +68,7 @@ func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
 			}))
 			defer fake.Close()
 			var logBuf bytes.Buffer
-			resolve := newRepoIdentityResolver(GitHubConfig{Token: token, APIBaseURL: fake.URL}, fake.Client().Transport, auditlog.New(&logBuf, 10))
+			resolve := newRepoIdentityResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, auditlog.New(&logBuf, 10))
 			got, err := resolve(t.Context(), "Acme/Widgets")
 			if err != nil {
 				t.Fatalf("resolve: %v", err)

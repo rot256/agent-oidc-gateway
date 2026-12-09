@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -476,15 +477,15 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    sshLn.Addr().String(),
-			HostKey: gwHostPEM,
-			CAKey:   gwCAPEM,
+			HostKey: secret.New(gwHostPEM),
+			CAKey:   secret.New(gwCAPEM),
 		},
 		Signing: sshpolicy.SigningConfig{
-			Key: signKeyPEM,
+			Key: secret.New(signKeyPEM),
 		},
 		GitHub: githubpolicy.GitHubConfig{
-			Token:           scenarioGHToken,
-			SSHKey:          upOwnerPEM,
+			Token:           secret.New(scenarioGHToken),
+			SSHKey:          secret.New(upOwnerPEM),
 			SSHUpstreamAddr: upLn.Addr().String(),
 			HostKeys:        []string{upHostPub},
 			Identity: githubpolicy.GitIdentity{

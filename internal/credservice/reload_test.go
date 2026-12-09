@@ -19,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -61,7 +62,7 @@ func TestCloseReleasesIdentityInputsAndWipesRetainedIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !locked {
-			if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+			if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
 				t.Fatal(err)
 			}
 			if observed.current == nil || observed.current.wiped {
@@ -98,7 +99,7 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 		edit  func(*config.Config)
 	}{
 		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
-		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = "changed" }},
+		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = secret.New("changed") }},
 		{"github.ssh_upstream_addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
 	} {
 		next := *cfg
@@ -109,9 +110,9 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 	}
 
 	noGit, withGit, rotatedGit := *cfg, *cfg, *cfg
-	noGit.GitHub.SSHKey = ""
-	withGit.GitHub.SSHKey = "key-1"
-	rotatedGit.GitHub.SSHKey = "key-2"
+	noGit.GitHub.SSHKey = secret.String{}
+	withGit.GitHub.SSHKey = secret.New("key-1")
+	rotatedGit.GitHub.SSHKey = secret.New("key-2")
 	if err := checkRestartFields(&noGit, &withGit); err == nil || !strings.Contains(err.Error(), "restart") {
 		t.Fatalf("disabled->enabled Git SSH: err = %v, want restart error", err)
 	}
@@ -418,7 +419,7 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	cfg.CredentialGroups = map[string][]string{"cf": {"cloudflare:workers account"}}
 	cfg.Access = map[string]*config.AccessEntry{"cf": {None: true}}
 	cfg.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
 		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
 	}
 	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM), cloudflare.WithSweepInterval(10*time.Millisecond)))

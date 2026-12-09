@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // HetznerConfig holds Hetzner Console project tokens served through the
@@ -19,10 +20,10 @@ type HetznerConfig struct {
 
 // HetznerProjectConfig configures one Hetzner Console project token.
 type HetznerProjectConfig struct {
-	Token          string   `yaml:"token"`
-	Description    string   `yaml:"description,omitempty"`
-	AgentLabelKeys []string `yaml:"agent_label_keys,omitempty"`
-	ScopeLabelKeys []string `yaml:"scope_label_keys,omitempty"`
+	Token          secret.String `yaml:"token"`
+	Description    string        `yaml:"description,omitempty"`
+	AgentLabelKeys []string      `yaml:"agent_label_keys,omitempty"`
+	ScopeLabelKeys []string      `yaml:"scope_label_keys,omitempty"`
 }
 
 // ValidateHetzner validates the `hetzner` configuration: project names,
@@ -33,10 +34,10 @@ func ValidateHetzner(c HetznerConfig) error {
 		if !ValidHetznerProjectName(projName) {
 			return fmt.Errorf("config: invalid hetzner project name %q", projName)
 		}
-		if strings.TrimSpace(proj.Token) == "" {
+		if strings.TrimSpace(proj.Token.Reveal()) == "" {
 			return fmt.Errorf("config: hetzner.projects.%s.token is required", projName)
 		}
-		if strings.ContainsAny(proj.Token, "\r\n\x00") {
+		if strings.ContainsAny(proj.Token.Reveal(), "\r\n\x00") {
 			return fmt.Errorf("config: hetzner.projects.%s.token must not contain CR, LF, or NUL bytes", projName)
 		}
 		seenScopeKeys := make(map[string]struct{}, len(proj.ScopeLabelKeys))

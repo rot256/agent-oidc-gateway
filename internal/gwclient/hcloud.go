@@ -12,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const (
@@ -96,7 +97,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, now time.Tim
 type HCloudWiring struct {
 	cloudEndpoint   string
 	storageEndpoint string
-	token           string
+	token           secret.String
 	caFile          string
 	expiresAt       time.Time
 	pending         *fixedBearerBatch

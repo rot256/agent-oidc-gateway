@@ -15,14 +15,14 @@ import (
 // passes to the SSH server if the upstream GitHub SSH key is configured, and
 // otherwise returns a nil *gitgw.Handler.
 func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger) (*gitgw.Handler, error) {
-	if strings.TrimSpace(cfg.GitHub.SSHKey) == "" {
+	if strings.TrimSpace(cfg.GitHub.SSHKey.Reveal()) == "" {
 		return nil, nil
 	}
 	if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {
 		return nil, fmt.Errorf("git SSH requires github.ssh_upstream_addr when github.api_base_url is not %s", githubpolicy.DefaultGitHubAPIBaseURL)
 	}
 	gitHandler, err := gitgw.New(gitgw.Config{
-		SSHKeyPEM:    cfg.GitHub.SSHKey,
+		SSHKeyPEM:    cfg.GitHub.SSHKey.Reveal(),
 		UpstreamAddr: cfg.GitHub.SSHUpstreamAddr,
 		HostKeys:     cfg.GitHub.HostKeys,
 		LiveConfig: func() *githubpolicy.GitHubConfig {
@@ -51,7 +51,7 @@ func validateGitReload(cfg *config.Config) error {
 	if strings.TrimSpace(cfg.SSH.Addr) == "" {
 		return nil
 	}
-	if strings.TrimSpace(cfg.GitHub.SSHKey) == "" {
+	if strings.TrimSpace(cfg.GitHub.SSHKey.Reveal()) == "" {
 		return nil
 	}
 	if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {

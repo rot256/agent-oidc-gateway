@@ -485,7 +485,7 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	if !m.hasUnlock {
 		return ErrAlreadyUnlocked
 	}
-	if !in.HasPassphrase && in.Passphrase == "" && in.AgeSecretKey == "" {
+	if !in.HasPassphrase && in.Passphrase.IsEmpty() && in.AgeSecretKey.IsEmpty() {
 		return config.ErrPassphraseRequired
 	}
 	m.unlockMu.Lock()

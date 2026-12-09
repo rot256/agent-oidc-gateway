@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -215,7 +216,7 @@ type TokenAuthResult struct {
 	GrantID     string
 	SecretName  string
 	Destination string
-	SecretValue string
+	SecretValue secret.String
 	Inject      secretpolicy.InjectConfig
 	UpstreamCA  string
 	Upgrade     bool

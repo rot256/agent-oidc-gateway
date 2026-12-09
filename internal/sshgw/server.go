@@ -990,7 +990,7 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 		return nil, errors.New("invalid pinned upstream host key")
 	}
 
-	acctSigner, err := ssh.ParsePrivateKey([]byte(creds.PrivateKey))
+	acctSigner, err := ssh.ParsePrivateKey([]byte(creds.PrivateKey.Reveal()))
 	if err != nil {
 		return nil, errors.New("invalid upstream account private key")
 	}

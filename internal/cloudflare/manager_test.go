@@ -14,6 +14,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // syncBuffer is a goroutine-safe log sink.
@@ -37,7 +38,7 @@ func (s *syncBuffer) String() string {
 func testConfig() *cloudflare.Config {
 	cfg := &cloudflare.Config{
 		AccountID: testAccountID,
-		APIToken:  testAdminToken,
+		APIToken:  secret.New(testAdminToken),
 		EgressIPs: []string{"127.0.0.1", "2001:db8::/32"},
 		Scopes: map[string]cloudflare.Scope{
 			"dns-edit": {PermissionGroups: []string{"DNS Write", zoneReadID}, Description: "Edit DNS records"},

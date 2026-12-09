@@ -14,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -141,8 +142,8 @@ func FuzzPolicyProxy(f *testing.F) {
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: testStagingToken, ScopeLabelKeys: []string{"env"}},
-				"prod":    {Token: testProdToken},
+				"staging": {Token: secret.New(testStagingToken), ScopeLabelKeys: []string{"env"}},
+				"prod":    {Token: secret.New(testProdToken)},
 			},
 		},
 	}

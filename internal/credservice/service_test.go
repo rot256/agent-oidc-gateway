@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -105,12 +106,12 @@ func testConfig() *config.Config {
 			"box1": {
 				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: "key"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New("key")}},
 			},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"openai": {
-				Value:        "sk-test",
+				Value:        secret.New("sk-test"),
 				Destinations: []string{"https://api.openai.com"},
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
@@ -361,7 +362,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatalf("expected ErrLocked while locked, got %v", err)
 	}
 
-	if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: "wrong-passphrase"}); err == nil {
+	if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New("wrong-passphrase")}); err == nil {
 		t.Fatalf("wrong passphrase unexpectedly unlocked manager")
 	}
 	if !mgr.IsLocked() {
@@ -373,7 +374,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatalf("unexpected UnlockPlan: %+v", plan)
 	}
 
-	if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: passphrase}); err != nil {
+	if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(passphrase)}); err != nil {
 		t.Fatalf("Unlock with correct passphrase failed: %v", err)
 	}
 	if mgr.IsLocked() {
@@ -602,7 +603,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
 	cfg.Secrets["example-api"] = secretpolicy.SecretConfig{
-		Value:        "example-api-secret",
+		Value:        secret.New("example-api-secret"),
 		Destinations: []string{"https://api.example.com"},
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
@@ -793,12 +794,12 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	// With ssh.ca_key configured and ACL granting auto-approval for box1:agent,
 	// IssueSSHCertificate issues a valid session-bound cert.
 	cfg := testConfig()
-	cfg.SSH.CAKey = caPEM
+	cfg.SSH.CAKey = secret.New(caPEM)
 	cfg.Boxes["box1"] = sshpolicy.BoxConfig{
 		Host:    "box1.example.internal:22",
 		HostKey: "ssh-ed25519 AAAA",
 		Accounts: map[string]sshpolicy.BoxAccountConfig{
-			"agent": {Key: "box-key"},
+			"agent": {Key: secret.New("box-key")},
 		},
 	}
 	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}

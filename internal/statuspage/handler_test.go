@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
@@ -218,7 +219,7 @@ func testStatusConfig() *config.Config {
 		IDP: config.IDPConfig{
 			Issuer:       "https://idp.example.com",
 			ClientID:     "gateway-gw1",
-			ClientSecret: "do-not-leak-client-secret",
+			ClientSecret: secret.New("do-not-leak-client-secret"),
 		},
 		CredentialGroups: map[string][]string{
 			"all-github": {"github:* *"},
@@ -236,11 +237,11 @@ func testStatusConfig() *config.Config {
 			Access: config.Duration(12 * time.Hour),
 		},
 		GitHub: githubpolicy.GitHubConfig{
-			Token: "do-not-leak-github-token",
+			Token: secret.New("do-not-leak-github-token"),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"openai": {
-				Value:        "do-not-leak-openai-key",
+				Value:        secret.New("do-not-leak-openai-key"),
 				Destinations: []string{"https://api.openai.com"},
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
@@ -249,7 +250,7 @@ func testStatusConfig() *config.Config {
 			"box1": {
 				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: "do-not-leak-box-key"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New("do-not-leak-box-key")}},
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -402,9 +403,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
 	}
-	for _, secret := range []string{cfg.IDP.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value} {
-		if strings.Contains(sessHTML, secret) {
-			t.Errorf("secret %q leaked into sessions page", secret)
+	for _, s := range []string{cfg.IDP.ClientSecret.Reveal(), cfg.GitHub.Token.Reveal(), cfg.Secrets["openai"].Value.Reveal()} {
+		if strings.Contains(sessHTML, s) {
+			t.Errorf("secret %q leaked into sessions page", s)
 		}
 	}
 	csrf := extractCSRF(t, sessHTML)
@@ -473,8 +474,8 @@ func (m *mockLockableService) Unlock(_ context.Context, in config.UnlockInput) e
 	if !m.locked {
 		return credservice.ErrAlreadyUnlocked
 	}
-	if (in.HasPassphrase && ((m.allowEmptyPass && in.Passphrase == "") || (m.pass != "" && in.Passphrase == m.pass))) ||
-		(m.ageKey != "" && in.AgeSecretKey == m.ageKey) {
+	if (in.HasPassphrase && ((m.allowEmptyPass && in.Passphrase.IsEmpty()) || (m.pass != "" && in.Passphrase.Reveal() == m.pass))) ||
+		(m.ageKey != "" && in.AgeSecretKey.Reveal() == m.ageKey) {
 		m.locked = false
 		return nil
 	}
@@ -994,7 +995,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	if resp.StatusCode != http.StatusSeeOther || mockSvc.IsLocked() {
 		t.Fatalf("empty passphrase unlock failed: status=%d locked=%v", resp.StatusCode, mockSvc.IsLocked())
 	}
-	if !mockSvc.lastUnlockInput.HasPassphrase || mockSvc.lastUnlockInput.Passphrase != "" {
+	if !mockSvc.lastUnlockInput.HasPassphrase || !mockSvc.lastUnlockInput.Passphrase.IsEmpty() {
 		t.Fatalf("unexpected unlock input: %+v", mockSvc.lastUnlockInput)
 	}
 
@@ -1720,7 +1721,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	noRefresh := false
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
 		"openai": {
-			Value:        "sk-test",
+			Value:        secret.New("sk-test"),
 			Destinations: []string{"https://api.openai.com"},
 			Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		},
@@ -2594,7 +2595,7 @@ func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {
 	auth.lastNonce = "nonce"
 	auth.lastChallenge = base64.RawURLEncoding.EncodeToString(verifierSum[:])
 	tx, err := h.sealLoginCookie(loginCookiePayload{
-		State: "state-cap", CodeVerifier: "verifier", Nonce: "nonce",
+		State: "state-cap", CodeVerifier: secret.New("verifier"), Nonce: "nonce",
 		RedirectURI: "https://ui.example.com/login/callback", NextPath: "/",
 		ExpiresUnix: now.Add(5 * time.Minute).Unix(),
 	})

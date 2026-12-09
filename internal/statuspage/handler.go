@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -71,12 +72,12 @@ type uiSession struct {
 }
 
 type loginCookiePayload struct {
-	State        string `json:"s"`
-	CodeVerifier string `json:"v"`
-	Nonce        string `json:"n"`
-	RedirectURI  string `json:"r"`
-	NextPath     string `json:"p"`
-	ExpiresUnix  int64  `json:"e"`
+	State        string        `json:"s"`
+	CodeVerifier secret.String `json:"v"`
+	Nonce        string        `json:"n"`
+	RedirectURI  string        `json:"r"`
+	NextPath     string        `json:"p"`
+	ExpiresUnix  int64         `json:"e"`
 }
 
 // HandlerOption configures optional Handler behavior.
@@ -838,7 +839,21 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 }
 
 func (h *Handler) sealLoginCookie(p loginCookiePayload) (string, error) {
-	raw, err := json.Marshal(p)
+	raw, err := json.Marshal(struct {
+		State        string `json:"s"`
+		CodeVerifier string `json:"v"`
+		Nonce        string `json:"n"`
+		RedirectURI  string `json:"r"`
+		NextPath     string `json:"p"`
+		ExpiresUnix  int64  `json:"e"`
+	}{
+		State:        p.State,
+		CodeVerifier: p.CodeVerifier.Reveal(),
+		Nonce:        p.Nonce,
+		RedirectURI:  p.RedirectURI,
+		NextPath:     p.NextPath,
+		ExpiresUnix:  p.ExpiresUnix,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -916,7 +931,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 	// out sign-in, and the callback is cryptographically bound to this browser.
 	sealed, err := h.sealLoginCookie(loginCookiePayload{
 		State:        state,
-		CodeVerifier: verifier,
+		CodeVerifier: secret.New(verifier),
 		Nonce:        nonce,
 		RedirectURI:  redirectURI,
 		NextPath:     nextPath,
@@ -1027,7 +1042,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.RedirectURI, pl.CodeVerifier, pl.Nonce)
+	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.RedirectURI, pl.CodeVerifier.Reveal(), pl.Nonce)
 	if err != nil {
 		if h.log != nil {
 			h.log.Warn("ui_login_failed", "code", "exchange_failed")
@@ -1122,8 +1137,8 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 	hasPass := r.PostForm.Has("passphrase") && (pass != "" || strings.TrimSpace(ageKey) == "")
 	in := config.UnlockInput{
 		HasPassphrase: hasPass,
-		Passphrase:    pass,
-		AgeSecretKey:  ageKey,
+		Passphrase:    secret.New(pass),
+		AgeSecretKey:  secret.New(ageKey),
 	}
 	if err := h.svc.Unlock(r.Context(), in); err != nil {
 		if errors.Is(err, credservice.ErrAlreadyUnlocked) {

@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -199,11 +200,11 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    rawSSHLn.Addr().String(),
-			HostKey: gwHostPEM,
-			CAKey:   gwCAPEM,
+			HostKey: secret.New(gwHostPEM),
+			CAKey:   secret.New(gwCAPEM),
 		},
 		Signing: sshpolicy.SigningConfig{
-			Key: signKeyPEM,
+			Key: secret.New(signKeyPEM),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
@@ -374,7 +375,7 @@ func (sg *signTestGateway) rotateSigningKey(t *testing.T) string {
 	t.Helper()
 	_, newPEM, newPub := sshTestKeyPair(t)
 	sg.restartWithConfig(t, func(cfg *config.Config) {
-		cfg.Signing = sshpolicy.SigningConfig{Key: newPEM}
+		cfg.Signing = sshpolicy.SigningConfig{Key: secret.New(newPEM)}
 	})
 	sg.mgrMu.Lock()
 	sg.signPub = newPub

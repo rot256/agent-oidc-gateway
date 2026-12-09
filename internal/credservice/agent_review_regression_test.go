@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -175,7 +176,7 @@ func TestAgentHeldHetznerScopeAtCapacity(t *testing.T) {
 	for _, family := range []string{"hcloud", "hetzner:storage"} {
 		t.Run(family, func(t *testing.T) {
 			cfg := concConfig(t)
-			cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}}}
+			cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}}}
 			cfg.CredentialGroups["hetzner-auto"] = []string{family + ":write staging*", family + ":dangerous staging*"}
 			cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
 			m := newConcManager(t, cfg)
@@ -366,7 +367,7 @@ func TestAgentRejectsDisjointHetznerPairs(t *testing.T) {
 	for _, family := range []string{"hcloud", "hetzner:storage"} {
 		t.Run(family, func(t *testing.T) {
 			cfg := concConfig(t)
-			cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: "test-key", ScopeLabelKeys: []string{"team", "env"}}}
+			cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"team", "env"}}}
 			cfg.CredentialGroups["hetzner-auto"] = []string{family + ":write staging*", family + ":dangerous staging*"}
 			cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
 			m := newConcManager(t, cfg)
@@ -412,7 +413,7 @@ func TestAgentApproveRechecksCloudflareResource(t *testing.T) {
 	cfg.CredentialGroups["dns"] = []string{"cloudflare:dns example.com"}
 	cfg.Access["dns"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
 	cfg.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
 		Scopes: map[string]cloudflare.Scope{"dns": {PermissionGroups: []string{cffake.DNSWriteID}}},
 	}
 	m := newConcManager(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))

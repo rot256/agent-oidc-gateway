@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -88,7 +89,7 @@ type key struct {
 
 type token struct {
 	id         string
-	value      string
+	value      secret.String
 	client     string
 	expiresOn  time.Time
 	req        tokenRequest
@@ -515,7 +516,7 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 			if !live {
 				return "", ErrGrantEnded
 			}
-			return cur.value, nil
+			return cur.value.Reveal(), nil
 		}
 		// Fall through: replace the token with a fresh one.
 	}
@@ -539,7 +540,7 @@ func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (
 		m.wg.Add(1)
 		go m.renewCached(grantCtx, k, t, need)
 	}
-	return t.value, true
+	return t.value.Reveal(), true
 }
 
 func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end time.Time) {
@@ -599,7 +600,7 @@ func (m *Manager) rejected(k key, value string, status int) {
 	now := m.now()
 	m.mu.Lock()
 	t := m.tokens[k]
-	if t == nil || t.value != value || t.released || now.Sub(t.lastVerify) < verifyInterval {
+	if t == nil || t.value.Reveal() != value || t.released || now.Sub(t.lastVerify) < verifyInterval {
 		m.mu.Unlock()
 		return
 	}
@@ -612,7 +613,7 @@ func (m *Manager) rejected(k key, value string, status int) {
 		defer m.wg.Done()
 		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
 		defer cancel()
-		info, err := m.api.verifyToken(ctx, t.value)
+		info, err := m.api.verifyToken(ctx, t.value.Reveal())
 		var apiErr *APIError
 		switch {
 		case err == nil && info.ID == t.id && info.Status == "active":
@@ -730,7 +731,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 		case <-m.stopping: // Close releases every live token itself.
 		}
 	}()
-	return info.Value, nil
+	return info.Value.Reveal(), nil
 }
 
 // sameCondition reports whether Cloudflare echoed exactly the requested IP

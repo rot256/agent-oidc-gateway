@@ -26,6 +26,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -313,7 +314,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 				GrantID:     "gr-1",
 				SecretName:  "header-api",
 				Destination: origin,
-				SecretValue: realSecret,
+				SecretValue: secret.New(realSecret),
 				Inject:      secretpolicy.InjectConfig{Header: "x-api-key: {}"},
 				UpstreamCA:  caPEM,
 			},
@@ -458,7 +459,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 				GrantID:     "gr-2",
 				SecretName:  "public-api",
 				Destination: rebindOrigin,
-				SecretValue: "sk-should-not-connect",
+				SecretValue: secret.New("sk-should-not-connect"),
 				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				UpstreamCA:  "", // no CA => must be public IP
 			},
@@ -529,7 +530,7 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 			auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
 				tok: {
 					Destination: origin,
-					SecretValue: "example-credential",
+					SecretValue: secret.New("example-credential"),
 					Inject:      secretpolicy.InjectConfig{Header: "X-Api-Key: {}"},
 					UpstreamCA:  caPEM,
 				},
@@ -787,7 +788,7 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 					GrantID:     grantID,
 					SecretName:  secretName,
 					Destination: origin,
-					SecretValue: "real-secret-value-12345",
+					SecretValue: secret.New("real-secret-value-12345"),
 					Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 					UpstreamCA:  caPEM,
 					Done:        doneCh,

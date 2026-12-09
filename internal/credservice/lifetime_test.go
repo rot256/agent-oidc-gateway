@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -226,7 +227,7 @@ func TestTimingUseRacesExpiryCallback(t *testing.T) {
 func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
-		cfg.SSH.CAKey = concEd25519PEM(t)
+		cfg.SSH.CAKey = secret.New(concEd25519PEM(t))
 		user, err := ssh.ParsePrivateKey([]byte(concEd25519PEM(t)))
 		if err != nil {
 			t.Fatal(err)

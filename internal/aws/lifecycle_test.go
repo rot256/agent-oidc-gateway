@@ -13,6 +13,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 type awsTestEnv struct {
@@ -66,7 +67,7 @@ func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, target strin
 			action, key, clock().Add(time.Duration(d)*time.Second).Format(time.RFC3339), e.scope.Load())
 	}))
 	t.Cleanup(fake.Close)
-	cfg := aws.Config{Region: "us-east-1", STSEndpointURL: fake.URL, AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: templates}
+	cfg := aws.Config{Region: "us-east-1", STSEndpointURL: fake.URL, AccessKeyID: "gw-key", SecretAccessKey: secret.New("gw-secret"), Templates: templates}
 	e.lease = aws.NewLease(aws.Target{Template: target}, "")
 	e.vendor = aws.NewVendor(cfg, auditlog.New(e.audit, 100), clock)
 	return e

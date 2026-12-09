@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -45,7 +46,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 			GrantID:     "g1",
 			SecretName:  "hdr-sec",
 			Destination: origin,
-			SecretValue: reviewSecret,
+			SecretValue: secret.New(reviewSecret),
 			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
@@ -175,7 +176,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			GrantID:     "g1",
 			SecretName:  "redact-sec",
 			Destination: origin,
-			SecretValue: sec,
+			SecretValue: secret.New(sec),
 			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
@@ -359,13 +360,13 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"stream-api": {
-				Value:          reviewSecret,
+				Value:          secret.New(reviewSecret),
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
 				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 			"short-stream-api": {
-				Value:          reviewSecret,
+				Value:          secret.New(reviewSecret),
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
 				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
@@ -529,7 +530,7 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"upload-api": {
-				Value:          reviewSecret,
+				Value:          secret.New(reviewSecret),
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
 				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},

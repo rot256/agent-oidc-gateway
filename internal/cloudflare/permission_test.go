@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestParseTarget(t *testing.T) {
@@ -85,7 +86,7 @@ func TestConfigValidate(t *testing.T) {
 	valid := func() *cloudflare.Config {
 		return &cloudflare.Config{
 			AccountID: testAccountID,
-			APIToken:  "x",
+			APIToken:  secret.New("x"),
 			EgressIPs: []string{"192.0.2.10", "2001:db8::/48"},
 			Scopes:    map[string]cloudflare.Scope{"dns-edit": {PermissionGroups: []string{"DNS Write"}}},
 		}
@@ -99,7 +100,7 @@ func TestConfigValidate(t *testing.T) {
 	}
 	for name, mut := range map[string]func(*cloudflare.Config){
 		"no account":   func(c *cloudflare.Config) { c.AccountID = "" },
-		"no token":     func(c *cloudflare.Config) { c.APIToken = " " },
+		"no token":     func(c *cloudflare.Config) { c.APIToken = secret.New(" ") },
 		"no egress":    func(c *cloudflare.Config) { c.EgressIPs = nil },
 		"bad egress":   func(c *cloudflare.Config) { c.EgressIPs = []string{"gateway.example.com"} },
 		"no scopes":    func(c *cloudflare.Config) { c.Scopes = nil },

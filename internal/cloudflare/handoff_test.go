@@ -39,14 +39,22 @@ func handoffResponse(t *testing.T, result any) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
 }
 
-func handoffCreated(t *testing.T, r *http.Request, id string) tokenInfo {
+type handoffTokenInfo struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Value     string          `json:"value,omitempty"`
+	Status    string          `json:"status"`
+	Condition *tokenCondition `json:"condition,omitempty"`
+}
+
+func handoffCreated(t *testing.T, r *http.Request, id string) handoffTokenInfo {
 	t.Helper()
 	defer r.Body.Close()
 	var req tokenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		t.Fatal(err)
 	}
-	return tokenInfo{ID: id, Name: req.Name, Value: "value-" + id, Status: "active", Condition: req.Condition}
+	return handoffTokenInfo{ID: id, Name: req.Name, Value: "value-" + id, Status: "active", Condition: req.Condition}
 }
 
 func handoffMint(m *Manager, ctx context.Context, grant string) <-chan error {
@@ -121,7 +129,7 @@ func TestConcurrencyOldCloudflareSweepFencesReplacementMint(t *testing.T) {
 func TestConcurrencyOldCloudflareMintFencesReplacementSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		grant := "gr_" + strings.Repeat("a", 64)
-		createdOld, createdNew := make(chan tokenInfo, 1), make(chan tokenInfo, 1)
+		createdOld, createdNew := make(chan handoffTokenInfo, 1), make(chan handoffTokenInfo, 1)
 		finishCreate := make(chan struct{})
 		oldDeleted, swept, orphanDeleted := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 		old := newHandoffManager(t, func(r *http.Request) (*http.Response, error) {
@@ -154,7 +162,7 @@ func TestConcurrencyOldCloudflareMintFencesReplacementSweep(t *testing.T) {
 				if len(oldDeleted) == 0 {
 					t.Error("replacement listed tokens before the old mint and cleanup finished")
 				}
-				return handoffResponse(t, []tokenInfo{<-createdNew, {ID: "restart-orphan", Name: oldInfo.Name}})
+				return handoffResponse(t, []handoffTokenInfo{<-createdNew, {ID: "restart-orphan", Name: oldInfo.Name}})
 			case http.MethodDelete:
 				if strings.HasSuffix(r.URL.Path, "/restart-orphan") {
 					orphanDeleted <- struct{}{}

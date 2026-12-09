@@ -43,6 +43,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	ghsvc "github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
@@ -1858,7 +1859,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:viewer-only"}}
 	cfg.Access["boxes"] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:boxes-only"}}
 	cfg.AWS = aws.Config{
-		Region: "us-east-1", STSEndpointURL: stsSrv.URL, AccessKeyID: "fixture-key", SecretAccessKey: "fixture-secret",
+		Region: "us-east-1", STSEndpointURL: stsSrv.URL, AccessKeyID: "fixture-key", SecretAccessKey: secret.New("fixture-secret"),
 		Templates: map[string]aws.Template{
 			awsTmpl: {
 				RoleARN:           awsRoleARN,
@@ -2138,12 +2139,12 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 	}
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
 		"api": {
-			Value:        "super-secret-upstream-token",
+			Value:        secret.New("super-secret-upstream-token"),
 			Destinations: []string{"https://api.example.internal"},
 			Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		},
 		"raw-env": {
-			Value: "raw-secret-payload-not-for-log",
+			Value: secret.New("raw-secret-payload-not-for-log"),
 			Raw:   true,
 		},
 	}
@@ -2393,14 +2394,14 @@ func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
 	cfg := enrolled.Config(t, testStatusConfig(), time.Now())
 	cfg.SSH = sshpolicy.SSHConfig{
 		Addr:    "127.0.0.1:0",
-		HostKey: gwHostPrivPEM,
-		CAKey:   gwCAPrivPEM,
+		HostKey: secret.New(gwHostPrivPEM),
+		CAKey:   secret.New(gwCAPrivPEM),
 	}
 	cfg.Boxes = map[string]sshpolicy.BoxConfig{
 		"box1": {
 			Host:     "127.0.0.1:1",
 			HostKey:  boxHostPubAuth,
-			Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: boxAcctPrivPEM}},
+			Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: secret.New(boxAcctPrivPEM)}},
 		},
 	}
 	cfg.Access["boxes"] = &config.AccessEntry{None: true}

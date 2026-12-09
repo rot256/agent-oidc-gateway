@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
@@ -97,8 +98,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		Instance: "gw1",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
-			HostKey: gwHostPrivPEM,
-			CAKey:   gwCAPrivPEM,
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
 		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
@@ -127,7 +128,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			Access: config.Duration(12 * time.Hour),
 		},
 		Signing: sshpolicy.SigningConfig{
-			Key: ownerSignPrivPEM,
+			Key: secret.New(ownerSignPrivPEM),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{Name: "Alice Example", Email: "alice@example.com"},
@@ -538,8 +539,8 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 		Instance: "gw1",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
-			HostKey: gwHostPrivPEM,
-			CAKey:   gwCAPrivPEM,
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
 		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",

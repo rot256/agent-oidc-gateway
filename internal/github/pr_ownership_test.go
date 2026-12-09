@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -38,7 +39,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(12 * time.Hour),
 		},
-		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
+		GitHub:   githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt: time.Now().UTC(),
 	}
 	enrolledCfg := enrolled.Config(t, cfg, time.Now())
@@ -267,7 +268,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(12 * time.Hour)},
-		GitHub:    githubpolicy.GitHubConfig{Token: liveGitHubToken},
+		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt:  time.Now().UTC(),
 	}
 	enrolledCfg := enrolled.Config(t, cfg, time.Now())
@@ -383,7 +384,7 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(12 * time.Hour)},
-		GitHub:    githubpolicy.GitHubConfig{Token: liveGitHubToken},
+		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt:  time.Now().UTC(),
 	}
 	enrolledCfg := enrolled.Config(t, cfg, time.Now())
@@ -511,7 +512,7 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(12 * time.Hour)},
-		GitHub:    githubpolicy.GitHubConfig{Token: liveGitHubToken},
+		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt:  time.Now().UTC(),
 	}
 	enrolledCfg := enrolled.Config(t, cfg, time.Now())

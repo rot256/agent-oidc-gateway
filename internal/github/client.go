@@ -224,7 +224,7 @@ func (s *Service) githubConfig() (*githubpolicy.GitHubConfig, string, error) {
 	if cfg == nil {
 		return nil, "", credservice.ErrLocked
 	}
-	token := strings.TrimSpace(cfg.GitHub.Token)
+	token := strings.TrimSpace(cfg.GitHub.Token.Reveal())
 	if token == "" {
 		return nil, "", ErrNotConfigured
 	}
@@ -431,7 +431,7 @@ func (s *Service) doAPI(
 	if err != nil {
 		return 0, fmt.Errorf("%w: build request", ErrUpstream)
 	}
-	token := strings.TrimSpace(ghCfg.Token)
+	token := strings.TrimSpace(ghCfg.Token.Reveal())
 	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", mediaType)
@@ -594,7 +594,7 @@ func (s *Service) fetchLogBytes(
 		return nil, fmt.Errorf("%w: build request", ErrUpstream)
 	}
 	// Never log request headers or credentials injected here.
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token))
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token.Reveal()))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("User-Agent", userAgent)

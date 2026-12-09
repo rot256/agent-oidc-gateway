@@ -7,6 +7,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
@@ -14,10 +15,10 @@ const DefaultGitHubAPIBaseURL = "https://api.github.com"
 
 // GitHubConfig holds GitHub credentials and per-repo policy (§6).
 type GitHubConfig struct {
-	Token           string                `yaml:"token"`
+	Token           secret.String         `yaml:"token"`
 	APIBaseURL      string                `yaml:"api_base_url,omitempty"`
 	SSHUpstreamAddr string                `yaml:"ssh_upstream_addr,omitempty"`
-	SSHKey          string                `yaml:"ssh_key"`
+	SSHKey          secret.String         `yaml:"ssh_key"`
 	HostKeys        []string              `yaml:"host_keys"`
 	Identity        GitIdentity           `yaml:"identity"`
 	Repos           map[string]RepoPolicy `yaml:"repos"`
@@ -63,7 +64,7 @@ func ValidateCommitIdentity(id GitIdentity) error {
 // map in place with lowercased, trimmed owner/name keys. Errors carry the
 // "config: github..." text config.Validate reports.
 func ValidateGitHub(g *GitHubConfig) error {
-	if strings.TrimSpace(g.Token) == "" {
+	if strings.TrimSpace(g.Token.Reveal()) == "" {
 		return cfgval.Required("github.token")
 	}
 	if strings.TrimSpace(g.APIBaseURL) != "" {
@@ -77,7 +78,7 @@ func ValidateGitHub(g *GitHubConfig) error {
 			return err
 		}
 	}
-	if strings.TrimSpace(g.SSHKey) == "" {
+	if strings.TrimSpace(g.SSHKey.Reveal()) == "" {
 		return cfgval.Required("github.ssh_key")
 	}
 	if strings.TrimSpace(g.Identity.Name) == "" {
@@ -113,7 +114,7 @@ func CredentialSummaries(g GitHubConfig, loadedAt time.Time) []cfgval.Credential
 			Name:        "github_ssh_key",
 			Type:        "ssh-private-key",
 			LoadedAt:    loadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(g.SSHKey),
+			Fingerprint: cfgval.SSHKeyFingerprint(g.SSHKey.Reveal()),
 		},
 	}
 }

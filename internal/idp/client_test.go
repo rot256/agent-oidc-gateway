@@ -22,6 +22,7 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 type fakeOIDC struct {
@@ -348,7 +349,7 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 	c, err := NewClient(Config{
 		Issuer:              f.srv.URL,
 		ClientID:            "gw-ui",
-		ClientSecret:        "opt-secret",
+		ClientSecret:        secret.New("opt-secret"),
 		GroupsClaim:         "roles",
 		GroupsScope:         "roles",
 		UsernameClaim:       "preferred_username",

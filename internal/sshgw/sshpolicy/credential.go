@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const maxSSHPublicKeyBytes = 16 << 10
@@ -40,7 +42,7 @@ type BoxCredentials struct {
 	Account    string
 	Addr       string
 	HostKey    string
-	PrivateKey string
+	PrivateKey secret.String
 }
 
 // ParseCASigner parses the session CA private key (any key type). It

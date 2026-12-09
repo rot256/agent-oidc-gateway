@@ -87,7 +87,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if cfg.Instance != "main" {
 		t.Errorf("instance = %q, want main", cfg.Instance)
 	}
-	if cfg.SSH.Addr == "" || cfg.SSH.HostKey == "" || cfg.SSH.CAKey == "" {
+	if cfg.SSH.Addr == "" || cfg.SSH.HostKey.IsEmpty() || cfg.SSH.CAKey.IsEmpty() {
 		t.Errorf("expected ssh section to be populated")
 	}
 	if cfg.Agent.HTTPSOrigin == "" || cfg.Agent.SSHHost == "" || cfg.Agent.KnownHostsPath == "" {
@@ -99,7 +99,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if len(cfg.Unlock) == 0 {
 		t.Errorf("expected unlock principals to be populated")
 	}
-	if cfg.Signing.Key == "" {
+	if cfg.Signing.Key.IsEmpty() {
 		t.Errorf("expected signing.key to be populated")
 	}
 	if len(cfg.Boxes) == 0 {
@@ -310,10 +310,10 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if bs.Instance != "main" {
 		t.Errorf("bootstrap instance = %q, want main", bs.Instance)
 	}
-	if bs.ListenAddr == "" || bs.ListenCert == "" || bs.ListenKey == "" {
+	if bs.ListenAddr == "" || bs.ListenCert == "" || bs.ListenKey.IsEmpty() {
 		t.Errorf("bootstrap listen fields incomplete: %+v", bs)
 	}
-	if bs.Addr == "" || bs.Cert == "" || bs.Key == "" || bs.BaseURL == "" || bs.UIClientID == "" {
+	if bs.Addr == "" || bs.Cert == "" || bs.Key.IsEmpty() || bs.BaseURL == "" || bs.UIClientID == "" {
 		t.Errorf("bootstrap status_page fields incomplete: %+v", bs)
 	}
 	if bs.Issuer == "" || bs.GroupsClaim == "" || bs.GroupsScope == "" || bs.UsernameClaim == "" || !bs.UsernameClaimUnique {
@@ -375,7 +375,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if got := agentpki.SPKIDigest(bootstrapCA.RawSubjectPublicKeyInfo); got != cfg.AgentIdentity.SPKIDigest() {
 		t.Errorf("bootstrap CA SPKI = %q, want decrypted %q", got, cfg.AgentIdentity.SPKIDigest())
 	}
-	if got := cfg.Secrets["idp"].Value; got != "sk-REPLACE_ME_EXAMPLE_API_KEY" {
+	if got := cfg.Secrets["idp"].Value.Reveal(); got != "sk-REPLACE_ME_EXAMPLE_API_KEY" {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 

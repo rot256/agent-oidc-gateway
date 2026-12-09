@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -84,12 +85,12 @@ func concUserPubKey(t *testing.T) string {
 func concConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := testConfig()
-	cfg.SSH.CAKey = concEd25519PEM(t)
-	cfg.Signing.Key = concEd25519PEM(t)
+	cfg.SSH.CAKey = secret.New(concEd25519PEM(t))
+	cfg.Signing.Key = secret.New(concEd25519PEM(t))
 	cfg.GitHub.Identity.Name = "Example Owner"
 	cfg.GitHub.Identity.Email = "owner@example.com"
 	cfg.Secrets[concSecret] = secretpolicy.SecretConfig{
-		Value:        "test-secret-value",
+		Value:        secret.New("test-secret-value"),
 		Destinations: []string{concSecretDest},
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}

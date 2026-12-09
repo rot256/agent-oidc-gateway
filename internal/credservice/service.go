@@ -331,8 +331,8 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		terminalGrace = defaultTerminalRequestGrace
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
-	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
-	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
+	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey.Reveal())
+	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key.Reveal())
 	providerLog := audit.asyncLogger()
 	if repoResolver == nil {
 		repoResolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)

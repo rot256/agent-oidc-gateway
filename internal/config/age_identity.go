@@ -71,10 +71,10 @@ func (encryptedAgeIdentityProvider) Name() string           { return ageIdentity
 func (encryptedAgeIdentityProvider) NeedsInteractive() bool { return true }
 
 func (p encryptedAgeIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error) {
-	if !in.HasPassphrase && in.Passphrase == "" {
+	if !in.HasPassphrase && in.Passphrase.IsEmpty() {
 		return nil, ErrPassphraseRequired
 	}
-	id, err := age.NewScryptIdentity(in.Passphrase)
+	id, err := age.NewScryptIdentity(in.Passphrase.Reveal())
 	if err != nil {
 		return nil, err
 	}

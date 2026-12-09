@@ -218,7 +218,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		} else {
-			value := c.cfg.Secrets[pairs[i].Target.Secret].Value
+			value := c.cfg.Secrets[pairs[i].Target.Secret].Value.Reveal()
 			if len(value) > secretpolicy.MaxRawValueBytes || len(value) > int(*item.MaxValueBytes) ||
 				len(value) > int(*in.AvailableValueBytes)-sum {
 				return rawSizeFailure()

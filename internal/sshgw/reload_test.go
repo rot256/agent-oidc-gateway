@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -74,7 +75,7 @@ func testBoxEndpoint(t *testing.T) *sshpolicy.BoxCredentials {
 		}
 	}()
 	return &sshpolicy.BoxCredentials{Addr: listener.Addr().String(), Account: "agent",
-		HostKey: string(ssh.MarshalAuthorizedKey(host.PublicKey())), PrivateKey: string(pem.EncodeToMemory(key))}
+		HostKey: string(ssh.MarshalAuthorizedKey(host.PublicKey())), PrivateKey: secret.New(string(pem.EncodeToMemory(key)))}
 }
 
 func TestBoxConnectionRedialsWithReloadedCredentials(t *testing.T) {

@@ -27,6 +27,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -570,7 +571,7 @@ func TestAgentCloudflareMissingZoneRejectsBatchWithoutMinting(t *testing.T) {
 	cfg.CredentialGroups["dns-auto"] = []string{"cloudflare:dns *"}
 	cfg.Access["dns-auto"] = &config.AccessEntry{None: true}
 	cfg.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
 		Scopes: map[string]cloudflare.Scope{"dns": {PermissionGroups: []string{cffake.DNSWriteID}}},
 	}
 	m := newConcManager(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
@@ -595,7 +596,7 @@ func TestAgentCloudflareMissingZoneRejectsBatchWithoutMinting(t *testing.T) {
 
 func TestAgentHetznerScopeUsesFullBatch(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}}}
+	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}}}
 	cfg.CredentialGroups["hetzner-auto"] = []string{"hcloud:write staging*", "hcloud:dangerous staging*"}
 	cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
 	m := newConcManager(t, cfg)
@@ -782,7 +783,7 @@ func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testin
 		t.Fatalf("GET locked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
-	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != "not_found" {

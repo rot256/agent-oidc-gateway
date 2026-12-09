@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 const (
@@ -78,7 +80,7 @@ func TestUnionReportsSTSPackedPolicyLimitAfterCachedExpiry(t *testing.T) {
 	}))
 	defer sts.Close()
 	cfg, members := unionFixture()
-	cfg.Region, cfg.STSEndpointURL, cfg.AccessKeyID, cfg.SecretAccessKey = "us-east-1", sts.URL, "test-issuer", "test-secret"
+	cfg.Region, cfg.STSEndpointURL, cfg.AccessKeyID, cfg.SecretAccessKey = "us-east-1", sts.URL, "test-issuer", secret.New("test-secret")
 	now := time.Now().UTC().Truncate(time.Second)
 	vendor := NewVendor(cfg, nil, func() time.Time { return now })
 	lease, err := vendor.NewUnionLease(members, unionTestIDs)

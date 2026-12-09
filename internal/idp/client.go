@@ -22,6 +22,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -66,11 +67,11 @@ type User struct {
 type Config struct {
 	Issuer              string
 	ClientID            string
-	ClientSecret        string // optional; public PKCE client when empty
-	GroupsClaim         string // optional; defaults to "groups"
-	GroupsScope         string // optional; defaults to "groups" when supported
-	UsernameClaim       string // optional; defaults to "sub"
-	UsernameClaimUnique bool   // required true when UsernameClaim is not "sub"
+	ClientSecret        secret.String // optional; public PKCE client when empty
+	GroupsClaim         string        // optional; defaults to "groups"
+	GroupsScope         string        // optional; defaults to "groups" when supported
+	UsernameClaim       string        // optional; defaults to "sub"
+	UsernameClaimUnique bool          // required true when UsernameClaim is not "sub"
 	HTTPClient          *http.Client
 	Now                 func() time.Time
 }
@@ -80,7 +81,7 @@ type Config struct {
 type Client struct {
 	disc          *discoverer
 	clientID      string
-	clientSecret  string
+	clientSecret  secret.String
 	groupsClaim   string
 	groupsScope   string
 	usernameClaim string
@@ -171,7 +172,7 @@ func (c *Client) LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonc
 }
 
 type tokenResponse struct {
-	IDToken string `json:"id_token"`
+	IDToken secret.String `json:"id_token"`
 }
 
 // ExchangeAndVerifyUser exchanges the login callback authorization code at the
@@ -198,7 +199,7 @@ func (c *Client) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, c
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {codeVerifier},
 	}
-	body, status, err := postForm(ctx, c.httpClient, meta.TokenEndpoint, c.clientID, c.clientSecret, form)
+	body, status, err := postForm(ctx, c.httpClient, meta.TokenEndpoint, c.clientID, c.clientSecret.Reveal(), form)
 	if err != nil {
 		return User{}, fmt.Errorf("login token exchange: %w", err)
 	}
@@ -210,10 +211,10 @@ func (c *Client) ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, c
 	if err := json.Unmarshal(body, &tok); err != nil {
 		return User{}, fmt.Errorf("%w: decode token response: %v", ErrIDTokenInvalid, err)
 	}
-	if tok.IDToken == "" {
+	if tok.IDToken.IsEmpty() {
 		return User{}, fmt.Errorf("%w: response missing id_token", ErrIDTokenInvalid)
 	}
-	return c.VerifyIDTokenUser(ctx, tok.IDToken, expectedNonce)
+	return c.VerifyIDTokenUser(ctx, tok.IDToken.Reveal(), expectedNonce)
 }
 
 type standardIDTokenClaims struct {

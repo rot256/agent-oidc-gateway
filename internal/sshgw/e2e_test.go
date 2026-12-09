@@ -26,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
@@ -268,8 +269,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		Instance: "gw1",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
-			HostKey: gwHostPrivPEM,
-			CAKey:   gwCAPrivPEM,
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
 		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
@@ -302,22 +303,22 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 				Host:    target.addr,
 				HostKey: target.hostKey,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: target.privateKey},
-					"other":     {Key: target.privateKey},
+					target.user: {Key: secret.New(target.privateKey)},
+					"other":     {Key: secret.New(target.privateKey)},
 				},
 			},
 			"box2": {
 				Host:    target.addr,
 				HostKey: target.hostKey,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: target.privateKey},
+					target.user: {Key: secret.New(target.privateKey)},
 				},
 			},
 			"box-wrongkey": {
 				Host:    target.addr,
 				HostKey: wrongBoxHostPub,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: target.privateKey},
+					target.user: {Key: secret.New(target.privateKey)},
 				},
 			},
 		},

@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func makeMapGetenv(m map[string]string) GetenvFunc {
@@ -287,7 +289,7 @@ func TestStripBootstrapEnv(t *testing.T) {
 		t.Fatalf("StripBootstrapEnv dropped unrelated vars: %v", out)
 	}
 	awsEnv := strings.Join((AWSWiring{configPath: "/cfg", home: "/home"}).Environ(in), "\n")
-	hcloudEnv := strings.Join((HCloudWiring{token: "gwh_test", cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).Environ(in), "\n")
+	hcloudEnv := strings.Join((HCloudWiring{token: secret.New("gwh_test"), cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).Environ(in), "\n")
 	for _, name := range scrubbedBootstrapEnv {
 		if strings.Contains(awsEnv, name+"=") || strings.Contains(hcloudEnv, name+"=") {
 			t.Fatalf("provider child environment retained %s", name)

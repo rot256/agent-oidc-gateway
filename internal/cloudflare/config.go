@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // Config is the `cloudflare:` section of the gateway config.
@@ -23,7 +24,7 @@ type Config struct {
 	AccountID string `yaml:"account_id"`
 	// APIToken is the minting token. It needs "Account API Tokens Write" and
 	// is effectively account admin.
-	APIToken string `yaml:"api_token"`
+	APIToken secret.String `yaml:"api_token"`
 	// EgressIPs lists the gateway's egress IPs or CIDR ranges. Every minted
 	// token is limited to them.
 	EgressIPs []string `yaml:"egress_ips"`
@@ -113,7 +114,7 @@ func (c *Config) Validate() error {
 	if !reHexID.MatchString(c.AccountID) {
 		return errors.New("cloudflare.account_id must be the 32-character hex account ID")
 	}
-	if strings.TrimSpace(c.APIToken) == "" {
+	if strings.TrimSpace(c.APIToken.Reveal()) == "" {
 		return errors.New("cloudflare.api_token is required")
 	}
 	if len(c.EgressIPs) == 0 {

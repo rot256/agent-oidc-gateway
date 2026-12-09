@@ -25,6 +25,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // ErrPassphraseRequired indicates that one or more configured identity providers
@@ -81,8 +82,8 @@ var sopsEnvMu sync.Mutex
 // from no passphrase submission at all.
 type UnlockInput struct {
 	HasPassphrase bool
-	Passphrase    string
-	AgeSecretKey  string
+	Passphrase    secret.String
+	AgeSecretKey  secret.String
 }
 
 // IdentityProvider supplies one or more parsed age.Identity values for SOPS
@@ -146,12 +147,12 @@ func (p PassphraseIdentityProvider) Name() string           { return "passphrase
 func (p PassphraseIdentityProvider) NeedsInteractive() bool { return true }
 
 func (p PassphraseIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error) {
-	if !in.HasPassphrase && in.Passphrase == "" {
+	if !in.HasPassphrase && in.Passphrase.IsEmpty() {
 		return nil, ErrPassphraseRequired
 	}
 	// Pass the bytes verbatim with no trimming or newline stripping; NewPassphrase
 	// retains raw directly so Wipe() clears this copy.
-	pass := sym.NewPassphrase([]byte(in.Passphrase))
+	pass := sym.NewPassphrase([]byte(in.Passphrase.Reveal()))
 	return []age.Identity{symWipeIdentity{
 		Identity: sym.NewIdentity(pass),
 		pass:     pass,
@@ -169,7 +170,7 @@ func (p UIKeyIdentityProvider) Name() string           { return "ui-age-key" }
 func (p UIKeyIdentityProvider) NeedsInteractive() bool { return true }
 
 func (p UIKeyIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error) {
-	key := strings.TrimSpace(in.AgeSecretKey)
+	key := strings.TrimSpace(in.AgeSecretKey.Reveal())
 	if key == "" {
 		return nil, ErrPassphraseRequired
 	}
@@ -219,11 +220,11 @@ type LoadOptions struct {
 
 func (o LoadOptions) effectiveUnlock() UnlockInput {
 	u := o.Unlock
-	if !u.HasPassphrase && u.Passphrase == "" && o.Passphrase != "" {
-		u.Passphrase = o.Passphrase
+	if !u.HasPassphrase && u.Passphrase.IsEmpty() && o.Passphrase != "" {
+		u.Passphrase = secret.New(o.Passphrase)
 		u.HasPassphrase = true
 	}
-	if u.Passphrase != "" {
+	if !u.Passphrase.IsEmpty() {
 		u.HasPassphrase = true
 	}
 	return u
@@ -444,7 +445,7 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Config, retained ReloadIdentities, err error) {
 
 	unlock := opts.effectiveUnlock()
-	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
+	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey.Reveal()) != ""
 	identities, _, err := loadNonInteractiveIdentities(opts)
 	if err != nil {
 		return nil, retained, cfgval.Check("SOPS decryption failed: a configured identity provider could not load its key", err)
@@ -560,11 +561,11 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
 			return nil, false, fmt.Errorf("%w: %w", ErrReloadValidation, err)
 		}
-		return nil, false, fmt.Errorf("%w: %v", ErrReloadValidation, cfgval.Diagnostic(err, "SOPS decrypted config failed validation"))
+		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "SOPS decrypted config failed validation").Error(), ErrReloadValidation)
 	}
 	cfg, err := ParseStrict(plaintext)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", ErrReloadValidation, cfgval.Diagnostic(err, "strict YAML decoding failed"))
+		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "strict YAML decoding failed").Error(), ErrReloadValidation)
 	}
 	return cfg, unattended, nil
 }
@@ -576,14 +577,14 @@ type BootstrapStatusPage struct {
 	Instance            string
 	ListenAddr          string
 	ListenCert          string
-	ListenKey           string
+	ListenKey           secret.String
 	Addr                string
 	Cert                string
-	Key                 string
+	Key                 secret.String
 	BaseURL             string
 	UIClientID          string
 	Issuer              string
-	ClientSecret        string
+	ClientSecret        secret.String
 	GroupsClaim         string
 	GroupsScope         string
 	UsernameClaim       string
@@ -749,10 +750,10 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		Instance:            instance,
 		ListenAddr:          listenAddr,
 		ListenCert:          listenCert,
-		ListenKey:           listenKey,
+		ListenKey:           secret.New(listenKey),
 		Addr:                addr,
 		Cert:                certPath,
-		Key:                 keyPath,
+		Key:                 secret.New(keyPath),
 		BaseURL:             baseURL,
 		UIClientID:          uiClientID,
 		Issuer:              issuer,

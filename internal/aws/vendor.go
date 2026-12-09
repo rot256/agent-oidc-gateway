@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/aws/smithy-go/logging"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -95,10 +97,26 @@ func warnOversizedUnlockedTemplates(cfg Config, log *auditlog.Logger) {
 
 // Credentials is the response to an authenticated AWS vend.
 type Credentials struct {
-	AccessKeyID     string `json:"AccessKeyId"`
-	SecretAccessKey string
-	Token           string
-	Expiration      time.Time
+	AccessKeyID     string        `json:"AccessKeyId"`
+	SecretAccessKey secret.String `json:"SecretAccessKey"`
+	Token           secret.String `json:"Token"`
+	Expiration      time.Time     `json:"Expiration"`
+}
+
+// MarshalWireJSON encodes Credentials with plaintext secret fields for the
+// authenticated mTLS response to gw. Standard json.Marshal redacts them.
+func (c Credentials) MarshalWireJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		AccessKeyID     string    `json:"AccessKeyId"`
+		SecretAccessKey string    `json:"SecretAccessKey"`
+		Token           string    `json:"Token"`
+		Expiration      time.Time `json:"Expiration"`
+	}{
+		AccessKeyID:     c.AccessKeyID,
+		SecretAccessKey: c.SecretAccessKey.Reveal(),
+		Token:           c.Token.Reveal(),
+		Expiration:      c.Expiration,
+	})
 }
 
 // Unavailable reports a sanitized issuance failure and any refresh backoff.
@@ -269,7 +287,7 @@ func (v *Vendor) stsClient(ctx context.Context) (*sts.Client, error) {
 		}
 		opts := sts.Options{
 			Region:      region,
-			Credentials: credentials.NewStaticCredentialsProvider(v.cfg.AccessKeyID, v.cfg.SecretAccessKey, ""),
+			Credentials: credentials.NewStaticCredentialsProvider(v.cfg.AccessKeyID, v.cfg.SecretAccessKey.Reveal(), ""),
 			HTTPClient:  httpClient,
 			Logger:      logging.Nop{},
 		}
@@ -416,8 +434,8 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 	}
 	return Credentials{
 		AccessKeyID:     sdk.ToString(child.Credentials.AccessKeyId),
-		SecretAccessKey: sdk.ToString(child.Credentials.SecretAccessKey),
-		Token:           sdk.ToString(child.Credentials.SessionToken),
+		SecretAccessKey: secret.New(sdk.ToString(child.Credentials.SecretAccessKey)),
+		Token:           secret.New(sdk.ToString(child.Credentials.SessionToken)),
 		Expiration:      expiration,
 	}, ""
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -146,13 +147,13 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: testStagingToken, Description: "Staging project", AgentLabelKeys: stagingAgentLabelKeys, ScopeLabelKeys: []string{"env"}},
-				"prod":    {Token: testProdToken, Description: "Production project"},
+				"staging": {Token: secret.New(testStagingToken), Description: "Staging project", AgentLabelKeys: stagingAgentLabelKeys, ScopeLabelKeys: []string{"env"}},
+				"prod":    {Token: secret.New(testProdToken), Description: "Production project"},
 			},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"other-api": {
-				Value:        "other-secret-value",
+				Value:        secret.New("other-secret-value"),
 				Destinations: []string{"https://api.example.com"},
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},

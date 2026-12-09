@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -118,7 +119,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		Instance:  "hcloud-oracle",
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour), DerivedTTL: &ttl},
 		Hetzner: hetznerpolicy.HetznerConfig{Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-			"fixture": {Token: testProjectSecret}, "other": {Token: "unused-project-token"},
+			"fixture": {Token: secret.New(testProjectSecret)}, "other": {Token: secret.New("unused-project-token")},
 		}},
 		CredentialGroups: map[string][]string{"hetzner": {"hcloud:read *", "hetzner:storage:read *"}},
 		Access: map[string]*config.AccessEntry{

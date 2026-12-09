@@ -26,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -698,7 +699,7 @@ func TestFailedInteractiveUnlockRetainsNamespaceWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	unlock := config.UnlockInput{Passphrase: fixture.passphrase}
+	unlock := config.UnlockInput{Passphrase: secret.New(fixture.passphrase)}
 	for range 2 {
 		if err := mgr.Unlock(t.Context(), unlock); !errors.Is(err, namestore.ErrCutoffDecrease) || !mgr.IsLocked() || !mgr.enrollment.IsLocked() {
 			t.Fatalf("interactive unlock under durable cutoff rejection: %v", err)
@@ -728,7 +729,7 @@ func TestNamespaceLockPrecedesCloudflareWorker(t *testing.T) {
 	defer upstream.Close()
 	rival := *cfg
 	rival.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
 		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
 	}
 	pemCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw})
@@ -1244,7 +1245,7 @@ func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
 	defer mgr.Close()
 	defer w.unblock()
 
-	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	mgr.audit.wait()
@@ -1438,7 +1439,7 @@ func TestUnlockAuditOrderedBeforeReloadAndShutdown(t *testing.T) {
 
 		unlockErrCh := make(chan error, 1)
 		go func() {
-			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase})
+			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)})
 		}()
 		select {
 		case <-entered:
@@ -1497,7 +1498,7 @@ func TestUnlockAuditOrderedBeforeReloadAndShutdown(t *testing.T) {
 
 		unlockErrCh := make(chan error, 1)
 		go func() {
-			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase})
+			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)})
 		}()
 		select {
 		case <-entered:
@@ -1781,7 +1782,7 @@ func TestReloadProviderWarningDoesNotBlockCloseOnStalledSink(t *testing.T) {
 	mgr.audit.closeTimeout = 120 * time.Millisecond
 	mgr.audit.mu.Unlock()
 
-	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
 	mgr.audit.wait()

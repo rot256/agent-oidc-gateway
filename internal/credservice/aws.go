@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -106,7 +105,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		if result != nil {
 			// Prepare the response before the final clock and authority check.
 			var err error
-			prepared, err = json.Marshal(result)
+			prepared, err = result.MarshalWireJSON()
 			if err != nil {
 				return time.Time{}, err
 			}

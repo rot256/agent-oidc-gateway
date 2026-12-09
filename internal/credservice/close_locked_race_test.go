@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -57,7 +58,7 @@ func TestConcurrencyCloseWhileLocked(t *testing.T) {
 	for range concN(2, 1) {
 		mgr := newLockedConcManager(t, fx)
 		closeWithin(t, mgr)
-		if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: fx.passphrase}); !errors.Is(err, ErrClosed) {
+		if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); !errors.Is(err, ErrClosed) {
 			t.Errorf("Unlock after Close = %v, want ErrClosed", err)
 		}
 		concAssertClosed(t, mgr, "Unlock after Close")
@@ -89,7 +90,7 @@ func TestConcurrencyCloseRacesUnlock(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			unlockErr = mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: fx.passphrase})
+			unlockErr = mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)})
 		}()
 		go func() {
 			defer wg.Done()

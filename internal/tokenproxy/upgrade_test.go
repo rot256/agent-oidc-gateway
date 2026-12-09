@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -879,7 +880,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				GrantID:     "g1",
 				SecretName:  "pub-ws",
 				Destination: rebindOrigin,
-				SecretValue: "sec-1",
+				SecretValue: secret.New("sec-1"),
 				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  "", // no CA => must enforce public IP
@@ -889,7 +890,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				GrantID:     "g2",
 				SecretName:  "other-ws",
 				Destination: "https://other.example.com",
-				SecretValue: "sec-2",
+				SecretValue: secret.New("sec-2"),
 				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  goodCAPEM,
@@ -899,7 +900,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				GrantID:     "g3",
 				SecretName:  "badproto-ws",
 				Destination: origin,
-				SecretValue: "sec-3",
+				SecretValue: secret.New("sec-3"),
 				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  goodCAPEM,
@@ -909,7 +910,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				GrantID:     "g4",
 				SecretName:  "wrongca-ws",
 				Destination: origin,
-				SecretValue: "sec-4",
+				SecretValue: secret.New("sec-4"),
 				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  wrongCAPEM,
@@ -1067,7 +1068,7 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 			GrantID:     "g-exp",
 			SecretName:  "k8s",
 			Destination: origin,
-			SecretValue: "real-secret",
+			SecretValue: secret.New("real-secret"),
 			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 			Upgrade:     true,

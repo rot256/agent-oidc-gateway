@@ -6,7 +6,7 @@ func (w HCloudWiring) settings() []string {
 	settings := []string{"HCLOUD_CONFIG=/dev/null"}
 	if w.cloudEndpoint != "" {
 		settings = append(settings,
-			"HCLOUD_TOKEN="+w.token,
+			"HCLOUD_TOKEN="+w.token.Reveal(),
 			"HCLOUD_ENDPOINT="+w.cloudEndpoint,
 			"HETZNER_ENDPOINT="+w.storageEndpoint,
 		)

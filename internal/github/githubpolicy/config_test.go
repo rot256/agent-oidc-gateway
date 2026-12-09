@@ -3,6 +3,8 @@ package githubpolicy
 import (
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 func TestValidateCommitIdentity(t *testing.T) {
@@ -41,7 +43,7 @@ func TestValidateGitHubIdentityOnlyNonBlank(t *testing.T) {
 		{"Fixture", " ", false},
 	} {
 		cfg := GitHubConfig{
-			Token: "fixture-token", SSHKey: "fixture-key",
+			Token: secret.New("fixture-token"), SSHKey: secret.New("fixture-key"),
 			Identity: GitIdentity{Name: tc.name, Email: tc.email},
 		}
 		if err := ValidateGitHub(&cfg); (err == nil) != tc.ok {

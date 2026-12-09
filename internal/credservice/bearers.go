@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -81,7 +82,7 @@ type bearerStatus struct {
 type derivedBearer struct {
 	id        string
 	hash      [32]byte
-	token     string // retained only in gateway memory for owner retrieval
+	token     secret.String // retained only in gateway memory for owner retrieval
 	slot      *sessionState
 	grant     *grantState // nil for a project-wide Hetzner bearer
 	cfUse     *cloudflareUse
@@ -227,7 +228,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if err := gwcompat.Check(ctx); err != nil {
 		return nil, 0, err
 	}
-	b := &derivedBearer{id: id, hash: hash, token: token, slot: s, grant: g, audience: aud, origin: origin,
+	b := &derivedBearer{id: id, hash: hash, token: secret.New(token), slot: s, grant: g, audience: aud, origin: origin,
 		peer: bearer.PeerIP(ctx), expiresAt: expires}
 	b.ctx, b.cancel = context.WithCancel(s.ctx)
 	if s.bearers == nil {
@@ -349,7 +350,7 @@ func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id 
 	}
 	status := bearerStatus{ExpiresAt: b.expiresAt}
 	if includeValue {
-		status.Token = b.token
+		status.Token = b.token.Reveal()
 	}
 	return status, nil
 }

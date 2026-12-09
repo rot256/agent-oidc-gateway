@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -155,13 +156,13 @@ func newConcFixtureFront(t *testing.T, h2Upstream, h2Front bool, upstream http.H
 }
 
 // grant registers tok for this fixture's upstream with the given secret.
-func (f *concFixture) grant(tok, secret string) {
+func (f *concFixture) grant(tok, secretVal string) {
 	f.auth.add(tok, credservice.TokenAuthResult{
 		SessionID:   "sess-alice",
 		GrantID:     "grant-" + tok[len(tok)-4:],
 		SecretName:  "test-api",
 		Destination: f.origin,
-		SecretValue: secret,
+		SecretValue: secret.New(secretVal),
 		Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		UpstreamCA:  f.caPEM,
 		Upgrade:     true,
@@ -2113,7 +2114,7 @@ func TestBearerDeadlineStopsForwardingWithoutCancellation(t *testing.T) {
 			grantDone := make(chan struct{})
 			auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{token: {
 				SessionID: "session", GrantID: "grant", Destination: origin,
-				SecretValue: "upstream-secret", Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+				SecretValue: secret.New("upstream-secret"), Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				UpstreamCA: ca, Upgrade: true, ExpiresAt: expires, Done: grantDone,
 			}}}
 			h := NewHandler(auth, nil, WithClock(clock), WithRecheckInterval(time.Hour))
@@ -2192,7 +2193,7 @@ func TestConfirmUseDenialIsAuditedBeforeDial(t *testing.T) {
 	token := concToken(90)
 	auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{token: {
 		SessionID: "session", GrantID: "grant", Destination: origin,
-		SecretValue: "upstream-secret", Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+		SecretValue: secret.New("upstream-secret"), Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		UpstreamCA: ca, ConfirmUse: func(context.Context) (time.Time, error) {
 			return time.Time{}, credservice.ErrInvalidToken
 		},

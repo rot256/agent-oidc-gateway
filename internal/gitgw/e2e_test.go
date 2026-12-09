@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
@@ -246,8 +247,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		Instance: "gw1",
 		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
-			HostKey: gwHostPrivPEM,
-			CAKey:   gwCAPrivPEM,
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
 		},
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
@@ -274,8 +275,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			Access: config.Duration(12 * time.Hour),
 		},
 		GitHub: githubpolicy.GitHubConfig{
-			Token:    "ghp_test_secret_token",
-			SSHKey:   upstream.privateKey,
+			Token:    secret.New("ghp_test_secret_token"),
+			SSHKey:   secret.New(upstream.privateKey),
 			HostKeys: []string{upstream.hostKey},
 			Identity: githubpolicy.GitIdentity{
 				Name:  "Alice Example",

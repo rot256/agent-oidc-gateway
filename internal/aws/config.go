@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 var (
@@ -44,7 +45,7 @@ type Config struct {
 	Region          string              `yaml:"region,omitempty"`
 	STSEndpointURL  string              `yaml:"sts_endpoint_url,omitempty"`
 	AccessKeyID     string              `yaml:"access_key_id,omitempty"`
-	SecretAccessKey string              `yaml:"secret_access_key,omitempty"`
+	SecretAccessKey secret.String       `yaml:"secret_access_key,omitempty"`
 	Templates       map[string]Template `yaml:"templates,omitempty"`
 }
 
@@ -76,7 +77,7 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
-	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
+	if (c.AccessKeyID == "") != c.SecretAccessKey.IsEmpty() {
 		return cfgval.Check("aws.access_key_id and aws.secret_access_key must be configured together", fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset"))
 	}
 	sampleExpiry := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)

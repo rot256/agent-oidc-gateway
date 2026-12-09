@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -79,9 +80,9 @@ func removedKeyError(key, replacement, publicDiag string) error {
 // Cert and Key are file paths outside SOPS encryption so enrollment stays available while
 // the gateway is locked and returns the fixed `locked` error.
 type ListenConfig struct {
-	Addr string `yaml:"addr"`
-	Cert string `yaml:"cert"`
-	Key  string `yaml:"key"`
+	Addr string        `yaml:"addr"`
+	Cert string        `yaml:"cert"`
+	Key  secret.String `yaml:"key"`
 }
 
 // StatusPageConfig defines the owner-only UI listener (§10b).
@@ -118,13 +119,13 @@ func (c *Config) EffectiveUIClientID() string {
 
 // IDPConfig defines the OpenID Connect login provider settings (§5.6).
 type IDPConfig struct {
-	Issuer              string `yaml:"issuer"`
-	ClientID            string `yaml:"client_id"`
-	ClientSecret        string `yaml:"client_secret,omitempty"`
-	GroupsClaim         string `yaml:"groups_claim,omitempty"`
-	GroupsScope         string `yaml:"groups_scope,omitempty"`
-	UsernameClaim       string `yaml:"username_claim,omitempty"`
-	UsernameClaimUnique bool   `yaml:"username_claim_unique,omitempty"`
+	Issuer              string        `yaml:"issuer"`
+	ClientID            string        `yaml:"client_id"`
+	ClientSecret        secret.String `yaml:"client_secret,omitempty"`
+	GroupsClaim         string        `yaml:"groups_claim,omitempty"`
+	GroupsScope         string        `yaml:"groups_scope,omitempty"`
+	UsernameClaim       string        `yaml:"username_claim,omitempty"`
+	UsernameClaimUnique bool          `yaml:"username_claim_unique,omitempty"`
 }
 
 // EffectiveGroupsClaim returns idp.groups_claim, defaulting to "groups".
@@ -271,7 +272,7 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Listen.Cert) == "" {
 		return cfgval.Required("listen.cert")
 	}
-	if strings.TrimSpace(c.Listen.Key) == "" {
+	if strings.TrimSpace(c.Listen.Key.Reveal()) == "" {
 		return cfgval.Required("listen.key")
 	}
 
@@ -345,7 +346,7 @@ func (c *Config) Validate() error {
 		return cfgval.Check(err.Error(), err) // ValidateSigning never echoes key data.
 	}
 
-	if strings.TrimSpace(c.Signing.Key) != "" {
+	if strings.TrimSpace(c.Signing.Key.Reveal()) != "" {
 		if err := githubpolicy.ValidateCommitIdentity(c.GitHub.Identity); err != nil {
 			return cfgval.Check("invalid github.identity configuration", err)
 		}
@@ -468,7 +469,7 @@ func validateHTTPSURL(field, raw string) error {
 // CredentialSummaries returns non-secret metadata about loaded credentials for §10b.
 func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	var out []cfgval.CredentialSummary
-	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
+	if strings.TrimSpace(c.IDP.ClientSecret.Reveal()) != "" {
 		out = append(out, cfgval.CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
 	}
 	if c.AgentIdentity != nil {

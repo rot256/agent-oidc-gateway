@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // CatalogSecrets builds the grantval.Catalog Secrets entry: secret name -> set
@@ -29,7 +31,7 @@ func CatalogSecrets(secrets map[string]SecretConfig) map[string]map[string]struc
 // Injection is what the forward proxy needs to use one secret toward one
 // destination.
 type Injection struct {
-	Value      string
+	Value      secret.String
 	Inject     InjectConfig
 	UpstreamCA string
 	Upgrade    bool

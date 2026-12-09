@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -168,10 +169,10 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	if !gw.svc.IsLocked() || gw.svc.Config() != nil {
 		t.Fatal("watcher published configuration while locked")
 	}
-	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
 		t.Fatal(err)
 	}
-	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token == "rotated-test-value" })
+	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token.Reveal() == "rotated-test-value" })
 	// Reloading an interactive-unlock config that accidentally encrypted agent_identity.ca_cert must fail.
 	noCAMarker := strings.Replace(next, "  # gateway-bootstrap\n  ca_cert:", "  ca_cert:", 1)
 	if noCAMarker == next {
@@ -362,7 +363,7 @@ func TestConfigWatcherRetriesConfigBeforeIdentityAndUnreadablePath(t *testing.T)
 	if err := os.WriteFile(f.fileKeyPath, []byte(f.replacementKey.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitForReload(t, func() bool { return svc.Config().Secrets["api"].Value == "rotated-value" })
+	waitForReload(t, func() bool { return svc.Config().Secrets["api"].Value.Reveal() == "rotated-value" })
 }
 
 func TestConfigWatcherDebouncesAndBacksOffFailedCandidates(t *testing.T) {
@@ -725,7 +726,7 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 	}
 	identity = readmitReloadIdentity(t, svc, peer)
 	after, err := svc.Authorize(ctx, identity, grant.Pairs[0])
-	if err != nil || after.GrantID != before.GrantID || svc.Config().Secrets["api"].Value != "rotated-value" {
+	if err != nil || after.GrantID != before.GrantID || svc.Config().Secrets["api"].Value.Reveal() != "rotated-value" {
 		t.Fatalf("secret value rotation changed grant authority or failed to update config: %v", err)
 	}
 	caps, err := svc.Capabilities(ctx, identity)
@@ -875,7 +876,7 @@ func TestConcurrencyConfigReloadAndIdentityRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForReload(t, func() bool {
-		return svc.Config().Secrets["api"].Value == "rotated-value"
+		return svc.Config().Secrets["api"].Value.Reveal() == "rotated-value"
 	})
 	use, err := svc.Authorize(ctx, readmitReloadIdentity(t, svc, peer), grant.Pairs[0])
 	if err != nil || use.GrantID != grant.GrantID {
