@@ -911,6 +911,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		return
 	}
 	page.Navigation = "agents"
+	page.Script = swipeRevokeAssetURL
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
 	names := h.nameDirectory()
 	for agentIdx, identity := range snap.Sessions {

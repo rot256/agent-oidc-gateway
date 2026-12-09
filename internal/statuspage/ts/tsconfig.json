@@ -13,5 +13,5 @@
     "newLine": "lf",
     "outDir": ".."
   },
-  "files": ["countdown.ts"]
+  "files": ["countdown.ts", "swipe-revoke.ts"]
 }

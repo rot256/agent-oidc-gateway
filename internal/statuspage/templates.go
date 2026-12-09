@@ -20,6 +20,9 @@ var statusCSS string
 //go:embed countdown.js
 var countdownJS []byte
 
+//go:embed swipe-revoke.js
+var swipeRevokeJS []byte
+
 //go:embed icon.svg
 var iconSVG []byte
 
@@ -38,11 +41,12 @@ type staticAsset struct {
 
 // staticAssets are served without a session, like the sign-in page.
 var staticAssets = map[string]staticAsset{
-	"/static/style.css":     {"text/css; charset=utf-8", []byte(statusCSS)},
-	"/static/countdown.js":  {"text/javascript; charset=utf-8", countdownJS},
-	"/static/icon.svg":      {"image/svg+xml", iconSVG},
-	"/favicon.ico":          {"image/x-icon", faviconICO},
-	"/apple-touch-icon.png": {"image/png", appleTouchIconPNG},
+	"/static/style.css":       {"text/css; charset=utf-8", []byte(statusCSS)},
+	"/static/countdown.js":    {"text/javascript; charset=utf-8", countdownJS},
+	"/static/swipe-revoke.js": {"text/javascript; charset=utf-8", swipeRevokeJS},
+	"/static/icon.svg":        {"image/svg+xml", iconSVG},
+	"/favicon.ico":            {"image/x-icon", faviconICO},
+	"/apple-touch-icon.png":   {"image/png", appleTouchIconPNG},
 }
 
 func assetVersion(data []byte) string {
@@ -51,8 +55,9 @@ func assetVersion(data []byte) string {
 }
 
 var (
-	styleAssetURL     = "/static/style.css?v=" + assetVersion([]byte(statusCSS))
-	countdownAssetURL = "/static/countdown.js?v=" + assetVersion(countdownJS)
+	styleAssetURL       = "/static/style.css?v=" + assetVersion([]byte(statusCSS))
+	countdownAssetURL   = "/static/countdown.js?v=" + assetVersion(countdownJS)
+	swipeRevokeAssetURL = "/static/swipe-revoke.js?v=" + assetVersion(swipeRevokeJS)
 )
 
 var (
@@ -229,7 +234,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 </div>
 {{- end -}}
 {{- define "repoSubtarget" -}}
-<li class="repo-branch{{if .Aside.HasContent}} has-aside{{end}}">
+<li class="repo-branch{{if .Aside.HasContent}} has-aside{{end}}"{{if and .Aside.Grant .Aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
   <div class="branch-main">
     <div class="branch-line">
       <code class="branch-name"><bdi>{{.Row.Target}}</bdi></code>
@@ -295,7 +300,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
       {{range $repo.RepoRights}}
       {{$aside := $list.RowAside .Term .Grant}}
       {{if $repo.DetailedRepoRights}}
-      <li{{if $aside.HasContent}} class="has-aside"{{end}}>
+      <li{{if $aside.HasContent}} class="has-aside"{{end}}{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
         <div class="repo-right-main">
           <div class="repo-right-line">
             <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
@@ -306,7 +311,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
         {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
       </li>
       {{else}}
-      <li class="repo-right-chip">
+      <li class="repo-right-chip"{{if and .Grant .Grant.CanRevoke}} data-swipe-revoke{{end}}>
         {{if and .Grant .Grant.CanRevoke}}
         <div class="right-badge {{.Badge.Class}} has-revoke"><span>{{.Badge.Label}}</span>{{template "badgeRevokeButton" ($list.Revoke .Grant)}}</div>
         {{else}}
@@ -344,7 +349,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   </li>
   {{else}}
   {{$aside := $list.RowAside .Row.Term .Row.Grant}}
-  <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}">
+  <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}"{{if and $aside.Grant $aside.Grant.CanRevoke}} data-swipe-revoke{{end}}>
     <div class="permission-main">
       {{template "permission" .Row}}
     </div>

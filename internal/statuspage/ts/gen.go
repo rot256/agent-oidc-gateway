@@ -30,33 +30,41 @@ func run() error {
 		return fmt.Errorf("compile TypeScript: %w", err)
 	}
 
-	tsSrc, err := os.ReadFile(filepath.Join("ts", "countdown.ts"))
-	if err != nil {
-		return err
-	}
 	tsCfg, err := os.ReadFile(filepath.Join("ts", "tsconfig.json"))
 	if err != nil {
 		return err
 	}
-	srcSum := sha256.New()
-	srcSum.Write(tsSrc)
-	srcSum.Write(tsCfg)
-	srcHash := hex.EncodeToString(srcSum.Sum(nil))
 
-	body, err := os.ReadFile("countdown.js")
-	if err != nil {
-		return err
+	for _, name := range []string{"countdown", "swipe-revoke"} {
+		tsFile := filepath.Join("ts", name+".ts")
+		jsFile := name + ".js"
+		tsSrc, err := os.ReadFile(tsFile)
+		if err != nil {
+			return err
+		}
+		srcSum := sha256.New()
+		srcSum.Write(tsSrc)
+		srcSum.Write(tsCfg)
+		srcHash := hex.EncodeToString(srcSum.Sum(nil))
+
+		body, err := os.ReadFile(jsFile)
+		if err != nil {
+			return err
+		}
+		body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+		outSum := sha256.Sum256(body)
+		outHash := hex.EncodeToString(outSum[:])
+
+		header := fmt.Sprintf("// Code generated from ts/%s.ts (src:sha256:%s out:sha256:%s); DO NOT EDIT.\n", name, srcHash, outHash)
+		out := append([]byte(header), body...)
+
+		tmp := jsFile + ".tmp"
+		if err := os.WriteFile(tmp, out, 0o644); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, jsFile); err != nil {
+			return err
+		}
 	}
-	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-	outSum := sha256.Sum256(body)
-	outHash := hex.EncodeToString(outSum[:])
-
-	header := fmt.Sprintf("// Code generated from ts/countdown.ts (src:sha256:%s out:sha256:%s); DO NOT EDIT.\n", srcHash, outHash)
-	out := append([]byte(header), body...)
-
-	tmp := "countdown.js.tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, "countdown.js")
+	return nil
 }
