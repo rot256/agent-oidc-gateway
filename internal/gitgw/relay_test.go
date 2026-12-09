@@ -415,6 +415,12 @@ func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 				t.Fatal("timed out waiting for gateway ng report-status")
 			}
 
+			// Audit entry must already be logged before the stalled client's stream drains.
+			preDrainRecs := parseGitOpLogs(t, e.logBuf.String())
+			if len(preDrainRecs) != 1 || preDrainRecs[0].Result != "rejected" || preDrainRecs[0].Reason != "tag_denied" || preDrainRecs[0].ExitStatus != 0 {
+				t.Fatalf("expected refused push logged before drain finished, got %+v", preDrainRecs)
+			}
+
 			switch cause {
 			case "disconnect":
 				cancel()
@@ -440,6 +446,158 @@ func TestRefusalDrainCancelsOnDisconnectRevocationAndShutdown(t *testing.T) {
 			}
 			_ = client.Close()
 			<-readDone
+
+			// Closing/cancelling the stalled stream must not emit a duplicate audit entry.
+			if postDrainRecs := parseGitOpLogs(t, e.logBuf.String()); len(postDrainRecs) != 1 {
+				t.Fatalf("expected exactly 1 git_op record after drain, got %d: %+v", len(postDrainRecs), postDrainRecs)
+			}
+		})
+	}
+}
+
+// TestRefusedPushLogsBeforeStreamDrains verifies that refused pushes emit all
+// audit entries (including continuation chunks and fallback-stderr refusals)
+// before the agent's stdin stream finishes draining.
+func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
+	cases := []struct {
+		name           string
+		reportStatus   bool
+		refCount       int
+		wantExitStatus int
+		wantChunks     int
+	}{
+		{
+			name:           "report_status_multi_chunk",
+			reportStatus:   true,
+			refCount:       maxLoggedRefs + 2,
+			wantExitStatus: 0,
+			wantChunks:     2,
+		},
+		{
+			name:           "fallback_stderr_no_report_status",
+			reportStatus:   false,
+			refCount:       1,
+			wantExitStatus: 1,
+			wantChunks:     0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newConcEnv(t, "alice")
+			c1 := e.commit(e.mainOID, "pre-drain audit "+tc.name)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			server, client := net.Pipe()
+			defer client.Close()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.h.HandleExec(ctx, sshgw.GitExecRequest{
+					SessionID: "alice",
+					Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+					Channel:   &frameChannel{conn: server},
+					Transport: server,
+				})
+			}()
+
+			var (
+				outBuf    bytes.Buffer
+				errBuf    bytes.Buffer
+				flushOnce sync.Once
+				flushSeen = make(chan struct{})
+				replyOnce sync.Once
+				replySeen = make(chan struct{})
+				readDone  = make(chan struct{})
+			)
+			go func() {
+				defer close(readDone)
+				for {
+					typ, payload, err := readFrame(client)
+					if err != nil {
+						return
+					}
+					switch typ {
+					case frameStdout:
+						outBuf.Write(payload)
+						if bytes.Contains(outBuf.Bytes(), []byte("0000")) {
+							flushOnce.Do(func() { close(flushSeen) })
+						}
+						if tc.reportStatus && bytes.Contains(outBuf.Bytes(), []byte("ng refs/tags/v-predrain-00")) {
+							replyOnce.Do(func() { close(replySeen) })
+						}
+					case frameStderr:
+						errBuf.Write(payload)
+						if !tc.reportStatus && bytes.Contains(errBuf.Bytes(), []byte("pushing tags is not allowed")) {
+							replyOnce.Do(func() { close(replySeen) })
+						}
+					}
+				}
+			}()
+
+			select {
+			case <-flushSeen:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for advertisement flush")
+			}
+
+			var cmd bytes.Buffer
+			for i := range tc.refCount {
+				line := fmt.Sprintf("%s %s refs/tags/v-predrain-%02d", zeroOID, c1, i)
+				if i == 0 && tc.reportStatus {
+					line += "\x00report-status"
+				}
+				cmd.WriteString(testPktLine(line + "\n"))
+			}
+			cmd.WriteString("0000")
+
+			if err := writeFrame(client, frameStdin, cmd.Bytes()); err != nil {
+				t.Fatalf("write command: %v", err)
+			}
+
+			select {
+			case <-replySeen:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for gateway refusal reply")
+			}
+
+			// Handler must still be blocked draining client stdin while audit
+			// entries are already written.
+			select {
+			case <-done:
+				t.Fatal("HandleExec returned before client sent EOF or cancelled")
+			default:
+			}
+
+			g := collectPushAuditGroup(t, e.logBuf.String())
+			if g.Main.Result != "rejected" || g.Main.Reason != "tag_denied" || g.Main.ExitStatus != tc.wantExitStatus {
+				t.Fatalf("pre-drain audit main = %+v, want rejected/tag_denied/exit=%d", g.Main, tc.wantExitStatus)
+			}
+			if g.Main.RefCount != tc.refCount || g.Main.Chunks != tc.wantChunks {
+				t.Fatalf("pre-drain audit counts = ref_count:%d chunks:%d, want %d/%d", g.Main.RefCount, g.Main.Chunks, tc.refCount, tc.wantChunks)
+			}
+			if len(g.AllRefs) != tc.refCount || len(g.AllRefused) != tc.refCount {
+				t.Fatalf("pre-drain audit all len = refs:%d refused:%d, want %d", len(g.AllRefs), len(g.AllRefused), tc.refCount)
+			}
+
+			// Now finish stdin cleanly and confirm HandleExec exits with no duplicate entries.
+			if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+				t.Fatalf("write stdin EOF: %v", err)
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("HandleExec did not exit after client EOF")
+			}
+			_ = client.Close()
+			<-readDone
+
+			if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+				t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+			}
 		})
 	}
 }

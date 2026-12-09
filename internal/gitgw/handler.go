@@ -684,36 +684,15 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		up.Close()
 		stderrWG.Wait()
 
-		// Drain any pack bytes the agent sends until its EOF or operation
-		// cancellation (disconnect, revocation, or gateway shutdown) so git
-		// finishes pack-objects and reads our report-status cleanly instead of
-		// hitting SIGPIPE.
-		drainDone := make(chan struct{})
-		go func() {
-			defer close(drainDone)
-			_, _ = io.Copy(io.Discard, br)
-		}()
-
-		var exitCode uint32
-		if len(decisions) > 0 && caps.supportsReportStatus() {
-			_ = writeReportStatus(req.Channel, caps, decisions)
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 0)
+		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
+		exitCode := uint32(1)
+		if useReportStatus {
 			exitCode = 0
-		} else {
-			writeChannelStderr(req.Channel, fallbackMsg+"\n")
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 1)
-			exitCode = 1
 		}
 
-		select {
-		case <-drainDone:
-		case <-ctx.Done():
-		}
-		_ = req.Channel.Close()
-		<-drainDone
-
+		// Outcome and exit status are already decided; emit the audit entries
+		// before replying and draining the agent's stream so a stalled client
+		// cannot delay audit logging.
 		h.logPushAudit(pushAuditEntry{
 			Client:     req.Client,
 			SessionID:  req.SessionID,
@@ -726,6 +705,33 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			ExitStatus: int(exitCode),
 			Warn:       true,
 		})
+
+		// Drain any pack bytes the agent sends until its EOF or operation
+		// cancellation (disconnect, revocation, or gateway shutdown) so git
+		// finishes pack-objects and reads our report-status cleanly instead of
+		// hitting SIGPIPE.
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			_, _ = io.Copy(io.Discard, br)
+		}()
+
+		if useReportStatus {
+			_ = writeReportStatus(req.Channel, caps, decisions)
+			_ = req.Channel.CloseWrite()
+			sendExitStatus(req.Channel, 0)
+		} else {
+			writeChannelStderr(req.Channel, fallbackMsg+"\n")
+			_ = req.Channel.CloseWrite()
+			sendExitStatus(req.Channel, 1)
+		}
+
+		select {
+		case <-drainDone:
+		case <-ctx.Done():
+		}
+		_ = req.Channel.Close()
+		<-drainDone
 	}
 
 	if parseErr != nil {
