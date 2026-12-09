@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -752,4 +753,231 @@ func TestRefusedPushLogsBeforeStderrWait(t *testing.T) {
 	if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
 		t.Fatalf("expected 1 git_op entry total, got %d", len(all))
 	}
+}
+
+// TestForwardedPushLogsWhenAgentStopsReading verifies that an agent which stops
+// reading stdout/stderr after sending its pack and EOF cannot withhold or
+// falsify the push audit entry: the truthful per-ref ok/ng audit entry is
+// emitted as soon as upstream finishes while the connection is still open, and
+// a subsequent client disconnect or gateway shutdown/restart neither alters nor
+// duplicates it.
+func TestForwardedPushLogsWhenAgentStopsReading(t *testing.T) {
+	makePack := func(t *testing.T, e *concEnv, oid string) []byte {
+		t.Helper()
+		packCmd := exec.Command("git", "pack-objects", "--revs", "--stdout", "--quiet")
+		packCmd.Dir = e.local
+		packCmd.Env = concGitEnv()
+		packCmd.Stdin = strings.NewReader(oid + "\n^" + e.mainOID + "\n")
+		out, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("git pack-objects: %v", err)
+		}
+		return out
+	}
+
+	t.Run("partial_ok_ng_logged_while_open_and_unchanged_on_disconnect", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "stalled reader partial push")
+		packBytes := makePack(t, e, c1)
+
+		refOK := concRef("alice", "stalled-ok")
+		refNG := concRef("alice", "stalled-ng")
+		updateHook := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = %q ]; then echo 'denied by hook' >&2; exit 1; fi\nexit 0\n", refNG)
+		if err := os.WriteFile(filepath.Join(e.upRepo, "hooks", "update"), []byte(updateHook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		server, client := net.Pipe()
+		defer client.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.h.HandleExec(ctx, sshgw.GitExecRequest{
+				SessionID: "alice",
+				Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+				Channel:   &frameChannel{conn: server},
+				Transport: server,
+			})
+		}()
+
+		// Read only the initial ref advertisement up to flush, then stop reading
+		// completely so any write to req.Channel blocks on the net.Pipe().
+		var advBuf bytes.Buffer
+		for !bytes.HasSuffix(advBuf.Bytes(), []byte("0000")) {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				t.Fatalf("read advertisement frame: %v", err)
+			}
+			if typ == frameStdout {
+				advBuf.Write(payload)
+			}
+		}
+
+		var push bytes.Buffer
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\x00report-status side-band-64k\n", zeroOID, c1, refOK)))
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\n", zeroOID, c1, refNG)))
+		push.WriteString("0000")
+		push.Write(packBytes)
+
+		if err := writeFrame(client, frameStdin, push.Bytes()); err != nil {
+			t.Fatalf("write push payload: %v", err)
+		}
+		if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+			t.Fatalf("write stdin EOF: %v", err)
+		}
+
+		// Audit entry must appear while the connection is still open and the
+		// agent has not read a single byte of report-status.
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(e.logBuf.String(), `"msg":"git_op"`) {
+			if time.Now().After(deadline) {
+				t.Fatalf("push audit log did not appear while agent stopped reading; logBuf=%q", e.logBuf.String())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		select {
+		case <-done:
+			t.Fatal("HandleExec returned while agent was still open and not reading stdout")
+		default:
+		}
+
+		beforeDisconnectLog := e.logBuf.String()
+		g := collectPushAuditGroup(t, beforeDisconnectLog)
+		if g.Main.Result != "rejected_upstream" || g.Main.Reason != "ref_rejected" || g.Main.ExitStatus != 0 || g.Main.Unpack != "ok" {
+			t.Fatalf("pre-disconnect audit = %+v, want rejected_upstream/ref_rejected/exit=0/unpack=ok", g.Main)
+		}
+		if g.Main.RefStatusOKCount != 1 {
+			t.Fatalf("ref_status_ok_count = %d, want 1", g.Main.RefStatusOKCount)
+		}
+		if !slices.Contains(g.AllRefStatus, "ok "+refOK) {
+			t.Fatalf("ref_status %v missing ok entry for %s", g.AllRefStatus, refOK)
+		}
+		foundNG := false
+		for _, rs := range g.AllRefStatus {
+			if strings.HasPrefix(rs, "ng "+refNG+" ") {
+				foundNG = true
+			}
+		}
+		if !foundNG {
+			t.Fatalf("ref_status %v missing ng entry for %s", g.AllRefStatus, refNG)
+		}
+		upRefs := refsOf(t, e.upRepo)
+		if upRefs[refOK] != c1 {
+			t.Fatalf("expected %s to land upstream, got %q", refOK, upRefs[refOK])
+		}
+		if _, exists := upRefs[refNG]; exists {
+			t.Fatalf("expected %s to be rejected upstream", refNG)
+		}
+
+		// Disconnect the agent; HandleExec must exit without altering or
+		// duplicating the already-emitted audit entry.
+		cancel()
+		_ = client.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("HandleExec did not exit after agent disconnect")
+		}
+
+		if e.logBuf.String() != beforeDisconnectLog {
+			t.Fatalf("audit log changed after disconnect:\nbefore: %s\nafter:  %s", beforeDisconnectLog, e.logBuf.String())
+		}
+		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+		}
+	})
+
+	t.Run("ok_push_logged_while_open_and_unchanged_on_gateway_restart", func(t *testing.T) {
+		e := newConcEnv(t, "alice")
+		c1 := e.commit(e.mainOID, "stalled reader ok push")
+		packBytes := makePack(t, e, c1)
+		e.up.setReceiveStderrBanner("remote: banner\n")
+
+		refOK := concRef("alice", "stalled-restart-ok")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		server, client := net.Pipe()
+		defer client.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.h.HandleExec(ctx, sshgw.GitExecRequest{
+				SessionID: "alice",
+				Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+				Channel:   &frameChannel{conn: server},
+				Transport: server,
+			})
+		}()
+
+		var advBuf bytes.Buffer
+		for !bytes.HasSuffix(advBuf.Bytes(), []byte("0000")) {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				t.Fatalf("read advertisement frame: %v", err)
+			}
+			if typ == frameStdout {
+				advBuf.Write(payload)
+			}
+		}
+
+		var push bytes.Buffer
+		push.WriteString(testPktLine(fmt.Sprintf("%s %s %s\x00report-status side-band-64k\n", zeroOID, c1, refOK)))
+		push.WriteString("0000")
+		push.Write(packBytes)
+
+		if err := writeFrame(client, frameStdin, push.Bytes()); err != nil {
+			t.Fatalf("write push payload: %v", err)
+		}
+		if err := writeFrame(client, frameStdinEOF, nil); err != nil {
+			t.Fatalf("write stdin EOF: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(e.logBuf.String(), `"msg":"git_op"`) {
+			if time.Now().After(deadline) {
+				t.Fatalf("push audit log did not appear while agent stopped reading; logBuf=%q", e.logBuf.String())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		select {
+		case <-done:
+			t.Fatal("HandleExec returned while agent was still open and not reading stdout")
+		default:
+		}
+
+		beforeCloseLog := e.logBuf.String()
+		g := collectPushAuditGroup(t, beforeCloseLog)
+		if g.Main.Result != "ok" || g.Main.ExitStatus != 0 || g.Main.Unpack != "ok" || g.Main.RefStatusOKCount != 1 {
+			t.Fatalf("pre-restart audit = %+v, want ok/exit=0/unpack=ok/ok_count=1", g.Main)
+		}
+		if !slices.Equal(g.AllRefStatus, []string{"ok " + refOK}) {
+			t.Fatalf("ref_status = %v, want [ok %s]", g.AllRefStatus, refOK)
+		}
+
+		// Simulate gateway shutdown/restart while the stalled connection is still open.
+		if err := e.h.Close(); err != nil {
+			t.Fatalf("Handler.Close: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("HandleExec did not exit after gateway Close")
+		}
+
+		if e.logBuf.String() != beforeCloseLog {
+			t.Fatalf("audit log changed after gateway Close:\nbefore: %s\nafter:  %s", beforeCloseLog, e.logBuf.String())
+		}
+		if all := parseGitOpLogs(t, e.logBuf.String()); len(all) != 1 {
+			t.Fatalf("expected 1 git_op entry total, got %d", len(all))
+		}
+	})
 }

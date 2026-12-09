@@ -639,25 +639,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	replySSHRequest(req.Request, true)
 
-	var (
-		stderrClean atomic.Bool
-		stderrWG    sync.WaitGroup
-	)
-	stderrWG.Add(1)
-	go func() {
-		defer stderrWG.Done()
-		if _, err := io.Copy(req.Channel.Stderr(), up.ch.Stderr()); err == nil {
-			stderrClean.Store(true)
-		}
-	}()
+	stderrRelay := startAsyncRelay(req.Channel.Stderr(), up.ch.Stderr(), nil)
 
 	sawFlush, advErr := relayAdvertisement(req.Channel, up.ch)
 	if !sawFlush {
-		stderrWG.Wait()
-		exitCode := up.WaitExit(ctx, advErr == nil && stderrClean.Load())
-		_ = req.Channel.CloseWrite()
-		sendExitStatus(req.Channel, exitCode)
-		_ = req.Channel.Close()
+		<-stderrRelay.readDone
+		exitCode := up.WaitExit(ctx, advErr == nil && stderrRelay.readClean.Load())
 		result := "ok"
 		if exitCode != 0 {
 			result = "error"
@@ -670,6 +657,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"result", result,
 			"exit_status", int(exitCode),
 		)
+		<-stderrRelay.deliverDone
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, exitCode)
+		_ = req.Channel.Close()
 		return
 	}
 
@@ -705,7 +696,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		_ = up.ch.CloseWrite()
 		up.Abort()
 		up.Close()
-		stderrWG.Wait()
+		<-stderrRelay.readDone
+		<-stderrRelay.deliverDone
 
 		// Drain any pack bytes the agent sends until its EOF or operation
 		// cancellation (disconnect, revocation, or gateway shutdown) so git
@@ -748,22 +740,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		}
 		_ = up.ch.CloseWrite()
 
-		var stdoutClean atomic.Bool
-		var outWG sync.WaitGroup
-		outWG.Add(1)
-		go func() {
-			defer outWG.Done()
-			if _, err := io.Copy(req.Channel, up.ch); err == nil {
-				stdoutClean.Store(true)
-			}
-		}()
-		outWG.Wait()
-		stderrWG.Wait()
-		exitCode := up.WaitExit(ctx, stdoutClean.Load() && stderrClean.Load())
-
-		_ = req.Channel.CloseWrite()
-		sendExitStatus(req.Channel, exitCode)
-		_ = req.Channel.Close()
+		stdoutRelay := startAsyncRelay(req.Channel, up.ch, nil)
+		<-stdoutRelay.readDone
+		<-stderrRelay.readDone
+		exitCode := up.WaitExit(ctx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
 
 		result := "ok"
 		if exitCode != 0 {
@@ -777,6 +757,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			"result", result,
 			"exit_status", int(exitCode),
 		)
+
+		<-stdoutRelay.deliverDone
+		<-stderrRelay.deliverDone
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, exitCode)
+		_ = req.Channel.Close()
 		return
 	}
 
@@ -835,31 +821,21 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}()
 
 	var (
-		stdoutClean  atomic.Bool
-		outWG        sync.WaitGroup
 		statusParser *reportStatusParser
+		statusTap    io.Writer
 	)
-	stdoutDst := io.Writer(req.Channel)
 	if parsedPush.Caps.supportsReportStatus() {
 		statusParser = newReportStatusParser(parsedPush.Caps, len(parsedPush.Updates))
-		stdoutDst = io.MultiWriter(req.Channel, statusParser)
+		statusTap = statusParser
 	}
-	outWG.Add(1)
-	go func() {
-		defer outWG.Done()
-		if _, err := io.Copy(stdoutDst, up.ch); err == nil {
-			stdoutClean.Store(true)
-		}
-	}()
+	// Drain upstream stdout independently of writes to req.Channel so an agent
+	// that stops reading cannot prevent statusParser from observing report-status
+	// or withhold/falsify the audit entry.
+	stdoutRelay := startAsyncRelay(req.Channel, up.ch, statusTap)
 
-	outWG.Wait()
-	stderrWG.Wait()
-	exitCode := up.WaitExit(pushCtx, stdoutClean.Load() && stderrClean.Load())
-
-	_ = req.Channel.CloseWrite()
-	sendExitStatus(req.Channel, exitCode)
-	_ = req.Channel.Close()
-	stdinWG.Wait()
+	<-stdoutRelay.readDone
+	<-stderrRelay.readDone
+	exitCode := up.WaitExit(pushCtx, stdoutRelay.readClean.Load() && stderrRelay.readClean.Load())
 
 	var statusSummary *reportStatusSummary
 	if statusParser != nil {
@@ -868,6 +844,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 	outcome := classifyPushOutcome(pushCtx.Err() != nil && ctx.Err() == nil, exitCode, parsedPush.Updates, statusSummary)
 
+	// Emit the audit entry as soon as the upstream outcome is known, before
+	// waiting for the agent to drain stdout/stderr or close the channel.
 	h.logPushAudit(pushAuditEntry{
 		Client:           req.Client,
 		SessionID:        req.SessionID,
@@ -882,6 +860,101 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		RefStatus:        outcome.RefStatus,
 		Warn:             outcome.Result != "ok",
 	})
+
+	<-stdoutRelay.deliverDone
+	<-stderrRelay.deliverDone
+
+	_ = req.Channel.CloseWrite()
+	sendExitStatus(req.Channel, exitCode)
+	_ = req.Channel.Close()
+	stdinWG.Wait()
+}
+
+// asyncRelay drains src independently of writes to dst so a peer that stops
+// reading cannot stall upstream reads or delay audit logging. When tap is
+// non-nil, every chunk read from src is written to tap immediately on read.
+type asyncRelay struct {
+	readDone    chan struct{}
+	deliverDone chan struct{}
+	readClean   atomic.Bool
+}
+
+func startAsyncRelay(dst io.Writer, src io.Reader, tap io.Writer) *asyncRelay {
+	r := &asyncRelay{
+		readDone:    make(chan struct{}),
+		deliverDone: make(chan struct{}),
+	}
+	var (
+		mu      sync.Mutex
+		cond    = sync.NewCond(&mu)
+		chunks  [][]byte
+		srcDone bool
+		dstErr  bool
+	)
+
+	go func() {
+		defer close(r.deliverDone)
+		for {
+			mu.Lock()
+			for len(chunks) == 0 && !srcDone {
+				cond.Wait()
+			}
+			if len(chunks) == 0 && srcDone {
+				mu.Unlock()
+				return
+			}
+			chunk := chunks[0]
+			chunks[0] = nil
+			chunks = chunks[1:]
+			if len(chunks) == 0 {
+				chunks = nil
+			}
+			mu.Unlock()
+
+			if _, err := dst.Write(chunk); err != nil {
+				mu.Lock()
+				dstErr = true
+				chunks = nil
+				mu.Unlock()
+				return
+			}
+		}
+	}()
+
+	go func() {
+		defer close(r.readDone)
+		defer func() {
+			mu.Lock()
+			srcDone = true
+			cond.Signal()
+			mu.Unlock()
+		}()
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 {
+				if tap != nil {
+					_, _ = tap.Write(buf[:n])
+				}
+				mu.Lock()
+				if !dstErr {
+					cp := make([]byte, n)
+					copy(cp, buf[:n])
+					chunks = append(chunks, cp)
+					cond.Signal()
+				}
+				mu.Unlock()
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					r.readClean.Store(true)
+				}
+				return
+			}
+		}
+	}()
+
+	return r
 }
 
 func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
