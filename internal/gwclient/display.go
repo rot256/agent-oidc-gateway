@@ -249,7 +249,6 @@ var safeClientSentinels = []error{
 	ErrGatewayShuttingDown,
 	ErrOriginMismatch,
 	ErrPathRejected,
-	ErrConfigCapacityExceeded,
 	ErrRunUsage,
 	ErrAWSUsage,
 	ErrAWSGrant,

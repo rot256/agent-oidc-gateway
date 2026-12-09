@@ -30,7 +30,6 @@ const (
 	lockFilename    = "lock"
 	currentFilename = "current"
 	gensDirName     = "gens"
-	cfgDirName      = "cfg"
 	keyFilename     = "key.pem"
 	recordFilename  = "record.json"
 
@@ -694,18 +693,6 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 		return nil, err
 	}
 	defer syscall.Close(genFD)
-
-	cfgFD, err := ensurePrivateSubdir(genFD, cfgDirName)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Fsync(cfgFD); err != nil {
-		_ = syscall.Close(cfgFD)
-		return nil, err
-	}
-	if err := syscall.Close(cfgFD); err != nil {
-		return nil, err
-	}
 
 	if err := writeFileExclusiveAt(genFD, keyFilename, keyPEM); err != nil {
 		return nil, fmt.Errorf("write generation key: %w", err)

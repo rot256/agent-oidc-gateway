@@ -176,6 +176,34 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if third := prepareToken(); third == "" || third == first {
 		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q", third)
 	}
+	// Verify per-run service CA temp file is written outside .gw and removed on FinishHandoff.
+	caGetenv := func(key string) string {
+		if key == gwclient.EnvServiceCAFile {
+			return gateway.pinFile
+		}
+		return getenv(key)
+	}
+	caWiring, err := gwclient.PrepareHCloud(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: caGetenv, Now: gateway.Now})
+	if err != nil {
+		t.Fatalf("PrepareHCloud with service CA: %v", err)
+	}
+	var caPath string
+	for _, kv := range caWiring.Environ(nil) {
+		if v, ok := strings.CutPrefix(kv, "SSL_CERT_FILE="); ok {
+			caPath = v
+		}
+	}
+	if caPath == "" || strings.HasPrefix(caPath, filepath.Join(dir, ".gw")+string(filepath.Separator)) {
+		t.Fatalf("expected temp SSL_CERT_FILE outside .gw, got %q", caPath)
+	}
+	if _, err := os.Stat(caPath); err != nil {
+		t.Fatalf("temp SSL_CERT_FILE missing before FinishHandoff: %v", err)
+	}
+	caWiring.FinishHandoff(t.Context(), false)
+	if _, err := os.Stat(caPath); !os.IsNotExist(err) {
+		t.Fatalf("temp SSL_CERT_FILE survived FinishHandoff: %v", err)
+	}
+
 	gateway.Advance(7 * 24 * time.Hour)
 	env := func(key string) string {
 		if key == gwclient.EnvHCloudProject {
@@ -185,10 +213,26 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	}
 	child, cleanup, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
 		"/bin/true", []string{"/bin/true"}, []string{"KEEP=value", "HOME=/caller/home", "AWS_ACCESS_KEY_ID=ambient"})
-	if err != nil || cleanup != nil || !slices.Contains(child, "KEEP=value") ||
+	if err != nil || cleanup == nil || !slices.Contains(child, "KEEP=value") ||
 		!slices.Contains(child, "HOME=/caller/home") || !slices.Contains(child, "AWS_SHARED_CREDENTIALS_FILE=/dev/null") ||
 		slices.Contains(child, "AWS_ACCESS_KEY_ID=ambient") {
 		t.Fatalf("plain run with expired leaf: err=%v cleanup=%t child=%v", err, cleanup != nil, child)
+	}
+	var awsCfg string
+	for _, kv := range child {
+		if v, ok := strings.CutPrefix(kv, "AWS_CONFIG_FILE="); ok {
+			awsCfg = v
+		}
+	}
+	if awsCfg == "" {
+		t.Fatal("missing AWS_CONFIG_FILE in plain run child env")
+	}
+	if _, err := os.Stat(awsCfg); err != nil {
+		t.Fatalf("temp AWS_CONFIG_FILE missing before cleanup: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(awsCfg); !os.IsNotExist(err) {
+		t.Fatalf("temp AWS_CONFIG_FILE survived cleanup: %v", err)
 	}
 	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		var stdout, stderr bytes.Buffer

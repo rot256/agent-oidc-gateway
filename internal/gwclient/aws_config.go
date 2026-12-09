@@ -28,6 +28,21 @@ func awsCredentialEnvName(name string) bool {
 type AWSWiring struct {
 	configPath string
 	home       string
+	cleanup    func()
+}
+
+// HasCleanup reports whether this wiring holds per-run temporary files that
+// must be removed after the child process exits.
+func (w AWSWiring) HasCleanup() bool {
+	return w.cleanup != nil
+}
+
+// Cleanup removes any per-run temporary files created for this wiring.
+func (w *AWSWiring) Cleanup() {
+	if w != nil && w.cleanup != nil {
+		w.cleanup()
+		w.cleanup = nil
+	}
 }
 
 func (w AWSWiring) set() []string {
@@ -118,11 +133,11 @@ func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration,
 			return AWSWiring{}, err
 		}
 	}
-	configPath, err := w.putGeneratedConfig(ctx, gen.ID, awsConfigType, []byte(awsConfigContent(process)), ConfigLimits{})
+	configPath, cleanup, err := writeRunTempFile("aws-config", "config.cfg", []byte(awsConfigContent(process)))
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	return AWSWiring{configPath: configPath, home: home}, nil
+	return AWSWiring{configPath: configPath, home: home, cleanup: cleanup}, nil
 }
 
 // awsConfigContent never reads AWS config from the caller. Only the gateway

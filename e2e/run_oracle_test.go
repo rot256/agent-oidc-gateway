@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -283,20 +284,15 @@ exec "$@"
 		probe := runCommand(t, work, onlyAWS, gw, "run", python, "-c",
 			`import os; print(os.environ["AWS_CONFIG_FILE"])`)
 		config := strings.TrimSpace(probe.out)
-		if probe.code != 0 || !strings.HasPrefix(config, filepath.Join(work, ".gw")+string(filepath.Separator)) {
-			t.Fatal("AWS child did not receive a stable workspace config")
+		if probe.code != 0 || config == "" || strings.HasPrefix(config, filepath.Join(work, ".gw")+string(filepath.Separator)) {
+			t.Fatalf("AWS child did not receive a per-run temp config: %q", config)
 		}
-		before, err := os.ReadFile(config)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(config); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("per-run temp AWS config %q was not deleted on exit: %v", config, err)
 		}
 		requireCommandResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
 		if configure := invoke("configure", "set", "region", "us-west-2"); configure.code == 0 {
 			t.Fatal("configure set was able to write the read-only config")
-		}
-		after, err := os.ReadFile(config)
-		if err != nil || string(before) != string(after) {
-			t.Fatal("configure changed the launch config")
 		}
 		requireCommandResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
 		assertNoRunCredentialsOnDisk(t, work, expected.AccessKeyID, expected.SecretAccessKey, expected.SessionToken)

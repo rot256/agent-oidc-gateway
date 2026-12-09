@@ -2,7 +2,6 @@ package gwclient
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -27,11 +26,11 @@ var systemCAFiles = []string{
 	"/etc/ssl/cert.pem",
 }
 
-func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (string, error) {
+func publishServiceCA(bundle []byte) (string, func(), error) {
 	if bundle == nil {
-		return "", nil
+		return "", nil, nil
 	}
-	return s.Workspace.putGeneratedConfig(ctx, s.generation().ID, "hcloud-ca", bundle, ConfigLimits{})
+	return writeRunTempFile("ca", "ca-bundle.pem", bundle)
 }
 
 func serviceCABundle(getenv GetenvFunc) ([]byte, error) {

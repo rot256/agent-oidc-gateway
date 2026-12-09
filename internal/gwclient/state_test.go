@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -503,23 +502,14 @@ func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. FIFO inside cfg/ must be rejected promptly during PutGeneratedConfig.
+	// 1. A legacy cfg/ directory (even containing a FIFO) is ignored by
+	// workspace discovery and generation operations.
 	cfgFIFO := filepath.Join(cfgDir, "evil.cfg")
 	if err := syscall.Mkfifo(cfgFIFO, 0o600); err != nil {
 		t.Fatalf("mkfifo cfg: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := ws.PutGeneratedConfig(genID, "aws-ini", []byte("[default]\n"))
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("expected ErrPathRejected for FIFO in cfg/, got %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PutGeneratedConfig hung on FIFO in cfg/")
+	if gotID, err := ws.CurrentGenerationID(); err != nil || gotID != genID {
+		t.Fatalf("CurrentGenerationID with legacy cfg FIFO: (%q, %v)", gotID, err)
 	}
 	_ = os.Remove(cfgFIFO)
 	_ = ws.Close()
@@ -549,139 +539,43 @@ func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 	}
 }
 
-func TestContentAddressedConfigStore(t *testing.T) {
-	base := t.TempDir()
-	ws := createValidTestWorkspace(t, filepath.Join(base, ".gw"))
-	defer ws.Close()
-
-	gen1 := "0123456789abcdef0123456789abcdef"
-	if err := os.MkdirAll(filepath.Join(ws.Path, "gens", gen1, "cfg"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFileAtomicAt(ws.dirFD, currentFilename, []byte(gen1+"\n")); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate an abandoned .tmp.* staging file left by a crashed process
-	// (larger than our test byte limit). PutGeneratedConfig must clean it up
-	// under the exclusive lock so it never poisons capacity or blocks writes.
-	abandonedTmp := filepath.Join(ws.Path, "gens", gen1, "cfg", ".tmp.crashed9999")
-	if err := os.WriteFile(abandonedTmp, bytes.Repeat([]byte("A"), 4096), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	contentA := []byte("[profile default]\nregion = us-east-1\n")
-	path1, err := ws.PutGeneratedConfigWithLimits(gen1, "aws-ini", contentA, ConfigLimits{MaxFiles: 10, MaxBytes: 1024})
+func TestRunTempFileWriteAndCleanup(t *testing.T) {
+	content := []byte("[default]\ncredential_process = /bin/true\n")
+	path, cleanup, err := writeRunTempFile("aws-config", "config.cfg", content)
 	if err != nil {
-		t.Fatalf("PutGeneratedConfig with abandoned temp: %v", err)
+		t.Fatalf("writeRunTempFile: %v", err)
 	}
-	if _, statErr := os.Stat(abandonedTmp); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("abandoned temp file was not cleaned up: %v", statErr)
-	}
-
-	info1, err := os.Lstat(path1)
+	dir := filepath.Dir(path)
+	info, err := os.Lstat(path)
 	if err != nil {
-		t.Fatalf("stat %s: %v", path1, err)
+		t.Fatalf("stat temp file: %v", err)
 	}
-	if info1.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 mode, got %04o", info1.Mode().Perm())
+	if info.Mode().Perm() != 0o400 {
+		t.Fatalf("expected 0400 mode, got %04o", info.Mode().Perm())
 	}
-	st1 := info1.Sys().(*syscall.Stat_t)
-	if st1.Nlink != 1 {
-		t.Fatalf("expected nlink=1, got %d", st1.Nlink)
-	}
-
-	// Reusing identical type + bytes returns the exact same path and inode.
-	path2, err := ws.PutGeneratedConfig(gen1, "aws-ini", contentA)
+	dirInfo, err := os.Lstat(dir)
 	if err != nil {
-		t.Fatalf("PutGeneratedConfig reuse: %v", err)
+		t.Fatalf("stat temp dir: %v", err)
 	}
-	if path2 != path1 {
-		t.Fatalf("expected identical path %s, got %s", path1, path2)
+	if dirInfo.Mode().Perm() != 0o500 {
+		t.Fatalf("expected 0500 dir mode, got %04o", dirInfo.Mode().Perm())
 	}
-	info2, err := os.Lstat(path2)
-	if err != nil {
-		t.Fatal(err)
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("read temp file: got %q, err %v", got, err)
 	}
-	st2 := info2.Sys().(*syscall.Stat_t)
-	if st2.Ino != st1.Ino {
-		t.Fatalf("expected inode reuse (%d == %d)", st2.Ino, st1.Ino)
+	if err := os.WriteFile(path, []byte("mutated"), 0o600); err == nil {
+		t.Fatal("expected read-only temp file to reject writes")
 	}
-
-	// Same bytes with a different type produces a distinct filename.
-	pathOtherType, err := ws.PutGeneratedConfig(gen1, "hcloud-toml", contentA)
-	if err != nil {
-		t.Fatalf("PutGeneratedConfig other type: %v", err)
+	cleanup()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temp file survived cleanup: %v", err)
 	}
-	if pathOtherType == path1 {
-		t.Fatal("different config type collided with aws-ini path")
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temp dir survived cleanup: %v", err)
 	}
-
-	// Concurrent creation of identical content under race detector reuses safely.
-	contentConc := []byte("[profile concurrent]\nregion = eu-central-1\n")
-	var wg sync.WaitGroup
-	paths := make([]string, 8)
-	errs := make([]error, 8)
-	for i := range paths {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			paths[idx], errs[idx] = ws.PutGeneratedConfig(gen1, "aws-ini", contentConc)
-		}(i)
-	}
-	wg.Wait()
-	for i, e := range errs {
-		if e != nil {
-			t.Fatalf("concurrent put %d failed: %v", i, e)
-		}
-		if paths[i] != paths[0] {
-			t.Fatalf("concurrent put %d path mismatch: %s vs %s", i, paths[i], paths[0])
-		}
-	}
-
-	// Ensure no leftover temp files exist.
-	entries, err := os.ReadDir(filepath.Join(ws.Path, "gens", gen1, "cfg"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".tmp.") {
-			t.Fatalf("leftover temp file found: %s", e.Name())
-		}
-	}
-
-	// Capacity refusal leaves existing files available for reuse.
-	limits := ConfigLimits{MaxFiles: 3, MaxBytes: 1024}
-	_, err = ws.PutGeneratedConfigWithLimits(gen1, "ca-bundle", []byte("-----BEGIN CERTIFICATE-----\n"), limits)
-	if !errors.Is(err, ErrConfigCapacityExceeded) {
-		t.Fatalf("expected ErrConfigCapacityExceeded, got %v", err)
-	}
-	gotBytes, err := os.ReadFile(path1)
-	if err != nil || !bytes.Equal(gotBytes, contentA) {
-		t.Fatalf("existing file disturbed after capacity refusal: %v", err)
-	}
-	reusedAtCap, err := ws.PutGeneratedConfigWithLimits(gen1, "aws-ini", contentA, limits)
-	if err != nil || reusedAtCap != path1 {
-		t.Fatalf("reuse at capacity failed: (%q, %v)", reusedAtCap, err)
-	}
-
-	// Tampered file bytes at a content-addressed path are detected and rejected.
-	if err := os.WriteFile(path1, []byte("tampered"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ws.PutGeneratedConfig(gen1, "aws-ini", contentA); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for tampered config file, got %v", err)
-	}
-
-	// Hardlinked file (Nlink == 2) inside cfg/ is rejected.
-	hardlinkTarget := filepath.Join(base, "extra-link")
-	if err := os.Link(pathOtherType, hardlinkTarget); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ws.PutGeneratedConfig(gen1, "hcloud-toml", contentA); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for hardlinked config file, got %v", err)
-	}
-	_ = os.Remove(hardlinkTarget)
+	// Repeat cleanup is a harmless no-op.
+	cleanup()
 }
 
 func TestPruneRefusesOtherDevice(t *testing.T) {

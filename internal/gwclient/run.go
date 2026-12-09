@@ -137,6 +137,23 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			_ = ws.Close()
 		}
 	}()
+	var cleanups []func()
+	addCleanup := func(fn func()) {
+		if fn != nil {
+			cleanups = append(cleanups, fn)
+		}
+	}
+	cleanupAll := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+	defer func() {
+		if err != nil {
+			cleanupAll()
+		}
+	}()
+
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
 	// without consulting gateway capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
@@ -150,6 +167,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, nil, err
 		}
 	}
+	addCleanup(wiring.cleanup)
 	env = wiring.Environ(env)
 	if ws != nil {
 		_, genErr := ws.CurrentGenerationID()
@@ -164,7 +182,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
-		return env, nil, checkExecSize(path, argv, env)
+		if err = checkExecSize(path, argv, env); err != nil {
+			return nil, nil, err
+		}
+		if len(cleanups) == 0 {
+			return env, nil, nil
+		}
+		return env, cleanupAll, nil
 	}
 
 	opts.Mode = CallModeWrapper
@@ -174,13 +198,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, nil, err
 	}
 	var minted *mintedBearers
-	abort := func() {
-		minted.release(ctx)
-		_ = s.Close()
-	}
+	closeSession := true
 	defer func() {
-		if err != nil {
-			abort()
+		if closeSession {
+			minted.release(ctx)
+			_ = s.Close()
 		}
 	}()
 
@@ -212,8 +234,13 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
-		_ = s.Close()
-		return env, nil, checkExecSize(path, argv, env)
+		if err = checkExecSize(path, argv, env); err != nil {
+			return nil, nil, err
+		}
+		if len(cleanups) == 0 {
+			return env, nil, nil
+		}
+		return env, cleanupAll, nil
 	}
 	if err := DisableCoreDumps(); err != nil {
 		return nil, nil, err
@@ -225,10 +252,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if err != nil {
 			return nil, nil, err
 		}
-		caFile, err = s.publishServiceCA(ctx, caBundle)
+		var caCleanup func()
+		caFile, caCleanup, err = publishServiceCA(caBundle)
 		if err != nil {
 			return nil, nil, err
 		}
+		addCleanup(caCleanup)
 	}
 	if wantHCloudBearer {
 		hcloud = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
@@ -312,10 +341,15 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !useBearers {
-		_ = s.Close()
-		return env, nil, nil
+		if len(cleanups) == 0 {
+			return env, nil, nil
+		}
+		return env, cleanupAll, nil
 	}
-	return env, abort, nil
+	closeSession = false
+	addCleanup(func() { _ = s.Close() })
+	addCleanup(func() { minted.release(ctx) })
+	return env, cleanupAll, nil
 }
 
 func hasCloudflareReference(refs []forwardReference) bool {

@@ -27,8 +27,12 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 	if err != nil {
 		return launchFailure(stderr, "gw aws", err)
 	}
+	defer wiring.Cleanup()
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "gw aws", err)
+	}
+	if wiring.HasCleanup() {
+		return runChildNativeTool(path, "aws", args, wiring.Environ(os.Environ()), stderr)
 	}
 	return execNativeTool(path, "aws", args, wiring.Environ(os.Environ()), stderr)
 }

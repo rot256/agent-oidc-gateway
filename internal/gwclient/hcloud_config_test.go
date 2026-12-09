@@ -1,38 +1,6 @@
 package gwclient
 
-import (
-	"context"
-	"errors"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-)
-
-func TestHCloudConfigPublicationCancelsWhileLocked(t *testing.T) {
-	w := createValidTestWorkspace(t, filepath.Join(t.TempDir(), ".gw"))
-	defer w.Close()
-	lock, err := w.LockExclusiveContext(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := w.putGeneratedConfig(ctx, strings.Repeat("a", 32), "hcloud-ca", []byte("fixture"), ConfigLimits{})
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("publication did not return context deadline: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("canceled publication did not return while the workspace was locked")
-	}
-}
+import "testing"
 
 func TestHCloudLocalCommand(t *testing.T) {
 	for _, tc := range []struct {

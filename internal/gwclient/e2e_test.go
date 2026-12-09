@@ -658,16 +658,19 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("initial Init: %v", err)
 	}
 
-	// Store a generated config to verify pruning also removes it.
-	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
-	if err != nil {
+	// Init must not create a cfg/ directory; plant a legacy cfg/ file to verify
+	// pruning removes legacy generated config directories cleanly on rotation.
+	legacyCfgDir := filepath.Join(gwDir, "gens", first.Generation, "cfg")
+	if _, err := os.Stat(legacyCfgDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init unexpectedly created cfg/ directory: %v", err)
+	}
+	if err := os.Mkdir(legacyCfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath, err := ws.PutGeneratedConfig(first.Generation, "aws-ini", []byte("[default]\nregion=us-west-2\n"))
-	if err != nil {
+	cfgPath := filepath.Join(legacyCfgDir, "aws-config-legacy.cfg")
+	if err := os.WriteFile(cfgPath, []byte("[default]\nregion=us-west-2\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	_ = ws.Close()
 
 	// 1. Active same-origin identity: gw init refuses replacement.
 	if _, err := Init(context.Background(), InitOptions{
@@ -1004,14 +1007,18 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 	if got := warnings.String(); !strings.HasPrefix(got, "gw: warning: could not remove old workspace identities") || strings.Count(got, "\n") != 1 {
 		t.Fatalf("want one cleanup warning, got %q", got)
 	}
-	if _, err := ws.LoadGeneration(third.Generation); err != nil {
+	loadedThird, err := ws.LoadGeneration(third.Generation)
+	if err != nil {
 		t.Fatalf("new generation unusable after prune failure: %v", err)
 	}
-	if _, err := ws.PutGeneratedConfig(third.Generation, "aws-ini", []byte("[default]\n")); err != nil {
-		t.Fatalf("new AWS config unusable after prune failure: %v", err)
+	if _, err := ws.ensureAWSHome(t.Context(), loadedThird); err != nil {
+		t.Fatalf("new AWS home unusable after prune failure: %v", err)
 	}
-	if _, err := ws.PutGeneratedConfig(second.Generation, "aws-ini", []byte("[default]\n")); !errors.Is(err, ErrGenerationRetired) {
-		t.Fatalf("config publication for retired generation = %v, want ErrGenerationRetired", err)
+	if _, err := ws.LoadGeneration(second.Generation); !errors.Is(err, ErrGenerationRetired) {
+		t.Fatalf("load retired generation = %v, want ErrGenerationRetired", err)
+	}
+	if _, err := ws.ensureAWSHome(t.Context(), &LoadedGeneration{ID: second.Generation}); !errors.Is(err, ErrGenerationRetired) {
+		t.Fatalf("AWS home setup for retired generation = %v, want ErrGenerationRetired", err)
 	}
 	// An unexpired same-origin identity would normally trigger a capabilities
 	// probe. Cleanup refusal must happen before any gateway request.

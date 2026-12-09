@@ -1,7 +1,6 @@
 package gwclient
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -508,15 +507,4 @@ func removeGenerationEntryAt(parentFD int, name string, gensDevice uint64, gener
 		return removeErr
 	}
 	return unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
-}
-
-func verifyPrivateFileContentAtMode(dirFD int, name string, expected []byte, mode uint32) error {
-	got, err := readPrivateFileAtMode(dirFD, name, int64(len(expected))+1, mode)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(got, expected) {
-		return rejectPath("%s contents do not match expected digest", name)
-	}
-	return nil
 }

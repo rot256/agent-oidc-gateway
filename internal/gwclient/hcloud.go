@@ -96,14 +96,16 @@ type HCloudWiring struct {
 	token           secret.String
 	caFile          string
 	expiresAt       time.Time
+	caCleanup       func()
 	pending         *mintedBearers
 	ownedSession    *GatewaySession
 }
 
 // HasHandoff reports whether this wiring holds per-run resources (minted
-// bearer or session) that must be cleaned up after the child finishes.
+// bearer, temp CA file, or session) that must be cleaned up after the child
+// finishes.
 func (w HCloudWiring) HasHandoff() bool {
-	return w.pending != nil || w.ownedSession != nil
+	return w.pending != nil || w.ownedSession != nil || w.caCleanup != nil
 }
 
 // PrepareHCloud acquires a project bearer and the matching environment. Call
@@ -151,7 +153,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	caFile, err := s.publishServiceCA(ctx, caBundle)
+	caFile, caCleanup, err := publishServiceCA(caBundle)
 	if err != nil {
 		return HCloudWiring{}, err
 	}
@@ -159,8 +161,12 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	minted := &mintedBearers{session: s}
 	if err := wiring.prepareBearer(ctx, minted, project); err != nil {
 		minted.release(ctx)
+		if caCleanup != nil {
+			caCleanup()
+		}
 		return HCloudWiring{}, err
 	}
+	wiring.caCleanup = caCleanup
 	wiring.pending = minted
 	wiring.ownedSession = s
 	return wiring, nil
@@ -187,13 +193,17 @@ func (w *HCloudWiring) prepareBearer(ctx context.Context, minted *mintedBearers,
 	return nil
 }
 
-// FinishHandoff releases newly minted bearers if not delivered (or after a
-// child finishes) and closes the backing session.
+// FinishHandoff releases newly minted bearers and per-run temp files if not
+// delivered (or after a child finishes) and closes the backing session.
 func (w *HCloudWiring) FinishHandoff(ctx context.Context, delivered bool) {
 	if !delivered {
 		w.pending.release(ctx)
+		if w.caCleanup != nil {
+			w.caCleanup()
+		}
 	}
 	w.pending = nil
+	w.caCleanup = nil
 	_ = w.ownedSession.Close()
 	w.ownedSession = nil
 }
