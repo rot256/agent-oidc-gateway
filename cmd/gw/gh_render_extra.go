@@ -1398,7 +1398,12 @@ func sanitizeDiffForTTY(raw []byte) []byte {
 			i += size
 			continue
 		}
-		if r == '\n' || r == '\r' || r == '\t' ||
+		if r == '\r' {
+			out.WriteString(`\r`)
+			i += size
+			continue
+		}
+		if r == '\n' || r == '\t' ||
 			(unicode.IsPrint(r) && !unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Variation_Selector, r) && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)) {
 			out.Write(raw[i : i+size])
 		} else if r < 0x80 {

@@ -72,17 +72,10 @@ func escapeDisplayRunes(s string, multiline bool) string {
 			i += width
 			continue
 		}
-		if multiline {
-			if r == '\r' && i+1 < len(s) && s[i+1] == '\n' {
-				b.WriteByte('\n')
-				i += 2
-				continue
-			}
-			if r == '\n' || r == '\t' {
-				b.WriteRune(r)
-				i += width
-				continue
-			}
+		if multiline && (r == '\n' || r == '\t') {
+			b.WriteRune(r)
+			i += width
+			continue
 		}
 		if isDisplaySafeRune(r) {
 			b.WriteRune(r)
@@ -362,10 +355,11 @@ func SanitizeDisplayText(s string) string {
 	return escapeDisplayRunes(s, false)
 }
 
-// SanitizeMultilineDisplayText normalizes CRLF to LF, preserves LF and TAB for
-// Markdown layout/indentation, and visibly escapes literal backslashes, bare
-// CR, C0/C1 controls, Unicode format/BiDi characters (unicode.Cf), variation
-// selectors, and other non-printable or invisible runes.
+// SanitizeMultilineDisplayText preserves LF and TAB for Markdown layout and
+// indentation while visibly escaping literal backslashes, CR (rendering CRLF
+// distinguishably from LF and escaping bare CR), C0/C1 controls, Unicode
+// format/BiDi characters (unicode.Cf), variation selectors, and other
+// non-printable or invisible runes.
 func SanitizeMultilineDisplayText(s string) string {
 	return escapeDisplayRunes(s, true)
 }

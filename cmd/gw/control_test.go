@@ -878,8 +878,8 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw docs sanitized: code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(docsOut, "# Docs Heading\n\tindented_code()\n") {
-		t.Fatalf("gw docs did not preserve Markdown newlines and tab indentation:\n%q", docsOut)
+	if !strings.Contains(docsOut, "# Docs Heading\\r\n\tindented_code()\n") {
+		t.Fatalf("gw docs did not preserve Markdown newlines, CRLF visibility, and tab indentation:\n%q", docsOut)
 	}
 	for _, bad := range []string{"\x1b", "\u009b", "\u009d", "\r", "\u202e", "\u2028"} {
 		if strings.Contains(docsOut, bad) {

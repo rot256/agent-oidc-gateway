@@ -5372,3 +5372,26 @@ func TestGHPRCreateHelpDocumentsBaseBranchPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeDiffForTTYEscapesBareCRAndDistinguishesCRLF(t *testing.T) {
+	bare := sanitizeDiffForTTY([]byte("+safe\r+spoof\n"))
+	if bytes.Contains(bare, []byte{'\r'}) {
+		t.Fatalf("sanitizeDiffForTTY passed bare CR through: %q", bare)
+	}
+	if !bytes.Contains(bare, []byte(`\r`)) {
+		t.Fatalf("sanitizeDiffForTTY did not visibly escape bare CR: %q", bare)
+	}
+
+	crlf := sanitizeDiffForTTY([]byte("+line1\r\n+line2\n"))
+	lf := sanitizeDiffForTTY([]byte("+line1\n+line2\n"))
+	lit := sanitizeDiffForTTY([]byte("+line1\\r\n+line2\n"))
+	if bytes.Contains(crlf, []byte{'\r'}) {
+		t.Fatalf("sanitizeDiffForTTY emitted raw CR for CRLF: %q", crlf)
+	}
+	if bytes.Equal(crlf, lf) {
+		t.Fatalf("sanitizeDiffForTTY mapped CRLF and LF identically: %q", crlf)
+	}
+	if bytes.Equal(crlf, lit) {
+		t.Fatalf("sanitizeDiffForTTY collided CRLF with literal \\r+LF: %q", crlf)
+	}
+}

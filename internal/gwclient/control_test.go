@@ -65,9 +65,10 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// 2. Multiline SanitizeMultilineDisplayText: normalizes CRLF->LF, preserves
-	// LF and TAB for Markdown, and visibly escapes bare CR, U+2028/U+2029,
-	// C0/C1 controls, BiDi overrides, and literal backslashes.
+	// 2. Multiline SanitizeMultilineDisplayText: preserves LF and TAB for
+	// Markdown while visibly escaping CR (so CRLF renders distinctly from LF
+	// and bare CR is escaped), U+2028/U+2029, C0/C1 controls, BiDi overrides,
+	// and literal backslashes.
 	rawDoc := "# Heading\r\n\t- item\n" +
 		"unclosed \x1b]0;spoofed title\n" +
 		"next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end\n"
@@ -80,7 +81,7 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 			t.Fatalf("SanitizeMultilineDisplayText emitted raw unsafe rune U+%04X in %q", r, gotDoc)
 		}
 	}
-	for _, want := range []string{"# Heading\n\t- item\n", `unclosed \x1b]0;spoofed title` + "\n", `next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end` + "\n"} {
+	for _, want := range []string{`# Heading\r` + "\n\t- item\n", `unclosed \x1b]0;spoofed title` + "\n", `next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end` + "\n"} {
 		if !strings.Contains(gotDoc, want) {
 			t.Fatalf("SanitizeMultilineDisplayText missing %q in %q", want, gotDoc)
 		}
@@ -131,6 +132,28 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		if !strings.Contains(jsonStr, want) {
 			t.Fatalf("SanitizeCapabilities JSON missing %q:\n%s", want, jsonStr)
 		}
+	}
+}
+
+func TestSanitizeMultilineDisplayTextDistinguishesCRLFAndBareCR(t *testing.T) {
+	crlf := SanitizeMultilineDisplayText("line1\r\nline2\n")
+	lf := SanitizeMultilineDisplayText("line1\nline2\n")
+	lit := SanitizeMultilineDisplayText("line1\\r\nline2\n")
+	bare := SanitizeMultilineDisplayText("line1\rline2\n")
+
+	for name, got := range map[string]string{"crlf": crlf, "lf": lf, "lit": lit, "bare": bare} {
+		if strings.ContainsRune(got, '\r') {
+			t.Fatalf("%s emitted raw CR: %q", name, got)
+		}
+	}
+	if crlf == lf {
+		t.Fatalf("SanitizeMultilineDisplayText mapped CRLF and LF identically: %q", crlf)
+	}
+	if crlf == lit {
+		t.Fatalf("SanitizeMultilineDisplayText collided CRLF with literal \\r+LF: %q", crlf)
+	}
+	if !strings.Contains(bare, `\r`) {
+		t.Fatalf("SanitizeMultilineDisplayText did not visibly escape bare CR: %q", bare)
 	}
 }
 
