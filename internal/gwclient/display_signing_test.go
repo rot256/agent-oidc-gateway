@@ -2,7 +2,9 @@ package gwclient
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 )
 
@@ -64,5 +66,25 @@ func TestFormatClientErrorShowsWaitProtocolErrors(t *testing.T) {
 	gone := fmt.Errorf("wait: %w", ErrPendingRequestGone)
 	if got := FormatClientError(gone); got != ErrPendingRequestGone.Error() {
 		t.Fatalf("FormatClientError(gone) = %q, want %q", got, ErrPendingRequestGone.Error())
+	}
+}
+
+func TestSignProgramLookupUsesFixedErrorCategories(t *testing.T) {
+	const prefix = "look up user gpg.ssh.program: "
+	for _, tc := range []struct {
+		name string
+		err  *SignProgramLookupError
+		want string
+	}{
+		{"fork_exec", &SignProgramLookupError{Cause: &os.PathError{Op: "fork/exec", Path: "/private/tools/git", Err: syscall.EACCES}}, "local file operation failed"},
+		{"exec", &SignProgramLookupError{Cause: &exec.Error{Name: "/private/tools/git", Err: syscall.EACCES}}, "could not execute program"},
+		{"system", &SignProgramLookupError{Cause: syscall.EIO}, "local system operation failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fmt.Errorf("gw git: %w", tc.err)
+			if got := FormatClientError(err); got != prefix+tc.want {
+				t.Fatalf("FormatClientError = %q, want %q", got, prefix+tc.want)
+			}
+		})
 	}
 }

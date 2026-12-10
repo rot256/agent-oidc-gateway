@@ -62,7 +62,6 @@ var (
 type SignProgramLookupError struct {
 	Cause    error
 	ExitCode int
-	Stderr   string
 }
 
 func (e *SignProgramLookupError) Error() string {
@@ -75,13 +74,10 @@ func (e *SignProgramLookupError) Error() string {
 	case errors.Is(e.Cause, exec.ErrNotFound):
 		cause = "git binary not found in PATH"
 	case e.ExitCode > 0:
-		if msg := strings.TrimSpace(SanitizeDisplayText(e.Stderr)); msg != "" {
-			cause = fmt.Sprintf("git config exited with status %d: %s", e.ExitCode, msg)
-		} else {
-			cause = fmt.Sprintf("git config exited with status %d", e.ExitCode)
-		}
+		cause = fmt.Sprintf("git config exited with status %d", e.ExitCode)
 	case e.Cause != nil:
-		cause = SanitizeDisplayText(e.Cause.Error())
+		// Use the same fixed categories as other local process errors.
+		cause = FormatClientError(e.Cause)
 	default:
 		cause = "unknown error"
 	}
@@ -482,7 +478,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []strin
 	if err != nil {
 		return "", &SignProgramLookupError{Cause: err}
 	}
-	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
+	out, _, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", &SignProgramLookupError{Cause: err}
@@ -494,10 +490,10 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []strin
 				return "", nil
 			}
 			if code > 0 {
-				return "", &SignProgramLookupError{Cause: err, ExitCode: code, Stderr: string(errOut)}
+				return "", &SignProgramLookupError{Cause: err, ExitCode: code}
 			}
 		}
-		return "", &SignProgramLookupError{Cause: err, Stderr: string(errOut)}
+		return "", &SignProgramLookupError{Cause: err}
 	}
 	return strings.TrimSuffix(string(out), "\x00"), nil
 }

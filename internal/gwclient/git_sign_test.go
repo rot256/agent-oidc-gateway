@@ -1751,8 +1751,8 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 		if lookupErr.ExitCode != 128 {
 			t.Fatalf("ExitCode = %d, want 128 (err=%v)", lookupErr.ExitCode, err)
 		}
-		if !strings.Contains(err.Error(), "status 128") {
-			t.Fatalf("err = %q, want exit status 128", err.Error())
+		if got, want := FormatClientError(err), "look up user gpg.ssh.program: git config exited with status 128"; got != want {
+			t.Fatalf("FormatClientError = %q, want %q", got, want)
 		}
 	})
 
