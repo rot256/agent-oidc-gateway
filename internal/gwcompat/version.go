@@ -13,7 +13,9 @@ import (
 )
 
 // v0.2.4 is the earliest gw release that supports the gateway's enrolled agent
-// name format (bare slugs and -<n> sequence suffixes).
+// name format (bare slugs and -<n> sequence suffixes) and standing access:
+// older gw expects approval-free pairs to become grants, so its commit
+// signing and gw hcloud preflights keep asking for a grant that never comes.
 const Minimum = "v0.2.4"
 
 const MinimumHeader = "X-Min-Gw-Version"
