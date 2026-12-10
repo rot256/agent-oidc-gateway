@@ -30,20 +30,6 @@ var (
 	ErrCloudflareOffline = errors.New("gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
-// CloudflareLocalCommand recognizes cf invocations that never use the
-// Cloudflare API: help, version, command and docs search, and completions.
-// It never rewrites arguments.
-func CloudflareLocalCommand(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	switch args[0] {
-	case "--version", "help", "cli", "docs", "complete":
-		return true
-	}
-	return slices.ContainsFunc(args, func(arg string) bool { return arg == "-h" || arg == "--help" })
-}
-
 type cloudflareGrant struct {
 	scope  string
 	target string

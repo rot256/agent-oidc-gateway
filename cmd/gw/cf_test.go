@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,5 +51,41 @@ func TestCFUsageAndInvalidSettings(t *testing.T) {
 				t.Errorf("%q: missing %q in %q", tc.args, want, output)
 			}
 		}
+	}
+}
+
+// TestCFLocalCommandsRunNative runs gw cf without an enrollment: only cf's
+// API commands need the gateway, so local development, dry runs and cf's
+// own commands reach the native cf unchanged, while an API command fails.
+func TestCFLocalCommandsRunNative(t *testing.T) {
+	root := t.TempDir()
+	gw := buildAWSFixtureGW(t, root)
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "cf"), []byte("#!/bin/sh\necho \"native $*\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + root, "GW_DIR=" + filepath.Join(root, "state")}
+	for _, args := range [][]string{
+		{"-v"}, {"build"}, {"dev"}, {"init", "app"}, {"migrate"}, {"self-update"},
+		{"schema", "dns", "records", "create"}, {"auth", "list"},
+		{"dns", "records", "create", "--zone", "z", "--dry-run"},
+		{"kv", "namespaces", "list", "--local"},
+	} {
+		cmd := exec.Command(gw, append([]string{"cf"}, args...)...)
+		cmd.Env, cmd.Dir = env, root
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != "native "+strings.Join(args, " ")+"\n" {
+			t.Errorf("gw cf %q: %v %q", args, err, out)
+		}
+	}
+	cmd := exec.Command(gw, "cf", "zones", "list")
+	cmd.Env, cmd.Dir = env, root
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(out), "gateway settings for Cloudflare are unavailable") {
+		t.Fatalf("gw cf zones list without enrollment: %v %q", err, out)
 	}
 }

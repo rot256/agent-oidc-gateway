@@ -341,5 +341,6 @@ jobs:
       - name: Run cf 1.0.0 conformance tests
         env:
           GW_CF_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/cf
+          GW_CF_ORACLE_PACKAGE: ${{ runner.temp }}/gw-oracle-tools/cf/node_modules/cf
           GW_REQUIRE_CF_ORACLE: "1"
-        run: go test -race -v -tags=e2e -run '^TestCFOracle$' ./e2e
+        run: go test -race -v -tags=e2e -run '^(TestCFOracle|TestCFCommandTable)$' ./e2e

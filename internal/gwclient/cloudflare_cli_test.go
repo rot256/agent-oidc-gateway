@@ -10,30 +10,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-func TestCloudflareLocalCommand(t *testing.T) {
-	for _, tc := range []struct {
-		args  []string
-		local bool
-	}{
-		{nil, true},
-		{[]string{"--version"}, true},
-		{[]string{"--help"}, true},
-		{[]string{"cli", "search", "list dns records"}, true},
-		{[]string{"docs", "search", "dns"}, true},
-		{[]string{"complete", "bash"}, true},
-		{[]string{"dns", "records", "list", "--help"}, true},
-		{[]string{"dns", "records", "list", "-h"}, true},
-		{[]string{"dns", "records", "list"}, false},
-		{[]string{"zones", "list"}, false},
-		{[]string{"whoami"}, false},
-		{[]string{"deploy", "--helpful"}, false},
-	} {
-		if got := CloudflareLocalCommand(tc.args); got != tc.local {
-			t.Errorf("CloudflareLocalCommand(%q) = %t, want %t", tc.args, got, tc.local)
-		}
-	}
-}
-
 func TestMatchCloudflareGrant(t *testing.T) {
 	now := time.Now()
 	past := now.Add(-time.Minute)

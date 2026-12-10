@@ -27,8 +27,13 @@ and prints the `gw add` command to run.
 `gw cf` runs the native `cf` with your environment and arguments unchanged,
 except `CLOUDFLARE_API_TOKEN` (the gateway bearer) and
 `CLOUDFLARE_API_BASE_URL` (the gateway URL for the Cloudflare API base). The
-process environment takes precedence over a project `.env` file. Help,
-`--version`, `cli`, `docs` and `complete` run without contacting the gateway.
+process environment takes precedence over a project `.env` file.
+
+Only cf commands that call the Cloudflare API contact the gateway: the API
+commands of the pinned cf release (`cf schema --list`) and cf commands that
+use the API, such as `cf deploy`. Help, `--version`, `--dry-run`, `--local`
+and cf's local commands (`cf dev`, `cf build`, `cf init`, `cf migrate`,
+`cf schema`, `cf auth list`) run the native `cf` unchanged, without a grant.
 
 Account commands need the account ID. `cf` looks it up through the API; if the
 lookup fails, set `CLOUDFLARE_ACCOUNT_ID`.

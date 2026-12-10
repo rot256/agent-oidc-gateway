@@ -53,8 +53,10 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 
 - No matching grant: `gw cf` exits 4 and prints the `gw add cloudflare:...`
   to run. `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
-- Help, `--version`, `cf cli search`, `cf docs search` and `cf complete` run
-  without a grant.
+- Only commands that call the Cloudflare API need a grant. Help, `--version`,
+  `--dry-run`, `--local` and cf's local commands (`cf dev`, `cf build`,
+  `cf init`, `cf migrate`, `cf schema`, `cf auth list`) run plain `cf`
+  without the gateway.
 - Account commands need the account ID; if `cf` cannot look it up, set
   `CLOUDFLARE_ACCOUNT_ID`.
 - These reach other hosts and do not go through the gateway: `cf docs search`,

@@ -71,6 +71,18 @@ func TestCFOracle(t *testing.T) {
 		if got := run(nil, gw, "cf", "dns", "records", "list", "--help"); got.code != 0 || !strings.Contains(got.out, "--zone") {
 			t.Fatalf("gw cf help: %+v", got)
 		}
+		if got := run(nil, link, append(slices.Clone(list), "--dry-run")...); got.code != 0 || !strings.Contains(got.out, `"method": "GET"`) {
+			t.Fatalf("cf dry run: %+v", got)
+		}
+		if got := run(nil, link, "schema", "dns", "records", "list"); got.code != 0 {
+			t.Fatalf("cf schema: %+v", got)
+		}
+		if got := run(nil, link, "d1", "migrations", "create", "init"); got.code != 0 {
+			t.Fatalf("cf d1 migrations create: %+v", got)
+		}
+		if len(f.cf.SeenProtectedAuth()) != 0 {
+			t.Fatal("a local cf command reached Cloudflare")
+		}
 	}
 
 	// No grant prints the request.
