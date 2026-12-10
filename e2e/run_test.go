@@ -192,7 +192,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 				<-start
 				result := runCommand(t, work, append(slices.Clone(env), envRef, cloudRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
-					errs <- fmt.Errorf("parallel run %d failed: exit %d, stderr %q", idx, result.code, result.err)
+					errs <- fmt.Errorf("parallel run %d failed: exit %d, stderr present: %t", idx, result.code, result.err != "")
 					return
 				}
 				errs <- nil
@@ -223,8 +223,8 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token"},
 		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
 	if consumer.code != 0 || f.calls.Load() != 3 || issuedBearers() != startIssued || deletes.Load() != 0 {
-		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, issued=%d, deletes=%d)",
-			consumer.code, consumer.out, consumer.err, f.calls.Load(),
+		t.Fatalf("GW_TOKEN forwarding via gw run failed: exit %d (calls=%d, issued=%d, deletes=%d)",
+			consumer.code, f.calls.Load(),
 			issuedBearers()-startIssued, deletes.Load())
 	}
 	must(nil, "rm", "token:use="+selector)
@@ -239,7 +239,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 				t.Parallel()
 				result := runCommand(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
-					t.Fatalf("parallel regrant run: exit %d, stderr %q", result.code, result.err)
+					t.Fatalf("parallel regrant run: exit %d, stderr present: %t", result.code, result.err != "")
 				}
 			})
 		}
