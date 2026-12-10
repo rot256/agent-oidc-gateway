@@ -444,14 +444,14 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 		Number:   77,
 		State:    "closed",
 	})
-	wantDenied("IssueSetState", err, "#77 is a pull request, not an issue. Use gw gh pr close 77 (needs github:pull-requests:write=acme/widgets).")
+	wantDenied("IssueSetState", err, "#77 is a pull request, not an issue. Use gw gh pr close 77 -R acme/widgets (needs github:pull-requests:write=acme/widgets).")
 	_, err = svc.IssueComment(context.Background(), IssueCommentInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Number:   77,
 		Body:     "lgtm",
 	})
-	wantDenied("IssueComment", err, "#77 is a pull request, not an issue. Use gw gh pr comment 77 (needs github:pull-requests:write=acme/widgets).")
+	wantDenied("IssueComment", err, "#77 is a pull request, not an issue. Use gw gh pr comment 77 -R acme/widgets (needs github:pull-requests:write=acme/widgets).")
 	mu.Lock()
 	if len(mutCalls) != 0 {
 		t.Fatalf("PR number triggered mutating calls: %v", mutCalls)
