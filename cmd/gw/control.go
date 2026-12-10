@@ -393,8 +393,7 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 			return exitUsage
 		}
 		lifetime := pf.strings["lifetime"]
-		reason := pf.strings["reason"]
-		if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) || !utf8.ValidString(reason) {
+		if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
 			fmt.Fprintf(opts.stderr, "gw add: %s\n", gwclient.ErrInvalidUTF8.Error())
 			return exitUsage
 		}
