@@ -48,18 +48,24 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 | --- | --- |
 | Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
-| `gw cf` | Picks the only live Cloudflare grant, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account`. Sets `CLOUDFLARE_API_TOKEN` (bearer), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus the gateway CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
+| `gw cf` | Picks the only live Cloudflare grant, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account`. Sets `CLOUDFLARE_API_TOKEN` (the grant's bearer, or the placeholder `gw-no-cloudflare-grant` without one), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus the gateway CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
 | Reference | `gwref:cloudflare/<scope>@<zone>` or `gwref:cloudflare/<scope>@account` in an environment variable for `gw run` |
 | Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_GW_URL` = gateway URL for the Cloudflare API base (`api_base_url`), `<NAME>_GW_CA_FILE` = CA bundle when `GW_CA_FILE` is a file |
 
-- No matching grant: `gw cf` exits 4 and prints the `gw add cloudflare:...`
-  to run. `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
-- Only commands that call the Cloudflare API need a grant. Help, `--version`,
-  `--dry-run`, `--local` and cf's local commands (`cf dev`, `cf build`,
-  `cf init`, `cf migrate`, `cf schema`, `cf auth list`) run plain `cf`
-  without the gateway.
+- Commands that do not call the API (help, `--version`, `--dry-run`,
+  `cf dev`, `cf build`, ...) work without a grant.
+- No selectable grant (none live, several without `GW_CLOUDFLARE_GRANT`, or a
+  selection with no live grant): `cf` gets the placeholder token
+  `gw-no-cloudflare-grant`, and API commands fail with
+  `[10000] No Cloudflare grant for this request. Run "gw caps" ...`. Run
+  `gw caps`, then `gw add cloudflare:<scope>=<zone>` (or `=account`), or set
+  `GW_CLOUDFLARE_GRANT`.
+- Not enrolled, `GW_CA_FILE` unset or no Cloudflare on the gateway: `gw cf`
+  says so on stderr and still runs `cf`; its API calls fail.
+  `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
 - Account commands need the account ID; if `cf` cannot look it up, set
-  `CLOUDFLARE_ACCOUNT_ID`.
+  `CLOUDFLARE_ACCOUNT_ID`. Without a grant, that lookup prints only
+  `A request to the Cloudflare API (/accounts) failed.`; check `gw caps`.
 - These reach other hosts and do not go through the gateway: `cf docs search`,
   `cf auth login`, `cf containers push`, `cf access`. Do not log in with
   `cf auth login`; use a grant. `cf` also contacts sparrow.cloudflare.com

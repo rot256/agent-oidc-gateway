@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -34,9 +33,9 @@ const envCFTelemetry = "CF_SEND_TELEMETRY"
 const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
-	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
-	ErrCloudflareGrant   = errors.New("no matching Cloudflare grant")
-	ErrCloudflareOffline = errors.New("gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrCloudflareUsage       = errors.New("invalid Cloudflare selection")
+	ErrCloudflareOffline     = errors.New("gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
+	ErrCloudflareUnavailable = errors.New("this gateway offers no Cloudflare access; ask the human to configure it")
 )
 
 type cloudflareGrant struct {
@@ -46,22 +45,18 @@ type cloudflareGrant struct {
 
 func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 
-func cloudflareGrantMissing(g cloudflareGrant) error {
-	return safeSentinel(ErrCloudflareGrant, fmt.Sprintf("; use \"gw add cloudflare:%s=%s\"", g.scope, g.target))
-}
+// CloudflareNoGrantToken is cf's API token when no Cloudflare grant is
+// selectable: no live grant, several without GW_CLOUDFLARE_GRANT, or a
+// selection that names no live grant. It is not a credential. The gateway
+// answers it on the Cloudflare forwarding route with a Cloudflare API error
+// saying how to get a grant, so cf prints that and commands that do not
+// call the API work unchanged.
+const CloudflareNoGrantToken = "gw-no-cloudflare-grant"
 
-func cloudflareNoGrant(capabilities *CloudflareCapability) error {
-	hint := "; use \"gw add cloudflare:<scope>=<zone>\" or \"gw add cloudflare:<scope>=account\""
-	if capabilities == nil || len(capabilities.Scopes) == 0 {
-		return safeSentinel(ErrCloudflareGrant, "; this gateway offers no Cloudflare scopes, ask the human to configure one")
-	}
-	names := make([]string, len(capabilities.Scopes))
-	for i, scope := range capabilities.Scopes {
-		names[i] = scope.Name
-	}
-	slices.Sort(names)
-	return safeSentinel(ErrCloudflareGrant, hint+" (scopes: "+strings.Join(names, ", ")+")")
-}
+// cloudflareNoRouteURL is cf's API base when there is no gateway route for
+// it (ErrCloudflareOffline, ErrCloudflareUnavailable): a reserved .invalid
+// name, so API calls fail without reaching Cloudflare.
+const cloudflareNoRouteURL = "https://no-gateway.invalid/client/v4"
 
 // parseCloudflareGrant validates an explicit GW_CLOUDFLARE_GRANT value.
 func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
@@ -75,9 +70,10 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	}, nil
 }
 
-// matchCloudflareGrant picks the grant to use: the explicit selection, or the
-// only live Cloudflare grant.
-func matchCloudflareGrant(selected string, live []RequestPairResult, capabilities *CloudflareCapability, now time.Time) (cloudflareGrant, error) {
+// selectCloudflareGrant picks the grant to use: the explicit selection if it
+// is live, or the only live Cloudflare grant. ok is false when neither
+// exists.
+func selectCloudflareGrant(selected string, live []RequestPairResult, now time.Time) (grant cloudflareGrant, ok bool, err error) {
 	matches := make(map[cloudflareGrant]struct{})
 	for _, grant := range live {
 		scope, ok := strings.CutPrefix(grant.Permission, cloudflare.PermissionPrefix)
@@ -86,48 +82,50 @@ func matchCloudflareGrant(selected string, live []RequestPairResult, capabilitie
 		}
 		pair, err := grants.ParsePair(grant.Permission, grant.Target, nil)
 		if err != nil || pair.Target.Kind != grants.TargetCloudflare {
-			return cloudflareGrant{}, errors.New("invalid Cloudflare grant in gateway response")
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare grant in gateway response")
 		}
 		matches[cloudflareGrant{scope: scope, target: pair.Target.String()}] = struct{}{}
 	}
 	if selected != "" {
 		g, err := parseCloudflareGrant(selected)
 		if err != nil {
-			return cloudflareGrant{}, err
+			return cloudflareGrant{}, false, err
 		}
-		if _, ok := matches[g]; !ok {
-			return cloudflareGrant{}, cloudflareGrantMissing(g)
-		}
-		return g, nil
+		_, ok := matches[g]
+		return g, ok, nil
 	}
-	switch len(matches) {
-	case 0:
-		return cloudflareGrant{}, cloudflareNoGrant(capabilities)
-	case 1:
-		for g := range matches {
-			return g, nil
-		}
+	if len(matches) != 1 {
+		return cloudflareGrant{}, false, nil
 	}
-	names := make([]string, 0, len(matches))
 	for g := range matches {
-		names = append(names, g.String())
+		grant = g
 	}
-	slices.Sort(names)
-	return cloudflareGrant{}, safeSentinel(ErrCloudflareUsage, fmt.Sprintf(": set %s (%s)", EnvCloudflareGrant, strings.Join(names, ", ")))
+	return grant, true, nil
 }
 
 // CloudflareWiring is the environment of a cf CLI that reaches the Cloudflare
 // API only through the gateway: the API base URL is the gateway's forwarding
 // URL and the API token is a gateway bearer, which the gateway replaces with
-// the minted Cloudflare token. The minted token never reaches the child.
+// the minted Cloudflare token, or CloudflareNoGrantToken. The minted token
+// never reaches the child.
 type CloudflareWiring struct {
 	baseURL string
 	token   secret.String
 	caFile  string
 }
 
-// PrepareCloudflare picks the Cloudflare grant, acquires its forwarding bearer
-// and returns the matching cf environment.
+// CloudflareNoRoute is the cf environment without a gateway route (not
+// enrolled, no GW_CA_FILE, or a gateway without Cloudflare access): cf runs,
+// and its API calls fail without reaching Cloudflare.
+func CloudflareNoRoute() CloudflareWiring {
+	return CloudflareWiring{baseURL: cloudflareNoRouteURL, token: secret.New(CloudflareNoGrantToken)}
+}
+
+// PrepareCloudflare returns the cf environment for every cf invocation: the
+// gateway's forwarding URL as the API base and, when a Cloudflare grant is
+// selectable, its forwarding bearer as the API token. Without one the token
+// is CloudflareNoGrantToken. Without a gateway route for cf it fails with
+// ErrCloudflareOffline or ErrCloudflareUnavailable.
 func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
@@ -158,19 +156,11 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	if err != nil {
 		return CloudflareWiring{}, err
 	}
-	grant, err := matchCloudflareGrant(selected, caps.LiveGrants, caps.Cloudflare, s.now())
-	if err != nil {
-		return CloudflareWiring{}, err
+	if caps.Cloudflare == nil {
+		return CloudflareWiring{}, ErrCloudflareUnavailable
 	}
-	sel, err := parseForwardSelector("cloudflare", grant.String())
+	baseURL, err := cloudflareBaseURL(s.Endpoint.Origin.Canonical, caps.Cloudflare)
 	if err != nil {
-		return CloudflareWiring{}, errors.New("invalid Cloudflare grant in gateway response")
-	}
-	baseURL, err := sel.baseURL(s.Endpoint.Origin.Canonical, caps.Cloudflare)
-	if err != nil {
-		if errors.Is(err, ErrForwardGrant) {
-			return CloudflareWiring{}, cloudflareGrantMissing(grant)
-		}
 		return CloudflareWiring{}, err
 	}
 	caBundle, err := nodeExtraCABundle(getenv)
@@ -181,13 +171,25 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	if err != nil {
 		return CloudflareWiring{}, err
 	}
-	req := sel.bearerRequest()
-	req.missingGrant = func([]GrantNeed) error { return cloudflareGrantMissing(grant) }
-	b, err := s.acquireFixedBearer(ctx, req)
+	w := CloudflareWiring{baseURL: baseURL, token: secret.New(CloudflareNoGrantToken), caFile: caFile}
+	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, s.now())
+	if err != nil || !ok {
+		return w, err
+	}
+	sel, err := parseForwardSelector("cloudflare", grant.String())
 	if err != nil {
+		return CloudflareWiring{}, errors.New("invalid Cloudflare grant in gateway response")
+	}
+	b, err := s.acquireFixedBearer(ctx, sel.bearerRequest())
+	switch {
+	case errors.Is(err, ErrForwardGrant):
+		// The grant ended after the capabilities were read.
+		return w, nil
+	case err != nil:
 		return CloudflareWiring{}, err
 	}
-	return CloudflareWiring{baseURL: baseURL, token: b.Token, caFile: caFile}, nil
+	w.token = b.Token
+	return w, nil
 }
 
 // Environ replaces cf's API token and base URL (and, with a gateway CA file,

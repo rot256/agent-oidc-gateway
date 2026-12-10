@@ -20,26 +20,41 @@ Set `GW_CA_FILE` to the absolute path of the gateway service CA PEM, or to
 `NODE_EXTRA_CA_CERTS` to a bundle of the certificates in your own
 `NODE_EXTRA_CA_CERTS` file, if set, and the gateway CA.
 
-When exactly one Cloudflare grant is live, `gw cf` uses it. Set
-`GW_CLOUDFLARE_GRANT=<scope>@<zone>` or `GW_CLOUDFLARE_GRANT=<scope>@account`
-to choose among several. Without a matching grant, `gw cf` exits with status 4
-and prints the `gw add` command to run.
-
 `gw cf` runs the native `cf` with your environment and arguments unchanged,
-except `CLOUDFLARE_API_TOKEN` (the gateway bearer) and
-`CLOUDFLARE_API_BASE_URL` (the gateway URL for the Cloudflare API base). It
-removes `CLOUDFLARE_API_HEADERS`, whose extra headers could replace the
-bearer's `Authorization` header. The process environment takes precedence
-over a project `.env` file.
+except `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_BASE_URL` (the gateway URL
+for the Cloudflare API base), for every cf command. It removes
+`CLOUDFLARE_API_HEADERS`, whose extra headers could replace the bearer's
+`Authorization` header. The process environment takes precedence over a
+project `.env` file. Commands that do not call the API (help, `--version`,
+`--dry-run`, `cf dev`, `cf build`, ...) never contact the gateway.
 
-Only cf commands that call the Cloudflare API contact the gateway: the API
-commands of the pinned cf release (`cf schema --list`) and cf commands that
-use the API, such as `cf deploy`. Help, `--version`, `--dry-run`, `--local`
-and cf's local commands (`cf dev`, `cf build`, `cf init`, `cf migrate`,
-`cf schema`, `cf auth list`) run the native `cf` unchanged, without a grant.
+When exactly one Cloudflare grant is live, `CLOUDFLARE_API_TOKEN` is that
+grant's gateway bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
+`GW_CLOUDFLARE_GRANT=<scope>@account` to choose among several. Without a
+selectable grant (none live, several without `GW_CLOUDFLARE_GRANT`, or a
+selection that names no live grant), it is the placeholder
+`gw-no-cloudflare-grant`, which is not a credential. The gateway answers it,
+and any unknown or expired bearer, with a Cloudflare API error (code 10000,
+status 403) that `cf` prints:
+
+```text
+[10000] No Cloudflare grant for this request. Run "gw caps" to see the
+Cloudflare scopes, then "gw add cloudflare:<scope>=<zone>" or
+"gw add cloudflare:<scope>=account". With several Cloudflare grants, choose
+one with GW_CLOUDFLARE_GRANT=<scope>@<zone>.
+```
+
+Without a gateway route for `cf` (not enrolled, `GW_CA_FILE` unset, or a
+gateway without Cloudflare access), `gw cf` prints why on stderr and still
+runs `cf`, with the placeholder token and an API base under the reserved
+`.invalid` domain, so API calls fail without reaching Cloudflare. It fails
+before starting `cf` when the gateway cannot be reached (exit 1) or
+`GW_CLOUDFLARE_GRANT` is malformed (exit 2).
 
 Account commands need the account ID. `cf` looks it up through the API; if the
-lookup fails, set `CLOUDFLARE_ACCOUNT_ID`.
+lookup fails, set `CLOUDFLARE_ACCOUNT_ID`. Without a grant, `cf` reports a
+failed lookup only as `A request to the Cloudflare API (/accounts) failed.`,
+without the gateway's answer.
 
 Commands that reach hosts other than the Cloudflare API do not go through the
 gateway: `cf docs search` (public documentation search), `cf auth login`
@@ -51,7 +66,7 @@ runs locally. Everything else in `cf` uses the API base URL.
 registry.npmjs.org (its update check, which runs only when stderr is a
 terminal and not under CI) and update.argotunnel.com (the cloudflared download
 for `cf tunnels` and `cf access`). None of these requests carries the bearer.
-`gw cf` sets `CF_SEND_TELEMETRY=false` for API commands unless you set
+`gw cf` sets `CF_SEND_TELEMETRY=false` unless you set
 `CF_SEND_TELEMETRY` yourself; cf has no setting for the update check.
 
 A bearer expires after the gateway's `derived_ttl` idle timeout without reuse,

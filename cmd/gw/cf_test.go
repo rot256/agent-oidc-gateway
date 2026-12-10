@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +28,6 @@ func TestCFUsageAndInvalidSettings(t *testing.T) {
 		{[]string{"cf", "zones", "list"}, map[string]string{"GW_CLOUDFLARE_GRANT": "dns" + unsafe}, 2, []string{"gw cf: invalid Cloudflare selection"}},
 		{[]string{"cf", "zones", "list"}, map[string]string{"GW_CLOUDFLARE_GRANT": "dns@" + unsafe + "/x"}, 2, []string{"gw cf: invalid Cloudflare selection"}},
 		{[]string{"cf", "zones", "list"}, map[string]string{"PATH": empty}, 127, []string{"gw cf: cf not found in PATH"}},
-		{[]string{"cf", "zones", "list"}, map[string]string{"GW_DIR": filepath.Join(empty, "state")}, 1, []string{"gw cf: gateway settings for Cloudflare are unavailable"}},
 	} {
 		getenv := func(name string) string {
 			if v, ok := tc.env[name]; ok {
@@ -54,38 +52,33 @@ func TestCFUsageAndInvalidSettings(t *testing.T) {
 	}
 }
 
-// TestCFLocalCommandsRunNative runs gw cf without an enrollment: only cf's
-// API commands need the gateway, so local development, dry runs and cf's
-// own commands reach the native cf unchanged, while an API command fails.
-func TestCFLocalCommandsRunNative(t *testing.T) {
+// TestCFRunsWithoutGateway runs gw cf without an enrollment: cf still runs,
+// with the placeholder token and an API base that reaches nothing, after a
+// note on stderr, so commands that do not call the API work.
+func TestCFRunsWithoutGateway(t *testing.T) {
 	root := t.TempDir()
 	gw := buildAWSFixtureGW(t, root)
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "cf"), []byte("#!/bin/sh\necho \"native $*\"\n"), 0o700); err != nil {
+	script := "#!/bin/sh\necho \"native $* $CLOUDFLARE_API_TOKEN $CLOUDFLARE_API_BASE_URL\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "cf"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + root, "GW_DIR=" + filepath.Join(root, "state")}
-	for _, args := range [][]string{
-		{"-v"}, {"build"}, {"dev"}, {"init", "app"}, {"migrate"}, {"self-update"},
-		{"schema", "dns", "records", "create"}, {"auth", "list"},
-		{"dns", "records", "create", "--zone", "z", "--dry-run"},
-		{"kv", "namespaces", "list", "--local"},
-	} {
-		cmd := exec.Command(gw, append([]string{"cf"}, args...)...)
-		cmd.Env, cmd.Dir = env, root
-		out, err := cmd.CombinedOutput()
-		if err != nil || string(out) != "native "+strings.Join(args, " ")+"\n" {
-			t.Errorf("gw cf %q: %v %q", args, err, out)
-		}
+	cmd := exec.Command(gw, "cf", "--version")
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + root, "GW_DIR=" + filepath.Join(root, "state"),
+		"CLOUDFLARE_API_TOKEN=ambient", "CLOUDFLARE_API_BASE_URL=https://api.cloudflare.com/client/v4"}
+	cmd.Dir = root
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("gw cf --version: %v %q", err, stderr.String())
 	}
-	cmd := exec.Command(gw, "cf", "zones", "list")
-	cmd.Env, cmd.Dir = env, root
-	out, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(out), "gateway settings for Cloudflare are unavailable") {
-		t.Fatalf("gw cf zones list without enrollment: %v %q", err, out)
+	if got, want := stdout.String(), "native --version gw-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	if got, want := stderr.String(), "gw cf: gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE; cf commands that call the Cloudflare API will fail\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }

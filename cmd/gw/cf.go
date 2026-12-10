@@ -2,18 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 
-	"github.com/rot256/agent-oidc-gateway/internal/cfcli"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-// runCF runs the native cf CLI. Commands that call the Cloudflare API get the
-// gateway's forwarding URL as their API base and a gateway bearer as their
-// API token; every other invocation (help, version, dry runs, local
-// development) runs unchanged and needs no grant.
+// runCF runs the native cf CLI with the gateway's forwarding URL as its API
+// base and, when a Cloudflare grant is selectable, the grant's gateway bearer
+// as its API token. Without one, commands that call the API get the
+// gateway's answer saying how to get a grant; the others run unchanged.
+// Without a gateway route cf runs too, after a note on stderr.
 func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "gw cf: %s\n", err)
@@ -23,14 +24,16 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 	if code != exitOK {
 		return code
 	}
-	env := gwclient.StripBootstrapEnv(os.Environ())
-	if cfcli.NeedsGateway(args) {
-		wiring, err := gwclient.PrepareCloudflare(ctx, opts)
-		if err != nil {
-			return launchFailure(stderr, "gw cf", err)
-		}
-		env = wiring.Environ(env)
+	wiring, err := gwclient.PrepareCloudflare(ctx, opts)
+	switch {
+	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareUnavailable):
+		// cf still runs; only its API calls need the gateway.
+		fmt.Fprintf(stderr, "gw cf: %s; cf commands that call the Cloudflare API will fail\n", gwclient.FormatClientError(err))
+		wiring = gwclient.CloudflareNoRoute()
+	case err != nil:
+		return launchFailure(stderr, "gw cf", err)
 	}
+	env := wiring.Environ(os.Environ())
 	if err := ctx.Err(); err != nil {
 		return launchFailure(stderr, "gw cf", err)
 	}

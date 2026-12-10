@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // TestCFOracle runs the pinned Cloudflare cf CLI through `gw cf` and the
 // plain `cf` argv0 link against a real gateway and the Cloudflare fake.
+// Every invocation runs with the gateway as cf's API base; without a
+// selectable grant, commands that call the API print the gateway's answer.
 func TestCFOracle(t *testing.T) {
 	cf := os.Getenv("GW_CF_ORACLE")
 	if cf == "" && os.Getenv("GW_REQUIRE_CF_ORACLE") == "" {
@@ -69,10 +72,43 @@ func TestCFOracle(t *testing.T) {
 	zone := f.cf.ZoneID("example.com")
 	list := []string{"dns", "records", "list", "--zone", zone}
 
-	// Local commands need no grant.
+	// cfEnv reads the environment gw handed the native cf last.
+	cfEnv := func() (string, map[string]string) {
+		t.Helper()
+		dump, err := os.ReadFile(envDump)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vars := map[string]string{}
+		for _, line := range strings.Split(string(dump), "\n") {
+			name, value, _ := strings.Cut(line, "=")
+			vars[name] = value
+		}
+		return string(dump), vars
+	}
+	// noGrant checks that an API command without a selectable grant prints
+	// the gateway's answer and fails, without reaching Cloudflare.
+	noGrant := func(extra []string, name string, args ...string) {
+		t.Helper()
+		got := run(extra, name, args...)
+		if got.code == 0 || got.out != "" || !strings.Contains(got.err, cfNoGrantMessage) {
+			t.Fatalf("%s %q without a grant: %+v", name, args, got)
+		}
+		if _, vars := cfEnv(); vars["CLOUDFLARE_API_TOKEN"] != gwclient.CloudflareNoGrantToken {
+			t.Fatalf("cf ran with token %q, want the placeholder", vars["CLOUDFLARE_API_TOKEN"])
+		}
+		if len(f.cf.SeenProtectedAuth()) != 0 {
+			t.Fatal("cf reached Cloudflare without a grant")
+		}
+	}
+
+	// Without a grant, commands that do not call the API work unchanged.
 	{
 		if got := run(nil, link, "--version"); got.code != 0 || got.out != "1.0.0\n" {
 			t.Fatalf("cf --version: %+v", got)
+		}
+		if got := run(nil, link, "--help"); got.code != 0 || !strings.Contains(got.out, "dns") {
+			t.Fatalf("cf --help: %+v", got)
 		}
 		if got := run(nil, gw, "cf", "dns", "records", "list", "--help"); got.code != 0 || !strings.Contains(got.out, "--zone") {
 			t.Fatalf("gw cf help: %+v", got)
@@ -86,40 +122,27 @@ func TestCFOracle(t *testing.T) {
 		if got := run(nil, link, "d1", "migrations", "create", "init"); got.code != 0 {
 			t.Fatalf("cf d1 migrations create: %+v", got)
 		}
+		if _, vars := cfEnv(); vars["CLOUDFLARE_API_TOKEN"] != gwclient.CloudflareNoGrantToken {
+			t.Fatalf("cf ran with token %q, want the placeholder", vars["CLOUDFLARE_API_TOKEN"])
+		}
 		if len(f.cf.SeenProtectedAuth()) != 0 {
 			t.Fatal("a local cf command reached Cloudflare")
 		}
 	}
 
-	// No grant prints the request.
-	{
-		for _, name := range []string{link, gw} {
-			args := list
-			if name == gw {
-				args = append([]string{"cf"}, list...)
-			}
-			got := run(nil, name, args...)
-			if got.code != 4 || got.out != "" ||
-				!strings.Contains(got.err, `gw cf: no matching Cloudflare grant; use "gw add cloudflare:<scope>=<zone>" or "gw add cloudflare:<scope>=account" (scopes: dns, workers)`) {
-				t.Fatalf("%s without a grant: %+v", name, got)
-			}
-		}
-		if len(f.cf.SeenProtectedAuth()) != 0 {
-			t.Fatal("cf reached Cloudflare without a grant")
-		}
-	}
+	// An API command without a grant prints the gateway's answer.
+	noGrant(nil, link, list...)
+	noGrant(nil, gw, append([]string{"cf"}, list...)...)
 
 	if got := run(nil, gw, "add", "cloudflare:dns=example.com"); got.code != 0 {
 		t.Fatalf("add: %+v", got)
 	}
 
-	// Selection without a matching grant.
+	// A selection that names no live grant gets the same answer; a malformed
+	// one is refused before cf starts.
 	{
-		got := run([]string{"GW_CLOUDFLARE_GRANT=workers@account"}, link, list...)
-		if got.code != 4 || !strings.Contains(got.err, `gw cf: no matching Cloudflare grant; use "gw add cloudflare:workers=account"`) {
-			t.Fatalf("unmatched selection: %+v", got)
-		}
-		got = run([]string{"GW_CLOUDFLARE_GRANT=dns"}, link, list...)
+		noGrant([]string{"GW_CLOUDFLARE_GRANT=workers@account"}, link, list...)
+		got := run([]string{"GW_CLOUDFLARE_GRANT=dns"}, link, list...)
 		if got.code != 2 || !strings.Contains(got.err, "invalid Cloudflare selection") {
 			t.Fatalf("malformed selection: %+v", got)
 		}
@@ -150,15 +173,7 @@ func TestCFOracle(t *testing.T) {
 				t.Fatal("Cloudflare saw something other than the minted token")
 			}
 		}
-		dump, err := os.ReadFile(envDump)
-		if err != nil {
-			t.Fatal(err)
-		}
-		vars := map[string]string{}
-		for _, line := range strings.Split(string(dump), "\n") {
-			name, value, _ := strings.Cut(line, "=")
-			vars[name] = value
-		}
+		dump, vars := cfEnv()
 		if tok := vars["CLOUDFLARE_API_TOKEN"]; !strings.HasPrefix(tok, bearer.ForwardPrefix) || len(tok) != bearer.ForwardLength {
 			t.Fatal("cf did not get a gateway bearer as its API token")
 		}
@@ -178,7 +193,7 @@ func TestCFOracle(t *testing.T) {
 		// The minted token never reaches the agent: not in cf's environment
 		// and not in any file under the agent's home or workspace.
 		for value := range minted {
-			if strings.Contains(string(dump), value) {
+			if strings.Contains(dump, value) {
 				t.Fatal("cf's environment holds a minted Cloudflare token")
 			}
 		}
@@ -212,4 +227,18 @@ func TestCFOracle(t *testing.T) {
 			t.Fatalf("other zone: %+v", got)
 		}
 	}
+
+	// Several live grants without a selection get the gateway's answer.
+	if got := run(nil, gw, "add", "cloudflare:workers=account"); got.code != 0 {
+		t.Fatalf("add: %+v", got)
+	}
+	before := len(f.cf.SeenProtectedAuth())
+	got := run(nil, link, list...)
+	if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != before {
+		t.Fatalf("several grants without a selection: %+v", got)
+	}
 }
+
+// cfNoGrantMessage starts the gateway's answer to cf without a grant, as cf
+// prints it.
+const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "gw caps" to see the Cloudflare scopes, then "gw add cloudflare:<scope>=<zone>"`

@@ -7,17 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-func TestMatchCloudflareGrant(t *testing.T) {
+func TestSelectCloudflareGrant(t *testing.T) {
 	now := time.Now()
 	past := now.Add(-time.Minute)
-	caps := &CloudflareCapability{Scopes: []CloudflareScopeCapability{{Name: "workers"}, {Name: "dns"}}}
 	dns := RequestPairResult{Permission: "cloudflare:dns", Target: "example.com"}
 	workers := RequestPairResult{Permission: "cloudflare:workers", Target: "account"}
 	expired := RequestPairResult{Permission: "cloudflare:dns", Target: "example.org", ExpiresAt: &past}
@@ -26,35 +24,28 @@ func TestMatchCloudflareGrant(t *testing.T) {
 		name     string
 		selected string
 		live     []RequestPairResult
-		caps     *CloudflareCapability
 		want     string
 		err      error
-		text     string
 	}{
-		{name: "only live grant", live: []RequestPairResult{dns, expired, other}, caps: caps, want: "dns@example.com"},
-		{name: "explicit", selected: "workers@account", live: []RequestPairResult{dns, workers}, caps: caps, want: "workers@account"},
-		{name: "explicit canonical", selected: "dns@Example.COM", live: []RequestPairResult{dns, workers}, caps: caps, want: "dns@example.com"},
-		{name: "several", live: []RequestPairResult{workers, dns}, caps: caps, err: ErrCloudflareUsage,
-			text: "set GW_CLOUDFLARE_GRANT (dns@example.com, workers@account)"},
-		{name: "none", live: []RequestPairResult{expired, other}, caps: caps, err: ErrCloudflareGrant,
-			text: `use "gw add cloudflare:<scope>=<zone>" or "gw add cloudflare:<scope>=account" (scopes: dns, workers)`},
-		{name: "none offered", err: ErrCloudflareGrant, text: "this gateway offers no Cloudflare scopes, ask the human to configure one"},
-		{name: "selected missing", selected: "dns@example.org", live: []RequestPairResult{dns, expired}, caps: caps, err: ErrCloudflareGrant,
-			text: `use "gw add cloudflare:dns=example.org"`},
-		{name: "malformed", selected: "dns", live: []RequestPairResult{dns}, caps: caps, err: ErrCloudflareUsage,
-			text: "set GW_CLOUDFLARE_GRANT to <scope>@<zone> or <scope>@account"},
-		{name: "wildcard", selected: "dns@*.example.com", live: []RequestPairResult{dns}, caps: caps, err: ErrCloudflareUsage},
+		{name: "only live grant", live: []RequestPairResult{dns, expired, other}, want: "dns@example.com"},
+		{name: "explicit", selected: "workers@account", live: []RequestPairResult{dns, workers}, want: "workers@account"},
+		{name: "explicit canonical", selected: "dns@Example.COM", live: []RequestPairResult{dns, workers}, want: "dns@example.com"},
+		// No selectable grant: cf runs with CloudflareNoGrantToken.
+		{name: "several", live: []RequestPairResult{workers, dns}},
+		{name: "none", live: []RequestPairResult{expired, other}},
+		{name: "selected missing", selected: "dns@example.org", live: []RequestPairResult{dns, expired}},
+		{name: "malformed", selected: "dns", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
+		{name: "wildcard", selected: "dns@*.example.com", live: []RequestPairResult{dns}, err: ErrCloudflareUsage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := matchCloudflareGrant(tc.selected, tc.live, tc.caps, now)
-			if tc.err == nil {
-				if err != nil || got.String() != tc.want {
-					t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			got, ok, err := selectCloudflareGrant(tc.selected, tc.live, now)
+			switch {
+			case tc.err != nil:
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("got %v; want %v", err, tc.err)
 				}
-				return
-			}
-			if !errors.Is(err, tc.err) || !strings.Contains(FormatClientError(err), tc.text) {
-				t.Fatalf("got %v; want %v containing %q", err, tc.err, tc.text)
+			case err != nil || ok != (tc.want != "") || (ok && got.String() != tc.want):
+				t.Fatalf("got %q, %t, %v; want %q", got, ok, err, tc.want)
 			}
 		})
 	}

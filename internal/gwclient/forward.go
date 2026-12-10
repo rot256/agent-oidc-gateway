@@ -45,23 +45,27 @@ func parseForwardSelector(kind, target string) (forwardSelector, error) {
 }
 
 func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapability) (string, error) {
-	dest := f.pair.Target.Destination
-	path := ""
-	if f.pair.Target.Kind == grants.TargetCloudflare {
-		if capabilities == nil {
-			return "", ErrCloudflareNotConfigured
-		}
-		u, err := url.Parse(capabilities.APIBaseURL)
-		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return "", errors.New("gateway returned an invalid Cloudflare API URL")
-		}
-		dest, err = secretpolicy.CanonicalHTTPSOrigin(u.Scheme + "://" + u.Host)
-		if err != nil || dest != capabilities.Destination {
-			return "", errors.New("gateway returned an invalid Cloudflare destination")
-		}
-		path = strings.TrimRight(u.EscapedPath(), "/")
+	if f.pair.Target.Kind != grants.TargetCloudflare {
+		return origin + "/fwd/https/" + strings.TrimPrefix(f.pair.Target.Destination, "https://"), nil
 	}
-	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + path, nil
+	if capabilities == nil {
+		return "", ErrCloudflareNotConfigured
+	}
+	return cloudflareBaseURL(origin, capabilities)
+}
+
+// cloudflareBaseURL is the gateway's forwarding URL for the Cloudflare API
+// base the gateway advertises.
+func cloudflareBaseURL(origin string, capabilities *CloudflareCapability) (string, error) {
+	u, err := url.Parse(capabilities.APIBaseURL)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("gateway returned an invalid Cloudflare API URL")
+	}
+	dest, err := secretpolicy.CanonicalHTTPSOrigin(u.Scheme + "://" + u.Host)
+	if err != nil || dest != capabilities.Destination {
+		return "", errors.New("gateway returned an invalid Cloudflare destination")
+	}
+	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
 // missingGrant returns the error for the selector's missing grant. needs

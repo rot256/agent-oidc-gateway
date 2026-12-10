@@ -71,7 +71,7 @@ func launchFailure(stderr io.Writer, command string, err error) int {
 		errors.Is(err, gwclient.ErrServiceCAUsage):
 		return exitUsage
 	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
-		errors.Is(err, gwclient.ErrRawGrant), errors.Is(err, gwclient.ErrCloudflareGrant):
+		errors.Is(err, gwclient.ErrRawGrant):
 		return 4
 	default:
 		return exitError
