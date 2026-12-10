@@ -276,6 +276,9 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
 		fmt.Fprintf(w, "git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
 	}
+	if caps.SignCommitRefused {
+		fmt.Fprintln(w, "sign_commit_refused: true")
+	}
 
 	fmt.Fprintf(w, "lifetimes: default=%s maximum=%s options=%s\n",
 		gwclient.SanitizeDisplayText(caps.Lifetimes.Default),
@@ -325,6 +328,12 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			}
 			if len(t.AllowedRegions) > 0 {
 				parts = append(parts, "allowed_regions="+gwclient.SanitizeDisplayText(strings.Join(t.AllowedRegions, ",")))
+			}
+			if t.Refused {
+				parts = append(parts, "refused=true")
+			}
+			if len(t.AllowedTargets) > 0 {
+				parts = append(parts, "allowed_targets="+gwclient.SanitizeDisplayText(strings.Join(t.AllowedTargets, ",")))
 			}
 			if t.Description != "" {
 				parts = append(parts, "- "+gwclient.SanitizeDisplayText(t.Description))
@@ -382,6 +391,12 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			}
 			if len(hp.AgentLabelKeys) > 0 {
 				parts = append(parts, "agent_label_keys="+gwclient.SanitizeDisplayText(strings.Join(hp.AgentLabelKeys, ",")))
+			}
+			if len(hp.RefusedPermissions) > 0 {
+				parts = append(parts, "refused="+gwclient.SanitizeDisplayText(strings.Join(hp.RefusedPermissions, ",")))
+			}
+			if len(hp.AllowedGrants) > 0 {
+				parts = append(parts, "allowed="+gwclient.SanitizeDisplayText(strings.Join(hp.AllowedGrants, ",")))
 			}
 			if hp.Description != "" {
 				parts = append(parts, "- "+gwclient.SanitizeDisplayText(hp.Description))
