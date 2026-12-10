@@ -82,3 +82,32 @@ func TestCFRunsWithoutGateway(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
+
+// TestCFOnGatewayWithoutCloudflare runs gw cf against a gateway without
+// Cloudflare: it reports the same ErrCloudflareNotConfigured message as
+// gw run's Cloudflare selector, and cf still runs without a gateway route.
+func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
+	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
+	dir := t.TempDir()
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+		t.Fatalf("enrollment failed: %s", stderr)
+	}
+	gw := buildAWSFixtureGW(t, dir)
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"native $* $CLOUDFLARE_API_TOKEN $CLOUDFLARE_API_BASE_URL\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "cf"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := append(awsFixtureEnv(dir, bin+":/usr/bin:/bin"),
+		"GW_ORIGIN="+gateway.origin, "GW_SERVER_CERT="+gateway.pinFile, "GW_CA_FILE=system")
+	got := runAWSFixture(t, gw, dir, env, []string{"cf", "--version"}, "")
+	if want := "native --version gw-no-cloudflare-grant https://no-gateway.invalid/client/v4\n"; got.code != exitOK || got.stdout != want {
+		t.Fatalf("got %+v, want exit 0 and stdout %q", got, want)
+	}
+	if want := "gw cf: the gateway has no Cloudflare configured; cf commands that call the Cloudflare API will fail\n"; got.stderr != want {
+		t.Fatalf("stderr = %q, want %q", got.stderr, want)
+	}
+}

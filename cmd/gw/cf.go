@@ -29,7 +29,7 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 	wiring, err := gwclient.PrepareCloudflare(ctx, opts)
 	var gatewayErr *gwclient.CloudflareGatewayError
 	switch {
-	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareUnavailable),
+	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareNotConfigured),
 		errors.As(err, &gatewayErr):
 		// cf still runs; only its API calls need the gateway.
 		fmt.Fprintf(stderr, "gw cf: %s; cf commands that call the Cloudflare API will fail\n", gwclient.FormatClientError(err))

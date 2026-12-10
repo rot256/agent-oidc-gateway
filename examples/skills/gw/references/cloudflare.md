@@ -80,4 +80,5 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   runs and works only from the same egress IP.
 - Refusals from the forwarding proxy are listed in [secrets](secrets.md#forwarding-refusals).
 - On a gateway without Cloudflare, `gw run` says `the gateway has no Cloudflare
-  configured` (exit 1): no grant helps; tell the human.
+  configured` (exit 1), and `gw cf` prints the same note before running `cf`:
+  no grant helps; tell the human.

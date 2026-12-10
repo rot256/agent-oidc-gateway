@@ -280,7 +280,6 @@ var safeClientSentinels = []error{
 	ErrHCloudGrant,
 	ErrHCloudOffline,
 	ErrCloudflareUsage,
-	ErrCloudflareUnavailable,
 	ErrCloudflareOffline,
 	ErrForwardGrant,
 	ErrCloudflareNotConfigured,

@@ -33,9 +33,8 @@ const envCFTelemetry = "CF_SEND_TELEMETRY"
 const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
 
 var (
-	ErrCloudflareUsage       = errors.New("invalid Cloudflare selection")
-	ErrCloudflareOffline     = errors.New("gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
-	ErrCloudflareUnavailable = errors.New("this gateway offers no Cloudflare access; ask the human to configure it")
+	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
+	ErrCloudflareOffline = errors.New("gateway settings for Cloudflare are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
 // CloudflareGatewayError reports that gw cf could not reach or use the
@@ -75,7 +74,7 @@ func (g cloudflareGrant) String() string { return g.scope + "@" + g.target }
 const CloudflareNoGrantToken = "gw-no-cloudflare-grant"
 
 // cloudflareNoRouteURL is cf's API base when there is no gateway route for
-// it (ErrCloudflareOffline, ErrCloudflareUnavailable): a reserved .invalid
+// it (ErrCloudflareOffline, ErrCloudflareNotConfigured): a reserved .invalid
 // name, so API calls fail without reaching Cloudflare.
 const cloudflareNoRouteURL = "https://no-gateway.invalid/client/v4"
 
@@ -147,7 +146,7 @@ func CloudflareNoRoute() CloudflareWiring {
 // gateway's forwarding URL as the API base and, when a Cloudflare grant is
 // selectable, its forwarding bearer as the API token. Without one the token
 // is CloudflareNoGrantToken. Without a gateway route for cf it fails with
-// ErrCloudflareOffline or ErrCloudflareUnavailable, and when the gateway
+// ErrCloudflareOffline or ErrCloudflareNotConfigured, and when the gateway
 // cannot be reached or used with a *CloudflareGatewayError. A malformed
 // GW_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or GW_CA_FILE and failures to
 // write the CA file are local errors and are returned as they are.
@@ -182,7 +181,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	if caps.Cloudflare == nil {
-		return CloudflareWiring{}, ErrCloudflareUnavailable
+		return CloudflareWiring{}, ErrCloudflareNotConfigured
 	}
 	baseURL, err := cloudflareBaseURL(s.Endpoint.Origin.Canonical, caps.Cloudflare)
 	if err != nil {
