@@ -562,7 +562,7 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 			sessDone:  make(chan struct{}),
 			grantDone: make(chan struct{}),
 			repoID:    repoID,
-			prefix:    "alice-00000000",
+			prefix:    "alice",
 			pushRefErr: &credservice.MissingGrantError{
 				Pair: grants.Pair{
 					Permission: "github:contents:write",
@@ -698,7 +698,7 @@ func TestGitPushDenialInvalidUTF8Branch(t *testing.T) {
 					sessDone:  make(chan struct{}),
 					grantDone: make(chan struct{}),
 					repoID:    repoID,
-					prefix:    "alice-00000000",
+					prefix:    "alice",
 					pushRefErr: &credservice.MissingGrantError{
 						Pair: grants.Pair{
 							Permission: "github:contents:write",

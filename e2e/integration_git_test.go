@@ -328,8 +328,8 @@ func verifyIntegrationGitPolicyGrants(
 	t.Helper()
 
 	// 1. Foreign agent branch takeover succeeds once granted by a policy rule.
-	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@agent/other-00000000/*"})
-	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/heads/agent/other-00000000/takeover")
+	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@agent/other/*"})
+	mustIntegrationGit(t, cloneDir, gitEnv, "push", "origin", "HEAD:refs/heads/agent/other/takeover")
 
 	// 2. Branch push + delete with explicit delete option.
 	grantPairs(map[string]string{"permission": "github:contents:write", "target": repoSlug + "@release/* delete"})

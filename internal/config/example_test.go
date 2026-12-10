@@ -497,7 +497,7 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"github:contents:write", "acme/widgets@" + ownPrefix.String() + "fix-typo", true, true},
 		{"github:contents:write", "acme/widgets", false, true},
 		{"github:contents:write", "acme/widgets@release/v1", false, true},
-		{"github:contents:write", "acme/widgets@agent/other-00000002/fix-typo", false, true},
+		{"github:contents:write", "acme/widgets@agent/other-2/fix-typo", false, true},
 		{"github:pull-requests:write", "acme/widgets", false, true},
 		{"github:issues:write", "acme/widgets", false, true},
 		{"github:actions:write", "acme/widgets", false, true},

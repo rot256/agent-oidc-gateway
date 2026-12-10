@@ -398,7 +398,7 @@ credential_groups:
   ssh-all:
     - "github:read %s"
     - "github:contents:write %s@agent/{agent}/*"
-    - "github:contents:write %s@agent/other-00000000/*"
+    - "github:contents:write %s@agent/other/*"
     - "github:contents:write %s@release/* delete"
     - "github:contents:write %s@tag:v*"
     - "github:contents:write %s@tag:mutable-* update"

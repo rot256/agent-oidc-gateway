@@ -233,7 +233,7 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 	if !tagView.PairViews[0].AllowUpdate || tagView.PairViews[0].AllowDelete {
 		t.Fatalf("tagView flags = (%v, %v), want (update=true, delete=false)", tagView.PairViews[0].AllowUpdate, tagView.PairViews[0].AllowDelete)
 	}
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, tagView.Terms), tagReq.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, tagView.Terms), tagView.RequestNonce), tagReq.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("approve tag grant: %v", err)
 	}
 	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", tagRef("acme", "widgets", "v1.2.3", false, false)); err != nil {
@@ -390,7 +390,7 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 	if view.PairViews[0].BranchOwner != "other-2" {
 		t.Fatalf("BranchOwner = %q, want other-2", view.PairViews[0].BranchOwner)
 	}
-	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("approve foreign takeover: %v", err)
 	}
 	if _, err := mgr.AuthorizeGitPush(ctx, req.SessionID, "acme", "widgets", branchRef("acme", "widgets", otherAgentBranch, false)); err != nil {

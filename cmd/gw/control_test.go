@@ -2046,7 +2046,7 @@ func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
 
 	cg.mu.Lock()
 	cg.overrideCapsRaw = []byte(`{
-		"name": "agent-00000000",
+		"name": "agent",
 		"client": "cli-client",
 		"principal_id": "agent:zwj",
 		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
