@@ -292,7 +292,7 @@ func TestExecRejectionPaths(t *testing.T) {
 			name: "missing_read_grant",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()
-				auth.readErr = errors.New("access denied")
+				auth.readErr = &credservice.MissingGrantError{}
 				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
@@ -306,7 +306,7 @@ func TestExecRejectionPaths(t *testing.T) {
 			name: "missing_write_grant",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()
-				auth.pushAdmitErr = errors.New("access denied")
+				auth.pushAdmitErr = &credservice.MissingGrantError{}
 				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
@@ -315,6 +315,90 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 			wantExit:   1,
 			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "; run: gw add 'github:contents:write=" + repoSlug + "'",
+		},
+		{
+			name: "standing_limit",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrStandingLimit
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its git or SSH operations ends",
+		},
+		{
+			name: "standing_limit_push_admission",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.pushAdmitErr = credservice.ErrStandingLimit
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: standing access limit reached",
+		},
+		{
+			name: "config_changed_at_check",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrConfigChanged
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: Git configuration changed; retry",
+		},
+		{
+			name: "session_ended_at_check",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrInvalidSession
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: session ended",
+		},
+		{
+			name: "access_denied_without_pair",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrAccessDenied
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: access denied\n",
+		},
+		{
+			name: "check_failed",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = errors.New("lookup failed")
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not check access; retry",
 		},
 		{
 			name: "repo_identity_unverified",
@@ -508,6 +592,20 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 			wantExit:   1,
 			wantStderr: "gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0",
+		},
+		{
+			name: "push_ref_standing_limit",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.pushRefErr = credservice.ErrStandingLimit
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/heads/main", "")
+			},
+			wantExit:   1,
+			wantStderr: "gateway: standing access limit reached",
 		},
 		{
 			name: "push_unknown_section_push_cert",

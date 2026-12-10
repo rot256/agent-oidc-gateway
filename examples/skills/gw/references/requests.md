@@ -61,7 +61,8 @@ gw rm --all                   # release every grant (do this when done)
   `alternative: run: gw add ...`: an allowed pair for the same purpose (your
   own `agent/<name>/*` branches instead of another branch).
 - Limits: 128 pairs per `gw add`, 512 live grants per identity, standing
-  access to 512 targets at a time (`limit_reached`; unused ones expire).
+  access to 512 targets at a time (a new target replaces the least recently
+  used one not in use; `limit_reached` only when all 512 are in use).
 
 ## Terminal reasons
 
@@ -190,7 +191,7 @@ command rather than guess one. Examples:
 | `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
 | `repository_identity_changed` | A repository was deleted, recreated or transferred since it was granted or requested. `gw rm` its grants (or `gw clear`), then `gw add` again. |
-| `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. |
+| `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running git or SSH operations to end, then retry. |
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
 | `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |

@@ -355,17 +355,23 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		req.Client = authRes.Client
 	}
 	if err != nil || authRes.RepoID <= 0 {
-		reason := auditlog.DenialCode("access_denied")
-		hintPair, advice := pair, credservice.PairAdvice{}
+		var reason auditlog.DenialCode
+		var message string
 		var missing *credservice.MissingGrantError
-		if errors.As(err, &missing) && missing.Pair.Permission != "" {
-			hintPair, advice = missing.Pair, missing.AdviceFor(0)
-		}
-		hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
-		message := credservice.MissingGrantMessage(hintPair, advice)
-		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
+		switch {
+		case err == nil || errors.Is(err, credservice.ErrRepositoryIdentity):
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
+		case errors.As(err, &missing):
+			hintPair, advice := pair, credservice.PairAdvice{}
+			if missing.Pair.Permission != "" {
+				hintPair, advice = missing.Pair, missing.AdviceFor(0)
+			}
+			hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
+			reason = "access_denied"
+			message = credservice.MissingGrantMessage(hintPair, advice)
+		default:
+			reason, message = authFailure(err)
 		}
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
@@ -1102,6 +1108,26 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 	return out
 }
 
+// authFailure maps an authorization error other than a missing grant or a
+// repository identity mismatch to the reason logged and the message the
+// agent sees. Only a missing grant names a pair to add.
+func authFailure(err error) (auditlog.DenialCode, string) {
+	switch {
+	case errors.Is(err, credservice.ErrStandingLimit):
+		return "limit_reached", "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its git or SSH operations ends"
+	case errors.Is(err, credservice.ErrConfigChanged):
+		return "config_changed", "gateway: Git configuration changed; retry"
+	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
+		return "session_not_live", "gateway: session ended"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "interrupted", "gateway: access check interrupted; retry"
+	case errors.Is(err, credservice.ErrAccessDenied):
+		return "access_denied", "gateway: access denied"
+	default:
+		return "access_check_failed", "gateway: could not check access; retry"
+	}
+}
+
 func firstDeniedMessage(decisions []pushRefDecision) string {
 	for _, d := range decisions {
 		if !d.Allowed && d.Message != "" {
@@ -1122,10 +1148,14 @@ func gitPushAuthFailure(
 		return "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg
 	}
 	if err != nil {
-		reason = "access_denied"
-		msg = "gateway: " + err.Error()
 		var missing *credservice.MissingGrantError
-		if errors.As(err, &missing) {
+		if !errors.As(err, &missing) {
+			code, msg := authFailure(err)
+			return string(code), denyAllUpdates(updates, string(code), msg), msg
+		}
+		reason = "access_denied"
+		msg = "gateway: access denied"
+		{
 			type refDenial struct {
 				reason string
 				msg    string

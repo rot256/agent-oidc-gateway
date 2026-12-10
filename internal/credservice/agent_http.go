@@ -513,7 +513,7 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errSubmissionLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
 	case errors.Is(err, ErrStandingLimit):
-		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity uses standing access to 512 targets. Unused ones expire after the access lifetime; try again later.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Standing access limit reached: all 512 of this identity's standing access records are in use by running operations or bearers. Try again when one ends.", nil)
 	case errors.Is(err, errLiveGrantLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity has too many live grants. Release unused grants and try again.", nil)
 	case errors.Is(err, errActiveLimit):
