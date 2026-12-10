@@ -895,6 +895,7 @@ func (h *Handler) sealLoginCookie(p loginCookiePayload) (string, error) {
 		RedirectURI  string `json:"r"`
 		NextPath     string `json:"p"`
 		ExpiresUnix  int64  `json:"e"`
+		Sequence     uint64 `json:"q"`
 	}{
 		State:        p.State,
 		CodeVerifier: p.CodeVerifier.Reveal(),
@@ -902,6 +903,7 @@ func (h *Handler) sealLoginCookie(p loginCookiePayload) (string, error) {
 		RedirectURI:  p.RedirectURI,
 		NextPath:     p.NextPath,
 		ExpiresUnix:  p.ExpiresUnix,
+		Sequence:     p.Sequence,
 	})
 	if err != nil {
 		return "", err
