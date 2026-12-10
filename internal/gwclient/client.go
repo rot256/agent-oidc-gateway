@@ -126,12 +126,15 @@ func hasRemediationHint(err error) bool {
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
-	Status               int
-	Code                 string
-	RetryAfter           int
-	minGWVersion         string
-	Pairs                []PairIssue
-	Need                 []GrantNeed
+	Status       int
+	Code         string
+	RetryAfter   int
+	minGWVersion string
+	Pairs        []PairIssue
+	Need         []GrantNeed
+	// policyMessage is the gateway's explanation of a permission_denied
+	// refusal: what to do instead, or to ask the human.
+	policyMessage        string
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
 }
@@ -171,6 +174,9 @@ func (e *RemoteAPIError) Error() string {
 		return fmt.Sprintf("gateway rejected gw %s. Upgrade gw.", buildinfo.Version)
 	}
 	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
+		if e.policyMessage != "" {
+			return fmt.Sprintf("gateway error (%d %s): %s: %s", e.Status, e.Code, desc, e.policyMessage)
+		}
 		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
 	}
 	if code := SanitizeDisplayText(strings.TrimSpace(e.Code)); code != "" {

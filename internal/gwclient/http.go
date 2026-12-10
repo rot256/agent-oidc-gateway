@@ -324,10 +324,31 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		if len(env.Error.Need) > 0 {
 			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
+		if apiErr.Status == http.StatusForbidden && apiErr.Code == "permission_denied" && len(env.Error.Pairs) == 0 {
+			apiErr.policyMessage = boundedPolicyMessage(env.Error.Message)
+		}
 		if apiErr.Code == codeAWSTargetRequired || apiErr.Code == codeAWSPolicyTooLarge {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}
 	}
 	return apiErr
+}
+
+// maxPolicyMessage bounds the gateway explanation gw prints for a refusal.
+const maxPolicyMessage = 512
+
+// boundedPolicyMessage returns the gateway's refusal explanation sanitized
+// for display (so every sink of Error is safe) and cut at maxPolicyMessage
+// bytes on a rune boundary.
+func boundedPolicyMessage(msg string) string {
+	msg = SanitizeDisplayText(strings.TrimSpace(msg))
+	if len(msg) <= maxPolicyMessage {
+		return msg
+	}
+	cut := maxPolicyMessage
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut]
 }

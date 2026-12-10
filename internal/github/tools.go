@@ -310,7 +310,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	}
 	if existing.isPullRequest() {
 		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", "target_is_pull_request")
-		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
+		return nil, pullRequestNotIssue(in.Number, owner, repo, "comment")
 	}
 
 	auth, err = s.authorizePair(ctx, in.Identity, "issue_comment", pair)
@@ -425,7 +425,11 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	}
 	if existing.isPullRequest() {
 		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
-		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
+		command := "close"
+		if in.State == "open" {
+			command = "reopen"
+		}
+		return nil, pullRequestNotIssue(in.Number, owner, repo, command)
 	}
 	if existing.State != in.State {
 		auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
@@ -570,7 +574,9 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 	if rp, ok := ghCfg.Repos[canonRepo]; ok && rp.AllowedBases != nil {
 		if !slices.Contains(rp.AllowedBases, base) {
 			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
-			return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
+			return &PolicyDeniedError{Message: fmt.Sprintf(
+				"Base branch %q is not allowed for %s; allowed bases: %s. Ask the human to allow another base.",
+				base, canonRepo, strings.Join(rp.AllowedBases, ", "))}
 		}
 	}
 	return nil

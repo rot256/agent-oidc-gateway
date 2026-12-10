@@ -830,3 +830,20 @@ func marshalRequestBody(in any) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// PolicyDeniedError is a refusal by gateway GitHub policy whose Message
+// tells the agent what to do instead. It unwraps to ErrPolicyDenied.
+type PolicyDeniedError struct {
+	Message string
+}
+
+func (e *PolicyDeniedError) Error() string { return ErrPolicyDenied.Error() + ": " + e.Message }
+func (e *PolicyDeniedError) Unwrap() error { return ErrPolicyDenied }
+
+// pullRequestNotIssue refuses an issue operation on pull request number,
+// naming the pull request command that does it and the grant it needs.
+func pullRequestNotIssue(number int, owner, repo, command string) error {
+	return &PolicyDeniedError{Message: fmt.Sprintf(
+		"#%d is a pull request, not an issue. Use gw gh pr %s %d (needs github:pull-requests:write=%s/%s).",
+		number, command, number, owner, repo)}
+}

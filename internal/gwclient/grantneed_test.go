@@ -82,3 +82,20 @@ func TestMissingGrantErrorKeepsQuoting(t *testing.T) {
 		t.Fatal("MissingGrantError does not unwrap to its sentinel")
 	}
 }
+
+// A policy refusal prints the gateway's explanation, which names what to do
+// instead (or to ask the human); before, gw printed only a fixed phrase.
+func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
+	parse := func(body string) error {
+		return parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(body))
+	}
+	err := parse(`{"error":{"code":"permission_denied","message":"#7 is a pull request, not an issue. Use gw gh pr comment 7.\u001b[31m"}}`)
+	want := `gateway error (403 permission_denied): request denied by gateway policy: #7 is a pull request, not an issue. Use gw gh pr comment 7.`
+	if got := FormatClientError(err); !strings.HasPrefix(got, want) || strings.ContainsRune(got, 0x1b) || strings.ContainsRune(err.Error(), 0x1b) {
+		t.Fatalf("FormatClientError = %q, want prefix %q and no raw escape", got, want)
+	}
+	long := parse(`{"error":{"code":"permission_denied","message":"` + strings.Repeat("é", 400) + `"}}`)
+	if got := FormatClientError(long); len(got) > 600 || !strings.HasSuffix(got, "é") {
+		t.Fatalf("long message not bounded on a rune boundary: %d bytes", len(got))
+	}
+}

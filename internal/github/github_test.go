@@ -427,22 +427,31 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 		[2]string{"github:issues:write", "acme/widgets"},
 	)
 
-	if _, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
+	// The refusal names the pull request command that does it instead.
+	wantDenied := func(what string, err error, want string) {
+		t.Helper()
+		if !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("%s on PR: err = %v, want ErrPolicyDenied", what, err)
+		}
+		p := githubProblem(err, githubpolicy.PermIssuesWrite, "acme/widgets", "invalid")
+		if p.Status != http.StatusForbidden || p.Code != errcode.PermissionDenied || p.Message != want {
+			t.Fatalf("%s problem = %+v, want message %q", what, p, want)
+		}
+	}
+	_, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Number:   77,
 		State:    "closed",
-	}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("IssueSetState on PR: err = %v, want ErrPolicyDenied", err)
-	}
-	if _, err := svc.IssueComment(context.Background(), IssueCommentInput{
+	})
+	wantDenied("IssueSetState", err, "#77 is a pull request, not an issue. Use gw gh pr close 77 (needs github:pull-requests:write=acme/widgets).")
+	_, err = svc.IssueComment(context.Background(), IssueCommentInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Number:   77,
 		Body:     "lgtm",
-	}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("IssueComment on PR: err = %v, want ErrPolicyDenied", err)
-	}
+	})
+	wantDenied("IssueComment", err, "#77 is a pull request, not an issue. Use gw gh pr comment 77 (needs github:pull-requests:write=acme/widgets).")
 	mu.Lock()
 	if len(mutCalls) != 0 {
 		t.Fatalf("PR number triggered mutating calls: %v", mutCalls)
@@ -1259,14 +1268,20 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 
 	t.Run("create_and_merge_base_not_in_allowed_bases_denied", func(t *testing.T) {
 		svc, id, creates, merges := newFixture(t, []string{"release"}, "acme/widgets@main", "main", "main")
-		if _, err := svc.PRCreate(context.Background(), PRCreateInput{
+		_, err := svc.PRCreate(context.Background(), PRCreateInput{
 			Identity: id,
 			Repo:     "acme/widgets",
 			Title:    "Disallowed base PR",
 			Head:     "feature/work",
 			Base:     "main",
-		}); !errors.Is(err, ErrPolicyDenied) {
+		})
+		if !errors.Is(err, ErrPolicyDenied) {
 			t.Fatalf("PRCreate(--base main) = %v, want ErrPolicyDenied", err)
+		}
+		// The refusal names the bases policy allows.
+		want := `Base branch "main" is not allowed for acme/widgets; allowed bases: release. Ask the human to allow another base.`
+		if p := githubProblem(err, githubpolicy.PermPullRequestsWrite, "acme/widgets", "invalid"); p.Code != errcode.PermissionDenied || p.Message != want {
+			t.Fatalf("base refusal = %+v, want message %q", p, want)
 		}
 		if _, err := svc.PRMerge(context.Background(), PRMergeInput{
 			Identity:        id,

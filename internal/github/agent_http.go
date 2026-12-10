@@ -189,6 +189,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	var upstream *APIError
 	var inProg *inProgressLogError
 	var mergeNeed *mergeContentsGrantError
+	var denied *PolicyDeniedError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		return problem(http.StatusBadRequest, errcode.InvalidInput, invalid)
@@ -234,8 +235,10 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 			p.Need = []credservice.GrantNeed{{Permission: perm, Target: target}}
 		}
 		return p
+	case errors.As(err, &denied):
+		return problem(http.StatusForbidden, errcode.PermissionDenied, denied.Message)
 	case errors.Is(err, ErrPolicyDenied):
-		return problem(http.StatusForbidden, errcode.PermissionDenied, "Gateway policy does not allow this GitHub operation.")
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "Gateway policy does not allow this GitHub operation. Ask the human.")
 	case errors.As(err, &upstream):
 		switch upstream.StatusCode {
 		case http.StatusNotFound:
