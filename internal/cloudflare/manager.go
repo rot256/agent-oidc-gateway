@@ -374,13 +374,6 @@ func (m *Manager) Origin() string { return m.origin }
 // UpstreamCA is the pinned CA for forwarding, empty for the public API.
 func (m *Manager) UpstreamCA() string { return m.upstreamCA }
 
-// errText is the loggable detail of err: status and numeric codes, a
-// gateway-written message or a transport failure class, never text from the
-// network or request credentials.
-func (m *Manager) errText(err error) string {
-	return errSummary(causeOf(err))
-}
-
 func (m *Manager) lockKey(k key) func() {
 	m.mu.Lock()
 	l := m.locks[k]
@@ -538,7 +531,7 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 	if err := m.api.updateToken(ctx, t.id, req); err != nil {
 		m.log.Warn("cloudflare_token_extend_failed",
 			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", safeCloudflareID(t.id), "error", m.errText(err))
+			"cloudflare_id", safeCloudflareID(t.id), "error", auditError(err))
 		return err
 	}
 	m.mu.Lock()
@@ -589,7 +582,7 @@ func (m *Manager) rejected(k key, value string, status int) {
 			return
 		case err != nil && !(errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests):
 			m.log.Warn("cloudflare_token_check_failed",
-				"grant", k.grant, "cloudflare_id", safeCloudflareID(t.id), "error", m.errText(err))
+				"grant", k.grant, "cloudflare_id", safeCloudflareID(t.id), "error", auditError(err))
 			return
 		}
 		m.log.Warn("cloudflare_token_gone",
@@ -610,7 +603,7 @@ func (m *Manager) retry(ctx context.Context, op string, k key, fn func() error) 
 		}
 		m.log.Warn("cloudflare_api_retry",
 			"op", op, "grant", k.grant, "scope", k.scope, "target", k.target,
-			"attempt", attempt, "error", m.errText(err))
+			"attempt", attempt, "error", auditError(err))
 		if attempt == attempts {
 			break
 		}
@@ -629,7 +622,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 	req, err := m.buildRequest(ctx, k, resource, need)
 	if err != nil {
 		m.log.Warn("cloudflare_token_mint_failed",
-			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", auditError(err))...)
 		return "", err
 	}
 
@@ -655,7 +648,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 	if err != nil {
 		m.mu.Unlock()
 		m.log.Warn("cloudflare_token_mint_failed",
-			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", auditError(err))...)
 		return "", apiFailure("create the token", err)
 	}
 	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req, done: make(chan struct{})}
@@ -819,7 +812,7 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 		}
 		m.log.Warn("cloudflare_token_delete_failed",
 			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", safeCloudflareID(t.id), "reason", reason, "attempt", attempt, "error", m.errText(err))
+			"cloudflare_id", safeCloudflareID(t.id), "reason", reason, "attempt", attempt, "error", auditError(err))
 		if attempt == m.retryAttempts {
 			break
 		}
@@ -845,7 +838,7 @@ func (m *Manager) sweep(parent context.Context) {
 	defer cancel()
 	list, err := m.api.listTokens(ctx)
 	if err != nil {
-		m.log.Warn("cloudflare_orphan_sweep_failed", "error", m.errText(err))
+		m.log.Warn("cloudflare_orphan_sweep_failed", "error", auditError(err))
 		return
 	}
 	for _, t := range list {
@@ -874,7 +867,7 @@ func (m *Manager) sweep(parent context.Context) {
 		dcancel()
 		if err != nil && !isNotFound(err) {
 			m.log.Warn("cloudflare_orphan_delete_failed",
-				"grant", grant, "cloudflare_id", safeCloudflareID(t.ID), "status", safeCloudflareStatus(t.Status), "error", m.errText(err))
+				"grant", grant, "cloudflare_id", safeCloudflareID(t.ID), "status", safeCloudflareStatus(t.Status), "error", auditError(err))
 			continue
 		}
 		m.log.Info("cloudflare_orphan_deleted", "grant", grant, "cloudflare_id", safeCloudflareID(t.ID), "status", safeCloudflareStatus(t.Status))
@@ -892,7 +885,7 @@ func (m *Manager) validateScopes(parent context.Context) {
 	defer cancel()
 	byID, byName, err := m.fetchPermissionGroups(ctx, "")
 	if err != nil {
-		m.log.Warn("cloudflare_permission_groups_failed", "error", m.errText(err))
+		m.log.Warn("cloudflare_permission_groups_failed", "error", auditError(err))
 		return
 	}
 	names := make([]string, 0, len(m.cfg.Scopes))

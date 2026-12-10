@@ -114,8 +114,7 @@ func isTransient(err error) bool {
 type envelope struct {
 	Success bool `json:"success"`
 	Errors  []struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code int `json:"code"`
 	} `json:"errors"`
 	Result json.RawMessage `json:"result"`
 }

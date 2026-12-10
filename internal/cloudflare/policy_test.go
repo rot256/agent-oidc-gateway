@@ -1,7 +1,9 @@
 package cloudflare
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
@@ -138,5 +141,33 @@ func TestScopesAndZonesResolvedPerRequest(t *testing.T) {
 	}
 	if got := zoneCalls.Load(); got != 2 {
 		t.Fatalf("zone lookup calls = %d, want 2 (no cache)", got)
+	}
+}
+
+func TestAuditErrorKeepsStructuredUpstreamCode(t *testing.T) {
+	// Use a dummy minting credential that happens to match a numeric
+	// diagnostic code. Logging the code must not depend on credential values.
+	var log bytes.Buffer
+	m, err := New(&Config{
+		AccountID: "test",
+		APIToken:  secret.New("12345"),
+		Scopes:    map[string]Scope{"workers": {PermissionGroups: []string{"Workers Scripts Write"}}},
+	}, auditlog.New(&log, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.api.http.Transport = handoffTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer 12345" {
+			t.Error("expected the fixture credential in the upstream request header")
+		}
+		body := `{"success":false,"errors":[{"code":12345,"message":"arbitrary upstream message"}]}`
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	m.validateScopes(t.Context())
+
+	want := `"error":"HTTP 403, code 12345"`
+	if got := log.String(); !strings.Contains(got, want) || strings.Contains(got, "arbitrary upstream message") {
+		t.Fatalf("want only structured upstream failure details, got %s", got)
 	}
 }

@@ -226,47 +226,6 @@ func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 	})
 }
 
-func TestExtendRecordsScrubExpiryBeforeUpdate(t *testing.T) {
-	f := newFakeCloudflare(t)
-	start := time.Now().Truncate(time.Second)
-	var offset atomic.Int64
-	var logBuf syncBuffer
-	m := newTestManager(t, f, auditlog.New(&logBuf, 200),
-		cloudflare.WithClock(func() time.Time { return start.Add(time.Duration(offset.Load())) }))
-	grantCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	end := start.Add(time.Hour)
-	val, err := m.Token(t.Context(), grantCtx, "gr_scrub", "dns-edit", "example.com", end)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Make updateToken fail while still leaking val in the error path, and make
-	// delete fail so val stays in the scrub map only until its recorded expiry.
-	f.SetUpdateFailure("upstream " + val)
-	f.SetDeleteFailures(10)
-	later := end.Add(time.Hour)
-	offset.Store(int64(time.Hour - 2*time.Second))
-	fresh, err := m.Token(t.Context(), grantCtx, "gr_scrub", "dns-edit", "example.com", later)
-	if err != nil || fresh == val {
-		t.Fatalf("fallback mint after update failure: fresh=%q err=%v", fresh, err)
-	}
-	waitFor(t, "abandoned delete of old token", func() bool {
-		return strings.Contains(logBuf.String(), "cloudflare_token_delete_abandoned")
-	})
-	if strings.Contains(logBuf.String(), val) {
-		t.Fatal("failed updateToken leaked token value into audit log")
-	}
-	// Advance past the old expiry (end) but before the prospective extended expiry (later):
-	// val must remain scrubbed because the prospective expiry was recorded before updateToken.
-	offset.Store(int64(time.Hour + time.Minute))
-	f.SetCreateFailure("echo " + val)
-	_, _ = m.Token(t.Context(), grantCtx, "gr_scrub2", "dns-edit", "example.com", later.Add(time.Hour))
-	if strings.Contains(logBuf.String(), val) {
-		t.Fatal("token value was pruned from scrub map before prospective extended expiry")
-	}
-}
-
 func TestStartValidatesScopesOnce(t *testing.T) {
 	f := newFakeCloudflare(t)
 	cfg := testConfig()

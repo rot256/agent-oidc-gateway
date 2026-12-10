@@ -48,11 +48,12 @@ func apiFailure(op string, err error) *Error {
 	return mintError(fmt.Sprintf("Cloudflare API unreachable while trying to %s", op), err)
 }
 
-// causeOf returns the detail to log for err.
-func causeOf(err error) error {
+// auditError logs only the structured summary, never an upstream message or
+// request data such as the Authorization header.
+func auditError(err error) string {
 	var e *Error
 	if errors.As(err, &e) && e.cause != nil {
-		return e.cause
+		err = e.cause
 	}
-	return err
+	return errSummary(err)
 }
