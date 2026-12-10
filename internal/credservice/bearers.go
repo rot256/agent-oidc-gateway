@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"

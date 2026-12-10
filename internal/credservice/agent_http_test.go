@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"

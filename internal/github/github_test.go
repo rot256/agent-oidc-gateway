@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"

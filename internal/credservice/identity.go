@@ -4,12 +4,12 @@ import (
 	"container/list"
 	"context"
 	"fmt"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"

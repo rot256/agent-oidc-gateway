@@ -3,7 +3,6 @@ package credservice
 import (
 	"context"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"strings"
 	"sync/atomic"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"

@@ -3,11 +3,11 @@ package credservice
 import (
 	"context"
 	"errors"
-	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
