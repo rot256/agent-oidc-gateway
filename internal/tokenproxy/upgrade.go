@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
@@ -98,19 +99,18 @@ func (h *Handler) handleUpgradeResponse(
 	w http.ResponseWriter,
 	r *http.Request,
 	resp *http.Response,
-	destOrigin string,
 	authRes *credservice.TokenAuthResult,
 	ended func() bool,
 	setOnRevoke func(func(string)),
 ) (hijacked bool) {
-	logMethod := safeLogMethod(r.Method)
+	logMethod := auditlog.HTTPMethod(r.Method)
 	if !isWebSocketUpgrade(resp.Header) {
 		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 			"status", http.StatusBadGateway,
 		)
@@ -125,7 +125,7 @@ func (h *Handler) handleUpgradeResponse(
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
@@ -140,7 +140,7 @@ func (h *Handler) handleUpgradeResponse(
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
@@ -157,7 +157,7 @@ func (h *Handler) handleUpgradeResponse(
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
@@ -220,7 +220,7 @@ func (h *Handler) handleUpgradeResponse(
 	}
 	if authRes.RecordUse != nil && authRes.RecordUse(r.Context()) != nil {
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
-			"secret_name", authRes.SecretName, "destination", destOrigin, "method", logMethod, "protocol", webSocketProtocol)
+			"secret_name", authRes.SecretName, "destination", authRes.Destination, "method", logMethod, "protocol", webSocketProtocol)
 		return
 	}
 	if ended() {
@@ -241,7 +241,7 @@ func (h *Handler) handleUpgradeResponse(
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
-		"destination", destOrigin,
+		"destination", authRes.Destination,
 		"method", logMethod,
 		"protocol", webSocketProtocol,
 		"status", http.StatusSwitchingProtocols,
@@ -310,7 +310,7 @@ func (h *Handler) handleUpgradeResponse(
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
-		"destination", destOrigin,
+		"destination", authRes.Destination,
 		"method", logMethod,
 		"protocol", webSocketProtocol,
 		"duration_ms", dur.Milliseconds(),

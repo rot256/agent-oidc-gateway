@@ -465,3 +465,32 @@ func TestReplacedTokenStopsWaiterGoroutine(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestMintAuditOmitsUnconfirmedScopeAndZone(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, zone string
+		malformedZoneID   bool
+		wantErr           error
+	}{
+		{name: "unknown scope", scope: "unconfirmed-scope", zone: "example.com", wantErr: cloudflare.ErrScope},
+		{name: "unknown zone", scope: "dns-edit", zone: "unconfirmed-zone.example.com", wantErr: cloudflare.ErrMint},
+		{name: "malformed zone ID", scope: "dns-edit", zone: "unconfirmed-malformed.example.com", malformedZoneID: true, wantErr: cloudflare.ErrMint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out syncBuffer
+			f := newFakeCloudflare(t)
+			if tc.malformedZoneID {
+				f.SetZone(tc.zone, "malformed-id")
+			}
+			m := newTestManager(t, f, auditlog.New(&out, 10))
+			_, err := m.Token(t.Context(), t.Context(), liveGrantID(1), tc.scope, tc.zone, time.Now().Add(time.Hour))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("mint error = %v, want %v", err, tc.wantErr)
+			}
+			got := out.String()
+			if strings.Contains(got, "unconfirmed-") || !strings.Contains(got, `"msg":"cloudflare_token_mint_failed"`) {
+				t.Fatalf("mint refusal audit = %s", got)
+			}
+		})
+	}
+}

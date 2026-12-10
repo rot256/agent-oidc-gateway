@@ -737,7 +737,7 @@ func TestAuditLoggingNeverLeaksSecrets(t *testing.T) {
 
 	// Verify audit logs include required metadata and NEVER leak any token.
 	logs := h.logBuf.String()
-	for _, want := range []string{sessID, grantID, `"project":"staging"`, `"route":"/servers/{id}"`, `"resource_id":"10"`, `"decision":"allow"`} {
+	for _, want := range []string{sessID, grantID, `"project":"staging"`, `"route":"/servers/{id}"`, `"decision":"allow"`} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("audit log missing %s:\n%s", want, logs)
 		}
@@ -761,6 +761,20 @@ func (c *countingBodyReader) Read(p []byte) (int, error) {
 }
 
 func (c *countingBodyReader) Close() error { return nil }
+
+func TestHCloudAuditOmitsUnconfirmedResourceID(t *testing.T) {
+	h := newTestHarness(t)
+	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	const resourceID = "901234567890"
+	rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers/"+resourceID, tok, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing server status=%d, want 404", rec.Code)
+	}
+	got := h.logBuf.String()
+	if strings.Contains(got, resourceID) || !strings.Contains(got, `"route":"/servers/{id}"`) {
+		t.Fatalf("missing server audit = %s", got)
+	}
+}
 
 func TestRequestBodyByteCap(t *testing.T) {
 	if maxRequestBodyBytes != 64<<20 {
@@ -912,7 +926,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		h.proxy.maxBufferedRespBytes = int64(len(baseJSON))
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(baseJSON), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, noopEnded, allowDisclosure)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("exact-at-cap projected zone = %d (%q), want 200", rec.Code, rec.Body.String())
 		}
@@ -930,7 +944,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(over), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, strings.NewReader(over), newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, noopEnded, allowDisclosure)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("cap+1 projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
 		}
@@ -958,7 +972,7 @@ func TestProjectedZoneResponseByteCap(t *testing.T) {
 		cr := &countingBodyReader{r: strings.NewReader(huge)}
 		rec := httptest.NewRecorder()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
-		h.proxy.serveProjectedZoneResponse(rec, resp, cr, newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, "staging", noopEnded, allowDisclosure)
+		h.proxy.serveProjectedZoneResponse(rec, resp, cr, newResponseBudget(h.proxy.bufferedResponseLimit()), matched, authRes, noopEnded, allowDisclosure)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("huge projected zone = %d (%q), want 502", rec.Code, rec.Body.String())
 		}

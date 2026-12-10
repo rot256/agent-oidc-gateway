@@ -11,7 +11,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
@@ -86,7 +85,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			bc.logWarn("ssh_request_refused",
 				"session", bc.sessionID,
 				"mode", connModeSign,
-				"type", safeSSHRequestType(req.Type),
+				"type", logSSHRequestType(req.Type),
 			)
 			replyRequest(req, false)
 			continue
@@ -135,7 +134,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 				bc.logWarn("ssh_request_refused",
 					"session", bc.sessionID,
 					"mode", connModeSign,
-					"type", safeSSHRequestType(extra.Type),
+					"type", logSSHRequestType(extra.Type),
 				)
 				replyRequest(extra, false)
 			}
@@ -222,14 +221,34 @@ func (bc *bastionConn) logWarn(event string, args ...any) {
 	bc.srv.log.Warn(event, appendClientAttr(bc.client, args)...)
 }
 
-const maxLoggedSSHFieldLen = 128
-
-func safeSSHRequestType(t string) string {
-	return logtext.EscapeHashed(t, maxLoggedSSHFieldLen)
+func logSSHRequestType(reqType string) string {
+	switch reqType {
+	case "exec", "shell", "pty-req", "subsystem", "env", "window-change",
+		"signal", "exit-status", "exit-signal", "break", "xon-xoff",
+		"auth-agent-req@openssh.com", "x11-req",
+		"tcpip-forward", "cancel-tcpip-forward",
+		"keepalive@openssh.com", "no-more-sessions@openssh.com", "eow@openssh.com":
+		return reqType
+	default:
+		return "other"
+	}
 }
 
-func (bc *bastionConn) logRefused(event, reqType string) {
-	safeType := safeSSHRequestType(reqType)
+func logSSHChannelType(channelType string) string {
+	switch channelType {
+	case "session", "direct-tcpip", "forwarded-tcpip", "auth-agent@openssh.com", "x11":
+		return channelType
+	default:
+		return "other"
+	}
+}
+
+func (bc *bastionConn) logRefused(event, rawType string) {
+	safeType := logSSHChannelType(rawType)
+	if event == "ssh_global_request_refused" {
+		safeType = logSSHRequestType(rawType)
+	}
+
 	if bc.mode == connModeSign {
 		bc.logWarn(event,
 			"session", bc.sessionID,

@@ -322,9 +322,9 @@ func (c *client) zoneID(ctx context.Context, name string) (string, error) {
 	case len(ids) == 0:
 		return "", errZoneNotFound
 	case len(ids) > 1:
-		return "", localErrorf("zone %q matched %d zones", name, len(ids))
+		return "", &localError{msg: "zone lookup matched multiple zones"}
 	case !reHexID.MatchString(ids[0]):
-		return "", localErrorf("zone %q has a malformed ID", name)
+		return "", &localError{msg: "zone lookup returned a malformed ID"}
 	}
 	return ids[0], nil
 }

@@ -126,21 +126,6 @@ type RefUpdate struct {
 	Ref    string
 }
 
-// LogString returns a concise log representation of a ref update.
-func (u RefUpdate) LogString() string {
-	return u.Ref + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
-}
-
-func shortOID(oid string) string {
-	if IsZeroOID(oid) {
-		return "0000000"
-	}
-	if len(oid) > 12 {
-		return oid[:12]
-	}
-	return oid
-}
-
 // IsZeroOID reports whether oid is an all-zero Git object ID (40 or 64 zeros).
 func IsZeroOID(oid string) bool {
 	if len(oid) != 40 && len(oid) != 64 {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"golang.org/x/crypto/ssh"
 )
@@ -52,5 +53,50 @@ func TestGitExecDenialsOmitUnconfirmedRepo(t *testing.T) {
 				t.Fatalf("git denial audit = %s (stderr %q)", got, channel.stderr.String())
 			}
 		})
+	}
+}
+
+func TestGitPushAuditOmitsUnconfirmedCommands(t *testing.T) {
+	e := newConcEnv(t, "alice")
+	const ref = "refs/unconfirmed/caller-ref"
+	const oid = "1234567890123456789012345678901234567890"
+	push := testPktLine(zeroOID+" "+oid+" "+ref+"\x00report-status\n") + "0000"
+	res := runRawExec(t, e.h, sshgw.GitExecRequest{
+		SessionID: "alice",
+		Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+	}, true, []byte(push))
+	if !strings.Contains(res.stdout, "ng "+ref) {
+		t.Fatalf("gateway refusal did not identify ref to caller: %+v", res)
+	}
+	got := e.logBuf.String()
+	if strings.Contains(got, ref) || strings.Contains(got, oid[:12]) ||
+		!strings.Contains(got, `"reason":"disallowed_ref"`) {
+		t.Fatalf("push refusal audit = %s", got)
+	}
+}
+
+func TestGitPushAuditOmitsUnreportedRefName(t *testing.T) {
+	const ref = "refs/heads/caller-unreported-ref"
+	sum := reportStatusSummary{UnpackSeen: true, UnpackOK: true, Complete: true}
+	got := classifyPushOutcome(false, 0, []RefUpdate{{Ref: ref}}, &sum)
+	if got.Reason != "incomplete_report_status" || len(got.RefStatus) != 1 || got.RefStatus[0] != "missing" {
+		t.Fatalf("missing upstream status audit = %+v", got)
+	}
+}
+
+func TestGitRepoRecheckDenialOmitsUnconfirmedRepo(t *testing.T) {
+	auth := newConcAuth(t, "alice")
+	auth.replacement.Store(true)
+	var out bytes.Buffer
+	h := &Handler{auth: auth, log: auditlog.New(&out, 10)}
+	channel := &denialChannel{}
+	if h.verifyRepoIdentity(t.Context(), sshgw.GitExecRequest{SessionID: "alice", Channel: channel},
+		ParsedCommand{Owner: concOwner, Repo: concRepo, Direction: DirectionFetch},
+		&credservice.AuthorizationResult{RepoID: 1}) {
+		t.Fatal("repo recheck unexpectedly succeeded")
+	}
+	if got := out.String(); strings.Contains(got, `"repo"`) ||
+		!strings.Contains(got, `"reason":"repo_identity_unverified"`) {
+		t.Fatalf("repository recheck audit = %s", got)
 	}
 }

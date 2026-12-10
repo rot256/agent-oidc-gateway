@@ -510,7 +510,6 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		fmt.Sprintf(`"payload_bytes":%d`, len(commitPayload)),
 		`"payload_sha256":"` + wantPayloadSHA256 + `"`,
 		`"grant":"gr_`,
-		`"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("audit log missing %s", want)
@@ -518,6 +517,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	}
 	for _, secret := range []string{
 		payloadCanary,
+		`"tree"`,
+		`"parents"`,
 		"BEGIN OPENSSH PRIVATE KEY",
 		"BEGIN SSH SIGNATURE",
 		ownerSignPrivPEM,

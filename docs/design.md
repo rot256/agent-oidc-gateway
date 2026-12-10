@@ -129,6 +129,17 @@ A finite lifetime can be fixed from approval or refreshed by authorized use. An 
 
 On configuration reload, the gateway rechecks live grants against the updated `credential_groups`, `access`, and backend configuration—evaluating human-approved grants using the approver username and IdP groups recorded at approval time—and revokes any grant whose policy or backing configuration no longer permits it (canceling affected pending requests as well). The gateway does not poll the IdP or re-evaluate live grants on an approver's next login: removing an approver from an IdP group stops them from approving future requests once they sign in again (and a new login with changed groups ends their earlier UI sessions), but it does not automatically revoke grants they already approved. To revoke those grants, an operator with `gateway:revoke` must revoke them explicitly on the owner UI Active Agents page (`/`)—by revoking the individual grant, revoking the agent's active authority, or using Revoke All (or by restarting the gateway, which clears all in-memory grants). Revoking active authority cancels pending requests and in-flight work. An agent can authenticate again with a still-valid enrollment. A client cutoff, client removal, or retirement of the client CA also ends authority for the affected enrollments.
 
+## Audit log fields
+
+Audit records use configured targets, verified identities, and fixed refusal
+codes. An unconfirmed value sent by a caller is omitted or mapped to a fixed
+value such as `other`. For example, an unrecognized SSH request type is
+`other`, and a denied forwarding destination is not recorded. Git push logs
+include the update count, refusal codes, and report status from GitHub, but
+not the ref names or object IDs from the caller's command list. Git still
+receives per-ref refusal messages. HTTP proxy audit records use route
+templates where available and omit request paths and resource IDs.
+
 ## Git transport and GitHub rulesets
 
 Because the Git gateway relays packs without unpacking objects or keeping repository mirrors, object- and history-level protections are delegated to GitHub:

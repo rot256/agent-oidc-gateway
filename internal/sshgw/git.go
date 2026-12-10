@@ -98,7 +98,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			gc.logWarn("ssh_global_request_refused",
 				"session", gc.sessionID,
 				"user", "git",
-				"type", safeSSHRequestType(req.Type),
+				"type", logSSHRequestType(req.Type),
 			)
 			replyRequest(req, false)
 		}
@@ -109,7 +109,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			gc.logWarn("ssh_channel_refused",
 				"session", gc.sessionID,
 				"user", "git",
-				"type", safeSSHRequestType(newChannel.ChannelType()),
+				"type", logSSHChannelType(newChannel.ChannelType()),
 			)
 			_ = newChannel.Reject(ssh.Prohibited, "channel type not permitted")
 			continue
@@ -126,7 +126,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			gc.logWarn("ssh_channel_limit_reached",
 				"session", gc.sessionID,
 				"user", "git",
-				"type", safeSSHRequestType(newChannel.ChannelType()),
+				"type", logSSHChannelType(newChannel.ChannelType()),
 			)
 			_ = newChannel.Reject(ssh.ResourceShortage, "channel limit reached")
 			continue
@@ -182,7 +182,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 				gc.logWarn("ssh_request_refused",
 					"session", gc.sessionID,
 					"user", "git",
-					"type", safeSSHRequestType(req.Type),
+					"type", logSSHRequestType(req.Type),
 				)
 				replyRequest(req, false)
 				continue
@@ -208,7 +208,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 					gc.logWarn("ssh_request_refused",
 						"session", gc.sessionID,
 						"user", "git",
-						"type", safeSSHRequestType(extra.Type),
+						"type", logSSHRequestType(extra.Type),
 					)
 					replyRequest(extra, false)
 				}
@@ -230,7 +230,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 			gc.logWarn("ssh_request_refused",
 				"session", gc.sessionID,
 				"user", "git",
-				"type", safeSSHRequestType(req.Type),
+				"type", logSSHRequestType(req.Type),
 			)
 			replyRequest(req, false)
 		}

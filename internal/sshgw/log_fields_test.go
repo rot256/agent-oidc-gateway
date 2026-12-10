@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -16,102 +15,40 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
-func TestInvalidSSHUsernameAndRequestTypeLoggedEscapedAndBounded(t *testing.T) {
-	var buf bytes.Buffer
-	log := auditlog.New(&buf, 10)
-	s := &Server{log: log}
-
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rawUser := "bad\r\nuser\x1b[31m"
-	if _, err := s.authenticateUser(rawUser, sshPub); err == nil {
+func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
+	var out bytes.Buffer
+	s := &Server{log: auditlog.New(&out, 10)}
+	if _, err := s.authenticateUser("unconfirmed-ssh-user", nil); err == nil {
 		t.Fatal("expected invalid username rejection")
 	}
+	if got := out.String(); strings.Contains(got, `"user"`) ||
+		!strings.Contains(got, `"reason":"invalid_username"`) {
+		t.Fatalf("SSH username refusal audit = %s", got)
+	}
+}
 
-	var entry struct {
-		Msg  string `json:"msg"`
-		User string `json:"user"`
-	}
-	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
-		t.Fatalf("unmarshal log: %v (%s)", err, buf.String())
-	}
-	if entry.Msg != "ssh_auth_rejected" {
-		t.Fatalf("msg = %q, want ssh_auth_rejected", entry.Msg)
-	}
-	if entry.User != `bad\x0d\x0auser\x1b[31m` {
-		t.Fatalf("user = %q, want escaped username", entry.User)
-	}
-	if strings.Contains(buf.String(), `"username_bytes"`) {
-		t.Fatalf("unexpected username_bytes field: %s", buf.String())
-	}
+func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
+	const raw = "unconfirmed-ssh-type@example.com"
+	var out bytes.Buffer
+	s := &Server{log: auditlog.New(&out, 10)}
+	bc := &bastionConn{srv: s, sessionID: "test-session", box: "test-box", account: "test-account"}
+	bc.logRefused("ssh_global_request_refused", raw)
+	bc.logRefused("ssh_channel_refused", raw)
 
-	// Long rejected SSH usernames truncate with a 128-bit SHA-256 hash suffix so
-	// distinct long usernames never log identically.
-	longUserA := strings.Repeat("u", 300) + "a"
-	longUserB := strings.Repeat("u", 300) + "b"
-	buf.Reset()
-	if _, err := s.authenticateUser(longUserA, sshPub); err == nil {
-		t.Fatal("expected long username A rejection")
-	}
-	var entryA struct {
-		User string `json:"user"`
-	}
-	if err := json.Unmarshal(buf.Bytes(), &entryA); err != nil {
-		t.Fatalf("unmarshal log A: %v", err)
-	}
-	buf.Reset()
-	if _, err := s.authenticateUser(longUserB, sshPub); err == nil {
-		t.Fatal("expected long username B rejection")
-	}
-	var entryB struct {
-		User string `json:"user"`
-	}
-	if err := json.Unmarshal(buf.Bytes(), &entryB); err != nil {
-		t.Fatalf("unmarshal log B: %v", err)
-	}
-	wantSuffixA := `\...#` + logtext.HashPrefix(longUserA)
-	wantSuffixB := `\...#` + logtext.HashPrefix(longUserB)
-	if len(entryA.User) > maxLoggedSSHFieldLen || !strings.HasSuffix(entryA.User, wantSuffixA) {
-		t.Fatalf("long user A = %q (len=%d), want suffix %q", entryA.User, len(entryA.User), wantSuffixA)
-	}
-	if len(entryB.User) > maxLoggedSSHFieldLen || !strings.HasSuffix(entryB.User, wantSuffixB) {
-		t.Fatalf("long user B = %q (len=%d), want suffix %q", entryB.User, len(entryB.User), wantSuffixB)
-	}
-	if entryA.User == entryB.User {
-		t.Fatalf("distinct long usernames logged identically: %q", entryA.User)
-	}
+	reqs := make(chan *ssh.Request, 2)
+	reqs <- &ssh.Request{Type: raw}
+	reqs <- &ssh.Request{Type: "shell"}
+	close(reqs)
+	handleExecChannelRequests(reqs, bc, nil)
 
-	// Custom SSH request type is logged as given (escaped & bounded), not "other".
-	if got := safeSSHRequestType("custom-req@example.com"); got != "custom-req@example.com" {
-		t.Fatalf("safeSSHRequestType(custom) = %q, want verbatim", got)
-	}
-	if got := safeSSHRequestType("bad\ntype"); got != `bad\x0atype` {
-		t.Fatalf("safeSSHRequestType(ctrl) = %q", got)
-	}
-	longReqA := strings.Repeat("x", 300) + "1"
-	longReqB := strings.Repeat("x", 300) + "2"
-	gotA := safeSSHRequestType(longReqA)
-	gotB := safeSSHRequestType(longReqB)
-	if len(gotA) > maxLoggedSSHFieldLen || !strings.HasSuffix(gotA, `\...#`+logtext.HashPrefix(longReqA)) {
-		t.Fatalf("safeSSHRequestType(longA) = %q (len=%d)", gotA, len(gotA))
-	}
-	if len(gotB) > maxLoggedSSHFieldLen || !strings.HasSuffix(gotB, `\...#`+logtext.HashPrefix(longReqB)) {
-		t.Fatalf("safeSSHRequestType(longB) = %q (len=%d)", gotB, len(gotB))
-	}
-	if gotA == gotB {
-		t.Fatalf("distinct long SSH request types logged identically: %q", gotA)
+	got := out.String()
+	if strings.Contains(got, raw) || strings.Count(got, `"type":"other"`) != 3 ||
+		!strings.Contains(got, `"type":"shell"`) {
+		t.Fatalf("SSH type refusal audit = %s", got)
 	}
 }
 

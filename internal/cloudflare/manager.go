@@ -601,9 +601,11 @@ func (m *Manager) retry(ctx context.Context, op string, k key, fn func() error) 
 		if err = fn(); err == nil || !isTransient(err) {
 			return err
 		}
-		m.log.Warn("cloudflare_api_retry",
-			"op", op, "grant", k.grant, "scope", k.scope, "target", k.target,
-			"attempt", attempt, "error", auditError(err))
+		attrs := []any{"op", op, "grant", k.grant, "scope", k.scope, "attempt", attempt, "error", auditError(err)}
+		if k.target != "" {
+			attrs = append(attrs, "target", k.target)
+		}
+		m.log.Warn("cloudflare_api_retry", attrs...)
 		if attempt == attempts {
 			break
 		}
@@ -622,7 +624,7 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 	req, err := m.buildRequest(ctx, k, resource, need)
 	if err != nil {
 		m.log.Warn("cloudflare_token_mint_failed",
-			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", auditError(err))...)
+			appendClientAttr(auditClient, "grant", k.grant, "error", auditError(err))...)
 		return "", err
 	}
 
@@ -760,7 +762,8 @@ func (m *Manager) buildRequest(ctx context.Context, k key, approvedResource stri
 func (m *Manager) zoneID(ctx context.Context, k key) (string, error) {
 	name := k.target
 	var id string
-	err := m.retry(ctx, "lookup_zone", k, func() error {
+	// Do not put the zone name in retry records until the lookup confirms it.
+	err := m.retry(ctx, "lookup_zone", key{grant: k.grant, scope: k.scope}, func() error {
 		var zerr error
 		id, zerr = m.api.zoneID(ctx, name)
 		return zerr

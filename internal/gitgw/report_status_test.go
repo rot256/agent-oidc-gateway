@@ -283,7 +283,7 @@ func TestReportStatusParserAndClassify(t *testing.T) {
 		if out.Result != "error" || out.Reason != "incomplete_report_status" {
 			t.Fatalf("outcome = %+v", out)
 		}
-		wantRefs := []string{"ok " + refA, "missing " + refB}
+		wantRefs := []string{"ok " + refA, "missing"}
 		if !slices.Equal(out.RefStatus, wantRefs) {
 			t.Fatalf("ref_status = %v, want %v", out.RefStatus, wantRefs)
 		}
@@ -419,8 +419,7 @@ type gitOpLogRecord struct {
 	ExitStatus       int      `json:"exit_status"`
 	Unpack           string   `json:"unpack"`
 	RefCount         int      `json:"ref_count"`
-	Refs             []string `json:"refs"`
-	RefusedRefs      []string `json:"refused_refs"`
+	RefusalReasons   []string `json:"refusal_reasons"`
 	RefStatusOKCount int      `json:"ref_status_ok_count"`
 	RefStatus        []string `json:"ref_status"`
 }
@@ -468,16 +467,15 @@ func lastPushLog(t testing.TB, raw string) gitOpLogRecord {
 }
 
 type pushAuditGroup struct {
-	Main          gitOpLogRecord
-	Continuations []gitOpLogRecord
-	AllRefs       []string
-	AllRefused    []string
-	AllRefStatus  []string
+	Main              gitOpLogRecord
+	Continuations     []gitOpLogRecord
+	AllRefusalReasons []string
+	AllRefStatus      []string
 }
 
 // collectPushAuditGroup parses all git_op / git_op_refs lines in raw (typically
 // a slice of logBuf captured for one push), validates chunk numbering, bounds,
-// and correlation metadata, and concatenates the refs, refused_refs, and
+// and correlation metadata, and concatenates the refusal_reasons and
 // ref_status entries across the main and continuation records.
 func collectPushAuditGroup(t testing.TB, raw string) pushAuditGroup {
 	t.Helper()
@@ -495,19 +493,17 @@ func collectPushAuditGroup(t testing.TB, raw string) pushAuditGroup {
 	main := recs[mainIdx]
 	g := pushAuditGroup{Main: main}
 	checkBounds := func(rec gitOpLogRecord) {
-		if len(rec.Refs) > maxLoggedRefs {
-			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in refs: %d > %d", rec.Msg, rec.Chunk, len(rec.Refs), maxLoggedRefs)
-		}
-		if len(rec.RefusedRefs) > maxLoggedRefs {
-			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in refused_refs: %d > %d", rec.Msg, rec.Chunk, len(rec.RefusedRefs), maxLoggedRefs)
+
+		if len(rec.RefusalReasons) > maxLoggedRefs {
+			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in refusal_reasons: %d > %d", rec.Msg, rec.Chunk, len(rec.RefusalReasons), maxLoggedRefs)
 		}
 		if len(rec.RefStatus) > maxLoggedRefs {
 			t.Fatalf("%s chunk %d exceeded maxLoggedRefs in ref_status: %d > %d", rec.Msg, rec.Chunk, len(rec.RefStatus), maxLoggedRefs)
 		}
 	}
 	checkBounds(main)
-	g.AllRefs = append(g.AllRefs, main.Refs...)
-	g.AllRefused = append(g.AllRefused, main.RefusedRefs...)
+
+	g.AllRefusalReasons = append(g.AllRefusalReasons, main.RefusalReasons...)
 	g.AllRefStatus = append(g.AllRefStatus, main.RefStatus...)
 
 	if main.Chunks <= 1 {
@@ -540,12 +536,12 @@ func collectPushAuditGroup(t testing.TB, raw string) pushAuditGroup {
 		if rec.Chunk != wantChunk {
 			t.Fatalf("continuation chunk=%d, want %d", rec.Chunk, wantChunk)
 		}
-		if len(rec.Refs) == 0 && len(rec.RefusedRefs) == 0 && len(rec.RefStatus) == 0 {
+		if len(rec.RefusalReasons) == 0 && len(rec.RefStatus) == 0 {
 			t.Fatalf("empty git_op_refs continuation chunk %d", rec.Chunk)
 		}
 		g.Continuations = append(g.Continuations, rec)
-		g.AllRefs = append(g.AllRefs, rec.Refs...)
-		g.AllRefused = append(g.AllRefused, rec.RefusedRefs...)
+
+		g.AllRefusalReasons = append(g.AllRefusalReasons, rec.RefusalReasons...)
 		g.AllRefStatus = append(g.AllRefStatus, rec.RefStatus...)
 	}
 	if len(g.Continuations) != main.Chunks-1 {
@@ -564,10 +560,13 @@ func assertExactSet(t testing.TB, label string, got, want []string) {
 		counts[item]++
 	}
 	for _, w := range want {
-		if counts[w] != 1 {
-			t.Fatalf("%s entry %q appeared %d times, want 1", label, w, counts[w])
+		if counts[w] == 0 {
+			t.Fatalf("%s missing expected entry %q", label, w)
 		}
-		delete(counts, w)
+		counts[w]--
+		if counts[w] == 0 {
+			delete(counts, w)
+		}
 	}
 	if len(counts) != 0 {
 		t.Fatalf("%s had unexpected extra entries: %v", label, counts)
@@ -675,6 +674,10 @@ func TestRelayAuditLogUpstreamRejection(t *testing.T) {
 		if rec.Result != "unreported" || rec.ExitStatus != 0 || rec.Level != "WARN" {
 			t.Fatalf("audit log = %+v, want result=unreported exit_status=0 level=WARN", rec)
 		}
+		if logs := e.logBuf.String(); strings.Contains(logs, refNG) || strings.Contains(logs, c1[:12]) {
+			t.Fatalf("unreported caller ref or object ID reached audit: %s", logs)
+		}
+
 	})
 }
 
@@ -726,20 +729,8 @@ func TestAuditLogBounds(t *testing.T) {
 			t.Fatalf("289-byte refs altered or collided: %q vs %q", gotFit1, gotFit2)
 		}
 
-		// Same truncated ref formatting applies consistently to refs, refused_refs, and ref_status.
+		// Upstream report-status entries retain escaped and bounded ref names.
 		oid := strings.Repeat("1", 40)
-		upd1 := formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref1})
-		upd2 := formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref2})
-		if upd1 == upd2 || !strings.HasPrefix(upd1, got1+":") || !strings.HasPrefix(upd2, got2+":") {
-			t.Fatalf("formatLoggedRefUpdate mismatch: %q vs %q", upd1, upd2)
-		}
-		refused := formatLoggedRefusedRefs([]pushRefDecision{
-			{Ref: ref1, Allowed: false, Reason: "disallowed_ref"},
-			{Ref: ref2, Allowed: false, Reason: "disallowed_ref"},
-		})
-		if len(refused) != 2 || refused[0] == refused[1] || !strings.HasPrefix(refused[0], got1+": ") || !strings.HasPrefix(refused[1], got2+": ") {
-			t.Fatalf("formatLoggedRefusedRefs mismatch: %v", refused)
-		}
 		sum := reportStatusSummary{
 			UnpackSeen: true,
 			UnpackOK:   true,
@@ -1021,31 +1012,29 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if g.Main.Result != "ok" || g.Main.RefCount != len(sentRefs) || g.Main.Chunks != 2 || g.Main.RefStatusOKCount != len(sentRefs) {
 			t.Fatalf("main audit = %+v", g.Main)
 		}
-		if len(g.Main.Refs) != maxLoggedRefs || len(g.Continuations) != 1 || len(g.Continuations[0].Refs) != 1 {
-			t.Fatalf("unexpected chunk sizes: main=%d cont=%+v", len(g.Main.Refs), g.Continuations)
+		if len(g.Main.RefStatus) != maxLoggedRefs || len(g.Continuations) != 1 || len(g.Continuations[0].RefStatus) != 1 {
+			t.Fatalf("unexpected chunk sizes: main=%d cont=%+v", len(g.Main.RefStatus), g.Continuations)
 		}
 
-		var wantRefs, wantStatuses []string
+		var wantStatuses []string
 		for _, ref := range sentRefs {
-			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
 			wantStatuses = append(wantStatuses, "ok "+ref)
 		}
-		assertExactSet(t, "refs", g.AllRefs, wantRefs)
 		assertExactSet(t, "ref_status", g.AllRefStatus, wantStatuses)
 	})
 
-	t.Run("padding_refused_21st_ref_appears_in_continuation", func(t *testing.T) {
+	t.Run("refusal_reasons_use_bounded_chunks", func(t *testing.T) {
 		e := newConcEnv(t, "alice")
 		c1 := e.commit(e.mainOID, "padded refused push")
 
-		// Case A: 20 refs/junk/* followed by refs/heads/main -> main attempt appears in chunk 2.
+		// Case A: 20 refused refs and one other command -> one chunk of refusal reasons.
 		var cmd bytes.Buffer
 		var sentRefs []string
 		var wantRefused []string
 		for i := range maxLoggedRefs {
 			ref := fmt.Sprintf("refs/junk/pad-%02d", i)
 			sentRefs = append(sentRefs, ref)
-			wantRefused = append(wantRefused, ref+": disallowed_ref")
+			wantRefused = append(wantRefused, "disallowed_ref")
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1066,29 +1055,19 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 
 		g := collectPushAuditGroup(t, e.logBuf.String()[beforeLen:])
-		if g.Main.Result != "rejected" || g.Main.RefCount != len(sentRefs) || g.Main.Chunks != 2 {
+		if g.Main.Result != "rejected" || g.Main.RefCount != len(sentRefs) || g.Main.Chunks != 0 {
 			t.Fatalf("main audit = %+v", g.Main)
 		}
-		var wantRefs []string
-		for i, ref := range sentRefs {
-			oldOID := zeroOID
-			if i == len(sentRefs)-1 {
-				oldOID = e.mainOID
-			}
-			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: oldOID, NewOID: c1, Ref: ref}))
-		}
-		assertExactSet(t, "refs", g.AllRefs, wantRefs)
-		assertExactSet(t, "refused_refs", g.AllRefused, wantRefused)
+		assertExactSet(t, "refusal_reasons", g.AllRefusalReasons, wantRefused)
 
-		// Case B: 20 refused tags followed by a refused 21st ref (refs/heads/main deletion) ->
-		// the 21st ref appears in both refs and refused_refs in chunk 2.
+		// Case B: the 21st refusal reason appears in chunk 2.
 		var cmdDel bytes.Buffer
 		var sentDelRefs []string
 		var wantDelRefused []string
 		for i := range maxLoggedRefs {
 			ref := fmt.Sprintf("refs/tags/delpad-%02d", i)
 			sentDelRefs = append(sentDelRefs, ref)
-			wantDelRefused = append(wantDelRefused, ref+": tag_denied")
+			wantDelRefused = append(wantDelRefused, "tag_denied")
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1096,7 +1075,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			cmdDel.WriteString(testPktLine(line + "\n"))
 		}
 		sentDelRefs = append(sentDelRefs, "refs/heads/main")
-		wantDelRefused = append(wantDelRefused, "refs/heads/main: delete_denied")
+		wantDelRefused = append(wantDelRefused, "delete_denied")
 		cmdDel.WriteString(testPktLine(fmt.Sprintf("%s %s refs/heads/main\n", e.mainOID, zeroOID)))
 		cmdDel.WriteString("0000")
 
@@ -1110,16 +1089,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if gDel.Main.Result != "denied" || gDel.Main.RefCount != len(sentDelRefs) || gDel.Main.Chunks != 2 {
 			t.Fatalf("delpad main audit = %+v", gDel.Main)
 		}
-		var wantDelRefs []string
-		for i, ref := range sentDelRefs {
-			oldOID, newOID := zeroOID, c1
-			if i == len(sentDelRefs)-1 {
-				oldOID, newOID = e.mainOID, zeroOID
-			}
-			wantDelRefs = append(wantDelRefs, formatLoggedRefUpdate(RefUpdate{OldOID: oldOID, NewOID: newOID, Ref: ref}))
-		}
-		assertExactSet(t, "delpad refs", gDel.AllRefs, wantDelRefs)
-		assertExactSet(t, "delpad refused_refs", gDel.AllRefused, wantDelRefused)
+		assertExactSet(t, "delpad refusal_reasons", gDel.AllRefusalReasons, wantDelRefused)
 	})
 
 	t.Run("many_forwarded_refs_relayed_fully_and_logged_in_chunks", func(t *testing.T) {
@@ -1137,11 +1107,9 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 
 		args := []string{"push", e.url()}
-		var wantRefs []string
 		for i := range total {
 			ref := concRef("alice", fmt.Sprintf("bulk-%02d", i))
 			args = append(args, c1+":"+ref)
-			wantRefs = append(wantRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
 		}
 		beforeLen := len(e.logBuf.String())
 		out, err := concGit(e.local, env, args...)
@@ -1163,8 +1131,8 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if g.Main.Result != "rejected_upstream" || g.Main.Reason != "ref_rejected" {
 			t.Fatalf("log = %+v", g.Main)
 		}
-		if g.Main.RefCount != total || g.Main.Chunks != 2 || len(g.Main.Refs) != maxLoggedRefs {
-			t.Fatalf("refs fields = count:%d chunks:%d main_len:%d", g.Main.RefCount, g.Main.Chunks, len(g.Main.Refs))
+		if g.Main.RefCount != total || g.Main.Chunks != 2 || len(g.Main.RefStatus) != maxLoggedRefs {
+			t.Fatalf("refs fields = count:%d chunks:%d main_len:%d", g.Main.RefCount, g.Main.Chunks, len(g.Main.RefStatus))
 		}
 		if g.Main.RefStatusOKCount != total-2 || len(g.Main.RefStatus) != maxLoggedRefs {
 			t.Fatalf("ref_status fields = ok:%d main_len:%d", g.Main.RefStatusOKCount, len(g.Main.RefStatus))
@@ -1180,7 +1148,6 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 				t.Fatalf("main ref_status %v missing ng entry for %s", g.Main.RefStatus, ngRef)
 			}
 		}
-		assertExactSet(t, "refs", g.AllRefs, wantRefs)
 		if len(g.AllRefStatus) != total {
 			t.Fatalf("total ref_status = %d, want %d", len(g.AllRefStatus), total)
 		}
@@ -1192,24 +1159,21 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		}
 	})
 
-	t.Run("many_gateway_refused_refs_logged_in_chunks", func(t *testing.T) {
+	t.Run("many_gateway_refusal_reasons_logged_in_chunks", func(t *testing.T) {
 		e := newConcEnv(t, "alice")
 		c1 := e.commit(e.mainOID, "many refused")
 		const total = 35
 
-		// Case 1: 34 allowed branches + 1 refused tag at the end -> all 35 refs across 2 chunks, refused tag in main.
+		// Case 1: just the one refusal reason is logged, without a continuation.
 		var cmdTail bytes.Buffer
-		var wantTailRefs []string
 		for i := range total - 1 {
 			ref := concRef("alice", fmt.Sprintf("ok-%02d", i))
-			wantTailRefs = append(wantTailRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
 			}
 			cmdTail.WriteString(testPktLine(line + "\n"))
 		}
-		wantTailRefs = append(wantTailRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: "refs/tags/v-tail"}))
 		cmdTail.WriteString(testPktLine(fmt.Sprintf("%s %s refs/tags/v-tail\n", zeroOID, c1)))
 		cmdTail.WriteString("0000")
 
@@ -1222,19 +1186,17 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			t.Fatalf("tail refusal res = %+v", res)
 		}
 		gTail := collectPushAuditGroup(t, e.logBuf.String()[beforeTail:])
-		if gTail.Main.RefCount != total || gTail.Main.Chunks != 2 || len(gTail.Main.Refs) != maxLoggedRefs {
+		if gTail.Main.RefCount != total || gTail.Main.Chunks != 0 {
 			t.Fatalf("tail refusal main = %+v", gTail.Main)
 		}
-		assertExactSet(t, "tail refs", gTail.AllRefs, wantTailRefs)
-		assertExactSet(t, "tail refused_refs", gTail.AllRefused, []string{"refs/tags/v-tail: tag_denied"})
+		assertExactSet(t, "tail refusal_reasons", gTail.AllRefusalReasons, []string{"tag_denied"})
 
-		// Case 2: all 35 refs are refused tags -> all 35 refs and all 35 refusals logged across 2 bounded chunks.
+		// Case 2: 35 refusal reasons are logged across 2 bounded chunks.
 		var cmdAll bytes.Buffer
-		var wantAllRefs, wantAllRefused []string
+		var wantAllRefusalReasons []string
 		for i := range total {
 			ref := fmt.Sprintf("refs/tags/v-%02d", i)
-			wantAllRefs = append(wantAllRefs, formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref}))
-			wantAllRefused = append(wantAllRefused, ref+": tag_denied")
+			wantAllRefusalReasons = append(wantAllRefusalReasons, "tag_denied")
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1249,11 +1211,10 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
 		}, true, cmdAll.Bytes())
 		gAll := collectPushAuditGroup(t, e.logBuf.String()[beforeAll:])
-		if gAll.Main.RefCount != total || gAll.Main.Chunks != 2 || len(gAll.Main.Refs) != maxLoggedRefs || len(gAll.Main.RefusedRefs) != maxLoggedRefs {
+		if gAll.Main.RefCount != total || gAll.Main.Chunks != 2 || len(gAll.Main.RefusalReasons) != maxLoggedRefs {
 			t.Fatalf("all refused main = %+v", gAll.Main)
 		}
-		assertExactSet(t, "all refs", gAll.AllRefs, wantAllRefs)
-		assertExactSet(t, "all refused_refs", gAll.AllRefused, wantAllRefused)
+		assertExactSet(t, "all refusal_reasons", gAll.AllRefusalReasons, wantAllRefusalReasons)
 
 		// Case 3: single huge invalid ref name (20 KiB) -> audit JSON line stays compact.
 		hugeRef := "refs/heads/" + strings.Repeat("x", 20*1024)
@@ -1268,7 +1229,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			t.Fatalf("huge ref produced oversized audit log line: %d bytes", len(newLine))
 		}
 		gHuge := collectPushAuditGroup(t, newLine)
-		if gHuge.Main.RefCount != 1 || len(gHuge.Main.RefusedRefs) != 1 || !strings.Contains(gHuge.Main.RefusedRefs[0], `\...#`) {
+		if gHuge.Main.RefCount != 1 || len(gHuge.Main.RefusalReasons) != 1 || gHuge.Main.RefusalReasons[0] != "access_denied" {
 			t.Fatalf("huge ref audit record = %+v", gHuge.Main)
 		}
 	})
@@ -1291,11 +1252,9 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 
 		// 1. 1000 forwarded refs accepted upstream.
 		var fwdCmd bytes.Buffer
-		wantFwdRefs := make([]string, total)
 		wantFwdStatuses := make([]string, total)
 		for i := range total {
 			ref := concRef("alice", fmt.Sprintf("bulk-%04d", i))
-			wantFwdRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
 			wantFwdStatuses[i] = "ok " + ref
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
@@ -1318,17 +1277,14 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if gFwd.Main.Result != "ok" || gFwd.Main.RefCount != total || gFwd.Main.Chunks != wantChunks || gFwd.Main.RefStatusOKCount != total {
 			t.Fatalf("1000-ref forwarded main = %+v", gFwd.Main)
 		}
-		assertExactSet(t, "1000 forwarded refs", gFwd.AllRefs, wantFwdRefs)
 		assertExactSet(t, "1000 forwarded ref_status", gFwd.AllRefStatus, wantFwdStatuses)
 
 		// 2. 1000 refused refs.
 		var refCmd bytes.Buffer
-		wantRefusedRefs := make([]string, total)
 		wantRefusedReasons := make([]string, total)
 		for i := range total {
 			ref := fmt.Sprintf("refs/tags/bulk-%04d", i)
-			wantRefusedRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
-			wantRefusedReasons[i] = ref + ": tag_denied"
+			wantRefusedReasons[i] = "tag_denied"
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1349,21 +1305,19 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if gRef.Main.Result != "denied" || gRef.Main.RefCount != total || gRef.Main.Chunks != wantChunks {
 			t.Fatalf("1000-ref refused main = %+v", gRef.Main)
 		}
-		assertExactSet(t, "1000 refused refs", gRef.AllRefs, wantRefusedRefs)
-		assertExactSet(t, "1000 refused_refs", gRef.AllRefused, wantRefusedReasons)
+		assertExactSet(t, "1000 refusal_reasons", gRef.AllRefusalReasons, wantRefusedReasons)
 	})
 
-	t.Run("hostile_control_byte_refs_stay_compact_and_distinct_in_json", func(t *testing.T) {
+	t.Run("hostile_control_byte_refs_are_omitted_from_audit", func(t *testing.T) {
 		e := newConcEnv(t, "alice")
 		c1 := e.commit(e.mainOID, "hostile control refs")
 
 		// Push 25 hostile refused refs (2 chunks: 20 + 5) packed with control
-		// bytes, quotes, backslashes, invalid UTF-8, and U+2028/U+2029, sharing
-		// a long prefix so both escaping bounds and hash disambiguation apply.
+		// bytes, quotes, backslashes, invalid UTF-8, and U+2028/U+2029.
+		// None of this caller-supplied text should be in the audit records.
 		const total = maxLoggedRefs + 5
 		sharedCtrlPrefix := "refs/heads/" + strings.Repeat("\x01\x02\x1b\x7f", 100)
 		var cmd bytes.Buffer
-		wantRefs := make([]string, total)
 		wantRefused := make([]string, total)
 		for i := range total {
 			var ref string
@@ -1377,8 +1331,7 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 			default:
 				ref = fmt.Sprintf("refs/heads/..%s-sep-%02d", strings.Repeat("\u2028\u2029", 150), i)
 			}
-			wantRefs[i] = formatLoggedRefUpdate(RefUpdate{OldOID: zeroOID, NewOID: c1, Ref: ref})
-			wantRefused[i] = formatLoggedRef(ref) + ": disallowed_ref"
+			wantRefused[i] = "disallowed_ref"
 			line := fmt.Sprintf("%s %s %s", zeroOID, c1, ref)
 			if i == 0 {
 				line += "\x00report-status"
@@ -1401,34 +1354,9 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if len(lines) != 2 {
 			t.Fatalf("expected 2 JSON audit lines (main + 1 continuation), got %d", len(lines))
 		}
-		// Previously 20 control-byte refs expanded ~6x in JSON to ~73 KB; with
-		// escaping bounded before truncation, every serialized JSON line stays
-		// well under 16 KiB (matching ordinary 300-byte ASCII refs).
-		const (
-			maxSerializedLineBytes = 16 * 1024
-			maxRefUpdateJSONLen    = maxLoggedRefLen + len(":") + 12 + len("->") + 12
-			maxRefusedJSONLen      = maxLoggedRefLen + len(": ") + maxLoggedReasonLen
-		)
 		for idx, line := range lines {
-			if len(line) > maxSerializedLineBytes {
-				t.Fatalf("audit JSON line %d size = %d bytes > %d", idx, len(line), maxSerializedLineBytes)
-			}
-			var rawLine struct {
-				Refs        []json.RawMessage `json:"refs"`
-				RefusedRefs []json.RawMessage `json:"refused_refs"`
-			}
-			if err := json.Unmarshal([]byte(line), &rawLine); err != nil {
-				t.Fatalf("unmarshal audit JSON line %d: %v", idx, err)
-			}
-			for j, raw := range rawLine.Refs {
-				if bodyLen := len(raw) - 2; bodyLen > maxRefUpdateJSONLen {
-					t.Fatalf("line %d refs[%d] JSON body len = %d > %d: %s", idx, j, bodyLen, maxRefUpdateJSONLen, raw)
-				}
-			}
-			for j, raw := range rawLine.RefusedRefs {
-				if bodyLen := len(raw) - 2; bodyLen > maxRefusedJSONLen {
-					t.Fatalf("line %d refused_refs[%d] JSON body len = %d > %d: %s", idx, j, bodyLen, maxRefusedJSONLen, raw)
-				}
+			if len(line) > 1024 || strings.Contains(line, "refs/heads/") || strings.Contains(line, c1[:12]) {
+				t.Fatalf("audit JSON line %d retained caller data or grew too large: %s", idx, line)
 			}
 		}
 
@@ -1436,7 +1364,6 @@ func TestRelayAuditLogBoundedEntries(t *testing.T) {
 		if g.Main.Result != "rejected" || g.Main.RefCount != total || g.Main.Chunks != 2 {
 			t.Fatalf("hostile push main audit = %+v", g.Main)
 		}
-		assertExactSet(t, "hostile refs", g.AllRefs, wantRefs)
-		assertExactSet(t, "hostile refused_refs", g.AllRefused, wantRefused)
+		assertExactSet(t, "hostile refusal_reasons", g.AllRefusalReasons, wantRefused)
 	})
 }

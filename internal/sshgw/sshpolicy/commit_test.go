@@ -114,15 +114,12 @@ func TestParseUnsignedCommit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tree, parents, count, err := parseCommit(tt.payload, testAuthorName, testAuthorEmail)
+			count, err := parseCommit(tt.payload, testAuthorName, testAuthorEmail)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("parseCommit error = %v, want %v", err, tt.wantErr)
 			}
-			if err == nil {
-				wantTree, _, _ := strings.Cut(strings.TrimPrefix(string(tt.payload), "tree "), "\n")
-				if tree != wantTree || count != tt.parents || len(parents) != count {
-					t.Fatalf("tree, parents, count = %q, %q, %d", tree, parents, count)
-				}
+			if err == nil && count != tt.parents {
+				t.Fatalf("parent count = %d, want %d", count, tt.parents)
 			}
 		})
 	}
@@ -152,7 +149,7 @@ func TestCommitIdentityValidationMatchesParser(t *testing.T) {
 		advertised := NewCommitIdentityCapability(pub, tc.name, tc.email) != nil
 		ident := tc.name + " <" + tc.email + "> 1700000000 +0000"
 		payload := []byte("tree " + tree + "\nauthor " + ident + "\ncommitter " + ident + "\n\nmsg\n")
-		_, _, _, err := parseCommit(payload, tc.name, tc.email)
+		_, err := parseCommit(payload, tc.name, tc.email)
 		if advertised != (err == nil) {
 			t.Errorf("identity (%q, %q): advertised=%v but parseCommit err=%v", tc.name, tc.email, advertised, err)
 		}

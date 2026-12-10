@@ -583,8 +583,8 @@ func TestRefusedPushLogsBeforeStreamDrains(t *testing.T) {
 			if g.Main.RefCount != tc.refCount || g.Main.Chunks != tc.wantChunks {
 				t.Fatalf("pre-drain audit counts = ref_count:%d chunks:%d, want %d/%d", g.Main.RefCount, g.Main.Chunks, tc.refCount, tc.wantChunks)
 			}
-			if len(g.AllRefs) != tc.refCount || len(g.AllRefused) != tc.refCount {
-				t.Fatalf("pre-drain audit all len = refs:%d refused:%d, want %d", len(g.AllRefs), len(g.AllRefused), tc.refCount)
+			if len(g.AllRefusalReasons) != tc.refCount {
+				t.Fatalf("pre-drain audit refusal reason count = %d, want %d", len(g.AllRefusalReasons), tc.refCount)
 			}
 
 			// Now finish stdin cleanly and confirm HandleExec exits with no duplicate entries.

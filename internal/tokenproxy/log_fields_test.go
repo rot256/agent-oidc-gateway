@@ -1,30 +1,32 @@
 package tokenproxy
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-func TestSafeLogMethodEscapesAndBoundsAsGiven(t *testing.T) {
-	if got := safeLogMethod("PROPFIND"); got != "PROPFIND" {
-		t.Fatalf("safeLogMethod(PROPFIND) = %q, want PROPFIND", got)
-	}
-	if got := safeLogMethod("CUSTOM\r\nMETHOD"); got != `CUSTOM\x0d\x0aMETHOD` {
-		t.Fatalf("safeLogMethod(ctrl) = %q", got)
-	}
-	longA := strings.Repeat("M", 200) + "A"
-	longB := strings.Repeat("M", 200) + "B"
-	gotA := safeLogMethod(longA)
-	gotB := safeLogMethod(longB)
-	if len(gotA) > maxLoggedMethodLen || !strings.HasSuffix(gotA, `\...#`+logtext.HashPrefix(longA)) {
-		t.Fatalf("safeLogMethod(longA) = %q (len=%d)", gotA, len(gotA))
-	}
-	if len(gotB) > maxLoggedMethodLen || !strings.HasSuffix(gotB, `\...#`+logtext.HashPrefix(longB)) {
-		t.Fatalf("safeLogMethod(longB) = %q (len=%d)", gotB, len(gotB))
-	}
-	if gotA == gotB {
-		t.Fatalf("distinct long HTTP methods logged identically: %q", gotA)
+func TestForwardAuditLogsOnlyKnownMethods(t *testing.T) {
+	for _, tc := range []struct{ method, want string }{
+		{"UNCONFIRMED-METHOD", "other"},
+		{http.MethodGet, http.MethodGet},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			var out bytes.Buffer
+			h := NewHandler(&staticAuth{}, auditlog.New(&out, 10))
+			req := httptest.NewRequest(tc.method, "/fwd/https/example.com/v1/check", nil)
+			rec := httptest.NewRecorder()
+			enrolled.WithTLSPeer(h).ServeHTTP(rec, req)
+			got := out.String()
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(got, `"reason":"missing_token"`) ||
+				!strings.Contains(got, `"method":"`+tc.want+`"`) {
+				t.Fatalf("forward method denial status=%d audit=%s", rec.Code, got)
+			}
+		})
 	}
 }

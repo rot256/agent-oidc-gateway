@@ -27,7 +27,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -439,7 +438,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	box, account, ok := parseBastionUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", logtext.EscapeHashed(user, maxLoggedSSHFieldLen))
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_username"))
 		return nil, errors.New("username not permitted")
 	}
 
@@ -805,7 +804,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
-			bc.logRefused("ssh_channel_refused", safeSSHRequestType(newChannel.ChannelType()))
+			bc.logRefused("ssh_channel_refused", newChannel.ChannelType())
 			_ = newChannel.Reject(ssh.Prohibited, "channel type not permitted")
 			continue
 		}
@@ -818,7 +817,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		}
 
 		if !s.tryAcquireChannel(bc, bc.sessionID) {
-			bc.logRefused("ssh_channel_limit_reached", safeSSHRequestType(newChannel.ChannelType()))
+			bc.logRefused("ssh_channel_limit_reached", newChannel.ChannelType())
 			_ = newChannel.Reject(ssh.ResourceShortage, "channel limit reached")
 			continue
 		}
@@ -899,7 +898,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 				"session", bc.sessionID,
 				"box", bc.box,
 				"account", bc.account,
-				"type", safeSSHRequestType(req.Type),
+				"type", logSSHRequestType(req.Type),
 			)
 			replyRequest(req, false)
 		}
@@ -919,7 +918,7 @@ func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *bastionConn, upCh
 			"session", bc.sessionID,
 			"box", bc.box,
 			"account", bc.account,
-			"type", safeSSHRequestType(req.Type),
+			"type", logSSHRequestType(req.Type),
 		)
 		replyRequest(req, false)
 	}

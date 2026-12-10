@@ -257,7 +257,7 @@ func TestStreamAuditsRevocationAtUpstreamEOF(t *testing.T) {
 	got := func() (aborted any) {
 		defer func() { aborted = recover() }()
 		h.streamResponse(w, http.NewResponseController(w), http.MethodGet, resp,
-			&hetznerpolicy.HetznerAuthResult{}, "staging", &MatchedRoute{},
+			&hetznerpolicy.HetznerAuthResult{Project: "staging"}, &MatchedRoute{},
 			func() bool { return revoked })
 		return nil
 	}()

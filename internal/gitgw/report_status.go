@@ -13,7 +13,7 @@ const (
 	// Audit-log bounds for a single git_op or git_op_refs entry. These cap
 	// only per-entry size written to logs and retained in the in-memory ring
 	// buffer; pushes exceeding maxLoggedRefs emit git_op_refs continuation
-	// entries so every ref, refusal, and upstream status is recorded, and
+	// entries for refusal codes and upstream report statuses, and
 	// relayed git traffic is never limited.
 	maxLoggedRefs      = 20
 	maxLoggedRefLen    = 300
@@ -46,48 +46,15 @@ func formatLoggedReason(reason string) string {
 	return logtext.Escape(reason, maxLoggedReasonLen)
 }
 
-func formatLoggedRefUpdate(u RefUpdate) string {
-	return formatLoggedRef(u.Ref) + ":" + shortOID(u.OldOID) + "->" + shortOID(u.NewOID)
-}
-
-func formatLoggedRefUpdateBytes(oldOID, newOID, ref []byte) string {
-	return formatLoggedRef(string(ref)) + ":" + shortOID(string(oldOID)) + "->" + shortOID(string(newOID))
-}
-
-func formatLoggedPushCommandList(cmds *pushCommandList) []string {
-	if cmds == nil || cmds.UpdateCount() == 0 {
-		return nil
-	}
-	out := make([]string, 0, cmds.UpdateCount())
-	cmds.ForEachUpdate(func(_ int, oldOID, newOID, ref []byte) bool {
-		out = append(out, formatLoggedRefUpdateBytes(oldOID, newOID, ref))
-		return true
-	})
-	return out
-}
-
-func formatLoggedRefUpdates(updates []RefUpdate) []string {
-	if len(updates) == 0 {
-		return nil
-	}
-	out := make([]string, len(updates))
-	for i, u := range updates {
-		out[i] = formatLoggedRefUpdate(u)
-	}
-	return out
-}
-
-func formatLoggedRefusedRefs(decisions []pushRefDecision) []string {
+// The command list comes from the caller. Keep the refusal codes, but leave
+// ref names and object IDs out of the audit log. Per-ref replies to the
+// caller still include the names so Git can report which update failed.
+func pushRefusalReasons(decisions []pushRefDecision) []string {
 	var out []string
 	for _, d := range decisions {
-		if d.Allowed {
-			continue
+		if !d.Allowed {
+			out = append(out, d.Reason)
 		}
-		entry := formatLoggedRef(d.Ref)
-		if d.Reason != "" {
-			entry += ": " + formatLoggedReason(d.Reason)
-		}
-		out = append(out, entry)
 	}
 	return out
 }
@@ -118,8 +85,7 @@ type pushAuditEntry struct {
 	SessionID        string
 	GrantID          string
 	Repo             string
-	Commands         *pushCommandList
-	Updates          []RefUpdate
+	RefCount         int
 	Decisions        []pushRefDecision
 	Result           string
 	Reason           string
@@ -131,18 +97,10 @@ type pushAuditEntry struct {
 }
 
 func (h *Handler) logPushAudit(entry pushAuditEntry) {
-	var refs []string
-	refCount := len(entry.Updates)
-	if entry.Commands != nil {
-		refs = formatLoggedPushCommandList(entry.Commands)
-		refCount = entry.Commands.UpdateCount()
-	} else {
-		refs = formatLoggedRefUpdates(entry.Updates)
-	}
-	refused := formatLoggedRefusedRefs(entry.Decisions)
+	refused := pushRefusalReasons(entry.Decisions)
 	refStatuses := entry.RefStatus
 
-	totalChunks := auditChunkCount(len(refs), len(refused), len(refStatuses))
+	totalChunks := auditChunkCount(len(refused), len(refStatuses))
 	var opID string
 	if totalChunks > 1 {
 		opID = newOpID()
@@ -161,14 +119,11 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 			"chunks", totalChunks,
 		)
 	}
-	if refCount > 0 {
-		fields = append(fields, "ref_count", refCount)
-	}
-	if chunkRefs := auditChunkSlice(refs, 0); len(chunkRefs) > 0 {
-		fields = append(fields, "refs", chunkRefs)
+	if entry.RefCount > 0 {
+		fields = append(fields, "ref_count", entry.RefCount)
 	}
 	if chunkRefused := auditChunkSlice(refused, 0); len(chunkRefused) > 0 {
-		fields = append(fields, "refused_refs", chunkRefused)
+		fields = append(fields, "refusal_reasons", chunkRefused)
 	}
 	fields = append(fields,
 		"result", entry.Result,
@@ -202,11 +157,8 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 			"chunk", chunkIdx + 1,
 			"chunks", totalChunks,
 		}
-		if chunkRefs := auditChunkSlice(refs, chunkIdx); len(chunkRefs) > 0 {
-			cont = append(cont, "refs", chunkRefs)
-		}
 		if chunkRefused := auditChunkSlice(refused, chunkIdx); len(chunkRefused) > 0 {
-			cont = append(cont, "refused_refs", chunkRefused)
+			cont = append(cont, "refusal_reasons", chunkRefused)
 		}
 		if chunkStatuses := auditChunkSlice(refStatuses, chunkIdx); len(chunkStatuses) > 0 {
 			cont = append(cont, "ref_status", chunkStatuses)
@@ -533,7 +485,7 @@ func classifyPushOutcomeIter(
 			forEachRef(func(ref []byte) {
 				if ok, found := seen[string(ref)]; !found {
 					anyMissing = true
-					entry := "missing " + formatLoggedRef(string(ref))
+					entry := "missing"
 					nonOKEntries = append(nonOKEntries, entry)
 					if len(inOrder) < maxLoggedRefs {
 						inOrder = append(inOrder, entry)

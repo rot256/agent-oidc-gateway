@@ -67,8 +67,6 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 			"client", auth.Client,
 			"payload_bytes", len(payload),
 			"payload_sha256", signed.PayloadSHA256,
-			"tree", signed.Tree,
-			"parents", signed.Parents,
 			"parent_count", signed.ParentCount,
 		)
 	}

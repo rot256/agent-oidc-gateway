@@ -11,6 +11,7 @@ import (
 	stdlog "log"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"slices"
@@ -25,6 +26,17 @@ import (
 type DenialCode string
 
 func (c DenialCode) LogValue() slog.Value { return slog.StringValue(string(c)) }
+
+// HTTPMethod maps caller-supplied methods to the fixed HTTP audit vocabulary.
+func HTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect:
+		return method
+	default:
+		return "other"
+	}
+}
 
 // Entry is a single audit log record kept in the rolling in-memory tail
 // for the owner status page (§10b, §11).

@@ -30,8 +30,6 @@ var (
 type SignedCommit struct {
 	Signature     string
 	PayloadSHA256 string
-	Tree          string
-	Parents       []string // first maxAuditedParents in commit order
 	ParentCount   int
 }
 
@@ -175,7 +173,7 @@ func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedC
 	if err := CheckSignCommit(signer, payload); err != nil {
 		return nil, err
 	}
-	tree, parents, parentCount, err := parseCommit(payload, name, email)
+	parentCount, err := parseCommit(payload, name, email)
 	if err != nil {
 		return nil, err
 	}
@@ -188,8 +186,6 @@ func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedC
 	return &SignedCommit{
 		Signature:     sig,
 		PayloadSHA256: hex.EncodeToString(sum[:]),
-		Tree:          tree,
-		Parents:       parents,
 		ParentCount:   parentCount,
 	}, nil
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/logtext"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -159,16 +158,10 @@ func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
 	_, _ = io.WriteString(w, payload+"\n")
 }
 
-const maxLoggedMethodLen = 64
-
-func safeLogMethod(method string) string {
-	return logtext.EscapeHashed(method, maxLoggedMethodLen)
-}
-
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tw := auditlog.NewResponseTracker(w)
 	w = tw
-	logMethod := safeLogMethod(r.Method)
+	logMethod := auditlog.HTTPMethod(r.Method)
 	defer func() {
 		auditlog.FinishHTTPPanic(tw, recover(), func(stack []string) {
 			h.logWarn("", "token_proxy_panic", "method", logMethod, "stack", stack)
@@ -340,7 +333,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deny := func(reason string, status int, message string) {
 		prepareEarlyError()
 		h.logWarn(authRes.Client, "token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
-			"secret_name", authRes.SecretName, "destination", destOrigin, "method", logMethod, "status", status)
+			"secret_name", authRes.SecretName, "destination", authRes.Destination, "method", logMethod, "status", status)
 		http.Error(w, message, status)
 	}
 
@@ -481,7 +474,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
@@ -615,7 +608,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
-		hijacked = h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, ended, setOnRevoke)
+		hijacked = h.handleUpgradeResponse(w, r, resp, authRes, ended, setOnRevoke)
 		return
 	}
 
@@ -623,7 +616,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
-		"destination", destOrigin,
+		"destination", authRes.Destination,
 		"method", logMethod,
 		"status", resp.StatusCode,
 	)
@@ -672,7 +665,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
 			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
+			"destination", authRes.Destination,
 			"method", logMethod,
 		)
 	}
