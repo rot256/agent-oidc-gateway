@@ -1,9 +1,9 @@
 # Cloudflare
 
 Each `cloudflare:<scope>` grant mints a Cloudflare API token limited to one
-configured scope and one zone (or the account). You never see the token: `gw
-run` gives your program a gateway bearer and a gateway URL for the Cloudflare
-API.
+configured scope and one zone (or the account). You never see the token:
+`gw cf` runs Cloudflare's `cf` CLI with a gateway bearer and the gateway URL as
+its API base, and the gateway forwards each request with the token.
 
 ## Examples
 
@@ -11,16 +11,34 @@ API.
 gw caps                                   # cloudflare: ... then one line per scope
 gw add cloudflare:dns-edit=example.com    # needs approval
 gw wait
-CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
-  'curl -H "Authorization: Bearer $CF_API_TOKEN" "$CF_API_TOKEN_GW_URL/zones"'
+gw cf zones list
+gw cf dns records list --zone <zone-id>
+gw cf dns records create --zone <zone-id> --type A --name www --content 192.0.2.1
 ```
+
+If `cf` is a link to `gw` earlier in `PATH`, plain `cf ...` is the same as
+`gw cf ...`.
 
 Account-level scope (for example Workers):
 
 ```sh
 gw add cloudflare:workers=account         # needs approval
 gw wait
-CF_API_TOKEN=gwref:cloudflare/workers@account gw run ./deploy-worker.sh
+gw cf workers list
+gw cf deploy
+```
+
+With several Cloudflare grants, choose one:
+
+```sh
+GW_CLOUDFLARE_GRANT=workers@account gw cf workers list
+```
+
+Other programs get the bearer and API base URL from `gw run`:
+
+```sh
+CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
+  'curl -H "Authorization: Bearer $CF_API_TOKEN" "$CF_API_TOKEN_GW_URL/zones"'
 ```
 
 ## Reference
@@ -29,13 +47,24 @@ CF_API_TOKEN=gwref:cloudflare/workers@account gw run ./deploy-worker.sh
 | --- | --- |
 | Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
+| `gw cf` | Picks the only live Cloudflare grant, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account`. Sets `CLOUDFLARE_API_TOKEN` (bearer), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file); everything else is passed to `cf` unchanged. |
 | Reference | `gwref:cloudflare/<scope>@<zone>` or `gwref:cloudflare/<scope>@account` in an environment variable for `gw run` |
 | Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_GW_URL` = gateway URL for the Cloudflare API base (`api_base_url`), `<NAME>_GW_CA_FILE` = CA bundle when `GW_CA_FILE` is a file |
 
-- Point your client's API base URL at `<NAME>_GW_URL`; requests to
-  `api.cloudflare.com` directly will not have the token.
+- No matching grant: `gw cf` exits 4 and prints the `gw add cloudflare:...`
+  to run. `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
+- Help, `--version`, `cf cli search`, `cf docs search` and `cf complete` run
+  without a grant.
+- Account commands need the account ID; if `cf` cannot look it up, set
+  `CLOUDFLARE_ACCOUNT_ID`.
+- These reach other hosts and do not go through the gateway: `cf docs search`,
+  `cf auth login`, `cf containers push`, `cf access`. Do not log in with
+  `cf auth login`; use a grant.
+- A call outside the grant's zone or scope is refused by Cloudflare (403);
+  `gw add` the scope and target you need.
 - `GW_CA_FILE` must be set (gateway CA PEM path, or `system`).
-- The minted token is deleted when the grant ends.
+- The minted token is deleted when the grant ends. The bearer is reused across
+  runs and works only from the same egress IP.
 - Refusals from the forwarding proxy are listed in [secrets](secrets.md#forwarding-refusals).
 - On a gateway without Cloudflare, `gw run` says `the gateway has no Cloudflare
   configured` (exit 1): no grant helps; tell the human.

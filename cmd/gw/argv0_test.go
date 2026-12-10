@@ -16,7 +16,7 @@ import (
 )
 
 func TestArgv0DispatchUnit(t *testing.T) {
-	wrapped := []string{"aws", "gh", "git", "hcloud", "ssh"}
+	wrapped := []string{"aws", "cf", "gh", "git", "hcloud", "ssh"}
 	for _, name := range wrapped {
 		if !isWrappedToolName(name) {
 			t.Fatalf("isWrappedToolName(%q) = false, want true", name)
@@ -88,7 +88,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 		}
 	}
 
-	for _, tool := range []string{"aws", "gh", "git", "hcloud", "ssh", "gw-alias"} {
+	for _, tool := range []string{"aws", "cf", "gh", "git", "hcloud", "ssh", "gw-alias"} {
 		if err := os.Symlink(gwBin, filepath.Join(linkDir, tool)); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 	if err := os.Symlink(filepath.Join(linkDir, "aws"), filepath.Join(chainDir, "aws")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"aws", "gh", "git", "hcloud", "ssh"} {
+	for _, tool := range []string{"aws", "cf", "gh", "git", "hcloud", "ssh"} {
 		writeFakeRealTool(t, realDir, tool)
 	}
 
@@ -120,6 +120,8 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{tool: "git", args: []string{}},
 			{tool: "hcloud", args: []string{"version"}},
 			{tool: "hcloud", args: []string{"--help"}},
+			{tool: "cf", args: []string{"--version"}},
+			{tool: "cf", args: []string{"dns", "records", "list", "--help", "", "two words"}},
 			{tool: "ssh", args: []string{"-V"}},
 			{tool: "ssh", args: []string{"-Y", "foreign@other.invalid", "echo", "hello world"}},
 			{tool: "gh", args: []string{"--version"}},
@@ -189,6 +191,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{"gh", []string{"--help"}},
 			{"git", []string{"--version"}},
 			{"hcloud", []string{"version"}},
+			{"cf", []string{"--version"}},
 			{"ssh", []string{"-V"}},
 		} {
 			code, out, errOut := runSubprocess(t, workDir, onlyLinksEnv, nil, filepath.Join(linkDir, tc.tool), tc.args...)

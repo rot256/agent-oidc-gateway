@@ -67,10 +67,11 @@ func launchFailure(stderr io.Writer, command string, err error) int {
 	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.FormatClientError(err))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage),
-		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrServiceCAUsage):
+		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrCloudflareUsage),
+		errors.Is(err, gwclient.ErrServiceCAUsage):
 		return exitUsage
 	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
-		errors.Is(err, gwclient.ErrRawGrant):
+		errors.Is(err, gwclient.ErrRawGrant), errors.Is(err, gwclient.ErrCloudflareGrant):
 		return 4
 	default:
 		return exitError

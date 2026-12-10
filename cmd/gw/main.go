@@ -85,7 +85,7 @@ func main() {
 // gw, so invoking gw through a symlink with that basename runs `gw <name> ...`.
 func isWrappedToolName(name string) bool {
 	switch name {
-	case "aws", "gh", "git", "hcloud", "ssh":
+	case "aws", "cf", "gh", "git", "hcloud", "ssh":
 		return true
 	default:
 		return false
@@ -262,6 +262,9 @@ var gwCommands = map[string]gwCommand{
 	"hcloud": {run: func(ctx context.Context, args []string, opts cliOptions) int {
 		return runHCloud(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
+	"cf": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+		return runCF(ctx, args, opts.sessionOptions(), opts.stderr)
+	}},
 	"ssh": {run: runSSH},
 	"git": {run: runGit},
 	"gh":  {run: runGH},
@@ -321,6 +324,11 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "Usage: gw hcloud [<hcloud args>]")
 		fmt.Fprintln(w, "Run the native hcloud CLI with gateway credentials and isolated config.")
 		return true
+	case "cf":
+		fmt.Fprintln(w, "Usage: gw cf [<cf args>]")
+		fmt.Fprintln(w, "Run the Cloudflare cf CLI with its API requests sent through the gateway.")
+		fmt.Fprintln(w, "  GW_CLOUDFLARE_GRANT=<scope>@<zone>|<scope>@account  Grant to use when several are live")
+		return true
 	case "git":
 		printGitUsage(w)
 		return true
@@ -352,6 +360,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
+	fmt.Fprintln(w, "  cf [<cf args>]                         Run the Cloudflare cf CLI with gateway credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
 	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway or native gh")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
@@ -377,6 +386,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
+	fmt.Fprintln(w, "  GW_CLOUDFLARE_GRANT     Select a Cloudflare grant for gw cf (<scope>@<zone> or <scope>@account)")
 	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")
 	fmt.Fprintln(w, "  GW_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (gw run)")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")

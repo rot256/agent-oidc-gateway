@@ -9,7 +9,7 @@ You hold no credentials. The gateway holds them and gives you grants. The loop:
 
 1. Work out every permission the task needs and add them in one `gw add`.
 2. If it prints an `approval_url`, give that link to the human once and run `gw wait`.
-3. Do the work with `gw git`, `gw gh`, `gw ssh`, `gw aws`, `gw hcloud` or `gw run`.
+3. Do the work with `gw git`, `gw gh`, `gw ssh`, `gw aws`, `gw cf`, `gw hcloud` or `gw run`.
 4. Release what you hold with `gw rm --all`.
 
 ```sh
@@ -31,8 +31,8 @@ the one-time opt-in in [Commit signing](references/signing.md)
 without it git commits unsigned.
 
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
-prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws` or `hcloud` are links
-to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
+prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
+links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
 
 Each `gw add` in these pages ends with what the usual policy does with it:
 `# no approval`, `# needs approval` or `# refused`, sometimes with the exit
@@ -68,6 +68,6 @@ Read the page for the area you need; each starts with copy-paste examples.
 - [SSH](references/ssh.md): run commands on a configured box.
 - [Secrets and `gw run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `gw aws`, SDKs and Terraform.
-- [Cloudflare](references/cloudflare.md): scoped Cloudflare API tokens.
+- [Cloudflare](references/cloudflare.md): `gw cf` and scoped Cloudflare API tokens.
 - [Hetzner](references/hetzner.md): `hcloud`, Storage Boxes, DNS, Terraform.
 - [Requests and refusals](references/requests.md): `gw add`, `wait`, `clear`, `rm`, `status`, `caps`, exit codes, refusal codes.
