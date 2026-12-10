@@ -86,31 +86,37 @@ type Attr struct {
 // tail in memory. Callers must not pass credentials to the logger.
 type Logger struct {
 	slog   *slog.Logger
-	stderr *slog.Logger // writes to the output stream only, bypassing the in-memory ring
+	stderr *slog.Logger // writes to the output stream only, bypassing the in-memory ring and window
 	tail   *ringBuffer
+	window *lineWindow
 }
 
-// New creates an audit Logger writing JSON to w (defaults to os.Stderr if nil)
-// and retaining the last tailSize entries in memory (defaults to 200 if <= 0).
-func New(w io.Writer, tailSize int) *Logger {
+// New creates an audit Logger writing JSON to w (defaults to os.Stderr if nil),
+// retaining the last tailSize entries in memory (defaults to 200 if <= 0) and
+// the JSON lines of the last WindowSpan for Window.
+func New(w io.Writer, tailSize int, opts ...Option) *Logger {
 	if w == nil {
 		w = os.Stderr
 	}
 	if tailSize <= 0 {
 		tailSize = 200
 	}
+	o := options{now: time.Now, windowMaxBytes: DefaultWindowMaxBytes}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	out := &outputWriter{w: w, window: newLineWindow(o.now, o.windowMaxBytes)}
+	handlerOpts := &slog.HandlerOptions{Level: slog.LevelInfo}
 	rb := newRingBuffer(tailSize)
-	jsonHandler := slog.NewJSONHandler(w, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	})
 	h := &teeHandler{
-		next: jsonHandler,
+		next: slog.NewJSONHandler(recordWriter{out: out, keep: true}, handlerOpts),
 		tail: rb,
 	}
 	return &Logger{
 		slog:   slog.New(h),
-		stderr: slog.New(jsonHandler),
+		stderr: slog.New(slog.NewJSONHandler(recordWriter{out: out}, handlerOpts)),
 		tail:   rb,
+		window: out.window,
 	}
 }
 
@@ -249,6 +255,7 @@ func (l *Logger) NewQueued(enqueue func(level slog.Level, msg string, args ...an
 		slog:   slog.New(&queuedHandler{enqueue: enqueue}),
 		stderr: l.stderr,
 		tail:   l.tail,
+		window: l.window,
 	}
 }
 
