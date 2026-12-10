@@ -95,7 +95,7 @@ may carry an `alternative` pair that policy allows for the same purpose, such
 as `github:contents:write OWNER/REPO@agent/<name>/*` instead of another branch.
 A `grant_missing` error from any route names the exact missing pairs in `need`
 (`permission`, `target`, `source_ip` for AWS, `max_redemptions` for a raw
-secret); `gw` prints the `gw add` command for them. A pair policy would refuse
+secret whose access rule sets a redemption cap); `gw` prints the `gw add` command for them. A pair policy would refuse
 carries `refused` (and an allowed `alternative` when one exists): `gw` prints
 no `gw add` command for it, says to ask the human, and prints the
 alternative's command. Accepted pairs report `held` (an existing single

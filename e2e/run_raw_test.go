@@ -264,7 +264,8 @@ func TestIntegrationRunRaw(t *testing.T) {
 	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")
 	}
-	fail(4, `raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key' --max-redemptions 1`, append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
+	// The hint carries the budget the approval-free rule configures.
+	fail(4, fmt.Sprintf(`raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key' --max-redemptions %d`, maxUses), append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
 	requireEvents("raw 1")
 	if text := must(peer, "status"); !strings.Contains(text, "remaining_redemptions=2") {
 		t.Fatal("a foreign pin spent the peer's own grant")

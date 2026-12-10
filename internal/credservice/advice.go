@@ -13,16 +13,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// rawNeedBudget is the redemption budget a missing raw secret is named with.
-// Every approval-free raw rule requires a budget, and every budgeted rule
-// admits the smallest one.
-const rawNeedBudget = 1
-
 // PairAdvice says what an agent can do about a pair it lacks.
 type PairAdvice struct {
 	// Refused is set when gateway policy would refuse a request for the
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
+	// MaxRedemptions is the redemption budget to request a raw secret
+	// with: zero (no budget) unless only access entries that configure
+	// max_redemptions would grant it, then one of their caps.
+	MaxRedemptions int
 	// Alternative is an allowed pair that serves the same purpose when the
 	// pair is refused, such as a branch under the agent's own prefix or the
 	// same raw secret with a redemption budget. It is the zero Pair when
@@ -39,12 +38,9 @@ func (a PairAdvice) HasAlternative() bool { return a.Alternative.Permission != "
 // NeedFor returns the wire form of a missing pair with the policy advice
 // for it: the pair to `gw add`, or, when policy refuses it, that the agent
 // must ask the human and the allowed alternative if there is one. A raw
-// secret is named with the redemption budget a request needs.
+// secret is named with the redemption budget the configured rule needs.
 func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
-	need := GrantNeed{Permission: pair.Permission, Target: pair.Target.String(), Refused: advice.Refused}
-	if pair.Permission == secretpolicy.PermTokenRaw {
-		need.MaxRedemptions = rawNeedBudget
-	}
+	need := GrantNeed{Permission: pair.Permission, Target: pair.Target.String(), Refused: advice.Refused, MaxRedemptions: advice.MaxRedemptions}
 	if advice.Refused && advice.HasAlternative() {
 		alt := advice.Alternative
 		need.Alternative = &GrantNeed{
@@ -89,10 +85,32 @@ func (e *MissingGrantError) Needs() []GrantNeed {
 // the current config. Callers hold c.mu.
 func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) PairAdvice {
 	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix()}
-	if pair.Permission == secretpolicy.PermTokenRaw {
-		terms.MaxRedemptions = rawNeedBudget
+	if pair.Permission == secretpolicy.PermTokenRaw && c.cfg != nil {
+		budget, ok := rawBudget(c.cfg, terms)
+		return PairAdvice{Refused: !ok, MaxRedemptions: budget}
 	}
 	return advisePair(c.cfg, terms)
+}
+
+// rawBudget returns the redemption budget a request for the raw secret in
+// terms needs under cfg, preferring a path that approves it at once: zero
+// when a path takes a request without a budget, otherwise the smallest
+// max_redemptions of a matching access entry that a path admits. ok is
+// false when policy refuses every budget.
+func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bool) {
+	candidates := append([]int{0}, cfg.RawRedemptionCaps(terms)...)
+	for _, admits := range []func(config.ApprovalPair) bool{
+		cfg.IsAutoApproved,
+		func(t config.ApprovalPair) bool { return cfg.HasApprover([]config.ApprovalPair{t}) },
+	} {
+		for _, n := range candidates {
+			terms.MaxRedemptions = n
+			if admits(terms) {
+				return n, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // refusedLocked reports whether policy refuses the principal a request for
@@ -141,20 +159,18 @@ func (c *memoryCore) principalMissingGrantLocked(principal agentpki.SealedPrinci
 }
 
 // advisePair reports whether policy refuses a request with terms and, if it
-// does, an allowed alternative: the same raw secret with the smallest
-// redemption budget, or a branch under the agent's own prefix for Contents
-// write on another branch of the same repository.
+// does, an allowed alternative: the same raw secret with the budget a
+// configured rule admits, or a branch under the agent's own prefix for
+// Contents write on another branch of the same repository.
 func advisePair(cfg *config.Config, terms config.ApprovalPair) PairAdvice {
 	if cfg == nil || requestable(cfg, terms) {
 		return PairAdvice{}
 	}
 	advice := PairAdvice{Refused: true}
 	pair := terms.Pair
-	if pair.Permission == secretpolicy.PermTokenRaw && terms.MaxRedemptions != rawNeedBudget {
-		budgeted := terms
-		budgeted.MaxRedemptions = rawNeedBudget
-		if requestable(cfg, budgeted) {
-			advice.Alternative, advice.AlternativeMaxRedemptions = pair, rawNeedBudget
+	if pair.Permission == secretpolicy.PermTokenRaw {
+		if budget, ok := rawBudget(cfg, terms); ok && budget != terms.MaxRedemptions {
+			advice.Alternative, advice.AlternativeMaxRedemptions = pair, budget
 		}
 		return advice
 	}
@@ -219,7 +235,8 @@ func (e *MissingGrantError) WithoutAlternatives() *MissingGrantError {
 	pairs := e.MissingPairs()
 	out := &MissingGrantError{Pair: e.Pair, Pairs: slices.Clone(pairs), Advice: make([]PairAdvice, len(pairs))}
 	for i := range pairs {
-		out.Advice[i] = PairAdvice{Refused: e.AdviceFor(i).Refused}
+		a := e.AdviceFor(i)
+		out.Advice[i] = PairAdvice{Refused: a.Refused, MaxRedemptions: a.MaxRedemptions}
 	}
 	return out
 }

@@ -23,12 +23,15 @@ func requireNeed(t *testing.T, body, need string) {
 	}
 }
 
-// A missing raw secret is named with the redemption budget a request
-// needs, since every approval-free raw rule requires one; a raw secret no
-// rule covers is marked refused.
+// A missing raw secret carries a redemption budget only when the access
+// entry that would grant it configures one, and then that entry's cap; a
+// raw secret no rule covers is marked refused, with no budget.
 func TestRawNeedCarriesBudgetAndRefusal(t *testing.T) {
 	cfg := rawConfig()
 	cfg.Secrets["vault"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New("vault-canary")}
+	cfg.Secrets["manual"] = secretpolicy.SecretConfig{Raw: true, Value: secret.New("manual-canary")}
+	cfg.CredentialGroups["raw-manual"] = []string{"token:raw manual"}
+	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	redeem := func(name string) string {
@@ -39,20 +42,21 @@ func TestRawNeedCarriesBudgetAndRefusal(t *testing.T) {
 		}
 		return r.Body.String()
 	}
-	requireNeed(t, redeem("deploy"), `{"permission":"token:raw","target":"deploy","max_redemptions":1}`)
-	requireNeed(t, redeem("vault"), `{"permission":"token:raw","target":"vault","max_redemptions":1,"refused":true}`)
+	requireNeed(t, redeem("deploy"), `{"permission":"token:raw","target":"deploy","max_redemptions":8}`)
+	requireNeed(t, redeem("manual"), `{"permission":"token:raw","target":"manual"}`)
+	requireNeed(t, redeem("vault"), `{"permission":"token:raw","target":"vault","refused":true}`)
 }
 
 // A raw request without a budget, which only budgeted rules could approve,
-// names the same secret with a budget as the allowed alternative instead of
-// claiming no allowed pair serves the purpose.
+// names the same secret with the configured cap as the allowed alternative
+// instead of claiming no allowed pair serves the purpose.
 func TestUnbudgetedRawRequestNamesBudgetedAlternative(t *testing.T) {
 	m := newConcManager(t, rawConfig())
 	p, _ := enrollTestPeer(t, m)
 	r := control(m, t.Context(), p, http.MethodPost, routeRequests, `{"pairs":[{"permission":"token:raw","target":"deploy"}]}`)
 	body := r.Body.String()
 	if r.Code != http.StatusForbidden ||
-		!strings.Contains(body, `"alternative":{"permission":"token:raw","target":"deploy","max_redemptions":1}`) ||
+		!strings.Contains(body, `"alternative":{"permission":"token:raw","target":"deploy","max_redemptions":8}`) ||
 		strings.Contains(body, "no allowed pair") {
 		t.Fatalf("unbudgeted raw request = %d %s, want the budgeted pair as alternative", r.Code, body)
 	}

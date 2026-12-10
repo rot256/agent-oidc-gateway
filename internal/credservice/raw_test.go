@@ -520,7 +520,7 @@ func TestRawDestinationReorderPreservesLiveAndPending(t *testing.T) {
 func TestRawMissingNeedAndCrossSecretPin(t *testing.T) {
 	m := newConcManager(t, rawConfig())
 	p, _ := enrollTestPeer(t, m)
-	want := []GrantNeed{{Permission: "token:raw", Target: "backup", MaxRedemptions: 1}}
+	want := []GrantNeed{{Permission: "token:raw", Target: "backup", MaxRedemptions: 8}}
 	item := `{"secret":"backup","max_value_bytes":32}`
 
 	// A valid identity with no active slot still gets indexed missing items.

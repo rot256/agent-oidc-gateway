@@ -130,7 +130,8 @@ pairs print as `pair[<index>] (<code>): <text>`, then `suggestion:`,
 A missing grant names the exact pair (the error's `need` field) and ends with
 `run: gw add ...`: run it, pass the new link, `gw wait`, retry. The command
 carries the terms the pair needs: `--source-ip '<ip>'` for AWS, and
-`--max-redemptions 1` for a raw secret. When policy would refuse that pair
+`--max-redemptions <n>` for a raw secret whose access rule sets a
+redemption cap (`<n>` is that cap). When policy would refuse that pair
 (`refused` in `need`), there is no `gw add` command: the message says
 `gateway policy does not allow ...: ask the human`, and names an allowed
 `alternative` with its `gw add` command when one exists:
@@ -140,7 +141,7 @@ AWS and Hetzner (where `hcloud` prints the message):
 
 ```
 gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')
-raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 1
+raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 5
 ```
 
 ### Rejected pairs (`gw add`, `gw rm`, raw references)

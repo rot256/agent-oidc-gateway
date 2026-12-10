@@ -740,6 +740,26 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 	})
 }
 
+// RawRedemptionCaps returns, ascending and without duplicates, the
+// max_redemptions configured on the access entries whose rules cover the
+// raw pair in terms, so a missing raw secret can be named with a budget a
+// configured rule admits.
+func (c *Config) RawRedemptionCaps(terms ApprovalPair) []int {
+	var caps []int
+	for group, entry := range c.Access {
+		if entry == nil || entry.MaxRedemptions == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke {
+			continue
+		}
+		if slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
+			return rule.MatchesApprovalPair(terms)
+		}) {
+			caps = append(caps, int(*entry.MaxRedemptions))
+		}
+	}
+	slices.Sort(caps)
+	return slices.Compact(caps)
+}
+
 // IsAutoApprovedPair checks a pair without a finite raw budget.
 func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
 	return c.IsAutoApproved(ApprovalPair{Pair: pair})
