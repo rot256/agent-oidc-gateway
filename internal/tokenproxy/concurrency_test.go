@@ -163,7 +163,9 @@ func newConcFixtureFront(t *testing.T, h2Upstream, h2Front bool, upstream http.H
 		f.front.EnableHTTP2 = true
 		f.front.StartTLS()
 	} else {
-		f.front = httptest.NewServer(enrolled.WithTLSPeer(f.proxy))
+		f.front = httptest.NewUnstartedServer(enrolled.WithTLSPeer(f.proxy))
+		f.front.Config.ConnContext = WithDownstreamConn
+		f.front.Start()
 	}
 	t.Cleanup(func() {
 		f.front.Close()

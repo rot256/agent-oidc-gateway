@@ -53,6 +53,7 @@ func NewServer(h *Handler) *http.Server {
 	}
 	return &http.Server{
 		Handler:           h,
+		ConnContext:       tokenproxy.WithDownstreamConn,
 		ErrorLog:          log.HTTPServerErrorLogger("agent"),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

@@ -448,11 +448,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
 	}
 
-	// Expiring an unfinished HTTP/1.x read also cancels the server's request
-	// context. Once the outbound body has stopped, let the response stream
-	// survive that local interruption. Client write failures and grant end
-	// still stop the relay.
-	var stoppingReadForResponse atomic.Bool
+	// On HTTP/1.x we may need to hand off disconnect detection to the
+	// socket after interrupting an unfinished inbound body read.
 	parentCtx := r.Context()
 	halfDuplex := upload != nil && r.ProtoMajor == 1
 	if halfDuplex {
@@ -460,12 +457,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstreamCtx, cancelUpstream := context.WithCancel(parentCtx)
 	defer cancelUpstream()
+	var stopClientWatch func() bool
 	if halfDuplex {
-		stopClientWatch := context.AfterFunc(r.Context(), func() {
-			if !stoppingReadForResponse.Load() {
-				cancelUpstream()
-			}
-		})
+		stopClientWatch = context.AfterFunc(r.Context(), cancelUpstream)
 		defer stopClientWatch()
 		if r.Context().Err() != nil {
 			cancelUpstream()
@@ -718,9 +712,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !upload.done.Load() {
 			w.Header().Set("Connection", "close")
-			stoppingReadForResponse.Store(true)
+			if conn, ok := r.Context().Value(downstreamConnKey{}).(net.Conn); ok {
+				// Stop watching the request context just before our own read
+				// interruption. A disconnect during the handoff will still
+				// make the next socket read fail.
+				if !stopClientWatch() || r.Context().Err() != nil {
+					return
+				}
+				upload.finish()
+				stopDownstreamWatch := watchDownstreamDisconnect(conn, authRes.ExpiresAt, cancelUpstream)
+				defer stopDownstreamWatch()
+			} else {
+				upload.finish()
+			}
+		} else {
+			upload.waitCopyDone()
 		}
-		upload.finish()
 	}
 
 	h.logInfo(authRes.Client, "token_proxy_request",
