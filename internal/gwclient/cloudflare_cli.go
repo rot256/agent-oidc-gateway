@@ -173,7 +173,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		}
 		return CloudflareWiring{}, err
 	}
-	caBundle, err := serviceCABundle(getenv)
+	caBundle, err := nodeExtraCABundle(getenv)
 	if err != nil {
 		return CloudflareWiring{}, err
 	}

@@ -46,7 +46,11 @@ func TestCFOracle(t *testing.T) {
 		"#!/bin/sh\nenv > '"+envDump+"'\nexec '"+cf+"' \"$@\"\n", 0o700)
 
 	f := newBearerFixture(t, time.Hour)
-	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin",
+	// The agent's own extra CA file stays trusted next to the gateway CA.
+	agentCA := newE2EPKI(t, t.TempDir()).caPEM
+	agentCAFile := filepath.Join(root, "agent-ca.pem")
+	writeHCloudOracleFile(t, agentCAFile, string(agentCA), 0o600)
+	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin", "NODE_EXTRA_CA_CERTS="+agentCAFile,
 		"CLOUDFLARE_API_TOKEN=ambient-agent-token", "CLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4",
 		// Extra API headers with an authorization key would replace the bearer.
 		`CLOUDFLARE_API_HEADERS={"Authorization":"Bearer ambient-header-token"}`)
@@ -164,8 +168,12 @@ func TestCFOracle(t *testing.T) {
 		if got := vars["CF_SEND_TELEMETRY"]; got != "false" {
 			t.Fatalf("CF_SEND_TELEMETRY = %q, want false", got)
 		}
-		if ca := vars["NODE_EXTRA_CA_CERTS"]; !filepath.IsAbs(ca) {
+		ca := vars["NODE_EXTRA_CA_CERTS"]
+		if !filepath.IsAbs(ca) || ca == agentCAFile {
 			t.Fatalf("NODE_EXTRA_CA_CERTS = %q", ca)
+		}
+		if bundle, err := os.ReadFile(ca); err != nil || !strings.Contains(string(bundle), string(agentCA)) {
+			t.Fatalf("NODE_EXTRA_CA_CERTS bundle lacks the agent's CA: %v", err)
 		}
 		// The minted token never reaches the agent: not in cf's environment
 		// and not in any file under the agent's home or workspace.

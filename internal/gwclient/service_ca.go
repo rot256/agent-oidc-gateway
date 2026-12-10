@@ -34,7 +34,8 @@ func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (s
 	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, caBundleFilename(bundle), bundle)
 }
 
-func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
+// readServiceCA reads the certificates of GW_CA_FILE; nil for "system".
+func readServiceCA(getenv GetenvFunc) ([]byte, error) {
 	servicePath := getenv(EnvServiceCAFile)
 	if servicePath == "system" {
 		return nil, nil
@@ -45,6 +46,32 @@ func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
 	service, err := readCAPEM(servicePath)
 	if err != nil || len(service) == 0 {
 		return nil, safeSentinel(ErrServiceCAUsage, fmt.Sprintf(": %s must contain a readable PEM certificate", EnvServiceCAFile))
+	}
+	return service, nil
+}
+
+// nodeExtraCABundle returns the file for Node's NODE_EXTRA_CA_CERTS, which
+// Node adds to its own roots: the certificates of the agent's
+// NODE_EXTRA_CA_CERTS file, if set, then the gateway service CA. nil for
+// GW_CA_FILE=system, which leaves the agent's setting alone.
+func nodeExtraCABundle(getenv GetenvFunc) ([]byte, error) {
+	service, err := readServiceCA(getenv)
+	if service == nil || err != nil {
+		return nil, err
+	}
+	var extra []byte
+	if path := getenv(envNodeExtraCAs); path != "" {
+		if extra, err = readCAPEM(path); err != nil {
+			return nil, fmt.Errorf("read %s: %w", envNodeExtraCAs, err)
+		}
+	}
+	return appendServiceRoots(extra, service), nil
+}
+
+func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
+	service, err := readServiceCA(getenv)
+	if service == nil || err != nil {
+		return nil, err
 	}
 	if getenv("SSL_CERT_FILE") == "/dev/null" {
 		return appendServiceRoots(nil, service), nil

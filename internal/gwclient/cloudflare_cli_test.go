@@ -1,7 +1,11 @@
 package gwclient
 
 import (
+	"bytes"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -90,5 +94,37 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	}
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)
+	}
+}
+
+func TestNodeExtraCABundle(t *testing.T) {
+	dir := t.TempDir()
+	servicePath := writeTestServerCertPEM(t, dir, "service.pem", true)
+	ambientPath := writeTestServerCertPEM(t, dir, "ambient.pem", true)
+	service, err := os.ReadFile(servicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambient, err := os.ReadFile(ambientPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{EnvServiceCAFile: servicePath, "NODE_EXTRA_CA_CERTS": ambientPath}
+	getenv := makeMapGetenv(env)
+	got, err := nodeExtraCABundle(getenv)
+	if err != nil || !bytes.Equal(got, append(slices.Clone(ambient), service...)) {
+		t.Fatalf("bundle = %q, %v", got, err)
+	}
+	delete(env, "NODE_EXTRA_CA_CERTS")
+	if got, err := nodeExtraCABundle(getenv); err != nil || !bytes.Equal(got, service) {
+		t.Fatalf("bundle without NODE_EXTRA_CA_CERTS = %q, %v", got, err)
+	}
+	env["NODE_EXTRA_CA_CERTS"] = filepath.Join(dir, "missing.pem")
+	if _, err := nodeExtraCABundle(getenv); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing NODE_EXTRA_CA_CERTS: %v", err)
+	}
+	env[EnvServiceCAFile] = "system"
+	if got, err := nodeExtraCABundle(getenv); got != nil || err != nil {
+		t.Fatalf("system: %q, %v", got, err)
 	}
 }

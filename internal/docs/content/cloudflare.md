@@ -17,7 +17,8 @@ cf dns records list --zone ZONE_ID      # the same, through a cf link to gw
 
 Set `GW_CA_FILE` to the absolute path of the gateway service CA PEM, or to
 `system` if Node.js already trusts the gateway. With a CA file, `gw cf` sets
-`NODE_EXTRA_CA_CERTS` to a bundle that includes it.
+`NODE_EXTRA_CA_CERTS` to a bundle of the certificates in your own
+`NODE_EXTRA_CA_CERTS` file, if set, and the gateway CA.
 
 When exactly one Cloudflare grant is live, `gw cf` uses it. Set
 `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or `GW_CLOUDFLARE_GRANT=<scope>@account`
