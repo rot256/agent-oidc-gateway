@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -158,9 +159,9 @@ def install_awscli_zip(archive: Path, dest_root: Path, bin_dir: Path) -> None:
                 link_path.symlink_to(rel)
 
 
-def safe_extract_targz(archive: Path, out_dir: Path) -> None:
+def safe_extract_targz(archive: Path, out_dir: Path, mode: str = "r:gz") -> None:
     out_resolved = out_dir.resolve()
-    with tarfile.open(archive, "r:gz") as tf:
+    with tarfile.open(archive, mode) as tf:
         members = tf.getmembers()
         for member in members:
             if member.isdev() or member.isfifo():
@@ -253,6 +254,68 @@ def install_git_src(archive: Path, dest_root: Path, bin_dir: Path) -> None:
             link_path.symlink_to(rel)
 
 
+def install_node_tarxz(archive: Path, tool: dict, dest_root: Path, bin_dir: Path) -> None:
+    install_dir = dest_root / "node"
+    if install_dir.exists():
+        shutil.rmtree(install_dir)
+    with tempfile.TemporaryDirectory(prefix="node-extract-") as tmp:
+        tmp_path = Path(tmp)
+        safe_extract_targz(archive, tmp_path, "r:xz")
+        src_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+        if len(src_dirs) != 1 or not (src_dirs[0] / "bin" / "node").is_file():
+            raise RuntimeError("unexpected Node.js archive layout")
+        shutil.move(str(src_dirs[0]), install_dir)
+    link_path = bin_dir / tool["name"]
+    link_path.symlink_to(os.path.relpath(install_dir / "bin" / "node", bin_dir))
+
+
+def install_npm_lock(tool: dict, manifest_dir: Path, dest_root: Path, bin_dir: Path, cache_dir: Path) -> None:
+    """Install an npm package exactly as pinned by a checked-in package-lock.json.
+
+    npm ci verifies every package against the lockfile's sha512 integrity and
+    fails if package.json and the lockfile disagree. Install scripts are not run.
+    """
+    lock_dir = (manifest_dir / tool["lock_dir"]).resolve()
+    node_dir = dest_root / "node" / "bin"
+    if not (node_dir / "npm").is_file():
+        raise RuntimeError(f"{tool['name']} needs the pinned node tool installed first")
+    install_dir = dest_root / tool["name"]
+    if install_dir.exists():
+        shutil.rmtree(install_dir)
+    install_dir.mkdir(parents=True)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy2(lock_dir / name, install_dir / name)
+    env = dict(os.environ)
+    env["PATH"] = f"{node_dir}{os.pathsep}{env.get('PATH', '')}"
+    subprocess.run(
+        [
+            str(node_dir / "npm"),
+            "ci",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--update-notifier=false",
+            "--cache",
+            str(cache_dir / "npm"),
+        ],
+        cwd=install_dir,
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    entry = install_dir / "node_modules" / tool["package"] / tool["entry"]
+    if not entry.is_file():
+        raise RuntimeError(f"npm install did not produce {entry}")
+    launcher = bin_dir / tool["name"]
+    # Absolute paths: the launcher may be reached through symlinks.
+    launcher.write_text(
+        "#!/bin/sh\n"
+        f"exec {shlex.quote(str(node_dir / 'node'))} {shlex.quote(str(entry))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+
+
 def verify_tool_version(tool: dict, bin_dir: Path) -> str:
     bin_path = bin_dir / tool["name"]
     if not bin_path.exists():
@@ -326,8 +389,13 @@ def main() -> int:
                 raise RuntimeError(
                     f"tool {tool['name']} platform {tool['platform']} != {want_platform}"
                 )
-            archive, source = ensure_verified_archive(tool, cache_dir)
             archive_type = tool["archive_type"]
+            if archive_type == "npm-lock":
+                install_npm_lock(tool, manifest_path.parent, dest_root, bin_dir, cache_dir)
+                line = verify_tool_version(tool, bin_dir)
+                print(f"verified {tool['name']} (npm ci, sha512 lockfile ok): {line}")
+                continue
+            archive, source = ensure_verified_archive(tool, cache_dir)
             if archive_type == "tar.gz":
                 install_binary_from_targz(archive, tool["binary_path"], bin_dir / tool["name"])
             elif archive_type == "zip":
@@ -338,6 +406,8 @@ def main() -> int:
                 install_openssh_src(archive, bin_dir)
             elif archive_type == "git-src":
                 install_git_src(archive, dest_root, bin_dir)
+            elif archive_type == "node-tar.xz":
+                install_node_tarxz(archive, tool, dest_root, bin_dir)
             else:
                 raise RuntimeError(f"unsupported archive_type: {archive_type}")
 

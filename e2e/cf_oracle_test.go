@@ -1,0 +1,190 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+)
+
+// TestCFOracle runs the pinned Cloudflare cf CLI through `gw cf` and the
+// plain `cf` argv0 link against a real gateway and the Cloudflare fake.
+func TestCFOracle(t *testing.T) {
+	cf := os.Getenv("GW_CF_ORACLE")
+	if cf == "" && os.Getenv("GW_REQUIRE_CF_ORACLE") == "" {
+		t.Skip("set GW_CF_ORACLE")
+	}
+	if !filepath.IsAbs(cf) {
+		t.Fatal("the cf oracle must be provisioned at an absolute path")
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gw := buildRunGW(t, root)
+	work, links, native, home := filepath.Join(root, "work"), filepath.Join(root, "links"), filepath.Join(root, "native"), filepath.Join(root, "home")
+	for _, dir := range []string{work, links, native, home} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The argv0 link comes first in PATH, as the global install arranges.
+	if err := os.Symlink(gw, filepath.Join(links, "cf")); err != nil {
+		t.Fatal(err)
+	}
+	// The native cf records the environment gw hands it, then runs the oracle.
+	envDump := filepath.Join(root, "cf-env")
+	writeHCloudOracleFile(t, filepath.Join(native, "cf"),
+		"#!/bin/sh\nenv > '"+envDump+"'\nexec '"+cf+"' \"$@\"\n", 0o700)
+
+	f := newBearerFixture(t, time.Hour)
+	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin",
+		"CLOUDFLARE_API_TOKEN=ambient-agent-token", "CLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4")
+	// A project .env must not redirect cf or replace the bearer.
+	writeHCloudOracleFile(t, filepath.Join(work, ".env"),
+		"CLOUDFLARE_API_TOKEN=dotenv-token\nCLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4\n", 0o600)
+	run := func(extra []string, name string, args ...string) commandResult {
+		t.Helper()
+		return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
+	}
+	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf"); got.code != 0 {
+		t.Fatalf("init: %+v", got)
+	}
+
+	link := filepath.Join(links, "cf")
+	zone := f.cf.ZoneID("example.com")
+	list := []string{"dns", "records", "list", "--zone", zone}
+
+	// Local commands need no grant.
+	{
+		if got := run(nil, link, "--version"); got.code != 0 || got.out != "1.0.0\n" {
+			t.Fatalf("cf --version: %+v", got)
+		}
+		if got := run(nil, gw, "cf", "dns", "records", "list", "--help"); got.code != 0 || !strings.Contains(got.out, "--zone") {
+			t.Fatalf("gw cf help: %+v", got)
+		}
+	}
+
+	// No grant prints the request.
+	{
+		for _, name := range []string{link, gw} {
+			args := list
+			if name == gw {
+				args = append([]string{"cf"}, list...)
+			}
+			got := run(nil, name, args...)
+			if got.code != 4 || got.out != "" ||
+				!strings.Contains(got.err, `gw cf: no matching Cloudflare grant; use "gw add cloudflare:<scope>=<zone>" or "gw add cloudflare:<scope>=account" (scopes: dns, workers)`) {
+				t.Fatalf("%s without a grant: %+v", name, got)
+			}
+		}
+		if len(f.cf.SeenProtectedAuth()) != 0 {
+			t.Fatal("cf reached Cloudflare without a grant")
+		}
+	}
+
+	if got := run(nil, gw, "add", "cloudflare:dns=example.com"); got.code != 0 {
+		t.Fatalf("add: %+v", got)
+	}
+
+	// Selection without a matching grant.
+	{
+		got := run([]string{"GW_CLOUDFLARE_GRANT=workers@account"}, link, list...)
+		if got.code != 4 || !strings.Contains(got.err, `gw cf: no matching Cloudflare grant; use "gw add cloudflare:workers=account"`) {
+			t.Fatalf("unmatched selection: %+v", got)
+		}
+		got = run([]string{"GW_CLOUDFLARE_GRANT=dns"}, link, list...)
+		if got.code != 2 || !strings.Contains(got.err, "invalid Cloudflare selection") {
+			t.Fatalf("malformed selection: %+v", got)
+		}
+	}
+
+	// Read through the gateway.
+	{
+		for _, argv := range [][]string{append([]string{link}, list...), append([]string{gw, "cf"}, list...)} {
+			got := run([]string{"GW_CLOUDFLARE_GRANT=dns@example.com"}, argv[0], argv[1:]...)
+			if got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
+				t.Fatalf("%v: %+v", argv, got)
+			}
+		}
+		// The only live grant is picked without a selection.
+		if got := run(nil, link, list...); got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
+			t.Fatalf("inferred grant: %+v", got)
+		}
+		minted := map[string]bool{}
+		for _, tok := range f.cf.Snapshot() {
+			minted[tok.Value] = true
+		}
+		seen := f.cf.SeenProtectedAuth()
+		if len(seen) != 3 {
+			t.Fatalf("expected three Cloudflare calls, got %d", len(seen))
+		}
+		for _, auth := range seen {
+			if !minted[auth] || strings.HasPrefix(auth, bearer.ForwardPrefix) {
+				t.Fatal("Cloudflare saw something other than the minted token")
+			}
+		}
+		dump, err := os.ReadFile(envDump)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vars := map[string]string{}
+		for _, line := range strings.Split(string(dump), "\n") {
+			name, value, _ := strings.Cut(line, "=")
+			vars[name] = value
+		}
+		if tok := vars["CLOUDFLARE_API_TOKEN"]; !strings.HasPrefix(tok, bearer.ForwardPrefix) || len(tok) != bearer.ForwardLength {
+			t.Fatal("cf did not get a gateway bearer as its API token")
+		}
+		if got, want := vars["CLOUDFLARE_API_BASE_URL"], f.gateway.agentOrigin+"/fwd/https/"+strings.TrimPrefix(f.cf.BaseURL(), "https://"); got != want {
+			t.Fatalf("API base URL = %q, want %q", got, want)
+		}
+		if ca := vars["NODE_EXTRA_CA_CERTS"]; !filepath.IsAbs(ca) {
+			t.Fatalf("NODE_EXTRA_CA_CERTS = %q", ca)
+		}
+		// The minted token never reaches the agent: not in cf's environment
+		// and not in any file under the agent's home or workspace.
+		for value := range minted {
+			if strings.Contains(string(dump), value) {
+				t.Fatal("cf's environment holds a minted Cloudflare token")
+			}
+		}
+		for _, dir := range []string{home, work} {
+			err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || !d.Type().IsRegular() {
+					return err
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				for value := range minted {
+					if strings.Contains(string(body), value) {
+						t.Errorf("%s holds a minted Cloudflare token", path)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Zone outside the grant is refused.
+	{
+		before := len(f.cf.SeenProtectedAuth())
+		got := run(nil, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
+		if got.code == 0 || strings.Contains(got.out, `"rec1"`) || len(f.cf.SeenProtectedAuth()) != before+1 {
+			t.Fatalf("other zone: %+v", got)
+		}
+	}
+}

@@ -278,7 +278,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gw-oracle-archives
-          key: oracle-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/oracle-tools.json') }}
+          key: oracle-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/oracle-tools.json', 'scripts/cf-oracle/package-lock.json') }}
 
       - name: Provision and verify pinned oracle tools
         run: |
@@ -337,3 +337,9 @@ jobs:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"
         run: go test -race -v -run '^TestGH' ./cmd/gw
+
+      - name: Run cf 1.0.0 conformance tests
+        env:
+          GW_CF_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/cf
+          GW_REQUIRE_CF_ORACLE: "1"
+        run: go test -race -v -tags=e2e -run '^TestCFOracle$' ./e2e
