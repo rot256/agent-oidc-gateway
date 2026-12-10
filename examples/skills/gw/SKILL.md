@@ -14,8 +14,8 @@ You hold no credentials. The gateway holds them and gives you grants. The loop:
 
 ```sh
 gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \
-  github:pull-requests:write=OWNER/REPO sign:commit   # needs approval
-gw wait                      # PR write and sign:commit need approval (exit 10)
+  github:pull-requests:write=OWNER/REPO sign:commit   # needs approval (exit 10)
+gw wait
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/fix-typo
 # edit, then:
@@ -24,6 +24,10 @@ gw git push -u origin HEAD
 gw gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
 gw rm --all
 ```
+
+`sign:commit` only lets the gateway sign: the commit above is signed only after
+the one-time opt-in in [Commit signing](references/signing.md) (`user.signingKey
+gw:gateway` and `commit.gpgSign true`); without it git commits unsigned.
 
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
 prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws` or `hcloud` are links
@@ -36,8 +40,12 @@ differ; `gw caps` lists its `approval_free` rules.
 Rules of thumb:
 
 - Pairs matching an `approval_free` rule (`gw caps`) are granted at once. Under
-  the usual policy that is `github:read` and writes to your own
-  `agent/<name>/*` branches; everything else waits for a human.
+  the usual policy that is `github:read`, writes to your own `agent/<name>/*`
+  branches and `hcloud:read` on the `staging` project.
+- Other pairs wait for a human when a config rule lets someone approve them,
+  and are refused otherwise. The usual policy refuses, for example, branch
+  deletes, tags, raw secrets, Hetzner Storage Boxes and DNS, and `hcloud:write`
+  on `staging`.
 - One pending request per agent. Later `gw add` calls append to it and print
   the same link. Once it is decided, the next `gw add` starts a new request
   with a new link.
