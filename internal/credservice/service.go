@@ -118,6 +118,7 @@ type memoryCore struct {
 	operations        map[string]*requestFence
 	submissions       map[string]int
 	polls             map[string]int
+	logReads          map[string]struct{}
 	admissionsChanged chan struct{}
 }
 
@@ -400,6 +401,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		operations:            make(map[string]*requestFence),
 		submissions:           make(map[string]int),
 		polls:                 make(map[string]int),
+		logReads:              make(map[string]struct{}),
 		admissionsChanged:     make(chan struct{}),
 	}
 

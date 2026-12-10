@@ -15,6 +15,28 @@ import (
 
 const routeLogs = "/gw/v1/logs"
 
+// errLogsReadLimit refuses a logs read while the same identity has one in
+// progress. A transfer may last up to enrollproto.LogsTransferTimeout, so
+// without this one identity could hold many full windows at once.
+var errLogsReadLimit = errors.New("a gateway log read is already in progress for this identity")
+
+// acquireLogsRead takes the identity's single logs-transfer slot. The returned
+// function releases it.
+func (c *memoryCore) acquireLogsRead(identity Identity) (func(), error) {
+	owner := identity.ID()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, busy := c.logReads[owner]; busy {
+		return nil, errLogsReadLimit
+	}
+	c.logReads[owner] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		delete(c.logReads, owner)
+		c.mu.Unlock()
+	}, nil
+}
+
 // serveLogs answers GET /gw/v1/logs: the gateway's log lines of the last 24
 // hours, for all agents, to an identity holding gateway:logs. There is no
 // standing access to it, not even to an agent's own entries. The lines are
@@ -32,6 +54,11 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	if gwcompat.Check(ctx) != nil {
 		return gwcompat.Reject(w)
 	}
+	release, err := c.acquireLogsRead(identity)
+	if err != nil {
+		return writeOperationError(w, err)
+	}
+	defer release()
 
 	window := c.log.Window()
 	size := 0

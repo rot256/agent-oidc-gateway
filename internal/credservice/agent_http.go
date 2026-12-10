@@ -508,6 +508,8 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
+	case errors.Is(err, errLogsReadLimit):
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity is already reading the gateway log. Wait for that transfer to finish.", nil)
 	case errors.Is(err, errSubmissionLimit):
 		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
 	case errors.Is(err, errLiveGrantLimit):

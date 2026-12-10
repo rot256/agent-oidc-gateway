@@ -51,4 +51,5 @@ when the oldest lines of the window were dropped. Without a live
 `need: [{"permission": "gateway:logs", "target": ""}]`. If the grant ends
 while the response is being sent, the gateway stops sending, and the
 response ends short of its `Content-Length`. Sending may take up to ten
-minutes.
+minutes. Each identity can have one read in progress: a second read
+while the first is still being sent returns HTTP 429 `limit_reached`.

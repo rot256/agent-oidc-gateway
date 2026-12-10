@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -180,5 +182,49 @@ func TestAgentLogsGrantEndUnblocksStalledWriter(t *testing.T) {
 			}
 			ls.waitReturned(t, "the grant was revoked while the client stalled")
 		})
+	}
+}
+
+// One identity holds at most one logs transfer at a time: a transfer may take
+// up to enrollproto.LogsTransferTimeout, and each one holds a full window.
+func TestAgentLogsOneTransferPerIdentity(t *testing.T) {
+	ls := newLogsServer(t, 8<<20, true)
+	other, _ := enrolled.Request(t, ls.m.AgentHandler(), enrolled.Origin, enrolled.Token, "other")
+	grantLogs(t, ls.m, other)
+
+	first := ls.get(t)
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first logs read = %d", first.StatusCode)
+	}
+
+	second := ls.get(t)
+	body, _ := io.ReadAll(second.Body)
+	second.Body.Close()
+	var problem struct {
+		Error apiProblem `json:"error"`
+	}
+	if second.StatusCode != http.StatusTooManyRequests || json.Unmarshal(body, &problem) != nil || problem.Error.Code != errcode.LimitReached {
+		t.Fatalf("second concurrent logs read = %d %.200s, want 429 %s", second.StatusCode, body, errcode.LimitReached)
+	}
+	ls.waitReturned(t, "the refused read")
+
+	// The limit is per identity: another agent still reads.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, enrolled.Origin+routeLogs, nil)
+	req.TLS = other.TLS
+	rec := httptest.NewRecorder()
+	ls.m.AgentHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("another identity's logs read = %d: %s", rec.Code, rec.Body)
+	}
+
+	// Ending the first transfer frees the slot.
+	first.Body.Close()
+	ls.waitReturned(t, "the first client went away")
+	third := ls.get(t)
+	n, err := io.Copy(io.Discard, third.Body)
+	third.Body.Close()
+	if third.StatusCode != http.StatusOK || err != nil || n != third.ContentLength {
+		t.Fatalf("logs read after the first ended = %d, %d of %d bytes, %v", third.StatusCode, n, third.ContentLength, err)
 	}
 }
