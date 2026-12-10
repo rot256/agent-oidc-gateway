@@ -534,7 +534,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		got := gwRun(wrapped, append(prefix, "server", "list")...)
 		requireCommandResult(t, got, wantNoGrant)
 		got = gwRun(ungranted, append(prefix, "server", "list")...)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add hcloud:read=fixture") || strings.Contains(got.err, wantHelpHint) {
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") || strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("explicit missing project grant: %d %q", got.code, got.err)
 		}
 		for _, helpArgs := range [][]string{
@@ -543,7 +543,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			{"server", "ssh", "-huops"},
 		} {
 			got = gwRun(ungranted, append(slices.Clone(prefix), helpArgs...)...)
-			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add hcloud:read=fixture") || !strings.Contains(got.err, wantHelpHint) {
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") || !strings.Contains(got.err, wantHelpHint) {
 				t.Fatalf("explicit missing project grant with help arg %v: %d %q", helpArgs, got.code, got.err)
 			}
 		}
@@ -736,7 +736,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		got = gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"),
 			append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add hcloud:read=ungranted") || !strings.Contains(got.err, wantHelpHint) {
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=ungranted'") || !strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("ungranted project with --config and --help=false: %d %q", got.code, got.err)
 		}
 	}
@@ -826,7 +826,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
-			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add hcloud:read=fixture") {
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw add 'hcloud:read=fixture'") {
 				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, got.err)
 			}
 		}
