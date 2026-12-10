@@ -100,7 +100,7 @@ func (h *Handler) handleUpgradeResponse(
 	resp *http.Response,
 	destOrigin string,
 	authRes *credservice.TokenAuthResult,
-	revoked func() bool,
+	ended func() bool,
 	setOnRevoke func(func(string)),
 ) (hijacked bool) {
 	logMethod := safeLogMethod(r.Method)
@@ -134,7 +134,6 @@ func (h *Handler) handleUpgradeResponse(
 		return
 	}
 
-	ended := func() bool { return revoked() || h.useEnded(authRes) }
 	if ended() {
 		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "grant_ended",
@@ -191,11 +190,10 @@ func (h *Handler) handleUpgradeResponse(
 		})
 	}
 
+	_ = clientConn.SetDeadline(time.Time{})
 	setOnRevoke(closeBoth)
 	defer setOnRevoke(nil)
 	defer closeBoth("")
-
-	_ = clientConn.SetDeadline(authRes.ExpiresAt)
 
 	var clientReader io.Reader = clientConn
 	if bufferedLen := brw.Reader.Buffered(); bufferedLen > 0 {
@@ -330,6 +328,7 @@ func (h *Handler) watchGrant(
 	rawToken, destOrigin string,
 	initial *credservice.TokenAuthResult,
 	requireUpgrade bool,
+	onRefresh func(*credservice.TokenAuthResult),
 	onEnd func(string),
 ) {
 	current := initial
@@ -401,5 +400,8 @@ func (h *Handler) watchGrant(
 			return
 		}
 		current = next
+		if onRefresh != nil {
+			onRefresh(next)
+		}
 	}
 }

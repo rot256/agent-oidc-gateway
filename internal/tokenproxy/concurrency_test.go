@@ -636,7 +636,7 @@ func startWatch(h *Handler, ctx context.Context, stop <-chan struct{}, initial *
 	exitCh := make(chan struct{})
 	go func() {
 		defer close(exitCh)
-		h.watchGrant(ctx, stop, concToken(1), "https://api.example.com", initial, upgrade, func(reason string) {
+		h.watchGrant(ctx, stop, concToken(1), "https://api.example.com", initial, upgrade, nil, func(reason string) {
 			endCh <- watchEnd{reason: reason, at: time.Since(start)}
 		})
 	}()

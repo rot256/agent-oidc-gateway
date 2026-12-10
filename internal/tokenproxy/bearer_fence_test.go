@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -275,4 +276,72 @@ func TestConcurrencyForwardStreamUsesDispatchDeadline(t *testing.T) {
 	awaitFence(t, started, "upstream response before tightened expiry")
 	awaitFence(t, done, "stream cancellation at tightened expiry")
 	awaitFence(t, upstreamClosed, "upstream request cancellation")
+}
+
+func TestForwardResponseFollowsReusedBearerDeadline(t *testing.T) {
+	upstreamStarted := make(chan struct{})
+	release := make(chan struct{})
+	_, origin, ca := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(upstreamStarted)
+		select {
+		case <-release:
+			_, _ = io.WriteString(w, "response after reuse")
+		case <-r.Context().Done():
+		}
+	}))
+	oldEnd := time.Now().Add(400 * time.Millisecond)
+	newEnd := oldEnd.Add(time.Hour)
+	var reused atomic.Bool
+	observed := make(chan struct{})
+	markObserved := sync.OnceFunc(func() { close(observed) })
+	auth := forwardingAuth(func(_ context.Context, _, _ string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+		res := forwardingResult(origin, ca)
+		res.ExpiresAt = oldEnd
+		if reused.Load() {
+			res.ExpiresAt = newEnd
+			if selected != nil {
+				markObserved()
+			}
+		}
+		return res, nil
+	})
+	h := NewHandler(auth, nil, WithRecheckInterval(10*time.Millisecond))
+	defer h.CloseIdleConnections()
+	front := httptest.NewServer(enrolled.WithTLSPeer(h))
+	defer front.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		front.URL+"/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/echo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer "+concToken(91))
+	type result struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := front.Client().Do(r)
+		done <- result{resp, err}
+	}()
+	awaitFence(t, upstreamStarted, "upstream dispatch")
+	reused.Store(true)
+	awaitFence(t, observed, "watcher to observe reused bearer")
+	time.Sleep(time.Until(oldEnd) + time.Millisecond)
+	unblock()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("front connection stopped at the original deadline: %v", got.err)
+		}
+		defer got.resp.Body.Close()
+		body, err := io.ReadAll(got.resp.Body)
+		if got.resp.StatusCode != http.StatusOK || string(body) != "response after reuse" || err != nil {
+			t.Fatalf("response after reuse: status=%d body=%q err=%v", got.resp.StatusCode, body, err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("proxy did not forward response after reuse")
+	}
 }

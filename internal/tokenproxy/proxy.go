@@ -351,12 +351,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The watcher owns the authority deadline. An absolute socket deadline
+	// can fire just as the watcher discovers a reuse and cannot reliably be
+	// extended after that. Interrupt front I/O through the end hooks instead.
 	if !authRes.ExpiresAt.IsZero() {
-		_ = rc.SetReadDeadline(authRes.ExpiresAt)
-		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 	}
 
+	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
 	var (
+		liveAuth     atomic.Pointer[credservice.TokenAuthResult]
 		grantRevoked atomic.Bool
 		onRevokeMu   sync.Mutex
 		onRevokeFn   func(string)
@@ -385,11 +390,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stopWatch := func() {}
 	startWatch := func(snapshot *credservice.TokenAuthResult, upgrade bool) {
 		stopWatch()
+		liveAuth.Store(snapshot)
 		watchCtx, cancel := context.WithCancel(upstreamCtx)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			h.watchGrant(watchCtx, nil, rawToken, destOrigin, snapshot, upgrade, triggerGrantEnd)
+			h.watchGrant(watchCtx, nil, rawToken, destOrigin, snapshot, upgrade, liveAuth.Store, triggerGrantEnd)
 		}()
 		stopWatch = func() {
 			cancel()
@@ -399,7 +405,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	startWatch(authRes, false)
 	defer func() { stopWatch() }()
 
-	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
+	ended := func() bool {
+		current := liveAuth.Load()
+		if grantRevoked.Load() || isGrantEnded(current) {
+			return true
+		}
+		if !h.useEnded(current) {
+			return false
+		}
+		// If a response races the watcher's expiry check, recheck the same
+		// backing before deciding whether the old deadline still applies.
+		next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(upstreamCtx), rawToken, destOrigin, current)
+		return grantRevoked.Load() || err != nil || !sameBacking(current, next) ||
+			(isUpgrade && !next.Upgrade) || h.useEnded(next)
+	}
 	if isUpgrade {
 		if !authRes.Upgrade {
 			deny("upgrade_not_allowed", http.StatusForbidden, "upgrade not permitted")
@@ -514,14 +533,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if grantRevoked.Load() || h.useEnded(authRes) {
+	if ended() {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
 	if authRes.LoadSecret != nil {
 		value, onStatus, err := authRes.LoadSecret(upstreamCtx)
 		if err != nil {
-			if grantRevoked.Load() || h.useEnded(authRes) {
+			if ended() {
 				deny("grant_ended", http.StatusForbidden, "access denied")
 			} else if errors.Is(err, credservice.ErrBearerUpstream) {
 				deny("credential_unavailable", http.StatusBadGateway, "upstream credential unavailable")
@@ -547,21 +566,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		final := *authRes
-		if !end.IsZero() && (final.ExpiresAt.IsZero() || end.Before(final.ExpiresAt)) {
+		if !end.IsZero() {
 			final.ExpiresAt = end
 		}
 		authRes = &final
-		// Revocation can shorten these deadlines concurrently. Do not
-		// reinstall a future deadline once the end hook has fired.
-		onRevokeMu.Lock()
-		if !grantRevoked.Load() && !final.ExpiresAt.IsZero() {
-			_ = rc.SetReadDeadline(final.ExpiresAt)
-			_ = rc.SetWriteDeadline(final.ExpiresAt)
-		}
-		onRevokeMu.Unlock()
 	}
 	startWatch(authRes, isUpgrade)
-	if grantRevoked.Load() || h.useEnded(authRes) {
+	if ended() {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
@@ -573,7 +584,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("private_address", http.StatusForbidden, "destination address is not public")
 			return
 		}
-		if grantRevoked.Load() || h.useEnded(authRes) {
+		if ended() {
 			deny("grant_ended", http.StatusForbidden, "access denied")
 			return
 		}
@@ -594,7 +605,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
 
-	if grantRevoked.Load() || h.useEnded(authRes) {
+	if ended() {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
@@ -604,7 +615,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
-		hijacked = h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, grantRevoked.Load, setOnRevoke)
+		hijacked = h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, ended, setOnRevoke)
 		return
 	}
 
@@ -619,7 +630,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
 	w.Header().Set("Cache-Control", "no-store")
-	if grantRevoked.Load() || h.useEnded(authRes) {
+	if ended() {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		prepareEarlyError()
@@ -634,7 +645,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
-	if grantRevoked.Load() || h.useEnded(authRes) {
+	if ended() {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		prepareEarlyError()
@@ -642,7 +653,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if authRes.RecordUse != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if err := authRes.RecordUse(upstreamCtx); err != nil || grantRevoked.Load() || h.useEnded(authRes) {
+		if err := authRes.RecordUse(upstreamCtx); err != nil || ended() {
 			clear(w.Header())
 			w.Header().Set("Cache-Control", "no-store")
 			deny("grant_ended", http.StatusForbidden, "access denied")
@@ -650,7 +661,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	flush := func() bool {
-		if grantRevoked.Load() || h.useEnded(authRes) {
+		if ended() {
 			abortResponse()
 		}
 		return rc.Flush() == nil
@@ -689,13 +700,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	buf := make([]byte, 32<<10)
 	for {
-		if grantRevoked.Load() || h.useEnded(authRes) {
+		if ended() {
 			logStreamAborted()
 			abortResponse()
 		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if grantRevoked.Load() || h.useEnded(authRes) {
+			if ended() {
 				logStreamAborted()
 				abortResponse()
 			}
@@ -710,7 +721,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if readErr != nil {
-			if grantRevoked.Load() || h.useEnded(authRes) {
+			if ended() {
 				logStreamAborted()
 			}
 			abortResponse()
