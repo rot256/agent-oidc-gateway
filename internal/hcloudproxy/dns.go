@@ -684,9 +684,6 @@ func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) 
 	return nil
 }
 
-// resolveCanonicalZone resolves a path {id_or_name} (numeric zone ID or zone
-// name) to its canonical lowercase DNS zone name and decoded zone object.
-// Non-numeric zone names outside the grant are denied before any upstream call.
 // dnsZoneDenied denies a DNS operation on a zone outside the grant scope.
 // zone is the canonical zone the agent named in the path or body: the
 // denial then needs zone-wide hcloud:dns on it. An empty zone (named by ID,
@@ -714,6 +711,9 @@ func pathZoneName(matched *MatchedRoute) string {
 	return zone
 }
 
+// resolveCanonicalZone resolves a path {id_or_name} (numeric zone ID or zone
+// name) to its canonical lowercase DNS zone name and decoded zone object.
+// Non-numeric zone names outside the grant are denied before any upstream call.
 func resolveCanonicalZone(
 	ctx context.Context,
 	caps grantCapabilities,
