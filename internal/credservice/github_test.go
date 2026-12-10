@@ -363,14 +363,28 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StatusSnapshot(main): %v", err)
 	}
-	if snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch != DefaultBranchNone {
-		t.Fatalf("StatusSnapshot unexpectedly set default-branch evidence: %+v", snapMain.Sessions[0].Grants[0].ReviewPairs[0])
+	foundMain := false
+	for _, sess := range snapMain.Sessions {
+		for _, g := range sess.Grants {
+			for _, pv := range g.ReviewPairs {
+				if pv.Pair.Target.String() != "acme/widgets@main" {
+					continue
+				}
+				foundMain = true
+				if pv.DefaultBranch != DefaultBranchNone {
+					t.Fatalf("StatusSnapshot unexpectedly set default-branch evidence: %+v", pv)
+				}
+			}
+		}
+	}
+	if !foundMain {
+		t.Fatal("StatusSnapshot did not list the approved acme/widgets@main grant")
 	}
 }
 
 func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
 
 	var failSecond atomic.Bool
 	var blockInLookup atomic.Bool
@@ -409,8 +423,8 @@ func TestApprovePageViewDefaultBranchParallelAndFailure(t *testing.T) {
 	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs: []PairInput{
-			{Permission: "github:write", Target: "acme/alpha@main"},
-			{Permission: "github:write", Target: "acme/beta@main"},
+			{Permission: "github:contents:write", Target: "acme/alpha@main"},
+			{Permission: "github:contents:write", Target: "acme/beta@main"},
 		},
 	})
 	if err != nil {

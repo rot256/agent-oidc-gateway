@@ -1983,7 +1983,7 @@ func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
 	renewBefore := cg.renewHits.Load()
 
 	// Non-AWS gw request warns from the control response header with no extra calls.
-	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "request", "sign:commit")
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("gw request sign:commit: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2002,7 +2002,7 @@ func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
 	}
 
 	// gw release warns from the control response header with no extra calls.
-	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "release", "--all")
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "rm", "--all")
 	if code != exitOK {
 		t.Fatalf("gw release --all: code=%d out=%q err=%q", code, out, errOut)
 	}

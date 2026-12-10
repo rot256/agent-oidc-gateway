@@ -263,7 +263,7 @@ func TestExecPreservesSignalDeath(t *testing.T) {
 	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "execsig"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
-	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "request", "hcloud:write=staging"); code != 0 {
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "add", "hcloud:write=staging"); code != 0 {
 		t.Fatalf("grant request failed: %s", stderr)
 	}
 	gwBin := buildAWSFixtureGW(t, t.TempDir())
