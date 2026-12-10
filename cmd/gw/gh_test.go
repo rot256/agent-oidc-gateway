@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -3936,6 +3937,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		wantCode        int
 		wantWrites      int64
 		wantCloseReason string
+		wantRunsBranch  string
 		wantLocalErr    bool // assert zero gateway requests on local parse/validation/repo errors
 		compareErrs     bool // true when stderr string itself is identical (not just non-empty on exit 1)
 	}
@@ -3946,6 +3948,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	allRunJSON := strings.Join(runListJSONFields, ",")
 	allRunViewJSON := strings.Join(runViewJSONFields, ",")
 	allRepoViewJSON := strings.Join(repoViewJSONFields, ",")
+	longBranch := strings.Repeat("x", 257)
 
 	cases := []pairedCase{
 		// Views: default text, --comments (multi-page & empty), and complete --json allowlists.
@@ -4074,6 +4077,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 
 		// Workflow runs.
 		{name: "run_list_populated_pipe_columns", runsMode: "populated", args: []string{"run", "list"}, wantCode: 0, compareErrs: true},
+		{name: "run_list_branch_257", runsMode: "empty", args: []string{"run", "list", "--branch", longBranch}, wantCode: 0, compareErrs: true, wantRunsBranch: longBranch},
 		{name: "run_ls_alias_filtered", runsMode: "populated", args: []string{"run", "ls", "-b", "main", "-e", "pull_request", "-s", "failure", "-u", "alice", "-w", "ci.yml", "-c", testGHHeadSHA, "--created", ">=2024-01-01", "-L1"}, wantCode: 0, compareErrs: true},
 		{name: "run_list_uppercase_status_and_hex_limit", runsMode: "populated", args: []string{"run", "list", "-s", "FAILURE", "-L", "0x1"}, wantCode: 0, compareErrs: true},
 		{name: "run_list_octal_limit", runsMode: "populated", args: []string{"run", "list", "-L", "010"}, wantCode: 0, compareErrs: true},
@@ -4279,7 +4283,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			st.mu.Lock()
 			gwCloseReason := st.lastCloseReason
 			gwMergeMethod := st.lastMergeMethod
-			gwRunsStatus := st.lastRunsStatus
+			gwRunsStatus, gwRunsQuery := st.lastRunsStatus, st.lastRunsQuery
 			st.mu.Unlock()
 
 			if oracleRes.signaled || gwRes.signaled {
@@ -4319,6 +4323,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			if gwRunsStatus != oracleRunsStatus {
 				t.Fatalf("run list status query param mismatch: gw=%q oracle=%q", gwRunsStatus, oracleRunsStatus)
+			}
+			if tc.wantRunsBranch != "" {
+				query, err := url.ParseQuery(gwRunsQuery)
+				if err != nil || query.Get("branch") != tc.wantRunsBranch {
+					t.Fatalf("run list branch query param = %q, want %q (parse error: %v)", query.Get("branch"), tc.wantRunsBranch, err)
+				}
 			}
 		})
 	}
@@ -4850,7 +4860,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "repo_view_branch_invalid_ref", args: []string{"repo", "view", "Acme/widgets", "--branch", "foo..bar"}},
 				{name: "issue_list_milestone_zero", args: []string{"issue", "list", "-m", "0"}},
 				{name: "issue_list_milestone_negative", args: []string{"issue", "list", "-m", "-1"}},
-				{name: "run_list_branch_257", args: []string{"run", "list", "--branch", strings.Repeat("x", 257)}},
 				{name: "legacy_debug_1", extraEnv: []string{"DEBUG=1"}, args: []string{"pr", "list"}, debugTrace: true},
 				{name: "gh_debug_1", extraEnv: []string{"GH_DEBUG=1"}, args: []string{"pr", "list"}, debugTrace: true},
 				{name: "gh_force_tty_zero", extraEnv: []string{"GH_FORCE_TTY=0", "TERM=xterm"}, args: []string{"pr", "list"}},
