@@ -218,61 +218,52 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stdout, "gw %s\n", buildinfo.Version)
 		return exitOK
 
-	case "run":
-		return runProgram(ctx, args[1:], opts)
-
-	case "aws":
-		return runAWS(ctx, args[1:], opts.sessionOptions(), opts.stderr)
-
-	case "hcloud":
-		return runHCloud(ctx, args[1:], opts.sessionOptions(), opts.stderr)
-
-	case "ssh":
-		return runSSH(ctx, args[1:], opts)
-
-	case "git":
-		return runGit(ctx, args[1:], opts)
-
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
 	case gwclient.AWSCredentialProcessInternalFlag:
 		return runAWSHelper(ctx, args[1:], opts)
 
-	case "gh":
-		return runGH(ctx, args[1:], opts)
-
-	case "init":
-		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
-
-	case "add":
-		return runAdd(ctx, args[1:], opts)
-
-	case "wait":
-		return runWait(ctx, args[1:], opts)
-
-	case "clear":
-		return runClear(ctx, args[1:], opts)
-
-	case "status":
-		return runStatus(ctx, args[1:], opts)
-
-	case "rm":
-		return runRm(ctx, args[1:], opts)
-
-	case "caps":
-		return runCaps(ctx, args[1:], opts)
-
-	case "docs":
-		return runDocs(ctx, args[1:], opts)
-
-	case "tokenize":
-		return runTokenize(ctx, args[1:], opts)
-
 	default:
-		fmt.Fprintln(opts.stderr, "gw: unknown command; run \"gw --help\" for usage")
-		return exitUsage
+		cmd, ok := gwCommands[args[0]]
+		if !ok {
+			fmt.Fprintln(opts.stderr, "gw: unknown command; run \"gw --help\" for usage")
+			return exitUsage
+		}
+		return cmd.run(ctx, args[1:], opts)
 	}
+}
+
+// gwCommand is one public gw command: its handler and gw's own long flags
+// (wrapped tools take their native flags, so they list none).
+type gwCommand struct {
+	run   func(context.Context, []string, cliOptions) int
+	flags []string
+}
+
+// gwCommands is the public command table. Dispatch reads it, and the agent
+// skill drift test (skill_test.go) checks every command and flag against
+// examples/skills/gw.
+var gwCommands = map[string]gwCommand{
+	"init":     {run: runInitCommand, flags: initFlagNames()},
+	"add":      {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
+	"wait":     {run: runWait},
+	"clear":    {run: runClear},
+	"status":   {run: runStatus},
+	"rm":       {run: runRm, flags: flagSpecNames(rmFlagSpecs)},
+	"caps":     {run: runCaps, flags: flagSpecNames(capsFlagSpecs)},
+	"docs":     {run: runDocs},
+	"tokenize": {run: runTokenize, flags: tokenizeFlagNames},
+	"run":      {run: runProgram},
+	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+		return runAWS(ctx, args, opts.sessionOptions(), opts.stderr)
+	}},
+	"hcloud": {run: func(ctx context.Context, args []string, opts cliOptions) int {
+		return runHCloud(ctx, args, opts.sessionOptions(), opts.stderr)
+	}},
+	"ssh": {run: runSSH},
+	"git": {run: runGit},
+	"gh":  {run: runGH},
 }
 
 func printTopicHelp(w io.Writer, cmd string) bool {
@@ -399,6 +390,26 @@ func printInitUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --name <slug>   Agent name (e.g. my-app; cannot end in -<digits>; default: workspace directory name)")
 }
 
+// newInitFlagSet returns the gw init flag set and its --name value.
+func newInitFlagSet() (*flag.FlagSet, *string) {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	name := fs.String("name", "", "workspace slug")
+	return fs, name
+}
+
+func initFlagNames() []string {
+	fs, _ := newInitFlagSet()
+	var names []string
+	fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
+	return names
+}
+
+func runInitCommand(ctx context.Context, args []string, opts cliOptions) int {
+	return runInit(ctx, args, opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
+}
+
 func runInit(
 	ctx context.Context,
 	args []string,
@@ -407,10 +418,7 @@ func runInit(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) int {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
-	name := fs.String("name", "", "workspace slug")
+	fs, name := newInitFlagSet()
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

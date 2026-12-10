@@ -387,39 +387,33 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 	}
 }
 
+// ghRoutedSubcommands maps each gh command group to its gateway-routed
+// subcommands, keyed by every accepted spelling (aliases included) and
+// valued by the canonical name. Everything else runs native gh.
+var ghRoutedSubcommands = map[string]map[string]string{
+	"pr": {
+		"create": "create", "new": "create",
+		"list": "list", "ls": "list",
+		"view": "view", "checks": "checks", "diff": "diff", "edit": "edit", "ready": "ready",
+		"close": "close", "reopen": "reopen", "comment": "comment", "review": "review", "merge": "merge",
+	},
+	"issue": {
+		"create": "create", "new": "create",
+		"list": "list", "ls": "list",
+		"view": "view", "comment": "comment", "close": "close", "reopen": "reopen",
+	},
+	"run": {
+		"list": "list", "ls": "list",
+		"view": "view", "rerun": "rerun", "watch": "watch",
+	},
+	"repo": {
+		"view": "view",
+	},
+}
+
 func normalizeGHSubcommand(group, sub string) (string, bool) {
-	switch group {
-	case "pr":
-		switch sub {
-		case "create", "new":
-			return "create", true
-		case "list", "ls":
-			return "list", true
-		case "view", "checks", "diff", "edit", "ready", "close", "reopen", "comment", "review", "merge":
-			return sub, true
-		}
-	case "issue":
-		switch sub {
-		case "create", "new":
-			return "create", true
-		case "list", "ls":
-			return "list", true
-		case "view", "comment", "close", "reopen":
-			return sub, true
-		}
-	case "run":
-		switch sub {
-		case "list", "ls":
-			return "list", true
-		case "view", "rerun", "watch":
-			return sub, true
-		}
-	case "repo":
-		if sub == "view" {
-			return "view", true
-		}
-	}
-	return "", false
+	canon, ok := ghRoutedSubcommands[group][sub]
+	return canon, ok
 }
 
 func printGHSubcommandHelp(w io.Writer, group, sub string) bool {

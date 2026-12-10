@@ -43,6 +43,14 @@ func trimSingleTrailingNewline(raw []byte) []byte {
 	return raw
 }
 
+const (
+	tokenizeFlagDelete = "delete"
+	tokenizeFlagAll    = "all"
+)
+
+// tokenizeFlagNames lists the flags parseTokenizeFlags accepts.
+var tokenizeFlagNames = []string{tokenizeFlagDelete, tokenizeFlagAll}
+
 type tokenizeFlags struct {
 	help      bool
 	deleteOpt bool
@@ -76,7 +84,7 @@ func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
 		}
 		name, val, hasEq := strings.Cut(arg[2:], "=")
 		switch name {
-		case "delete":
+		case tokenizeFlagDelete:
 			out.deleteOpt = true
 			if hasEq {
 				if val == "" {
@@ -84,7 +92,7 @@ func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
 				}
 				out.refs = append(out.refs, val)
 			}
-		case "all":
+		case tokenizeFlagAll:
 			if hasEq {
 				return tokenizeFlags{}, "invalid flags", false
 			}

@@ -37,6 +37,14 @@ type flagSpec struct {
 	kind flagKind
 }
 
+func flagSpecNames(specs []flagSpec) []string {
+	names := make([]string, len(specs))
+	for i, s := range specs {
+		names[i] = s.name
+	}
+	return names
+}
+
 type parsedFlags struct {
 	help       bool
 	bools      map[string]bool
@@ -300,14 +308,16 @@ func exitCodeForRequestState(st gwclient.RequestState) int {
 	}
 }
 
+var addFlagSpecs = []flagSpec{
+	{name: "lifetime", kind: flagString},
+	{name: "refresh", kind: flagBool},
+	{name: "source-ip", kind: flagString},
+	{name: "max-redemptions", kind: flagString},
+	{name: "json", kind: flagString},
+}
+
 func runAdd(ctx context.Context, args []string, opts cliOptions) int {
-	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
-		{name: "lifetime", kind: flagString},
-		{name: "refresh", kind: flagBool},
-		{name: "source-ip", kind: flagString},
-		{name: "max-redemptions", kind: flagString},
-		{name: "json", kind: flagString},
-	})
+	pf, errMsg, ok := parseInterspersedFlags(args, addFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "gw add: %s; run \"gw add --help\" for usage\n", errMsg)
 		return exitUsage
@@ -731,12 +741,14 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
+var rmFlagSpecs = []flagSpec{
+	{name: "all", kind: flagBool},
+	{name: "grant", kind: flagStringSlice},
+	{name: "source-ip", kind: flagString},
+}
+
 func runRm(ctx context.Context, args []string, opts cliOptions) int {
-	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
-		{name: "all", kind: flagBool},
-		{name: "grant", kind: flagStringSlice},
-		{name: "source-ip", kind: flagString},
-	})
+	pf, errMsg, ok := parseInterspersedFlags(args, rmFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "gw rm: %s; run \"gw rm --help\" for usage\n", errMsg)
 		return exitUsage
@@ -834,10 +846,12 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 	return exitOK
 }
 
+var capsFlagSpecs = []flagSpec{
+	{name: "json", kind: flagBool},
+}
+
 func runCaps(ctx context.Context, args []string, opts cliOptions) int {
-	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
-		{name: "json", kind: flagBool},
-	})
+	pf, errMsg, ok := parseInterspersedFlags(args, capsFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "gw caps: %s; run \"gw caps --help\" for usage\n", errMsg)
 		return exitUsage
