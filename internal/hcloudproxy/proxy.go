@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
@@ -187,6 +188,46 @@ func writeStoreFencedError(w http.ResponseWriter) {
 
 func writeShuttingDownError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down."))
+}
+
+// policyErrorBody is a policy denial in Hetzner's own error shape, so hcloud
+// and other Hetzner clients print its message. A missing grant also names
+// the pair to request in need, like the gateway's control API.
+type policyErrorBody struct {
+	Error struct {
+		Code    errcode.Code            `json:"code"`
+		Message string                  `json:"message"`
+		Need    []credservice.GrantNeed `json:"need,omitempty"`
+	} `json:"error"`
+}
+
+// writePolicyError writes pErr as a JSON error. A missing grant gets the
+// grant_missing code, the pair in need and the gw add command in the
+// message; other denials get a code for their status.
+func writePolicyError(w http.ResponseWriter, pErr *policyError, api APIGroup, project string) {
+	var body policyErrorBody
+	body.Error.Message = pErr.message
+	switch perm := pErr.grant.permission(api); {
+	case perm != "":
+		body.Error.Code = errcode.GrantMissing
+		body.Error.Need = []credservice.GrantNeed{{Permission: perm, Target: project}}
+		body.Error.Message += "; " + grantval.FormatRequestHint([]grantval.HintPair{{Permission: perm, Target: project}})
+	case pErr.status == http.StatusForbidden:
+		body.Error.Code = errcode.PermissionDenied
+	case pErr.status >= http.StatusInternalServerError:
+		body.Error.Code = errcode.UpstreamUnavailable
+	default:
+		body.Error.Code = errcode.InvalidInput
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		panic(err) // fixed field types; cannot fail
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(pErr.status)
+	_, _ = w.Write(append(raw, '\n'))
 }
 
 func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
@@ -590,7 +631,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", auditlog.DenialCode(pErr.reason), pErr.status)
-		http.Error(w, pErr.message, pErr.status)
+		writePolicyError(w, pErr, matched.Route.API, project)
 		return
 	}
 

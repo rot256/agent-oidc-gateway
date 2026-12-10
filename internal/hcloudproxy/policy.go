@@ -20,6 +20,41 @@ type policyError struct {
 	reason     string
 	resourceID string
 	message    string
+	// grant is the permission the agent lacks for this route, if the
+	// denial is a missing grant rather than a policy refusal.
+	grant grantKind
+}
+
+// grantKind is the kind of Hetzner permission a missing-grant denial needs.
+// Its permission name depends on the route's API group.
+type grantKind int
+
+const (
+	grantNone grantKind = iota
+	grantRead
+	grantWrite
+	grantDangerous
+)
+
+// permission returns the permission of kind k for api, or "" for grantNone.
+func (k grantKind) permission(api APIGroup) string {
+	cloud := api == APICloud
+	switch {
+	case k == grantRead && cloud:
+		return hetznerpolicy.PermHCloudRead
+	case k == grantRead:
+		return hetznerpolicy.PermHetznerStorageRead
+	case k == grantWrite && cloud:
+		return hetznerpolicy.PermHCloudWrite
+	case k == grantWrite:
+		return hetznerpolicy.PermHetznerStorageWrite
+	case k == grantDangerous && cloud:
+		return hetznerpolicy.PermHCloudDangerous
+	case k == grantDangerous:
+		return hetznerpolicy.PermHetznerStorageDangerous
+	default:
+		return ""
+	}
 }
 
 func (e *policyError) Error() string {
@@ -299,6 +334,7 @@ func evaluateDangerous(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "dangerous_not_granted",
+			grant:   grantDangerous,
 			message: "dangerous operation requires hcloud:dangerous grant matching write scope",
 		}
 	}
@@ -413,6 +449,7 @@ func evaluateWrite(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "write_not_granted",
+			grant:   grantWrite,
 			message: "write operation requires hcloud:write grant",
 		}
 	}

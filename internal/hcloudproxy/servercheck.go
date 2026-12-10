@@ -243,6 +243,7 @@ func checkBackupDestruction(
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "dangerous_not_granted",
+			grant:   grantDangerous,
 			message: what + " destroys backups and requires hcloud:dangerous",
 		}
 	}
@@ -338,6 +339,7 @@ func checkImageDiskAccess(
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "dangerous_not_granted",
+				grant:   grantDangerous,
 				message: "creating a server from a snapshot or backup image requires hcloud:dangerous",
 			}
 		}

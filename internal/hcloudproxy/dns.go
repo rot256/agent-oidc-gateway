@@ -281,6 +281,7 @@ func evaluateDNSRead(
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "read_not_granted",
+			grant:   grantRead,
 			message: "grant does not permit read operations",
 		}
 	}
@@ -336,6 +337,7 @@ func evaluateDNSRead(
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "read_not_granted",
+			grant:   grantRead,
 			message: "grant does not permit read operations",
 		}
 	}
@@ -380,6 +382,7 @@ func evaluateDNSWrite(
 			return nil, &policyError{
 				status:  http.StatusForbidden,
 				reason:  "dangerous_not_granted",
+				grant:   grantDangerous,
 				message: "dangerous DNS operation requires hcloud:dangerous grant matching write and DNS scope",
 			}
 		}
@@ -436,6 +439,7 @@ func evaluateDNSWrite(
 			return nil, &policyError{
 				status:  http.StatusForbidden,
 				reason:  "write_not_granted",
+				grant:   grantWrite,
 				message: "setting zone labels requires hcloud:write",
 			}
 		}
@@ -606,6 +610,7 @@ func evaluateZoneLabelUpdate(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "write_not_granted",
+			grant:   grantWrite,
 			message: "changing zone labels requires hcloud:write",
 		}
 	}
