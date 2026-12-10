@@ -36,6 +36,50 @@ type requestView struct {
 	Pairs             []RequestPairResult `json:"pairs"`
 }
 
+// terminalReason says why a request or identity session ended. It is the
+// terminal_reason that gw status shows for a request that stopped pending
+// without approval. Values exist only as the definitions below, so every
+// reason the gateway sets is listed by TerminalReasons.
+type terminalReason struct{ name string }
+
+// String returns the reason as gw status shows it ("" for none).
+func (r terminalReason) String() string { return r.name }
+
+var terminalReasons []terminalReason
+
+func defineTerminalReason(name string) terminalReason {
+	r := terminalReason{name}
+	terminalReasons = append(terminalReasons, r)
+	return r
+}
+
+// The reasons, sorted by name.
+var (
+	reasonClearedByIdentity        = defineTerminalReason("cleared_by_identity")
+	reasonConfigChanged            = defineTerminalReason("config_changed")
+	reasonEnrollmentLocked         = defineTerminalReason("enrollment_locked")
+	reasonGatewayShutdown          = defineTerminalReason("gateway_shutdown")
+	reasonIdentityAuthorityEnded   = defineTerminalReason("identity_authority_ended")
+	reasonIdentityAuthorityExpired = defineTerminalReason("identity_authority_expired")
+	reasonIdentityRetired          = defineTerminalReason("identity_retired")
+	reasonInternalError            = defineTerminalReason("internal_error")
+	reasonNoActiveAuthority        = defineTerminalReason("no_active_authority")
+	reasonReleasedByIdentity       = defineTerminalReason("released_by_identity")
+	reasonRequestDeclined          = defineTerminalReason("request_declined")
+	reasonRequestExpired           = defineTerminalReason("request_expired")
+	reasonRevokedByOwner           = defineTerminalReason("revoked_by_owner")
+)
+
+// TerminalReasons returns every terminal_reason the gateway can report for a
+// request, in definition order, for the agent skill's drift test.
+func TerminalReasons() []string {
+	out := make([]string, len(terminalReasons))
+	for i, r := range terminalReasons {
+		out[i] = r.name
+	}
+	return out
+}
+
 type requestPage struct {
 	Requests   []requestView `json:"requests"`
 	NextCursor string        `json:"next_cursor,omitempty"`
@@ -145,7 +189,7 @@ func (c *memoryCore) viewRecordLocked(rec *requestRecord) requestView {
 		view.Status = pr.state
 		view.ExpiresAt = pr.expiresAt
 		view.TerminalAt = deadlinePointer(pr.terminalAt)
-		view.TerminalReason = pr.reason
+		view.TerminalReason = pr.reason.String()
 		if pr.state == RequestPending {
 			view.ApprovalURL = c.approvalURLLocked(pr.id)
 		}
@@ -213,7 +257,7 @@ func (c *memoryCore) viewPendingLocked(pr *pendingRequest) requestView {
 		CreatedAt:         pr.createdAt,
 		ExpiresAt:         pr.expiresAt,
 		TerminalAt:        deadlinePointer(pr.terminalAt),
-		TerminalReason:    pr.reason,
+		TerminalReason:    pr.reason.String(),
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)

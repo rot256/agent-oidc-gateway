@@ -443,12 +443,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			RequestID: pr.id,
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
-			Reason:    pr.reason,
+			Reason:    pr.reason.String(),
 		}, ErrRequestNotPending
 	}
 	s, ok := c.sessionsByID[pr.sessionID]
 	if !ok || !c.pruneSessionLocked(s, now) {
-		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
+		c.markPendingTerminalLocked(pr, RequestExpired, reasonIdentityAuthorityEnded, now)
 		return nil, ErrInvalidSession
 	}
 	// Recheck provider bindings without holding the core lock. Appending pairs
@@ -512,7 +512,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.expirePendingIfDueLocked(pr, now)
 		if pr.state != RequestPending {
 			return &ApproveRequestResult{
-				RequestID: pr.id, Status: pr.state, Pairs: append([]grants.Pair(nil), pr.pairs...), Reason: pr.reason,
+				RequestID: pr.id, Status: pr.state, Pairs: append([]grants.Pair(nil), pr.pairs...), Reason: pr.reason.String(),
 			}, ErrRequestNotPending
 		}
 		if lookupErr != nil {
@@ -541,7 +541,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	for i := range grantIDs {
 		id, err := generateRandomID("gr_")
 		if err != nil {
-			c.markPendingTerminalLocked(pr, RequestExpired, "internal_error", c.now().UTC())
+			c.markPendingTerminalLocked(pr, RequestExpired, reasonInternalError, c.now().UTC())
 			return nil, err
 		}
 		grantIDs[i] = id
@@ -554,7 +554,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			RequestID: pr.id,
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
-			Reason:    pr.reason,
+			Reason:    pr.reason.String(),
 		}, ErrRequestNotPending
 	}
 	if !c.pruneSessionLocked(s, now) {
@@ -624,7 +624,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 	}
 	pr.pairSpecs = specs
-	c.markPendingTerminalLocked(pr, RequestApproved, "", now)
+	c.markPendingTerminalLocked(pr, RequestApproved, terminalReason{}, now)
 
 	return &ApproveRequestResult{
 		RequestID: pr.id,
@@ -674,7 +674,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	c.expirePendingIfDueLocked(pr, now)
 	declined := pr.state == RequestPending
 	if declined {
-		c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)
+		c.markPendingTerminalLocked(pr, RequestDeclined, reasonRequestDeclined, now)
 	}
 	if s := c.sessionsByID[pr.sessionID]; s != nil {
 		c.pruneSessionLocked(s, now)

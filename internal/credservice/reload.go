@@ -355,7 +355,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 	for _, s := range c.sessionsByID {
 		deadline := c.identityDeadlineLocked(s.principal, now)
 		if !now.Before(deadline) {
-			c.endSlotLocked(s, "identity_retired", now)
+			c.endSlotLocked(s, reasonIdentityRetired, now)
 			continue
 		}
 		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
@@ -376,7 +376,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			if !next.HasApprover(terms) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) {
-				c.markPendingTerminalLocked(pr, RequestExpired, "config_changed", now)
+				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
 				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
 		}

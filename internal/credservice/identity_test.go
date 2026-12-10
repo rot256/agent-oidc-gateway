@@ -580,7 +580,7 @@ func TestTerminalSummariesEvictOldest(t *testing.T) {
 		id := fmt.Sprint(n)
 		req := &pendingRequest{id: id, principalID: principal, state: RequestPending}
 		core.pendingByID[id] = req
-		core.markPendingTerminalLocked(req, RequestDeclined, "request_declined", core.now().UTC())
+		core.markPendingTerminalLocked(req, RequestDeclined, reasonRequestDeclined, core.now().UTC())
 		return req
 	}
 	oldest := add("first")
@@ -884,7 +884,7 @@ func TestTerminalSummariesFairPerClient(t *testing.T) {
 			state:       RequestPending,
 		}
 		core.pendingByID[id] = req
-		core.markPendingTerminalLocked(req, RequestDeclined, "request_declined", core.now().UTC())
+		core.markPendingTerminalLocked(req, RequestDeclined, reasonRequestDeclined, core.now().UTC())
 		return req
 	}
 

@@ -165,7 +165,7 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 	if !now.Before(deadline) {
 		delete(c.observedLeaves, id)
 		if s := c.active[id]; s != nil {
-			c.endSlotLocked(s, "identity_authority_expired", now)
+			c.endSlotLocked(s, reasonIdentityAuthorityExpired, now)
 		}
 		c.clearOwnBucketLocked(id)
 		c.clearIdentityHistoryLocked(id)
@@ -358,7 +358,7 @@ func (c *memoryCore) scheduleSlotExpiryLocked(s *sessionState, now time.Time) {
 	})
 }
 
-func (c *memoryCore) endSlotLocked(s *sessionState, reason string, now time.Time) {
+func (c *memoryCore) endSlotLocked(s *sessionState, reason terminalReason, now time.Time) {
 	if s.expiryTimer != nil {
 		s.expiryTimer.Stop()
 	}
@@ -369,7 +369,7 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason string, now time.Time
 	s.cancel()
 	delete(c.sessionsByID, s.id)
 	delete(c.active, s.principal.ID())
-	c.queueInfoLocked("identity_authority_ended", "session", s.id, "principal_id", s.principal.ID(), "client", s.client, "reason", reason)
+	c.queueInfoLocked("identity_authority_ended", "session", s.id, "principal_id", s.principal.ID(), "client", s.client, "reason", reason.String())
 }
 
 func (c *memoryCore) resetPrincipalAdmissionsLocked(id string, peer enroll.Peer) {
@@ -377,7 +377,7 @@ func (c *memoryCore) resetPrincipalAdmissionsLocked(id string, peer enroll.Peer)
 	c.identityResets[id] = identityReset{peer: peer, version: c.identityResets[id].version + 1}
 }
 
-func (c *memoryCore) resetSlotLocked(s *sessionState, reason string, now time.Time) {
+func (c *memoryCore) resetSlotLocked(s *sessionState, reason terminalReason, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(s.principal.ID(), s.peer)
 	c.endSlotLocked(s, reason, now)
 }
@@ -400,7 +400,7 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 
 // revokePrincipalLocked ends every live session, grant, pending request, SSH
 // authority, own token, and add history for id under the same admission fence.
-func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason string, now time.Time) {
+func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason terminalReason, now time.Time) {
 	c.resetPrincipalAdmissionsLocked(id, peer)
 	if s := c.active[id]; s != nil {
 		c.endSlotLocked(s, reason, now)
@@ -420,7 +420,7 @@ func (c *memoryCore) resetAdmissionsLocked() {
 	}
 }
 
-func (c *memoryCore) retireAllLocked(reason string, now time.Time) {
+func (c *memoryCore) retireAllLocked(reason terminalReason, now time.Time) {
 	c.resetAdmissionsLocked()
 	for _, s := range c.active {
 		c.endSlotLocked(s, reason, now)
@@ -659,6 +659,6 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, identity Identity) error {
 	if err != nil {
 		return err
 	}
-	c.resetSlotLocked(s, "released_by_identity", now)
+	c.resetSlotLocked(s, reasonReleasedByIdentity, now)
 	return nil
 }

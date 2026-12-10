@@ -263,7 +263,7 @@ func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 				c.mu.Lock()
 				c.issuer = enroll.Issuer{}
 				if !c.closed {
-					c.retireAllLocked("enrollment_locked", c.now().UTC())
+					c.retireAllLocked(reasonEnrollmentLocked, c.now().UTC())
 				}
 				hasAudit := c.enqueuePendingAuditLocked()
 				c.mu.Unlock()

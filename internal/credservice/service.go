@@ -272,7 +272,7 @@ type pendingRequest struct {
 	expiresAt    time.Time
 	terminalAt   time.Time
 	state        RequestState
-	reason       string // terminal reason
+	reason       terminalReason // zero while pending and when approved
 	done         chan struct{}
 	expiryTimer  *time.Timer
 }
@@ -900,7 +900,7 @@ func (c *memoryCore) stop() {
 	}
 	c.closed = true
 	c.cancelBase()
-	c.retireAllLocked("gateway_shutdown", c.now().UTC())
+	c.retireAllLocked(reasonGatewayShutdown, c.now().UTC())
 }
 
 func (c *memoryCore) close() error {
@@ -1080,7 +1080,7 @@ func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	}
 }
 
-func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state RequestState, reason string, now time.Time) {
+func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state RequestState, reason terminalReason, now time.Time) {
 	if pr.expiryTimer != nil {
 		pr.expiryTimer.Stop()
 		pr.expiryTimer = nil
@@ -1117,7 +1117,7 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 
 func (c *memoryCore) expirePendingIfDueLocked(pr *pendingRequest, now time.Time) {
 	if pr.state == RequestPending && !now.Before(pr.expiresAt) {
-		c.markPendingTerminalLocked(pr, RequestExpired, "request_expired", now)
+		c.markPendingTerminalLocked(pr, RequestExpired, reasonRequestExpired, now)
 		c.queueInfoLocked("request_expired", "session", pr.sessionID, "request", pr.id)
 	}
 }
@@ -1192,7 +1192,7 @@ func (c *memoryCore) pendingPastGraceLocked(pr *pendingRequest, now time.Time) b
 func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if now.Before(s.minLeafStart) || now.Before(c.issuer.NotBefore) || !now.Before(s.deadline) || !s.peer.CurrentEnrollment() {
 		enrollmentEnded := !now.Before(c.identityDeadlineLocked(s.principal, now)) || !s.peer.CurrentEnrollment()
-		c.endSlotLocked(s, "identity_authority_expired", now)
+		c.endSlotLocked(s, reasonIdentityAuthorityExpired, now)
 		if enrollmentEnded {
 			c.clearIdentityHistoryLocked(s.principal.ID())
 		}
@@ -1224,7 +1224,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if len(s.grants) != 0 || len(s.pending) != 0 || now.Before(s.sshUntil) {
 		return true
 	}
-	c.endSlotLocked(s, "no_active_authority", now)
+	c.endSlotLocked(s, reasonNoActiveAuthority, now)
 	return false
 }
 
@@ -1345,7 +1345,7 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 	return nil
 }
 
-func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string, now time.Time) {
+func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason terminalReason, now time.Time) {
 	for _, pr := range s.pending {
 		c.markPendingTerminalLocked(pr, RequestExpired, reason, now)
 	}
@@ -1586,7 +1586,7 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	c.revokePrincipalLocked(s.principal.ID(), s.peer, "revoked_by_owner", c.now().UTC())
+	c.revokePrincipalLocked(s.principal.ID(), s.peer, reasonRevokedByOwner, c.now().UTC())
 	c.queueInfoLocked("session_revoked", "session", sessionID, "actor", actorUsername)
 	c.unlockAsync()
 	return nil
@@ -1617,7 +1617,7 @@ func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsern
 	if !ok {
 		return ErrGrantNotFound
 	}
-	c.revokePrincipalLocked(principalID, peer, "revoked_by_owner", c.now().UTC())
+	c.revokePrincipalLocked(principalID, peer, reasonRevokedByOwner, c.now().UTC())
 	c.queueInfoLocked("session_revoked", "principal_id", principalID, "actor", actorUsername)
 	return nil
 }
@@ -1645,7 +1645,7 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 			count++
 		}
 	}
-	c.retireAllLocked("revoked_by_owner", c.now().UTC())
+	c.retireAllLocked(reasonRevokedByOwner, c.now().UTC())
 	c.queueInfoLocked("all_revoked", "sessions_revoked", count, "actor", actorUsername)
 	return count, nil
 }

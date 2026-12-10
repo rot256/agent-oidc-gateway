@@ -1157,7 +1157,7 @@ func (c *memoryCore) clearPending(ctx context.Context, identity Identity) (clear
 		return res, nil
 	}
 	for _, pr := range s.pending {
-		c.markPendingTerminalLocked(pr, RequestCanceled, "cleared_by_identity", now)
+		c.markPendingTerminalLocked(pr, RequestCanceled, reasonClearedByIdentity, now)
 		c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "cleared_by_identity")
 		res.CanceledRequestIDs = append(res.CanceledRequestIDs, pr.id)
 	}
