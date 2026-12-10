@@ -16,8 +16,8 @@ with only one such target `GW_AWS_TARGET` is not needed either. If the
 template binds credentials to your source IP, the gateway keeps one public IP
 for you. When it has none, `gw aws` and `gw run` look up your public IP (as
 `--source-ip auto` does, or use `GW_AWS_SOURCE_IP`), send it and retry; when
-an AWS command fails with an AWS error (exit status 254 or 255) after your
-address changed, gw looks it up once and sends the new one for the next
+an AWS command fails with an AWS error (exit status 254 or 255, or 1 for a
+failed S3 transfer) after your address changed, gw looks it up once and sends the new one for the next
 command. None of this prints anything. Only an
 address the template does not allow, or a lookup that cannot be done, is
 reported.

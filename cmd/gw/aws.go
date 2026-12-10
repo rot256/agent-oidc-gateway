@@ -72,11 +72,13 @@ func superviseAWS(ctx context.Context, paths []string, status int, argv, environ
 	if sig != 0 {
 		dieBySignal(sig)
 	}
-	// The AWS CLI exits 254 when a service returned an error (v2) and 255
-	// for errors in general (v1); AWS refusing credentials bound to an
-	// address the agent no longer has is one. A cancelled gw (SIGINT,
+	// The AWS CLI exits 254 when a service returned an error (v2), 255 for
+	// errors in general (v1) and 1 when an S3 transfer (s3 cp, sync, mv, rm)
+	// failed; AWS refusing credentials bound to an address the agent no
+	// longer has is one of each. Usage errors (2, 252), configuration
+	// errors (253) and interrupts (130) are not. A cancelled gw (SIGINT,
 	// SIGTERM) does not start a lookup.
-	if (code == 254 || code == 255) && ctx.Err() == nil {
+	if (code == 1 || code == 254 || code == 255) && ctx.Err() == nil {
 		recheckCtx, cancel := context.WithTimeout(ctx, awsRecheckTimeout)
 		gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)
 		cancel()

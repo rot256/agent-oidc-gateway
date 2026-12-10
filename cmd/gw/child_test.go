@@ -68,8 +68,8 @@ func TestSuperviseChildChoosesAsExec(t *testing.T) {
 }
 
 // After supervised aws fails, gw looks up the public IP only when AWS
-// plausibly refused a request (the AWS CLI's 254 and 255) and gw itself was
-// not interrupted.
+// plausibly refused a request (the AWS CLI's 254 and 255, and 1 for a failed
+// S3 transfer) and gw itself was not interrupted.
 func TestSuperviseAWSRechecksOnlyAWSRefusals(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "aws")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit \"$1\"\n"), 0o700); err != nil {
@@ -91,12 +91,15 @@ func TestSuperviseAWSRechecksOnlyAWSRefusals(t *testing.T) {
 		lookup bool
 	}{
 		{t.Context(), "0", false},
-		{t.Context(), "1", false},
+		{t.Context(), "1", true},
 		{t.Context(), "2", false},
+		{t.Context(), "130", false},
+		{t.Context(), "252", false},
 		{t.Context(), "253", false},
 		{t.Context(), "254", true},
 		{t.Context(), "255", true},
 		{cancelled, "254", false},
+		{cancelled, "1", false},
 	} {
 		lookups = 0
 		code, started := superviseAWS(tc.ctx, []string{script}, 127, []string{"aws", tc.status}, os.Environ(), opts, "93.184.216.34")
