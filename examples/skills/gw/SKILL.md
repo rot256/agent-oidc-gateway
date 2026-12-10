@@ -53,7 +53,9 @@ Rules of thumb:
   the same link. Once it is decided, the next `gw add` starts a new request
   with a new link.
 - When a command fails for a missing grant it prints the exact
-  `run: gw add ...` to fix it. When policy refuses, ask the human.
+  `run: gw add ...` to fix it. When policy refuses, it says so and names an
+  allowed alternative with its `gw add` if there is one; otherwise ask the
+  human.
 - Never print, copy or commit the gateway state directory (`GW_DIR` or `.gw/`),
   bearer values or raw secret values.
 

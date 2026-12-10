@@ -37,4 +37,4 @@ gw ssh <box>+<account>@<ssh_host> sh -c 'cat > /tmp/config.yml' < config.yml
 - Other options (`-l`, `-F`, `-J`, `-t`, `-L`, other `-o`) or a missing command
   fail with exit 255 before anything is sent.
 - The remote command's exit status is `gw ssh`'s exit status.
-- A missing grant prints `gateway: access denied: missing ssh:<box>:<account>:exec <box>; run: gw add 'ssh:<box>:<account>:exec=<box>'` and exits 1.
+- A missing grant prints `gateway: access denied: missing ssh:<box>:<account>:exec <box>; run: gw add 'ssh:<box>:<account>:exec=<box>'` and exits 1. When no rule allows that pair it ends `gateway policy does not allow it: ask the human` instead.

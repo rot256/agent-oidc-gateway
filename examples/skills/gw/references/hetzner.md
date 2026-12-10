@@ -97,7 +97,14 @@ Quote targets with `[...]` in the shell.
 
 ## Refusals
 
-Other refusals are an HTTP status with a plain-text message.
+Policy refusals of a call are JSON in Hetzner's error shape, so `hcloud` prints
+the message. A call your grants do not cover at all is `grant_missing` and
+names the pair, for example
+`write operation requires hcloud:write grant; run: gw add 'hcloud:write=<project>'`
+(`hetzner:storage:read`, `hetzner:storage:write` or `hetzner:storage:dangerous` for Storage Box calls). Other policy refusals are
+`permission_denied` (or `invalid_input`, `upstream_unavailable`) with the
+message below. Refusals before a call reaches policy are an HTTP status with
+a plain-text message.
 
 | Status | Message | What to do |
 | --- | --- | --- |
@@ -109,7 +116,8 @@ Other refusals are an HTTP status with a plain-text message.
 | 403 | `access denied` | No live grant covers the call, or it ended. `gw add` the permission for the project. |
 | 403 | `route not allowed` | The gateway does not support this API route. |
 | 403 | `destination address is not public` | The configured endpoint resolves to a private address. Tell the human. |
-| 403 | `write operation requires hcloud:write grant`, `dangerous operation requires hcloud:dangerous grant matching write scope`, `DNS operation requires hcloud:dns grant` and other `... requires <permission>` messages | `gw add` the named permission for the same project and scope. |
+| 403 | `write operation requires hcloud:write grant`, `dangerous operation requires hcloud:dangerous grant matching write scope`, `grant does not permit read operations` (each ending `run: gw add ...`) | Run the printed `gw add`. |
+| 403 | `DNS operation requires hcloud:dns grant` and other `... requires <permission>` messages | `gw add` the named permission for the same project and scope. |
 | 403 | `... is outside grant scope`, `resource does not carry required grant label`, `... under a label-scoped grant`, `... cannot be proven inside grant scope` | The call reaches resources your scope does not cover. Use resources with your label, or request an unscoped grant. |
 | 403 | `action is not in the reviewed policy allowlist`, `operation is refused by gateway policy`, `route class is not permitted`, `body field "<field>" is not allowed for this route`, `unsupported ...` | The gateway does not allow this call or field. Ask the human. |
 | 400 | `... requires a JSON body`, `invalid JSON request body`, `request body is not allowed for this method`, `invalid DNS record name in body` | Fix the request. |

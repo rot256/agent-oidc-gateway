@@ -131,6 +131,13 @@ gateway. While routing is active, `git remote -v` shows `ssh://git@gw.invalid/`.
 Push refusals show per ref, for example
 `! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
 
+When policy would refuse that pair, the refusal says so and names your own
+branches instead (push there, or ask the human):
+
+```
+! [remote rejected] HEAD -> main (gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*'))
+```
+
 Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
 and file-path rules are GitHub's (rulesets), not the gateway's.
@@ -175,4 +182,6 @@ Every routed command also takes `-R`/`--repo OWNER/REPO` (not `repo view`) and
 `--match-head-commit` merges the head as it is right before the call.
 `gw gh` exits 3 for a host other than github.com, 4 when the workspace is not
 enrolled, 2 when canceled (interrupted, or stdin closed while it reads a body). A missing grant prints `gateway error (403 grant_missing)` with the
-`run: gw add ...` to fix it.
+`run: gw add ...` to fix it. A policy refusal prints
+`gateway error (403 permission_denied): request denied by gateway policy: <what to do>`,
+for example `#7 is a pull request, not an issue. Use gw gh pr comment 7 (needs github:pull-requests:write=OWNER/REPO).`

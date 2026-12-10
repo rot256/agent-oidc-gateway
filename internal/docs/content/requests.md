@@ -90,7 +90,12 @@ Submit at most 128 pairs per request. Each identity can hold up to 512 live
 grants and four submissions in progress (you can still request pairs you already
 hold at the live grant limit). Additions are atomic: if any pair is rejected,
 nothing is changed and the error identifies rejected pairs by zero-based index
-with usage and a suggestion. Accepted pairs report `held` (an existing single
+with usage and a suggestion. A pair gateway policy refuses (`permission_denied`)
+may carry an `alternative` pair that policy allows for the same purpose, such
+as `github:contents:write OWNER/REPO@agent/<name>/*` instead of another branch.
+A `grant_missing` error from any route names the exact missing pairs in `need`
+(`permission`, `target`, and `source_ip` for AWS); `gw` prints the `gw add`
+command for them. Accepted pairs report `held` (an existing single
 grant already satisfies all requested terms without refreshing it), `new`, or
 `extension` (adds a grant with the new terms alongside the older grant).
 

@@ -59,7 +59,10 @@ until expiry or loss of access.
 from `POST /gw/v1/bearers` and point tools at `/hcloud/<project>/v1` (Hetzner
 Cloud) and `/hetzner/<project>/v1` (Hetzner Storage Boxes) with
 `Authorization: Bearer <token>`. Request bodies buffered for policy inspection
-are capped at 64 MiB (returning HTTP 413 when exceeded). Upstream responses
+are capped at 64 MiB (returning HTTP 413 when exceeded). Policy refusals are
+JSON in Hetzner's error shape (`{"error":{"code":...,"message":...}}`); a call
+no grant covers is `grant_missing` with the pair in `need` and the `gw add`
+command in `message`. Upstream responses
 buffered in memory — pre-flight policy lookups (resource and collection
 fetches) and record-scoped DNS zone reads buffered for projection — are also
 capped at 64 MiB (returning HTTP 502 when exceeded), while all other upstream

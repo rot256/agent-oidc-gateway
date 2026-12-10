@@ -58,7 +58,9 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 - Leave `<NAME>_GW_URL` and `<NAME>_GW_CA_FILE` unset; `gw run` refuses to
   overwrite them.
 - Each raw grant used spends one redemption per launch, even if the program
-  then fails. A missing or exhausted grant aborts before anything is spent;
+  then fails. A missing or exhausted grant aborts before anything is spent
+  with `raw grant is missing or exhausted for "<VAR>"; run: gw add 'token:raw=<secret>'`
+  (add `--max-redemptions <n>` if policy needs a budget);
   `GW_ALLOW_MISSING=1` drops those variables and runs anyway.
 - Forwarded bearers need `GW_CA_FILE` (gateway CA PEM path, or `system`).
 - `gw run` also wires AWS and Hetzner credentials (see [AWS](aws.md),

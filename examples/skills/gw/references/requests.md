@@ -53,7 +53,9 @@ gw rm --all                   # release every grant (do this when done)
 - `gw wait` waits on the newest `gw add`: if it sent pairs for approval and
   they are still pending it blocks until decided, otherwise it reports at once.
 - A rejected `gw add` changes nothing. The error lists `pair[<index>] (<code>)`
-  with a suggestion and the expected usage.
+  with a suggestion and the expected usage. A pair policy refuses may add
+  `alternative: run: gw add ...`: an allowed pair for the same purpose (your
+  own `agent/<name>/*` branches instead of another branch).
 - Limits: 128 pairs per `gw add`, 512 live grants per identity.
 
 ## Terminal reasons
@@ -121,15 +123,28 @@ Wrapped tools (`gw git`, `gw gh`, `gw run ...`) otherwise exit with the tool's o
 ## Refusal codes
 
 Gateway errors print as `gateway error (<status> <code>): <text>`; rejected
-pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
-`run: gw add ...`: run it, pass the new link, `gw wait`, retry.
+pairs print as `pair[<index>] (<code>): <text>`, then `suggestion:`,
+`usage:` and, for a refused pair with an allowed alternative,
+`alternative: run: gw add ...`.
+
+A missing grant names the exact pair (the error's `need` field) and ends with
+`run: gw add ...`: run it, pass the new link, `gw wait`, retry. This holds for
+every area: GitHub, git push and fetch, SSH, signing, raw secrets, forwarded
+tokens, Cloudflare, AWS (`--source-ip` included) and Hetzner (where `hcloud`
+prints the message). When policy would refuse that pair, the message says
+`gateway policy does not allow it: ask the human` instead, and names an
+allowed alternative with its `gw add` command when one exists:
+
+```
+gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')
+```
 
 ### Rejected pairs (`gw add`, `gw rm`, raw references)
 
 | Code | What to do |
 | --- | --- |
 | `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps`. |
-| `permission_denied` | Policy does not allow this pair (or signing is not configured). Pick an allowed target or ask the human. |
+| `permission_denied` | Policy does not allow this pair (or signing is not configured). Use the printed `alternative` if there is one; otherwise ask the human. |
 | `invalid_repository` | GitHub repository not found. Use the exact `OWNER/REPO`. |
 | `upstream_unavailable` | Gateway could not verify the target with GitHub or Cloudflare. Retry. |
 | `conflicting_repo` | Same repository spelled two ways. Use one exact spelling. |
@@ -148,7 +163,7 @@ pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
 | Code | What to do |
 | --- | --- |
 | `grant_missing` | Run the printed `gw add` hint, then `gw wait`. |
-| `permission_denied` | Policy refuses this. Ask the human; do not retry. |
+| `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `gw gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `gw wait` was on was replaced or removed. Run `gw wait` again. |
 | `request_not_found` | Unknown request ID. Check `gw status`. |
 | `grant_not_found` | No live grant with that ID. Check `gw status`. |
