@@ -361,7 +361,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		resource, resolveErr := cf.ResolveGrantTarget(ctx, aud.pair)
 		c.mu.Lock()
 		if resolveErr != nil {
-			err = ErrAccessDenied
+			err = &cloudflareLookupError{err: resolveErr}
 		} else if c.cf != cf {
 			err = ErrConfigChanged
 		} else {
@@ -369,9 +369,12 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 	var out bearerOutput
+	var lookup *cloudflareLookupError
 	switch {
 	case errors.Is(err, ErrAccessDenied):
 		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
+	case errors.As(err, &lookup):
+		c.queueWarnLocked("bearer_issue_denied", "reason", lookup.reason(), "principal_id", identity.ID(), "client", identity.principal().Client())
 	case err == nil && retry == 0:
 		out = bearerOutput{ID: b.id, Token: b.token.Reveal(), ExpiresAt: b.expiresAt}
 		fields := []any{
@@ -396,6 +399,10 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	switch {
 	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(identity, aud, input.GrantID))
+	case errors.As(err, &lookup) && lookup.scope():
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "The Cloudflare scope does not fit this target: "+lookup.public()+". Check the scope and whether it takes a zone or account target.", nil)
+	case errors.As(err, &lookup):
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "The gateway could not look up the Cloudflare target: "+lookup.public()+". Try again later.", nil)
 	case err != nil:
 		return writeOperationError(w, err)
 	case retry > 0:
@@ -407,6 +414,33 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	status := jsonResponse(w, http.StatusOK, out)
 	_ = http.NewResponseController(w).Flush()
 	return status
+}
+
+// cloudflareLookupError reports that standing Cloudflare access could not be
+// used because the target could not be resolved: a scope that does not fit
+// it (cloudflare.ErrScope) or a failed Cloudflare API lookup. err is a
+// *cloudflare.Error, whose message is written by the gateway.
+type cloudflareLookupError struct{ err error }
+
+func (e *cloudflareLookupError) Error() string { return "cloudflare target lookup: " + e.public() }
+func (e *cloudflareLookupError) Unwrap() error { return e.err }
+
+// public returns the gateway-written message of the lookup failure.
+func (e *cloudflareLookupError) public() string {
+	var cfErr *cloudflare.Error
+	if errors.As(e.err, &cfErr) {
+		return cfErr.Error()
+	}
+	return "lookup failed"
+}
+
+func (e *cloudflareLookupError) scope() bool { return errors.Is(e.err, cloudflare.ErrScope) }
+
+func (e *cloudflareLookupError) reason() string {
+	if e.scope() {
+		return "cloudflare_scope"
+	}
+	return "cloudflare_lookup"
 }
 
 func (c *memoryCore) bearerGrantMissing(identity Identity, aud bearerAudience, grantID string) apiProblem {

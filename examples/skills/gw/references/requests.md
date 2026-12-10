@@ -195,7 +195,7 @@ command rather than guess one. Examples:
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
 | `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |
-| `invalid_target` | Unknown AWS template or malformed resource ARN. Check `aws_templates` in `gw caps`. |
+| `invalid_target` | Unknown AWS template or malformed resource ARN (check `aws_templates` in `gw caps`), or a Cloudflare zone or account target the scope does not fit (check the scope in `gw caps`). |
 | `bearer_limit` | 64 live bearers. Wait for some to expire. |
 | `bearer_not_found` | A bearer `gw` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
