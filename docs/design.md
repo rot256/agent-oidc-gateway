@@ -137,8 +137,10 @@ value such as `other`. For example, an unrecognized SSH request type is
 `other`, and a denied forwarding destination is not recorded. Git push logs
 include the update count, refusal codes, and report status from GitHub, but
 not the ref names or object IDs from the caller's command list. Git still
-receives per-ref refusal messages. HTTP proxy audit records use route
-templates where available and omit request paths and resource IDs.
+receives per-ref refusal messages. Ordinary HTTP proxy audit records use route
+templates where available and omit request paths and resource IDs. Hetzner's
+post-dispatch scope alert can include numeric resource IDs verified during
+preflight.
 
 ## Git transport and GitHub rulesets
 
