@@ -1,9 +1,11 @@
 package credservice
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
@@ -24,22 +26,8 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 		ctx = WithoutGrantActivity(ctx)
 	}
 	auth, err := c.Authorize(ctx, identity, logpolicy.Pair())
-	if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
-		// An enrolled identity without any grant has no authority slot yet.
-		if check := identity.checkCurrent(); check == nil {
-			err = ErrAccessDenied
-		} else {
-			err = check
-		}
-	}
-	if errors.Is(err, ErrAccessDenied) {
-		return writeControlProblem(w, http.StatusForbidden, apiProblem{
-			Code: errcode.GrantMissing, Message: "Reading the gateway log needs the gateway:logs grant.",
-			Need: []GrantNeed{{Permission: logpolicy.PermLogs}},
-		})
-	}
 	if err != nil {
-		return writeOperationError(w, err)
+		return writeLogsAuthError(w, identity, err)
 	}
 	if gwcompat.Check(ctx) != nil {
 		return gwcompat.Reject(w)
@@ -57,6 +45,19 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 		c.audit.drain()
 	}
 
+	// The grant or the enrollment may have ended while the read was logged.
+	// Send nothing unless both are still live, and stop sending as soon as
+	// the grant ends.
+	fence := &agentOperationFence{identity: identity, auths: []*AuthorizationResult{auth}}
+	if err := fence.check(); err != nil {
+		return writeLogsAuthError(w, identity, err)
+	}
+	live, cancel := auth.BindContext(r.Context())
+	defer cancel()
+	rc := http.NewResponseController(w)
+	stopWatch := context.AfterFunc(live, func() { _ = rc.SetWriteDeadline(time.Now()) })
+	defer stopWatch()
+
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Length", strconv.Itoa(size))
 	if window.Truncated {
@@ -64,9 +65,33 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	}
 	w.WriteHeader(http.StatusOK)
 	for _, line := range window.Lines {
+		if live.Err() != nil {
+			// The response stays shorter than its Content-Length, so the
+			// client sees a failed transfer, not a complete log.
+			break
+		}
 		if _, err := w.Write(line); err != nil {
 			break
 		}
 	}
 	return http.StatusOK
+}
+
+// writeLogsAuthError answers a logs read whose authority is missing or ended.
+func writeLogsAuthError(w http.ResponseWriter, identity Identity, err error) int {
+	if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
+		// An enrolled identity without any grant has no authority slot.
+		if check := identity.checkCurrent(); check == nil {
+			err = ErrAccessDenied
+		} else {
+			err = check
+		}
+	}
+	if errors.Is(err, ErrAccessDenied) {
+		return writeControlProblem(w, http.StatusForbidden, apiProblem{
+			Code: errcode.GrantMissing, Message: "Reading the gateway log needs the gateway:logs grant.",
+			Need: []GrantNeed{{Permission: logpolicy.PermLogs}},
+		})
+	}
+	return writeOperationError(w, err)
 }

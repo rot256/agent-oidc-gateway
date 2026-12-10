@@ -2,10 +2,13 @@ package credservice
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,14 +74,14 @@ func hasLogEntry(lines []map[string]any, msg, principal string) bool {
 	return false
 }
 
-func grantLogs(t *testing.T, m *Manager, peer *http.Request) {
+func grantLogs(t *testing.T, m *Manager, peer *http.Request) *ApproveRequestResult {
 	t.Helper()
 	sub := controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"gateway:logs"}]}`), http.StatusOK)
 	if sub.Status != RequestPending {
 		t.Fatalf("gateway:logs request = %+v, want pending approval", sub)
 	}
-	approveRequest(t, m, sub.RequestID)
+	return approveRequest(t, m, sub.RequestID)
 }
 
 func TestAgentLogsNeedsGrant(t *testing.T) {
@@ -256,4 +259,117 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.w.Write(p)
+}
+
+// logsDenied checks that a logs read was refused and disclosed no log line.
+func logsDenied(t *testing.T, rec *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if rec.Code == http.StatusOK || rec.Header().Get("Content-Type") == "application/x-ndjson" ||
+		bytes.Contains(rec.Body.Bytes(), []byte(`"msg":`)) {
+		t.Fatalf("logs %s = %d %v: %s, want a refusal without log lines", what, rec.Code, rec.Header(), rec.Body)
+	}
+}
+
+// revokeOnWrite revokes the reader's gateway:logs grant while the gateway
+// writes the gateway_logs_read line, after the read took its snapshot and
+// before it sends the response.
+type revokeOnWrite struct {
+	mu     sync.Mutex
+	revoke func() error
+	err    error
+	done   bool
+}
+
+func (w *revokeOnWrite) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.revoke != nil && !w.done && bytes.Contains(p, []byte(`"msg":"gateway_logs_read"`)) {
+		w.done = true
+		res := make(chan error, 1)
+		go func() { res <- w.revoke() }()
+		select {
+		case w.err = <-res:
+		case <-time.After(10 * time.Second):
+			w.err = errors.New("revocation blocked on the log write")
+		}
+	}
+	return len(p), nil
+}
+
+// A grant revoked after the read took its snapshot, while the read is being
+// logged, yields no log lines.
+func TestAgentLogsRevokedBeforeWriteSendsNothing(t *testing.T) {
+	out := &revokeOnWrite{}
+	log := auditlog.New(out, 0)
+	m, err := newTestManager(t, logsConfig(t), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	grantLogs(t, m, reader)
+	auth, err := m.Authorize(WithoutGrantActivity(t.Context()), admitTestPeer(t, m, reader), logpolicy.Pair())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.mu.Lock()
+	out.revoke = func() error {
+		return m.RevokeGrant(context.Background(), auth.SessionID, auth.GrantID, concApprover, nil)
+	}
+	out.mu.Unlock()
+
+	rec := control(m, t.Context(), reader, http.MethodGet, routeLogs, "")
+	out.mu.Lock()
+	done, revokeErr := out.done, out.err
+	out.mu.Unlock()
+	if !done || revokeErr != nil {
+		t.Fatalf("revocation during the read: ran=%v err=%v", done, revokeErr)
+	}
+	logsDenied(t, rec, "revoked during the read")
+}
+
+// revokingRecorder revokes the grant once the first log line is written.
+type revokingRecorder struct {
+	*httptest.ResponseRecorder
+	revoke  func() error
+	err     error
+	revoked bool
+}
+
+func (r *revokingRecorder) Write(p []byte) (int, error) {
+	n, err := r.ResponseRecorder.Write(p)
+	if !r.revoked {
+		r.revoked = true
+		r.err = r.revoke()
+	}
+	return n, err
+}
+
+// A grant revoked while the log is being sent stops the transfer short of
+// its Content-Length.
+func TestAgentLogsStopWhenGrantEndsMidStream(t *testing.T) {
+	m := newConcManager(t, logsConfig(t))
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	grantLogs(t, m, reader)
+	auth, err := m.Authorize(WithoutGrantActivity(t.Context()), admitTestPeer(t, m, reader), logpolicy.Pair())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, enrolled.Origin+routeLogs, nil)
+	req.TLS = reader.TLS
+	rec := &revokingRecorder{ResponseRecorder: httptest.NewRecorder(), revoke: func() error {
+		return m.RevokeGrant(context.Background(), auth.SessionID, auth.GrantID, concApprover, nil)
+	}}
+	m.AgentHandler().ServeHTTP(rec, req)
+	if !rec.revoked || rec.err != nil {
+		t.Fatalf("revocation mid-stream: ran=%v err=%v", rec.revoked, rec.err)
+	}
+	want, err := strconv.Atoi(rec.Header().Get("Content-Length"))
+	if err != nil || want == 0 {
+		t.Fatalf("Content-Length = %q", rec.Header().Get("Content-Length"))
+	}
+	if lines := bytes.Count(rec.Body.Bytes(), []byte("\n")); lines != 1 || rec.Body.Len() >= want {
+		t.Fatalf("sent %d lines, %d of %d bytes after the grant was revoked, want only the first line", lines, rec.Body.Len(), want)
+	}
 }
