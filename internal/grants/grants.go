@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -65,7 +66,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw:
+	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw, logpolicy.PermLogs:
 		return nil
 	}
 	if hetznerpolicy.IsPermission(scope) {
@@ -109,6 +110,10 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 
 	if permission == sshpolicy.PermSignCommit {
 		return sshpolicy.ParseSignCommitPair(permission, rawTarget)
+	}
+
+	if permission == logpolicy.PermLogs {
+		return logpolicy.ParsePair(permission, rawTarget)
 	}
 
 	if aws.IsPermission(permission) {

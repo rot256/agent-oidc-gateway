@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -175,6 +176,7 @@ const (
 	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
 	ACLMissingMaxRedemptions ACLReason = "missing_max_redemptions"
 	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
+	ACLAutoLogsDisallowed    ACLReason = "auto_logs_disallowed"
 	ACLEmptyPrincipals       ACLReason = "empty_principals"
 )
 
@@ -205,6 +207,8 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access.%s requires max_redemptions for automatic raw grants", e.Group)
 	case ACLAutoBuiltinDisallowed:
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
+	case ACLAutoLogsDisallowed:
+		return fmt.Sprintf("config: access.%s cannot be \"none\": %s always needs approval", e.Group, logpolicy.PermLogs)
 	case ACLEmptyPrincipals:
 		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
 	default:
@@ -446,6 +450,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
+	case perm == logpolicy.PermLogs:
+		if target != "" {
+			return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnexpectedTarget, Rule: raw, Permission: perm}
+		}
+		return CredentialRule{Raw: raw, Permission: perm}, nil
+
 	case strings.HasPrefix(perm, githubpolicy.PermissionPrefix):
 		ruleTarget, rr, err := githubpolicy.ParseRule(perm, target, opts)
 		if err != nil {
@@ -513,6 +523,9 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	case r.Permission == sshpolicy.PermSignCommit:
 		return pair.Permission == sshpolicy.PermSignCommit
 
+	case r.Permission == logpolicy.PermLogs:
+		return pair.Permission == logpolicy.PermLogs
+
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		return r.RepoRule.MatchesRepo(r.Permission, terms.agentName(), pair)
 
@@ -546,6 +559,7 @@ func (c *Config) validateACL() error {
 	compiled := make(map[string][]CredentialRule, len(c.CredentialGroups))
 	groupHasBuiltin := make(map[string]bool, len(c.CredentialGroups))
 	groupHasRaw := make(map[string]bool, len(c.CredentialGroups))
+	groupHasLogs := make(map[string]bool, len(c.CredentialGroups))
 	for name, rawRules := range c.CredentialGroups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
@@ -568,6 +582,9 @@ func (c *Config) validateACL() error {
 			}
 			if rule.Permission == secretpolicy.PermTokenRaw {
 				groupHasRaw[name] = true
+			}
+			if rule.Permission == logpolicy.PermLogs {
+				groupHasLogs[name] = true
 			}
 			rules = append(rules, rule)
 		}
@@ -593,6 +610,9 @@ func (c *Config) validateACL() error {
 			}
 			if isBuiltin || groupHasBuiltin[groupName] {
 				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
+			}
+			if groupHasLogs[groupName] {
+				return &ACLError{Reason: ACLAutoLogsDisallowed, Group: groupName}
 			}
 			continue
 		}

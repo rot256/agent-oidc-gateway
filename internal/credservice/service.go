@@ -20,6 +20,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
@@ -1358,6 +1359,7 @@ func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []gra
 	perms := slices.Concat(
 		githubpolicy.PermissionCapabilities(),
 		sshpolicy.SigningPermissionCapabilities(),
+		logpolicy.PermissionCapabilities(),
 		secretpolicy.PermissionCapabilities(),
 		sshpolicy.BoxPermissionCapabilities(),
 		hetznerpolicy.PermissionCapabilities(),

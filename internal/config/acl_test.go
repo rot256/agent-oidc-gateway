@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -997,5 +998,34 @@ func TestACLTypedErrors(t *testing.T) {
 	var aclErr *ACLError
 	if !errors.As(err, &aclErr) || !errors.Is(err, ErrInvalidACL) || aclErr.Reason != ACLEmptyGroup {
 		t.Fatalf("validateACL(empty group) = %v, want *ACLError(empty_group)", err)
+	}
+}
+
+// gateway:logs takes no target, needs an approver and is never approval-free
+// (rule 21): "access: none" on a group holding it is refused.
+func TestGatewayLogsRule(t *testing.T) {
+	rule, err := ParseCredentialRule(logpolicy.PermLogs)
+	if err != nil || rule.Permission != logpolicy.PermLogs || !rule.MatchesPair(logpolicy.Pair()) {
+		t.Fatalf("ParseCredentialRule(gateway:logs) = %+v, %v", rule, err)
+	}
+	var crErr *CredentialRuleError
+	if _, err := ParseCredentialRule(logpolicy.PermLogs + " x"); !errors.As(err, &crErr) || crErr.Reason != CredentialRuleUnexpectedTarget {
+		t.Fatalf("gateway:logs with a target = %v, want unexpected_target", err)
+	}
+
+	cfg := &Config{
+		CredentialGroups: map[string][]string{"logs": {logpolicy.PermLogs}},
+		Access:           map[string]*AccessEntry{"logs": {Principals: []string{"user:alice"}}},
+	}
+	if err := cfg.validateACL(); err != nil {
+		t.Fatalf("gateway:logs with an approver: %v", err)
+	}
+	if cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.CanApprovePair("alice", nil, logpolicy.Pair()) {
+		t.Fatal("gateway:logs is not a manual approval for alice")
+	}
+	cfg.Access["logs"] = &AccessEntry{None: true}
+	var aclErr *ACLError
+	if err := cfg.validateACL(); !errors.As(err, &aclErr) || aclErr.Reason != ACLAutoLogsDisallowed {
+		t.Fatalf("access: none for gateway:logs = %v, want %s", err, ACLAutoLogsDisallowed)
 	}
 }

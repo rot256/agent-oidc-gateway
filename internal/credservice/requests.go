@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -213,6 +214,8 @@ func pairUsage(permission string) string {
 		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (empty target)"
+	case permission == logpolicy.PermLogs:
+		return "gateway:logs (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):
 		return "ssh:BOX:ACCOUNT[:exec] [BOX]"
 	case permission == secretpolicy.PermTokenRaw:

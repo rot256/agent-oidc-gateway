@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
@@ -584,6 +585,12 @@ func TestSkillSSHOptions(t *testing.T) {
 	}
 }
 
+// skillExcludedPermissions are catalog permissions the agent skill leaves out
+// on purpose, with the reason. `gw docs` documents them instead.
+var skillExcludedPermissions = map[string]string{
+	logpolicy.PermLogs: "reading the gateway log is irrelevant for almost all agents; gw docs logs covers it",
+}
+
 var skillPermission = regexp.MustCompile(`(?:^|[^A-Za-z0-9:/_.-])((?:github|sign|token|ssh|hcloud|hetzner|aws|cloudflare):[A-Za-z0-9<>_:.-]*[A-Za-z0-9>])`)
 
 var placeholder = regexp.MustCompile(`<([a-z-]+)>`)
@@ -600,8 +607,21 @@ func TestSkillPermissions(t *testing.T) {
 	}
 	code := strings.Join(units, "\n")
 	for perm := range known {
+		if _, excluded := skillExcludedPermissions[perm]; excluded {
+			continue
+		}
 		if !strings.Contains(code, perm) {
 			t.Errorf("skill never shows permission %s", perm)
+		}
+	}
+	for perm := range skillExcludedPermissions {
+		if !known[perm] {
+			t.Errorf("excluded permission %s is not in the catalog", perm)
+		}
+		for _, p := range pages {
+			if strings.Contains(p.text, perm) {
+				t.Errorf("%s names %s, which the skill leaves out", p.name, perm)
+			}
 		}
 	}
 	for _, u := range units {

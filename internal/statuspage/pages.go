@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -385,6 +386,7 @@ var permissionActions = map[string]string{
 	secretpolicy.PermTokenUse:          "API Secret",
 	secretpolicy.PermTokenRaw:          "Raw Secret",
 	"sign:commit":                      "Sign Commits",
+	logpolicy.PermLogs:                 "Read Gateway Logs",
 }
 
 func permissionAction(permission string) string {
@@ -416,7 +418,7 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 		Scoped:    scope != nil,
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit) ||
+		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit && pair.Permission != logpolicy.PermLogs) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}

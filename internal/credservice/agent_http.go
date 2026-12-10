@@ -99,6 +99,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			return
 		case path == routeCapabilities:
 			route = routeCapabilities
+		case path == routeLogs:
+			route = routeLogs
 		case path == routeRequests:
 			route = routeRequests
 			switch r.Method {
@@ -250,6 +252,8 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return c.serveDeleteBearer(w, r, identity)
 	case routeAWSCredentials:
 		return c.serveAWSCredentials(w, r, identity)
+	case routeLogs:
+		return c.serveLogs(w, r, identity)
 	case routeCapabilities:
 		res, err := c.Capabilities(r.Context(), identity)
 		if err != nil {

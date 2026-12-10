@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -182,6 +183,9 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 	if cfg.CanApprovePair("alice", nil, otherZone) {
 		t.Errorf("expected cloudflare:dns-edit example.org to be outside every rule")
+	}
+	if cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.CanApprovePair("alice", nil, logpolicy.Pair()) {
+		t.Errorf("expected gateway:logs to need approval by user:alice")
 	}
 }
 

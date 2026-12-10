@@ -15,6 +15,10 @@ const (
 	// enrollment deadline on gateway control responses so gw can warn near expiry
 	// without an extra capabilities round trip or a cached copy on disk.
 	EnrollmentExpiresHeader = "X-Gw-Enrollment-Expires"
+
+	// LogsTruncatedHeader is "true" on a GET /gw/v1/logs response whose
+	// 24-hour window lost its oldest lines to the gateway's size limit.
+	LogsTruncatedHeader = "X-Gw-Logs-Truncated"
 )
 
 // EnrollRequest is the JSON body for POST /gw/v1/enroll.

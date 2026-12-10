@@ -175,6 +175,9 @@ credential_groups:
   # Cloudflare Workers deploys on the account ("account" must be written out; "*" covers zones only).
   cf-workers:
     - "cloudflare:workers account"
+  # Reading the gateway's log of the last 24 hours (all agents and repositories) with gw logs.
+  logs:
+    - "gateway:logs"
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
 access:
@@ -207,6 +210,8 @@ access:
   cf-dns: ["user:alice", "idp:gateway-ops"]
   # Approvers for Cloudflare Workers deploys on one account.
   cf-workers: ["user:alice", "user:bob"]
+  # Approvers for reading the gateway log (gateway:logs cannot be "none").
+  logs: ["user:alice"]
 
 # Default grant lifetime.
 lifetimes:

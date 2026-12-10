@@ -16,6 +16,7 @@ var UILogFields = map[string][]string{
 	"config_reload_failed":        {},
 	"config_reloaded":             {},
 	"gateway_locked":              {},
+	"gateway_logs_read":           {"principal_id", "grant"},
 	"gateway_unlocked":            {},
 	"grant_approved":              {"session", "grant"},
 	"grant_auto_approved":         {"session", "grant"},

@@ -1,0 +1,72 @@
+package credservice
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+)
+
+const routeLogs = "/gw/v1/logs"
+
+// serveLogs answers GET /gw/v1/logs: the gateway's log lines of the last 24
+// hours, for all agents, to an identity holding gateway:logs. There is no
+// standing access to it, not even to an agent's own entries. The lines are
+// exactly what the gateway wrote to its output stream; they are safe to show
+// because the gateway logs no secrets, so nothing is filtered here.
+func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity Identity) int {
+	ctx := r.Context()
+	if gwcompat.Check(ctx) != nil {
+		ctx = WithoutGrantActivity(ctx)
+	}
+	auth, err := c.Authorize(ctx, identity, logpolicy.Pair())
+	if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
+		// An enrolled identity without any grant has no authority slot yet.
+		if check := identity.checkCurrent(); check == nil {
+			err = ErrAccessDenied
+		} else {
+			err = check
+		}
+	}
+	if errors.Is(err, ErrAccessDenied) {
+		return writeControlProblem(w, http.StatusForbidden, apiProblem{
+			Code: errcode.GrantMissing, Message: "Reading the gateway log needs the gateway:logs grant.",
+			Need: []GrantNeed{{Permission: logpolicy.PermLogs}},
+		})
+	}
+	if err != nil {
+		return writeOperationError(w, err)
+	}
+	if gwcompat.Check(ctx) != nil {
+		return gwcompat.Reject(w)
+	}
+
+	window := c.log.Window()
+	size := 0
+	for _, line := range window.Lines {
+		size += len(line)
+	}
+	if c.audit.enqueue(deferredAudit{level: auditInfo, event: "gateway_logs_read", args: []any{
+		"principal_id", identity.ID(), "client", auth.Client, "grant", auth.GrantID,
+		"lines", len(window.Lines), "bytes", size, "truncated", window.Truncated,
+	}}) {
+		c.audit.drain()
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Length", strconv.Itoa(size))
+	if window.Truncated {
+		w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
+	}
+	w.WriteHeader(http.StatusOK)
+	for _, line := range window.Lines {
+		if _, err := w.Write(line); err != nil {
+			break
+		}
+	}
+	return http.StatusOK
+}
