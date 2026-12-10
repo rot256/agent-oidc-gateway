@@ -5,7 +5,7 @@
 Ask for everything up front, pass the link once, wait:
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' sign:commit
+gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
 # status: pending, approval_url: https://...  (exit 10)
 # Give the approval_url to the human, then:
 gw wait                                   # exit 0 approved, 11 declined, 12 expired
@@ -15,16 +15,16 @@ Add a forgotten permission while the request is still pending (same link; an
 open approval page must be refreshed before approving):
 
 ```sh
-gw add github:actions:write=OWNER/REPO
+gw add github:actions:write=OWNER/REPO   # needs approval
 gw wait
 ```
 
 Short-lived or non-refreshing grants, raw-secret budgets, AWS source IP:
 
 ```sh
-gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false
-gw add token:raw=deploy-key --max-redemptions 1
-gw add aws:assume=readonly --source-ip 203.0.113.10
+gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false   # no approval
+gw add token:raw=<secret> --max-redemptions 1                           # refused
+gw add aws:assume=<template> --source-ip <ip>                           # needs approval
 ```
 
 Inspect, cancel, release:

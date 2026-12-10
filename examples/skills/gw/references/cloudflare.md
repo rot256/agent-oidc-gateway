@@ -9,7 +9,7 @@ API.
 
 ```sh
 gw caps                                   # cloudflare: ... then one line per scope
-gw add cloudflare:dns-edit=example.com    # scope names come from gw caps
+gw add cloudflare:dns-edit=example.com    # needs approval
 gw wait
 CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   'curl -H "Authorization: Bearer $CF_API_TOKEN" "$CF_API_TOKEN_GW_URL/zones"'
@@ -18,7 +18,7 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 Account-level scope (for example Workers):
 
 ```sh
-gw add cloudflare:workers=account
+gw add cloudflare:workers=account         # needs approval
 gw wait
 CF_API_TOKEN=gwref:cloudflare/workers@account gw run ./deploy-worker.sh
 ```

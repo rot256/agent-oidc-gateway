@@ -8,7 +8,7 @@ and CI. Both work only for github.com.
 Start a feature on your own branches (no approval under the usual policy):
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*'
+gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*'   # no approval
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/feat/login
 gw git commit -am "feat: add login"
@@ -19,7 +19,7 @@ Open a pull request for it (`pull-requests:write` needs approval under the
 usual policy):
 
 ```sh
-gw add github:pull-requests:write=OWNER/REPO
+gw add github:pull-requests:write=OWNER/REPO   # needs approval
 gw wait                       # pass the approval_url to the human first
 gw gh pr create -R OWNER/REPO --title "feat: add login" --body "Adds login."
 ```
@@ -28,7 +28,7 @@ Start a feature on a shared branch pattern (needs approval):
 
 ```sh
 gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' \
-  github:pull-requests:write=OWNER/REPO
+  github:pull-requests:write=OWNER/REPO   # needs approval
 gw wait                       # pass the approval_url to the human first
 gw git checkout -b feat/login
 gw git push -u origin HEAD
@@ -40,7 +40,7 @@ Run `gw wait` only when it printed an `approval_url`.
 Read-only work (auto-approved under the usual policy):
 
 ```sh
-gw add github:read=OWNER/REPO
+gw add github:read=OWNER/REPO   # no approval
 gw git clone https://github.com/OWNER/REPO.git
 gw gh pr list -R OWNER/REPO --state open
 gw gh pr view 42 -R OWNER/REPO --comments
@@ -52,7 +52,7 @@ Review, comment on and merge a PR (merge needs `contents:write` on the base
 branch, so approval):
 
 ```sh
-gw add github:pull-requests:write=OWNER/REPO 'github:contents:write=OWNER/REPO@main'
+gw add github:pull-requests:write=OWNER/REPO 'github:contents:write=OWNER/REPO@main'   # needs approval
 gw wait
 gw gh pr review 42 -R OWNER/REPO --approve --body "Looks good."
 gw gh pr comment 42 -R OWNER/REPO --body "Rebased on main."
@@ -66,7 +66,7 @@ gw gh pr checks 42 -R OWNER/REPO          # exit 0 pass, 8 pending, 1 failed
 gw gh run list -R OWNER/REPO --branch agent/<name>/feat/login --limit 5
 gw gh run view <run_id> -R OWNER/REPO --log-failed
 gw gh run watch <run_id> -R OWNER/REPO --exit-status
-gw add github:actions:write=OWNER/REPO
+gw add github:actions:write=OWNER/REPO   # needs approval
 gw wait
 gw gh run rerun <run_id> -R OWNER/REPO --failed
 ```
@@ -74,7 +74,7 @@ gw gh run rerun <run_id> -R OWNER/REPO --failed
 Issues (`issues:write` needs approval):
 
 ```sh
-gw add github:issues:write=OWNER/REPO
+gw add github:issues:write=OWNER/REPO    # needs approval
 gw wait
 gw gh issue create -R OWNER/REPO --title "Crash on empty input" --body "Steps: ..."
 gw gh issue comment 7 -R OWNER/REPO --body "Fixed in #42."
@@ -87,10 +87,10 @@ so there `gw add` refuses these pairs with `permission_denied`; where the
 operator added one, they need approval:
 
 ```sh
-gw add 'github:contents:write=OWNER/REPO@agent/<name>/* delete'
+gw add 'github:contents:write=OWNER/REPO@agent/<name>/* delete'   # refused
 gw wait
 gw git push origin --delete agent/<name>/feat/login
-gw add 'github:contents:write=OWNER/REPO@tag:v*'
+gw add 'github:contents:write=OWNER/REPO@tag:v*'                  # refused
 gw wait
 gw git tag v1.2.0 && gw git push origin v1.2.0
 ```

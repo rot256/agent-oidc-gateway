@@ -9,7 +9,7 @@ Sign every commit in a clone (needs approval for `sign:commit` under the usual
 policy):
 
 ```sh
-gw add sign:commit
+gw add sign:commit   # needs approval
 gw wait
 gw caps | grep -E '^(commit_identity|git_signing_config):'
 cd REPO
@@ -31,7 +31,7 @@ gw git commit -S -m "fix: handle empty input"
 You committed before the grant arrived; sign the last commit afterwards:
 
 ```sh
-gw add sign:commit
+gw add sign:commit   # needs approval
 gw wait
 gw git commit --amend --no-edit -S
 ```

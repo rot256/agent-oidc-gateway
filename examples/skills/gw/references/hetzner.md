@@ -7,25 +7,27 @@
 
 ```sh
 gw caps                                   # hetzner_projects: <project> ...
-gw add hcloud:read=<project>
+gw add hcloud:read=<project>              # staging: no approval; prod: needs approval
 gw wait                                   # only if gw add printed approval_url
 gw hcloud server list
 ```
 
-Whether read needs approval depends on the project: check `approval_free` in
+Whether read needs approval depends on the project: under the usual policy
+`staging` is approval-free and `prod` needs approval; check `approval_free` in
 `gw caps`. Storage Box and DNS permissions are granted only where a config rule
 allows them; otherwise `gw add` refuses them with `permission_denied`.
 
 ```sh
-gw add hetzner:storage:read=<project>
+gw add hetzner:storage:read=<project>     # refused
 gw wait                                   # only if gw add printed approval_url
 gw hcloud storage-box list
 ```
 
-Write access (needs approval under the usual policy):
+Write access. The usual policy allows `hcloud:write` only on `prod`, with
+approval; `staging` is read-only there, so `gw add` refuses it:
 
 ```sh
-gw add hcloud:write=<project>
+gw add hcloud:write=<project>             # prod: needs approval; staging: refused
 gw wait
 gw hcloud server create --name dev-1 --type <type> --image <image>
 ```
@@ -34,7 +36,7 @@ Limit write to resources with a label. The label key must be listed in the
 project's `scope_label_keys` in `gw caps`; otherwise the pair is refused:
 
 ```sh
-gw add 'hcloud:write=<project>[env=dev]'
+gw add 'hcloud:write=<project>[env=dev]'  # refused
 gw wait
 gw hcloud server create --name dev-1 --type <type> --image <image> --label env=dev
 ```
@@ -42,8 +44,8 @@ gw hcloud server create --name dev-1 --type <type> --image <image> --label env=d
 DNS for one zone or one record:
 
 ```sh
-gw add hcloud:dns=<project>/example.com
-gw add hcloud:dns=<project>/example.com/www
+gw add hcloud:dns=<project>/example.com       # refused
+gw add hcloud:dns=<project>/example.com/www   # refused
 ```
 
 Terraform (leave the provider's `token`, `endpoint`, `endpoint_hetzner` unset):

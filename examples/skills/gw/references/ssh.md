@@ -7,7 +7,7 @@ no interactive shell, PTY, SFTP or port forwarding.
 
 ```sh
 gw caps                               # boxes: <box> accounts=... and ssh_host
-gw add ssh:<box>:<account>:exec       # needs approval under the usual policy
+gw add ssh:<box>:<account>:exec       # needs approval
 gw wait
 gw ssh <box>+<account>@<ssh_host> uptime
 gw ssh <box>+<account>@<ssh_host> sh -c 'df -h && free -m'

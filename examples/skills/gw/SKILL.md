@@ -14,7 +14,7 @@ You hold no credentials. The gateway holds them and gives you grants. The loop:
 
 ```sh
 gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \
-  github:pull-requests:write=OWNER/REPO sign:commit
+  github:pull-requests:write=OWNER/REPO sign:commit   # needs approval
 gw wait                      # PR write and sign:commit need approval (exit 10)
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/fix-typo
@@ -28,6 +28,10 @@ gw rm --all
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
 prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws` or `hcloud` are links
 to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
+
+Each `gw add` in these pages ends with what the usual policy does with it:
+`# no approval`, `# needs approval` or `# refused`. Your gateway's policy may
+differ; `gw caps` lists its `approval_free` rules.
 
 Rules of thumb:
 

@@ -8,11 +8,12 @@ the program starts; nothing is written to disk.
 
 Raw secret value in a program's environment (`token:raw`, only for secrets
 `gw caps` marks `raw=true`; needs approval unless the operator made the secret
-approval-free with a redemption budget):
+approval-free with a redemption budget). The usual policy configures no raw
+secrets, so there `gw add` refuses it:
 
 ```sh
 gw caps                                     # secrets: <secret> raw=true ...
-gw add token:raw=<secret> --max-redemptions 1
+gw add token:raw=<secret> --max-redemptions 1   # refused
 gw wait
 API_KEY=gwref:raw/<secret> gw run ./deploy.sh
 ```
@@ -21,7 +22,7 @@ Use a configured API token without ever seeing it (`token:use`, forwarded by
 the gateway):
 
 ```sh
-gw add token:use=<secret>@https://api.example.com
+gw add token:use=<secret>@https://api.example.com   # needs approval
 gw wait
 # Send the bearer in the header configured for the secret (here Authorization).
 EXAMPLE_TOKEN=gwref:token/<secret>@https://api.example.com gw run sh -c \
