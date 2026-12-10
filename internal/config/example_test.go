@@ -468,8 +468,8 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		// run a command on a box, AWS, API through the proxy
 		{"ssh:box1:agent", "box1", false, true},
 		{"ssh:box1:agent:exec", "box1", false, true},
-		{"aws:assume", "example-role", false, true},
-		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", false, true},
+		{"aws:assume", "example-role", true, true},
+		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", true, true},
 		{"token:use", "example-api@https://api.example.com", false, true},
 		// deletions and tags are not approvable under the default example policy
 		{"github:contents:write", "acme/widgets@agent/" + ownName + "/fix-typo delete", false, false},

@@ -152,7 +152,7 @@ Repo names fold case (`acme/widgets`), while branch and tag patterns are case-se
 
 **AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`:
 
-- Configure `source_ips` as an operator ceiling for approval-free (`access: none`) grants, require human approval, or set `source_ip_from_agent: false`. AWS is never standing access: `gw add` grants approval-free AWS pairs at once.
+- Configure `source_ips` to bound the addresses agents may report, require human approval, or set `source_ip_from_agent: false`. An approval-free (`access: none`) AWS rule is standing access: the gateway binds credentials to the public IP gw reports for the agent (kept per identity until it changes or the identity ends). Set `aws.source_ip: peer` to bind them to the address of the agent's gateway connection instead, when that is the address AWS sees.
 - Agents running `gw add` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
 - Templates whose `session_policy` exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template; shorten the policy. A worst-case grant policy that exceeds the limit only because of the source-IP deny statements can also be fixed by setting `source_ip_from_agent: false`.
 

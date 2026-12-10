@@ -67,7 +67,7 @@ from every child process it starts.
 | `GW_SSH_HOST` | host of `GW_ORIGIN` | Gateway SSH hostname, when it differs from the origin host. |
 | `GW_KNOWN_HOSTS_FILE` | `known_hosts_path` advertised by the gateway | Absolute path to the pinned gateway `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |
 | `GW_AWS_TARGET` | — | Select an AWS template or `template@arn` when several grants match. |
-| `GW_AWS_SOURCE_IP` | — | Source IP bound to the AWS grant (requires `GW_AWS_TARGET`). |
+| `GW_AWS_SOURCE_IP` | — | Source IP of the AWS grant to use; for standing AWS access, the public IP to report instead of looking it up. |
 | `GW_HCLOUD_PROJECT` | — | Select a Hetzner project when several are available. |
 | `GW_ALLOW_MISSING` | unset | `1`: `gw run` omits variables whose raw grants or stored secrets are unavailable. |
 | `GW_WRAP_DEPTH` | internal, managed by `gw` | Internal wrapper nesting counter (max 16). Do not set it yourself; omitted from `gw --help`. |

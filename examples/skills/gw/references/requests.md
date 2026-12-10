@@ -24,7 +24,7 @@ Short-lived or non-refreshing grants, raw-secret budgets, AWS source IP:
 ```sh
 gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false   # no approval
 gw add token:raw=<secret> --max-redemptions 1                           # refused (invalid_pairs)
-gw add aws:assume=<template> --source-ip <ip>                           # needs approval
+gw add aws:assume=<template> --source-ip <ip>                           # standing
 ```
 
 Inspect, cancel, release:
@@ -170,7 +170,7 @@ command rather than guess one. Examples:
 | `no_batch_approver` | No single approver can approve every pair. Split the request or `gw clear` first. |
 | `invalid_lifetime` | Use `default`, `never` or a positive duration up to `365d`. |
 | `invalid_max_redemptions` | Only `token:raw` takes it; 1 to 2147483647. |
-| `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). |
+| `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). `gw aws` and `gw run` answer it themselves for standing access. |
 | `invalid_source_ip` | Source IP not allowed for this template, or given for a non-AWS pair. |
 | `unresolved_destination` | `token:use` origin matches several secrets. Use `NAME@https://HOST`. |
 | `invalid_raw_selector` | Malformed `gwref:raw/...` or `gwref:own/...` value in `gw run`. |

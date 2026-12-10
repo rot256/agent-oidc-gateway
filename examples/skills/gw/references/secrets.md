@@ -7,20 +7,15 @@ the program starts; nothing is written to disk.
 ## Examples
 
 Raw secret value in a program's environment (`token:raw`, only for secrets
-`gw caps` marks `raw=true`; needs approval unless the operator made the secret
-approval-free with a redemption budget). The usual policy configures no raw
-secrets, so there `gw add` refuses it:
+`gw caps` marks `raw=true`). With standing access (`token:raw` under
+`standing` in `gw caps`) just use the reference; a budget the operator set
+makes `gw add` grant it at once; otherwise it needs approval:
 
 ```sh
-gw caps                                     # secrets: <secret> raw=true ...
+gw caps                                     # secrets: <raw-secret> raw=true ...
+gw add token:raw=<raw-secret>               # standing
+API_KEY=gwref:raw/<raw-secret> gw run ./deploy.sh
 gw add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
-```
-
-Where the secret is raw and the pair is granted (`gw wait` if `gw add` printed
-an `approval_url`):
-
-```sh
-API_KEY=gwref:raw/<secret> gw run ./deploy.sh
 ```
 
 Use a configured API token without ever seeing it (`token:use`, forwarded by

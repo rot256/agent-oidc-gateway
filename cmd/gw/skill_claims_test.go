@@ -74,6 +74,7 @@ var skillPlaceholders = strings.NewReplacer(
 	"<template>", "example-role",
 	"<box>", "box1",
 	"<account>", "agent",
+	"<raw-secret>", "deploy-key",
 	"<secret>", "example-api",
 	"<ip>", skillAgentPublicIP,
 )

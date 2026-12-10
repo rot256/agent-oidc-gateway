@@ -120,6 +120,8 @@ age_identity: |
 credential_groups:
   aws-read:
     - "aws:assume example-role"
+  raw-deploy:
+    - "token:raw deploy-key"
   # Blanket repo-wide read access across contents, pull requests, issues, and actions.
   # SSH fetch relays directly to GitHub.
   github-read-all:
@@ -181,15 +183,19 @@ credential_groups:
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
 access:
-  aws-read: ["user:alice"]
+  # Standing AWS access. The credentials are bound to the agent's public IP,
+  # which gw reports when the gateway asks for it.
+  aws-read: none
+  # Standing access to the deploy key's raw value (no max_redemptions).
+  raw-deploy: none
   # Built-in permission to view active sessions (/) and the audit log (/log).
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
   # Built-in permission to revoke any session or grant and to revoke all sessions.
   "gateway:revoke": ["user:alice"]
   # "none": standing access, checked when the agent uses it. No request or
   # grant is involved; the audit log names the group and rule on first use.
-  # Pairs that need request terms (raw redemption limits, AWS source IPs,
-  # lifetimes) are granted at once by gw add instead.
+  # Pairs that need terms only a request can supply (a raw budget set with
+  # max_redemptions, a lifetime) are granted at once by gw add instead.
   github-read-all: none
   # Standing access to each agent's own agent/<name>/* branches.
   github-own-push: none
@@ -317,11 +323,12 @@ secrets:
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "x-api-key: {}"
-  # Optional raw secret (delivered via token:raw <name>; requires raw: true,
-  # and automatic approval via access: none requires a positive max_redemptions).
-  # signing-token:
-  #   raw: true
-  #   value: REPLACE_ME_RAW_SECRET
+  # Raw secret, delivered via token:raw <name> (requires raw: true). An
+  # approval-free rule without max_redemptions is standing access; with
+  # max_redemptions, gw add grants that budget at once.
+  deploy-key:
+    raw: true
+    value: REPLACE_ME_RAW_SECRET
 
 # Hetzner project credentials and policy.
 hetzner:

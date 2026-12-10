@@ -8,9 +8,9 @@ checked against the gateway's policy each time you use it, and the audit log
 records the rule that allowed it. It is not a grant, so it never appears in
 `live_grants` and `gw rm` does not remove it. It ends at once when the operator
 changes the rule, revokes your identity, or your identity expires. Pairs that
-need terms fixed when they are requested (a raw secret's redemption limit, an
-AWS source IP, a lifetime) are not standing access: a pair matching an
-`instant` rule is granted at once by `gw add`.
+need terms only a request can supply (a raw secret budget the operator set, a
+label the rule leaves open, a lifetime) are not standing access: a pair
+matching an `instant` rule is granted at once by `gw add`.
 
 ```sh
 gw caps

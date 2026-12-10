@@ -1,25 +1,34 @@
 # AWS
 
-`aws:assume` grants a configured role template. `gw aws` runs the native AWS
+`aws:assume` gives a configured role template. `gw aws` runs the native AWS
 CLI with gateway credentials; `gw run` gives the same credentials to SDKs and
 tools such as Terraform.
 
 ## Examples
 
+With standing access (an `aws:assume` rule under `standing` in `gw caps`),
+just run the command:
+
 ```sh
-gw caps                                   # aws_templates: <template> source_ip_from_agent=...
-gw add aws:assume=<template>              # needs approval
-gw wait
+gw caps                                   # standing: aws:assume <template>
 gw aws sts get-caller-identity --region us-east-1
-gw aws s3 ls s3://example-bucket/
+GW_AWS_TARGET=<template> gw aws s3 ls s3://example-bucket/   # when several templates are standing
 ```
 
-Narrow a grant to one resource, or pin the source IP AWS will see:
+Otherwise add the pair first:
 
 ```sh
-gw add aws:assume=<template>@arn:aws:s3:::example-bucket/report.csv   # needs approval
-gw add aws:assume=<template> --source-ip <ip>                         # needs approval
+gw add aws:assume=<template>              # standing
+gw wait
+gw add aws:assume=<template>@arn:aws:s3:::example-bucket/report.csv   # standing
+gw add aws:assume=<template> --source-ip <ip>                         # standing
 ```
+
+Credentials are bound to your public IP when the template says
+`source_ip_from_agent=true`. gw finds and sends it when the gateway asks, and
+again after an AWS command fails because your address changed; you never see
+this. Set `GW_AWS_SOURCE_IP=<ip>` when AWS sees a different address than
+`checkip.amazonaws.com` reports.
 
 SDKs, Terraform, kubectl on EKS:
 
@@ -45,8 +54,9 @@ GW_AWS_TARGET=<template> GW_AWS_SOURCE_IP=<ip> gw run terraform plan
 | Target | `<template>` or `<template>@<exact-resource-arn>` |
 | `gw add --source-ip` | `<ip>` or `auto` (default: looks up your public IPv4 at `checkip.amazonaws.com` for templates with `source_ip_from_agent=true`) |
 | `gw rm --source-ip <ip>` | Release only the grant bound to that IP |
-| `GW_AWS_TARGET` | Select one grant: `<template>` or `<template>@<arn>` |
-| `GW_AWS_SOURCE_IP` | Source IP of the selected grant |
+| `GW_AWS_TARGET` | Select one grant or standing target: `<template>` or `<template>@<arn>` |
+| `GW_AWS_SOURCE_IP` | Source IP of the selected grant; for standing access, the address to report instead of looking it up |
+| Refusals | `invalid_source_ip`: the template does not allow your address (ask the operator). "could not find your public IP": set `GW_AWS_SOURCE_IP`. |
 | Credentials | At most 15 minutes, fetched on first use; compatible grants are combined |
 
 - `gw aws` uses an isolated home and a read-only default profile: your
