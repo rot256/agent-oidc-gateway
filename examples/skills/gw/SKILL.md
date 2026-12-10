@@ -26,8 +26,9 @@ gw rm --all
 ```
 
 `sign:commit` only lets the gateway sign: the commit above is signed only after
-the one-time opt-in in [Commit signing](references/signing.md) (`user.signingKey
-gw:gateway` and `commit.gpgSign true`); without it git commits unsigned.
+the one-time opt-in in [Commit signing](references/signing.md)
+(`gpg.format ssh`, `user.signingKey gw:gateway` and `commit.gpgSign true`);
+without it git commits unsigned.
 
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
 prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws` or `hcloud` are links
