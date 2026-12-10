@@ -143,12 +143,10 @@ refusal marks `gw caps` prints: `sign_commit_refused: true`; `refused=true`
 and `allowed_targets=` on an AWS template; `refused=` with the permissions
 refused on a whole Hetzner project and `allowed=` with the narrower grants
 policy allows there). When the gateway names no pair, gw prints no
-command rather than guess one:
+command rather than guess one. Examples:
 
-```
-gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')
-raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 5
-```
+- `gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')`
+- `raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 5`
 
 ### Rejected pairs (`gw add`, `gw rm`, raw references)
 

@@ -132,11 +132,8 @@ Push refusals show per ref, for example
 `! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
 
 When policy would refuse that pair, the refusal says so and names your own
-branches instead (push there, or ask the human):
-
-```
-! [remote rejected] HEAD -> main (gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*'))
-```
+branches instead (push there, or ask the human), for example
+`! [remote rejected] HEAD -> main (gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*'))`.
 
 Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
