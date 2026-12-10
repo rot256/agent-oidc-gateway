@@ -181,7 +181,7 @@ func (c *memoryCore) authorizeStandingLocked(ctx context.Context, src authorityS
 	if s == nil {
 		return nil, slotErr
 	}
-	return c.authorizeSessionLocked(ctx, s, pair, now, 0, candidate)
+	return c.authorizeSessionLocked(ctx, s, pair, now, 0, candidate, false)
 }
 
 // errCloudflareResolve asks the caller to resolve a Cloudflare target outside

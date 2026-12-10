@@ -42,7 +42,7 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 		if s == nil {
 			return nil, ErrInvalidSession
 		}
-		return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
+		return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g, false)
 	}
 	if err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 	if countsAsUse(ctx) {
 		g.use(s, now)
 	}
-	return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
+	return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g, false)
 }
 
 // A grant can share one provider credential across the bearers that have

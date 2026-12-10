@@ -111,3 +111,25 @@ func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
 		t.Fatal("standing access left the slot outside max_sessions")
 	}
 }
+
+// Standing access to a branch pattern admits a git push to the repository,
+// whose refs are checked later, but never authorizes repository-wide
+// github:contents:write: the record it records covers only the pattern.
+func TestStandingRepoWideWriteNeedsCoverage(t *testing.T) {
+	mgr, _ := newStandingManager(t, standingConfig(t))
+	identity := newTestIdentity(t, mgr)
+	repoWide := grants.Pair{Permission: "github:contents:write", Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: "example", Repo: "standing",
+	}}
+	var missing *MissingGrantError
+	if _, err := mgr.Authorize(t.Context(), identity, repoWide); !errors.As(err, &missing) {
+		t.Fatalf("repository-wide write under a branch-pattern standing rule: %v", err)
+	}
+	session := standingSSHSession(t, mgr, identity)
+	if _, err := mgr.AuthorizeSession(t.Context(), session, repoWide); !errors.As(err, &missing) {
+		t.Fatalf("repository-wide write over SSH under a branch-pattern standing rule: %v", err)
+	}
+	if _, err := mgr.AuthorizeGitPush(t.Context(), session, "example", "standing"); err != nil {
+		t.Fatalf("git push admission: %v", err)
+	}
+}

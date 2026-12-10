@@ -356,7 +356,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		if len(missingPost) > 0 {
 			continue
 		}
-		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched)
+		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched, admitPush)
 		if err != nil {
 			return nil, err
 		}

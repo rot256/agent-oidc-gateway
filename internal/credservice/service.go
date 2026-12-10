@@ -1498,8 +1498,14 @@ func (c *memoryCore) authorizeSession(ctx context.Context, sessionID string, pai
 	}}, allowBranch)
 }
 
-func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState) (*AuthorizationResult, error) {
-	if matched == nil {
+// authorizeSessionLocked authorizes pair by matched, which must cover it.
+// Only a git push admission (admitPush, a repository-wide
+// github:contents:write pair before the refs are known) accepts any
+// github:contents:write on the repository; its refs are checked later.
+func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState, admitPush bool) (*AuthorizationResult, error) {
+	if matched == nil || !(admitPush || slices.ContainsFunc(matched.pairs, func(held grants.Pair) bool {
+		return grants.Covers(held, pair)
+	})) {
 		return nil, c.missingGrantLocked(s, []grants.Pair{pair})
 	}
 
