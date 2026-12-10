@@ -754,7 +754,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", ownBranch)
 
 	// 8. PR create / view / merge with expected head SHA (merge into main requires contents:write on main).
-	if code, _, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "request",
+	if code, _, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
 		"github:contents:write="+scenarioRepoSlug+"@main",
 	); code != 0 {
 		t.Fatalf("gw add @main failed (code=%d): %s", code, errOut)

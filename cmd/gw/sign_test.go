@@ -1422,7 +1422,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// signing with the old user config fails with CommitIdentityMismatchError
 	// naming the new identity to configure; passing -c user.name/email succeeds.
 	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
 		t.Fatalf("gw add sign:commit after identity change failed: %s", errOut)
 	}
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "mismatched after identity change"); code == 0 {
@@ -1442,7 +1442,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	// Restore original identity for allowed_signers verification below.
 	sg.setCommitIdentity(t, "Gateway Signer", "signer@example.com")
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
 		t.Fatalf("re-request sign:commit after restoring identity: %s", errOut)
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit2OID)
@@ -1593,7 +1593,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "user-cfg"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
 		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 
@@ -1972,7 +1972,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
 		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 

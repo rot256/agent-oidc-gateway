@@ -3710,7 +3710,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 	h.upstream.state.mu.Unlock()
 
 	code, out, errOut = runLog("--job", "202", "--log", "-R", "Acme/widgets")
-	if code != 0 || errOut != "" || !strings.Contains(out, "unit\tSet up job\t") || !strings.Contains(out, "unit\tRun tests\t") || strings.Contains(out, "lint\t") || strings.Contains(out, "\x1b") || !strings.Contains(out, "detail red") {
+	if code != 0 || errOut != "" || !strings.Contains(out, "unit\tSet up job\t") || !strings.Contains(out, "unit\tRun tests\t") || strings.Contains(out, "lint\t") || strings.Contains(out, "\x1b") || !strings.Contains(out, `\x1b[31mred\x1b[0m`) {
 		t.Fatalf("run view --job 202 --log: code=%d out=%q err=%q", code, out, errOut)
 	}
 

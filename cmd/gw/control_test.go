@@ -918,7 +918,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
 		"permissions": [
 			{
-				"permission": "github:read",
+				"permission": "github:contents:read",
 				"target_format": "owner/repo",
 				"description": "Read repo \u001b[31mANSI\u001b[0m \u009b33mC1 \u202eBIDI"
 			}
@@ -955,8 +955,8 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(capsJSON), &decodedCaps); err != nil {
 		t.Fatalf("gw caps --json produced invalid JSON: %v\n%s", err, capsJSON)
 	}
-	if decodedCaps.Name != "clean-00000000\x1b[31m" {
-		t.Fatalf("gw caps --json altered name: got %q, want %q", decodedCaps.Name, "clean-00000000\x1b[31m")
+	if decodedCaps.Name != "clean\x1b[31m" {
+		t.Fatalf("gw caps --json altered name: got %q, want %q", decodedCaps.Name, "clean\x1b[31m")
 	}
 	wantDesc := "Read repo \x1b[31mANSI\x1b[0m \u009b33mC1 \u202eBIDI"
 	if len(decodedCaps.Permissions) != 1 || decodedCaps.Permissions[0].Description != wantDesc {
@@ -1063,7 +1063,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	}
 
 	// Auto-approved add on broken stdout -> exits 1 (NOT 0!) with committed note carrying its request ID.
-	if aCode, aErr := runBrokenStdout("add", "github:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on the gateway; run \"gw status\" to inspect") || !strings.Contains(aErr, "(request ") {
+	if aCode, aErr := runBrokenStdout("add", "github:contents:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "was committed on the gateway; run \"gw status\" to inspect") || !strings.Contains(aErr, "(request ") {
 		t.Fatalf("auto gw add on broken stdout: code=%d stderr=%q", aCode, aErr)
 	}
 }
@@ -1250,7 +1250,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		return exitErr.ExitCode(), stderr.String()
 	}
 
-	reqExit, reqStderr := runClosedStdoutSubprocess("add", "github:read=example/auto-repo", "sign:commit")
+	reqExit, reqStderr := runClosedStdoutSubprocess("add", "github:contents:read=example/auto-repo", "sign:commit")
 	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
@@ -1424,7 +1424,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
 		"add", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/explicit-auto",
 		"aws:assume=unbound-role@arn:aws:s3:::example-bucket/explicit-auto",
-		"github:read=example/auto-repo", "--source-ip", "auto",
+		"github:contents:read=example/auto-repo", "--source-ip", "auto",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 1 {
 		t.Fatalf("explicit --source-ip auto mixed batch: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
@@ -1532,9 +1532,9 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	// pair[i] maps 1-to-1 to positional arguments; nothing is changed; stdout is empty.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
 		"add",
-		"github:read=example/auto-repo",
+		"github:contents:read=example/auto-repo",
 		"gwc_accidental_paste_token=bad",
-		"github:read=not-a-valid-slug",
+		"github:contents:read=not-a-valid-slug",
 	)
 	if code == exitOK {
 		t.Fatalf("expected non-zero exit on rejection, got 0 (out=%q err=%q)", out, errOut)
@@ -1559,7 +1559,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Reject bad --lifetime 0s and unapprovable pair (svc-api has no access rule -> permission_denied).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:read=example/auto-repo", "--lifetime", "0s",
+		"add", "github:contents:read=example/auto-repo", "--lifetime", "0s",
 	)
 	if code == exitOK || out != "" || !strings.Contains(errOut, "invalid_lifetime") || !strings.Contains(errOut, "suggestion:") || !strings.Contains(errOut, "usage:") {
 		t.Fatalf("bad lifetime rejection: code=%d out=%q err=%q", code, out, errOut)
@@ -1802,7 +1802,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 6. Next gw add starts a new pending request with a new ID, and gw wait approves it (exit 0).
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "add", "github:write=example/manual-repo")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "add", "github:contents:write=example/manual-repo")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("gw add after clear: code=%d err=%q out=%q", code, errOut, out)
 	}
@@ -1977,7 +1977,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 
 	// 2. Auto-only add while manual request is pending records its own approved entry;
 	// gw wait reports the auto-only add immediately (exit 0) without blocking on the older pending request.
-	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:read=example/auto-repo")
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:read=example/auto-repo")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
 		t.Fatalf("auto-only add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -1991,7 +1991,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	if code != exitOK || errOut != "" || cg.waitPolls.Load() != pollsBefore ||
 		!strings.Contains(out, "request_id: "+autoID) ||
 		!strings.Contains(out, "status: approved") ||
-		!strings.Contains(out, "new github:read example/auto-repo grant_id=gr_") {
+		!strings.Contains(out, "new github:contents:read example/auto-repo grant_id=gr_") {
 		t.Fatalf("gw wait after pending+auto-only: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
 	}
 	// The older manual request is still pending.
@@ -2002,7 +2002,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 
 	// 3. Held-only add while manual request is still pending also records its own approved entry;
 	// gw wait reports the held-only add immediately (exit 0).
-	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:read=example/auto-repo")
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:read=example/auto-repo")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
 		t.Fatalf("held-only add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2016,7 +2016,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	if code != exitOK || errOut != "" || cg.waitPolls.Load() != pollsBefore ||
 		!strings.Contains(out, "request_id: "+heldID) ||
 		!strings.Contains(out, "status: approved") ||
-		!strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") {
+		!strings.Contains(out, "held github:contents:read example/auto-repo grant_id=gr_") {
 		t.Fatalf("gw wait after pending+held-only: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
 	}
 
@@ -2024,7 +2024,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	// pending request, creates its own newest history record linked to that pending
 	// request, exits 10, and gw wait blocks on that linked pending request.
 	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "",
-		"add", "github:read=example/auto-repo", "github:write=example/manual-repo")
+		"add", "github:contents:read=example/auto-repo", "github:contents:write=example/manual-repo")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("mixed add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2038,8 +2038,8 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	if gotPending := extractField(t, out, "pending_id: "); gotPending != pendID {
 		t.Fatalf("mixed add pending_id = %q, want %q", gotPending, pendID)
 	}
-	if !strings.Contains(out, "held github:read example/auto-repo grant_id=gr_") ||
-		!strings.Contains(out, "new github:write example/manual-repo pending") {
+	if !strings.Contains(out, "held github:contents:read example/auto-repo grant_id=gr_") ||
+		!strings.Contains(out, "new github:contents:write example/manual-repo@* pending") {
 		t.Fatalf("mixed add output missing held + pending outcomes:\n%s", out)
 	}
 	cg.setOnFirstWait(func(polledID string) {
@@ -2054,7 +2054,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 		!strings.Contains(out, "pending_id: "+pendID) ||
 		!strings.Contains(out, "status: approved") ||
 		!strings.Contains(out, "new sign:commit grant_id=gr_") ||
-		!strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
+		!strings.Contains(out, "new github:contents:write example/manual-repo@* grant_id=gr_") {
 		t.Fatalf("gw wait after mixed append: code=%d polls=%d out=%q err=%q", code, cg.waitPolls.Load()-pollsBefore, out, errOut)
 	}
 	// Earlier pending record also reflects the pending request's approval.
@@ -2209,19 +2209,19 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	// Grant a branch name that legitimately contains U+FFFD.
 	fffdTarget := "example/auto-repo@work-\ufffd"
 	badTarget := "example/auto-repo@work-\xff"
-	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+fffdTarget)
+	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:write="+fffdTarget)
 	if code != exitOK {
 		t.Fatalf("gw add(U+FFFD): code=%d stderr=%q", code, stderr)
 	}
 
 	// Request with raw 0xff must be rejected locally before hitting the gateway.
-	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+badTarget)
+	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
 		t.Fatalf("gw add(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
 	}
 
 	// Release with raw 0xff must be rejected locally and leave the U+FFFD grant intact.
-	code, stdout, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "release", "github:contents:write="+badTarget)
+	code, stdout, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "rm", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
 		t.Fatalf("gw release(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
 	}
@@ -2404,7 +2404,7 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 
 	// Mixed add: auto github:read + manual sign:commit.
 	code, addOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:read=example/auto-repo", "sign:commit")
+		"add", "github:contents:read=example/auto-repo", "sign:commit")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("mixed gw add: code=%d err=%q out=%q", code, errOut, addOut)
 	}
@@ -2420,7 +2420,7 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw status %s: code=%d err=%q out=%q", reqID, code, errOut, statusOut)
 	}
-	if !strings.Contains(statusOut, "new github:read example/auto-repo grant_id=") || !strings.Contains(statusOut, " disposition=granted_now ") {
+	if !strings.Contains(statusOut, "new github:contents:read example/auto-repo grant_id=") || !strings.Contains(statusOut, " disposition=granted_now ") {
 		t.Fatalf("gw status missing granted_now disposition:\n%s", statusOut)
 	}
 	if !strings.Contains(statusOut, "new sign:commit grant_id=") || !strings.Contains(statusOut, " disposition=sent_for_approval ") {
