@@ -137,7 +137,10 @@ redemption cap (`<n>` is that cap). When policy would refuse that pair
 `alternative` with its `gw add` command when one exists:
 `or use ... instead (run: gw add ...)`. This holds for every area: GitHub,
 git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
-AWS and Hetzner (where `hcloud` prints the message):
+AWS and Hetzner (where `hcloud` prints the message), including the checks gw
+makes before contacting the gateway (signing, AWS and Hetzner use the
+`refused` marks of `gw caps`). When the gateway names no pair, gw prints no
+command rather than guess one:
 
 ```
 gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')
