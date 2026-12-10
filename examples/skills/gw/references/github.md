@@ -85,15 +85,18 @@ gw gh issue close 7 -R OWNER/REPO --reason completed
 
 Delete your branch after merge, or push a release tag. Both need the option on
 the grant and a config rule that allows it. The usual policy has no such rule,
-so there `gw add` refuses these pairs with `permission_denied`; where the
-operator added one, they need approval:
+so there `gw add` refuses these pairs with `permission_denied`:
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@agent/<name>/* delete'   # refused
-gw wait
-gw git push origin --delete agent/<name>/feat/login
 gw add 'github:contents:write=OWNER/REPO@tag:v*'                  # refused
-gw wait
+```
+
+Where the operator added such a rule, the same `gw add` needs approval. Once
+it is granted:
+
+```sh
+gw git push origin --delete agent/<name>/feat/login
 gw git tag v1.2.0 && gw git push origin v1.2.0
 ```
 
@@ -125,11 +128,8 @@ Run any git command as `gw git <args>`. GitHub URLs (`https://github.com/...`,
 config. Other remotes use your own transport. Local commands never contact the
 gateway. While routing is active, `git remote -v` shows `ssh://git@gw.invalid/`.
 
-Push refusals show per ref, for example:
-
-```
-! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')
-```
+Push refusals show per ref, for example
+`! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
 
 Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes

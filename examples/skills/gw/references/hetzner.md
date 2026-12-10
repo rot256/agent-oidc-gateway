@@ -15,11 +15,17 @@ gw hcloud server list
 Whether read needs approval depends on the project: under the usual policy
 `staging` is approval-free and `prod` needs approval; check `approval_free` in
 `gw caps`. Storage Box and DNS permissions are granted only where a config rule
-allows them; otherwise `gw add` refuses them with `permission_denied`.
+allows them; otherwise `gw add` refuses them with `permission_denied`, as the
+usual policy does:
 
 ```sh
 gw add hetzner:storage:read=<project>     # refused
-gw wait                                   # only if gw add printed approval_url
+```
+
+Where a rule allows it, run `gw wait` if `gw add` printed an `approval_url`,
+then:
+
+```sh
 gw hcloud storage-box list
 ```
 
@@ -33,11 +39,16 @@ gw hcloud server create --name dev-1 --type <type> --image <image>
 ```
 
 Limit write to resources with a label. The label key must be listed in the
-project's `scope_label_keys` in `gw caps`; otherwise the pair is refused:
+project's `scope_label_keys` in `gw caps`; otherwise the pair is refused. The
+usual policy lists none:
 
 ```sh
 gw add 'hcloud:write=<project>[env=dev]'  # refused
-gw wait
+```
+
+Where the key is listed, once the pair is granted:
+
+```sh
 gw hcloud server create --name dev-1 --type <type> --image <image> --label env=dev
 ```
 

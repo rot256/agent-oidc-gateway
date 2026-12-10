@@ -14,7 +14,12 @@ secrets, so there `gw add` refuses it:
 ```sh
 gw caps                                     # secrets: <secret> raw=true ...
 gw add token:raw=<secret> --max-redemptions 1   # refused
-gw wait
+```
+
+Where the secret is raw and the pair is granted (`gw wait` if `gw add` printed
+an `approval_url`):
+
+```sh
 API_KEY=gwref:raw/<secret> gw run ./deploy.sh
 ```
 
