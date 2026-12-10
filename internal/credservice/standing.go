@@ -63,25 +63,27 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 			victim = g
 		}
 	}
-	if held >= maxStandingPerIdentity {
-		if victim == nil {
-			c.queueWarnLocked("standing_access_denied", "session", s.id, "client", s.client, "reason", "limit_reached")
-			return nil, ErrStandingLimit
-		}
-		c.queueInfoLocked("standing_access_evicted", "session", s.id, "grant", victim.id, "client", s.client)
-		c.revokeGrantLocked(victim)
+	evict := held >= maxStandingPerIdentity
+	if evict && victim == nil {
+		c.queueWarnLocked("standing_access_denied", "session", s.id, "client", s.client, "reason", "limit_reached")
+		return nil, ErrStandingLimit
 	}
+	// Replace a record only once the new one is certain to be added.
 	if !s.countedSlot {
 		// As for a grant from gw add, standing access promotes a zero-grant
 		// SSH-only slot into max_sessions, within the client's budget.
 		if err := c.checkSlotCapacityLocked(s.client, slotForGrant, now); err != nil {
 			return nil, err
 		}
-		s.countedSlot = true
 	}
 	gid, err := generateRandomID("gr_")
 	if err != nil {
 		return nil, err
+	}
+	s.countedSlot = true
+	if evict {
+		c.queueInfoLocked("standing_access_evicted", "session", s.id, "grant", victim.id, "client", s.client)
+		c.revokeGrantLocked(victim)
 	}
 	gCtx, gCancel := context.WithCancel(s.ctx)
 	record := st
