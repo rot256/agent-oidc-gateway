@@ -240,6 +240,42 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 		}
 	}
 
+	// Where core dumps are enabled, aws dying by a signal that dumps core
+	// dumps aws's core, as in place, but never gw's: gw's memory holds the
+	// client private key.
+	keys, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "key.pem"))
+	if err != nil || len(keys) == 0 {
+		t.Fatalf("client key: %v %v", keys, err)
+	}
+	pem, err := os.ReadFile(keys[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyLine := bytes.Split(pem, []byte("\n"))[1]
+	coreDir := filepath.Join(root, "cores")
+	if err := os.Mkdir(coreDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -c unlimited && exec "$0" aws segv`, gw)
+	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "GW_DIR="+filepath.Join(work, ".gw"))
+	_ = cmd.Run()
+	if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGSEGV || ws.CoreDump() {
+		t.Fatalf("supervised aws segv: status %v (signaled %t, core dumped %t)", ws.Signal(), ws.Signaled(), ws.CoreDump())
+	}
+	cores, err := os.ReadDir(coreDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, core := range cores {
+		raw, err := os.ReadFile(filepath.Join(coreDir, core.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, keyLine) {
+			t.Fatalf("core file %s holds the client key", core.Name())
+		}
+	}
+
 	// A signal sent to gw's pid alone, without a controlling terminal,
 	// reaches aws once and ends gw as it ends aws.
 	for _, supervised := range []bool{false, true} {
@@ -301,7 +337,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 
 	// Killing gw kills aws, as killing the exec'd process would.
 	pidFile := filepath.Join(root, "pid-kill")
-	cmd := s.command(true, short, "aws", "wait", pidFile)
+	cmd = s.command(true, short, "aws", "wait", pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

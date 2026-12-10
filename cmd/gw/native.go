@@ -339,8 +339,15 @@ func hasControllingTerminal() bool {
 // then ends gw before the call returns. A signal whose default action does
 // not end a process cannot have ended the child either; should one get
 // here, gw exits with the shell's status for it.
+//
+// The default action of SIGQUIT, SIGSEGV, SIGABRT and others dumps core.
+// gw's memory holds the client private key, so gw first makes itself
+// undumpable: the child dumped its own core if it was going to, and gw
+// writes none.
 func dieBySignal(sig syscall.Signal) {
 	runtime.LockOSThread()
+	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
+	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	// The kernel's struct sigaction with SIG_DFL (0), no flags and an empty
 	// mask is all zeros; the buffer exceeds it on every architecture.
 	var dfl [8]uint64
