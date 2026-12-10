@@ -628,7 +628,7 @@ func TestApprovedByShowsName(t *testing.T) {
 }
 
 func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
-	run := func(t *testing.T, resolverOpt credservice.ManagerOption, target func(prefix string) string, approveWant, sessionsWant, absent []string) {
+	run := func(t *testing.T, resolverOpt credservice.ManagerOption, target func(prefix string) string, approveWant, approveAbsent, sessionsWant, sessionsAbsent []string) {
 		t.Helper()
 		cfg := testStatusConfig()
 		cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
@@ -648,9 +648,9 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		}
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
-		expectPage(t, page, http.StatusOK, approveWant, absent)
+		expectPage(t, page, http.StatusOK, approveWant, approveAbsent)
 
-		// Approve and verify the sessions page renders the same warning state.
+		// Approve and verify the sessions page renders the same warnings.
 		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
 		if err != nil {
 			t.Fatal(err)
@@ -659,7 +659,7 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			t.Fatal(err)
 		}
 		sessions := request(http.MethodGet, "/", nil)
-		expectPage(t, sessions, http.StatusOK, sessionsWant, absent)
+		expectPage(t, sessions, http.StatusOK, sessionsWant, sessionsAbsent)
 	}
 
 	withDefaultMain := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
@@ -668,30 +668,39 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 	withoutDefault := credservice.WithGitHubRepoResolver(githubrepo.Resolve)
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
-		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`}
-		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" }, want, want, nil)
+		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`}
+		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
+			approveWant, nil, approveWant, nil)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
+		absent := []string{`Default branch of this repository.`, `Default Branch`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			want, want, []string{`Default branch of this repository.`, `Default Branch`})
+			want, absent, want, absent)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
+		absent := []string{`Default branch of this repository.`, `Default Branch`}
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			want, want, []string{`Default branch of this repository.`, `Default Branch`})
+			want, absent, want, absent)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`}
+		absent := []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`}
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
-			want, want, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`})
+			want, absent, want, absent)
 	})
-	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
-		approveWant := []string{`<span class="right-badge right-write">Write</span>`}
-		sessionsWant := []string{`<div class="right-badge right-write has-revoke"><span>Write</span>`, `class="badge-revoke"`}
+	t.Run("bare write shows explicit @*, Dangerous pill, and default branch warning", func(t *testing.T) {
+		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`}
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			approveWant, sessionsWant, []string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`})
+			approveWant, nil, approveWant, nil)
 	})
+	t.Run("bare write without known default branch still flags default branch", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch.`}
+		run(t, withoutDefault, func(string) string { return "acme/widgets" },
+			want, nil, want, nil)
+	})
+
 }
 
 func TestApproveRoutesRejectOldAndMalformedIDs(t *testing.T) {
@@ -803,14 +812,12 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := t.Context()
-	identity := newUIIdentity(t, mgr)
 	const reusedID = "deadbeef"
 
-	newReq := func(perm, target, reason string) *credservice.RequestAccessResult {
+	newReq := func(perm, target string) *credservice.RequestAccessResult {
 		t.Helper()
 		res, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
-			Identity: identity,
-			Reason:   reason,
+			Identity: newUIIdentity(t, mgr),
 			Pairs:    []credservice.PairInput{{Permission: perm, Target: target}},
 		})
 		if err != nil {
@@ -819,12 +826,12 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 		return res
 	}
 
-	reqX := newReq("github:read", "acme/original-repo", "original request")
-	reqXApprove := newReq("github:read", "acme/approve-swap-repo", "approve swap request")
-	reqY := newReq("github:contents:write", "acme/replacement-secret-repo", "replacement request")
-	reqYTerminal := newReq("github:contents:write", "acme/replacement-terminal-repo", "terminal replacement")
-	reqYUnauth := newReq("github:contents:write", "other-org/forbidden-replacement", "unauth replacement")
-	reqYUnverified := newReq("github:contents:write", "acme/unverified-replacement", "unverified replacement")
+	reqX := newReq("github:contents:read", "acme/original-repo")
+	reqXApprove := newReq("github:contents:read", "acme/approve-swap-repo")
+	reqY := newReq("github:contents:write", "acme/replacement-secret-repo")
+	reqYTerminal := newReq("github:contents:write", "acme/replacement-terminal-repo")
+	reqYUnauth := newReq("github:contents:write", "other-org/forbidden-replacement")
+	reqYUnverified := newReq("github:contents:write", "acme/unverified-replacement")
 
 	// Mark reqYTerminal declined so we also verify stale forms never show a terminal replacement.
 	termView, err := mgr.ApprovePageView(ctx, reqYTerminal.RequestID)
@@ -881,8 +888,14 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 	if err != nil || viewY.State != credservice.RequestPending {
 		t.Fatalf("Y changed state after stale X form submissions: %+v, %v", viewY, err)
 	}
-	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 0 {
-		t.Fatalf("stale X form installed grants on Y: %+v, %v", snap, err)
+	snap, err := mgr.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	for _, s := range snap.Sessions {
+		if len(s.Grants) != 0 {
+			t.Fatalf("stale X form installed grants on session %s: %+v", s.ID, s.Grants)
+		}
 	}
 
 	// POST with absent or forged request_nonce must redirect home without deciding or revealing state,
@@ -922,8 +935,14 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 			})
 		}
 	}
-	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 0 {
-		t.Fatalf("absent/forged nonce POST installed grants: %+v, %v", snap, err)
+	snap, err = mgr.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	for _, s := range snap.Sessions {
+		if len(s.Grants) != 0 {
+			t.Fatalf("absent/forged nonce POST installed grants on session %s: %+v", s.ID, s.Grants)
+		}
 	}
 
 	// Stale forms must also redirect home when Y is already terminal, unauthorized, or unverified.
@@ -980,9 +999,16 @@ func TestStaleApprovalAndDeclineRedirectHomeOnReusedID(t *testing.T) {
 	if err != nil || viewY.State != credservice.RequestPending {
 		t.Fatalf("Y changed state after post-commit approve swap: %+v, %v", viewY, err)
 	}
-	if snap, err := mgr.StatusSnapshot(ctx); err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 1 ||
-		snap.Sessions[0].Grants[0].Pairs[0].String() != "github:read acme/approve-swap-repo" {
-		t.Fatalf("unexpected grants after post-commit approve swap: %+v, %v", snap, err)
+	snap, err = mgr.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	var allGrants []credservice.GrantView
+	for _, s := range snap.Sessions {
+		allGrants = append(allGrants, s.Grants...)
+	}
+	if len(allGrants) != 1 || allGrants[0].Pairs[0].String() != "github:contents:read acme/approve-swap-repo" {
+		t.Fatalf("unexpected grants after post-commit approve swap: %+v", allGrants)
 	}
 }
 
@@ -1053,16 +1079,16 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	identity := testReviewIdentity()
 	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
 	branches := []string{
-		"agent/workspace-2/one",
-		"agent/workspace-2/two",
-		"agent/workspace-2/three",
-		"agent/workspace-2/four",
-		"agent/workspace-2/five",
-		"agent/workspace-2/six",
+		"agent/workspace-00000042/one",
+		"agent/workspace-00000042/two",
+		"agent/workspace-00000042/three",
+		"agent/workspace-00000042/four",
+		"agent/workspace-00000042/five",
+		"agent/workspace-00000042/six",
 	}
 	pairs := []grants.Pair{
-		{Permission: "github:read", Target: repo},
-		{Permission: "github:pr", Target: repo},
+		{Permission: "github:contents:read", Target: repo},
+		{Permission: "github:pull-requests:read", Target: repo},
 		{Permission: "sign:commit"},
 	}
 	pairViews := []credservice.ApprovePairView{
@@ -1079,18 +1105,18 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	}
 
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
-		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 10 * time.Minute,
-		Identity: identity, Terms: "abcd", Reason: "should not appear", ActiveGrants: 3,
+		RequestID: "aaaaaaaa", State: credservice.RequestPending, ExpiresIn: 10 * time.Minute,
+		Identity: identity, Terms: "abcd", RequestNonce: "nonce-9",
 		Pairs: pairs, PairViews: pairViews,
 	}}
 	request := renderTestUI(t, svc, nil)
-	page := request(http.MethodGet, "/approve/deadbeef", nil)
+	page := request(http.MethodGet, "/approve/aaaaaaaa", nil)
 	body := page.Body.String()
 	want := []string{
 		`data-icon="github"`,
 		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
 		`<ul class="repo-rights compact">`,
-		`<span class="right-badge right-read">Read</span>`, `<span class="right-badge right-pr">Pull Requests</span>`,
+		`<span class="right-badge right-read">Contents Read</span>`, `<span class="right-badge right-pr">Pull Requests Read</span>`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`data-icon="sign"`,
 		`<strong>Sign Commits</strong>`,
@@ -1151,25 +1177,25 @@ func TestReviewWriteAndBranchScopedPermissionsLayout(t *testing.T) {
 
 func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
 	t.Run("unexpected github target kind fails closed", func(t *testing.T) {
-		badPair := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetBox, Box: "builder"}}
+		badPair := grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetBox, Box: "builder"}}
 		svc := &reviewRenderService{view: credservice.ApprovePageView{
-			RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
-			Identity: testReviewIdentity(), Terms: "abcd",
+			RequestID: "cccccccc", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+			Identity: testReviewIdentity(), Terms: "abcd", RequestNonce: "nonce-bad",
 			Pairs:     []grants.Pair{badPair},
 			PairViews: []credservice.ApprovePairView{{Pair: badPair, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour}},
 		}}
 		request := renderTestUI(t, svc, nil)
-		page := request(http.MethodGet, "/approve/deadbeef", nil)
+		page := request(http.MethodGet, "/approve/cccccccc", nil)
 		expectPage(t, page, http.StatusServiceUnavailable, []string{approvalTargetError}, []string{"approval_terms", "/continue"})
 	})
 
 	t.Run("distinct verified RepoIDs never share a group heading", func(t *testing.T) {
-		p1 := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}
-		p2 := grants.Pair{Permission: "github:pr", Target: grants.Target{Kind: grants.TargetRepo, Owner: "Acme", Repo: "App"}}
+		p1 := grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}
+		p2 := grants.Pair{Permission: "github:pull-requests:write", Target: grants.Target{Kind: grants.TargetRepo, Owner: "Acme", Repo: "App"}}
 		p3 := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "agent/a/x"}}
 		svc := &reviewRenderService{view: credservice.ApprovePageView{
-			RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
-			Identity: testReviewIdentity(), Terms: "abcd",
+			RequestID: "dddddddd", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+			Identity: testReviewIdentity(), Terms: "abcd", RequestNonce: "nonce-ids",
 			Pairs: []grants.Pair{p1, p2, p3},
 			PairViews: []credservice.ApprovePairView{
 				{Pair: p1, RepoFullName: "acme/app", RepoID: 10, AccessDuration: time.Hour},
@@ -1178,13 +1204,13 @@ func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
 			},
 		}}
 		request := renderTestUI(t, svc, nil)
-		page := request(http.MethodGet, "/approve/deadbeef", nil)
+		page := request(http.MethodGet, "/approve/dddddddd", nil)
 		body := page.Body.String()
 		expectPage(t, page, http.StatusOK, []string{
 			"acme/app", "Acme/App",
 			`<span class="term-inline">(ID 10)</span>`,
 			`<span class="term-inline">(ID 20)</span>`,
-			"agent/a/x", "Read", "Pull Requests",
+			"agent/a/x", "Contents Read", "Pull Requests Write",
 		}, nil)
 		if got := strings.Count(body, `class="permission-row permission-group"`); got != 2 {
 			t.Fatalf("rendered %d repo groups for 2 distinct RepoIDs, want 2\n%s", got, body)
@@ -1208,14 +1234,14 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
 						}},
 					},
 					{
 						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
 						}},
 					},
 					{
@@ -1229,7 +1255,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-4", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: otherRepo}, RepoFullName: "acme/other", RepoID: 99, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: otherRepo}, RepoFullName: "acme/other", RepoID: 99, AccessDuration: time.Hour,
 						}},
 					},
 				},
@@ -1240,10 +1266,10 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, page, http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Read acme/app (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
-			`aria-label="Revoke GitHub Read acme/other for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/other for worker-01"`,
 		}, []string{"(ID 99)"})
 	})
 
@@ -1257,7 +1283,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
 						}},
 					}},
 				},
@@ -1268,7 +1294,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
 						}},
 					}},
 				},
@@ -1278,8 +1304,8 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
 			`<span class="term-inline">(ID 1)</span>`,
 			`<span class="term-inline">(ID 2)</span>`,
-			`aria-label="Revoke GitHub Read acme/app (ID 1) for worker-01"`,
-			`aria-label="Revoke GitHub Read acme/app (ID 2) for worker-02"`,
+			`aria-label="Revoke GitHub Contents Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/app (ID 2) for worker-02"`,
 		}, nil)
 	})
 
@@ -1293,7 +1319,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
 						}},
 					}},
 				},
@@ -1304,7 +1330,7 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 						AccessDuration: time.Hour, OwnedByActor: true,
 						ReviewPairs: []credservice.ApprovePairView{{
-							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
+							Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
 						}},
 					}},
 				},
@@ -1312,15 +1338,15 @@ func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
 		}}
 		request := renderTestUI(t, svc, nil)
 		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-			`aria-label="Revoke GitHub Read acme/app for worker-01"`,
-			`aria-label="Revoke GitHub Read acme/app for worker-02"`,
+			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/app for worker-02"`,
 		}, []string{"(ID 42)"})
 	})
 }
 
 func TestPermissionGroupsRenderIcons(t *testing.T) {
 	pairs := []grants.Pair{
-		{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
+		{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
 		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
 		{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
 		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
@@ -1343,11 +1369,11 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		pvs = append(pvs, pv)
 	}
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
-		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
-		Identity: testReviewIdentity(), Terms: "abcd", Pairs: pairs, PairViews: pvs,
+		RequestID: "eeeeeeee", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+		Identity: testReviewIdentity(), Terms: "abcd", RequestNonce: "nonce-icons", Pairs: pairs, PairViews: pvs,
 	}}
 	request := renderTestUI(t, svc, nil)
-	page := request(http.MethodGet, "/approve/deadbeef", nil)
+	page := request(http.MethodGet, "/approve/eeeeeeee", nil)
 	body := page.Body.String()
 	wantIcons := []string{
 		`data-icon="github"`,
@@ -1402,8 +1428,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		}
 	}
 	a1Grants = append(a1Grants,
-		mk1("gr-read", grants.Pair{Permission: "github:read", Target: repo1}, "rot256/gateway", 101),
-		mk1("gr-pr", grants.Pair{Permission: "github:pr", Target: repo1}, "rot256/gateway", 101),
+		mk1("gr-read", grants.Pair{Permission: "github:contents:read", Target: repo1}, "rot256/gateway", 101),
+		mk1("gr-pr", grants.Pair{Permission: "github:pull-requests:read", Target: repo1}, "rot256/gateway", 101),
 	)
 	for i, br := range branches {
 		p := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: br}}
@@ -1427,10 +1453,10 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			}},
 		},
 		{
-			ID: "gr-a2-r1-main-m", ApprovedBy: "approver-1", ApprovedAt: base,
+			ID: "gr-a2-r1-main-tag", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: "main"}},
+				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "rot256", Repo: "gateway", Tag: "v*"}},
 				RepoFullName: "rot256/gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute,
 			}},
@@ -1439,7 +1465,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			ID: "gr-a2-r2-read", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:read", Target: repo2}, RepoFullName: "rot256/infra", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:contents:read", Target: repo2}, RepoFullName: "rot256/infra", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},
@@ -1495,15 +1521,14 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		// Repo grouping & right badges & icons
 		`data-icon="github"`, `data-icon="sign"`, `data-icon="aws"`, `data-icon="secret-raw"`,
 		`<ul class="repo-rights compact">`,
-		`<div class="right-badge right-read has-revoke"><span>Read</span>`,
-		`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span>`,
-		`<span class="right-badge right-merge">Merge</span>`,
+		`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
+		`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
+		`<code class="branch-name"><bdi>tag:v*</bdi></code>`,
 		`class="badge-revoke"`,
 		`class="revoke-x"`,
-		`title="Revoke GitHub Read rot256/gateway for worker-01"`,
+		`title="Revoke GitHub Contents Read rot256/gateway for worker-01"`,
 		`title="Revoke Sign Commits for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
-		`<h3 class="repo-sublist-heading">Branch Permissions</h3>`,
 		// Safety signals
 		`<span class="pill danger">Dangerous: Default Branch</span>`,
 		`tabindex="0" aria-describedby="unsafe-tip-1-4">Unsafe</span>`,
@@ -1553,7 +1578,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 	branchMain := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}
 	branchDev := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "agent/a/dev"}
 
-	// Agent A: shared approver (alice) AND shared expiry (12h Idle, 21:00) + combined write+merge on main.
+	// Agent A: shared approver (alice) AND shared expiry (12h Idle, 21:00) + default branch write on main.
 	agentA := credservice.SessionView{
 		ID: "auth-a", PrincipalID: "pid-a",
 		Identity: credservice.IdentityView{Name: "agent-uniform", Client: "cli"},
@@ -1562,7 +1587,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-a-read", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
 				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
 					AccessDuration: 12 * time.Hour, Refresh: true,
 				}},
 			},
@@ -1571,7 +1596,6 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{
 					{Pair: grants.Pair{Permission: "github:contents:write", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: true},
-					{Pair: grants.Pair{Permission: "github:merge", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true},
 				},
 			},
 		},
@@ -1609,7 +1633,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-c-1", ApprovedBy: "bob", ApprovedAt: base, ExpiresAt: base.Add(2 * time.Hour),
 				AccessDuration: 2 * time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
 					AccessDuration: 2 * time.Hour,
 				}},
 			},
@@ -1645,10 +1669,9 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 		t.Errorf("agent A body repeated hoisted approver/expiry:\n%s", bodyA)
 	}
 	if !strings.Contains(bodyA, `<code class="branch-name"><bdi>main</bdi></code>`) ||
-		!strings.Contains(bodyA, `<span class="right-badge right-merge">Merge</span>`) ||
 		!strings.Contains(bodyA, `<span class="pill danger">Dangerous: Default Branch</span>`) ||
 		strings.Count(bodyA, `value="gr-a-main"`) != 1 {
-		t.Errorf("agent A branch row missing combined pattern/Merge/Dangerous/revoke-x:\n%s", bodyA)
+		t.Errorf("agent A branch row missing pattern/Dangerous/revoke-x:\n%s", bodyA)
 	}
 
 	// Agent B: approver hoisted once in summary, absent from body; differing expiries shown inline in body.
@@ -1814,8 +1837,8 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 					ID: "gr-multi", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 					AccessDuration: time.Hour, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{
-						{Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
-						{Pair: grants.Pair{Permission: "github:pr", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
 					},
 				}},
 			}},
@@ -1823,15 +1846,15 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/", nil)
 		body := page.Body.String()
-		wantLabel := `Revoke grant: GitHub Read rot256/app, GitHub Pull Requests rot256/app for worker-01`
+		wantLabel := `Revoke grant: GitHub Contents Read rot256/app, GitHub Pull Requests Read rot256/app for worker-01`
 		expectPage(t, page, http.StatusOK, []string{
-			`<div class="right-badge right-read has-revoke"><span>Read</span>`,
-			`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span>`,
+			`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
+			`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
 			`aria-label="` + wantLabel + `"`,
 			`title="` + wantLabel + `"`,
 		}, []string{
-			`aria-label="Revoke GitHub Read rot256/app for worker-01"`,
-			`aria-label="Revoke GitHub Pull Requests rot256/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read rot256/app for worker-01"`,
+			`aria-label="Revoke GitHub Pull Requests Read rot256/app for worker-01"`,
 		})
 		if got := strings.Count(body, `aria-label="`+wantLabel+`"`); got != 2 {
 			t.Fatalf("got %d chips with multi-pair revoke label, want 2\n%s", got, body)
@@ -1873,7 +1896,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 		return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: "main"}, nil
 	})
 
-	runCase := func(t *testing.T, pairs []credservice.PairInput, want, absent []string) {
+	runCase := func(t *testing.T, pairs []credservice.PairInput, approveWant, approveAbsent, sessionsWant, sessionsAbsent []string) {
 		t.Helper()
 		cfg := testStatusConfig()
 		cfg.CredentialGroups["all-github"] = []string{
@@ -1910,76 +1933,83 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 			return rec
 		}
 
-		expectPage(t, get("/approve/"+req.RequestID), http.StatusOK, want, absent)
+		expectPage(t, get("/approve/"+req.RequestID), http.StatusOK, approveWant, approveAbsent)
 
 		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), req.RequestID, "approver-1", nil); err != nil {
+		if _, err := svc.ApproveRequest(approveCtx(t.Context(), view), req.RequestID, "approver-1", nil); err != nil {
 			t.Fatal(err)
 		}
-		expectPage(t, get("/"), http.StatusOK, want, absent)
+		expectPage(t, get("/"), http.StatusOK, sessionsWant, sessionsAbsent)
 	}
 
 	t.Run("PR write warns about approval capability", func(t *testing.T) {
+		want := []string{`<span class="right-badge right-pr">Pull Requests Write</span>`, `Can approve pull requests as the gateway's GitHub account.`}
+		absent := []string{`<span class="pill danger">Dangerous</span>`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}},
-			[]string{`<strong>GitHub pull requests write</strong>`, `Can approve pull requests as the gateway's GitHub account.`},
-			[]string{`<span class="pill danger">Dangerous</span>`},
+			want, absent, want, absent,
 		)
 	})
 
 	t.Run("wildcard reaching default branch names default branch", func(t *testing.T) {
+		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>m*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`}
+		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>m*</bdi></code>`, `<span class="pill danger">Dangerous</span>`}
+		absent := []string{`Default branch of this repository.`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@m*"}},
-			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`},
-			[]string{`Default branch of this repository.`},
+			approveWant, absent, sessionsWant, absent,
 		)
 	})
 
 	t.Run("foreign agent branch names owning agent", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<span class="pill danger">Dangerous</span>`, `Branch belongs to agent <code><bdi>other-2</bdi></code>.`}
 		runCase(t,
-			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@agent/other-00000002/*"}},
-			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Branch belongs to agent <code><bdi>other-00000002</bdi></code>.`},
-			nil,
+			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@agent/other-2/*"}},
+			want, nil, want, nil,
 		)
 	})
 
 	t.Run("branch delete option shows delete warning", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<span class="pill danger">Dangerous</span>`, `Allows deleting matching branches.`}
+		absent := []string{`Allows overwriting existing tags.`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@release/* delete"}},
-			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `Allows deleting matching branches.`},
-			[]string{`Allows overwriting existing tags.`},
+			want, absent, want, absent,
 		)
 	})
 
 	t.Run("tag write shows delete and update options", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<span class="pill danger">Dangerous</span>`, `<code class="branch-name"><bdi>tag:v* delete update</bdi></code>`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`}
+		absent := []string{`Default branch of this repository.`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@tag:v* delete update"}},
-			[]string{`<strong>GitHub contents write</strong> <span class="pill danger">Dangerous</span>`, `acme/widgets@tag:v* delete update`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`},
-			[]string{`Default branch of this repository.`},
+			want, absent, want, absent,
 		)
 	})
 
 	t.Run("immutable tag create shows neither Dangerous pill nor delete/update warnings", func(t *testing.T) {
+		want := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>tag:v*</bdi></code>`}
+		absent := []string{`<span class="pill danger">Dangerous</span>`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:contents:write", Target: "acme/widgets@tag:v*"}},
-			[]string{`<strong>GitHub contents write</strong>`, `acme/widgets@tag:v*`},
-			[]string{`<span class="pill danger">Dangerous</span>`, `Allows deleting matching tags.`, `Allows overwriting existing tags.`},
+			want, absent, want, absent,
 		)
 	})
 
 	t.Run("github:read expands to all four read rows", func(t *testing.T) {
+		want := []string{
+			`Actions Read`,
+			`Contents Read`,
+			`Issues Read`,
+			`Pull Requests Read`,
+		}
+		absent := []string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`}
 		runCase(t,
 			[]credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
-			[]string{
-				`<strong>GitHub actions read</strong>`,
-				`<strong>GitHub contents read</strong>`,
-				`<strong>GitHub issues read</strong>`,
-				`<strong>GitHub pull requests read</strong>`,
-			},
-			[]string{`Can approve pull requests`, `<span class="pill danger">Dangerous</span>`},
+			want, absent, want, absent,
 		)
 	})
 }

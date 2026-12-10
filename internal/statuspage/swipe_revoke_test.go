@@ -117,21 +117,21 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 				ID: "gr-chip-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:read", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-chip-other", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: false,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:pr", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-branch-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:write", Target: branchTarget}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:write", Target: branchTarget}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
@@ -153,14 +153,14 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 				ID: "gr-det-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:read", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-det-other", ApprovedBy: "other-approver", ApprovedAt: base, ExpiresAt: base.Add(30 * time.Minute),
 				AccessDuration: 30 * time.Minute, OwnedByActor: false,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:issue", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: 30 * time.Minute,
+					Pair: grants.Pair{Permission: "github:issues:write", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: 30 * time.Minute,
 				}},
 			},
 			{
@@ -177,7 +177,7 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 		snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{agent1, agent2}},
 		view: credservice.ApprovePageView{
 			RequestID:    "deadbeef",
-			RequestNonce: "11223344",
+			RequestNonce: "nonce-swipe-1",
 			State:        credservice.RequestPending,
 			ExpiresIn:    5 * time.Minute,
 			Identity:     testReviewIdentity(),
@@ -255,15 +255,15 @@ func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
 					ID: "gr-multi", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 					AccessDuration: time.Hour, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{
-						{Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
-						{Pair: grants.Pair{Permission: "github:pr", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:pull-requests:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
 					},
 				},
 				{
 					ID: "gr-recreated", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 					AccessDuration: time.Hour, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{{
-						Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+						Pair: grants.Pair{Permission: "github:contents:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
 					}},
 				},
 				{
@@ -294,8 +294,8 @@ func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
 	}
 
 	// Each data-swipe-revoke row carries the updated aria-label on its revoke submit button.
-	wantMulti := `Revoke grant: GitHub Read acme/app (ID 1), GitHub Pull Requests acme/app (ID 1) for worker-01`
-	wantRecreated := `Revoke GitHub Read acme/app (ID 2) for worker-01`
+	wantMulti := `Revoke grant: GitHub Contents Read acme/app (ID 1), GitHub Pull Requests Read acme/app (ID 1) for worker-01`
+	wantRecreated := `Revoke GitHub Contents Read acme/app (ID 2) for worker-01`
 	wantUnavail := `Revoke Permission Details Unavailable (gr_deadbeef) for worker-01`
 	expectPage(t, page, http.StatusOK, []string{
 		`<li class="repo-right-chip" data-swipe-revoke="Revoke Grant">`,

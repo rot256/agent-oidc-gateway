@@ -2682,9 +2682,9 @@ func TestUnauthorizedLoginDoesNotGrowUserIdentityStore(t *testing.T) {
 func TestCompactRevokeXFormsPostExactGrant(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.CredentialGroups["all-github"] = []string{
-		"github:read acme/*",
-		"github:pr acme/*",
-		"github:write acme/*@*",
+		"github:contents:read acme/*",
+		"github:pull-requests:read acme/*",
+		"github:contents:write acme/*@*",
 	}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
@@ -2707,17 +2707,17 @@ func TestCompactRevokeXFormsPostExactGrant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := svc.ApproveRequest(approveCtx(t.Context(), view), req.RequestID, "approver-1", nil)
+		res, err := svc.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(t.Context(), view.Terms), view.RequestNonce), req.RequestID, "approver-1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return req.SessionID, res.GrantID
 	}
 
-	authID, gRead := approveOne("github:read", "acme/widgets")
-	_, gPR := approveOne("github:pr", "acme/widgets")
+	authID, gRead := approveOne("github:contents:read", "acme/widgets")
+	_, gPR := approveOne("github:pull-requests:read", "acme/widgets")
 	branchTarget := "acme/widgets@" + identity.BranchPrefix().String() + "feature"
-	_, gBranch := approveOne("github:write", branchTarget)
+	_, gBranch := approveOne("github:contents:write", branchTarget)
 
 	snap, err := svc.StatusSnapshot(t.Context())
 	if err != nil || len(snap.Sessions) != 1 {
@@ -2733,11 +2733,11 @@ func TestCompactRevokeXFormsPostExactGrant(t *testing.T) {
 	body := page.Body.String()
 	csrf := extractCSRF(t, body)
 
-	// Repo-level Read and Pull Requests share the compact badge+✕ layout; branch write uses row-end revoke-x.
+	// Repo-level Contents Read and Pull Requests Read share the compact badge+✕ layout; branch write uses row-end revoke-x.
 	for _, want := range []string{
-		`<div class="right-badge right-read has-revoke"><span>Read</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gRead + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Read acme/widgets for ` + agentName + `" title="Revoke GitHub Read acme/widgets for ` + agentName + `">`,
-		`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gPR + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Pull Requests acme/widgets for ` + agentName + `" title="Revoke GitHub Pull Requests acme/widgets for ` + agentName + `">`,
-		`<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gBranch + `"><button class="revoke-x" type="submit" aria-label="Revoke GitHub Write ` + branchTarget + ` for ` + agentName + `" title="Revoke GitHub Write ` + branchTarget + ` for ` + agentName + `">`,
+		`<div class="right-badge right-read has-revoke"><span>Contents Read</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gRead + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Contents Read acme/widgets for ` + agentName + `" title="Revoke GitHub Contents Read acme/widgets for ` + agentName + `">`,
+		`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span><form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gPR + `"><button class="badge-revoke" type="submit" aria-label="Revoke GitHub Pull Requests Read acme/widgets for ` + agentName + `" title="Revoke GitHub Pull Requests Read acme/widgets for ` + agentName + `">`,
+		`<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="` + csrf + `"><input type="hidden" name="authority_id" value="` + authID + `"><input type="hidden" name="grant_id" value="` + gBranch + `"><button class="revoke-x" type="submit" aria-label="Revoke GitHub Contents Write ` + branchTarget + ` for ` + agentName + `" title="Revoke GitHub Contents Write ` + branchTarget + ` for ` + agentName + `">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("GET / missing expected revoke form:\nwant: %s\ngot:\n%s", want, body)
