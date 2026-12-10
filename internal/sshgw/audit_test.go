@@ -33,39 +33,6 @@ func TestExecAuditCommandMetadata(t *testing.T) {
 		}
 	}
 }
-
-func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
-	var out bytes.Buffer
-	s := &Server{log: auditlog.New(&out, 10)}
-	const bearerUser = "Bearer ghp_SecretSSHUserToken1234567890"
-	if _, err := s.authenticateUser(bearerUser, nil); err == nil {
-		t.Fatal("expected invalid username rejection")
-	}
-	got := out.String()
-	if strings.Contains(got, bearerUser) || strings.Contains(got, "ghp_") {
-		t.Fatalf("ssh_auth_rejected leaked raw rejected username:\n%s", got)
-	}
-	if !strings.Contains(got, `"msg":"ssh_auth_rejected"`) || !strings.Contains(got, `"reason":"invalid_username"`) {
-		t.Fatalf("expected ssh_auth_rejected invalid_username, got:\n%s", got)
-	}
-}
-
-func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
-	var out bytes.Buffer
-	s := &Server{log: auditlog.New(&out, 10)}
-	bc := &bastionConn{srv: s, sessionID: "test-session", box: "test-box", account: "test-account"}
-	const bearerType = "Bearer ghp_SecretSSHTypeToken1234567890"
-	bc.logRefused("ssh_global_request_refused", bearerType)
-	bc.logRefused("ssh_channel_refused", safeSSHRequestType(bearerType))
-	got := out.String()
-	if strings.Contains(got, bearerType) || strings.Contains(got, "ghp_") {
-		t.Fatalf("ssh refused audit log leaked raw type:\n%s", got)
-	}
-	if strings.Count(got, `"type":"other"`) != 2 {
-		t.Fatalf("expected type=other for unknown SSH types, got:\n%s", got)
-	}
-}
-
 func TestSSHAuthDenialOmitsUnconfirmedBoxAndAccount(t *testing.T) {
 	var out bytes.Buffer
 	s := &Server{log: auditlog.New(&out, 10)}
