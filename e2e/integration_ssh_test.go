@@ -941,7 +941,7 @@ clients:
 	unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForTCPAddr(t, sshAddr)
 
-	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "request", "sign:commit")
+	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:commit")
 	if reqRes.code != 0 {
 		t.Fatalf("gw add sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
 	}

@@ -112,7 +112,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 
 	// Stale approval page must fail with HTTP 409 and show the updated two permissions.
 	conflictBody := submitForm(t, ui, f.uiOrigin, staleForm, http.StatusConflict)
-	for _, want := range []string{"Approval terms changed", "review@https://review.example.com", "raw-fixture", "Approve 2 permissions"} {
+	for _, want := range []string{"Approval terms changed", "review@https://review.example.com", "raw-fixture", ">Approve</button>"} {
 		if !strings.Contains(conflictBody, want) {
 			t.Fatalf("409 conflict page missing %q", want)
 		}
@@ -132,7 +132,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		waitCh <- runGW(nil, "wait")
 	}()
 	approveBody := submitForm(t, ui, f.uiOrigin, freshForm, http.StatusOK)
-	if !strings.Contains(approveBody, "Access approved") {
+	if !strings.Contains(approveBody, "Access Approved") {
 		t.Fatalf("approval page did not confirm approval")
 	}
 	waitRes := <-waitCh
@@ -181,7 +181,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	}
 
 	declineForm := loadForm(t, ui, link2, "/approve/"+reqID2+"/decline")
-	if body := submitForm(t, ui, f.uiOrigin, declineForm, http.StatusOK); !strings.Contains(body, "Request declined") {
+	if body := submitForm(t, ui, f.uiOrigin, declineForm, http.StatusOK); !strings.Contains(body, "Request Declined") {
 		t.Fatalf("decline page did not confirm decline")
 	}
 	waitDeclined := runGW(nil, "wait")
@@ -274,7 +274,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	}
 	concPendingID := strings.TrimPrefix(concLink0, f.uiOrigin+"/approve/")
 	concForm := loadForm(t, ui, concLink0, "/approve/"+concPendingID+"/continue")
-	if body := submitForm(t, ui, f.uiOrigin, concForm, http.StatusOK); !strings.Contains(body, "Access approved") {
+	if body := submitForm(t, ui, f.uiOrigin, concForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
 		t.Fatalf("concurrent approval failed")
 	}
 	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 2") {
