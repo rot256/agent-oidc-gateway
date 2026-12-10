@@ -1,0 +1,77 @@
+# Secrets and `gw run`
+
+`gw run PROG [ARGS...]` starts a program with gateway access. Environment
+variables whose whole value is a `gwref:` reference are replaced just before
+the program starts; nothing is written to disk.
+
+## Examples
+
+Raw secret value in a program's environment (`token:raw`, needs approval under
+the usual policy):
+
+```sh
+gw caps                                     # secrets: <secret> raw=true ...
+gw add token:raw=<secret> --max-redemptions 1
+gw wait
+API_KEY=gwref:raw/<secret> gw run ./deploy.sh
+```
+
+Use a configured API token without ever seeing it (`token:use`, forwarded by
+the gateway):
+
+```sh
+gw add token:use=<secret>@https://api.example.com
+gw wait
+# Send the bearer in the header configured for the secret (here Authorization).
+EXAMPLE_TOKEN=gwref:token/<secret>@https://api.example.com gw run sh -c \
+  'curl -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_GW_URL/v1/items"'
+```
+
+Keep a secret you produced out of files and logs (no approval):
+
+```sh
+REF="$(openssl rand -hex 32 | gw tokenize)"
+DB_PASS="$REF" gw run ./migrate
+gw tokenize --delete "$REF"
+```
+
+Shell syntax needs an explicit shell: `gw run sh -c '...'`.
+
+## References
+
+| Value | Needs | Program receives |
+| --- | --- | --- |
+| `gwref:raw/<secret>` | live `token:raw=<secret>` | The secret value. |
+| `gwref:raw/<secret>#<grant_id>` | that grant | The secret value from that grant. |
+| `gwref:own/<id>` | stored by you with `gw tokenize` | The stored value. |
+| `gwref:token/<secret>@https://<host>[:<port>]` | live `token:use` | A bearer in the variable, the forwarding base URL in `<NAME>_GW_URL`, the CA bundle path in `<NAME>_GW_CA_FILE` when `GW_CA_FILE` is a file. Send the bearer in the secret's configured header to that URL. |
+| `gwref:cloudflare/<scope>@<zone>\|account` | live `cloudflare:<scope>` | See [Cloudflare](cloudflare.md). |
+
+- References inside arguments or inside longer values pass through literally.
+- Leave `<NAME>_GW_URL` and `<NAME>_GW_CA_FILE` unset; `gw run` refuses to
+  overwrite them.
+- Each raw grant used spends one redemption per launch, even if the program
+  then fails. A missing or exhausted grant aborts before anything is spent;
+  `GW_ALLOW_MISSING=1` drops those variables and runs anyway.
+- Forwarded bearers need `GW_CA_FILE` (gateway CA PEM path, or `system`).
+- `gw run` also wires AWS and Hetzner credentials (see [AWS](aws.md),
+  [Hetzner](hetzner.md)). The program's exit status is `gw run`'s exit status;
+  a missing grant exits 4 with the `gw add` to run.
+
+## Permissions
+
+| Permission | Target | Covers |
+| --- | --- | --- |
+| `token:raw` | `<secret>` (marked `raw=true` in `gw caps`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
+| `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through the gateway's forwarding proxy for that destination. |
+
+## `gw tokenize`
+
+| Command | Effect |
+| --- | --- |
+| `gw tokenize` | Read a secret from stdin (not a terminal; one trailing newline stripped; up to 64 KiB, no NUL) and print `gwref:own/<id>`. |
+| `gw tokenize --delete <ref>...` | Delete stored secrets by `gwref:own/<id>` or `<id>`. |
+| `gw tokenize --delete --all` | Delete all your stored secrets. |
+
+Stored secrets live in gateway memory only: at most 64 per identity, lost on a
+gateway restart, usable only by you, no approval or budget.

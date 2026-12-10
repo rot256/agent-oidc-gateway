@@ -1,0 +1,40 @@
+# SSH
+
+`gw ssh` runs one command on a configured box through the gateway. Exec only:
+no interactive shell, PTY, SFTP or port forwarding.
+
+## Examples
+
+```sh
+gw caps                               # boxes: <box> accounts=... and ssh_host
+gw add ssh:<box>:<account>:exec       # needs approval under the usual policy
+gw wait
+gw ssh <box>+<account>@<ssh_host> uptime
+gw ssh <box>+<account>@<ssh_host> sh -c 'df -h && free -m'
+gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
+```
+
+Copy a file without SFTP:
+
+```sh
+gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
+gw ssh <box>+<account>@<ssh_host> sh -c 'cat > /tmp/config.yml' < config.yml
+```
+
+## Reference
+
+| Item | Value |
+| --- | --- |
+| Permissions | `ssh:<box>:<account>:exec` (commands only), `ssh:<box>:<account>` (the account on that box); optional target `=<box>` |
+| Destination | `<box>+<account>@<host>` or `ssh://<box>%2B<account>@<host>[:<port>]` (encode `+` as `%2B` in URIs) |
+| Host | `ssh_host` from `gw caps`; `GW_SSH_HOST`, else the `GW_ORIGIN` host |
+| Options | `-4`, `-6`, `-T` (no-op), `-p <port>` (numeric), `-o SendEnv=GIT_PROTOCOL` (only for `git@`) |
+| Pinned host key | `known_hosts_path` from `gw caps`, or `GW_KNOWN_HOSTS_FILE` |
+
+- The gateway is used only when the user is `<box>+<account>`, `git` or `sign`
+  and the host is literally the gateway SSH host. Anything else runs native
+  `ssh` unchanged with your own keys.
+- Other options (`-l`, `-F`, `-J`, `-t`, `-L`, other `-o`) or a missing command
+  fail with exit 255 before anything is sent.
+- The remote command's exit status is `gw ssh`'s exit status.
+- A missing grant prints `gateway: access denied: missing ssh:<box>:<account>:exec <box>; run: gw add 'ssh:<box>:<account>:exec=<box>'` and exits 1.

@@ -2595,7 +2595,7 @@ func TestRmInvalidUTF8NamesCurrentCommand(t *testing.T) {
 }
 
 func TestAgentSkillResignExampleExplicitlySigns(t *testing.T) {
-	contents, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "SKILL.md"))
+	contents, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "signing.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

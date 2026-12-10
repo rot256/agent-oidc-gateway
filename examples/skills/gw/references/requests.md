@@ -1,0 +1,170 @@
+# Requests and refusals
+
+## Examples
+
+Ask for everything up front, pass the link once, wait:
+
+```sh
+gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' sign:commit
+# status: pending, approval_url: https://...  (exit 10)
+# Give the approval_url to the human, then:
+gw wait                                   # exit 0 approved, 11 declined, 12 expired
+```
+
+Add a forgotten permission while the request is still pending (same link; an
+open approval page must be refreshed before approving):
+
+```sh
+gw add github:actions:write=OWNER/REPO
+gw wait
+```
+
+Short-lived or non-refreshing grants, raw-secret budgets, AWS source IP:
+
+```sh
+gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false
+gw add token:raw=deploy-key --max-redemptions 1
+gw add aws:assume=readonly --source-ip 203.0.113.10
+```
+
+Inspect, cancel, release:
+
+```sh
+gw caps                       # your name, permission catalog, approval_free rules, live grants
+gw status                     # live grants and recent requests
+gw status <request_id>        # one request; exit 0/10/11/12/1 like gw wait
+gw clear                      # cancel the pending request; grants stay
+gw rm github:contents:read=OWNER/REPO
+gw rm --grant <grant_id>
+gw rm --all                   # release every grant (do this when done)
+```
+
+## Approval flow
+
+- Each identity has at most one pending request. `gw add` with pairs that need
+  a human creates it or appends to it and prints `status: pending`,
+  `request_id`, `pending_id`, `approval_url`, and one line per pair; exit 10.
+- Pairs matching an `approval_free` rule (see `gw caps`) or already held are
+  granted at once, even in the same `gw add` as pending pairs; exit 0 when
+  nothing is left pending. Pair lines show the outcome (`new`, `extension`,
+  `held`) and `disposition=` `granted_now`, `held` or `sent_for_approval`.
+- Approval, decline, expiry or `gw clear` ends the pending request. The next
+  `gw add` that needs a human starts a new request with a new link.
+- `gw wait` waits on the newest `gw add`: if it sent pairs for approval and
+  they are still pending it blocks until decided, otherwise it reports at once.
+- A rejected `gw add` changes nothing. The error lists `pair[<index>] (<code>)`
+  with a suggestion and the expected usage.
+- Limits: 128 pairs per `gw add`, 512 live grants per identity.
+
+## Commands
+
+| Command | Flags | Notes |
+| --- | --- | --- |
+| `gw init [--name <slug>]` | `--name` | Enroll this workspace once. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
+| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (e.g. `30m`, `2h`, `7d`, max 365d), `--refresh[=<bool>]` (default true: finite grants extend on use), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
+| `gw wait` | | Waits for the newest request to be decided. |
+| `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
+| `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
+| `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
+| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, permission catalog, configured boxes, secrets, AWS templates, Hetzner projects, Cloudflare scopes, `approval_free`, live grants. |
+| `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
+| `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
+| `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
+| `gw git`, `gw gh` | native | See [GitHub and git](github.md). |
+| `gw ssh` | `-4`, `-6`, `-T`, `-p`, `-o SendEnv=GIT_PROTOCOL` | See [SSH](ssh.md). |
+| `gw aws` | native | See [AWS](aws.md). |
+| `gw hcloud` | native | See [Hetzner](hetzner.md). |
+| `gw --version`, `gw --help`, `gw help <command>` | | |
+
+`gw help <command>` prints any command's usage; gw's own commands also take `-h`/`--help`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done, or request approved |
+| 1 | Error, policy refusal, rejected `gw add`, canceled or no request |
+| 2 | Invalid command or flags |
+| 3 | `gw gh` aimed at a host other than github.com |
+| 4 | Missing provider grant (`gw run`, `gw aws`, `gw hcloud`); authentication needed (`gw gh`) |
+| 8 | `gw gh pr checks`: checks still pending |
+| 10 | Request pending human approval |
+| 11 | Request declined |
+| 12 | Request expired |
+| 13 | `gw wait`: the pending request it was waiting on is gone; run `gw wait` again |
+| 255 | `gw ssh`: invocation not allowed through the gateway (nothing was sent) |
+
+Wrapped tools (`gw git`, `gw gh`, `gw run ...`) otherwise exit with the tool's own status.
+
+## Refusal codes
+
+Gateway errors print as `gateway error (<status> <code>): <text>`; rejected
+pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
+`run: gw add ...`: run it, pass the new link, `gw wait`, retry.
+
+### Rejected pairs (`gw add`, `gw rm`, raw references)
+
+| Code | What to do |
+| --- | --- |
+| `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps`. |
+| `permission_denied` | Policy does not allow this pair (or signing is not configured). Pick an allowed target or ask the human. |
+| `invalid_repository` | GitHub repository not found. Use the exact `OWNER/REPO`. |
+| `upstream_unavailable` | Gateway could not verify the target with GitHub or Cloudflare. Retry. |
+| `conflicting_repo` | Same repository spelled two ways. Use one exact spelling. |
+| `conflicting_pair` | Same pair with different terms, here or in the pending request. Match the terms or `gw clear`. |
+| `conflicting_scope` | A Hetzner `dangerous` pair does not overlap its `write` scope. Use the same project and label. |
+| `no_batch_approver` | No single approver can approve every pair. Split the request or `gw clear` first. |
+| `invalid_lifetime` | Use `default`, `never` or a positive duration up to `365d`. |
+| `invalid_max_redemptions` | Only `token:raw` takes it; 1 to 2147483647. |
+| `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). |
+| `invalid_source_ip` | Source IP not allowed for this template, or given for a non-AWS pair. |
+| `unresolved_destination` | `token:use` origin matches several secrets. Use `NAME@https://HOST`. |
+| `invalid_raw_selector` | Malformed `gwref:raw/...` or `gwref:own/...` value in `gw run`. |
+
+### Gateway errors
+
+| Code | What to do |
+| --- | --- |
+| `grant_missing` | Run the printed `gw add` hint, then `gw wait`. |
+| `permission_denied` | Policy refuses this. Ask the human; do not retry. |
+| `pending_request_gone` | The request `gw wait` was on was replaced or removed. Run `gw wait` again. |
+| `request_not_found` | Unknown request ID. Check `gw status`. |
+| `grant_not_found` | No live grant with that ID. Check `gw status`. |
+| `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
+| `locked` | Gateway is locked. Ask the operator to unlock it, then retry. |
+| `unauthorized`, `certificate_invalid` | Workspace is not enrolled or the certificate is wrong. Ask the human; `gw init` if told to. |
+| `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired` | Enrollment ended. Run `gw init` again. (A 503 `certificate_expired` is a gateway hiccup: retry.) |
+| `identity_inactive` | Access for this identity was ended. Ask the human. |
+| `cutoff_active` | Gateway clock is behind. Retry later. |
+| `invalid_slug` | Fix `--name` (see `gw init`). |
+| `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
+| `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
+| `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. |
+| `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
+| `bearer_limit` | 64 live bearers. Wait for some to expire. |
+| `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
+| `label_not_found`, `labels_refused` | Issue or PR label does not exist or GitHub refused it. Use existing labels. |
+| `upstream_rejected` | GitHub rejected the call (e.g. approving your own PR). Check the target and fields. |
+| `head_changed` | PR head moved. Review the new tip, then merge with `--match-head-commit <sha>`. |
+| `base_changed` | PR base changed. Check the target branch and retry. |
+| `merge_queue` | Repository uses a merge queue. Ask the human to merge on GitHub. |
+| `merge_refused` | GitHub refused the merge (checks, reviews, conflicts). Check `gw gh pr view`. |
+| `pr_closed` | The PR is closed. |
+| `pr_revision_changed` | PR changed while loading. Retry. |
+| `issues_disabled` | Issues are off for this repository. |
+| `workflow_ambiguous` | Several workflows match `--workflow`. Use the ID or file name. |
+| `run_in_progress`, `job_in_progress` | Logs come when the run or job finishes. Use `gw gh run watch`. |
+| `result_too_large` | Result exceeds the gateway limit. Narrow it (`--limit`, `--json` fields). |
+| `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
+| `github_not_configured`, `ssh_not_configured` | Not available on this gateway. |
+| `topic_not_found` | Unknown `gw docs` topic. |
+| `tokenize_not_found`, `own_missing` | Stored secret gone (restart, expiry, deleted). Store it again with `gw tokenize`. |
+| `tokenize_limit`, `tokenize_capacity` | Too many stored secrets. `gw tokenize --delete` unused ones. |
+| `value_too_large` | Secret over 64 KiB. |
+| `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |
+| `invalid_raw_value` | The raw secret cannot be an environment value. Ask the human. |
+| `invalid_public_key` | Gateway refused the SSH key. Retry; report if it repeats. |
+| `origin_mismatch`, `invalid_csr`, `method_not_allowed` | Client and gateway disagree. Check `GW_ORIGIN` and upgrade `gw`. |
+| `unavailable`, `shutting_down`, `store_fenced`, `store_unavailable`, `issuer_unavailable`, `clock_not_advanced`, `internal_error` | Gateway-side problem. Retry later; tell the human if it persists. |
+
+HTTP 426 means `gw` is too old: the message names the minimum version.
