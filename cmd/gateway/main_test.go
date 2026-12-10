@@ -1139,8 +1139,11 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 			cfg.Certificates = []tls.Certificate{cc}
 		}
 		return &http.Client{
-			Timeout:   5 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: cfg},
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig:   cfg,
+				ForceAttemptHTTP2: true,
+			},
 		}
 	}
 
@@ -1215,6 +1218,12 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		t.Fatalf("GET /gw/v1/state: %v", err)
 	}
 	_ = stateResp.Body.Close()
+	if stateResp.TLS == nil {
+		t.Fatal("authenticated agent response is missing TLS state")
+	}
+	if stateResp.ProtoMajor != 2 || stateResp.TLS.NegotiatedProtocol != "h2" {
+		t.Fatalf("authenticated agent response used %s with ALPN %q, want h2", stateResp.Proto, stateResp.TLS.NegotiatedProtocol)
+	}
 	if stateResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /gw/v1/state = %d, want 404", stateResp.StatusCode)
 	}
