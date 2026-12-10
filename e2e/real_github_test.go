@@ -513,6 +513,12 @@ func verifyGitHubCommitSignature(ctx context.Context, client *http.Client, apiBa
 	}
 }
 
+// wantCanaryMissingGrant pins the full diagnostic independently of its formatter.
+func wantCanaryMissingGrant(permission, target string) string {
+	arg := strings.ReplaceAll(permission+"="+target, "'", `'\''`)
+	return fmt.Sprintf("access denied: missing %s %s; run: gw add '%s'", permission, target, arg)
+}
+
 // matchRemoteRejectedLine reports whether output contains the exact git push
 // status line ` ! [remote rejected] <srcName> -> <destName> (gateway: <wantExactReason>)`
 // (allowing only Git's status-column space padding after `[remote rejected]`).
@@ -814,9 +820,45 @@ func TestRealGitHubAPIVerifiers(t *testing.T) {
 	}
 }
 
+func TestCanaryMatchesProductionGrantReasons(t *testing.T) {
+	const src = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name, ref, dest string
+	}{
+		{"default_branch", "@main", "main"},
+		{"tag", "@tag:canary-refused-abcd", "canary-refused-abcd"},
+		{"foreign_branch", "@agent/other/heartbeat", "agent/other/heartbeat"},
+		{"post_release", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			permission := githubpolicy.PermContentsWrite
+			if tc.ref == "" {
+				permission = githubpolicy.PermContentsRead
+			}
+			target := defaultRealGitHubRepo + tc.ref
+			pair, err := grants.ParsePair(permission, target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reason := "access denied: missing " + pair.String() + "; " + pair.RequestHint()
+			want := wantCanaryMissingGrant(permission, target)
+			if tc.ref == "" {
+				if !containsExactLine("gateway: "+reason+"\nfatal: Could not read\n", "gateway: "+want) {
+					t.Fatalf("read reason %q does not match canary expectation %q", reason, want)
+				}
+			} else {
+				line := fmt.Sprintf(" ! [remote rejected] %s -> %s (gateway: %s)", src, tc.dest, reason)
+				if !matchRemoteRejectedLine(line, src, tc.dest, want) {
+					t.Fatalf("push reason %q does not match canary expectation %q", reason, want)
+				}
+			}
+		})
+	}
+}
+
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "access denied: missing github:contents:write gw-test-user/gw-canary@main; run: gw add github:contents:write=gw-test-user/gw-canary@main"
+	const mainReason = "access denied: missing github:contents:write gw-test-user/gw-canary@main; run: gw add 'github:contents:write=gw-test-user/gw-canary@main'"
 	mainOut := "To ssh://git@gw.invalid/gw-test-user/gw-canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (gateway: " + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -841,7 +883,7 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; run: gw add github:contents:write=gw-test-user/gw-canary@tag:canary-refused-abcd"
+	const tagReason = "access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; run: gw add 'github:contents:write=gw-test-user/gw-canary@tag:canary-refused-abcd'"
 	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (gateway: " + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
@@ -857,8 +899,8 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 		t.Fatal("matched local non-fast-forward rejection as remote gateway refusal")
 	}
 
-	if !containsExactLine("remote: hello\ngateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add github:contents:read=gw-test-user/gw-canary\nfatal: Could not read\n",
-		"gateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add github:contents:read=gw-test-user/gw-canary") {
+	if !containsExactLine("remote: hello\ngateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add 'github:contents:read=gw-test-user/gw-canary'\nfatal: Could not read\n",
+		"gateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add 'github:contents:read=gw-test-user/gw-canary'") {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
 	if containsExactLine("prefix gateway: access denied\n", "gateway: access denied") {
@@ -1170,21 +1212,21 @@ func TestRealGitHubE2E(t *testing.T) {
 			refspec:         mainProbeSrc + ":refs/heads/" + defaultBranch,
 			srcName:         mainProbeSrc,
 			destName:        defaultBranch,
-			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@%s; run: gw add github:contents:write=%s@%s", envCfg.repoSlug, defaultBranch, envCfg.repoSlug, defaultBranch),
+			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@"+defaultBranch),
 		},
 		{
 			name:            "tag",
 			refspec:         pushedOID + ":refs/tags/" + tagName,
 			srcName:         pushedOID,
 			destName:        tagName,
-			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@tag:%s; run: gw add github:contents:write=%s@tag:%s", envCfg.repoSlug, tagName, envCfg.repoSlug, tagName),
+			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@tag:"+tagName),
 		},
 		{
 			name:            "foreign-agent-branch",
 			refspec:         pushedOID + ":refs/heads/" + foreignBranch,
 			srcName:         pushedOID,
 			destName:        foreignBranch,
-			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@%s; run: gw add github:contents:write=%s@%s", envCfg.repoSlug, foreignBranch, envCfg.repoSlug, foreignBranch),
+			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@"+foreignBranch),
 		},
 	}
 	for _, tc := range refusedTargets {
@@ -1210,7 +1252,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	if len(releasedCaps.LiveGrants) != 0 {
 		t.Fatalf("step verify-release: expected 0 live grants after rm --all, got %d", len(releasedCaps.LiveGrants))
 	}
-	wantReadDenied := fmt.Sprintf("gateway: access denied: missing github:contents:read %s; run: gw add github:contents:read=%s", envCfg.repoSlug, envCfg.repoSlug)
+	wantReadDenied := "gateway: " + wantCanaryMissingGrant(githubpolicy.PermContentsRead, envCfg.repoSlug)
 	postRelease := runGW(cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	if postRelease.code == 0 {
 		t.Fatalf("step verify-release: git ls-remote succeeded after releasing all grants")
