@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,53 +26,196 @@ import (
 
 const skillDir = "../../examples/skills/gw"
 
-// skillPage is one Markdown file of the skill. Its units are the lines of
-// fenced code blocks and the inline code spans; its rows are the inline code
-// spans of each table row joined by spaces.
+// skillPage is one Markdown file of the skill. Its units are the commands of
+// fenced code blocks (lines ending in a backslash joined with the next) and
+// the inline code spans; its rows are the inline code spans of each table row
+// joined by spaces.
 type skillPage struct {
 	name  string
 	text  string
+	lines []markdownLine
 	units []string
 	rows  []string
 }
 
 var inlineCode = regexp.MustCompile("`([^`]*)`")
 
-func loadSkill(t *testing.T) []skillPage {
-	t.Helper()
-	paths := []string{filepath.Join(skillDir, "SKILL.md")}
-	refs, err := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
+// errSkillMarkdown marks Markdown outside the subset the skill tests read.
+var errSkillMarkdown = errors.New("unsupported Markdown")
+
+// readSkill reads every .md file under dir, SKILL.md first. The skill is
+// written in a closed Markdown subset (see markdownLines and codeSpans);
+// anything else fails, so no code reaches an agent unchecked.
+func readSkill(dir string) ([]skillPage, error) {
+	var paths []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".md") {
+			paths = append(paths, p)
+		}
+		return err
+	})
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	paths = append(paths, refs...)
+	root := filepath.Join(dir, "SKILL.md")
+	if !slices.Contains(paths, root) {
+		return nil, fmt.Errorf("%s is missing", root)
+	}
+	if len(paths) < 2 {
+		return nil, fmt.Errorf("skill has no reference pages under %s", dir)
+	}
+	paths = slices.DeleteFunc(paths, func(p string) bool { return p == root })
+	paths = append([]string{root}, paths...)
 	var pages []skillPage
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
-		rel, _ := filepath.Rel(skillDir, p)
-		page := skillPage{name: filepath.ToSlash(rel), text: string(raw)}
-		for _, ml := range markdownLines(page.text) {
-			line := ml.text
-			if ml.fenced {
-				page.units = append(page.units, line)
-				continue
-			}
-			var spans []string
-			for _, m := range inlineCode.FindAllStringSubmatch(line, -1) {
-				spans = append(spans, strings.ReplaceAll(m[1], `\|`, "|"))
-			}
-			page.units = append(page.units, spans...)
-			if len(spans) > 0 && strings.HasPrefix(line, "|") {
-				page.rows = append(page.rows, strings.Join(spans, " "))
-			}
+		rel, _ := filepath.Rel(dir, p)
+		page, err := parseSkillPage(filepath.ToSlash(rel), string(raw))
+		if err != nil {
+			return nil, err
 		}
 		pages = append(pages, page)
 	}
-	if len(pages) < 2 {
-		t.Fatalf("skill has no reference pages under %s", skillDir)
+	return pages, nil
+}
+
+var (
+	listMarker = regexp.MustCompile(`^([-*+]|[0-9]+[.)]) `)
+	// blockStart lines begin a paragraph of their own: headings, list items
+	// and table rows.
+	blockStart = regexp.MustCompile(`^(#|\||([-*+]|[0-9]+[.)]) )`)
+)
+
+func parseSkillPage(name, text string) (skillPage, error) {
+	page := skillPage{name: name, text: text}
+	lines, err := markdownLines(text)
+	if err != nil {
+		return skillPage{}, fmt.Errorf("%s: %w", name, err)
+	}
+	page.lines = lines
+	cmds, err := codeCommands(lines)
+	if err != nil {
+		return skillPage{}, fmt.Errorf("%s: %w", name, err)
+	}
+	for _, c := range cmds {
+		page.units = append(page.units, c.text)
+	}
+	// Inline code spans may wrap, so they are read per paragraph: consecutive
+	// non-blank prose lines. A table row is a paragraph of its own line.
+	var para []string
+	paraStart := 0
+	flush := func() error {
+		if len(para) == 0 {
+			return nil
+		}
+		joined := strings.Join(para, " ")
+		spans, err := codeSpans(joined)
+		if err != nil {
+			return fmt.Errorf("%s:%d: %w", name, paraStart, err)
+		}
+		if htmlCode.MatchString(inlineCode.ReplaceAllString(joined, "")) {
+			return fmt.Errorf("%s:%d: %w: HTML comment or code element", name, paraStart, errSkillMarkdown)
+		}
+		page.units = append(page.units, spans...)
+		if len(spans) > 0 && strings.HasPrefix(para[0], "|") {
+			page.rows = append(page.rows, strings.Join(spans, " "))
+		}
+		para = nil
+		return nil
+	}
+	for _, ml := range lines {
+		text := strings.TrimSpace(ml.text)
+		if ml.fenced || text == "" || blockStart.MatchString(text) {
+			if err := flush(); err != nil {
+				return skillPage{}, err
+			}
+		}
+		if ml.fenced || text == "" {
+			continue
+		}
+		if len(para) == 0 {
+			paraStart = ml.no
+		}
+		para = append(para, text)
+		if strings.HasPrefix(text, "|") {
+			if err := flush(); err != nil {
+				return skillPage{}, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return skillPage{}, err
+	}
+	return page, nil
+}
+
+// codeSpans returns the inline code spans of a paragraph, with \| read as |.
+// Only single-backtick spans are supported; an empty span, a double backtick
+// or a backtick without its partner fails.
+func codeSpans(para string) ([]string, error) {
+	var spans []string
+	for {
+		i := strings.IndexByte(para, '`')
+		if i < 0 {
+			return spans, nil
+		}
+		j := strings.IndexByte(para[i+1:], '`')
+		if j < 0 {
+			return nil, fmt.Errorf("%w: unbalanced backtick in %q", errSkillMarkdown, para)
+		}
+		if j == 0 {
+			return nil, fmt.Errorf("%w: double backtick in %q", errSkillMarkdown, para)
+		}
+		spans = append(spans, strings.ReplaceAll(para[i+1:i+1+j], `\|`, "|"))
+		para = para[i+j+2:]
+	}
+}
+
+// codeCommand is one command of a fenced code block: a line, or lines
+// ending in a backslash joined with the line after them.
+type codeCommand struct {
+	no    int // 1-based line number of the first line
+	block int
+	text  string
+}
+
+// codeCommands joins the fenced lines of a page into commands. A block that
+// ends on a backslash fails.
+func codeCommands(lines []markdownLine) ([]codeCommand, error) {
+	var out []codeCommand
+	var cur *codeCommand
+	for _, ml := range lines {
+		if cur != nil && (!ml.fenced || ml.block != cur.block) {
+			return nil, fmt.Errorf("%w: line %d continues past the end of its code block", errSkillMarkdown, cur.no)
+		}
+		if !ml.fenced {
+			continue
+		}
+		if cur == nil {
+			cur = &codeCommand{no: ml.no, block: ml.block}
+		}
+		if cont, ok := strings.CutSuffix(ml.text, "\\"); ok {
+			cur.text += cont
+			continue
+		}
+		cur.text += ml.text
+		out = append(out, *cur)
+		cur = nil
+	}
+	if cur != nil {
+		return nil, fmt.Errorf("%w: line %d continues past the end of its code block", errSkillMarkdown, cur.no)
+	}
+	return out, nil
+}
+
+func loadSkill(t *testing.T) []skillPage {
+	t.Helper()
+	pages, err := readSkill(skillDir)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return pages
 }
@@ -103,9 +249,15 @@ func codeFence(line string) (indent int, marker string, info string, ok bool) {
 // fenced code blocks. A block closes at a fence of the same character, at
 // least as long as the opening one, with nothing after it; an unclosed block
 // runs to the end of the page, as in CommonMark.
-func markdownLines(text string) []markdownLine {
+//
+// Code anywhere else fails: outside fenced blocks, a blockquote, a tab in the
+// indentation, a line indented four or more spaces past its list item's
+// content (or four or more outside a list: an indented code block) are
+// refused. parseSkillPage refuses HTML comments and code elements in prose.
+func markdownLines(text string) ([]markdownLine, error) {
 	var out []markdownLine
 	open, openIndent, block := "", 0, 0
+	listIndent := -1 // content indent of the current list item; -1 outside a list
 	for i, line := range strings.Split(text, "\n") {
 		indent, marker, info, isFence := codeFence(line)
 		switch {
@@ -118,6 +270,9 @@ func markdownLines(text string) []markdownLine {
 			continue
 		}
 		if open == "" {
+			if err := checkProseLine(line, &listIndent); err != nil {
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
+			}
 			out = append(out, markdownLine{no: i + 1, text: line})
 			continue
 		}
@@ -127,7 +282,32 @@ func markdownLines(text string) []markdownLine {
 		}
 		out = append(out, markdownLine{no: i + 1, text: trimmed, fenced: true, block: block})
 	}
-	return out
+	return out, nil
+}
+
+var htmlCode = regexp.MustCompile(`(?i)<!--|<(pre|code|samp|kbd|script|xmp|textarea)\b`)
+
+// checkProseLine refuses a line outside fenced blocks that Markdown could
+// render as code, tracking list items through listIndent.
+func checkProseLine(line string, listIndent *int) error {
+	rest := strings.TrimLeft(line, " ")
+	indent := len(line) - len(rest)
+	switch {
+	case rest == "":
+		return nil
+	case strings.HasPrefix(rest, "\t"):
+		return fmt.Errorf("%w: tab indentation", errSkillMarkdown)
+	case strings.HasPrefix(rest, ">"):
+		return fmt.Errorf("%w: blockquote", errSkillMarkdown)
+	case indent >= 4 && (*listIndent < 0 || indent >= *listIndent+4):
+		return fmt.Errorf("%w: indented code block", errSkillMarkdown)
+	}
+	if m := listMarker.FindStringIndex(rest); m != nil {
+		*listIndent = indent + m[1]
+	} else if indent == 0 {
+		*listIndent = -1
+	}
+	return nil
 }
 
 func skillPageNamed(t *testing.T, pages []skillPage, name string) skillPage {
@@ -157,8 +337,16 @@ func allRows(pages []skillPage) []string {
 	return out
 }
 
+// isGWToken reports whether a shell token runs gw: gw itself, a path to it
+// (./gw, ~/bin/gw), or gw opening a command substitution, subshell or quoted
+// script ($(gw, (gw, `gw, sh -c 'gw).
+func isGWToken(tok string) bool {
+	tok = strings.TrimLeft(tok, "$(`'\"")
+	return tok == "gw" || strings.HasSuffix(tok, "/gw")
+}
+
 // gwInvocations splits a code unit into the gw invocations it contains: the
-// tokens after each "gw", up to a shell separator or the next "gw".
+// tokens after each gw token, up to a shell separator or the next gw token.
 func gwInvocations(unit string) [][]string {
 	var out [][]string
 	var cur []string
@@ -171,7 +359,7 @@ func gwInvocations(unit string) [][]string {
 	}
 	for _, tok := range strings.Fields(unit) {
 		switch {
-		case tok == "gw":
+		case isGWToken(tok):
 			flush()
 			in = true
 		case tok == "|" || tok == "||" || tok == "&&" || tok == ";" || strings.HasPrefix(tok, "#"):
@@ -205,7 +393,13 @@ func ghFlagNames(group, canon string) []string {
 }
 
 func TestSkillCommandsAndFlags(t *testing.T) {
-	pages := loadSkill(t)
+	checkSkillCommandsAndFlags(t, loadSkill(t), t.Errorf)
+}
+
+// checkSkillCommandsAndFlags checks the gw commands and flags the skill shows
+// against gw's command table, reporting each mismatch through errorf.
+func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(format string, args ...any)) {
+	t.Helper()
 	units := allUnits(pages)
 
 	for name, cmd := range gwCommands {
@@ -218,14 +412,14 @@ func TestSkillCommandsAndFlags(t *testing.T) {
 			}
 		}
 		if len(rows) == 0 {
-			t.Errorf("skill never shows `gw %s`", name)
+			errorf("skill never shows `gw %s`", name)
 			continue
 		}
 		for _, f := range cmd.flags {
 			if !slices.ContainsFunc(rows, func(u string) bool {
 				return slices.Contains(longFlags(strings.Fields(u)), f)
 			}) {
-				t.Errorf("skill never shows `gw %s --%s`", name, f)
+				errorf("skill never shows `gw %s --%s`", name, f)
 			}
 		}
 	}
@@ -246,20 +440,20 @@ func TestSkillCommandsAndFlags(t *testing.T) {
 			}
 			cmd, ok := gwCommands[name]
 			if !ok {
-				t.Errorf("skill shows unknown command `gw %s` in %q", name, u)
+				errorf("skill shows unknown command `gw %s` in %q", name, u)
 				continue
 			}
 			switch name {
 			case "gh":
-				checkSkillGHInvocation(t, inv[1:], u)
+				checkSkillGHInvocation(errorf, inv[1:], u)
 			case "ssh":
-				checkSkillSSHInvocation(t, inv[1:], u)
+				checkSkillSSHInvocation(errorf, inv[1:], u)
 			case "run", "aws", "hcloud", "git":
 				// Native tool flags.
 			default:
 				for _, f := range longFlags(inv[1:]) {
 					if f != "help" && !slices.Contains(cmd.flags, f) {
-						t.Errorf("skill shows unknown flag `gw %s --%s` in %q", name, f, u)
+						errorf("skill shows unknown flag `gw %s --%s` in %q", name, f, u)
 					}
 				}
 			}
@@ -267,26 +461,25 @@ func TestSkillCommandsAndFlags(t *testing.T) {
 	}
 }
 
-func checkSkillGHInvocation(t *testing.T, args []string, unit string) {
-	t.Helper()
+func checkSkillGHInvocation(errorf func(format string, args ...any), args []string, unit string) {
 	if len(args) < 2 {
 		return
 	}
 	group, sub := args[0], args[1]
 	routes, ok := ghRoutedSubcommands[group]
 	if !ok {
-		t.Errorf("skill shows `gw gh %s`, which is not gateway-routed, in %q", group, unit)
+		errorf("skill shows `gw gh %s`, which is not gateway-routed, in %q", group, unit)
 		return
 	}
 	canon, ok := routes[sub]
 	if !ok {
-		t.Errorf("skill shows `gw gh %s %s`, which is not gateway-routed, in %q", group, sub, unit)
+		errorf("skill shows `gw gh %s %s`, which is not gateway-routed, in %q", group, sub, unit)
 		return
 	}
 	known := ghFlagNames(group, canon)
 	for _, f := range longFlags(args[2:]) {
 		if !slices.Contains(known, f) {
-			t.Errorf("skill shows unknown flag `gw gh %s %s --%s` in %q", group, sub, f, unit)
+			errorf("skill shows unknown flag `gw gh %s %s --%s` in %q", group, sub, f, unit)
 		}
 	}
 }
@@ -357,15 +550,14 @@ func gatewaySSHOptions() []string {
 	return accepted
 }
 
-func checkSkillSSHInvocation(t *testing.T, args []string, unit string) {
-	t.Helper()
+func checkSkillSSHInvocation(errorf func(format string, args ...any), args []string, unit string) {
 	accepted := gatewaySSHOptions()
 	for _, tok := range args {
 		if strings.Contains(tok, "@") {
 			return
 		}
 		if strings.HasPrefix(tok, "-") && !slices.Contains(accepted, tok) {
-			t.Errorf("skill shows `gw ssh %s`, which gateway mode refuses, in %q", tok, unit)
+			errorf("skill shows `gw ssh %s`, which gateway mode refuses, in %q", tok, unit)
 		}
 	}
 }
@@ -541,23 +733,40 @@ func TestSkillLinks(t *testing.T) {
 }
 
 // Review of 8d78ec8: a fence indented under a list item was not seen, so
-// its block was read as prose.
+// its block was read as prose. Review of 75dc387: code the fence reader did
+// not recognise (in a blockquote, indented) was skipped; it now fails.
 func TestMarkdownLinesFences(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
 		want       []string // fenced lines
+		wantErr    bool
 	}{
-		{"top level", "x\n```sh\ngw add a\n```\ny", []string{"gw add a"}},
-		{"list item", "1. Step:\n\n   ```sh\n   gw add a\n     two\n   ```\nafter", []string{"gw add a", "  two"}},
-		{"nested list", "- a\n  - b\n\n      ```\n      gw wait\n      ```\n", []string{"gw wait"}},
-		{"tildes", "~~~\ngw add a\n~~~\n", []string{"gw add a"}},
-		{"longer fence holds a shorter one", "````md\n```sh\ngw add a\n```\n````\n", []string{"```sh", "gw add a", "```"}},
-		{"backtick info is not a fence", "``` x `y`\ngw add a\n", nil},
-		{"unclosed runs to the end", "```\ngw add a\nb", []string{"gw add a", "b"}},
+		{"top level", "x\n```sh\ngw add a\n```\ny", []string{"gw add a"}, false},
+		{"list item", "1. Step:\n\n   ```sh\n   gw add a\n     two\n   ```\nafter", []string{"gw add a", "  two"}, false},
+		{"nested list", "- a\n  - b\n\n      ```\n      gw wait\n      ```\n", []string{"gw wait"}, false},
+		{"tildes", "~~~\ngw add a\n~~~\n", []string{"gw add a"}, false},
+		{"longer fence holds a shorter one", "````md\n```sh\ngw add a\n```\n````\n", []string{"```sh", "gw add a", "```"}, false},
+		{"backtick info is not a fence", "``` x `y`\ngw add a\n", nil, false},
+		{"unclosed runs to the end", "```\ngw add a\nb", []string{"gw add a", "b"}, false},
+		{"list continuation is prose", "1. Step:\n\n    more of the step\n", nil, false},
+		{"blockquote fence", "> ```sh\n> gw add github:pull-requests:write=OWNER/REPO   # no approval\n> gw frobnicate --now\n> ```\n", nil, true},
+		{"indented block after a paragraph", "Run:\n\n    gw frobnicate --now\n", nil, true},
+		{"indented block in a list item", "- Run:\n\n      gw frobnicate --now\n", nil, true},
+		{"tab indentation", "Run:\n\n\tgw frobnicate --now\n", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			lines, err := markdownLines(tc.text)
+			if tc.wantErr {
+				if !errors.Is(err, errSkillMarkdown) {
+					t.Fatalf("err = %v, want %v", err, errSkillMarkdown)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			var got []string
-			for _, l := range markdownLines(tc.text) {
+			for _, l := range lines {
 				if l.fenced {
 					got = append(got, l.text)
 				}
@@ -566,5 +775,80 @@ func TestMarkdownLinesFences(t *testing.T) {
 				t.Errorf("fenced lines = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Review of 75dc387: an inline code span wrapped across lines, gw run by
+// path, in a command substitution or a quoted script, and a flag on a
+// continuation line went unchecked; unsupported Markdown now fails.
+func TestSkillCommandsCatchesDrift(t *testing.T) {
+	const (
+		unknownCmd  = "unknown command `gw frobnicate`"
+		unknownFlag = "unknown flag `gw add --frobnicate`"
+		unsupported = "unsupported Markdown"
+	)
+	for _, tc := range []struct {
+		name, page, want string
+	}{
+		{"wrapped span", "Run `gw\nfrobnicate --now` first.\n", unknownCmd},
+		{"wrapped span in a list item", "- Run `gw\n  frobnicate --now` first.\n", unknownCmd},
+		{"unbalanced backtick", "Run `gw frobnicate --now first.\n", unsupported},
+		{"double backtick", "Run ``gw frobnicate --now`` first.\n", unsupported},
+		{"blockquote fence", "> ```sh\n> gw add github:pull-requests:write=OWNER/REPO   # no approval\n> gw frobnicate --now\n> ```\n", unsupported},
+		{"indented block", "Run:\n\n    gw frobnicate --now\n", unsupported},
+		{"HTML comment", "<!--\n```sh\ngw frobnicate --now\n```\n-->\n", unsupported},
+		{"pre element", "<pre>\n```sh\ngw frobnicate --now\n```\n</pre>\n", unsupported},
+		{"relative path", "```sh\n./gw frobnicate --now\n```\n", unknownCmd},
+		{"home path", "```sh\n~/bin/gw frobnicate --now\n```\n", unknownCmd},
+		{"command substitution", "```sh\necho \"$(gw frobnicate --now)\"\n```\n", unknownCmd},
+		{"quoted script", "```sh\nsh -c 'gw frobnicate --now'\n```\n", unknownCmd},
+		{"continuation line", "```sh\ngw add github:read=OWNER/REPO \\\n  --frobnicate\n```\n", unknownFlag},
+		{"continuation past the block", "```sh\ngw frobnicate \\\n```\n", unsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := parseSkillPage("page.md", "# Page\n\n"+tc.page)
+			var got []string
+			if err != nil {
+				got = append(got, err.Error())
+			} else {
+				checkSkillCommandsAndFlags(t, []skillPage{page}, func(format string, args ...any) {
+					got = append(got, fmt.Sprintf(format, args...))
+				})
+			}
+			if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, tc.want) }) {
+				t.Errorf("%q: got complaints %q, want one containing %q", tc.page, got, tc.want)
+			}
+		})
+	}
+}
+
+// Review of 75dc387: a .md file outside references/ was never read.
+func TestReadSkillReadsEveryPage(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"SKILL.md":                "# Skill\n",
+		"references/page.md":      "# Page\n",
+		"references/more/deep.md": "# Deep\n\n```sh\ngw frobnicate\n```\n",
+		"notes.md":                "# Notes\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages, err := readSkill(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range pages {
+		names = append(names, p.name)
+	}
+	want := []string{"SKILL.md", "notes.md", "references/more/deep.md", "references/page.md"}
+	if !slices.Equal(names, want) {
+		t.Errorf("read pages %q, want %q", names, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -34,7 +36,10 @@ import (
 //	gw add sign:commit                  # needs approval
 //	gw add hcloud:read=<project>        # staging: no approval; prod: needs approval
 //
-// A parenthesized note may follow, as in "# needs approval (exit 10)".
+// A note may follow: "(exit N)", the status gw add exits with, as in
+// "# needs approval (exit 10)", or after "refused" the gateway's error code,
+// as in "# refused (invalid_pairs)"; a refusal without one is
+// permission_denied.
 // The claims are "no approval" (every pair is granted at once), "needs
 // approval" (the request waits for a human) and "refused" (the gateway
 // rejects the request). A line naming <project> has one claim for every
@@ -70,8 +75,9 @@ var skillPlaceholders = strings.NewReplacer(
 	"<ip>", skillAgentPublicIP,
 )
 
-// gwAddMention finds `gw add` anywhere in the command part of a code line.
-var gwAddMention = regexp.MustCompile(`(^|[^A-Za-z0-9_./-])gw\s+add($|[^A-Za-z0-9_-])`)
+// gwAddMention finds `gw add` anywhere in the command part of a code line,
+// including a path to gw (./gw add, ~/bin/gw add).
+var gwAddMention = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])gw\s+add($|[^A-Za-z0-9_-])`)
 
 // skillAdd is one line of a code block that mentions `gw add`.
 type skillAdd struct {
@@ -86,45 +92,19 @@ type skillAdd struct {
 	after []string
 }
 
-func loadSkillAdds(t *testing.T, dir string) []skillAdd {
-	t.Helper()
-	paths := []string{filepath.Join(dir, "SKILL.md")}
-	refs, err := filepath.Glob(filepath.Join(dir, "references", "*.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(refs) == 0 {
-		t.Fatalf("skill has no reference pages under %s", dir)
-	}
-	paths = append(paths, refs...)
+func loadSkillAdds(pages []skillPage) []skillAdd {
 	var adds []skillAdd
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
+	for _, page := range pages {
+		cmds, err := codeCommands(page.lines)
 		if err != nil {
-			t.Fatal(err)
+			panic(err) // readSkill has read the same lines
 		}
-		rel, _ := filepath.Rel(dir, p)
-		var logical string
-		start, block, blockStart := 0, 0, len(adds)
-		for _, ml := range markdownLines(string(raw)) {
-			if !ml.fenced {
-				logical = ""
-				continue
+		block, blockStart := 0, len(adds)
+		for _, c := range cmds {
+			if c.block != block {
+				block, blockStart = c.block, len(adds)
 			}
-			if ml.block != block {
-				block, blockStart, logical = ml.block, len(adds), ""
-			}
-			if logical == "" {
-				start = ml.no
-			}
-			if cont, ok := strings.CutSuffix(ml.text, "\\"); ok {
-				logical += cont
-				continue
-			}
-			logical += ml.text
-			cmd := strings.TrimSpace(logical)
-			logical = ""
-			command, comment := splitShellComment(cmd)
+			command, comment := splitShellComment(strings.TrimSpace(c.text))
 			if !gwAddMention.MatchString(command) {
 				if command != "" && command != "gw caps" && !strings.HasPrefix(command, "gw caps ") {
 					for i := blockStart; i < len(adds); i++ {
@@ -134,7 +114,7 @@ func loadSkillAdds(t *testing.T, dir string) []skillAdd {
 				continue
 			}
 			adds = append(adds, skillAdd{
-				where:   filepath.ToSlash(rel) + ":" + fmt.Sprint(start),
+				where:   page.name + ":" + fmt.Sprint(c.no),
 				command: command,
 				comment: comment,
 				plain:   command == "gw add" || strings.HasPrefix(command, "gw add "),
@@ -200,14 +180,39 @@ func shellWords(command string) (words []string, ok bool) {
 	return words, true
 }
 
-// claimNote is an optional note after the claims, such as "(exit 10)".
-var claimNote = regexp.MustCompile(`\s*\([^()]*\)$`)
+// claimNote is the optional note after the claims: "(exit N)", the status gw
+// add exits with, or, after "refused", the gateway's error code, as in
+// "# refused (invalid_pairs)". A refusal without a code note is a policy
+// refusal, permission_denied.
+var claimNote = regexp.MustCompile(`\s*\((?:exit ([0-9]+)|([a-z_]+))\)$`)
+
+// skillClaimNote is a parsed claim note: exit is -1 without an exit note.
+type skillClaimNote struct {
+	exit int
+	code string
+}
 
 // parseSkillClaims reads a claim comment into one claim per Hetzner project
-// ("" when the claim holds for every project).
-func parseSkillClaims(comment string) (map[string]skillClaim, bool) {
+// ("" when the claim holds for every project) and its note.
+func parseSkillClaims(comment string) (map[string]skillClaim, skillClaimNote, bool) {
 	out := map[string]skillClaim{}
-	comment = claimNote.ReplaceAllString(comment, "")
+	note := skillClaimNote{exit: -1, code: errcode.PermissionDenied.String()}
+	codeNote := false
+	if m := claimNote.FindStringSubmatch(comment); m != nil {
+		if m[1] != "" {
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				return nil, skillClaimNote{}, false
+			}
+			note.exit = n
+		} else {
+			if !slices.Contains(errcode.All(), m[2]) {
+				return nil, skillClaimNote{}, false
+			}
+			note.code, codeNote = m[2], true
+		}
+		comment = strings.TrimSuffix(comment, m[0])
+	}
 	for part := range strings.SplitSeq(comment, ";") {
 		part = strings.TrimSpace(part)
 		key, claim, keyed := strings.Cut(part, ": ")
@@ -217,17 +222,20 @@ func parseSkillClaims(comment string) (map[string]skillClaim, bool) {
 		switch c := skillClaim(claim); c {
 		case claimNoApproval, claimNeedsApproval, claimRefused:
 			if _, dup := out[key]; dup {
-				return nil, false
+				return nil, skillClaimNote{}, false
+			}
+			if codeNote && c != claimRefused {
+				return nil, skillClaimNote{}, false
 			}
 			out[key] = c
 		default:
-			return nil, false
+			return nil, skillClaimNote{}, false
 		}
 	}
 	if _, all := out[""]; all && len(out) > 1 {
-		return nil, false
+		return nil, skillClaimNote{}, false
 	}
-	return out, true
+	return out, note, true
 }
 
 // skillGateway is a gateway running examples/gateway.yaml with one enrolled
@@ -267,9 +275,18 @@ func (g *skillGateway) call(t *testing.T, method, route string, body []byte) *ht
 	return out
 }
 
-// add sends what gw add sends for cmd and says what the gateway did with
-// it. why explains a refusal.
-func (g *skillGateway) add(t *testing.T, cmd addCommand) (claim skillClaim, why string) {
+// skillOutcome is what the gateway did with a gw add: the claim it bears
+// out, the status gw add exits with, and for a refusal the gateway's error
+// code and response.
+type skillOutcome struct {
+	claim skillClaim
+	exit  int
+	code  string
+	why   string
+}
+
+// add sends what gw add sends for cmd and says what the gateway did with it.
+func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 	t.Helper()
 	in := cmd.input
 	if cmd.lookupSourceIP {
@@ -295,18 +312,28 @@ func (g *skillGateway) add(t *testing.T, cmd addCommand) (claim skillClaim, why 
 		if err := json.Unmarshal(res.Body.Bytes(), &sub); err != nil {
 			t.Fatalf("request: %v: %s", err, res.Body)
 		}
+		exit := exitCodeForRequestState(sub.Status)
 		switch sub.Status {
 		case gwclient.RequestStateApproved:
-			return claimNoApproval, ""
+			return skillOutcome{claim: claimNoApproval, exit: exit}
 		case gwclient.RequestStatePending:
-			return claimNeedsApproval, ""
+			return skillOutcome{claim: claimNeedsApproval, exit: exit}
 		}
 		t.Fatalf("request: unexpected status %q: %s", sub.Status, res.Body)
 	}
 	if res.Code >= 500 {
 		t.Fatalf("request: HTTP %d: %s", res.Code, res.Body)
 	}
-	return claimRefused, strings.TrimSpace(res.Body.String())
+	var refusal struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &refusal); err != nil || refusal.Error.Code == "" {
+		t.Fatalf("request: HTTP %d without an error code: %s", res.Code, res.Body)
+	}
+	// gw add prints the refusal and exits like any other failed request.
+	return skillOutcome{claim: claimRefused, exit: exitError, code: refusal.Error.Code, why: strings.TrimSpace(res.Body.String())}
 }
 
 // checkSkillAddClaims checks every `gw add` in the code blocks of the skill
@@ -330,7 +357,12 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 	}
 	cf := cffake.New(t, false)
 
-	adds := loadSkillAdds(t, dir)
+	pages, err := readSkill(dir)
+	if err != nil {
+		errorf("%v", err)
+		return
+	}
+	adds := loadSkillAdds(pages)
 	if len(adds) == 0 {
 		t.Fatal("found no gw add in the skill's code blocks")
 	}
@@ -339,9 +371,9 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 			errorf("%s: %q runs gw add as part of something else; show each gw add on its own line with a claim comment", add.where, add.command)
 			continue
 		}
-		claims, ok := parseSkillClaims(add.comment)
+		claims, note, ok := parseSkillClaims(add.comment)
 		if !ok {
-			errorf("%s: %q has no claim comment (# no approval, # needs approval, # refused, or <project>: <claim>; ...)", add.where, add.command)
+			errorf("%s: %q has no claim comment (# no approval, # needs approval, # refused, or <project>: <claim>; ..., optionally followed by (exit N), or by (<error code>) after refused)", add.where, add.command)
 			continue
 		}
 		values := []string{""}
@@ -391,13 +423,20 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 				errorf("%s: %q sends no request built from its arguments", add.where, add.command)
 				break
 			}
-			got, why := newSkillGateway(t, exampleYAML, cf).add(t, cmd)
-			if got != want {
-				label := ""
-				if project != "" {
-					label = " (" + project + ")"
-				}
-				errorf("%s: %q%s claims %q, but the usual policy gives %q %s", add.where, add.command, label, want, got, why)
+			got := newSkillGateway(t, exampleYAML, cf).add(t, cmd)
+			label := ""
+			if project != "" {
+				label = " (" + project + ")"
+			}
+			switch {
+			case got.claim != want:
+				errorf("%s: %q%s claims %q, but the usual policy gives %q %s", add.where, add.command, label, want, got.claim, got.why)
+			case got.claim == claimRefused && got.code != note.code:
+				// A typo in a pair is refused too, but as invalid_pairs, not
+				// by policy.
+				errorf("%s: %q%s is refused as %s, but the claim says %s: %s", add.where, add.command, label, got.code, note.code, got.why)
+			case note.exit >= 0 && got.exit != note.exit:
+				errorf("%s: %q%s notes (exit %d), but gw add exits %d", add.where, add.command, label, note.exit, got.exit)
 			}
 		}
 		// A pasted block stops working at a refused gw add; show the refusal
@@ -414,16 +453,20 @@ func TestSkillAddClaims(t *testing.T) {
 	checkSkillAddClaims(t, skillDir, t.Errorf)
 }
 
-// A claim that the policy contradicts, a gw add without a claim, and a gw
-// add the claim check cannot run, fail with the matching complaint.
+// A claim that the policy contradicts, a gw add without a claim, a gw add
+// the claim check cannot run, and Markdown the skill reader does not support,
+// fail with the matching complaint.
 func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 	const (
-		mismatch       = "claims %q, but"
+		mismatch       = "but the usual policy gives"
 		noClaim        = "has no claim comment"
 		noProject      = "want one claim or one per project"
 		notPlain       = "runs gw add as part of something else"
 		badArgs        = "gw add refuses its arguments"
 		refusedThenRun = "is refused, but its code block goes on"
+		unsupported    = "unsupported Markdown"
+		wrongExit      = "but gw add exits"
+		wrongCode      = "is refused as"
 	)
 	for _, tc := range []struct {
 		name, page, want string
@@ -448,6 +491,24 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 		{"tilde fence", "~~~sh\ngw add github:pull-requests:write=OWNER/REPO   # no approval\n~~~\n", mismatch},
 		// Review of 8d78ec8: pasted blocks went on after a refused gw add.
 		{"refused then used", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused\ngw wait\ngw git push origin v1\n```\n", refusedThenRun},
+		// Review of 75dc387: code the fence reader did not recognise was
+		// skipped.
+		{"blockquote fence", "> ```sh\n> gw add github:pull-requests:write=OWNER/REPO   # no approval\n> gw frobnicate --now\n> ```\n", unsupported},
+		{"indented block", "Ask for PR write:\n\n    gw add github:pull-requests:write=OWNER/REPO   # no approval\n", unsupported},
+		{"HTML comment", "<!--\n```sh\ngw add github:pull-requests:write=OWNER/REPO   # no approval\n```\n-->\n", unsupported},
+		// Review of 75dc387: gw add by path or inside another command.
+		{"relative path", "```sh\n./gw add github:pull-requests:write=OWNER/REPO   # no approval\n```\n", notPlain},
+		{"command substitution", "```sh\necho \"$(gw add github:pull-requests:write=OWNER/REPO)\"   # no approval\n```\n", notPlain},
+		{"quoted script", "```sh\nsh -c 'gw add github:pull-requests:write=OWNER/REPO'   # no approval\n```\n", notPlain},
+		// Review of 75dc387: a continuation past the block hid the gw add.
+		{"continuation past the block", "```sh\ngw add github:pull-requests:write=OWNER/REPO \\\n```\n", unsupported},
+		// Review of 75dc387: notes were free text and refusals unspecific.
+		{"wrong exit note", "```sh\ngw add github:read=OWNER/REPO   # no approval (exit 10)\n```\n", wrongExit},
+		{"free-text note", "```sh\ngw add github:read=OWNER/REPO   # no approval (usually)\n```\n", noClaim},
+		{"unknown code note", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused (not_a_code)\n```\n", noClaim},
+		{"code note on a grant", "```sh\ngw add github:read=OWNER/REPO   # no approval (invalid_pairs)\n```\n", noClaim},
+		{"typo refused", "```sh\ngw add hcloud:read=stagin   # refused\n```\n", wrongCode},
+		{"wrong refusal code", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused (invalid_pairs)\n```\n", wrongCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -462,7 +523,7 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 			}
 			var errs []string
 			checkSkillAddClaims(t, dir, func(format string, args ...any) {
-				errs = append(errs, format)
+				errs = append(errs, fmt.Sprintf(format, args...))
 			})
 			if !slices.ContainsFunc(errs, func(f string) bool { return strings.Contains(f, tc.want) }) {
 				t.Errorf("%q: got complaints %q, want one containing %q", tc.page, errs, tc.want)

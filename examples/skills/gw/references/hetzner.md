@@ -43,7 +43,7 @@ project's `scope_label_keys` in `gw caps`; otherwise the pair is refused. The
 usual policy lists none:
 
 ```sh
-gw add 'hcloud:write=<project>[env=dev]'  # refused
+gw add 'hcloud:write=<project>[env=dev]'  # refused (invalid_pairs)
 ```
 
 Where the key is listed, once the pair is granted:

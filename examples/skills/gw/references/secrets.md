@@ -13,7 +13,7 @@ secrets, so there `gw add` refuses it:
 
 ```sh
 gw caps                                     # secrets: <secret> raw=true ...
-gw add token:raw=<secret> --max-redemptions 1   # refused
+gw add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
 ```
 
 Where the secret is raw and the pair is granted (`gw wait` if `gw add` printed

@@ -23,7 +23,7 @@ Short-lived or non-refreshing grants, raw-secret budgets, AWS source IP:
 
 ```sh
 gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false   # no approval
-gw add token:raw=<secret> --max-redemptions 1                           # refused
+gw add token:raw=<secret> --max-redemptions 1                           # refused (invalid_pairs)
 gw add aws:assume=<template> --source-ip <ip>                           # needs approval
 ```
 
