@@ -1,0 +1,20 @@
+package main
+
+import (
+	"bytes"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+)
+
+// The Cloudflare reference states the exit status gw run returns on a
+// gateway without Cloudflare.
+func TestCloudflareReferenceStatesNotConfiguredExit(t *testing.T) {
+	code := launchFailure(&bytes.Buffer{}, "gw run", gwclient.ErrCloudflareNotConfigured)
+	page := skillPageNamed(t, loadSkill(t), "references/cloudflare.md")
+	if want := "configured` (exit " + strconv.Itoa(code) + ")"; !strings.Contains(strings.Join(strings.Fields(page.text), " "), want) {
+		t.Fatalf("cloudflare.md does not state %q for a gateway without Cloudflare", want)
+	}
+}
