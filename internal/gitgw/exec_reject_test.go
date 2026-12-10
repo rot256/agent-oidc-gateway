@@ -443,6 +443,54 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 		},
 		{
+			// Policy refuses Contents write on main for this agent; the
+			// refusal says to ask the human and names the agent's own
+			// branches as the allowed alternative.
+			name: "push_refused_branch_names_alternative",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				main := grants.Pair{
+					Permission: "github:contents:write",
+					Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: concOwner, Repo: concRepo, Branch: "main"},
+				}
+				own := main
+				own.Target.Branch = prefix.String() + "*"
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: main, Pairs: []grants.Pair{main},
+					Advice: []credservice.PairAdvice{{Refused: true, Alternative: own}},
+				}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
+			},
+			wantExit: 0,
+			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug +
+				"@main; gateway policy does not allow it: ask the human, or use github:contents:write " + repoSlug + "@" + prefix.String() +
+				"* instead (run: gw add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "*')",
+		},
+		{
+			name: "push_refused_without_alternative",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				tag := grants.Pair{
+					Permission: "github:contents:write",
+					Target:     grants.Target{Kind: grants.TargetRepoTag, Owner: concOwner, Repo: concRepo, Tag: "v1.0.0"},
+				}
+				auth.pushRefErr = &credservice.MissingGrantError{
+					Pair: tag, Pairs: []grants.Pair{tag}, Advice: []credservice.PairAdvice{{Refused: true}},
+				}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-receive-pack '" + repoSlug + ".git'",
+				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status-v2")
+			},
+			wantExit:   0,
+			wantStdout: "ng refs/tags/v1.0.0 gateway: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; gateway policy does not allow it: ask the human",
+		},
+		{
 			name: "push_no_report_status_fallback",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()

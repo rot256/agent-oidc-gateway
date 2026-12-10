@@ -34,6 +34,9 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 			if sug := gwclient.SanitizeDisplayText(issue.Suggestion); sug != "" {
 				fmt.Fprintf(stderr, "  suggestion: %s\n", sug)
 			}
+			if alt := issue.AlternativeHint(); alt != "" {
+				fmt.Fprintf(stderr, "  alternative: %s\n", alt)
+			}
 			if usage := gwclient.SanitizeDisplayText(issue.Usage); usage != "" {
 				fmt.Fprintf(stderr, "  usage: %s\n", usage)
 			}

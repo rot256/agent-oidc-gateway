@@ -268,8 +268,9 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		}
 	}
 	if len(missingPre) > 0 {
+		missing := c.missingGrantLocked(s, missingPre)
 		c.unlock()
-		return nil, &MissingGrantError{Pair: missingPre[0], Pairs: missingPre}
+		return nil, missing
 	}
 	cfg, resolver := c.cfg, c.repoResolver
 	c.unlock()
@@ -330,7 +331,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		}
 	}
 	if len(missingPost) > 0 {
-		return nil, &MissingGrantError{Pair: missingPost[0], Pairs: missingPost}
+		return nil, c.missingGrantLocked(s, missingPost)
 	}
 	if countsAsUse(ctx) {
 		if admitPush {

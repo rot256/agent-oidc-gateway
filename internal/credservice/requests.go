@@ -56,6 +56,9 @@ type PairIssue struct {
 	Message    string       `json:"message"`
 	Usage      string       `json:"usage,omitempty"`
 	Suggestion string       `json:"suggestion,omitempty"`
+	// Alternative is an allowed pair to request instead of a pair policy
+	// refuses, when one exists.
+	Alternative *GrantNeed `json:"alternative,omitempty"`
 }
 
 type batchError struct {
@@ -234,15 +237,18 @@ func pairUsage(permission string) string {
 	return "permission and target from GET /gw/v1/capabilities"
 }
 
-func (e *batchError) add(index int, permission string, code errcode.Code, message, suggestion string) {
+// add records an issue for the pair at index, once per code. It returns the
+// recorded issue, or nil when that pair already has an issue with this code.
+func (e *batchError) add(index int, permission string, code errcode.Code, message, suggestion string) *PairIssue {
 	for _, issue := range e.issues {
 		if issue.Index == index && issue.Code == code {
-			return
+			return nil
 		}
 	}
 	e.issues = append(e.issues, PairIssue{
 		Index: index, Code: code, Message: message, Usage: pairUsage(permission), Suggestion: suggestion,
 	})
+	return &e.issues[len(e.issues)-1]
 }
 
 func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.Catalog, signingConfigured bool) ([]requestPair, *batchError) {
@@ -282,7 +288,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
-			bad.add(i, pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the gateway owner to configure commit signing.")
+			bad.add(i, pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
 			continue
 		}
 		item := requestPair{
@@ -311,9 +317,14 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if cfg.ForbidsAutoApproval(pair) {
-				bad.add(i, pair.Permission, errcode.PermissionDenied, "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the gateway owner to review the AWS template.")
+				bad.add(i, pair.Permission, errcode.PermissionDenied, "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the human to review the AWS template.")
+			} else if advice := advisePair(cfg, pair, agentName, branchPrefix); advice.HasAlternative() {
+				alt := advice.Alternative
+				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
+					issue.Alternative = &GrantNeed{Permission: alt.Permission, Target: alt.Target.String()}
+				}
 			} else {
-				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Choose an allowed target or ask the gateway owner for access.")
+				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")
 			}
 			continue
 		}

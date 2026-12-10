@@ -884,7 +884,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 					bc.closeAll()
 					return
 				}
-				finishChannelError(ch, missingGrantStderr(sshBoxPair(bc.box, bc.account, "exec")))
+				finishChannelError(ch, missingGrantStderr(sshBoxPair(bc.box, bc.account, "exec"), err))
 				return
 			}
 			bc.watchGrant(authRes, "exec")

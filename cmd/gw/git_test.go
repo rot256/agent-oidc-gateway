@@ -1638,19 +1638,20 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("upstream %s = %q, want %q", ownBranch, got, featOID)
 	}
 
-	// Push to a non-agent branch with only own-prefix grant MUST be refused
-	// with a hint to request the exact branch grant.
+	// Push to a non-agent branch with only own-prefix grant MUST be refused.
+	// Policy allows only the agent's own branches, so the refusal says to
+	// ask the human and names them as the alternative.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gw add 'github:contents:write=octo/widgets@main'"; !strings.Contains(string(errOut), wantHint) {
-		t.Fatalf("refused push to refs/heads/main missing exact-branch request hint %q:\n%s", wantHint, errOut)
+	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead (run: gw add 'github:contents:write=octo/widgets@agent/demo/*')"; !strings.Contains(string(errOut), wantHint) {
+		t.Fatalf("refused push to refs/heads/main missing alternative %q:\n%s", wantHint, errOut)
 	}
 
 	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if wantHint := "gw add 'github:contents:write=octo/widgets@agent/other/feature'"; !strings.Contains(string(errOut), wantHint) {
-		t.Fatalf("refused push to foreign agent prefix missing request hint %q:\n%s", wantHint, errOut)
+	} else if wantHint := "missing github:contents:write octo/widgets@agent/other/feature; gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead"; !strings.Contains(string(errOut), wantHint) {
+		t.Fatalf("refused push to foreign agent prefix missing alternative %q:\n%s", wantHint, errOut)
 	}
 
 	// Existing repo with explicit HTTPS pushurl works under `gw git` without writing config.

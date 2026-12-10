@@ -1474,7 +1474,7 @@ func (c *memoryCore) authorizeSession(ctx context.Context, sessionID string, pai
 
 func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState) (*AuthorizationResult, error) {
 	if matched == nil {
-		return nil, &MissingGrantError{Pair: pair}
+		return nil, c.missingGrantLocked(s, []grants.Pair{pair})
 	}
 
 	if !c.isGrantLiveLocked(matched, now) {

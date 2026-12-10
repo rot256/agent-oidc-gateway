@@ -594,13 +594,14 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 	t.Run("ungranted_box_or_account_refused", func(t *testing.T) {
 		// Configured box and account without a grant authenticate, then fail at
-		// exec admission with the exact gw add hint on stderr.
+		// exec admission naming the missing pair. No rule here covers these
+		// pairs, so the refusal says to ask the human instead of gw add.
 		for _, tc := range []struct {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.user, "gw add 'ssh:box2:" + target.user + ":exec=box2'"},
-			{"box1+other", "gw add 'ssh:box1:other:exec=box1'"},
+			{"box2+" + target.user, "missing ssh:box2:" + target.user + ":exec box2; gateway policy does not allow it: ask the human\n"},
+			{"box1+other", "missing ssh:box1:other:exec box1; gateway policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
 			if err != nil {

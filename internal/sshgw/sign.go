@@ -13,7 +13,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const signExecCommand = "sign"
@@ -119,7 +118,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
 				finishChannelError(ch, "gateway: commit signing is not configured\n")
 			default:
-				finishChannelError(ch, missingGrantStderr(signCommitPair()))
+				finishChannelError(ch, missingGrantStderr(signCommitPair(), err))
 			}
 			return
 		}
@@ -191,7 +190,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			if errors.Is(err, credservice.ErrInvalidSession) {
 				finishChannelError(ch, "gateway: session ended\n")
 			} else {
-				finishChannelError(ch, missingGrantStderr(signCommitPair()))
+				finishChannelError(ch, missingGrantStderr(signCommitPair(), err))
 			}
 			bc.closeAll()
 			return
@@ -266,8 +265,15 @@ func (bc *bastionConn) logRefused(event, rawType string) {
 	)
 }
 
-func missingGrantStderr(pair grants.Pair) string {
-	return "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String()) + "; " + pair.RequestHint() + "\n"
+// missingGrantStderr formats the refusal for pair, with the policy advice
+// err carries when it is a MissingGrantError for that pair.
+func missingGrantStderr(pair grants.Pair, err error) string {
+	var advice credservice.PairAdvice
+	var missing *credservice.MissingGrantError
+	if errors.As(err, &missing) && missing.Pair == pair {
+		advice = missing.AdviceFor(0)
+	}
+	return credservice.MissingGrantMessage(pair, advice) + "\n"
 }
 
 func finishChannelError(ch ssh.Channel, stderrMsg string) {

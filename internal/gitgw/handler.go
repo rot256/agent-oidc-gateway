@@ -19,7 +19,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const (
@@ -357,16 +356,13 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 	if err != nil || authRes.RepoID <= 0 {
 		reason := auditlog.DenialCode("access_denied")
-		hintPair := pair
-		hintPair.Target.Owner = parsed.Owner
-		hintPair.Target.Repo = parsed.Repo
+		hintPair, advice := pair, credservice.PairAdvice{}
 		var missing *credservice.MissingGrantError
 		if errors.As(err, &missing) && missing.Pair.Permission != "" {
-			hintPair = missing.Pair
-			hintPair.Target.Owner = parsed.Owner
-			hintPair.Target.Repo = parsed.Repo
+			hintPair, advice = missing.Pair, missing.AdviceFor(0)
 		}
-		message := "gateway: access denied: missing " + termtext.EscapeDisplayName(hintPair.String()) + "; " + hintPair.RequestHint()
+		hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
+		message := credservice.MissingGrantMessage(hintPair, advice)
 		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
@@ -1127,12 +1123,11 @@ func gitPushAuthFailure(
 			}
 			byRef := make(map[string]refDenial)
 			firstSet := false
-			for _, pair := range missing.MissingPairs() {
+			for i, pair := range missing.MissingPairs() {
 				if pair.Permission != githubpolicy.PermContentsWrite {
 					continue
 				}
-				pair.Target.Owner = owner
-				pair.Target.Repo = repo
+				pair, advice := credservice.WithRepoSpelling(pair, missing.AdviceFor(i), owner, repo)
 				refReason := "access_denied"
 				var refKey string
 				switch pair.Target.Kind {
@@ -1152,7 +1147,7 @@ func gitPushAuthFailure(
 					}
 					refKey = "refs/tags/" + pair.Target.Tag
 				}
-				refMsg := "gateway: access denied: missing " + termtext.EscapeDisplayName(pair.String()) + "; " + pair.RequestHint()
+				refMsg := credservice.MissingGrantMessage(pair, advice)
 				if !firstSet {
 					reason = refReason
 					msg = refMsg

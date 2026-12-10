@@ -67,11 +67,22 @@ const (
 // PairIssue describes one rejected pair in a batch error response, identified
 // by its zero-based position in the submitted batch.
 type PairIssue struct {
-	Index      int    `json:"index"`
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Usage      string `json:"usage"`
-	Suggestion string `json:"suggestion"`
+	Index       int        `json:"index"`
+	Code        string     `json:"code"`
+	Message     string     `json:"message"`
+	Usage       string     `json:"usage"`
+	Suggestion  string     `json:"suggestion"`
+	Alternative *GrantNeed `json:"alternative"`
+}
+
+// AlternativeHint returns the `gw add` command for the allowed pair the
+// gateway named instead of a refused one, or "" when it named none. The
+// hint is terminal-safe and must not be sanitized again.
+func (p PairIssue) AlternativeHint() string {
+	if p.Alternative == nil {
+		return ""
+	}
+	return formatGrantHintNeeds(sanitizeGrantNeeds([]GrantNeed{*p.Alternative}))
 }
 
 // PairInput is one requested (permission, target) pair and optional per-pair terms.

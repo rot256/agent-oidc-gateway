@@ -74,6 +74,9 @@ var (
 type MissingGrantError struct {
 	Pair  grants.Pair
 	Pairs []grants.Pair
+	// Advice holds, per entry of MissingPairs, whether policy would refuse
+	// the pair and the allowed alternative if any.
+	Advice []PairAdvice
 }
 
 func (e *MissingGrantError) Error() string {
@@ -93,6 +96,14 @@ func (e *MissingGrantError) MissingPairs() []grants.Pair {
 		return e.Pairs
 	}
 	return []grants.Pair{e.Pair}
+}
+
+// AdviceFor returns the advice for MissingPairs()[i], or no advice.
+func (e *MissingGrantError) AdviceFor(i int) PairAdvice {
+	if e == nil || i < 0 || i >= len(e.Advice) {
+		return PairAdvice{}
+	}
+	return e.Advice[i]
 }
 
 // Service is the in-process credential-service boundary consumed by the owner

@@ -679,8 +679,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (b) Tag and notes pushes -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/tags/v1.0.0"); code == 0 {
 		t.Fatalf("tag push unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@tag:v1.0.0'") {
-		t.Fatalf("tag push missing policy hint:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@tag:v1.0.0; gateway policy does not allow it: ask the human)") {
+		t.Fatalf("tag push missing policy refusal:\n%s", errOut)
 	}
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/notes/commits"); code == 0 {
 		t.Fatalf("notes push unexpectedly succeeded")
@@ -691,8 +691,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (c) Branch delete -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
 		t.Fatalf("branch delete unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@"+ownBranch+" delete'") {
-		t.Fatalf("branch delete missing policy hint:\n%s", errOut)
+	} else if !strings.Contains(string(errOut), "missing github:contents:write "+scenarioRepoSlug+"@"+ownBranch+" delete; gateway policy does not allow it: ask the human)") {
+		t.Fatalf("branch delete missing policy refusal:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
 		t.Fatalf("upstream branch was altered after refused delete: %q", got)
