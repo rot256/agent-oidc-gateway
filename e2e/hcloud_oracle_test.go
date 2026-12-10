@@ -839,9 +839,15 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 
 		before = mints.Load()
 		f.failStatus.Store(true)
-		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
-			got := gwRun(wrapped, args...)
-			if got.code != 1 || got.out != "" || !strings.Contains(got.err, "check cached bearer") {
+		for _, call := range []struct {
+			args   []string
+			stderr string
+		}{
+			{cloudCommand, "gw hcloud: gateway error (HTTP 503)\n"},
+			{append([]string{"run"}, cloudCommand...), "gw run: gateway error (HTTP 503)\n"},
+		} {
+			got := gwRun(wrapped, call.args...)
+			if got != (commandResult{code: 1, err: call.stderr}) {
 				t.Fatalf("a failed liveness check did not stop the handoff: %d %q", got.code, got.err)
 			}
 		}
