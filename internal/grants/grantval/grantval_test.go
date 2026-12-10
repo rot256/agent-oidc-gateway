@@ -204,3 +204,42 @@ func TestPairRequestHintInvalidUTF8(t *testing.T) {
 		}
 	})
 }
+
+// A missing AWS grant bound to a source IP must be requestable with the same
+// source IP, so the hint carries it.
+func TestFormatRequestHintSourceIP(t *testing.T) {
+	cases := []struct {
+		name  string
+		pairs []HintPair
+		want  string
+	}{
+		{
+			name:  "one_pair",
+			pairs: []HintPair{{Permission: "aws:assume", Target: "deploy", SourceIP: "203.0.113.7"}},
+			want:  `run: gw add 'aws:assume=deploy' --source-ip '203.0.113.7'`,
+		},
+		{
+			name: "shared",
+			pairs: []HintPair{
+				{Permission: "aws:assume", Target: "deploy", SourceIP: "203.0.113.7"},
+				{Permission: "aws:assume", Target: "read", SourceIP: "203.0.113.7"},
+			},
+			want: `run: gw add 'aws:assume=deploy' 'aws:assume=read' --source-ip '203.0.113.7'`,
+		},
+		{
+			name: "differing",
+			pairs: []HintPair{
+				{Permission: "aws:assume", Target: "deploy", SourceIP: "203.0.113.7"},
+				{Permission: "aws:assume", Target: "read"},
+			},
+			want: `use gw add --json - with {"pairs":[{"permission":"aws:assume","target":"deploy","source_ip":"203.0.113.7"},{"permission":"aws:assume","target":"read"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FormatRequestHint(tc.pairs); got != tc.want {
+				t.Fatalf("FormatRequestHint =\n got: %q\nwant: %q", got, tc.want)
+			}
+		})
+	}
+}
