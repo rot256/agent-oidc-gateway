@@ -489,7 +489,7 @@ func TestReviewRequiresDisplayableIdentity(t *testing.T) {
 	// Only Name and Client are required; absent key type, fingerprint, dates, and grant count still render.
 	svc.view.Identity = credservice.IdentityView{Name: "workspace-1", Client: "test-agent"}
 	minimal := request(http.MethodGet, path, nil)
-	expectPage(t, minimal, http.StatusOK, []string{"<h1>Approve access</h1>", "workspace-1", "test-agent", "approval_terms"}, nil)
+	expectPage(t, minimal, http.StatusOK, []string{"<h1>Approve Access</h1>", "workspace-1", "test-agent", "approval_terms"}, nil)
 }
 
 func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
@@ -1045,7 +1045,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	appended, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Identity: identity,
 		Lifetime: "2h",
-		Pairs:    []credservice.PairInput{{Permission: "github:write", Target: "acme/terms-repo"}},
+		Pairs:    []credservice.PairInput{{Permission: "github:contents:write", Target: "acme/terms-repo"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1060,7 +1060,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	expectPage(t, conflict, http.StatusConflict, []string{
 		approvalTermsChanged,
 		"acme/terms-repo",
-		"Extends existing grant",
+		`<h3 class="repo-sublist-heading">Write</h3>`,
 		`type="submit">Approve</button>`,
 	}, nil)
 
@@ -2059,7 +2059,7 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	path := "/approve/" + pend.RequestID
 	initial := request(http.MethodGet, path, nil)
 	expectPage(t, initial, http.StatusOK, []string{
-		"Redemption limit 5",
+		"Redemption Limit 5",
 		"Extends existing grant (3 remaining)",
 	}, nil)
 	staleForm := statusform.Approval(t, initial.Body.String())
@@ -2078,12 +2078,12 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	conflict := request(http.MethodPost, path+"/continue", staleForm)
 	expectPage(t, conflict, http.StatusConflict, []string{
 		approvalTermsChanged,
-		"Redemption limit 5",
+		"Redemption Limit 5",
 		"Extends existing grant (2 remaining)",
 	}, nil)
 
 	// Approving the refreshed form succeeds.
 	freshForm := statusform.Approval(t, conflict.Body.String())
 	ok := request(http.MethodPost, path+"/continue", freshForm)
-	expectPage(t, ok, http.StatusOK, []string{"<h1>Access approved</h1>"}, nil)
+	expectPage(t, ok, http.StatusOK, []string{"<h1>Access Approved</h1>"}, nil)
 }
