@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -592,6 +595,134 @@ func TestProjectWideHetznerBearerCappedByLatestGrant(t *testing.T) {
 			http.StatusOK)
 		if b4.ID != b1.ID || !b4.ExpiresAt.Equal(wantFirstEnd) {
 			t.Fatalf("tightened project-wide expiry = (%q, %v), want (%q, %v)", b4.ID, b4.ExpiresAt, b1.ID, wantFirstEnd)
+		}
+	})
+}
+
+func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
+	for _, lifetime := range []string{"never", "30m"} {
+		t.Run(lifetime, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := testConfig()
+				cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture"}
+				cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+				cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+					"fixture": {Token: secret.New("project-fixture")},
+				}
+				ttl := config.Duration(time.Hour)
+				cfg.Lifetimes.DerivedTTL = &ttl
+				m, err := newTestManager(t, cfg, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.Close()
+				peer, identity := enrollTestPeer(t, m)
+				pair := concPair(t, "hcloud:read", "fixture")
+				res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+					{Permission: pair.Permission, Target: "fixture", Lifetime: lifetime},
+				}})
+				if err != nil || !res.GrantedImmediately {
+					t.Fatalf("grant: %+v, %v", res, err)
+				}
+				start := time.Now()
+				b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
+					`{"audience":"hetzner/fixture"}`), http.StatusOK)
+				ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+				use := func(want time.Time) {
+					t.Helper()
+					live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, ok := live.ConfirmUse(ctx, []grants.Pair{pair}); !ok {
+						t.Fatal("could not confirm bearer use")
+					}
+					if end, ok := live.FinishUse(ctx, true); !ok || !end.Equal(want) {
+						t.Fatalf("accepted use deadline = %v (live=%v), want %v", end, ok, want)
+					}
+				}
+				if lifetime == "30m" {
+					time.Sleep(25 * time.Minute)
+					use(start.Add(55 * time.Minute))
+					time.Sleep(25 * time.Minute)
+					use(start.Add(time.Hour))
+				} else {
+					time.Sleep(55 * time.Minute)
+					use(start.Add(time.Hour))
+				}
+				reused := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
+					`{"audience":"hetzner/fixture","reuse":true}`), http.StatusOK)
+				if reused.ID != b.ID || !reused.ExpiresAt.After(start.Add(time.Hour)) {
+					t.Fatalf("explicit reuse did not slide the original bearer: %+v", reused.ExpiresAt)
+				}
+			})
+		})
+	}
+}
+
+func TestHetznerUseKeepsOlderIssuingCertificateCeiling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enrolled.Config(t, testConfig(), time.Now())
+		cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture"}
+		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"fixture": {Token: secret.New("project-fixture")},
+		}
+		ttl := config.Duration(time.Hour)
+		cfg.Lifetimes.DerivedTTL = &ttl
+		m, err := NewUnlocked(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+
+		peer, identity := enrollTestPeer(t, m)
+		issuingEnd := identity.principal().NotAfter()
+		time.Sleep(time.Until(issuingEnd.Add(-40 * time.Minute)))
+		// Start the authority with the renewed leaf, then issue the bearer
+		// with the still-valid old leaf. The two certificate ceilings differ.
+		renew := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, nil)
+		renew.TLS = peer.TLS
+		w := httptest.NewRecorder()
+		m.AgentHandler().ServeHTTP(w, renew)
+		response := controlResult[enrollproto.RenewResponse](t, w, http.StatusOK)
+		if !response.Renewed {
+			t.Fatal("the gateway did not renew the certificate")
+		}
+		leaf := enrolled.Certificate(t, response.Certificate)
+		roots := x509.NewCertPool()
+		roots.AddCert(enrolled.Certificate(t, response.IssuerCert))
+		chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: time.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		renewedPeer := peer.Clone(t.Context())
+		renewedTLS := *peer.TLS
+		renewedTLS.PeerCertificates = []*x509.Certificate{leaf}
+		renewedTLS.VerifiedChains = chains
+		renewedPeer.TLS = &renewedTLS
+		renewedIdentity := admitTestPeer(t, m, renewedPeer)
+		pair := concPair(t, "hcloud:read", "fixture")
+		res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: renewedIdentity, Pairs: []PairInput{
+			{Permission: pair.Permission, Target: "fixture", Lifetime: "30m"},
+		}})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("grant: %+v, %v", res, err)
+		}
+		b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
+			`{"audience":"hetzner/fixture"}`), http.StatusOK)
+		time.Sleep(25 * time.Minute)
+		ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
+		live, err := m.AuthorizeHetznerToken(ctx, b.Token, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := live.ConfirmUse(ctx, []grants.Pair{pair}); !ok {
+			t.Fatal("could not confirm bearer use")
+		}
+		if end, ok := live.FinishUse(ctx, true); !ok || !end.Equal(issuingEnd) {
+			t.Fatalf("use after certificate renewal ended at %v (live=%v), want original certificate expiry %v", end, ok, issuingEnd)
 		}
 	})
 }

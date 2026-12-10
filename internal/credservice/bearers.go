@@ -91,6 +91,8 @@ type derivedBearer struct {
 	origin    string
 	peer      netip.Addr
 	expiresAt time.Time
+	// ceiling excludes the grant deadline and only moves on explicit reuse.
+	ceiling time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -145,11 +147,9 @@ func (c *memoryCore) removeGrantBearersLocked(s *sessionState, g *grantState) {
 	}
 }
 
-// extendHetznerBearerLocked slides a used Hetzner bearer's expiry by the
-// derived TTL, capped by the enrollment and identity deadlines and by the
-// backing grant, so a grant refreshed by this use keeps its bearer (and the
-// in-flight request that follows the bearer deadline) alive. Project-wide
-// bearers follow the latest live grant for their project.
+// extendHetznerBearerLocked lets the bearer and its in-flight request follow
+// a refreshed grant, without moving the ceiling set at issuance or reuse.
+// Project-wide bearers follow the latest live grant for their project.
 func (c *memoryCore) extendHetznerBearerLocked(b *derivedBearer, now time.Time) {
 	backing := b.grant
 	if backing == nil && b.audience.project != "" {
@@ -158,8 +158,7 @@ func (c *memoryCore) extendHetznerBearerLocked(b *derivedBearer, now time.Time) 
 	if backing == nil {
 		return
 	}
-	end := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), b.slot.principal.NotAfter())
-	end = earliestDeadline(end, b.slot.deadline)
+	end := earliestDeadline(b.ceiling, b.slot.deadline)
 	end = earliestDeadline(end, backing.expiry())
 	if end.After(b.expiresAt) {
 		b.expiresAt = end
@@ -266,9 +265,9 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if aud.project != "" && grantID == "" {
 		g = nil
 	}
-	expires := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
-	expires = earliestDeadline(expires, s.deadline)
-	expires = earliestDeadline(expires, grantEnd)
+	ceiling := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
+	ceiling = earliestDeadline(ceiling, s.deadline)
+	expires := earliestDeadline(ceiling, grantEnd)
 	if !now.Before(expires) {
 		return nil, 0, false, ErrAccessDenied
 	}
@@ -279,6 +278,9 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			}
 			if err := gwcompat.Check(ctx); err != nil {
 				return nil, 0, false, err
+			}
+			if ceiling.After(existing.ceiling) {
+				existing.ceiling = ceiling
 			}
 			if expires.After(existing.expiresAt) {
 				existing.expiresAt = expires
@@ -301,7 +303,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 		return nil, 0, false, err
 	}
 	b := &derivedBearer{id: id, hash: hash, token: secret.New(token), slot: s, grant: g, audience: aud, origin: origin,
-		peer: bearer.PeerIP(ctx), expiresAt: expires}
+		peer: bearer.PeerIP(ctx), expiresAt: expires, ceiling: ceiling}
 	b.ctx, b.cancel = context.WithCancel(s.ctx)
 	if s.bearers == nil {
 		s.bearers = make(map[string]*derivedBearer)
