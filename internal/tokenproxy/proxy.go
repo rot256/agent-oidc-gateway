@@ -29,7 +29,6 @@ const (
 	forwardPrefix = "/fwd/https/"
 
 	defaultRecheckInterval = 60 * time.Second
-	maxEarlyResponseBytes  = 64 << 20
 )
 
 // aLongTimeAgo is a non-zero time in the past used to immediately expire
@@ -52,9 +51,9 @@ type uploadPipe struct {
 	stoppedOnce sync.Once
 
 	startOnce sync.Once
+	stopOnce  sync.Once
 	mu        sync.Mutex
 	copyDone  chan struct{}
-	stopped   bool
 }
 
 func newUploadPipe(src io.ReadCloser, setReadDL func(time.Time) error) *uploadPipe {
@@ -76,7 +75,11 @@ func (u *uploadPipe) signalStopped() {
 
 func (u *uploadPipe) Read(p []byte) (int, error) {
 	u.startOnce.Do(u.startCopy)
-	return u.pr.Read(p)
+	n, err := u.pr.Read(p)
+	if err != nil {
+		u.signalStopped()
+	}
+	return n, err
 }
 
 func (u *uploadPipe) Close() error {
@@ -88,18 +91,14 @@ func (u *uploadPipe) Close() error {
 
 func (u *uploadPipe) startCopy() {
 	u.mu.Lock()
-	if u.stopped {
-		u.mu.Unlock()
-		_ = u.pw.CloseWithError(http.ErrBodyReadAfterClose)
-		u.signalStopped()
+	defer u.mu.Unlock()
+	if u.pipeClosed.Load() {
 		return
 	}
 	ch := make(chan struct{})
 	u.copyDone = ch
-	u.mu.Unlock()
 
 	go func() {
-		defer u.signalStopped()
 		defer close(ch)
 		u.copyLoop()
 	}()
@@ -108,10 +107,7 @@ func (u *uploadPipe) startCopy() {
 func (u *uploadPipe) copyLoop() {
 	buf := make([]byte, 32<<10)
 	for {
-		u.mu.Lock()
-		stopped := u.stopped
-		u.mu.Unlock()
-		if stopped || u.pipeClosed.Load() {
+		if u.pipeClosed.Load() {
 			_ = u.pw.CloseWithError(http.ErrBodyReadAfterClose)
 			return
 		}
@@ -138,17 +134,14 @@ func (u *uploadPipe) copyLoop() {
 // the inbound read deadline once (never extended) if the upload has not reached
 // EOF.
 func (u *uploadPipe) stop() {
-	u.mu.Lock()
-	u.stopped = true
-	u.mu.Unlock()
-	u.pipeClosed.Store(true)
-	u.signalStopped()
-	_ = u.pr.Close()
-	if !u.done.Load() {
-		if u.setReadDL == nil || u.setReadDL(aLongTimeAgo) != nil {
-			_ = u.src.Close()
+	u.stopOnce.Do(func() {
+		_ = u.Close()
+		if !u.done.Load() {
+			if u.setReadDL == nil || u.setReadDL(aLongTimeAgo) != nil {
+				_ = u.src.Close()
+			}
 		}
-	}
+	})
 }
 
 // waitCopyDone joins the copy goroutine if it was started, without expiring the
@@ -167,18 +160,6 @@ func (u *uploadPipe) waitCopyDone() {
 func (u *uploadPipe) finish() {
 	u.stop()
 	u.waitCopyDone()
-}
-
-func expectsContinue(r *http.Request) bool {
-	if r.ProtoMajor != 1 || r.ProtoMinor < 1 || r.ContentLength == 0 {
-		return false
-	}
-	for tok := range strings.SplitSeq(r.Header.Get("Expect"), ",") {
-		if strings.EqualFold(strings.TrimSpace(tok), "100-continue") {
-			return true
-		}
-	}
-	return false
 }
 
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
@@ -467,10 +448,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
 	}
 
-	// Outbound context lifetime always follows client disconnects and grant
-	// revocation without ever stopping propagation.
-	upstreamCtx, cancelUpstream := context.WithCancel(r.Context())
+	// Expiring an unfinished HTTP/1.x read also cancels the server's request
+	// context. Once the outbound body has stopped, let the response stream
+	// survive that local interruption. Client write failures and grant end
+	// still stop the relay.
+	var stoppingReadForResponse atomic.Bool
+	parentCtx := r.Context()
+	halfDuplex := upload != nil && r.ProtoMajor == 1
+	if halfDuplex {
+		parentCtx = context.WithoutCancel(parentCtx)
+	}
+	upstreamCtx, cancelUpstream := context.WithCancel(parentCtx)
 	defer cancelUpstream()
+	if halfDuplex {
+		stopClientWatch := context.AfterFunc(r.Context(), func() {
+			if !stoppingReadForResponse.Load() {
+				cancelUpstream()
+			}
+		})
+		defer stopClientWatch()
+		if r.Context().Err() != nil {
+			cancelUpstream()
+		}
+	}
 
 	var (
 		grantRevoked atomic.Bool
@@ -666,12 +666,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
-	if hasBody && !isUpgrade && r.ProtoMajor >= 2 {
-		// HTTP/2 fronts support full-duplex streaming via ResponseController.
-		// HTTP/1.x fronts stay half-duplex and write the response once upstream
-		// has stopped reading the request body.
-		_ = rc.EnableFullDuplex()
-	}
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
@@ -706,6 +700,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		hijacked = h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, grantRevoked.Load, setOnRevoke)
 		return
+	}
+
+	if halfDuplex {
+		// The HTTP/1.x front waits for the outbound body to stop. The
+		// response can end independently while the upload is still active.
+		select {
+		case <-upload.stoppedCh:
+		case <-upstreamCtx.Done():
+		}
+		if grantRevoked.Load() || h.useEnded(authRes) {
+			deny("grant_ended", http.StatusForbidden, "access denied")
+			return
+		}
+		if r.Context().Err() != nil || upstreamCtx.Err() != nil {
+			return
+		}
+		if !upload.done.Load() {
+			w.Header().Set("Connection", "close")
+			stoppingReadForResponse.Store(true)
+		}
+		upload.finish()
 	}
 
 	h.logInfo(authRes.Client, "token_proxy_request",
@@ -764,177 +779,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"destination", destOrigin,
 			"method", logMethod,
 		)
-	}
-
-	// HTTP/1.x fronts do not attempt full-duplex streaming: write the response
-	// once upstream has stopped reading the request body (finished it or closed
-	// it). If upstream closes the body early, respond with Connection: close
-	// and expire the inbound read deadline once (never extended).
-	if upload != nil && r.ProtoMajor == 1 {
-		if upload.done.Load() {
-			upload.waitCopyDone()
-		} else if upload.pipeClosed.Load() && !expectsContinue(r) {
-			w.Header().Set("Connection", "close")
-		} else {
-			type respChunk struct {
-				data []byte
-				err  error
-			}
-			chunkCh := make(chan respChunk, 1)
-			stopReader := make(chan struct{})
-			readerDone := make(chan struct{})
-			go func() {
-				defer close(readerDone)
-				buf := make([]byte, 32<<10)
-				for {
-					n, rerr := resp.Body.Read(buf)
-					var data []byte
-					if n > 0 {
-						data = make([]byte, n)
-						copy(data, buf[:n])
-					}
-					select {
-					case chunkCh <- respChunk{data: data, err: rerr}:
-					case <-stopReader:
-						return
-					}
-					if rerr != nil {
-						return
-					}
-				}
-			}()
-			defer func() {
-				close(stopReader)
-				_ = resp.Body.Close()
-				cancelUpstream()
-				<-readerDone
-			}()
-
-			var earlyBuf []byte
-			expectCont := expectsContinue(r)
-			stoppedCh := upload.stoppedCh
-			respEOF := false
-
-		waitUpload:
-			for {
-				select {
-				case <-stoppedCh:
-					if upload.done.Load() {
-						upload.waitCopyDone()
-						break waitUpload
-					}
-					if upload.pipeClosed.Load() && !expectCont {
-						w.Header().Set("Connection", "close")
-						break waitUpload
-					}
-					// Upstream closed the body on an Expect: 100-continue
-					// request while an inbound read may still be active. Finish
-					// reading the bounded response before expiring the inbound
-					// read deadline so net/http's header flush cannot deadlock
-					// and the full error body is delivered.
-					stoppedCh = nil
-				case ch := <-chunkCh:
-					if len(ch.data) > 0 {
-						if len(earlyBuf)+len(ch.data) > maxEarlyResponseBytes {
-							clear(w.Header())
-							w.Header().Set("Cache-Control", "no-store")
-							upload.finish()
-							deny("upstream_error", http.StatusBadGateway, "upstream response too large")
-							return
-						}
-						earlyBuf = append(earlyBuf, ch.data...)
-					}
-					if ch.err == io.EOF {
-						respEOF = true
-						break waitUpload
-					}
-					if ch.err != nil {
-						clear(w.Header())
-						w.Header().Set("Cache-Control", "no-store")
-						upload.finish()
-						if grantRevoked.Load() || h.useEnded(authRes) {
-							prepareEarlyError()
-							http.Error(w, "access denied", http.StatusForbidden)
-						} else {
-							deny("upstream_error", http.StatusBadGateway, "upstream request failed")
-						}
-						return
-					}
-				case <-upstreamCtx.Done():
-					_ = resp.Body.Close()
-					upload.finish()
-					if grantRevoked.Load() || h.useEnded(authRes) {
-						clear(w.Header())
-						w.Header().Set("Cache-Control", "no-store")
-						prepareEarlyError()
-						http.Error(w, "access denied", http.StatusForbidden)
-					}
-					return
-				}
-			}
-
-			if grantRevoked.Load() || h.useEnded(authRes) {
-				clear(w.Header())
-				w.Header().Set("Cache-Control", "no-store")
-				prepareEarlyError()
-				http.Error(w, "access denied", http.StatusForbidden)
-				return
-			}
-
-			if respEOF {
-				// Upstream finished sending the complete response. Release any
-				// stalled inbound read once before flushing headers so
-				// Expect: 100-continue never blocks, and close the HTTP/1.x
-				// connection if the upload did not finish.
-				upload.finish()
-				if !upload.done.Load() {
-					w.Header().Set("Connection", "close")
-				}
-				w.WriteHeader(resp.StatusCode)
-				if len(earlyBuf) > 0 {
-					if _, writeErr := w.Write(earlyBuf); writeErr != nil {
-						return
-					}
-				}
-				_ = flush()
-				return
-			}
-
-			w.WriteHeader(resp.StatusCode)
-			if len(earlyBuf) > 0 {
-				if _, writeErr := w.Write(earlyBuf); writeErr != nil {
-					return
-				}
-			}
-			if !flush() {
-				return
-			}
-			for {
-				if grantRevoked.Load() || h.useEnded(authRes) {
-					logStreamAborted()
-					abortResponse()
-				}
-				ch := <-chunkCh
-				if len(ch.data) > 0 {
-					if grantRevoked.Load() || h.useEnded(authRes) {
-						logStreamAborted()
-						abortResponse()
-					}
-					if _, writeErr := w.Write(ch.data); writeErr != nil || !flush() {
-						return
-					}
-				}
-				if ch.err == io.EOF {
-					return
-				}
-				if ch.err != nil {
-					if grantRevoked.Load() || h.useEnded(authRes) {
-						logStreamAborted()
-					}
-					abortResponse()
-				}
-			}
-		}
 	}
 
 	w.WriteHeader(resp.StatusCode)
