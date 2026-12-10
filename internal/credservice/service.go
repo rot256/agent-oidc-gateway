@@ -151,12 +151,11 @@ type memoryCore struct {
 	issuer                enroll.Issuer
 
 	pendingByID       map[string]*pendingRequest
+	identities        map[string]*identityState
+	latestByID        map[string]*requestRecord
 	records           list.List
 	recordsByIdentity map[string]*list.List
 	recordsByID       map[string]*requestRecord
-	latestByIdentity  map[string]*latestRecord
-	latestByID        map[string]*latestRecord
-	latestOrder       list.List
 	recordSeq         uint64
 	newRequestID      func() (string, error)
 	operations        map[string]*requestFence
@@ -436,10 +435,10 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		terminalByClient:      make(map[string]*list.List),
 		identityResets:        make(map[string]identityReset),
 		pendingByID:           make(map[string]*pendingRequest),
+		identities:            make(map[string]*identityState),
+		latestByID:            make(map[string]*requestRecord),
 		recordsByIdentity:     make(map[string]*list.List),
 		recordsByID:           make(map[string]*requestRecord),
-		latestByIdentity:      make(map[string]*latestRecord),
-		latestByID:            make(map[string]*latestRecord),
 		operations:            make(map[string]*requestFence),
 		submissions:           make(map[string]int),
 		polls:                 make(map[string]int),

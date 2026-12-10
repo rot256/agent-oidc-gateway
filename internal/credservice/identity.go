@@ -518,13 +518,14 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 	}
 }
 
-// latestRecord holds an identity's newest add record outside the FIFO so FIFO
-// eviction or terminal grace never loses newest-add selection for gw wait.
-type latestRecord struct {
+// identityState holds an identity's newest add record and most recent pending
+// approval unit outside the bounded history FIFO. Its count is bounded by live
+// enrollments and entries are deleted on revocation or enrollment expiry.
+type identityState struct {
 	principal agentpki.SealedPrincipal
 	peer      enroll.Peer
-	rec       *requestRecord
-	entry     *list.Element
+	latest    *requestRecord
+	pending   *pendingRequest
 }
 
 func (c *memoryCore) recordPastGraceLocked(rec *requestRecord, now time.Time) bool {
@@ -576,49 +577,20 @@ func (c *memoryCore) removeRecordLocked(rec *requestRecord) {
 
 func (c *memoryCore) setLatestLocked(identity Identity, rec *requestRecord) {
 	owner := rec.principalID
-	if c.latestByIdentity == nil {
-		c.latestByIdentity = make(map[string]*latestRecord)
+	st := c.identities[owner]
+	if st == nil {
+		st = &identityState{}
+		c.identities[owner] = st
 	}
-	if c.latestByID == nil {
-		c.latestByID = make(map[string]*latestRecord)
+	if st.latest != nil {
+		delete(c.latestByID, st.latest.id)
 	}
-	if prev := c.latestByIdentity[owner]; prev != nil {
-		if c.latestByID[prev.rec.id] == prev {
-			delete(c.latestByID, prev.rec.id)
-		}
-		prev.principal = identity.principal()
-		prev.peer = identity.peer
-		prev.rec = rec
-		c.latestOrder.MoveToBack(prev.entry)
-		c.latestByID[rec.id] = prev
-		return
-	}
-	lat := &latestRecord{
-		principal: identity.principal(),
-		peer:      identity.peer,
-		rec:       rec,
-	}
-	lat.entry = c.latestOrder.PushBack(lat)
-	c.latestByIdentity[owner] = lat
-	c.latestByID[rec.id] = lat
-	for c.latestOrder.Len() > maxTerminalRequests {
-		c.removeLatestLocked(c.latestOrder.Front().Value.(*latestRecord))
-	}
-}
-
-func (c *memoryCore) removeLatestLocked(lat *latestRecord) {
-	if lat == nil {
-		return
-	}
-	if lat.entry != nil {
-		c.latestOrder.Remove(lat.entry)
-		lat.entry = nil
-	}
-	if c.latestByIdentity[lat.rec.principalID] == lat {
-		delete(c.latestByIdentity, lat.rec.principalID)
-	}
-	if c.latestByID[lat.rec.id] == lat {
-		delete(c.latestByID, lat.rec.id)
+	st.principal = identity.principal()
+	st.peer = identity.peer
+	st.latest = rec
+	c.latestByID[rec.id] = rec
+	if rec.pending != nil {
+		st.pending = rec.pending
 	}
 }
 
@@ -630,8 +602,9 @@ func (c *memoryCore) clearIdentityHistoryLocked(principalID string) {
 			e = next
 		}
 	}
-	if lat := c.latestByIdentity[principalID]; lat != nil {
-		c.removeLatestLocked(lat)
+	if st := c.identities[principalID]; st != nil {
+		delete(c.latestByID, st.latest.id)
+		delete(c.identities, principalID)
 	}
 	if term := c.terminalByID[principalID]; term != nil {
 		for e := term.Front(); e != nil; {
@@ -650,14 +623,13 @@ func (c *memoryCore) clearAllHistoryLocked() {
 	c.records.Init()
 	clear(c.recordsByID)
 	clear(c.recordsByIdentity)
-	c.latestOrder.Init()
-	clear(c.latestByIdentity)
+	clear(c.identities)
 	clear(c.latestByID)
 }
 
 func (c *memoryCore) pruneExpiredIdentitiesLocked(now time.Time) {
-	for id, lat := range c.latestByIdentity {
-		if !now.Before(c.identityDeadlineLocked(lat.principal, now)) || !lat.peer.CurrentEnrollment() {
+	for id, st := range c.identities {
+		if !now.Before(c.identityDeadlineLocked(st.principal, now)) || !st.peer.CurrentEnrollment() {
 			c.clearIdentityHistoryLocked(id)
 		}
 	}

@@ -396,13 +396,14 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				m.core.markPendingTerminalLocked(prX, RequestDeclined, "request_declined", now)
 				m.core.removeTerminalLocked(prX)
 				m.core.removeRecordLocked(recX)
-				if latX := m.core.latestByIdentity[recX.principalID]; latX != nil && latX.rec == recX {
-					m.core.removeLatestLocked(latX)
+				if stX := m.core.identities[recX.principalID]; stX != nil && stX.latest == recX {
+					m.core.clearIdentityHistoryLocked(recX.principalID)
 				}
 				delete(m.core.pendingByID, prY.id)
 				delete(m.core.recordsByID, recY.id)
-				if latY := m.core.latestByIdentity[recY.principalID]; latY != nil && latY.rec == recY {
-					m.core.removeLatestLocked(latY)
+				if stY := m.core.identities[recY.principalID]; stY != nil && stY.latest == recY {
+					delete(m.core.identities, recY.principalID)
+					delete(m.core.latestByID, recY.id)
 				}
 				if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					delete(sY.pending, prY.id)

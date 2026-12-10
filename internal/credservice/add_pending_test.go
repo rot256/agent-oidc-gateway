@@ -2034,12 +2034,65 @@ func TestRevokedAndExpiredIdentityDeletesHistory(t *testing.T) {
 
 			m.core.mu.Lock()
 			hasFIFO := m.core.recordsByIdentity[owner.ID()] != nil
-			hasLatest := m.core.latestByIdentity[owner.ID()] != nil
+			hasLatest := m.core.identities[owner.ID()] != nil
 			hasPending := m.core.pendingByID[pend.RequestID] != nil
 			m.core.mu.Unlock()
 			if hasFIFO || hasLatest || hasPending {
 				t.Fatalf("expired enrollment retained state: fifo=%v latest=%v pending=%v", hasFIFO, hasLatest, hasPending)
 			}
 		})
+	})
+}
+
+func TestLatestAndPendingSurviveGlobalIdentityPressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		peer, _ := enrollTestPeer(t, m)
+		_, other := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		if pend.Status != RequestPending || pend.PendingID == "" {
+			t.Fatalf("pending add = %+v, want pending with pending_id", pend)
+		}
+
+		// Populate the indexes as if this many other identities had each added once.
+		m.core.mu.Lock()
+		now := m.core.now().UTC()
+		for i := range maxTerminalRequests + 128 {
+			m.core.recordSeq++
+			rec := &requestRecord{
+				id:          fmt.Sprintf("r%07d", i),
+				seq:         m.core.recordSeq,
+				principalID: fmt.Sprintf("other-principal-%d", i),
+				client:      enrolled.Client,
+				createdAt:   now,
+			}
+			m.core.retainRecordLocked(rec)
+			m.core.setLatestLocked(other, rec)
+		}
+		fifoLen := m.core.records.Len()
+		m.core.mu.Unlock()
+
+		if fifoLen != maxTerminalRequests {
+			t.Fatalf("history FIFO len = %d, want hard cap %d", fifoLen, maxTerminalRequests)
+		}
+
+		// Original identity's newest record (used by gw wait) and pending unit must survive.
+		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
+		if len(page.Requests) != 1 || page.Requests[0].RequestID != pend.RequestID || page.Requests[0].PendingID != pend.PendingID || page.Requests[0].Status != RequestPending {
+			t.Fatalf("limit=1 after global identity pressure = %+v, want pending %s", page, pend.RequestID)
+		}
+		pendingView := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routePendingRequests+"/"+pend.PendingID, ""), http.StatusOK)
+		if pendingView.Status != RequestPending || pendingView.PendingID != pend.PendingID {
+			t.Fatalf("pending route after global identity pressure = %+v, want pending %s", pendingView, pend.PendingID)
+		}
+
+		approveRequest(t, m, pend.PendingID)
+		waited := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routePendingRequests+"/"+pend.PendingID+"?wait=1", ""), http.StatusOK)
+		if waited.Status != RequestApproved || waited.PendingID != pend.PendingID {
+			t.Fatalf("pending route after approve = %+v, want approved %s", waited, pend.PendingID)
+		}
 	})
 }

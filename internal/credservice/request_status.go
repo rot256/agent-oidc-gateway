@@ -219,8 +219,8 @@ func (c *memoryCore) viewPendingLocked(pr *pendingRequest) requestView {
 }
 
 func (c *memoryCore) findRecordForOwnerLocked(owner, id string, now time.Time) *requestRecord {
-	if lat := c.latestByIdentity[owner]; lat != nil && lat.rec.id == id {
-		rec := lat.rec
+	if st := c.identities[owner]; st != nil && st.latest != nil && st.latest.id == id {
+		rec := st.latest
 		if rec.pending != nil && rec.pending.state == RequestPending && !now.Before(rec.pending.expiresAt) {
 			c.expirePendingIfDueLocked(rec.pending, now)
 			if s := c.sessionsByID[rec.pending.sessionID]; s != nil {
@@ -247,6 +247,16 @@ func (c *memoryCore) findRecordForOwnerLocked(owner, id string, now time.Time) *
 }
 
 func (c *memoryCore) findPendingUnitLocked(owner, id string, now time.Time) *pendingRequest {
+	if st := c.identities[owner]; st != nil && st.pending != nil && st.pending.id == id {
+		pr := st.pending
+		if pr.state == RequestPending && !now.Before(pr.expiresAt) {
+			c.expirePendingIfDueLocked(pr, now)
+			if s := c.sessionsByID[pr.sessionID]; s != nil {
+				c.pruneSessionLocked(s, now)
+			}
+		}
+		return pr
+	}
 	if pr := c.pendingByID[id]; pr != nil && pr.principalID == owner {
 		if pr.state == RequestPending && !now.Before(pr.expiresAt) {
 			c.expirePendingIfDueLocked(pr, now)
@@ -259,16 +269,6 @@ func (c *memoryCore) findPendingUnitLocked(owner, id string, now time.Time) *pen
 		} else {
 			return pr
 		}
-	}
-	if lat := c.latestByIdentity[owner]; lat != nil && lat.rec.pending != nil && lat.rec.pending.id == id {
-		pr := lat.rec.pending
-		if pr.state == RequestPending && !now.Before(pr.expiresAt) {
-			c.expirePendingIfDueLocked(pr, now)
-			if s := c.sessionsByID[pr.sessionID]; s != nil {
-				c.pruneSessionLocked(s, now)
-			}
-		}
-		return pr
 	}
 	return nil
 }
@@ -437,8 +437,8 @@ func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit 
 	var last *requestRecord
 	var skipSeq uint64
 	if afterSeq == 0 {
-		if lat := c.latestByIdentity[identity.ID()]; lat != nil {
-			rec := lat.rec
+		if st := c.identities[identity.ID()]; st != nil && st.latest != nil {
+			rec := st.latest
 			if rec.pending != nil && rec.pending.state == RequestPending && !now.Before(rec.pending.expiresAt) {
 				c.expirePendingIfDueLocked(rec.pending, now)
 			}

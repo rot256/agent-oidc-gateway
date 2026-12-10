@@ -1107,7 +1107,7 @@ func (c *memoryCore) allocateRequestIDLocked(owner string, now time.Time) (strin
 		if rec := c.recordsByID[id]; rec != nil && !c.recordPastGraceLocked(rec, now) {
 			continue
 		}
-		if lat := c.latestByID[id]; lat != nil && lat.rec.principalID != owner {
+		if latest := c.latestByID[id]; latest != nil && latest.principalID != owner {
 			continue
 		}
 		return id, nil
