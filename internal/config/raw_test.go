@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,8 +121,9 @@ func TestRawApprovalUsesWholePath(t *testing.T) {
 	if cfg.CanApprove("stranger", nil, ApprovalPair{Pair: pair, MaxRedemptions: 2}) {
 		t.Fatal("automatic path was accepted as human approval")
 	}
-	if got := strings.Join(cfg.ApprovalFreeRules(), ","); got != "token:use *" {
-		t.Fatalf("budget-gated rule advertised as unconditional: %q", got)
+	standing, instant := cfg.StandingRules()
+	if !slices.Equal(standing, []RuleSummary{{Permission: "token:use", Target: "*"}}) || len(instant) != 0 {
+		t.Fatalf("budget-gated rule advertised as unconditional: %+v %+v", standing, instant)
 	}
 }
 

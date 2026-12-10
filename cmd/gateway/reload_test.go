@@ -826,7 +826,7 @@ func TestConcurrencyConfigReloadAndIdentityRequests(t *testing.T) {
 	f := startReloadFixture(t, true)
 	svc, ctx := f.gateway.svc, t.Context()
 	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "concurrent-reload")
-	grant, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+	grant, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
 		{Permission: "token:use", Target: "api@" + reloadOrigin},
 	}})
 	if err != nil || !grant.GrantedImmediately {

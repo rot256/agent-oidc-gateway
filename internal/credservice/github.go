@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -222,10 +223,46 @@ func (c *memoryCore) findGitPushGrantLocked(s *sessionState, pair grants.Pair, n
 	return nil
 }
 
+// authoritySource finds the authority slot an authorization runs under.
+// identity is set for mTLS callers, whose slot standing access may start;
+// SSH callers present a session that already exists.
+type authoritySource struct {
+	find     func(time.Time) (*sessionState, error)
+	identity *Identity
+}
+
+// slotLocked returns the caller's slot, or nil with the principal when an
+// mTLS caller has none yet.
+func (src authoritySource) slotLocked(now time.Time) (*sessionState, agentpki.SealedPrincipal, error) {
+	s, err := src.find(now)
+	if err == nil {
+		return s, s.principal, nil
+	}
+	if src.identity != nil && errors.Is(err, ErrInvalidSession) {
+		return nil, src.identity.principal(), err
+	}
+	return nil, agentpki.SealedPrincipal{}, err
+}
+
+// missingPushPair names the pair a push without any write access lacks.
+func missingPushPair(pair grants.Pair, admitPush bool, agent string) grants.Pair {
+	if admitPush && pair.Permission == githubpolicy.PermContentsWrite && pair.Target.Kind == grants.TargetRepo {
+		pair.Target = grants.Target{
+			Kind:   grants.TargetRepoBranch,
+			Owner:  pair.Target.Owner,
+			Repo:   pair.Target.Repo,
+			Branch: "agent/" + agent + "/*",
+		}
+	}
+	return pair
+}
+
 // The name index is just a prefilter. Do not query GitHub on behalf of
 // an unauthorized call, or hold the core lock during the query. Multiple
 // pairs are used only for one Git push and all name the same repository.
-func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair, session func(time.Time) (*sessionState, error), admitPush bool) (*AuthorizationResult, error) {
+// A pair no grant covers is authorized by standing access when an
+// approval-free rule covers it (§5.1a).
+func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair, src authoritySource, admitPush bool) (*AuthorizationResult, error) {
 	slug := repoSlug(pairs[0])
 	checkRepo := githubpolicy.IsPermission(pairs[0].Permission)
 	if checkRepo {
@@ -241,35 +278,35 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 
 	c.mu.Lock()
 	now := c.now().UTC()
-	s, err := session(now)
-	if err != nil {
+	s, principal, slotErr := src.slotLocked(now)
+	if s == nil && !(src.identity != nil && errors.Is(slotErr, ErrInvalidSession)) {
 		c.unlock()
-		return nil, err
+		return nil, slotErr
 	}
 	var missingPre []grants.Pair
+	needSlot := false
 	for _, pair := range pairs {
-		candidate := findGrant(s, pair, now, 0)
+		var candidate *grantState
+		if s != nil {
+			candidate = findGrant(s, pair, now, 0)
+		}
+		_, standing := c.cfg.StandingAccess(standingTerms(principal, pair))
 		if !checkRepo {
-			res, err := c.authorizeSessionLocked(ctx, s, pair, now, 0, candidate)
+			res, err := c.authorizeStandingLocked(ctx, src, s, pair, now, candidate, standing, slotErr)
 			c.unlock()
 			return res, err
 		}
-		if candidate == nil {
-			missingPair := pair
-			if admitPush && pair.Permission == githubpolicy.PermContentsWrite && pair.Target.Kind == grants.TargetRepo {
-				missingPair.Target = grants.Target{
-					Kind:   grants.TargetRepoBranch,
-					Owner:  pair.Target.Owner,
-					Repo:   pair.Target.Repo,
-					Branch: "agent/" + s.principal.Name() + "/*",
-				}
-			}
-			missingPre = append(missingPre, missingPair)
+		if candidate == nil && !standing {
+			missingPre = append(missingPre, missingPushPair(pair, admitPush, principal.Name()))
 		}
+		needSlot = needSlot || candidate == nil
 	}
 	if len(missingPre) > 0 {
-		missing := c.missingGrantLocked(s, missingPre)
+		missing := c.principalMissingGrantLocked(principal, missingPre)
 		c.unlock()
+		if s == nil {
+			return nil, slotErr
+		}
 		return nil, missing
 	}
 	cfg, resolver := c.cfg, c.repoResolver
@@ -286,7 +323,10 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		return nil, ErrConfigChanged
 	}
 	now = c.now().UTC()
-	s, err = session(now)
+	s, _, err = src.slotLocked(now)
+	if s == nil && needSlot && src.identity != nil && errors.Is(err, ErrInvalidSession) {
+		s, err = c.startSlotLocked(*src.identity, now, slotForGrant)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -298,22 +338,19 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	)
 	for _, pair := range pairs {
 		matched := findGrant(s, pair, now, id)
-		if matched == nil && findGrant(s, pair, now, 0) != nil {
-			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
-			// A new grant for the same pair pins the repository as it is now.
-			return nil, fmt.Errorf("%w: %s no longer matches the grant: %w", ErrRepositoryIdentity, slug, c.missingGrantLocked(s, []grants.Pair{pair}))
+		if matched == nil {
+			c.dropStaleStandingLocked(s, pair, id)
+			if findGrant(s, pair, now, 0) != nil {
+				c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
+				// A new grant for the same pair pins the repository as it is now.
+				return nil, fmt.Errorf("%w: %s no longer matches the grant: %w", ErrRepositoryIdentity, slug, c.missingGrantLocked(s, []grants.Pair{pair}))
+			}
+			if matched, err = c.standingGrantLocked(s, pair, repoBinding{slug: slug, id: id}, now); err != nil {
+				return nil, err
+			}
 		}
 		if matched == nil {
-			missingPair := pair
-			if admitPush && pair.Permission == githubpolicy.PermContentsWrite && pair.Target.Kind == grants.TargetRepo {
-				missingPair.Target = grants.Target{
-					Kind:   grants.TargetRepoBranch,
-					Owner:  pair.Target.Owner,
-					Repo:   pair.Target.Repo,
-					Branch: "agent/" + s.principal.Name() + "/*",
-				}
-			}
-			missingPost = append(missingPost, missingPair)
+			missingPost = append(missingPost, missingPushPair(pair, admitPush, s.principal.Name()))
 			continue
 		}
 		if len(missingPost) > 0 {
@@ -332,6 +369,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		}
 	}
 	if len(missingPost) > 0 {
+		c.pruneSessionLocked(s, now)
 		return nil, c.missingGrantLocked(s, missingPost)
 	}
 	if countsAsUse(ctx) {

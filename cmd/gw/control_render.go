@@ -111,6 +111,10 @@ func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
 }
 
 func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.RequestState) string {
+	if p.Disposition == gwclient.DispositionStanding {
+		// Standing access has no grant, so no grant terms.
+		return strings.Join(appendGrantDescriptor([]string{gwclient.DispositionStanding}, p), " ")
+	}
 	outcome := gwclient.SanitizeDisplayText(p.Outcome)
 	if outcome == "" {
 		outcome = "grant"
@@ -192,6 +196,7 @@ func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []
 		fmt.Fprintf(w, "enrollment_expires_at: %s\n", caps.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
 	}
 
+	printRuleSummaries(w, "standing", caps.Standing)
 	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
 	for _, g := range caps.LiveGrants {
 		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
@@ -398,6 +403,13 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 			if len(hp.AllowedGrants) > 0 {
 				parts = append(parts, "allowed="+gwclient.SanitizeDisplayText(strings.Join(hp.AllowedGrants, ",")))
 			}
+			if len(hp.Standing) > 0 {
+				standing := make([]string, len(hp.Standing))
+				for i, pair := range hp.Standing {
+					standing[i] = gwclient.EscapeDisplayName(pair)
+				}
+				parts = append(parts, "standing="+strings.Join(standing, ","))
+			}
 			if hp.Description != "" {
 				parts = append(parts, "- "+gwclient.SanitizeDisplayText(hp.Description))
 			}
@@ -419,15 +431,27 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		}
 	}
 
-	if len(caps.ApprovalFree) > 0 {
-		fmt.Fprintf(w, "approval_free: %d\n", len(caps.ApprovalFree))
-		for _, rule := range caps.ApprovalFree {
-			fmt.Fprintf(w, "  %s\n", gwclient.EscapeDisplayName(rule))
-		}
-	}
+	printRuleSummaries(w, "standing", caps.Standing)
+	printRuleSummaries(w, "instant", caps.Instant)
 
 	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
 	for _, g := range caps.LiveGrants {
 		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	}
+}
+
+// printRuleSummaries lists approval-free rules: "standing" rules give access
+// without a request or grant; "instant" rules are granted at once by gw add.
+func printRuleSummaries(w io.Writer, label string, rules []gwclient.RuleSummary) {
+	if len(rules) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "%s: %d\n", label, len(rules))
+	for _, r := range rules {
+		line := gwclient.SanitizeDisplayText(r.Permission)
+		if r.Target != "" {
+			line += " " + gwclient.EscapeDisplayName(r.Target)
+		}
+		fmt.Fprintf(w, "  %s\n", line)
 	}
 }

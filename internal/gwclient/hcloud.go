@@ -141,6 +141,11 @@ func hcloudAddHint(permission, target string) string {
 
 func matchHCloudProject(project string, grants []RequestPairResult, projects []HetznerProjectCapability, now time.Time) (string, error) {
 	matches := make(map[string]struct{})
+	for _, p := range projects {
+		if len(p.Standing) != 0 {
+			matches[p.Name] = struct{}{}
+		}
+	}
 	for _, grant := range grants {
 		if !hetznerpolicy.IsPermission(grant.Permission) || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
 			continue

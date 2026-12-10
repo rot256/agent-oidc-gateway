@@ -1304,7 +1304,7 @@ func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	fffdTarget := "example/auto-repo@work-\ufffd"
 	badTarget := "example/auto-repo@work-\xff"
 	sub, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Pairs: []PairInput{{Permission: "github:contents:write", Target: fffdTarget}},
+		Pairs: []PairInput{{Permission: "github:contents:write", Target: fffdTarget, Lifetime: "default"}},
 	})
 	if err != nil || sub.Status != RequestStateApproved || len(sub.Pairs) != 1 {
 		t.Fatalf("SubmitRequest(U+FFFD target) = (%+v, %v), want approved", sub, err)

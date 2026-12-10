@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -775,6 +776,9 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 
 	hasSignCommit, grantErr := inspectSignCommitGrant(caps.LiveGrants)
+	hasSignCommit = hasSignCommit || slices.ContainsFunc(caps.Standing, func(r RuleSummary) bool {
+		return r.Permission == sshpolicy.PermSignCommit
+	})
 	if caps.SigningPublicKey == "" {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningNotConfiguredError{}
 	}

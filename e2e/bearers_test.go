@@ -187,8 +187,12 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 			"cloudflare": {"cloudflare:dns *", "cloudflare:workers account"},
 			"hetzner":    {"hcloud:read *", "hetzner:storage:read *", "hcloud:write *", "hcloud:dangerous *", "hcloud:dns fixture/example.com"},
 		},
+		// Approved grants, not standing access: these tests cover grants
+		// from request to revocation.
 		Access: map[string]*config.AccessEntry{
-			"forwarding": {None: true}, "cloudflare": {None: true}, "hetzner": {None: true},
+			"forwarding":             {Principals: []string{"user:approver"}},
+			"cloudflare":             {Principals: []string{"user:approver"}},
+			"hetzner":                {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{"fixture": {
@@ -259,15 +263,28 @@ func (f *bearerFixture) grant(t *testing.T, perm, target string) string {
 func (f *bearerFixture) grantWithOptions(t *testing.T, pair map[string]string) string {
 	t.Helper()
 	var result struct {
-		Pairs []credservice.RequestPairResult `json:"pairs"`
+		RequestID string                          `json:"request_id"`
+		Pairs     []credservice.RequestPairResult `json:"pairs"`
 	}
 	f.gateway.expect(t, f.owner, "/gw/v1/requests", "", map[string]any{
 		"pairs": []map[string]string{pair},
 	}, http.StatusOK, &result)
-	if len(result.Pairs) != 1 || result.Pairs[0].GrantID == "" {
-		t.Fatal("request did not return a live grant")
+	if len(result.Pairs) == 1 && result.Pairs[0].GrantID != "" {
+		return result.Pairs[0].GrantID
 	}
-	return result.Pairs[0].GrantID
+	if len(result.Pairs) != 1 || result.RequestID == "" {
+		t.Fatal("request was neither granted nor pending")
+	}
+	view, err := f.service.ApprovePageView(t.Context(), result.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	approved, err := f.service.ApproveRequest(ctx, result.RequestID, "approver", nil)
+	if err != nil || len(approved.GrantIDs) != 1 {
+		t.Fatalf("approve %s: %+v, %v", result.RequestID, approved, err)
+	}
+	return approved.GrantIDs[0]
 }
 
 func (f *bearerFixture) issue(t *testing.T, audience, grant string) issuedBearer {

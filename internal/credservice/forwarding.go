@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -27,12 +28,24 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
+	if grantID == "" && (err == nil || errors.Is(err, ErrInvalidSession)) {
+		var g *grantState
+		if s != nil {
+			g = c.findLiveGrantForPairLocked(s, pair, now, 0)
+		}
+		if g == nil && pair.Target.Kind != grants.TargetCloudflare {
+			s, g, err = c.standingBearerGrantLocked(identity, s, bearerAudience{pair: pair}, "", now)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s == nil {
+			return nil, ErrInvalidSession
+		}
+		return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if grantID == "" {
-		g := c.findLiveGrantForPairLocked(s, pair, now, 0)
-		return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
 	}
 	g := s.grants[grantID]
 	if g == nil || !c.isGrantLiveLocked(g, now) || !grants.Covers(g.pairs[0], pair) {

@@ -344,6 +344,15 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	}
 }
 
+func grantStillAllowed(next *config.Config, g *grantState) bool {
+	if g.standing != nil {
+		return next.StandingStillAllowed(*g.standing, config.ApprovalPair{
+			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName,
+		})
+	}
+	return approvalStillAllowed(next, g.approval())
+}
+
 func approvalStillAllowed(next *config.Config, p grantApproval) bool {
 	if p.auto {
 		return next.IsAutoApproved(p.terms)
@@ -360,7 +369,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		}
 		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
 		for _, g := range s.grants {
-			if !approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
+			if !grantStillAllowed(next, g) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
 				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", "config_reload")
 			}

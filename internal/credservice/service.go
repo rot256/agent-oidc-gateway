@@ -234,6 +234,10 @@ type grantState struct {
 	autoApproved   bool
 	revoked        bool
 
+	// standing is set on a record of standing access (§5.1a), which is
+	// not a grant: it is never listed, released or counted as one.
+	standing *config.Standing
+
 	maxRedemptions int // Frozen approved limit. Zero denotes unlimited.
 	rawRemaining   int
 
@@ -298,6 +302,7 @@ const (
 	pairEntryAuto pairEntryKind = iota
 	pairEntryHeld
 	pairEntryPending
+	pairEntryStanding
 )
 
 func (k pairEntryKind) String() string {
@@ -308,6 +313,8 @@ func (k pairEntryKind) String() string {
 		return "held"
 	case pairEntryPending:
 		return "sent_for_approval"
+	case pairEntryStanding:
+		return "standing"
 	default:
 		return ""
 	}
@@ -1236,7 +1243,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now time.Time, repoID int64) (held, shortfall *grantState) {
 	check := func(candidates []*grantState) {
 		for _, g := range candidates {
-			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
+			if g.isStanding() || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
 				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(g, ps) ||
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
@@ -1420,7 +1427,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		Secrets:             secrets,
 		AWSTemplates:        awsTemplates,
 		HetznerProjects:     hetznerProjects,
-		ApprovalFree:        c.cfg.ApprovalFreeRules(),
 		SigningPublicKey:    c.signingPubKey,
 		SignCommitRefused:   c.refusedLocked(p, sshpolicy.PermSignCommit, ""),
 		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
@@ -1430,6 +1436,12 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 			Maximum: "365d",
 			Options: []string{"default", "duration", "never"},
 		},
+	}
+	res.Standing, res.Instant = c.cfg.StandingRules()
+	for i, project := range res.HetznerProjects {
+		for _, st := range c.cfg.StandingHetzner(project.Name) {
+			res.HetznerProjects[i].Standing = append(res.HetznerProjects[i].Standing, st.Pair.Permission+"="+st.Pair.Target.String())
+		}
 	}
 	res.Agent = c.agentCapabilityLocked()
 	if c.sshCASigner != nil {
@@ -1444,7 +1456,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
 		res.AuthorityGeneration = s.id
 		for _, gid := range s.grantOrder {
-			if g, ok := s.grants[gid]; ok && c.isGrantLiveLocked(g, now) {
+			if g, ok := s.grants[gid]; ok && !g.isStanding() && c.isGrantLiveLocked(g, now) {
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))
 				res.LiveGrantTerms = append(res.LiveGrantTerms, c.liveGrantResultLocked(s, g, g.pairs[0]))
 			}
@@ -1473,13 +1485,13 @@ func (c *memoryCore) AuthorizeSession(ctx context.Context, sessionID string, pai
 }
 
 func (c *memoryCore) authorizeSession(ctx context.Context, sessionID string, pairs []grants.Pair, allowBranch bool) (*AuthorizationResult, error) {
-	return c.authorizeWithRepo(ctx, pairs, func(now time.Time) (*sessionState, error) {
+	return c.authorizeWithRepo(ctx, pairs, authoritySource{find: func(now time.Time) (*sessionState, error) {
 		s, ok := c.sessionsByID[sessionID]
 		if !ok || !c.pruneSessionLocked(s, now) {
 			return nil, ErrInvalidSession
 		}
 		return s, nil
-	}, allowBranch)
+	}}, allowBranch)
 }
 
 func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState) (*AuthorizationResult, error) {
@@ -1697,7 +1709,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 			IdleFor:           max(0, now.Sub(s.lastUsedAt.at())),
 		}
 		for _, gid := range s.grantOrder {
-			if g, ok := s.grants[gid]; ok && !g.revoked {
+			if g, ok := s.grants[gid]; ok && !g.revoked && !g.isStanding() {
 				view := grantToView(g)
 				view.OwnedByActor = g.ownedBy(actor.issuer, actor.subject)
 				for _, pair := range g.pairs {

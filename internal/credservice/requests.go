@@ -205,6 +205,10 @@ type requestPair struct {
 	pairWithSpec
 	index int
 	slug  string
+	// standing marks a pair that an approval-free rule covers at use time
+	// and that names no request-time terms: gw add records it, but no
+	// grant or approval is involved (§5.1a).
+	standing bool
 }
 
 func pairUsage(permission string) string {
@@ -315,7 +319,8 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
 		}
-		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+		_, standing := cfg.StandingAccess(item.approvalPair())
+		if !standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if cfg.ForbidsAutoApproval(pair) {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the human to review the AWS template.")
 			} else if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
@@ -359,6 +364,8 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
 			continue
 		}
+		// A lifetime or refresh setting asks for a grant with those terms.
+		item.standing = standing && lifetime == "" && refresh == nil
 		if githubpolicy.IsPermission(pair.Permission) {
 			item.slug = input.Target
 			if j := strings.IndexAny(item.slug, "@# "); j >= 0 {
@@ -478,7 +485,7 @@ func hetznerWriteForDangerous(perm string) string {
 
 func (c *memoryCore) projectHetznerScopesLocked(s *sessionState, existing *pendingRequest, specs []requestPair, now time.Time) []grants.Pair {
 	if !slices.ContainsFunc(specs, func(item requestPair) bool {
-		return hetznerpolicy.IsPermission(item.pair.Permission)
+		return !item.standing && hetznerpolicy.IsPermission(item.pair.Permission)
 	}) {
 		return nil
 	}
@@ -486,9 +493,11 @@ func (c *memoryCore) projectHetznerScopesLocked(s *sessionState, existing *pendi
 	if existing != nil {
 		pending = existing.pairSpecs
 	}
+	// A write named in the same add scopes a dangerous permission, also
+	// when the write is standing access.
 	var autoSpecs []requestPair
 	for _, item := range specs {
-		if c.cfg.IsAutoApproved(item.approvalPair()) {
+		if item.standing || c.cfg.IsAutoApproved(item.approvalPair()) {
 			autoSpecs = append(autoSpecs, item)
 		}
 	}
@@ -497,7 +506,7 @@ func (c *memoryCore) projectHetznerScopesLocked(s *sessionState, existing *pendi
 	immediateScopePairs := c.scopePairsLocked(s, nil, autoSpecs, now)
 	combinedScopePairs := c.scopePairsLocked(s, pending, specs, now)
 	for i := range specs {
-		if !hetznerpolicy.IsPermission(specs[i].pair.Permission) {
+		if specs[i].standing || !hetznerpolicy.IsPermission(specs[i].pair.Permission) {
 			continue
 		}
 		scopePairs := combinedScopePairs
@@ -555,7 +564,7 @@ func (c *memoryCore) checkRepoBindingsLocked(s *sessionState, existing *pendingR
 		if s != nil {
 			for _, gid := range s.grantOrder {
 				g := s.grants[gid]
-				if g == nil || !c.isGrantLiveLocked(g, now) {
+				if g == nil || g.isStanding() || !c.isGrantLiveLocked(g, now) {
 					continue
 				}
 				if prev, ok := g.repoBindings[key]; ok && prev.id > 0 && prev.id != b.id {
@@ -732,6 +741,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		heldFlags := make([]bool, len(specs))
 		var manual []requestPair
 		for i, item := range specs {
+			if item.standing {
+				heldFlags[i] = true
+				continue
+			}
 			if s != nil {
 				if h, _ := c.requestCoverageLocked(s, item.pairWithSpec, now, 0); h != nil {
 					heldFlags[i] = true
@@ -793,6 +806,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
 		outcomes[i] = "new"
+		if item.standing {
+			heldFlags[i] = true
+			outcomes[i] = pairEntryStanding.String()
+			continue
+		}
 		if s != nil {
 			if held, extends := c.requestCoverageLocked(s, item.pairWithSpec, now, binding.id); held != nil {
 				heldGrants[i] = held
@@ -813,6 +831,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	var auto, manual []int
 	for i, item := range specs {
 		binding := bindings[repoSlug(item.pair)]
+		if item.standing {
+			entries[i] = recordPairEntry{kind: pairEntryStanding, spec: item.pairWithSpec, repoBinding: binding, outcome: outcomes[i]}
+			continue
+		}
 		if held := heldGrants[i]; held != nil {
 			specs[i].pairWithSpec = c.effectiveGrantSpecLocked(held, item.pair)
 			heldBinding := binding
@@ -864,7 +886,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		c.cleanupEvictedIDLocked(recID, now)
 		rec := c.recordAddLocked(req.Identity, recID, entries, nil, now)
-		res.SessionID = s.id
+		if s != nil {
+			res.SessionID = s.id
+		}
 		res.RequestID = rec.id
 		res.AlreadyGranted = true
 		res.Outcomes = c.recordPairResultsLocked(s, rec, now)
@@ -901,7 +925,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	if s != nil {
-		if len(s.grants)+len(auto) > maxLiveGrantsPerIdentity {
+		if s.grantCount()+len(auto) > maxLiveGrantsPerIdentity {
 			return nil, errLiveGrantLimit
 		}
 	}

@@ -1752,8 +1752,8 @@ func makeProxyCertAndCA(t *testing.T, now time.Time) (tls.Certificate, string) {
 
 // TestGatewaySSHInProcessE2E exercises the real merged credservice.Manager and
 // sshgw.Server in-process: enrolling a workspace, authenticating without grants
-// (receiving the "gw add ssh:box:ops:exec" hint on stderr), requesting an
-// auto-approved box grant, executing commands with stdout/stderr/exit-status/
+// (receiving the "gw add ssh:box:ops:exec" hint on stderr), requesting and
+// approving a box grant, executing commands with stdout/stderr/exit-status/
 // binary stdin, and releasing the grant.
 func TestGatewaySSHInProcessE2E(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1986,10 +1986,11 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"box-auto": {"ssh:box:ops:exec"},
+			"box": {"ssh:box:ops:exec"},
 		},
 		Access: map[string]*config.AccessEntry{
-			"box-auto": {None: true},
+			// An approver, not standing access: the grant is released below.
+			"box": {Principals: []string{"user:approver-1"}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"test-agent": {TokenHash: config.HashClientToken(token)},
@@ -2077,7 +2078,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		t.Fatalf("no-grant exec: code=%d out=%q stderr=%q, want code=1 and gw add hint", code, out, errOut)
 	}
 
-	// 2. Request auto-approved box grant.
+	// 2. Request and approve a box grant.
 	sess, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{
 		Cwd:    workDir,
 		Mode:   gwclient.CallModeControl,
@@ -2091,8 +2092,19 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 	sub, err := sess.SubmitRequest(t.Context(), gwclient.RequestSubmissionInput{
 		Pairs: []gwclient.PairInput{{Permission: "ssh:box:ops:exec", Target: "box"}},
 	})
-	if err != nil || sub.Status != gwclient.RequestStateApproved {
+	if err != nil || sub.Status != gwclient.RequestStatePending {
 		t.Fatalf("SubmitRequest: status=%v err=%v", sub.Status, err)
+	}
+	mgrMu.Lock()
+	approver := mgr
+	mgrMu.Unlock()
+	view, err := approver.ApprovePageView(t.Context(), sub.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveCtx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	if _, err := approver.ApproveRequest(approveCtx, sub.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("ApproveRequest: %v", err)
 	}
 
 	// 3. With grant: echo ok, exit 42, binary stdin + EOF.

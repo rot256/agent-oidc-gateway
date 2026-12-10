@@ -498,16 +498,17 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"scenario-auto": {
+			"scenario-standing": {
 				"github:read",
 				"github:contents:write *@agent/{agent}/*",
-				"github:contents:write *@main",
 				"github:pull-requests:write",
 				"sign:commit",
 			},
+			"scenario-main": {"github:contents:write *@main"},
 		},
 		Access: map[string]*config.AccessEntry{
-			"scenario-auto":          {None: true},
+			"scenario-standing":      {None: true},
+			"scenario-main":          {Principals: []string{"user:operator"}},
 			config.BuiltinPermRevoke: {Principals: []string{"user:operator"}},
 		},
 		Clients: map[string]config.ClientConfig{
@@ -593,15 +594,17 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected gw init output:\n%s", initOut)
 	}
 
-	// 2. gw add with auto-approve rule
-	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add",
+	// 2. gw add of approval-free pairs reports standing access: no grant.
+	code, addOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
 		"github:read="+scenarioRepoSlug,
 		"github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*",
 		"github:pull-requests:write="+scenarioRepoSlug,
 		"sign:commit",
 	)
-	if code != 0 {
-		t.Fatalf("gw add failed (code=%d): %s", code, errOut)
+	if code != 0 || !strings.Contains(string(addOut), "\nstanding sign:commit") ||
+		!strings.Contains(string(addOut), "\nstanding github:contents:write "+scenarioRepoSlug+"@agent/"+agentName+"/*") ||
+		strings.Contains(string(addOut), "grant_id=") {
+		t.Fatalf("gw add of standing pairs (code=%d): out=%s err=%s", code, addOut, errOut)
 	}
 
 	// Verify capabilities advertise signing key and commit identity.
@@ -753,11 +756,23 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", ownBranch)
 
-	// 8. PR create / view / merge with expected head SHA (merge into main requires contents:write on main).
-	if code, _, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
+	// 8. PR create / view / merge with expected head SHA (merge into main
+	// requires contents:write on main, which an operator approves).
+	code, mainOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
 		"github:contents:write="+scenarioRepoSlug+"@main",
-	); code != 0 {
-		t.Fatalf("gw add @main failed (code=%d): %s", code, errOut)
+	)
+	_, rest, _ := strings.Cut(string(mainOut), "request_id: ")
+	mainRequest, _, _ := strings.Cut(rest, "\n")
+	if code != exitPending || !strings.Contains(string(mainOut), "status: pending") || mainRequest == "" {
+		t.Fatalf("gw add @main (code=%d): out=%s err=%s", code, mainOut, errOut)
+	}
+	view, err := unlocked.ApprovePageView(context.Background(), mainRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveCtx := credservice.WithApprovalTerms(credservice.WithRequestNonce(context.Background(), view.RequestNonce), view.Terms)
+	if _, err := unlocked.ApproveRequest(approveCtx, mainRequest, "operator", nil); err != nil {
+		t.Fatalf("approve @main: %v", err)
 	}
 	runScenarioPRLifecycle(t, scenarioContext{
 		gwBin:      gwBin,
@@ -771,8 +786,9 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		headSHA:    featOID,
 	})
 
-	// 9. Revoke grants mid-session -> next push and next signing fail with gw add hints,
-	// while plain `gw git commit` (without -S) behaves like plain git and prints nothing.
+	// 9. Revoke grants mid-session: the approved main grant ends, so the next
+	// push to main fails with a gw add hint, while standing access (signing
+	// and the agent's own branches) is not a grant and keeps working.
 	snap, err := unlocked.StatusSnapshot(context.Background())
 	if err != nil {
 		t.Fatalf("StatusSnapshot: %v", err)
@@ -786,39 +802,25 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 			revoked++
 		}
 	}
-	if revoked == 0 {
-		t.Fatal("expected at least one grant to revoke mid-session")
+	if revoked != 1 {
+		t.Fatalf("revoked %d grants mid-session, want the main grant only", revoked)
 	}
 
-	// Next push fails with `gw add github:contents:write=octo/widgets` hint.
 	if err := os.WriteFile(filepath.Join(cloneDir, "post-revoke.txt"), []byte("after revoke\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "add", "post-revoke.txt")
-
-	// Next signing through gw as gpg.ssh.program fails with `gw add sign:commit`
-	// and unsigned-commit remedies (respecting commit.gpgSign=true without -c overrides).
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git",
-		"commit", "-m", "signed after revoke"); code == 0 {
-		t.Fatal("signing after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw add sign:commit") ||
-		!strings.Contains(string(errOut), "git commit --no-gpg-sign") {
-		t.Fatalf("signing after revoke missing gw add and --no-gpg-sign hints:\n%s", errOut)
+		"commit", "-m", "signed after revoke"); code != 0 {
+		t.Fatalf("standing signing after revoke failed: %s", errOut)
 	}
-
-	// Explicit --no-gpg-sign creates an unsigned commit after revoke without contacting the gateway.
-	plainPostEnv := append(slices.Clone(env),
-		"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
-		"GIT_COMMITTER_NAME=Local Dev", "GIT_COMMITTER_EMAIL=local@example.com",
-	)
-	if code, _, errOut := runSubprocess(t, cloneDir, plainPostEnv, nil, gwBin, "git", "commit", "--no-gpg-sign", "-m", "plain after revoke"); code != 0 || len(errOut) != 0 {
-		t.Fatalf("unsigned gw git commit after revoke: code=%d err=%q", code, errOut)
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code != 0 {
+		t.Fatalf("standing push after revoke failed: %s", errOut)
 	}
-
-	// Next push fails with `gw add 'github:contents:write=octo/widgets@agent/<name>/*'` hint.
-	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
-		t.Fatal("gw git push after revoke unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*'") {
-		t.Fatalf("push after revoke missing gw add hint:\n%s", errOut)
+	// Forced, so that git sends the update and the gateway decides.
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "+HEAD:refs/heads/main"); code == 0 {
+		t.Fatal("push to main after revoke unexpectedly succeeded")
+	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@main'") {
+		t.Fatalf("push to main after revoke missing gw add hint:\n%s", errOut)
 	}
 }

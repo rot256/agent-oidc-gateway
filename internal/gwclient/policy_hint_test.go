@@ -73,9 +73,11 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 		}
 		delete(cfg.CredentialGroups, "auto-hcloud")
 		delete(cfg.Access, "auto-hcloud")
-		cfg.CredentialGroups["auto-hetzner"] = []string{"hcloud:dns dnsonly/example.com", "hcloud:write writeonly",
+		cfg.CredentialGroups["approved-hetzner"] = []string{"hcloud:dns dnsonly/example.com", "hcloud:write writeonly",
 			"hcloud:write nolabel[env=dev]", "hcloud:* otherkey[env=dev]", "hcloud:* labelled[env=dev]"}
-		cfg.Access["auto-hetzner"] = &config.AccessEntry{None: true}
+		// An approver, not standing access: the projects hold no Hetzner
+		// access until a grant.
+		cfg.Access["approved-hetzner"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 		cfg.CredentialGroups["manual-hetzner"] = []string{"hcloud:read cloudonly"}
 		cfg.Access["manual-hetzner"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 	})

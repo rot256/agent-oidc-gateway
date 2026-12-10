@@ -1808,7 +1808,7 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 	defer svc.Close()
 
 	identity := newUIIdentity(t, svc)
-	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity,
+	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {

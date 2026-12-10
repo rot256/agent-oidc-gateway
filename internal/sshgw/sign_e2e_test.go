@@ -591,7 +591,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 
 	ctx := context.Background()
 	identity := newEnrolledIdentity(t, svc)
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
+	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "sign:commit"}},
 	})
 	if err != nil || !reqRes.GrantedImmediately {

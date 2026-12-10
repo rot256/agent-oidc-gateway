@@ -134,7 +134,15 @@ func TestRefusedHetznerGrantSaysAskTheHuman(t *testing.T) {
 	h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
 		cfg.CredentialGroups["all-hcloud"] = []string{"hcloud:read *", "hcloud:write *"}
 	})
-	writeTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+	// hcloud:write is standing access here; a lifetime makes gw add grant it.
+	identity := h.auth.admit(t)
+	writePair := credservice.PairInput{Permission: "hcloud:write", Target: "staging"}
+	if res, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{writePair},
+	}); err != nil || !res.GrantedImmediately {
+		t.Fatalf("RequestAccess(hcloud:write) = %+v, %v", res, err)
+	}
+	writeTok := h.auth.bind(identity, writePair)
 	rec := h.do(http.MethodPost, "/hcloud/staging/v1/images/10/actions/change_protection", writeTok, `{"delete":false}`)
 	var got struct {
 		Error struct {

@@ -408,7 +408,7 @@ credential_groups:
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
-  ssh-all: none
+  ssh-all: ["idp:ops"]
 # gateway-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -530,9 +530,23 @@ clients:
 
 	assertNoGrantHints(cert1, gitEnv1)
 
+	// Approved grants, not standing access: the test covers refusals before
+	// each grant exists and after revocation.
 	grantPairs := func(pairs ...map[string]string) {
 		t.Helper()
-		f.expect(t, agentClient, "/gw/v1/requests", "", map[string]any{"pairs": pairs}, http.StatusOK, nil)
+		var added struct {
+			RequestID string `json:"request_id"`
+			Status    string `json:"status"`
+		}
+		f.expect(t, agentClient, "/gw/v1/requests", "", map[string]any{"pairs": pairs}, http.StatusOK, &added)
+		if added.Status != "pending" {
+			return
+		}
+		path := "/approve/" + added.RequestID
+		form := loadForm(t, ui1, f.uiOrigin+path, path+"/continue")
+		if body := submitForm(t, ui1, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
+			t.Fatal("approval page did not confirm approval")
+		}
 	}
 	grantAll := func() {
 		t.Helper()
@@ -660,7 +674,7 @@ clients:
 	proc2 := startProc("run2")
 	defer proc2.stop()
 	f.wait(t)
-	unlockGatewayUI(t, f, lifecyclePassphrase)
+	ui1 = unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForTCPAddr(t, sshAddr)
 
 	// Old SSH cert2 from before restart must be refused at handshake.
@@ -769,7 +783,7 @@ credential_groups:
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
-  sign-only: none
+  sign-only: ["idp:ops"]
 # gateway-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -938,12 +952,19 @@ clients:
 
 	// 4. Unlock gateway, request sign:commit, and verify signing respects config
 	//    and never injects user.name/user.email.
-	unlockGatewayUI(t, f, lifecyclePassphrase)
+	ui := unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForTCPAddr(t, sshAddr)
 
+	// An operator approves the grant: sign:commit is not standing access here.
 	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:commit")
-	if reqRes.code != 0 {
+	_, rest, _ := strings.Cut(reqRes.out, "request_id: ")
+	reqID, _, _ := strings.Cut(rest, "\n")
+	if reqRes.code != 10 || reqID == "" {
 		t.Fatalf("gw add sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
+	}
+	approveForm := loadForm(t, ui, f.uiOrigin+"/approve/"+reqID, "/approve/"+reqID+"/continue")
+	if body := submitForm(t, ui, f.uiOrigin, approveForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
+		t.Fatal("approval page did not confirm approval")
 	}
 
 	// No signing config (even with sign:commit held): unsigned commit makes no

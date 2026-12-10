@@ -147,7 +147,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	}
 
 	for _, gid := range in.GrantIDs {
-		if s.grants[gid] == nil {
+		if g := s.grants[gid]; g == nil || g.isStanding() {
 			return releaseResult{}, ErrGrantNotFound
 		}
 	}
@@ -157,6 +157,9 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	releasedRepoIDs := make(map[pairSelector]int64)
 	for _, gid := range slices.Clone(s.grantOrder) {
 		g := s.grants[gid]
+		if g.isStanding() {
+			continue
+		}
 		if in.All || slices.Contains(in.GrantIDs, gid) || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
 			return sel.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, sel.pair)
 		}) {
@@ -179,6 +182,9 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if c.pruneSessionLocked(s, now) && !in.All {
 		for _, gid := range s.grantOrder {
 			g := s.grants[gid]
+			if g.isStanding() {
+				continue
+			}
 			if len(selectors) == 0 || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
 				if sel.pair.Target.Owner != "" {
 					id := releasedRepoIDs[sel]

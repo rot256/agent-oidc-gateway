@@ -29,7 +29,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
-const autoRequestBody = `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`
+const autoRequestBody = `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"defaults":{"lifetime":"default"}}`
 
 type gatedBody struct {
 	*strings.Reader
@@ -124,7 +124,7 @@ func TestAgentReleaseUnqualifiedTokenDestination(t *testing.T) {
 			peer, _ := enrollTestPeer(t, m)
 			ctx := t.Context()
 			res := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"token:use","target":"test-api@https://api.example.com"}]}`), http.StatusOK)
+				`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"token:use","target":"test-api@https://api.example.com"}]}`), http.StatusOK)
 			release := control(m, ctx, peer, http.MethodPost, routeRelease,
 				`{"pairs":[{"permission":"token:use","target":"https://api.example.com:443"}]}`)
 			if ambiguous {
@@ -390,7 +390,7 @@ func TestAgentRejectsDisjointHetznerPairs(t *testing.T) {
 			m := newConcManager(t, cfg)
 			peer, _ := enrollTestPeer(t, m)
 			ctx := t.Context()
-			body := fmt.Sprintf(`{"pairs":[{"permission":%q,"target":"staging[env=dev]"},{"permission":%q,"target":"staging[env=prod]"}]}`,
+			body := fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":%q,"target":"staging[env=dev]"},{"permission":%q,"target":"staging[env=prod]"}]}`,
 				family+":write", family+":dangerous")
 			p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusBadRequest)
 			if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.ConflictingScope || p.Pairs[0].Index != 1 || p.Pairs[0].Suggestion == "" {
@@ -410,9 +410,9 @@ func TestAgentReleaseOmitsObsoleteRepoCoverage(t *testing.T) {
 	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(context.Context, string) (int64, error) { return repoID, nil }))
 	peer, owner := enrollTestPeer(t, m)
 	ctx := t.Context()
-	oldSub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}]}`), http.StatusOK)
+	oldSub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@*"}]}`), http.StatusOK)
 	repoID = 22
-	narrow := `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`
+	narrow := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`
 	// Requesting a changed repo ID while the old live grant is held is refused.
 	if p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusConflict); p.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("changed repo ID code = %q, want repository_identity_changed", p.Code)
@@ -435,7 +435,7 @@ func TestAgentReleaseOmitsObsoleteRepoCoverage(t *testing.T) {
 	m.core.indexGrantLocked(s, obsolete)
 	m.core.mu.Unlock()
 
-	released := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, narrow), http.StatusOK)
+	released := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`), http.StatusOK)
 	if len(released.Remaining) != 0 || !slices.Equal(released.ReleasedGrantIDs, []string{fresh.Pairs[0].GrantID}) {
 		t.Fatalf("old repository shown as remaining coverage: %+v", released)
 	}

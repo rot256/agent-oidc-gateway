@@ -311,3 +311,81 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 
 	return pair.Target.Kind == grantval.TargetRepo
 }
+
+// StandingPair returns the pair that this rule grants as standing access for
+// a use of pair by agentName: the pair's repository with the rule's own scope.
+// For github:contents:write that is the rule's branch or tag pattern, with
+// {agent} expanded and the rule's delete and update options. A repository-wide
+// github:contents:write pair (a push before its refs are known) selects the
+// rule's ref scope on that repository. Other permissions return pair itself.
+// As on GitHub, write implies read: a read pair is also covered by the
+// standing pair of a matching write rule.
+func (r RepoRule) StandingPair(rulePerm, agentName string, pair grantval.Pair) (grantval.Pair, bool) {
+	if !IsConcretePermission(pair.Permission) {
+		return grantval.Pair{}, false
+	}
+	if pair.Permission != PermContentsWrite {
+		if r.MatchesRepo(rulePerm, agentName, pair) {
+			return pair, true
+		}
+		write, ok := writeFor(pair.Permission)
+		if !ok {
+			return grantval.Pair{}, false
+		}
+		standing, ok := r.StandingPair(rulePerm, agentName, grantval.Pair{Permission: write, Target: grantval.Target{
+			Kind: grantval.TargetRepo, Owner: pair.Target.Owner, Repo: pair.Target.Repo,
+		}})
+		if !ok || !Covers(standing, pair) {
+			return grantval.Pair{}, false
+		}
+		return standing, true
+	}
+	if rulePerm != PermContentsWrite && rulePerm != ruleWildcard {
+		return grantval.Pair{}, false
+	}
+	target := grantval.Target{
+		Owner:       pair.Target.Owner,
+		Repo:        pair.Target.Repo,
+		AllowDelete: r.AllowDelete,
+		AllowUpdate: r.AllowUpdate,
+	}
+	switch {
+	case r.HasTag:
+		tag, ok := ExpandAgentPattern(r.TagPattern, agentName)
+		if !ok {
+			return grantval.Pair{}, false
+		}
+		target.Kind, target.Tag = grantval.TargetRepoTag, tag
+	case r.HasBranch:
+		branch, ok := ExpandAgentPattern(r.BranchPattern, agentName)
+		if !ok {
+			return grantval.Pair{}, false
+		}
+		target.Kind, target.Branch = grantval.TargetRepoBranch, branch
+	default:
+		target.Kind, target.Branch = grantval.TargetRepoBranch, "*"
+	}
+	standing := grantval.Pair{Permission: PermContentsWrite, Target: target}
+	if !r.MatchesRepo(rulePerm, agentName, standing) {
+		return grantval.Pair{}, false
+	}
+	if pair.Target.Kind != grantval.TargetRepo && !Covers(standing, pair) {
+		return grantval.Pair{}, false
+	}
+	return standing, true
+}
+
+func writeFor(read string) (string, bool) {
+	switch read {
+	case PermContentsRead:
+		return PermContentsWrite, true
+	case PermPullRequestsRead:
+		return PermPullRequestsWrite, true
+	case PermIssuesRead:
+		return PermIssuesWrite, true
+	case PermActionsRead:
+		return PermActionsWrite, true
+	default:
+		return "", false
+	}
+}

@@ -662,11 +662,11 @@ func TestRevocationMidRequest(t *testing.T) {
 	identity := h.auth.admit(t)
 	ctx := t.Context()
 	projectPair := credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"}
-	project, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{projectPair}})
+	project, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{projectPair}})
 	if err != nil || !project.GrantedImmediately {
 		t.Fatalf("project grant: %+v, %v", project, err)
 	}
-	unrelated, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+	unrelated, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
 		{Permission: "token:use", Target: "other-api@https://api.example.com"},
 	}})
 	if err != nil || !unrelated.GrantedImmediately || unrelated.SessionID != project.SessionID {

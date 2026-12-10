@@ -133,6 +133,7 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 	// Explicit own-prefix pattern is auto-approved under auto-own ({agent} rule).
 	wantOwnPattern := "acme/widgets@" + identity.BranchPrefix().String() + "*"
 	ownGrant, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: wantOwnPattern}},
 	})
@@ -148,6 +149,7 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 	// so it is NOT auto-approved by the scoped auto-own ({agent}) rule, and
 	// renders explicitly as acme/widgets@* on the pending manual request.
 	bareReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets"}},
 	})
@@ -194,6 +196,7 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 
 	// Requesting acme/widgets@main requires human approval.
 	mainReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets@main"}},
 	})
@@ -221,6 +224,7 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 
 	// Request and approve tag grant with update option.
 	tagReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets@tag:v* update"}},
 	})
@@ -673,6 +677,7 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 
 	// Foreign agent branch is NOT auto-approved by {agent} rule, but IS manually approvable via takeover rule.
 	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets@" + otherAgentBranch}},
 	})
@@ -695,6 +700,7 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 
 	// github:read expands into all 4 concrete read permissions.
 	readReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:read", Target: "acme/widgets"}},
 	})
@@ -707,6 +713,7 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 
 	// Unknown GitHub permissions fail normal validation with code "invalid_pair".
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets"}},
 	}); err == nil {

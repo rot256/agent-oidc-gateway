@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -75,6 +76,23 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "run")
+	grant := func(args ...string) {
+		t.Helper()
+		got := run(nil, append([]string{"add"}, args...)...)
+		_, rest, _ := strings.Cut(got.out, "request_id: ")
+		id, _, _ := strings.Cut(rest, "\n")
+		if got.code != 10 || id == "" {
+			t.Fatalf("gw add returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
+		}
+		view, err := f.service.ApprovePageView(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+		if _, err := f.service.ApproveRequest(ctx, id, "approver", nil); err != nil {
+			t.Fatalf("approve %s: %v", id, err)
+		}
+	}
 
 	offline := run([]string{"GW_SERVER_CERT=/no-pin"}, "run", "/bin/sh", "-c", "exit 42")
 	if offline != (commandResult{code: 42}) {
@@ -115,7 +133,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 
-	must(nil, "add", "token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
+	grant("token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
 
 	// Count actual bearer mints via audit events; gw asks the gateway to reuse
 	// live bearers instead of deleting them after each run.
@@ -232,7 +250,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	if denied.code != 4 {
 		t.Fatalf("released audience was reused: exit %d", denied.code)
 	}
-	must(nil, "add", "token:use="+selector)
+	grant("token:use=" + selector)
 	t.Run("parallel regrant runs", func(t *testing.T) {
 		for i := range 24 {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {

@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -69,7 +70,13 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
+	if errors.Is(err, ErrInvalidSession) && len(c.cfg.StandingHetzner(project)) != 0 {
+		s, err = c.startSlotLocked(identity, now, slotForGrant)
+	}
 	if err != nil {
+		return nil, err
+	}
+	if err := c.standingHetznerLocked(s, project, now); err != nil {
 		return nil, err
 	}
 	current := func(_ context.Context, now time.Time) bool {
@@ -252,5 +259,11 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string
 	current := func(ctx context.Context, now time.Time) bool {
 		return c.cfg == cfg && c.canUseBearerLocked(ctx, b, now)
 	}
-	return c.projectHetznerLocked(b.slot, project, b, current, c.now().UTC())
+	now := c.now().UTC()
+	if b.grant == nil {
+		if err := c.standingHetznerLocked(b.slot, project, now); err != nil {
+			return nil, err
+		}
+	}
+	return c.projectHetznerLocked(b.slot, project, b, current, now)
 }

@@ -794,40 +794,150 @@ func (c *Config) IsAutoApproved(terms ApprovalPair) bool {
 	return false
 }
 
-// ApprovalFreeRules returns the sorted, deduplicated credential rules covered
-// by `access: none` groups, without revealing group names or approvers (§5.1a).
-func (c *Config) ApprovalFreeRules() []string {
-	var out []string
-	for groupName, entry := range c.Access {
-		if entry == nil || !entry.None || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
+// Standing is an approval-free rule that gives an identity access to a pair
+// at use time, without a request or grant (§5.1a).
+type Standing struct {
+	Group string      // access group whose approvers are "none"
+	Rule  string      // the credential rule text
+	Pair  grants.Pair // what the rule grants for this use; covers the used pair
+}
+
+// isStanding reports whether an approval-free rule is standing access.
+// Pairs that need request-time terms (raw secrets with redemption limits,
+// AWS with its source IP), Hetzner rules that name no single pair per
+// project and gateway:logs, which is never standing access, are granted at
+// once by a request instead.
+func (r CredentialRule) isStanding() bool {
+	switch {
+	case r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke,
+		r.Permission == secretpolicy.PermTokenRaw, aws.IsPermission(r.Permission),
+		r.Permission == logpolicy.PermLogs:
+		return false
+	case hetznerpolicy.IsRulePermission(r.Permission):
+		return r.ProjectRule.HasStandingPair(r.Permission)
+	default:
+		return true
+	}
+}
+
+// standingPair returns what this rule grants as standing access for terms.
+func (r CredentialRule) standingPair(terms ApprovalPair) (grants.Pair, bool) {
+	pair := terms.Pair
+	switch {
+	case !r.isStanding():
+		return grants.Pair{}, false
+	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
+		return r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
+	case hetznerpolicy.IsRulePermission(r.Permission):
+		standing, ok := r.ProjectRule.StandingPair(r.Permission, r.Target, pair.Target.Project)
+		return standing, ok && grants.Covers(standing, pair)
+	case r.MatchesApprovalPair(terms):
+		return pair, true
+	default:
+		return grants.Pair{}, false
+	}
+}
+
+// standingGroups returns the approval-free credential groups in name order.
+func (c *Config) standingGroups() []string {
+	var names []string
+	for name, entry := range c.Access {
+		if entry != nil && entry.None && name != BuiltinPermSessions && name != BuiltinPermRevoke {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// StandingAccess returns the first approval-free rule, in group name and
+// rule order, that gives standing access to terms.
+func (c *Config) StandingAccess(terms ApprovalPair) (Standing, bool) {
+	for _, group := range c.standingGroups() {
+		for _, r := range c.rulesForGroup(group) {
+			if pair, ok := r.standingPair(terms); ok {
+				return Standing{Group: group, Rule: r.Raw, Pair: pair}, true
+			}
+		}
+	}
+	return Standing{}, false
+}
+
+// StandingStillAllowed reports whether the same group and rule still give
+// the same standing access to terms.
+func (c *Config) StandingStillAllowed(st Standing, terms ApprovalPair) bool {
+	if entry := c.Access[st.Group]; entry == nil || !entry.None {
+		return false
+	}
+	for _, r := range c.rulesForGroup(st.Group) {
+		if r.Raw != st.Rule {
 			continue
 		}
-		for _, r := range c.rulesForGroup(groupName) {
-			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw {
+		if pair, ok := r.standingPair(terms); ok && pair == st.Pair {
+			return true
+		}
+	}
+	return false
+}
+
+// StandingHetzner returns the standing access on one Hetzner project: the
+// pair of each approval-free Hetzner rule that names one on the project.
+func (c *Config) StandingHetzner(project string) []Standing {
+	var out []Standing
+	for _, group := range c.standingGroups() {
+		for _, r := range c.rulesForGroup(group) {
+			if !hetznerpolicy.IsRulePermission(r.Permission) {
+				continue
+			}
+			if pair, ok := r.ProjectRule.StandingPair(r.Permission, r.Target, project); ok &&
+				!slices.ContainsFunc(out, func(st Standing) bool { return st.Pair == pair }) {
+				out = append(out, Standing{Group: group, Rule: r.Raw, Pair: pair})
+			}
+		}
+	}
+	return out
+}
+
+// RuleSummary names a credential rule without its group or approvers.
+type RuleSummary struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
+}
+
+// StandingRules returns the sorted, deduplicated rules that give standing
+// access, and the other approval-free rules, whose pairs a request grants
+// at once. Raw secret rules, group names and approvers are not listed (§5.1a).
+func (c *Config) StandingRules() (standing, instant []RuleSummary) {
+	for _, group := range c.standingGroups() {
+		for _, r := range c.rulesForGroup(group) {
+			if r.Permission == secretpolicy.PermTokenRaw {
 				continue
 			}
 			if aws.IsPermission(r.Permission) {
-				if target, err := aws.ParseTarget(r.Target); err == nil {
-					if c.ForbidsAutoApproval(grants.Pair{
-						Permission: r.Permission,
-						Target:     grants.Target{Kind: grants.TargetAWS, AWS: target},
-					}) {
-						continue
-					}
+				if target, err := aws.ParseTarget(r.Target); err == nil && c.ForbidsAutoApproval(grants.Pair{
+					Permission: r.Permission,
+					Target:     grants.Target{Kind: grants.TargetAWS, AWS: target},
+				}) {
+					continue
 				}
 			}
-			if r.Target == "" {
-				out = append(out, r.Permission)
+			summary := RuleSummary{Permission: r.Permission, Target: r.Target}
+			if r.isStanding() {
+				standing = append(standing, summary)
 			} else {
-				out = append(out, r.Permission+" "+r.Target)
+				instant = append(instant, summary)
 			}
 		}
 	}
-	if len(out) == 0 {
-		return nil
+	order := func(a, b RuleSummary) int {
+		if n := strings.Compare(a.Permission, b.Permission); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Target, b.Target)
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	slices.SortFunc(standing, order)
+	slices.SortFunc(instant, order)
+	return slices.Compact(standing), slices.Compact(instant)
 }
 
 // CanApprovePair checks a pair without a finite raw budget.

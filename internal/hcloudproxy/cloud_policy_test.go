@@ -838,7 +838,7 @@ func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
 			identity := h.auth.admit(t)
 			request := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
 				t.Helper()
-				r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+				r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: pairs})
 				if err != nil {
 					t.Fatal(err)
 				}

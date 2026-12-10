@@ -1041,7 +1041,13 @@ func TestGatewayLogsApprovalFree(t *testing.T) {
 	if !cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.IsAutoApproved(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}) {
 		t.Fatal("gateway:logs in an access: none group is not approval-free")
 	}
-	if rules := cfg.ApprovalFreeRules(); !slices.Equal(rules, []string{logpolicy.PermLogs, "sign:commit"}) {
-		t.Fatalf("ApprovalFreeRules() = %v, want gateway:logs and sign:commit", rules)
+	// gateway:logs is never standing access (rule 21): gw add grants it at once.
+	standing, instant := cfg.StandingRules()
+	if !slices.Equal(standing, []RuleSummary{{Permission: "sign:commit"}}) ||
+		!slices.Equal(instant, []RuleSummary{{Permission: logpolicy.PermLogs}}) {
+		t.Fatalf("StandingRules() = %v, %v, want sign:commit standing and gateway:logs instant", standing, instant)
+	}
+	if _, ok := cfg.StandingAccess(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}); ok {
+		t.Fatal("StandingAccess(gateway:logs) = true, want false")
 	}
 }

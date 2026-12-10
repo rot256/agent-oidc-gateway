@@ -198,14 +198,14 @@ func TestClearPendingLeavesGrantsUntouchedAndWakesWaiter(t *testing.T) {
 
 		// Acquire an auto-approved live grant first.
 		auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if auto.Status != RequestApproved {
 			t.Fatalf("auto add = %+v, want approved", auto)
 		}
 
 		// Start a pending request and a long-poll waiter on it.
 		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 		waiter := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			waiter <- control(m, ctx, peer, http.MethodGet, routeRequests+"/"+pend.RequestID+"?wait=60", "")
@@ -408,9 +408,9 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 			mode = "auto-write"
 		}
 		t.Run(mode, func(t *testing.T) {
-			writeBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
-			dangerBody := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`
-			combinedBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:dangerous","target":"staging"}]}`
+			writeBody := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
+			dangerBody := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`
+			combinedBody := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:dangerous","target":"staging"}]}`
 
 			runSequence := func(t *testing.T, name string, bodies ...string) []string {
 				t.Helper()
@@ -487,8 +487,8 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 			peer, _ := enrollTestPeer(t, m)
 			ctx := t.Context()
 
-			writeBody := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
-			dangerBody := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=prod]"}]}`
+			writeBody := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`
+			dangerBody := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=prod]"}]}`
 			firstBody, secondBody := writeBody, dangerBody
 			if dangerFirst {
 				firstBody, secondBody = dangerBody, writeBody
@@ -507,9 +507,9 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 		ctx := t.Context()
 
 		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
 		view1, err := m.ApprovePageView(ctx, pend.RequestID)
 		if err != nil {
 			t.Fatal(err)
@@ -579,15 +579,15 @@ func TestPendingManualWriteDoesNotWidenAutoDangerousScope(t *testing.T) {
 		ctx := t.Context()
 
 		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging"}]}`), http.StatusOK)
 		if pend.Status != RequestPending || pend.RequestID == "" {
 			t.Fatalf("pending wide write = %+v", pend)
 		}
 
 		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
 		assertOnlyLabelScopedLive(t, m, identity)
 
 		if err := m.DeclineRequest(requestNonceCtx(ctx, m, pend.RequestID), pend.RequestID, concApprover, nil); err != nil {
@@ -602,9 +602,9 @@ func TestPendingManualWriteDoesNotWidenAutoDangerousScope(t *testing.T) {
 		ctx := t.Context()
 
 		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging"},{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging"},{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
 		if mixed.Status != RequestPending || mixed.RequestID == "" {
 			t.Fatalf("mixed add = %+v", mixed)
 		}
@@ -637,11 +637,11 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 		return cfg
 	}
 
-	prodWrite := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`
-	devDanger := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
-	combinedValid := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
-	qaDanger := `{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
-	combinedConflict := `{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
+	prodWrite := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`
+	devDanger := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
+	combinedValid := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`
+	qaDanger := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
+	combinedConflict := `{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"hcloud:dangerous","target":"staging[env=qa]"}]}`
 
 	for _, autoIncoming := range []bool{true, false} {
 		mode := "manual"
@@ -657,7 +657,7 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 
 				// Seed live dev write.
 				controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-					`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+					`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 
 				var lastSub submission
 				for _, body := range bodies {
@@ -704,7 +704,7 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 				ctx := t.Context()
 
 				controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-					`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+					`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 				for _, body := range setup {
 					controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
 				}
@@ -1104,7 +1104,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 
 	// Auto-granted pair pins concAutoRepo to ID 11 on a live grant.
 	first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"sign:commit"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"sign:commit"}]}`), http.StatusOK)
 	if first.Status != RequestPending || len(first.Pairs) != 2 || first.Pairs[0].RepoID != 11 {
 		t.Fatalf("first add = %+v, want auto-granted repo_id=11 and pending sign:commit", first)
 	}
@@ -1113,6 +1113,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 	repoID = 22
 
 	_, err := m.RequestAccess(ctx, RequestAccessInput{
+		Lifetime: "default",
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concAutoRepo}},
 	})
@@ -1125,7 +1126,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 	}
 
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
 	if problem.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
 	}
@@ -1199,12 +1200,12 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	ctx := t.Context()
 
 	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if auto.Status != RequestApproved || len(auto.Pairs) != 1 || auto.Pairs[0].GrantID == "" {
 		t.Fatalf("auto grant = %+v", auto)
 	}
 	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 	if pend.Status != RequestPending || pend.RequestID == "" {
 		t.Fatalf("pending request = %+v", pend)
 	}
@@ -1215,8 +1216,8 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	}
 
 	// Auto grant is gone, pending request is still pending and approvable.
-	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err == nil {
-		t.Fatal("released grant still authorized")
+	if caps, err := m.Capabilities(ctx, identity); err != nil || len(caps.LiveGrants) != 0 {
+		t.Fatalf("released grant still live: %+v, %v", caps, err)
 	}
 	view, err := m.ApprovePageView(ctx, pend.RequestID)
 	if err != nil || view.State != RequestPending {
@@ -1438,9 +1439,9 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 	// release dev write so the pending request has a pre-existing scope conflict
 	// against live prod write.
 	controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
 	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
 	if pend.Status != RequestPending {
 		t.Fatalf("pending dangerous = %+v", pend)
 	}
@@ -1449,38 +1450,38 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 
 	// Unrelated auto github:read must succeed without conflicting_scope.
 	autoGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 	if autoGH.Status != RequestApproved || len(autoGH.Pairs) != 1 || autoGH.Pairs[0].GrantID == "" {
 		t.Fatalf("auto github:read under pre-existing Hetzner conflict = %+v", autoGH)
 	}
 
 	// Unrelated manual github:read, hcloud:read, and write on another project must succeed.
 	manualGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if manualGH.Status != RequestPending {
 		t.Fatalf("manual github:read under pre-existing Hetzner conflict = %+v", manualGH)
 	}
 	readHC := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"hcloud:read","target":"staging"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:read","target":"staging"}]}`), http.StatusOK)
 	if readHC.Status != RequestApproved {
 		t.Fatalf("hcloud:read under pre-existing Hetzner conflict = %+v", readHC)
 	}
 	otherWrite := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"hcloud:write","target":"other[env=qa]"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"other[env=qa]"}]}`), http.StatusOK)
 	if otherWrite.Status != RequestApproved {
 		t.Fatalf("other project hcloud:write under pre-existing Hetzner conflict = %+v", otherWrite)
 	}
 
 	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
 	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
 	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != errcode.ConflictingScope {
 		t.Fatalf("mixed batch conflict = %+v, want single conflicting_scope on index 1 only", mixedConflict)
 	}
 
 	// Adding the matching write scope resolves the conflict and succeeds.
 	resolved := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+		`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
 	if resolved.Status != RequestApproved {
 		t.Fatalf("resolving hcloud:write = %+v", resolved)
 	}
@@ -1494,12 +1495,12 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 			ctx := t.Context()
 
 			r1 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+				`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 			if r1.Status != RequestPending || r1.RequestID == "" || r1.ApprovalURL == "" || len(r1.Pairs) != 1 {
 				t.Fatalf("r1 = %+v", r1)
 			}
 			r2 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+				`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 			if r2.Status != RequestApproved || r2.RequestID == "" || r2.RequestID == r1.RequestID || r2.ApprovalURL != "" {
 				t.Fatalf("r2 = %+v", r2)
 			}
@@ -1512,7 +1513,7 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 
 			// Manual append creates a 3rd immutable record linked to r1's pending request.
 			r3 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+				`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 			if r3.Status != RequestPending || r3.RequestID == "" || r3.RequestID == r1.RequestID || r3.RequestID == r2.RequestID ||
 				r3.ApprovalURL != r1.ApprovalURL || len(r3.Pairs) != 1 || r3.Pairs[0].Permission != "github:contents:read" {
 				t.Fatalf("r3 = %+v, want distinct ID linked to %q with 1 pair", r3, r1.ApprovalURL)
@@ -1573,9 +1574,9 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 		ctx := t.Context()
 
 		first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		if mixed.Status != RequestPending || mixed.RequestID == "" || mixed.RequestID == first.RequestID ||
 			mixed.ApprovalURL != first.ApprovalURL || len(mixed.Pairs) != 2 {
 			t.Fatalf("mixed append = %+v, want own ID != %q linked to %q with 2 pairs", mixed, first.RequestID, first.ApprovalURL)
@@ -1758,13 +1759,13 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 		// Seed live dev + prod writes, pend dev dangerous, then remove dev write so
 		// only live prod write remains alongside pending dev dangerous.
 		initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"},{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
 		prodGrantID := initial.Pairs[1].GrantID
 		if prodGrantID == "" {
 			t.Fatalf("initial writes = %+v", initial)
 		}
 		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:dangerous","target":"staging[env=dev]"}]}`), http.StatusOK)
 		if pend.Status != RequestPending {
 			t.Fatalf("pending dangerous = %+v", pend)
 		}
@@ -1773,14 +1774,14 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 
 		// Re-adding the already-held prod write must return 200 held, not 400 conflicting_scope.
 		readd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"}]}`), http.StatusOK)
 		if readd.Status != RequestApproved || len(readd.Pairs) != 1 || readd.Pairs[0].Outcome != "held" || readd.Pairs[0].GrantID != prodGrantID {
 			t.Fatalf("re-adding held prod write = %+v, want approved held %s", readd, prodGrantID)
 		}
 
 		// Same held prod write paired with a GitHub evidence lookup (exercising preflight too) must also succeed.
 		mixedHeld := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if mixedHeld.Status != RequestApproved || len(mixedHeld.Pairs) != 2 || mixedHeld.Pairs[0].Outcome != "held" || mixedHeld.Pairs[0].GrantID != prodGrantID {
 			t.Fatalf("mixed held prod write + github:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
 		}
@@ -1799,14 +1800,14 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 
 		// Hold github:read concAutoRepo first so it is classified as "held" in the mixed add.
 		seed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if seed.Status != RequestApproved || len(seed.Pairs) != 1 || seed.Pairs[0].Disposition != "granted_now" {
 			t.Fatalf("seed add = %+v, want granted_now", seed)
 		}
 
 		// Mixed add with held + auto-granted + manual-pending pairs.
 		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"token:raw","target":"auto-raw","lifetime":"1h","refresh":false,"max_redemptions":1},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"token:raw","target":"auto-raw","lifetime":"1h","refresh":false,"max_redemptions":1},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		if mixed.Status != RequestPending || len(mixed.Pairs) != 3 {
 			t.Fatalf("mixed add = %+v", mixed)
 		}

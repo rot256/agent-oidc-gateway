@@ -113,6 +113,14 @@ func (c *memoryCore) recordPairResultsLocked(s *sessionState, rec *requestRecord
 			outcome = "new"
 		}
 		switch entry.kind {
+		case pairEntryStanding:
+			res := pairResult(entry.spec)
+			res.RepoFullName, res.RepoID = entry.repoBinding.slug, entry.repoBinding.id
+			res.Lifetime, res.AccessDuration, res.Refresh = "", "", false
+			res.Disposition = disposition
+			res.Outcome = outcome
+			out[i] = res
+
 		case pairEntryAuto, pairEntryHeld:
 			if entry.grantID != "" && s != nil {
 				if g := s.grants[entry.grantID]; g != nil && c.isGrantLiveLocked(g, now) {

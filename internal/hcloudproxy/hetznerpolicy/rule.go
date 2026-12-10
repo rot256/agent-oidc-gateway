@@ -311,3 +311,42 @@ func (r ProjectRule) GrantsOn(rulePerm, ruleTarget, project string, scopeLabelKe
 	}
 	return out
 }
+
+// HasStandingPair reports whether the rule names one pair per project:
+// a concrete permission, and exact names for any label, DNS zone and record.
+// Rules with a permission wildcard or a '*' in a label, zone or record
+// pattern name no single pair, so they cannot be standing access. Neither
+// can a dangerous permission, whose scope is fixed when it is requested.
+func (r ProjectRule) HasStandingPair(rulePerm string) bool {
+	exact := func(s string) bool { return !strings.Contains(s, "*") }
+	switch {
+	case !IsPermission(rulePerm), rulePerm == PermHCloudDangerous, rulePerm == PermHetznerStorageDangerous:
+		return false
+	case rulePerm == PermHCloudDNS:
+		return r.HasZone && exact(r.ZonePattern) && (!r.HasRecord || exact(r.RecordPattern))
+	case r.HasLabel:
+		return exact(r.LabelKeyPattern) && exact(r.LabelValPattern)
+	default:
+		return true
+	}
+}
+
+// StandingPair returns the pair that this rule grants on project as
+// standing access, when HasStandingPair holds and the project matches.
+func (r ProjectRule) StandingPair(rulePerm, ruleTarget, project string) (grantval.Pair, bool) {
+	if project == "" || !r.HasStandingPair(rulePerm) {
+		return grantval.Pair{}, false
+	}
+	target := grantval.Target{Kind: grantval.TargetHetznerProject, Project: project}
+	switch {
+	case rulePerm == PermHCloudDNS:
+		target = grantval.Target{Kind: grantval.TargetHCloudDNS, Project: project, Zone: r.ZonePattern, RecordName: r.RecordPattern}
+	case r.HasLabel:
+		target.HasLabel, target.LabelKey, target.LabelValue = true, r.LabelKeyPattern, r.LabelValPattern
+	}
+	pair := grantval.Pair{Permission: rulePerm, Target: target}
+	if !r.MatchesProject(rulePerm, ruleTarget, pair) {
+		return grantval.Pair{}, false
+	}
+	return pair, true
+}

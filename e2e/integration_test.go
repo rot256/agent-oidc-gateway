@@ -321,7 +321,8 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("initial capabilities: %+v, %v", caps, err)
 	}
 	pair := map[string]string{"permission": "token:use", "target": "fixture@https://api.example.com"}
-	batch := map[string]any{"pairs": []map[string]string{pair, {"permission": "not:a-permission"}}}
+	// A lifetime asks for a grant, which the approval-free rule gives at once.
+	batch := map[string]any{"pairs": []map[string]string{pair, {"permission": "not:a-permission"}}, "defaults": map[string]string{"lifetime": "default"}}
 	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusBadRequest, nil)
 	if err := json.Unmarshal(capabilities(authenticated, http.StatusOK), &caps); err != nil || len(caps.LiveGrants) != 0 {
 		t.Fatalf("rejected batch changed live grants: %+v, %v", caps, err)

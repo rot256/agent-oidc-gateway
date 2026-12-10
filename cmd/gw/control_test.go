@@ -1274,7 +1274,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		return exitErr.ExitCode(), stderr.String()
 	}
 
-	reqExit, reqStderr := runClosedStdoutSubprocess("add", "github:contents:read=example/auto-repo", "sign:commit")
+	reqExit, reqStderr := runClosedStdoutSubprocess("add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")
 	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
@@ -1403,7 +1403,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		return "93.184.216.77", nil
 	}
 	code, out, errOut := cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "aws:assume=deploy-role",
+		"add", "--lifetime", "default", "aws:assume=deploy-role",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 1 ||
 		!strings.Contains(out, "source_ip: 93.184.216.77") ||
@@ -1414,7 +1414,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	// 2. Resource-scoped target and mixed batch with non-AWS pair apply auto IP only to bound AWS pairs.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/obj", "github:contents:read=example/auto-repo",
+		"add", "--lifetime", "default", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/obj", "github:contents:read=example/auto-repo",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 1 ||
 		!strings.Contains(out, "new aws:assume deploy-role@arn:aws:s3:::example-bucket/obj source_ip=93.184.216.77 ") ||
@@ -1425,7 +1425,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	// 3. Explicit --source-ip <ip> overrides without calling auto lookup.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "aws:assume=deploy-role", "--source-ip", "93.184.216.88",
+		"add", "--lifetime", "default", "aws:assume=deploy-role", "--source-ip", "93.184.216.88",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 0 ||
 		!strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.88 ") {
@@ -1435,7 +1435,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	// 4. Unbound template (source_ip_from_agent: false) does not trigger auto lookup.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "aws:assume=unbound-role",
+		"add", "--lifetime", "default", "aws:assume=unbound-role",
 	)
 	if code != exitOK || errOut != "" || autoCalls.Load() != 0 ||
 		!strings.Contains(out, "new aws:assume unbound-role ") {
@@ -1446,7 +1446,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	// bound only to the bound template in a mixed batch.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
-		"add", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/explicit-auto",
+		"add", "--lifetime", "default", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/explicit-auto",
 		"aws:assume=unbound-role@arn:aws:s3:::example-bucket/explicit-auto",
 		"github:contents:read=example/auto-repo", "--source-ip", "auto",
 	)
@@ -1470,7 +1470,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		return "", errors.New("checkip unreachable")
 	}
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", failAuto,
-		"add", "aws:assume=deploy-role",
+		"add", "--lifetime", "default", "aws:assume=deploy-role",
 	)
 	if code != exitError || out != "" ||
 		!strings.Contains(errOut, "checkip unreachable") ||
@@ -1555,7 +1555,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	// 3. Server-side rejection: mixed valid auto pair + invalid pairs + pasted credential.
 	// pair[i] maps 1-to-1 to positional arguments; nothing is changed; stdout is empty.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add",
+		"add", "--lifetime", "default",
 		"github:contents:read=example/auto-repo",
 		"gwc_accidental_paste_token=bad",
 		"github:contents:read=not-a-valid-slug",
@@ -1583,14 +1583,14 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Reject bad --lifetime 0s and unapprovable pair (svc-api has no access rule -> permission_denied).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:contents:read=example/auto-repo", "--lifetime", "0s",
+		"add", "--lifetime", "default", "github:contents:read=example/auto-repo", "--lifetime", "0s",
 	)
 	if code == exitOK || out != "" || !strings.Contains(errOut, "invalid_lifetime") || !strings.Contains(errOut, "suggestion:") || !strings.Contains(errOut, "usage:") {
 		t.Fatalf("bad lifetime rejection: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "token:use=svc-api@https://svc.example.com",
+		"add", "--lifetime", "default", "token:use=svc-api@https://svc.example.com",
 	)
 	if code == exitOK || out != "" || strings.Contains(errOut, "approval_url") || !strings.Contains(errOut, "permission_denied") {
 		t.Fatalf("unapprovable pair rejection: code=%d out=%q err=%q", code, out, errOut)
@@ -1606,7 +1606,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	// multiple repo pairs, targetless ssh:prod-box:ops, held, extension,
 	// Hetzner [env=dev], and AWS --source-ip auto.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add",
+		"add", "--lifetime", "default",
 		"github:contents:write=example/auto-repo@*",
 		"github:contents:read=example/auto-two",
 		"ssh:prod-box:ops",
@@ -1625,7 +1625,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Add narrower target with shorter lifetime -> held.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:contents:write=example/auto-repo@feat", "--lifetime", "30m", "--refresh=false",
+		"add", "--lifetime", "default", "github:contents:write=example/auto-repo@feat", "--lifetime", "30m", "--refresh=false",
 	)
 	if code != exitOK || !strings.Contains(out, "held github:contents:write example/auto-repo@feat ") {
 		t.Fatalf("expected held outcome, got code=%d out=%q err=%q", code, out, errOut)
@@ -1633,7 +1633,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Add narrower target with longer lifetime -> extension.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:contents:write=example/auto-repo@feat", "--lifetime", "2h", "--refresh=false",
+		"add", "--lifetime", "default", "github:contents:write=example/auto-repo@feat", "--lifetime", "2h", "--refresh=false",
 	)
 	if code != exitOK || !strings.Contains(out, "extension github:contents:write example/auto-repo@feat ") {
 		t.Fatalf("expected extension outcome, got code=%d out=%q err=%q", code, out, errOut)
@@ -1641,7 +1641,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Add Hetzner target containing '=' inside label selector [env=dev].
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "hcloud:write=staging[env=dev]",
+		"add", "--lifetime", "default", "hcloud:write=staging[env=dev]",
 	)
 	if code != exitOK || !strings.Contains(out, "new hcloud:write staging[env=dev] ") {
 		t.Fatalf("expected hcloud:write=staging[env=dev] new grant, got code=%d out=%q err=%q", code, out, errOut)
@@ -1649,7 +1649,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// Add AWS with --source-ip auto (prints resolved IP and binds grant).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "aws:assume=deploy-role", "--source-ip", "auto",
+		"add", "--lifetime", "default", "aws:assume=deploy-role", "--source-ip", "auto",
 	)
 	if code != exitOK || !strings.Contains(out, "source_ip: 93.184.216.77") || !strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
 		t.Fatalf("expected AWS auto source IP grant, got code=%d out=%q err=%q", code, out, errOut)
@@ -1756,7 +1756,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	// 1. Submit mixed batch directly to mgr.AgentHandler() (1 auto-approved + 1 pending manual pair):
 	// prints new outcome per pair and approval_url, exits 10 (pending).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
-		"add",
+		"add", "--lifetime", "default",
 		"github:contents:read=example/auto-repo",
 		"github:contents:write=example/manual-repo",
 	)
@@ -1777,7 +1777,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 2. Second gw add appends to the same pending request, returns its own record ID, and prints the same approval_url.
-	code, secondOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, secondOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("second gw add: code=%d err=%q out=%q", code, errOut, secondOut)
 	}
@@ -1826,7 +1826,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 6. Next gw add starts a new pending request with a new ID, and gw wait approves it (exit 0).
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "add", "github:contents:write=example/manual-repo")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "github:contents:write=example/manual-repo")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("gw add after clear: code=%d err=%q out=%q", code, errOut, out)
 	}
@@ -1861,7 +1861,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 7. Declined request with gw wait -> exit 11 (exitDeclined), both during wait and on fast decline.
-	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending sign:commit request, got code=%d out=%q", code, out)
 	}
@@ -1882,7 +1882,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// Fast-decline race: human declines before gw wait runs -> gw wait still reports declined (exit 11).
-	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending sign:commit for fast decline, got code=%d out=%q", code, out)
 	}
@@ -1903,7 +1903,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// Fast-approve race: human approves before gw wait runs -> gw wait still reports approved (exit 0).
-	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending sign:commit for fast approve, got code=%d out=%q", code, out)
 	}
@@ -1923,7 +1923,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 8. Interrupted gw wait -> exits 1 cleanly when context is canceled during ?wait=.
-	code, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending request, got code=%d", code)
 	}
@@ -1939,7 +1939,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "clear")
 
 	// 9. Expired pending request -> gw status <id> exits 12 (exitExpired), and gw wait reports expired when expiring mid-wait.
-	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending sign:commit, got code=%d", code)
 	}
@@ -2044,7 +2044,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	}
 
 	// 1. Start a pending manual request.
-	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit")
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "sign:commit")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("manual add: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2053,7 +2053,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 
 	// 2. Auto-only add while manual request is pending records its own approved entry;
 	// gw wait reports the auto-only add immediately (exit 0) without blocking on the older pending request.
-	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:read=example/auto-repo")
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:read=example/auto-repo")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
 		t.Fatalf("auto-only add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2078,7 +2078,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 
 	// 3. Held-only add while manual request is still pending also records its own approved entry;
 	// gw wait reports the held-only add immediately (exit 0).
-	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:read=example/auto-repo")
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:read=example/auto-repo")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "status: approved") || strings.Contains(out, "approval_url:") {
 		t.Fatalf("held-only add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2100,7 +2100,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	// pending request, creates its own newest history record linked to that pending
 	// request, exits 10, and gw wait blocks on that linked pending request.
 	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "",
-		"add", "github:contents:read=example/auto-repo", "github:contents:write=example/manual-repo")
+		"add", "--lifetime", "default", "github:contents:read=example/auto-repo", "github:contents:write=example/manual-repo")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("mixed add while pending: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2285,13 +2285,13 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	// Grant a branch name that legitimately contains U+FFFD.
 	fffdTarget := "example/auto-repo@work-\ufffd"
 	badTarget := "example/auto-repo@work-\xff"
-	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:write="+fffdTarget)
+	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:write="+fffdTarget)
 	if code != exitOK {
 		t.Fatalf("gw add(U+FFFD): code=%d stderr=%q", code, stderr)
 	}
 
 	// Request with raw 0xff must be rejected locally before hitting the gateway.
-	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "add", "github:contents:write="+badTarget)
+	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "add", "--lifetime", "default", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
 		t.Fatalf("gw add(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
 	}
@@ -2480,7 +2480,7 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 
 	// Mixed add: auto github:read + manual sign:commit.
 	code, addOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
-		"add", "github:contents:read=example/auto-repo", "sign:commit")
+		"add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")
 	if code != exitPending || errOut != "" {
 		t.Fatalf("mixed gw add: code=%d err=%q out=%q", code, errOut, addOut)
 	}

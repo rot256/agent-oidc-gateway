@@ -2140,7 +2140,9 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:admin"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:admin"}},
-			"auto-github":              {None: true},
+			// Approved grants, not standing access: tests cover refusals
+			// before a grant exists and after it ends.
+			"auto-github": {Principals: []string{"user:admin"}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"dev": {TokenHash: config.HashClientToken(token)},
@@ -2254,8 +2256,28 @@ func (h *ghGatewayHarness) grantPairs(t *testing.T, wsDir string, pairs ...strin
 	var out, errOut bytes.Buffer
 	argv := append([]string{"add"}, pairs...)
 	code := run(t.Context(), argv, wsDir, h.getenvMap(nil), &out, &errOut, h.Now)
-	if code != exitOK {
+	if code == exitOK {
+		return
+	}
+	_, rest, _ := strings.Cut(out.String(), "request_id: ")
+	id, _, _ := strings.Cut(rest, "\n")
+	if code != exitPending || id == "" {
 		t.Fatalf("grant %v failed: code=%d out=%q err=%q", pairs, code, out.String(), errOut.String())
+	}
+	approvePending(t, h.mgr, id, "admin")
+}
+
+// approvePending approves a pending request as an approver would on the
+// approval page.
+func approvePending(t *testing.T, mgr *credservice.Manager, requestID, approver string) {
+	t.Helper()
+	view, err := mgr.ApprovePageView(t.Context(), requestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView(%s): %v", requestID, err)
+	}
+	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	if _, err := mgr.ApproveRequest(ctx, requestID, approver, nil); err != nil {
+		t.Fatalf("ApproveRequest(%s): %v", requestID, err)
 	}
 }
 

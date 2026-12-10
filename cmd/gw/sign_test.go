@@ -213,10 +213,12 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"sign-auto": {"sign:commit"},
+			"sign": {"sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
-			"sign-auto": {None: true},
+			// An approved grant, not standing access: tests cover signing
+			// refusals without the grant.
+			"sign": {Principals: []string{"user:approver"}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"dev": {TokenHash: config.HashClientToken(token)},
@@ -573,12 +575,9 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
-	// 2. Request sign:commit grant (auto-approved) -> signing follows user's git
+	// 2. Request and approve a sign:commit grant -> signing follows user's git
 	// config (commit.gpgSign true/false, -S, --no-gpg-sign) with zero .git/config writes.
-	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit")
-	if code != 0 {
-		t.Fatalf("gw add sign:commit failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 
 	// With commit.gpgSign unset (default false), even with sign:commit held,
 	// `gw git commit` creates an unsigned commit with 0 gateway hits.
@@ -1406,9 +1405,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// gateway commit_identity change (refuses until user sets the new identity),
 	// verification history, revocation file, and gw caps output:
 	key2Pub := sg.rotateSigningKey(t)
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
-		t.Fatalf("gw add sign:commit after key rotation failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 	if err := os.WriteFile(filepath.Join(repo, "rotated.txt"), []byte("after rotation\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1422,9 +1419,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// signing with the old user config fails with CommitIdentityMismatchError
 	// naming the new identity to configure; passing -c user.name/email succeeds.
 	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
-		t.Fatalf("gw add sign:commit after identity change failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "mismatched after identity change"); code == 0 {
 		t.Fatal("commit with mismatched identity after gateway identity change unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "Rotated Identity <rotated@example.com>") ||
@@ -1442,9 +1437,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	// Restore original identity for allowed_signers verification below.
 	sg.setCommitIdentity(t, "Gateway Signer", "signer@example.com")
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
-		t.Fatalf("re-request sign:commit after restoring identity: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 	mustRunGitBin(t, gitBin, repo, baseEnv, "reset", "--hard", commit2OID)
 
 	bothSigners := filepath.Join(root, "allowed_signers_both")
@@ -1593,9 +1586,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "user-cfg"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
-		t.Fatalf("gw add sign:commit failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)
@@ -1972,9 +1963,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit"); code != 0 {
-		t.Fatalf("gw add sign:commit failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 
 	gwAllowed := filepath.Join(root, "gw_allowed")
 	if err := os.WriteFile(gwAllowed, []byte(sg.signEmail+" "+sg.signPub+"\n"), 0o600); err != nil {
@@ -2646,4 +2635,16 @@ func extractCommitSigParts(t *testing.T, raw string) (payload, sig string) {
 		t.Fatalf("no gpgsig header found in commit:\n%s", raw)
 	}
 	return payBuf.String(), sigBuf.String()
+}
+
+// grantSign requests sign:commit with gw add and approves the request.
+func (sg *signTestGateway) grantSign(t *testing.T, wsDir string, env []string, gwBin string) {
+	t.Helper()
+	code, out, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add", "sign:commit")
+	_, rest, _ := strings.Cut(string(out), "request_id: ")
+	id, _, _ := strings.Cut(rest, "\n")
+	if code != exitPending || id == "" {
+		t.Fatalf("gw add sign:commit: code=%d out=%q err=%q", code, out, errOut)
+	}
+	approvePending(t, sg.mgr, id, "approver")
 }

@@ -204,7 +204,8 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"fixture": {Token: secret.New("project-fixture")}}
-		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hetzner:storage:read fixture"}
+		// Permission wildcards are not standing access: the grants alone back the bearer.
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:* fixture", "hetzner:storage:* fixture"}
 		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
 		m, err := newTestManager(t, cfg, nil)
 		if err != nil {
@@ -214,7 +215,7 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 		peer, identity := enrollTestPeer(t, m)
 		grant := func(permission, lifetime string) time.Time {
 			t.Helper()
-			res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+			res, err := m.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
 				{Permission: permission, Target: "fixture", Lifetime: lifetime},
 			}})
 			if err != nil || !res.GrantedImmediately {
@@ -604,7 +605,8 @@ func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
 		t.Run(lifetime, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				cfg := testConfig()
-				cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture"}
+				// A permission wildcard is not standing access: the grant alone backs the bearer.
+				cfg.CredentialGroups["hetzner"] = []string{"hcloud:* fixture"}
 				cfg.Access["hetzner"] = &config.AccessEntry{None: true}
 				cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
 					"fixture": {Token: secret.New("project-fixture")},
@@ -618,7 +620,7 @@ func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
 				defer m.Close()
 				peer, identity := enrollTestPeer(t, m)
 				pair := concPair(t, "hcloud:read", "fixture")
-				res, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+				res, err := m.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
 					{Permission: pair.Permission, Target: "fixture", Lifetime: lifetime},
 				}})
 				if err != nil || !res.GrantedImmediately {

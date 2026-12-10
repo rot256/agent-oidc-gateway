@@ -20,7 +20,7 @@ func (c *memoryCore) scopePairsLocked(s *sessionState, pending []pairWithSpec, e
 	var pairs []grants.Pair
 	if s != nil {
 		for _, gid := range s.grantOrder {
-			if g := s.grants[gid]; g != nil && c.isGrantLiveLocked(g, now) {
+			if g := s.grants[gid]; g != nil && !g.isStanding() && c.isGrantLiveLocked(g, now) {
 				pairs = append(pairs, g.projectPairs()...)
 			}
 		}
@@ -561,7 +561,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, ErrInvalidSession
 	}
 	specs := c.approvalSpecsLocked(pr, s, now)
-	if len(s.grants)+len(specs) > maxLiveGrantsPerIdentity {
+	if s.grantCount()+len(specs) > maxLiveGrantsPerIdentity {
 		return nil, errLiveGrantLimit
 	}
 

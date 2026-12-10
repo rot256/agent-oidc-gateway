@@ -469,7 +469,9 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
 	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
-	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: none\n", 1)
+	// Approved grants, not standing access: the test covers refusals before
+	// each grant exists.
+	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: [\"idp:ops\"]\n", 1)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)
 	}
@@ -484,10 +486,11 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	path := filepath.Join(t.TempDir(), "github.sops.yaml")
 	cipher := encryptSOPSConfig(t, []byte(plain), []string{testSymRecipient}, map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, path, cipher)
+	var ui *http.Client
 	start := func() *gatewayProc {
 		p := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "")
 		f.wait(t)
-		unlockGatewayUI(t, f, lifecyclePassphrase)
+		ui = unlockGatewayUI(t, f, lifecyclePassphrase)
 		return p
 	}
 	proc := start()
@@ -501,7 +504,19 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	}
 	grant := func(t *testing.T, pairs ...map[string]string) {
 		t.Helper()
-		f.expect(t, client, "/gw/v1/requests", "", map[string]any{"pairs": pairs}, http.StatusOK, nil)
+		var added struct {
+			RequestID string `json:"request_id"`
+			Status    string `json:"status"`
+		}
+		f.expect(t, client, "/gw/v1/requests", "", map[string]any{"pairs": pairs}, http.StatusOK, &added)
+		if added.Status != "pending" {
+			return
+		}
+		path := "/approve/" + added.RequestID
+		form := loadForm(t, ui, f.uiOrigin+path, path+"/continue")
+		if body := submitForm(t, ui, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
+			t.Fatal("approval page did not confirm approval")
+		}
 	}
 	pair := func(perm, target string) map[string]string {
 		return map[string]string{"permission": perm, "target": target}

@@ -323,10 +323,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	code, _, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "add", "sign:commit")
-	if code != 0 {
-		t.Fatalf("gw add sign:commit failed: %s", errOut)
-	}
+	sg.grantSign(t, wsDir, baseEnv, gwBin)
 
 	repo := filepath.Join(wsDir, "repo")
 	mustRunGitBin(t, gitBin, wsDir, baseEnv, "init", "-b", "main", repo)

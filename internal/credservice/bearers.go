@@ -223,16 +223,25 @@ func (c *memoryCore) findReusableBearerLocked(ctx context.Context, s *sessionSta
 	return best
 }
 
-func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID string, reuse bool, id, token string) (*derivedBearer, int, bool, error) {
+func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID string, reuse bool, id, token, cloudflareResource string) (*derivedBearer, int, bool, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, 0, false, err
 	}
 	s := c.active[identity.ID()]
-	if s == nil || !c.pruneSessionLocked(s, now) {
-		return nil, 0, false, ErrAccessDenied
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
 	}
-	g := c.findBearerGrantLocked(s, aud, grantID, now)
+	var g *grantState
+	if s != nil {
+		g = c.findBearerGrantLocked(s, aud, grantID, now)
+	}
+	if g == nil && grantID == "" {
+		var err error
+		if s, g, err = c.standingBearerGrantLocked(identity, s, aud, cloudflareResource, now); err != nil {
+			return nil, 0, false, err
+		}
+	}
 	if g == nil {
 		return nil, 0, false, ErrAccessDenied
 	}
@@ -341,7 +350,22 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		return writeOperationError(w, err)
 	}
 	c.mu.Lock()
-	b, retry, reused, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token)
+	b, retry, reused, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token, "")
+	if errors.Is(err, errCloudflareResolve) {
+		// Standing Cloudflare access names a zone or account; resolve it
+		// outside the lock, as a request does, then authorize again.
+		cf := c.cf
+		c.unlock()
+		resource, resolveErr := cf.ResolveGrantTarget(ctx, aud.pair)
+		c.mu.Lock()
+		if resolveErr != nil {
+			err = ErrAccessDenied
+		} else if c.cf != cf {
+			err = ErrConfigChanged
+		} else {
+			b, retry, reused, err = c.issueBearerLocked(ctx, identity, aud, input.GrantID, input.Reuse, id, token, resource)
+		}
+	}
 	var out bearerOutput
 	switch {
 	case errors.Is(err, ErrAccessDenied):
@@ -508,6 +532,11 @@ func (c *memoryCore) bearerLiveLocked(b *derivedBearer, now time.Time) bool {
 	}
 	if b.grant == nil {
 		if c.findBearerGrantLocked(s, b.audience, "", now) != nil {
+			return true
+		}
+		// A project-wide bearer also follows standing access.
+		if c.standingHetznerLocked(s, b.audience.project, now) == nil &&
+			c.findBearerGrantLocked(s, b.audience, "", now) != nil {
 			return true
 		}
 		c.removeBearerLocked(b)

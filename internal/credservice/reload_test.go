@@ -430,7 +430,7 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM), cloudflare.WithSweepInterval(10*time.Millisecond)))
 	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
 		{Permission: "cloudflare:workers", Target: "account"},
 	}})
 	if err != nil || !res.GrantedImmediately {

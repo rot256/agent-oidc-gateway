@@ -332,7 +332,7 @@ func TestOwnerResetRequiresFreshAdmission(t *testing.T) {
 			held := timingRequest(t, mgr, identity, "never", nil)
 			approveRequest(t, mgr, held.RequestID)
 			// A different target remains pending even with the never grant.
-			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
+			pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{{Permission: "github:pull-requests:write", Target: "acme/widgets"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -352,7 +352,7 @@ func TestOwnerResetRequiresFreshAdmission(t *testing.T) {
 				t.Fatal("reset left a live grant")
 			}
 			assertPendingDeleted(t, mgr, pending.RequestID)
-			input := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}}
+			input := RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}}}
 			if _, err := mgr.RequestAccess(t.Context(), input); !errors.Is(err, ErrConfigChanged) {
 				t.Fatalf("stale identity remained authorized: %v", err)
 			}
@@ -792,15 +792,15 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	//    unaffected by the 4 zero-grant SSH-only slots.
 	manualPair := []PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}}
 	for i := range 2 {
-		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: manualPair}); err != nil {
+		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: manualPair}); err != nil {
 			t.Fatalf("pending-only request #%d failed: %v", i, err)
 		}
 	}
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
 		t.Fatalf("3rd pending-only request = %v, want errActiveLimit", err)
 	}
 	// Promoting an existing SSH-only slot to pending-only must also obey pendingCap.
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: sshOnlyIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: sshOnlyIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
 		t.Fatalf("SSH-only promotion to pending = %v, want errActiveLimit", err)
 	}
 
@@ -810,7 +810,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	grantedResults := make([]*RequestAccessResult, 2)
 	for i := range 2 {
 		id := newID()
-		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: autoPair})
+		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: id, Pairs: autoPair})
 		if err != nil || !res.GrantedImmediately {
 			t.Fatalf("reserved grant slot #%d = (%+v, %v)", i, res, err)
 		}
@@ -822,7 +822,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 		grantedResults[i] = res
 	}
 	// Now all 4 max_sessions slots are occupied (2 pending + 2 granted).
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
 		t.Fatalf("grant request at full max_sessions = %v, want errActiveLimit", err)
 	}
 
@@ -840,10 +840,10 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	}
 	// The draining counted slot still occupies max_sessions, so a new grant identity
 	// is still refused, and the draining slot itself cannot bypass pendingCap.
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
 		t.Fatalf("new grant identity while draining slot holds max_sessions = %v, want errActiveLimit", err)
 	}
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
 		t.Fatalf("draining counted slot pending request at pendingCap = %v, want errActiveLimit", err)
 	}
 	// Renewing SSH on the draining slot keeps it in max_sessions without touching sshOnly.
@@ -854,7 +854,7 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	if err := mgr.ReleaseAccess(t.Context(), grantedIDs[0]); err != nil {
 		t.Fatalf("ReleaseAccess on draining counted slot: %v", err)
 	}
-	if res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); err != nil || !res.GrantedImmediately {
+	if res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); err != nil || !res.GrantedImmediately {
 		t.Fatalf("new grant identity after releasing draining slot = (%+v, %v)", res, err)
 	}
 }
@@ -987,6 +987,7 @@ func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
 	// Establish a live grant and SSH certificate on id1 before stalling the audit sink.
 	autoPair := concPair(t, "github:contents:read", concAutoRepo)
 	granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Lifetime: "default",
 		Identity: id1,
 		Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 	})
@@ -1952,6 +1953,7 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 
 		id := newTestIdentity(t, mgr)
 		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Lifetime: "default",
 			Identity: id,
 			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 		})
@@ -1995,6 +1997,7 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 		time.Sleep(time.Millisecond)
 		id2 := newTestIdentity(t, mgr)
 		granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Lifetime: "default",
 			Identity: id1,
 			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concAutoRepo}},
 		})
@@ -2002,6 +2005,7 @@ func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
 			t.Fatalf("seed auto grant = (%+v, %v)", granted, err)
 		}
 		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Lifetime: "default",
 			Identity: id2,
 			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 		})

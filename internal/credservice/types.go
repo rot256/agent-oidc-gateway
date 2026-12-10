@@ -180,8 +180,12 @@ type CapabilitiesResult struct {
 	AWSTemplates        []aws.TemplateDescription                `json:"aws_templates,omitempty"`
 	Secrets             []secretpolicy.SecretCapability          `json:"secrets"`
 	HetznerProjects     []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	ApprovalFree        []string                                 `json:"approval_free,omitempty"`
-	SigningPublicKey    string                                   `json:"signing_public_key,omitempty"`
+	// Standing lists the rules that give standing access: used without a
+	// request or grant. Instant lists the other approval-free rules, whose
+	// pairs gw add grants at once (§5.1a).
+	Standing         []config.RuleSummary `json:"standing,omitempty"`
+	Instant          []config.RuleSummary `json:"instant,omitempty"`
+	SigningPublicKey string               `json:"signing_public_key,omitempty"`
 	// SignCommitRefused is set when gateway policy refuses the agent a
 	// request for sign:commit.
 	SignCommitRefused bool `json:"sign_commit_refused,omitempty"`

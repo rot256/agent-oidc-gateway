@@ -70,6 +70,11 @@ func TestIntegrationRunRaw(t *testing.T) {
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
+		// Standing access to the fixture project and secret only; the
+		// permission wildcard on "other" is granted at once by gw add.
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hcloud:* other"}
+		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Access["forwarding"] = &config.AccessEntry{None: true}
 		cfg.AWS = aws.Config{
 			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: secretpkg.New("gateway-issuer-secret"),
 			Templates: map[string]aws.Template{"fixture": {

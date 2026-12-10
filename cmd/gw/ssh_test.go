@@ -1796,10 +1796,12 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"box-auto": {"ssh:box:ops:exec"},
+			"box": {"ssh:box:ops:exec"},
 		},
 		Access: map[string]*config.AccessEntry{
-			"box-auto": {None: true},
+			// An approved grant, not standing access: the test covers the
+			// refusal before the grant exists.
+			"box": {Principals: []string{"user:approver"}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"dev": {TokenHash: config.HashClientToken(token)},
@@ -1865,11 +1867,14 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatalf("without grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Request grant using the hinted command.
+	// Request grant using the hinted command, and approve it.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "add", "ssh:box:ops:exec")
-	if code != 0 {
+	_, rest, _ := strings.Cut(string(out), "request_id: ")
+	requestID, _, _ := strings.Cut(rest, "\n")
+	if code != exitPending || requestID == "" {
 		t.Fatalf("gw add failed: code=%d out=%q err=%q", code, out, errOut)
 	}
+	approvePending(t, unlocked, requestID, "approver")
 
 	// With grant: exec succeeds with stdout/stderr and exit codes preserved.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "box+ops@127.0.0.1", "echo", "ok")

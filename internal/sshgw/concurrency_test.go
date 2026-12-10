@@ -394,12 +394,13 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			ClientID: "gateway-gw1",
 		},
 		CredentialGroups: map[string][]string{
-			"box1-auto": {"ssh:" + concBox + ":" + concAccount, sshpolicy.PermSignCommit},
+			"box1": {"ssh:" + concBox + ":" + concAccount, sshpolicy.PermSignCommit},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
-			"box1-auto":                {None: true},
+			// Approved grants, not standing access: these tests revoke them.
+			"box1": {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(access),
@@ -426,8 +427,8 @@ func (e *concEnv) serve() {
 	go func() { e.serveDone <- e.srv.Serve(e.ln) }()
 }
 
-// newSession creates an auto-approved session holding one grant for ssh to
-// the target and commit signing, and an SSH user certificate bound to it.
+// newSession creates a session holding one approved grant for ssh to the
+// target and commit signing, and an SSH user certificate bound to it.
 func (e *concEnv) newSession(t *testing.T) concSession {
 	t.Helper()
 	s, _ := newConcSession(t, e.svc)
@@ -446,14 +447,23 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	ctx := context.Background()
 	permission := "ssh:" + concBox + ":" + concAccount + modeSuffix
 	identity := newEnrolledIdentity(t, svc)
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Refresh: refresh,
+	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Refresh: refresh,
 		Pairs: []credservice.PairInput{
 			{Permission: permission, Target: concBox},
 			{Permission: sshpolicy.PermSignCommit},
 		},
 	})
-	if err != nil || !res.GrantedImmediately {
-		t.Fatalf("auto-grant request failed: res=%+v err=%v", res, err)
+	if err != nil || req.Status != credservice.RequestPending {
+		t.Fatalf("grant request failed: res=%+v err=%v", req, err)
+	}
+	view, err := svc.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveCtx := credservice.WithApprovalTerms(credservice.WithRequestNonce(ctx, view.RequestNonce), view.Terms)
+	res, err := svc.ApproveRequest(approveCtx, req.RequestID, "approver-1", nil)
+	if err != nil || res.Status != credservice.RequestApproved {
+		t.Fatalf("approve grant request: res=%+v err=%v", res, err)
 	}
 	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
@@ -474,7 +484,7 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	}
 	boxPair := sshPairForTest()
 	boxPair.Permission = permission
-	auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, boxPair)
+	auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), req.SessionID, boxPair)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,11 +492,11 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	if err != nil {
 		t.Fatal(err)
 	}
-	signAuth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, signPair)
+	signAuth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), req.SessionID, signPair)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return concSession{id: res.SessionID, grantID: auth.GrantID, signGrantID: signAuth.GrantID, signer: signer}, auth.ExpiresAt
+	return concSession{id: req.SessionID, grantID: auth.GrantID, signGrantID: signAuth.GrantID, signer: signer}, auth.ExpiresAt
 }
 
 func (e *concEnv) dialAs(user string, s concSession) (*ssh.Client, error) {

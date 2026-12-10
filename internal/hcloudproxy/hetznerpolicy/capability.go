@@ -37,6 +37,9 @@ type HetznerProjectCapability struct {
 	// zones or records. A target may hold the rule's patterns ('*') or
 	// <zone> where the rule allows any zone.
 	AllowedGrants []string `json:"allowed_grants,omitempty"`
+	// Standing lists the standing access on the project as gw add pairs
+	// (permission=target): usable without a request or grant (§5.1a).
+	Standing []string `json:"standing,omitempty"`
 }
 
 // ProjectPermissions returns the Hetzner permissions whose target can be a

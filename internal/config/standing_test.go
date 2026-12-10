@@ -1,0 +1,92 @@
+package config
+
+import (
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+)
+
+func standingTestConfig(t *testing.T, rules ...string) *Config {
+	t.Helper()
+	c := &Config{
+		CredentialGroups: map[string][]string{"auto": rules, "manual": {"github:* *"}},
+		Access: map[string]*AccessEntry{
+			"auto":   {None: true},
+			"manual": {Principals: []string{"user:alice"}},
+		},
+	}
+	if err := c.validateACL(); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func mustPair(t *testing.T, perm, target string) grants.Pair {
+	t.Helper()
+	p, err := grants.ParsePair(perm, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestStandingAccessRules(t *testing.T) {
+	c := standingTestConfig(t,
+		"github:contents:write acme/*@agent/{agent}/*",
+		"github:pull-requests:write acme/app",
+		"hcloud:write staging[env=dev]",
+		"hcloud:write prod[env=*]",
+		"hcloud:dangerous staging",
+		"hcloud:* other",
+		"token:use api",
+		"aws:assume deploy",
+	)
+	agent := func(pair grants.Pair) ApprovalPair { return ApprovalPair{Pair: pair, AgentName: "bot"} }
+	for _, tc := range []struct {
+		name, perm, target string
+		want               string // the standing pair, or "" for none
+	}{
+		{"own branch push", "github:contents:write", "acme/app@agent/bot/topic", "github:contents:write acme/app@agent/bot/*"},
+		{"push admission", "github:contents:write", "acme/app@*", ""},
+		{"other agent's branch", "github:contents:write", "acme/app@agent/other/topic", ""},
+		{"write implies read", "github:contents:read", "acme/app", "github:contents:write acme/app@agent/bot/*"},
+		{"PR write implies PR read", "github:pull-requests:read", "acme/app", "github:pull-requests:write acme/app"},
+		{"not covered", "github:issues:read", "acme/app", ""},
+		{"exact label", "hcloud:write", "staging[env=dev]", "hcloud:write staging[env=dev]"},
+		{"label pattern names no pair", "hcloud:write", "prod[env=dev]", ""},
+		{"dangerous scope is a request term", "hcloud:dangerous", "staging", ""},
+		{"permission wildcard names no pair", "hcloud:read", "other", ""},
+		{"AWS needs request terms", "aws:assume", "deploy", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, ok := c.StandingAccess(agent(mustPair(t, tc.perm, tc.target)))
+			got := ""
+			if ok {
+				got = st.Pair.Permission + " " + st.Pair.Target.String()
+				if st.Group != "auto" {
+					t.Fatalf("group = %q", st.Group)
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("standing pair = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	st, ok := c.StandingAccess(agent(mustPair(t, "token:use", "api@https://api.example.com")))
+	if !ok || st.Rule != "token:use api" || !c.StandingStillAllowed(st, agent(st.Pair)) {
+		t.Fatalf("token:use standing access = %+v, %t", st, ok)
+	}
+	narrowed := standingTestConfig(t, "token:use other")
+	if narrowed.StandingStillAllowed(st, agent(st.Pair)) {
+		t.Fatal("standing access survived removal of its rule")
+	}
+
+	standing, instant := c.StandingRules()
+	if len(standing) != 4 || len(instant) != 4 {
+		t.Fatalf("standing %+v, instant %+v", standing, instant)
+	}
+	if got := c.StandingHetzner("staging"); len(got) != 1 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") {
+		t.Fatalf("Hetzner standing access = %+v", got)
+	}
+}

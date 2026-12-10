@@ -109,6 +109,10 @@ type RequestSubmissionInput struct {
 	Defaults RequestDefaults `json:"defaults,omitzero"`
 }
 
+// DispositionStanding marks an added pair that is standing access: an
+// approval-free rule covers it at use time, so it needs no grant (§5.1a).
+const DispositionStanding = "standing"
+
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
 type RequestPairResult struct {
 	Permission           string     `json:"permission"`
@@ -249,6 +253,15 @@ type HetznerProjectCapability struct {
 	// as permission=target (label-restricted targets, DNS zones or
 	// records); a target may hold patterns ('*') or <zone>.
 	AllowedGrants []string `json:"allowed_grants,omitempty"`
+	// Standing lists the project's standing access as gw add pairs.
+	Standing []string `json:"standing,omitempty"`
+}
+
+// RuleSummary names an approval-free policy rule: a permission and its
+// target pattern.
+type RuleSummary struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
 }
 
 // CommitIdentityCapability describes the author/committer identity used for gateway commit signing.
@@ -303,7 +316,8 @@ type CapabilitiesResponse struct {
 	AWSTemplates           []AWSTemplateCapability    `json:"aws_templates,omitempty"`
 	Secrets                []SecretCapability         `json:"secrets"`
 	HetznerProjects        []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	ApprovalFree           []string                   `json:"approval_free,omitempty"`
+	Standing               []RuleSummary              `json:"standing,omitempty"`
+	Instant                []RuleSummary              `json:"instant,omitempty"`
 	SigningPublicKey       string                     `json:"signing_public_key,omitempty"`
 	SignCommitRefused      bool                       `json:"sign_commit_refused,omitempty"`
 	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitzero"`
@@ -801,7 +815,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 
 // SanitizeCapabilities returns a copy of caps with prose and metadata string
 // fields passed through SanitizeDisplayText while preserving exact identifier
-// names (allowed_bases, grant targets, and approval_free rules) verbatim.
+// names (allowed_bases, grant targets, and standing and instant rule targets) verbatim.
 func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.GatewayVersion = SanitizeDisplayText(caps.GatewayVersion)
 	caps.MinGWVersion = SanitizeDisplayText(caps.MinGWVersion)
@@ -812,7 +826,8 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.SigningPublicKey = SanitizeDisplayText(caps.SigningPublicKey)
 	caps.SSHCertificateLifetime = SanitizeDisplayText(caps.SSHCertificateLifetime)
 	caps.BranchPrefix = SanitizeDisplayText(caps.BranchPrefix)
-	caps.ApprovalFree = copyStringSlice(caps.ApprovalFree)
+	caps.Standing = sanitizeRuleSummaries(caps.Standing)
+	caps.Instant = sanitizeRuleSummaries(caps.Instant)
 
 	caps.Lifetimes.Default = SanitizeDisplayText(caps.Lifetimes.Default)
 	caps.Lifetimes.Maximum = SanitizeDisplayText(caps.Lifetimes.Maximum)
@@ -902,6 +917,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 				ScopeLabelKeys:     sanitizeStringSlice(hp.ScopeLabelKeys),
 				RefusedPermissions: sanitizeStringSlice(hp.RefusedPermissions),
 				AllowedGrants:      sanitizeStringSlice(hp.AllowedGrants),
+				Standing:           copyStringSlice(hp.Standing),
 			}
 		}
 		caps.HetznerProjects = hps
@@ -930,4 +946,17 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 		caps.LiveGrants = lgs
 	}
 	return caps
+}
+
+// sanitizeRuleSummaries sanitizes permission names and keeps targets verbatim
+// for escaping at render time, like grant targets.
+func sanitizeRuleSummaries(rules []RuleSummary) []RuleSummary {
+	if rules == nil {
+		return nil
+	}
+	out := make([]RuleSummary, len(rules))
+	for i, r := range rules {
+		out[i] = RuleSummary{Permission: SanitizeDisplayText(r.Permission), Target: r.Target}
+	}
+	return out
 }

@@ -219,8 +219,9 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
 		t.Fatalf("gw clear must not touch live grants: %+v", st)
 	}
-	// Auto-only gw add after clear records an approved request so gw wait exits 0.
-	if autoAdd := runGW(nil, "add", "token:use=fixture@https://api.example.com"); autoAdd.code != 0 || autoAdd.err != "" || !strings.Contains(autoAdd.out, "status: approved") {
+	// An instant-only gw add after clear (a lifetime asks for a grant rather
+	// than standing access) records an approved request so gw wait exits 0.
+	if autoAdd := runGW(nil, "add", "--lifetime", "default", "token:use=fixture@https://api.example.com"); autoAdd.code != 0 || autoAdd.err != "" || !strings.Contains(autoAdd.out, "status: approved") {
 		t.Fatalf("auto-only gw add after clear: %+v", autoAdd)
 	}
 	if waitAuto := runGW(nil, "wait"); waitAuto.code != 0 || waitAuto.err != "" || !strings.Contains(waitAuto.out, "status: approved") ||

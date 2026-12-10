@@ -513,7 +513,7 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := context.Background()
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr),
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: newTestIdentity(t, mgr),
 		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
@@ -645,7 +645,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 
 	// 2. access: none grants immediately with no ApproveURL and is usable + revocable.
-	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []PairInput{{Permission: "token:use", Target: "example-api@https://api.example.com"}},
 	})
 	if err != nil {
@@ -665,12 +665,13 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1", nil); err != nil {
 		t.Fatalf("RevokeGrant for access:none failed: %v", err)
 	}
-	if _, err := mgr.Authorize(context.Background(), identity, apiPair); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
+	// The approval-free rule still gives standing access, without the grant.
+	if res, err := mgr.Authorize(context.Background(), identity, apiPair); err != nil || res.GrantID == autoRes.GrantID {
+		t.Fatalf("standing access after revoking the auto-granted grant = %+v, %v", res, err)
 	}
 
 	// 3. Multi-group request: reviewer-2 can approve github-read, NOT github-write.
-	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []PairInput{
 			{Permission: "github:contents:read", Target: "acme/infra"},
 			{Permission: "github:contents:write", Target: "acme/infra"},
@@ -691,7 +692,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 
 	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
 	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
-	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Lifetime: "default", Identity: identity,
 		Pairs: []PairInput{{Permission: "github:contents:read", Target: "acme/other"}},
 	})
 	if err != nil {
