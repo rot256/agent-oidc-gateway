@@ -70,7 +70,7 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
-	if errors.Is(err, ErrInvalidSession) && len(c.cfg.StandingHetzner(project)) != 0 {
+	if errors.Is(err, errNoAuthoritySlot) && len(c.cfg.StandingHetzner(project)) != 0 {
 		s, err = c.startSlotLocked(identity, now, slotForGrant)
 	}
 	if err != nil {

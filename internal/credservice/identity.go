@@ -33,6 +33,11 @@ type Identity struct {
 
 var errCertificateValidity = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
 
+// errNoAuthoritySlot reports that a current identity holds no authority slot
+// yet. Only this error, never another ErrInvalidSession, lets standing access
+// start a slot: the identity itself has passed checkIdentityLocked.
+var errNoAuthoritySlot = fmt.Errorf("%w: no authority slot", ErrInvalidSession)
+
 type identityReset struct {
 	peer    enroll.Peer
 	version uint64
@@ -240,7 +245,7 @@ func (c *memoryCore) slotForIdentityLocked(i Identity, now time.Time) (*sessionS
 	}
 	s := c.active[i.ID()]
 	if s == nil || !c.pruneSessionLocked(s, now) {
-		return nil, ErrInvalidSession
+		return nil, errNoAuthoritySlot
 	}
 	return s, nil
 }

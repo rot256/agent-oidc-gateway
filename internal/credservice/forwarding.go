@@ -28,7 +28,7 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
-	if grantID == "" && (err == nil || errors.Is(err, ErrInvalidSession)) {
+	if grantID == "" && (err == nil || errors.Is(err, errNoAuthoritySlot)) {
 		var g *grantState
 		if s != nil {
 			g = c.findLiveGrantForPairLocked(s, pair, now, 0)

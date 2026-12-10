@@ -231,14 +231,14 @@ type authoritySource struct {
 	identity *Identity
 }
 
-// slotLocked returns the caller's slot, or nil with the principal when an
-// mTLS caller has none yet.
+// slotLocked returns the caller's slot, or nil with the principal and
+// errNoAuthoritySlot when a current mTLS identity has none yet.
 func (src authoritySource) slotLocked(now time.Time) (*sessionState, agentpki.SealedPrincipal, error) {
 	s, err := src.find(now)
 	if err == nil {
 		return s, s.principal, nil
 	}
-	if src.identity != nil && errors.Is(err, ErrInvalidSession) {
+	if src.identity != nil && errors.Is(err, errNoAuthoritySlot) {
 		return nil, src.identity.principal(), err
 	}
 	return nil, agentpki.SealedPrincipal{}, err
@@ -279,7 +279,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	c.mu.Lock()
 	now := c.now().UTC()
 	s, principal, slotErr := src.slotLocked(now)
-	if s == nil && !(src.identity != nil && errors.Is(slotErr, ErrInvalidSession)) {
+	if s == nil && !(src.identity != nil && errors.Is(slotErr, errNoAuthoritySlot)) {
 		c.unlock()
 		return nil, slotErr
 	}
@@ -324,7 +324,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	}
 	now = c.now().UTC()
 	s, _, err = src.slotLocked(now)
-	if s == nil && needSlot && src.identity != nil && errors.Is(err, ErrInvalidSession) {
+	if s == nil && needSlot && src.identity != nil && errors.Is(err, errNoAuthoritySlot) {
 		s, err = c.startSlotLocked(*src.identity, now, slotForGrant)
 	}
 	if err != nil {
