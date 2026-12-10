@@ -51,13 +51,9 @@ func loadSkill(t *testing.T) []skillPage {
 		}
 		rel, _ := filepath.Rel(skillDir, p)
 		page := skillPage{name: filepath.ToSlash(rel), text: string(raw)}
-		fenced := false
-		for line := range strings.SplitSeq(page.text, "\n") {
-			if strings.HasPrefix(line, "```") {
-				fenced = !fenced
-				continue
-			}
-			if fenced {
+		for _, ml := range markdownLines(page.text) {
+			line := ml.text
+			if ml.fenced {
 				page.units = append(page.units, line)
 				continue
 			}
@@ -76,6 +72,62 @@ func loadSkill(t *testing.T) []skillPage {
 		t.Fatalf("skill has no reference pages under %s", skillDir)
 	}
 	return pages
+}
+
+// markdownLine is one line of a Markdown page. Lines inside a fenced code
+// block have fenced set and their indentation up to the fence's removed;
+// fence lines themselves are left out.
+type markdownLine struct {
+	no     int // 1-based line number
+	text   string
+	fenced bool
+	block  int // 1-based index of the fenced block on the page
+}
+
+// codeFence reports whether line is a code fence: any indentation (fences
+// inside list items sit deeper than CommonMark's three spaces), then three or
+// more backticks or tildes. info is the rest of the line.
+func codeFence(line string) (indent int, marker string, info string, ok bool) {
+	rest := strings.TrimLeft(line, " \t")
+	indent = len(line) - len(rest)
+	for _, c := range []string{"`", "~"} {
+		n := len(rest) - len(strings.TrimLeft(rest, c))
+		if n >= 3 {
+			return indent, rest[:n], rest[n:], true
+		}
+	}
+	return 0, "", "", false
+}
+
+// markdownLines splits a Markdown page into lines and marks the lines of
+// fenced code blocks. A block closes at a fence of the same character, at
+// least as long as the opening one, with nothing after it; an unclosed block
+// runs to the end of the page, as in CommonMark.
+func markdownLines(text string) []markdownLine {
+	var out []markdownLine
+	open, openIndent, block := "", 0, 0
+	for i, line := range strings.Split(text, "\n") {
+		indent, marker, info, isFence := codeFence(line)
+		switch {
+		case open == "" && isFence && !(marker[0] == '`' && strings.Contains(info, "`")):
+			open, openIndent = marker, indent
+			block++
+			continue
+		case open != "" && isFence && marker[0] == open[0] && len(marker) >= len(open) && strings.TrimSpace(info) == "":
+			open = ""
+			continue
+		}
+		if open == "" {
+			out = append(out, markdownLine{no: i + 1, text: line})
+			continue
+		}
+		trimmed := line
+		for n := 0; n < openIndent && trimmed != "" && (trimmed[0] == ' ' || trimmed[0] == '\t'); n++ {
+			trimmed = trimmed[1:]
+		}
+		out = append(out, markdownLine{no: i + 1, text: trimmed, fenced: true, block: block})
+	}
+	return out
 }
 
 func skillPageNamed(t *testing.T, pages []skillPage, name string) skillPage {
@@ -479,5 +531,34 @@ func TestSkillLinks(t *testing.T) {
 				t.Errorf("%s links missing page %s", p.name, m[1])
 			}
 		}
+	}
+}
+
+// Review of 8d78ec8: a fence indented under a list item was not seen, so
+// its block was read as prose.
+func TestMarkdownLinesFences(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []string // fenced lines
+	}{
+		{"top level", "x\n```sh\ngw add a\n```\ny", []string{"gw add a"}},
+		{"list item", "1. Step:\n\n   ```sh\n   gw add a\n     two\n   ```\nafter", []string{"gw add a", "  two"}},
+		{"nested list", "- a\n  - b\n\n      ```\n      gw wait\n      ```\n", []string{"gw wait"}},
+		{"tildes", "~~~\ngw add a\n~~~\n", []string{"gw add a"}},
+		{"longer fence holds a shorter one", "````md\n```sh\ngw add a\n```\n````\n", []string{"```sh", "gw add a", "```"}},
+		{"backtick info is not a fence", "``` x `y`\ngw add a\n", nil},
+		{"unclosed runs to the end", "```\ngw add a\nb", []string{"gw add a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, l := range markdownLines(tc.text) {
+				if l.fenced {
+					got = append(got, l.text)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("fenced lines = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
