@@ -1110,7 +1110,9 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 func authFailure(err error) (auditlog.DenialCode, string) {
 	switch {
 	case errors.Is(err, credservice.ErrStandingLimit):
-		return "limit_reached", "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its git or SSH operations ends"
+		return "limit_reached", "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends"
+	case errors.Is(err, credservice.ErrActiveIdentityLimit):
+		return "limit_reached", "gateway: this client has too many active identities; release unused access and retry"
 	case errors.Is(err, credservice.ErrConfigChanged):
 		return "config_changed", "gateway: Git configuration changed; retry"
 	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):

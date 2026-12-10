@@ -39,10 +39,13 @@ var (
 	errInvalidDefaultRedemptions = errors.New("invalid defaults.max_redemptions")
 	errInvalidDefaultIP          = errors.New("invalid defaults.source_ip")
 	errEmptyRequest              = errors.New("at least one pair is required")
-	errActiveLimit               = errors.New("client active identity limit reached")
 	errOperationFenced           = errors.New("access changed during the request")
 	errRequestIDCollision        = errors.New("request ID collision retry limit exceeded")
 )
+
+// ErrActiveIdentityLimit reports that the client already has max_sessions
+// active identities, so another identity cannot start using access.
+var ErrActiveIdentityLimit = errors.New("client active identity limit reached")
 
 var awsPermission = grantval.PermissionCapability{
 	Permission: "aws:assume", TargetFormat: "TEMPLATE[@EXACT-RESOURCE-ARN]", Description: "Assume a configured AWS role.",

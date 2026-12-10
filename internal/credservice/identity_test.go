@@ -784,8 +784,8 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 			t.Fatalf("SSH-only cert #%d failed: %v", i, err)
 		}
 	}
-	if _, err := mgr.IssueSSHCertificate(t.Context(), newID(), pubKey); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("5th SSH-only cert = %v, want errActiveLimit", err)
+	if _, err := mgr.IssueSSHCertificate(t.Context(), newID(), pubKey); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("5th SSH-only cert = %v, want ErrActiveIdentityLimit", err)
 	}
 
 	// 2. Pending-only identities can use at most half of max_sessions (2 of 4),
@@ -796,12 +796,12 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 			t.Fatalf("pending-only request #%d failed: %v", i, err)
 		}
 	}
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("3rd pending-only request = %v, want errActiveLimit", err)
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: manualPair}); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("3rd pending-only request = %v, want ErrActiveIdentityLimit", err)
 	}
 	// Promoting an existing SSH-only slot to pending-only must also obey pendingCap.
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: sshOnlyIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("SSH-only promotion to pending = %v, want errActiveLimit", err)
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: sshOnlyIDs[0], Pairs: manualPair}); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("SSH-only promotion to pending = %v, want ErrActiveIdentityLimit", err)
 	}
 
 	// 3. The remaining half of max_sessions (2 of 4) is reserved for identities obtaining grants.
@@ -822,8 +822,8 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 		grantedResults[i] = res
 	}
 	// Now all 4 max_sessions slots are occupied (2 pending + 2 granted).
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("grant request at full max_sessions = %v, want errActiveLimit", err)
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("grant request at full max_sessions = %v, want ErrActiveIdentityLimit", err)
 	}
 
 	// 4. Revoking the last grant on a granted+SSH slot leaves it alive for its
@@ -840,11 +840,11 @@ func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
 	}
 	// The draining counted slot still occupies max_sessions, so a new grant identity
 	// is still refused, and the draining slot itself cannot bypass pendingCap.
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("new grant identity while draining slot holds max_sessions = %v, want errActiveLimit", err)
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: newID(), Pairs: autoPair}); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("new grant identity while draining slot holds max_sessions = %v, want ErrActiveIdentityLimit", err)
 	}
-	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
-		t.Fatalf("draining counted slot pending request at pendingCap = %v, want errActiveLimit", err)
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, ErrActiveIdentityLimit) {
+		t.Fatalf("draining counted slot pending request at pendingCap = %v, want ErrActiveIdentityLimit", err)
 	}
 	// Renewing SSH on the draining slot keeps it in max_sessions without touching sshOnly.
 	if _, err := mgr.IssueSSHCertificate(t.Context(), grantedIDs[0], pubKey); err != nil {

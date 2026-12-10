@@ -328,7 +328,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its git or SSH operations ends",
+			wantStderr: "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends",
 		},
 		{
 			name: "standing_limit_push_admission",
@@ -343,6 +343,20 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 			wantExit:   1,
 			wantStderr: "gateway: standing access limit reached",
+		},
+		{
+			name: "max_sessions",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = credservice.ErrActiveIdentityLimit
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: this client has too many active identities; release unused access and retry",
 		},
 		{
 			name: "config_changed_at_check",

@@ -95,7 +95,7 @@ func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
 	}
 	second := newTestIdentity(t, mgr)
 	session := standingSSHSession(t, mgr, second)
-	if _, err := mgr.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "sign:commit"}); !errors.Is(err, errActiveLimit) {
+	if _, err := mgr.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "sign:commit"}); !errors.Is(err, ErrActiveIdentityLimit) {
 		t.Fatalf("standing use beyond max_sessions over an SSH-only slot: %v", err)
 	}
 

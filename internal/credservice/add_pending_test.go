@@ -1929,7 +1929,7 @@ func TestRejectedAddLeavesHistoryUnchanged(t *testing.T) {
 		m.core.newRequestID = func() (string, error) { return old.RequestID, nil }
 		m.core.mu.Unlock()
 		args.Identity = a
-		if _, err = m.RequestAccess(t.Context(), args); !errors.Is(err, errActiveLimit) {
+		if _, err = m.RequestAccess(t.Context(), args); !errors.Is(err, ErrActiveIdentityLimit) {
 			t.Fatalf("expected session limit: %v", err)
 		}
 		page, err := m.core.listRequests(t.Context(), a, 1, "")
