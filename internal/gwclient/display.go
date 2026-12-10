@@ -90,6 +90,9 @@ func FormatClientError(err error) string {
 	if errors.As(err, &safeErr) {
 		return SanitizeDisplayText(safeErr.msg)
 	}
+	if msg, ok := gitSigningMessage(err); ok {
+		return SanitizeDisplayText(msg)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "request timed out"
 	}
@@ -213,11 +216,58 @@ var safeClientSentinels = []error{
 	ErrGitHubRequestTooLarge,
 	ErrRepoSelection,
 	ErrSSHExecRejected,
+	ErrSignatureFileExists,
+	ErrTagSigningUnsupported,
+	ErrMissingSignCommitGrant,
+	ErrInvalidGatewaySigningKey,
+	ErrUnexpectedSignHelperArgs,
+	ErrSignProgramLookup,
+	ErrInvalidGitBin,
 	errResponseTooLarge,
 	errRawReply,
 	errOwnReply,
 	errAWSRewire,
 	errForwardUsage,
+}
+
+// gitSigningMessage returns the message of a typed gw git signing error. These
+// errors are authored by gwclient and carry the remediation the agent needs;
+// they are checked before the generic exec and OS categories because a
+// signing program lookup failure wraps the underlying exec error.
+func gitSigningMessage(err error) (string, bool) {
+	var lookupErr *SignProgramLookupError
+	if errors.As(err, &lookupErr) {
+		return lookupErr.Error(), true
+	}
+	var argsErr *UnexpectedSignHelperArgsError
+	if errors.As(err, &argsErr) {
+		return argsErr.Error(), true
+	}
+	var payloadErr *UnsupportedSignPayloadError
+	if errors.As(err, &payloadErr) {
+		return payloadErr.Error(), true
+	}
+	var grantErr *MissingSignCommitGrantError
+	if errors.As(err, &grantErr) {
+		return grantErr.Error(), true
+	}
+	var identErr *CommitIdentityMismatchError
+	if errors.As(err, &identErr) {
+		return identErr.Error(), true
+	}
+	var notCfgErr *SigningNotConfiguredError
+	if errors.As(err, &notCfgErr) {
+		return notCfgErr.Error(), true
+	}
+	var keyErr *InvalidGatewaySigningKeyError
+	if errors.As(err, &keyErr) {
+		return keyErr.Error(), true
+	}
+	var gitBinErr *InvalidGitBinError
+	if errors.As(err, &gitBinErr) {
+		return gitBinErr.Error(), true
+	}
+	return "", false
 }
 
 // safeGatewayAuthoredMessage returns the safe diagnostic message for known
