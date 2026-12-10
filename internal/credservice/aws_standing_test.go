@@ -253,6 +253,30 @@ func TestStandingAWSTargetlessRecordFollowsReport(t *testing.T) {
 	}
 }
 
+// The response names the address gw reported that standing credentials are
+// bound to, and nothing for credentials bound to no reported address.
+func TestStandingAWSResponseNamesReportedSourceIP(t *testing.T) {
+	f := newStandingAWSFixture(t, nil)
+	if got := controlResult[aws.Credentials](t, f.vend(f.peer, awsBound, awsTestIPv4), http.StatusOK); got.ReportedSourceIP != awsTestIPv4 {
+		t.Fatalf("bound standing credentials: ReportedSourceIP = %q", got.ReportedSourceIP)
+	}
+	if got := controlResult[aws.Credentials](t, f.vend(f.peer, awsBound, ""), http.StatusOK); got.ReportedSourceIP != awsTestIPv4 {
+		t.Fatalf("stored address: ReportedSourceIP = %q", got.ReportedSourceIP)
+	}
+	if got := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK); got.ReportedSourceIP != "" {
+		t.Fatalf("unbound credentials: ReportedSourceIP = %q", got.ReportedSourceIP)
+	}
+	peer := newStandingAWSFixture(t, func(cfg *config.Config) { cfg.AWS.SourceIP = aws.SourceIPPeer })
+	if got := controlResult[aws.Credentials](t, peer.vendFrom("93.184.216.50:4444", awsBound, ""), http.StatusOK); got.ReportedSourceIP != "" {
+		t.Fatalf("peer-bound credentials: ReportedSourceIP = %q", got.ReportedSourceIP)
+	}
+	granted := newAWSFixture(t, nil)
+	granted.grant(t, granted.peer, awsBound, awsTestIPv4, "5m")
+	if got := controlResult[aws.Credentials](t, granted.vend(granted.peer, awsBound, awsTestIPv4), http.StatusOK); got.ReportedSourceIP != "" {
+		t.Fatalf("grant credentials: ReportedSourceIP = %q", got.ReportedSourceIP)
+	}
+}
+
 // With nothing standing or granted for a target that binds the source IP,
 // the refusal is the missing grant: gw is not asked for an address first.
 func TestAWSMissingGrantDoesNotAskForSourceIP(t *testing.T) {

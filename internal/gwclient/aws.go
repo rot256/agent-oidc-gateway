@@ -2,8 +2,10 @@ package gwclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -44,9 +47,15 @@ var (
 	errAWSSourceIPRequired = errors.New("AWS source IP required")
 )
 
-// awsSourceIPFile records, per generation, the public source IP gw last
-// reported for standing AWS access.
-const awsSourceIPFile = "aws-source-ip"
+// awsSourceIPFilePrefix names the per-generation files that record, for one
+// AWS selection, the public source IP that standing access bound its last
+// credentials to. The selection's target is hashed into the name.
+const awsSourceIPFilePrefix = "aws-source-ip-"
+
+func awsSourceIPFile(target string) string {
+	sum := sha256.Sum256([]byte(target))
+	return awsSourceIPFilePrefix + hex.EncodeToString(sum[:16])
+}
 
 // awsNoGrant says what to do without any AWS grant and no target selected,
 // given the configured templates from the capabilities listing: the
@@ -190,6 +199,9 @@ type AWSCredentialProcess struct {
 	SecretAccessKey secret.String `json:"SecretAccessKey"`
 	SessionToken    secret.String `json:"SessionToken"`
 	Expiration      time.Time     `json:"Expiration"`
+	// reportedSourceIP is the address gw reported that standing access
+	// bound the credentials to; it is not part of the protocol.
+	reportedSourceIP string
 }
 
 // MarshalWireJSON encodes AWSCredentialProcess with plaintext credentials for
@@ -239,33 +251,38 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 	if creds.AccessKeyID == "" || creds.SecretAccessKey.IsEmpty() || creds.Token.IsEmpty() || !s.now().Before(creds.Expiration) {
 		return AWSCredentialProcess{}, safeError("gateway returned missing or expired AWS credentials")
 	}
-	return AWSCredentialProcess{1, creds.AccessKeyID, creds.SecretAccessKey, creds.Token, creds.Expiration.UTC()}, nil
+	out := AWSCredentialProcess{Version: 1, AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: creds.Token, Expiration: creds.Expiration.UTC()}
+	if creds.ReportedSourceIP != "" {
+		addr, err := aws.ParseAgentSourceIP(creds.ReportedSourceIP)
+		if err != nil {
+			return AWSCredentialProcess{}, safeError("gateway returned an invalid AWS source IP")
+		}
+		out.reportedSourceIP = addr.String()
+	}
+	return out, nil
 }
 
 // fetchAWSWithSourceIP fetches credentials for sel. When standing access
 // asks for the public source IP it binds credentials to, it finds the
-// address, resubmits once and records the address for this generation. The
-// exchange prints nothing; only a refused address or a failed lookup is an
-// error.
+// address and resubmits once. It records, for the selection's target, the
+// address the credentials are bound to. The exchange prints nothing; only a
+// refused address or a failed lookup is an error.
 func (s *GatewaySession) fetchAWSWithSourceIP(ctx context.Context, sel AWSSelection, opts SessionOptions) (AWSCredentialProcess, error) {
+	target := sel.Target
 	creds, err := s.fetchAWSCredentials(ctx, sel)
-	if !errors.Is(err, errAWSSourceIPRequired) || sel.SourceIP != "" {
-		if errors.Is(err, errAWSSourceIPRequired) {
-			return AWSCredentialProcess{}, ErrAWSSourceIP
+	if errors.Is(err, errAWSSourceIPRequired) && sel.SourceIP == "" {
+		ip, lookupErr := detectAWSSourceIP(ctx, opts)
+		if lookupErr != nil {
+			return AWSCredentialProcess{}, lookupErr
 		}
-		return creds, err
+		sel.SourceIP = ip
+		creds, err = s.fetchAWSCredentials(ctx, sel)
 	}
-	ip, err := detectAWSSourceIP(ctx, opts)
-	if err != nil {
-		return AWSCredentialProcess{}, err
-	}
-	sel.SourceIP = ip
-	creds, err = s.fetchAWSCredentials(ctx, sel)
 	if errors.Is(err, errAWSSourceIPRequired) {
 		return AWSCredentialProcess{}, ErrAWSSourceIP
 	}
 	if err == nil {
-		s.recordAWSSourceIP(ip)
+		s.recordAWSSourceIP(target, creds.reportedSourceIP)
 	}
 	return creds, err
 }
@@ -289,9 +306,11 @@ func detectAWSSourceIP(ctx context.Context, opts SessionOptions) (string, error)
 	return addr.String(), nil
 }
 
-// recordAWSSourceIP notes the reported address for this generation. It is
-// advisory: a failure only means a later AWS refusal is not rechecked.
-func (s *GatewaySession) recordAWSSourceIP(ip string) {
+// recordAWSSourceIP notes, for the selection's target, the address
+// standing access bound its credentials to, or forgets it when they are
+// bound to none gw reported. It is advisory: a failure only means a later
+// AWS refusal is not rechecked.
+func (s *GatewaySession) recordAWSSourceIP(target, ip string) {
 	g := s.generation()
 	if g == nil || s.Workspace == nil {
 		return
@@ -301,12 +320,26 @@ func (s *GatewaySession) recordAWSSourceIP(ip string) {
 		return
 	}
 	defer syscall.Close(genFD)
-	_ = writeFileAtomicAt(genFD, awsSourceIPFile, []byte(ip+"\n"))
+	if ip == "" {
+		_ = unix.Unlinkat(genFD, awsSourceIPFile(target), 0)
+		return
+	}
+	_ = writeFileAtomicAt(genFD, awsSourceIPFile(target), []byte(ip+"\n"))
 }
 
-// RecordedAWSSourceIP returns the public source IP gw last reported for
-// standing AWS access in the current generation, if any.
+// RecordedAWSSourceIP returns the public source IP that standing AWS access
+// last bound credentials for the selection in the environment to, in the
+// current generation. With none, or with GW_AWS_SOURCE_IP set (the agent
+// chose the address), there is nothing to recheck.
 func RecordedAWSSourceIP(ctx context.Context, opts SessionOptions) (string, bool) {
+	getenv := defaultGetenv(opts.Getenv)
+	if getenv(EnvAWSSourceIP) != "" {
+		return "", false
+	}
+	sel, err := awsEnvSelection(getenv)
+	if err != nil {
+		return "", false
+	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if err != nil {
 		return "", false
@@ -321,7 +354,7 @@ func RecordedAWSSourceIP(ctx context.Context, opts SessionOptions) (string, bool
 		return "", false
 	}
 	defer syscall.Close(genFD)
-	raw, err := readPrivateFileAt(genFD, awsSourceIPFile, 64)
+	raw, err := readPrivateFileAt(genFD, awsSourceIPFile(sel.Target), 64)
 	if err != nil {
 		return "", false
 	}
@@ -332,11 +365,11 @@ func RecordedAWSSourceIP(ctx context.Context, opts SessionOptions) (string, bool
 	return addr.String(), true
 }
 
-// RecheckAWSSourceIP runs after an AWS command that used standing access
-// bound to recorded failed. It finds the public source IP once and, when it
-// changed, reports it so the next command's credentials are bound to it.
-// It prints nothing and ignores every failure: the command's own failure
-// is what the agent sees.
+// RecheckAWSSourceIP runs after an AWS command failed whose selection's
+// credentials standing access bound to recorded. It finds the public source
+// IP once and, when it changed, reports it for the same selection so the
+// next command's credentials are bound to it. It prints nothing and ignores
+// every failure: the command's own failure is what the agent sees.
 func RecheckAWSSourceIP(ctx context.Context, opts SessionOptions, recorded string) {
 	getenv := defaultGetenv(opts.Getenv)
 	if getenv(EnvAWSSourceIP) != "" {
@@ -356,9 +389,10 @@ func RecheckAWSSourceIP(ctx context.Context, opts SessionOptions, recorded strin
 		return
 	}
 	defer s.Close()
+	target := sel.Target
 	sel.SourceIP = ip
-	if _, err := s.fetchAWSCredentials(ctx, sel); err == nil {
-		s.recordAWSSourceIP(ip)
+	if creds, err := s.fetchAWSCredentials(ctx, sel); err == nil {
+		s.recordAWSSourceIP(target, creds.reportedSourceIP)
 	}
 }
 

@@ -48,10 +48,14 @@ func (g *standingAWSGateway) serve(baseNow time.Time) http.HandlerFunc {
 				return
 			}
 		}
-		body, _ := (aws.Credentials{
+		creds := aws.Credentials{
 			AccessKeyID: "ASIASTANDINGFIXTURE1", SecretAccessKey: secret.New("secret"), Token: secret.New("token"),
 			Expiration: baseNow.Add(15 * time.Minute),
-		}).MarshalWireJSON()
+		}
+		if g.bind {
+			creds.ReportedSourceIP = g.stored
+		}
+		body, _ := creds.MarshalWireJSON()
 		_, _ = w.Write(body)
 	}
 }
@@ -67,6 +71,7 @@ type standingAWSFixture struct {
 	gateway   *standingAWSGateway
 	workspace string
 	gen       string
+	target    string // GW_AWS_TARGET
 	detected  atomic.Pointer[string]
 	lookups   atomic.Int32
 }
@@ -74,7 +79,7 @@ type standingAWSFixture struct {
 func newStandingAWSFixture(t *testing.T, bind bool) *standingAWSFixture {
 	t.Helper()
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	f := &standingAWSFixture{gw: startTestGateway(t, baseNow), gateway: &standingAWSGateway{bind: bind}}
+	f := &standingAWSFixture{gw: startTestGateway(t, baseNow), gateway: &standingAWSGateway{bind: bind}, target: "qa"}
 	f.gw.mu.Lock()
 	f.gw.awsHandler = f.gateway.serve(baseNow)
 	f.gw.mu.Unlock()
@@ -102,7 +107,7 @@ func (f *standingAWSFixture) env(sourceIP string) GetenvFunc {
 		case EnvClientToken:
 			return f.gw.token
 		case EnvAWSTarget:
-			return "qa"
+			return f.target
 		case EnvAWSSourceIP:
 			return sourceIP
 		default:
@@ -226,5 +231,40 @@ func TestAWSStandingSourceIPRecheck(t *testing.T) {
 	RecheckAWSSourceIP(t.Context(), explicit, moved)
 	if f.lookups.Load() != lookups {
 		t.Fatal("explicit source IP was rechecked")
+	}
+}
+
+// gw records the bound address per selection, from every response, not
+// only after an exchange: a target first used after the gateway already
+// stored an address is rechecked too, and only selections whose
+// credentials are bound to a reported address are.
+func TestAWSStandingSourceIPRecordedPerTarget(t *testing.T) {
+	f := newStandingAWSFixture(t, true)
+	f.gateway.mu.Lock()
+	f.gateway.stored = "93.184.216.34"
+	f.gateway.mu.Unlock()
+	if _, err := f.vend(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	if f.lookups.Load() != 0 {
+		t.Fatal("looked up an address the gateway already had")
+	}
+	if ip, ok := f.recorded(t); !ok || ip != "93.184.216.34" {
+		t.Fatalf("bound address not recorded without an exchange: %q %t", ip, ok)
+	}
+	f.target = "other"
+	if _, ok := f.recorded(t); ok {
+		t.Fatal("another selection shares the record")
+	}
+	// Credentials bound to no reported address forget the record.
+	f.target = "qa"
+	f.gateway.mu.Lock()
+	f.gateway.bind = false
+	f.gateway.mu.Unlock()
+	if _, err := f.vend(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.recorded(t); ok {
+		t.Fatal("a record outlived the binding")
 	}
 }

@@ -91,6 +91,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		n.SourceIP = ip
 		need = &n
 	}
+	reported := c.reportedAWSSourceIPLocked(members)
 	c.unlock()
 	if err != nil {
 		return writeAWSError(w, need, members, err)
@@ -115,8 +116,10 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		var prepared []byte
 		if result != nil {
 			// Prepare the response before the final clock and authority check.
+			wire := *result
+			wire.ReportedSourceIP = reported
 			var err error
-			prepared, err = result.MarshalWireJSON()
+			prepared, err = wire.MarshalWireJSON()
 			if err != nil {
 				return time.Time{}, err
 			}
@@ -312,6 +315,20 @@ func (c *memoryCore) awsUnionLocked(ctx context.Context, identity Identity, sour
 		}
 	}
 	return members, s.awsUnion, nil
+}
+
+// reportedAWSSourceIPLocked returns the address gw reported that the
+// standing records among members are bound to, or empty when none is.
+func (c *memoryCore) reportedAWSSourceIPLocked(members []*grantState) string {
+	if c.cfg.AWS.SourceIP == aws.SourceIPPeer {
+		return ""
+	}
+	for _, g := range members {
+		if isBoundStandingAWS(g) {
+			return g.awsSourceIP()
+		}
+	}
+	return ""
 }
 
 // isBoundStandingAWS reports whether g is a standing AWS record bound to the

@@ -101,21 +101,28 @@ type Credentials struct {
 	SecretAccessKey secret.String `json:"SecretAccessKey"`
 	Token           secret.String `json:"Token"`
 	Expiration      time.Time     `json:"Expiration"`
+	// ReportedSourceIP is the address gw reported that standing access
+	// bound these credentials to, so gw knows to report a new one when AWS
+	// refuses them. It is empty for credentials bound to no address, to a
+	// grant's address or to the mTLS peer.
+	ReportedSourceIP string `json:"ReportedSourceIP,omitempty"`
 }
 
 // MarshalWireJSON encodes Credentials with plaintext secret fields for the
 // authenticated mTLS response to gw. Standard json.Marshal redacts them.
 func (c Credentials) MarshalWireJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		AccessKeyID     string    `json:"AccessKeyId"`
-		SecretAccessKey string    `json:"SecretAccessKey"`
-		Token           string    `json:"Token"`
-		Expiration      time.Time `json:"Expiration"`
+		AccessKeyID      string    `json:"AccessKeyId"`
+		SecretAccessKey  string    `json:"SecretAccessKey"`
+		Token            string    `json:"Token"`
+		Expiration       time.Time `json:"Expiration"`
+		ReportedSourceIP string    `json:"ReportedSourceIP,omitempty"`
 	}{
-		AccessKeyID:     c.AccessKeyID,
-		SecretAccessKey: c.SecretAccessKey.Reveal(),
-		Token:           c.Token.Reveal(),
-		Expiration:      c.Expiration,
+		AccessKeyID:      c.AccessKeyID,
+		SecretAccessKey:  c.SecretAccessKey.Reveal(),
+		Token:            c.Token.Reveal(),
+		Expiration:       c.Expiration,
+		ReportedSourceIP: c.ReportedSourceIP,
 	})
 }
 
