@@ -25,8 +25,8 @@ func testSideBandPkt(band byte, payload string) string {
 }
 
 func TestReportStatusParserAndClassify(t *testing.T) {
-	refA := "refs/heads/agent/alice-00000000/a"
-	refB := "refs/heads/agent/alice-00000000/b"
+	refA := "refs/heads/agent/alice/a"
+	refB := "refs/heads/agent/alice/b"
 	updatesOne := []RefUpdate{{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: refA}}
 	updatesTwo := []RefUpdate{
 		{OldOID: zeroOID, NewOID: strings.Repeat("1", 40), Ref: refA},
@@ -690,7 +690,7 @@ func TestAuditLogBounds(t *testing.T) {
 	t.Run("truncated_refs_append_distinct_sha256_suffix", func(t *testing.T) {
 		// Two refs sharing the exact same 288-byte prefix (exceeding maxLoggedRefLen)
 		// must remain distinguishable via a 128-bit (16-byte / 32-hex) SHA-256 suffix.
-		base := "refs/heads/agent/alice-00000000/"
+		base := "refs/heads/agent/alice/"
 		prefix288 := base + strings.Repeat("a", 288-len(base))
 		if len(prefix288) != 288 {
 			t.Fatalf("prefix288 len = %d, want 288", len(prefix288))
@@ -758,7 +758,7 @@ func TestAuditLogBounds(t *testing.T) {
 		}
 
 		// Short clean ref must not gain a hash suffix.
-		short := "refs/heads/agent/alice-00000000/ok"
+		short := "refs/heads/agent/alice/ok"
 		if got := formatLoggedRef(short); got != short {
 			t.Fatalf("short ref altered: got %q, want %q", got, short)
 		}
@@ -845,7 +845,7 @@ func TestAuditLogBounds(t *testing.T) {
 		// Truncation marker forgery: literal refs mimicking "...#<hash>" or
 		// "\...#<hash>" (even copying the exact prefix and hash of a truncated
 		// ref) cannot log identically to a truncated ref.
-		longRef := "refs/heads/agent/alice-00000000/" + strings.Repeat("x", 400)
+		longRef := "refs/heads/agent/alice/" + strings.Repeat("x", 400)
 		truncatedLogged := formatLoggedRef(longRef)
 		if !strings.Contains(truncatedLogged, `\...#`+loggedRefHash(longRef)) {
 			t.Fatalf("formatLoggedRef(longRef) = %q, missing unforgeable truncation marker", truncatedLogged)
@@ -887,7 +887,7 @@ func TestAuditLogBounds(t *testing.T) {
 		refs := make([]refPushStatus, total)
 		oid := strings.Repeat("c", 40)
 		for i := range total {
-			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/exact-%02d", i)
+			ref := fmt.Sprintf("refs/heads/agent/alice/exact-%02d", i)
 			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
 			if i == total-1 {
 				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
@@ -912,7 +912,7 @@ func TestAuditLogBounds(t *testing.T) {
 		refs := make([]refPushStatus, total)
 		oid := strings.Repeat("a", 40)
 		for i := range total {
-			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/b-%03d", i)
+			ref := fmt.Sprintf("refs/heads/agent/alice/b-%03d", i)
 			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
 			if i >= total-2 {
 				refs[i] = refPushStatus{Ref: ref, OK: false, Reason: "hook declined"}
@@ -959,7 +959,7 @@ func TestAuditLogBounds(t *testing.T) {
 		refs := make([]refPushStatus, total)
 		oid := strings.Repeat("b", 40)
 		for i := range total {
-			ref := fmt.Sprintf("refs/heads/agent/alice-00000000/ng-%03d", i)
+			ref := fmt.Sprintf("refs/heads/agent/alice/ng-%03d", i)
 			updates[i] = RefUpdate{OldOID: zeroOID, NewOID: oid, Ref: ref}
 			if i < 10 {
 				refs[i] = refPushStatus{Ref: ref, OK: true}

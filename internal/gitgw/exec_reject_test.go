@@ -174,7 +174,7 @@ func TestExecRejectionPaths(t *testing.T) {
 	e := newConcEnv(t, "alice")
 	repoSlug := concOwner + "/" + concRepo
 	repoID := githubrepo.ID(repoSlug)
-	prefix := enrolled.BranchPrefix(t, "alice-00000000")
+	prefix := enrolled.BranchPrefix(t, "alice")
 	oidNew := e.commit(e.mainOID, "reject test commit")
 	oidOld := e.mainOID
 
@@ -221,7 +221,7 @@ func TestExecRejectionPaths(t *testing.T) {
 			sessDone:  make(chan struct{}),
 			grantDone: make(chan struct{}),
 			repoID:    repoID,
-			prefix:    "alice-00000000",
+			prefix:    "alice",
 		}
 	}
 
@@ -339,10 +339,10 @@ func TestExecRejectionPaths(t *testing.T) {
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
-				}, true, makeCmd(zeroOID, oidNew, "refs/heads/agent/bob-00000000/feat", "report-status")
+				}, true, makeCmd(zeroOID, oidNew, "refs/heads/agent/bob/feat", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/agent/bob-00000000/feat gateway: ref \"refs/heads/agent/bob-00000000/feat\" is outside allowed prefix \"" + prefix.RefsPrefix() + "\"",
+			wantStdout: "ng refs/heads/agent/bob/feat gateway: ref \"refs/heads/agent/bob/feat\" is outside allowed prefix \"" + prefix.RefsPrefix() + "\"",
 		},
 		{
 			name: "push_delete_denied",

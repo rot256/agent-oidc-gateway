@@ -27,7 +27,7 @@ func TestParsePushCommands(t *testing.T) {
 	oid64 := strings.Repeat("d", 64)
 
 	t.Run("single_command_with_capabilities_and_pack_preserved", func(t *testing.T) {
-		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/feat\x00 report-status side-band-64k atomic agent=git/2.47\n") + "0000"
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice/feat\x00 report-status side-band-64k atomic agent=git/2.47\n") + "0000"
 		pack := []byte("PACK\x00\x00\x00\x02rest-of-pack")
 		br := bufio.NewReader(iotest.OneByteReader(bytes.NewReader(append([]byte(hdr), pack...))))
 
@@ -39,7 +39,7 @@ func TestParsePushCommands(t *testing.T) {
 		if len(updates) != 1 {
 			t.Fatalf("updates = %d, want 1", len(updates))
 		}
-		if updates[0] != (RefUpdate{OldOID: zero40, NewOID: oidA, Ref: "refs/heads/agent/alice-00000000/feat"}) {
+		if updates[0] != (RefUpdate{OldOID: zero40, NewOID: oidA, Ref: "refs/heads/agent/alice/feat"}) {
 			t.Fatalf("update = %+v", updates[0])
 		}
 		if !got.Caps.ReportStatus || !got.Caps.SideBand64k || !got.Caps.Atomic || got.Caps.PushOptions {
@@ -373,7 +373,7 @@ func FuzzParsePushCommands(f *testing.F) {
 }
 
 func TestEvaluatePushUpdates(t *testing.T) {
-	prefix := enrolled.BranchPrefix(t, "alice-00000000")
+	prefix := enrolled.BranchPrefix(t, "alice")
 	zero := strings.Repeat("0", 40)
 	oldOID := strings.Repeat("1", 40)
 	newOID := strings.Repeat("2", 40)
@@ -387,12 +387,12 @@ func TestEvaluatePushUpdates(t *testing.T) {
 	}{
 		{
 			name:    "own_prefix_create_allowed",
-			updates: []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/feat"}},
+			updates: []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
 			wantOK:  true,
 		},
 		{
 			name:    "own_prefix_update_allowed",
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/feat"}},
+			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/agent/alice/feat"}},
 			wantOK:  true,
 		},
 		{
@@ -402,21 +402,21 @@ func TestEvaluatePushUpdates(t *testing.T) {
 		},
 		{
 			name:       "foreign_agent_prefix_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/bob-00000000/feat"}},
+			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/bob/feat"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
 			wantSubstr: "outside allowed prefix",
 		},
 		{
 			name:       "own_prefix_reserved_suffix_refused",
-			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/HEAD"}},
+			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/HEAD"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
 			wantSubstr: "reserved branch name",
 		},
 		{
 			name:       "branch_delete_refused",
-			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice-00000000/feat"}},
+			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice/feat"}},
 			wantOK:     false,
 			wantReason: "delete_denied",
 			wantSubstr: "branch deletion is not allowed",
@@ -459,8 +459,8 @@ func TestEvaluatePushUpdates(t *testing.T) {
 		{
 			name: "multi_ref_fails_when_second_ref_denied",
 			updates: []RefUpdate{
-				{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/ok"},
-				{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice-00000000/del"},
+				{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice/ok"},
+				{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice/del"},
 			},
 			wantOK:     false,
 			wantReason: "delete_denied",
@@ -711,7 +711,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 	oidA := strings.Repeat("a", 40)
 
 	t.Run("exact_at_cap_command_list_leaves_large_pack_untouched", func(t *testing.T) {
-		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/feat\x00report-status\n") + "0000"
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice/feat\x00report-status\n") + "0000"
 		pack := bytes.Repeat([]byte("P"), len(hdr)*16)
 		cr := &countingReader{r: bytes.NewReader(append([]byte(hdr), pack...))}
 
@@ -735,7 +735,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 	})
 
 	t.Run("exact_at_cap_with_push_options", func(t *testing.T) {
-		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/feat\x00report-status push-options\n") +
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice/feat\x00report-status push-options\n") +
 			"0000" +
 			testPktLine("ci.skip\n") +
 			"0000"
@@ -755,11 +755,11 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 	})
 
 	t.Run("cap_plus_one_variants_stop_without_draining", func(t *testing.T) {
-		bigTail := strings.Repeat(testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/"+strings.Repeat("z", 200)+"\n"), 1024) + "0000"
+		bigTail := strings.Repeat(testPktLine(zero40+" "+oidA+" refs/heads/agent/alice/"+strings.Repeat("z", 200)+"\n"), 1024) + "0000"
 
-		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status\n")
-		cmd2 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/b\n")
-		cmdOpts := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status push-options\n")
+		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice/a\x00report-status\n")
+		cmd2 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice/b\n")
+		cmdOpts := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice/a\x00report-status push-options\n")
 		opt1 := testPktLine("opt=" + strings.Repeat("x", 40) + "\n")
 
 		cases := []struct {
@@ -819,7 +819,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 	})
 
 	t.Run("truncated_within_cap_remains_malformed", func(t *testing.T) {
-		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status\n")
+		cmd1 := testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice/a\x00report-status\n")
 		for _, limit := range []int{len(cmd1), len(cmd1) + 1, len(cmd1) + 2, len(cmd1) + 3, len(cmd1) + 4} {
 			if _, err := parsePushCommandsWithLimit(strings.NewReader(cmd1), limit); !errors.Is(err, ErrPushMalformedPktLine) {
 				t.Fatalf("limit=%d truncated err = %v, want ErrPushMalformedPktLine", limit, err)
@@ -831,7 +831,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 		orig := pushCommandByteLimit
 		t.Cleanup(func() { pushCommandByteLimit = orig })
 
-		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice-00000000/a\x00report-status\n") + "0000"
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/alice/a\x00report-status\n") + "0000"
 		pushCommandByteLimit = len(hdr)
 		if _, err := parsePushCommands(strings.NewReader(hdr)); err != nil {
 			t.Fatalf("exact at package var limit: %v", err)
@@ -845,7 +845,7 @@ func TestParsePushCommandsByteCap(t *testing.T) {
 	t.Run("many_short_push_options_no_per_option_allocs", func(t *testing.T) {
 		const numOpts = 20000
 		var b strings.Builder
-		b.WriteString(testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice-00000000/a\x00report-status push-options\n"))
+		b.WriteString(testPktLine(zero40 + " " + oidA + " refs/heads/agent/alice/a\x00report-status push-options\n"))
 		b.WriteString("0000")
 		for range numOpts {
 			b.WriteString("0009abcd\n")
@@ -894,7 +894,7 @@ func (r *streamingPushCommandReader) Read(p []byte) (int, error) {
 			if r.idx == 0 {
 				caps = "\x00report-status"
 			}
-			line := fmt.Sprintf("%s %s refs/heads/agent/alice-00000000/%s-%06d%s\n", r.oldOID, r.newOID, r.pad, r.idx, caps)
+			line := fmt.Sprintf("%s %s refs/heads/agent/alice/%s-%06d%s\n", r.oldOID, r.newOID, r.pad, r.idx, caps)
 			r.cur = []byte(fmt.Sprintf("%04x%s", len(line)+4, line))
 			r.idx++
 		}
@@ -910,7 +910,7 @@ func (r *streamingPushCommandReader) Read(p []byte) (int, error) {
 func TestPushCommandListRetainedMemory(t *testing.T) {
 	const (
 		refCount = 80000
-		padLen   = 380 // ~510 bytes/line => ~40 MiB total wire size
+		padLen   = 389 // ~510 bytes/line => ~40 MiB total wire size
 	)
 	src := &streamingPushCommandReader{
 		totalRefs: refCount,

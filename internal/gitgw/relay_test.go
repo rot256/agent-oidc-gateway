@@ -122,8 +122,8 @@ func TestRelayFetchClonePushAndStaleRef(t *testing.T) {
 			},
 			{
 				name:       "foreign_agent_prefix",
-				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob-00000000/x"},
-				wantSubstr: "(gateway: ref \"refs/heads/agent/bob-00000000/x\" is outside allowed prefix",
+				args:       []string{"push", e.url(), e.mainOID + ":refs/heads/agent/bob/x"},
+				wantSubstr: "(gateway: ref \"refs/heads/agent/bob/x\" is outside allowed prefix",
 			},
 			{
 				name:       "notes_namespace",
