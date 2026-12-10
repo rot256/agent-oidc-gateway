@@ -111,6 +111,19 @@ func TestAgentLogsNeedsGrant(t *testing.T) {
 	}
 }
 
+// Without a rule for gateway:logs, the denial says policy refuses it, so gw
+// tells the agent to ask the human instead of printing a gw add that fails.
+func TestAgentLogsNeedSaysPolicyRefuses(t *testing.T) {
+	m := newConcManager(t, concConfig(t))
+	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+
+	p := controlProblem(t, control(m, t.Context(), peer, http.MethodGet, routeLogs, ""), http.StatusForbidden)
+	if p.Code != errcode.GrantMissing || len(p.Need) != 1 ||
+		p.Need[0] != (GrantNeed{Permission: logpolicy.PermLogs, Refused: true}) {
+		t.Fatalf("logs without a rule = %+v, want grant_missing naming gateway:logs as refused", p)
+	}
+}
+
 func TestAgentLogsShowsAllAgentsInWindow(t *testing.T) {
 	clock := &logsTestClock{now: time.Now()}
 	var out bytes.Buffer

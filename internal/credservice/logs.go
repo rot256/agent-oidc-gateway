@@ -49,7 +49,7 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	}
 	auth, err := c.Authorize(ctx, identity, logpolicy.Pair())
 	if err != nil {
-		return writeLogsAuthError(w, identity, err)
+		return c.writeLogsAuthError(w, identity, err)
 	}
 	if gwcompat.Check(ctx) != nil {
 		return gwcompat.Reject(w)
@@ -77,7 +77,7 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	// the grant ends.
 	fence := &agentOperationFence{identity: identity, auths: []*AuthorizationResult{auth}}
 	if err := fence.check(); err != nil {
-		return writeLogsAuthError(w, identity, err)
+		return c.writeLogsAuthError(w, identity, err)
 	}
 	live, cancel := auth.BindContext(r.Context())
 	defer cancel()
@@ -120,7 +120,9 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 }
 
 // writeLogsAuthError answers a logs read whose authority is missing or ended.
-func writeLogsAuthError(w http.ResponseWriter, identity Identity, err error) int {
+// A missing grant names gateway:logs with the policy advice for it, like
+// every other grant_missing denial.
+func (c *memoryCore) writeLogsAuthError(w http.ResponseWriter, identity Identity, err error) int {
 	if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
 		// An enrolled identity without any grant has no authority slot.
 		if check := identity.checkCurrent(); check == nil {
@@ -130,9 +132,12 @@ func writeLogsAuthError(w http.ResponseWriter, identity Identity, err error) int
 		}
 	}
 	if errors.Is(err, ErrAccessDenied) {
+		c.mu.Lock()
+		need := c.needLocked(identity.principal(), logpolicy.Pair())
+		c.unlock()
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
 			Code: errcode.GrantMissing, Message: "Reading the gateway log needs the gateway:logs grant.",
-			Need: []GrantNeed{{Permission: logpolicy.PermLogs}},
+			Need: []GrantNeed{need},
 		})
 	}
 	return writeOperationError(w, err)
