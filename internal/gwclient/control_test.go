@@ -1364,3 +1364,25 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
 	}
 }
+
+func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
+	s := &GatewaySession{
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("attempted to poll without a pending ID")
+			return nil, nil
+		})},
+		Endpoint: EndpointConfig{Origin: tlsutil.CanonicalOrigin{Canonical: "https://127.0.0.1:8443"}},
+	}
+	_, err := s.WaitPendingStatus(t.Context(), "", strings.Repeat("a", 64), 1)
+	var protocolErr *ProtocolError
+	if !errors.As(err, &protocolErr) {
+		t.Fatalf("wait error = %v, want a protocol error", err)
+	}
+}
+
+func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
+	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
+	if got := err.Error(); got != "gateway error (HTTP 422)" {
+		t.Fatalf("unknown diff error = %q, want generic HTTP error", got)
+	}
+}

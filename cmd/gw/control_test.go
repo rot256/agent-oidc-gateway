@@ -322,12 +322,13 @@ type cliRealGateway struct {
 	waitGone    atomic.Bool
 	onFirstWait func(reqID string)
 
-	lastRequestBody []byte
-	overrideDocs    string
-	overrideCapsRaw []byte
-	renewalOffline  atomic.Bool
-	offlineRenewals atomic.Int32
-	locked          atomic.Bool
+	lastRequestBody        []byte
+	overrideDocs           string
+	overrideCapsRaw        []byte
+	overrideRequestListRaw []byte
+	renewalOffline         atomic.Bool
+	offlineRenewals        atomic.Int32
+	locked                 atomic.Bool
 }
 
 func cliTestEd25519PEM(t *testing.T) string {
@@ -567,6 +568,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			cg.mu.Lock()
 			docsOverride := cg.overrideDocs
 			capsOverride := bytes.Clone(cg.overrideCapsRaw)
+			requestListOverride := bytes.Clone(cg.overrideRequestListRaw)
 			cg.mu.Unlock()
 
 			if docsOverride != "" && strings.HasPrefix(r.URL.Path, gwclient.RouteDocsPrefix) && r.Method == http.MethodGet {
@@ -579,6 +581,12 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(capsOverride)
+				return
+			}
+
+			if len(requestListOverride) > 0 && r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(requestListOverride)
 				return
 			}
 
@@ -2485,6 +2493,22 @@ func TestCLIWaitReportsGone(t *testing.T) {
 	cg.waitGone.Store(true)
 	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "wait")
 	if code != 13 || out != "" || !strings.Contains(errOut, "this pending request is no longer available") || cg.waitPolls.Load() != 1 {
+		t.Fatalf("gw wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
+	}
+}
+
+func TestCLIWaitRequiresPendingID(t *testing.T) {
+	cg := startCLIRealGateway(t, time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC), 30*24*time.Hour)
+	workDir := t.TempDir()
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "missingpending"); code != exitOK {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+	cg.mu.Lock()
+	cg.overrideRequestListRaw = []byte(`{"requests":[{"request_id":"aaaaaaaa","status":"pending"}]}`)
+	cg.mu.Unlock()
+
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "wait")
+	if code != exitError || out != "" || !strings.Contains(errOut, "invalid gateway response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
 		t.Fatalf("gw wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
 	}
 }

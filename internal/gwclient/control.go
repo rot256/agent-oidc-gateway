@@ -429,6 +429,9 @@ func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id, gener
 	if err := s.requireInitialized(); err != nil {
 		return RequestView{}, err
 	}
+	if baseRoute == RoutePendingRequests && id == "" {
+		return RequestView{}, &ProtocolError{Problem: "pending request is missing pending_id"}
+	}
 	if !requestid.Valid(id) {
 		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "request_not_found"}
 	}
