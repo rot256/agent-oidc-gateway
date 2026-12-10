@@ -300,7 +300,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		if err := checkAWSGrant(); err != nil {
 			if hasRawGrantRef(rawRefs) {
-				return nil, safeWrap(FormatClientError(err)+". Check remaining redemptions with \"gw status\"", err)
+				return nil, withNote(err, ". Check remaining redemptions with \"gw status\"")
 			}
 			return nil, err
 		}

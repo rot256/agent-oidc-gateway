@@ -105,6 +105,20 @@ func safeWrap(msg string, cause error) error {
 	return &safeClientError{msg: msg, cause: cause}
 }
 
+// notedError is err followed by a fixed note gw adds, such as what to check
+// next. It displays as err's own diagnostic followed by the note, so the
+// note never hides err's hint and err is never sanitized twice.
+type notedError struct {
+	err  error
+	note string // gw-authored, terminal-safe
+}
+
+func (e *notedError) Error() string { return e.err.Error() + e.note }
+func (e *notedError) Unwrap() error { return e.err }
+
+// withNote returns err followed by note when displayed.
+func withNote(err error, note string) error { return &notedError{err: err, note: note} }
+
 func safeSentinel(sentinel error, suffix string) error {
 	return &safeClientError{msg: sentinel.Error() + suffix, cause: sentinel}
 }
@@ -119,6 +133,10 @@ func FormatClientError(err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "interrupted"
+	}
+	var noted *notedError
+	if errors.As(err, &noted) {
+		return FormatClientError(noted.err) + noted.note
 	}
 	var missingErr *MissingGrantError
 	if errors.As(err, &missingErr) {
