@@ -258,3 +258,49 @@ func (r ProjectRule) MatchesProject(rulePerm, ruleTarget string, pair grantval.P
 func matchGlobNoHetznerSep(pattern, s string) bool {
 	return grantval.MatchGlobWithDeny(pattern, s, "[]/=")
 }
+
+// GrantsOn returns the grants, as permission=target, that the rule with
+// permission rulePerm (a Hetzner permission or a wildcard), rule target
+// ruleTarget and patterns r allows on project: the rule's target with its
+// project pattern replaced by project. Zone, record and label patterns
+// stay as written; an hcloud:dns rule naming no zone gives <project>/<zone>.
+// It returns nil when the rule does not cover project.
+func (r ProjectRule) GrantsOn(rulePerm, ruleTarget, project string) []string {
+	if ruleTarget != "" && ruleTarget != "*" && !matchGlobNoHetznerSep(r.ProjectPattern, project) {
+		return nil
+	}
+	var perms []string
+	switch rulePerm {
+	case "hcloud:*":
+		perms = []string{PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS}
+	case "hetzner:storage:*":
+		perms = []string{PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous}
+	default:
+		perms = []string{rulePerm}
+	}
+	var out []string
+	for _, perm := range perms {
+		switch {
+		case perm == PermHCloudDNS:
+			if r.HasLabel {
+				continue
+			}
+			target := project + "/<zone>"
+			if r.HasZone {
+				target = project + "/" + r.ZonePattern
+			}
+			if r.HasRecord {
+				target += "/" + r.RecordPattern
+			}
+			out = append(out, perm+"="+target)
+		case r.HasLabel:
+			if perm == PermHCloudRead || perm == PermHetznerStorageRead {
+				continue
+			}
+			out = append(out, perm+"="+project+"["+r.LabelKeyPattern+"="+r.LabelValPattern+"]")
+		default:
+			out = append(out, perm+"="+project)
+		}
+	}
+	return out
+}

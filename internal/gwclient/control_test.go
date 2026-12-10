@@ -717,6 +717,13 @@ func testEd25519KeyPEM(t *testing.T) string {
 
 func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer {
 	t.Helper()
+	return startRealAPITestServerWith(t, baseNow, nil)
+}
+
+// startRealAPITestServerWith is startRealAPITestServer with policy changed
+// by configure (when not nil) before the gateway starts.
+func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(*config.Config)) *realAPITestServer {
+	t.Helper()
 
 	dir := t.TempDir()
 	nsDir := filepath.Join(dir, "namestore")
@@ -872,6 +879,9 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 		},
 	}
 
+	if configure != nil {
+		configure(cfg)
+	}
 	mgr, err := credservice.NewUnlocked(
 		cfg,
 		auditlog.New(io.Discard, 50),

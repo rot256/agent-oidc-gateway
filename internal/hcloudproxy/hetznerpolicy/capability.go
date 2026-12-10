@@ -28,10 +28,24 @@ type HetznerProjectCapability struct {
 	Description    string   `json:"description,omitempty"`
 	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
 	ScopeLabelKeys []string `json:"scope_label_keys,omitempty"`
-	// Refused is set when gateway policy refuses the agent a request for
-	// both read permissions on the project (hcloud:read and
-	// hetzner:storage:read).
-	Refused bool `json:"refused,omitempty"`
+	// RefusedPermissions lists, in ProjectPermissions order, the
+	// permissions policy refuses the agent on the whole project (target
+	// <project>).
+	RefusedPermissions []string `json:"refused_permissions,omitempty"`
+	// AllowedGrants lists, sorted, the narrower grants policy allows on
+	// the project as permission=target: label-restricted targets and DNS
+	// zones or records. A target may hold the rule's patterns ('*') or
+	// <zone> where the rule allows any zone.
+	AllowedGrants []string `json:"allowed_grants,omitempty"`
+}
+
+// ProjectPermissions returns the Hetzner permissions whose target can be a
+// whole project, in listing order; hcloud:dns always names a zone.
+func ProjectPermissions() []string {
+	return []string{
+		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous,
+		PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous,
+	}
 }
 
 // Capabilities describes the configured projects for the capabilities

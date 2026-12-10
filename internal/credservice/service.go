@@ -1394,12 +1394,13 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	p := identity.principal()
 	hetznerProjects := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
 	for i, hp := range hetznerProjects {
-		hetznerProjects[i].Refused = c.refusedLocked(p, hetznerpolicy.PermHCloudRead, hp.Name) &&
-			c.refusedLocked(p, hetznerpolicy.PermHetznerStorageRead, hp.Name)
+		hetznerProjects[i].RefusedPermissions, hetznerProjects[i].AllowedGrants = c.hetznerMarksLocked(p, hp.Name)
 	}
 	awsTemplates := c.cfg.AWS.DescribeTemplates()
 	for i, t := range awsTemplates {
-		awsTemplates[i].Refused = c.refusedLocked(p, aws.Permission, t.Name)
+		if awsTemplates[i].Refused = c.refusedLocked(p, aws.Permission, t.Name); awsTemplates[i].Refused {
+			awsTemplates[i].AllowedTargets = c.awsAllowedTargetsLocked(p, t.Name)
+		}
 	}
 
 	res := &CapabilitiesResult{

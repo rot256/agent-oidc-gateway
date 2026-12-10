@@ -366,6 +366,10 @@ type TemplateDescription struct {
 	// Refused is set when gateway policy refuses the agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
+	// AllowedTargets lists, sorted, the resource-restricted targets
+	// (<template>@<arn>) policy allows the agent when it refuses the
+	// template without a restriction.
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
 }
 
 func (c Config) DescribeTemplates() []TemplateDescription {

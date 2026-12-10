@@ -740,6 +740,21 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 	})
 }
 
+// PolicyRules returns the credential rules of every access path, the
+// approval-free entries and the entries with approvers, in no particular
+// order. A rule on several paths appears once per path.
+func (c *Config) PolicyRules() []CredentialRule {
+	var out []CredentialRule
+	for group, entry := range c.Access {
+		if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke ||
+			!entry.None && len(entry.Principals) == 0 {
+			continue
+		}
+		out = append(out, c.rulesForGroup(group)...)
+	}
+	return out
+}
+
 // RawRedemptionCaps returns, descending and without duplicates, the
 // max_redemptions configured on the access entries whose rules cover the
 // raw pair in terms, the approval-free entries when approvalFree is set and

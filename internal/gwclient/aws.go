@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 )
@@ -35,24 +36,34 @@ var (
 
 // awsNoGrant says what to do without any AWS grant and no target selected,
 // given the configured templates from the capabilities listing: the
-// templates policy allows the agent, to ask the human when it allows none,
-// or that the gateway has no AWS templates.
+// templates policy allows the agent, the resource-restricted targets it
+// allows on templates it refuses without a restriction, to ask the human
+// when it allows neither, or that the gateway has no AWS templates.
 func awsNoGrant(templates []AWSTemplateCapability) error {
-	var allowed []string
+	var allowed, restricted []string
 	for _, t := range templates {
 		if !t.Refused {
 			allowed = append(allowed, t.Name)
+			continue
+		}
+		for _, target := range t.AllowedTargets {
+			restricted = append(restricted, EscapeDisplayName(aws.Permission+"="+target)+" ("+
+				grantval.FormatRequestHint([]grantval.HintPair{{Permission: aws.Permission, Target: target}})+")")
 		}
 	}
 	switch {
 	case len(templates) == 0:
 		return safeSentinel(ErrAWSGrant, "; the gateway has no AWS templates configured")
-	case len(allowed) == 0:
+	case len(allowed) == 0 && len(restricted) == 0:
 		return safeSentinel(ErrAWSGrant, "; gateway policy does not allow an AWS grant: ask the human")
-	default:
-		return safeSentinel(ErrAWSGrant, "; add aws:assume for one of the templates "+EscapeDisplayName(strings.Join(allowed, ", "))+
-			" (gw caps shows their terms)")
+	case len(allowed) == 0:
+		return safeSentinel(ErrAWSGrant, "; gateway policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
 	}
+	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (gw caps shows their terms)"
+	if len(restricted) > 0 {
+		msg += ", or with a resource restriction: " + strings.Join(restricted, ", ")
+	}
+	return safeSentinel(ErrAWSGrant, msg)
 }
 
 // AWSSelection identifies one exact grant selector, including its source IP.
@@ -130,12 +141,16 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 		if requested.Target == "" {
 			return AWSSelection{}, awsNoGrant(templates)
 		}
-		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{{
-			Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP,
-			Refused: slices.ContainsFunc(templates, func(t AWSTemplateCapability) bool {
-				return t.Refused && t.Name == requested.Target
-			}),
-		}})
+		need := GrantNeed{Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP}
+		if i := slices.IndexFunc(templates, func(t AWSTemplateCapability) bool {
+			return t.Refused && t.Name == requested.Target
+		}); i >= 0 {
+			need.Refused = true
+			if alts := templates[i].AllowedTargets; len(alts) > 0 {
+				need.Alternative = &GrantNeed{Permission: aws.Permission, Target: alts[0], SourceIP: requested.SourceIP}
+			}
+		}
+		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{need})
 	case 1:
 	default:
 		options := make([]string, 0, len(matches))

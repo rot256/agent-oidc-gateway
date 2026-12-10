@@ -47,16 +47,32 @@ func validateHCloudProject(project string) error {
 	return nil
 }
 
+// hcloudReads are the permissions a missing Hetzner grant names: the
+// read-only grant of each API gw hcloud reaches (Cloud and Storage Box).
+var hcloudReads = []string{hetznerpolicy.PermHCloudRead, hetznerpolicy.PermHetznerStorageRead}
+
+func (p HetznerProjectCapability) refuses(permission string) bool {
+	return slices.Contains(p.RefusedPermissions, permission)
+}
+
+// allowsAny reports whether policy allows the agent some grant on the
+// project: a permission on the whole project or a narrower grant.
+func (p HetznerProjectCapability) allowsAny() bool {
+	return len(p.AllowedGrants) > 0 ||
+		slices.ContainsFunc(hetznerpolicy.ProjectPermissions(), func(perm string) bool { return !p.refuses(perm) })
+}
+
 // hcloudGrantMissing says what to do without a Hetzner grant on project
 // (empty when none was selected), given the configured projects from the
-// capabilities listing: the gw add commands for a project policy allows,
-// to ask the human for one it refuses, and the projects to choose from
-// when none was selected.
+// capabilities listing: the gw add commands for the read permissions
+// policy allows, what it allows instead when it refuses both, to ask the
+// human when it allows nothing on the project, and the projects to choose
+// from when none was selected.
 func hcloudGrantMissing(project string, projects []HetznerProjectCapability) error {
 	if project == "" {
 		var allowed []string
 		for _, p := range projects {
-			if !p.Refused {
+			if p.allowsAny() {
 				allowed = append(allowed, p.Name)
 			}
 		}
@@ -66,15 +82,61 @@ func hcloudGrantMissing(project string, projects []HetznerProjectCapability) err
 		case len(allowed) == 0:
 			return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant: ask the human")
 		case len(allowed) > 1:
-			return safeSentinel(ErrHCloudGrant, "; add hcloud:read or hetzner:storage:read on one of the projects "+
-				EscapeDisplayName(strings.Join(allowed, ", ")))
+			return safeSentinel(ErrHCloudGrant, "; set GW_HCLOUD_PROJECT to one of the projects "+
+				EscapeDisplayName(strings.Join(allowed, ", "))+" to see the grant to add")
 		}
 		project = allowed[0]
-	} else if slices.ContainsFunc(projects, func(p HetznerProjectCapability) bool { return p.Refused && p.Name == project }) {
-		return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
 	}
-	return safeSentinel(ErrHCloudGrant, "; "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHCloudRead, Target: project}})+
-		" or "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHetznerStorageRead, Target: project}}))
+	if i := slices.IndexFunc(projects, func(p HetznerProjectCapability) bool { return p.Name == project }); i >= 0 {
+		return safeSentinel(ErrHCloudGrant, "; "+hcloudProjectAdvice(projects[i]))
+	}
+	return safeSentinel(ErrHCloudGrant, "; "+hcloudAddHint(hetznerpolicy.PermHCloudRead, project)+
+		" or "+hcloudAddHint(hetznerpolicy.PermHetznerStorageRead, project))
+}
+
+// hcloudProjectAdvice says what to do without a grant on the project p:
+// the gw add command for each read permission policy allows, naming a
+// refused one; when it refuses both, the grants it allows on the project
+// (with their gw add commands where the target is exact); to ask the human
+// when it allows none.
+func hcloudProjectAdvice(p HetznerProjectCapability) string {
+	name := EscapeDisplayName(p.Name)
+	var add, refused []string
+	for _, perm := range hcloudReads {
+		if p.refuses(perm) {
+			refused = append(refused, perm)
+		} else {
+			add = append(add, hcloudAddHint(perm, p.Name))
+		}
+	}
+	if len(add) > 0 {
+		msg := strings.Join(add, " or ")
+		if len(refused) > 0 {
+			msg += " (gateway policy refuses " + strings.Join(refused, ", ") + " on " + name + ")"
+		}
+		return msg
+	}
+	var allowed []string
+	for _, perm := range hetznerpolicy.ProjectPermissions() {
+		if !p.refuses(perm) {
+			allowed = append(allowed, EscapeDisplayName(perm+"="+p.Name)+" ("+hcloudAddHint(perm, p.Name)+")")
+		}
+	}
+	for _, grant := range p.AllowedGrants {
+		entry := EscapeDisplayName(grant)
+		if perm, target, _ := strings.Cut(grant, "="); !strings.ContainsAny(target, "*<") {
+			entry += " (" + hcloudAddHint(perm, target) + ")"
+		}
+		allowed = append(allowed, entry)
+	}
+	if len(allowed) == 0 {
+		return "gateway policy does not allow a Hetzner grant on " + name + ": ask the human"
+	}
+	return "gateway policy refuses " + strings.Join(hcloudReads, " and ") + " on " + name + "; it allows " + strings.Join(allowed, ", ")
+}
+
+func hcloudAddHint(permission, target string) string {
+	return grantval.FormatRequestHint([]grantval.HintPair{{Permission: permission, Target: target}})
 }
 
 func matchHCloudProject(project string, grants []RequestPairResult, projects []HetznerProjectCapability, now time.Time) (string, error) {

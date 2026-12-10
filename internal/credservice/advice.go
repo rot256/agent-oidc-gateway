@@ -5,10 +5,12 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -121,6 +123,53 @@ func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bo
 func (c *memoryCore) refusedLocked(p agentpki.SealedPrincipal, permission, target string) bool {
 	pair, err := grants.ParsePair(permission, target, nil)
 	return err == nil && c.adviseLocked(p, pair).Refused
+}
+
+// hetznerMarksLocked returns what policy allows the principal on the
+// Hetzner project: the permissions it refuses on the whole project, in
+// hetznerpolicy.ProjectPermissions order, and the narrower grants a rule on
+// any access path allows (label-restricted targets for a permission
+// refused on the whole project, and DNS zones or records). Callers hold
+// c.mu.
+func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project string) (refused, allowed []string) {
+	for _, perm := range hetznerpolicy.ProjectPermissions() {
+		if c.refusedLocked(p, perm, project) {
+			refused = append(refused, perm)
+		}
+	}
+	for _, rule := range c.cfg.PolicyRules() {
+		if !hetznerpolicy.IsRulePermission(rule.Permission) {
+			continue
+		}
+		for _, grant := range rule.ProjectRule.GrantsOn(rule.Permission, rule.Target, project) {
+			perm, target, _ := strings.Cut(grant, "=")
+			if target == project || perm != hetznerpolicy.PermHCloudDNS && !slices.Contains(refused, perm) {
+				continue
+			}
+			allowed = append(allowed, grant)
+		}
+	}
+	slices.Sort(allowed)
+	return refused, slices.Compact(allowed)
+}
+
+// awsAllowedTargetsLocked returns, sorted, the resource-restricted targets
+// of template that a rule on any access path names and policy allows the
+// principal. Callers hold c.mu.
+func (c *memoryCore) awsAllowedTargetsLocked(p agentpki.SealedPrincipal, template string) []string {
+	var out []string
+	for _, rule := range c.cfg.PolicyRules() {
+		if !aws.IsPermission(rule.Permission) {
+			continue
+		}
+		t, err := aws.ParseTarget(rule.Target)
+		if err != nil || t.Template != template || t.Resource == "" || c.refusedLocked(p, aws.Permission, t.String()) {
+			continue
+		}
+		out = append(out, t.String())
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // needLocked returns the wire form of a pair the principal lacks, with

@@ -221,6 +221,10 @@ type AWSTemplateCapability struct {
 	// Refused is set when gateway policy refuses this agent a request for
 	// the template without a resource restriction.
 	Refused bool `json:"refused,omitempty"`
+	// AllowedTargets lists the resource-restricted targets
+	// (<template>@<arn>) policy allows when it refuses the template
+	// without a restriction.
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
 }
 
 // SecretCapability describes how a configured secret can be used.
@@ -238,9 +242,13 @@ type HetznerProjectCapability struct {
 	Description    string   `json:"description,omitempty"`
 	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
 	ScopeLabelKeys []string `json:"scope_label_keys,omitempty"`
-	// Refused is set when gateway policy refuses this agent a request for
-	// both read permissions on the project.
-	Refused bool `json:"refused,omitempty"`
+	// RefusedPermissions lists the permissions policy refuses this agent
+	// on the whole project (target <project>).
+	RefusedPermissions []string `json:"refused_permissions,omitempty"`
+	// AllowedGrants lists the narrower grants policy allows on the project
+	// as permission=target (label-restricted targets, DNS zones or
+	// records); a target may hold patterns ('*') or <zone>.
+	AllowedGrants []string `json:"allowed_grants,omitempty"`
 }
 
 // CommitIdentityCapability describes the author/committer identity used for gateway commit signing.
@@ -866,6 +874,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 				SourceIPFromAgent: t.SourceIPFromAgent,
 				AllowedRegions:    sanitizeStringSlice(t.AllowedRegions),
 				Refused:           t.Refused,
+				AllowedTargets:    sanitizeStringSlice(t.AllowedTargets),
 			}
 		}
 		caps.AWSTemplates = tmpls
@@ -887,11 +896,12 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 		hps := make([]HetznerProjectCapability, len(caps.HetznerProjects))
 		for i, hp := range caps.HetznerProjects {
 			hps[i] = HetznerProjectCapability{
-				Name:           SanitizeDisplayText(hp.Name),
-				Description:    SanitizeDisplayText(hp.Description),
-				AgentLabelKeys: sanitizeStringSlice(hp.AgentLabelKeys),
-				ScopeLabelKeys: sanitizeStringSlice(hp.ScopeLabelKeys),
-				Refused:        hp.Refused,
+				Name:               SanitizeDisplayText(hp.Name),
+				Description:        SanitizeDisplayText(hp.Description),
+				AgentLabelKeys:     sanitizeStringSlice(hp.AgentLabelKeys),
+				ScopeLabelKeys:     sanitizeStringSlice(hp.ScopeLabelKeys),
+				RefusedPermissions: sanitizeStringSlice(hp.RefusedPermissions),
+				AllowedGrants:      sanitizeStringSlice(hp.AllowedGrants),
 			}
 		}
 		caps.HetznerProjects = hps

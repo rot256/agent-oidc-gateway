@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -140,9 +141,13 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 		Name    string `json:"name"`
 		Refused bool   `json:"refused"`
 	}
+	type project struct {
+		Name    string   `json:"name"`
+		Refused []string `json:"refused_permissions"`
+	}
 	var caps struct {
-		AWSTemplates    []entry `json:"aws_templates"`
-		HetznerProjects []entry `json:"hetzner_projects"`
+		AWSTemplates    []entry   `json:"aws_templates"`
+		HetznerProjects []project `json:"hetzner_projects"`
 	}
 	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &caps) != nil {
 		t.Fatalf("capabilities = %d %s", r.Code, r.Body)
@@ -151,12 +156,23 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 	for _, tmpl := range caps.AWSTemplates {
 		refused["aws/"+tmpl.Name] = tmpl.Refused
 	}
-	for _, hp := range caps.HetznerProjects {
-		refused["hetzner/"+hp.Name] = hp.Refused
-	}
-	want := map[string]bool{"aws/ruled": false, "aws/unruled": true, "hetzner/cloud": false, "hetzner/storage": false, "hetzner/unruled": true}
+	want := map[string]bool{"aws/ruled": false, "aws/unruled": true}
 	if !maps.Equal(refused, want) {
 		t.Fatalf("refused = %v, want %v", refused, want)
+	}
+	all := hetznerpolicy.ProjectPermissions()
+	without := func(perm string) []string {
+		return slices.DeleteFunc(slices.Clone(all), func(p string) bool { return p == perm })
+	}
+	projects := map[string][]string{}
+	for _, hp := range caps.HetznerProjects {
+		projects[hp.Name] = hp.Refused
+	}
+	wantProjects := map[string][]string{
+		"cloud": without(hetznerpolicy.PermHCloudRead), "storage": without(hetznerpolicy.PermHetznerStorageRead), "unruled": all,
+	}
+	if !maps.EqualFunc(projects, wantProjects, slices.Equal) {
+		t.Fatalf("refused_permissions = %v, want %v", projects, wantProjects)
 	}
 }
 
