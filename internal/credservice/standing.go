@@ -71,6 +71,14 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 		c.queueInfoLocked("standing_access_evicted", "session", s.id, "grant", victim.id, "client", s.client)
 		c.revokeGrantLocked(victim)
 	}
+	if !s.countedSlot {
+		// As for a grant from gw add, standing access promotes a zero-grant
+		// SSH-only slot into max_sessions, within the client's budget.
+		if err := c.checkSlotCapacityLocked(s.client, slotForGrant, now); err != nil {
+			return nil, err
+		}
+		s.countedSlot = true
+	}
 	gid, err := generateRandomID("gr_")
 	if err != nil {
 		return nil, err

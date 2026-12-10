@@ -72,3 +72,42 @@ func TestStandingAccessNeedsCurrentIdentity(t *testing.T) {
 		}
 	}
 }
+
+// Standing access over an SSH certificate's slot counts that slot toward
+// max_sessions, as a grant from gw add does: with the client's budget used
+// by another identity, the standing use is refused.
+func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
+	cfg := standingConfig(t)
+	mgr, _ := newStandingManager(t, cfg)
+	next := *mgr.Config()
+	next.Clients = maps.Clone(next.Clients)
+	client := next.Clients[enrolled.Client]
+	client.MaxSessions = 1
+	next.Clients[enrolled.Client] = client
+	if err := mgr.applyConfig(mgr.core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := newTestIdentity(t, mgr)
+	if _, err := mgr.Authorize(t.Context(), first, concPair(t, "github:issues:read", standingRepo)); err != nil {
+		t.Fatal(err)
+	}
+	second := newTestIdentity(t, mgr)
+	session := standingSSHSession(t, mgr, second)
+	if _, err := mgr.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "sign:commit"}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("standing use beyond max_sessions over an SSH-only slot: %v", err)
+	}
+
+	// Within the budget, the slot is promoted and stays counted.
+	if err := mgr.ReleaseAccess(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "sign:commit"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.core.mu.Lock()
+	counted := mgr.core.active[second.ID()].countedSlot
+	mgr.core.unlock()
+	if !counted {
+		t.Fatal("standing access left the slot outside max_sessions")
+	}
+}
