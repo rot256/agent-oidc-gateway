@@ -471,6 +471,7 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 		dest              string
 		target            string
 		headers           map[string]string
+		body              string
 		proto2            bool
 		resolver          IPResolver
 		mutate            func(*credservice.TokenAuthResult)
@@ -512,6 +513,16 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 				"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
 			},
 			wantReason: "upgrade_requires_http1", wantStatus: http.StatusHTTPVersionNotSupported, wantBody: "upgrade requires HTTP/1.1\n",
+		},
+		{
+			name:   "upgrade_with_body",
+			mutate: func(r *credservice.TokenAuthResult) { r.Upgrade = true },
+			headers: map[string]string{
+				"Connection": "Upgrade", "Upgrade": "websocket",
+				"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+			},
+			body:       "upload",
+			wantReason: "upgrade_with_body", wantStatus: http.StatusBadRequest, wantBody: "upgrade request must not have a body\n",
 		},
 		{
 			name: "recheck_invalid_token", recheckErr: credservice.ErrInvalidToken,
@@ -646,7 +657,11 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 				}))
 			}
 
-			req := httptest.NewRequest(http.MethodGet, target, nil)
+			var reqBody io.Reader
+			if tc.body != "" {
+				reqBody = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(http.MethodGet, target, reqBody)
 			req.Method = method
 			if tc.proto2 {
 				req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0

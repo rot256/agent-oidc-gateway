@@ -395,6 +395,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("upgrade_requires_http1", http.StatusHTTPVersionNotSupported, "upgrade requires HTTP/1.1")
 			return
 		}
+		// A WebSocket handshake has no body (RFC 6455 section 4.1). Refusing
+		// one here means a 101 never hands the connection to the bridge while
+		// the upload reader still reads it.
+		if hasBody {
+			deny("upgrade_with_body", http.StatusBadRequest, "upgrade request must not have a body")
+			return
+		}
 	}
 
 	if upload != nil {
