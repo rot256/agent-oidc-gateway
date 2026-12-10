@@ -44,6 +44,9 @@ type TokenAuthorizer interface {
 	// AuthorizeToken inspects authority without recording activity. A non-nil
 	// selection pins rechecks to the same backing.
 	AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error)
+	// CloudflareOrigin returns the origin of the configured Cloudflare API,
+	// or "" when Cloudflare is not configured.
+	CloudflareOrigin() string
 }
 
 // Option customizes a Handler (primarily for tests).
@@ -150,6 +153,23 @@ func writeStoreFencedError(w http.ResponseWriter) {
 
 func writeShuttingDownError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down."))
+}
+
+// cloudflareNoGrantBody is a Cloudflare API error (the envelope cf and other
+// Cloudflare clients print) for a request on the Cloudflare route without a
+// live gateway bearer: gw cf's placeholder token when no grant is
+// selectable, or an unknown or expired bearer. Its message says how to get
+// a grant.
+const cloudflareNoGrantBody = `{"success":false,"errors":[{"code":10000,"message":` +
+	`"No Cloudflare grant for this request. Run \"gw caps\" to see the Cloudflare scopes, ` +
+	`then \"gw add cloudflare:<scope>=<zone>\" or \"gw add cloudflare:<scope>=account\". ` +
+	`With several Cloudflare grants, choose one with GW_CLOUDFLARE_GRANT=<scope>@<zone>."}],` +
+	`"messages":[],"result":null}` + "\n"
+
+func writeCloudflareNoGrant(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = io.WriteString(w, cloudflareNoGrantBody)
 }
 
 func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
@@ -265,12 +285,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
+	cloudflareRoute := destOrigin == h.auth.CloudflareOrigin()
 	rawToken, err := bearer.ExtractForwardHeader(r, h.auth.InjectionHeaders())
 	if err != nil {
 		prepareEarlyError()
 		reason := "token_misplaced"
 		status := http.StatusForbidden
 		switch {
+		case errors.Is(err, bearer.ErrMissingToken) && cloudflareRoute:
+			h.logWarn("", "token_proxy_denied", "reason", auditlog.DenialCode("missing_token"), "method", logMethod, "status", http.StatusForbidden)
+			writeCloudflareNoGrant(w)
+			return
 		case errors.Is(err, bearer.ErrMissingToken):
 			reason = "missing_token"
 			status = http.StatusUnauthorized
@@ -303,6 +328,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "destination mismatch", http.StatusForbidden)
+		case errors.Is(err, credservice.ErrInvalidToken) && cloudflareRoute:
+			h.logWarn("", "token_proxy_denied",
+				"reason", auditlog.DenialCode("invalid_token"),
+				"method", logMethod,
+				"status", http.StatusForbidden,
+			)
+			writeCloudflareNoGrant(w)
 		case errors.Is(err, credservice.ErrInvalidToken):
 			h.logUnauthenticatedDenial(
 				"reason", auditlog.DenialCode("invalid_token"),

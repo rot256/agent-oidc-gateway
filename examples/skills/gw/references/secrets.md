@@ -99,6 +99,7 @@ destination's own response.
 | 400 | `only WebSocket upgrades are supported`, `upgrade request must not have a body` | Only plain WebSocket upgrades are relayed. |
 | 401 | `TLS peer required` | Connect over TLS with `<NAME>_GW_CA_FILE` or `GW_CA_FILE`. |
 | 401 | `invalid token` | The bearer expired or its grant ended. Start the program again with `gw run`. |
+| 403 | Cloudflare API error `[10000] No Cloudflare grant for this request ...` | On the Cloudflare API route, instead of `invalid token` or a missing bearer: no live Cloudflare bearer. Follow the message (`gw caps`, `gw add cloudflare:...`). |
 | 401, 403 | `token placement rejected` | Send the bearer once, in the secret's configured header, and nowhere else. |
 | 403 | `destination mismatch` | The bearer is for another destination. Use the URL from the same reference. |
 | 403 | `access denied` | No live grant, or it ended mid-request. `gw add` the `token:use` (or `cloudflare:`) pair. |

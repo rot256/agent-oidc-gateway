@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -88,6 +89,8 @@ type staticAuth struct {
 	locked  bool
 	headers []bearer.HeaderTemplate
 	tokens  map[string]*credservice.TokenAuthResult
+	// cfOrigin is the configured Cloudflare API origin, if any.
+	cfOrigin string
 }
 
 func (a *staticAuth) IsLocked() bool {
@@ -95,6 +98,8 @@ func (a *staticAuth) IsLocked() bool {
 	defer a.mu.Unlock()
 	return a.locked
 }
+
+func (a *staticAuth) CloudflareOrigin() string { return a.cfOrigin }
 
 func (a *staticAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	a.mu.Lock()
@@ -428,6 +433,8 @@ type callbackAuth struct {
 }
 
 func (a callbackAuth) IsLocked() bool { return false }
+
+func (callbackAuth) CloudflareOrigin() string { return "" }
 
 func (a callbackAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
@@ -942,6 +949,62 @@ func TestForwardDenialsOmitUnconfirmedDestination(t *testing.T) {
 	}
 }
 
+// TestCloudflareRouteAnswersWithoutGrant checks that a request on the
+// Cloudflare route without a live bearer (gw cf's placeholder token, or an
+// unknown or expired bearer) gets a Cloudflare API error saying how to get a
+// grant, which cf prints, while other routes keep their plain refusals.
+func TestCloudflareRouteAnswersWithoutGrant(t *testing.T) {
+	auth := &staticAuth{cfOrigin: "https://api.cloudflare.example"}
+	for _, tc := range []struct {
+		name, host, token, reason string
+		cloudflare                bool
+	}{
+		{name: "placeholder", host: "api.cloudflare.example", token: "gw-no-cloudflare-grant", reason: "missing_token", cloudflare: true},
+		{name: "no token", host: "api.cloudflare.example", reason: "missing_token", cloudflare: true},
+		{name: "unknown bearer", host: "api.cloudflare.example", token: "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reason: "invalid_token", cloudflare: true},
+		{name: "other route placeholder", host: "api.other.example", token: "gw-no-cloudflare-grant", reason: "missing_token"},
+		{name: "other route unknown bearer", host: "api.other.example", token: "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reason: "invalid_token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := NewHandler(auth, auditlog.New(&out, 10))
+			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+tc.host+"/client/v4/zones", nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			rec := httptest.NewRecorder()
+			enrolled.WithTLSPeer(h).ServeHTTP(rec, req)
+			if !strings.Contains(out.String(), `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("audit = %s", out.String())
+			}
+			if !tc.cloudflare {
+				if rec.Code != http.StatusUnauthorized || rec.Header().Get("Content-Type") == "application/json" {
+					t.Fatalf("status=%d body=%q", rec.Code, rec.Body)
+				}
+				return
+			}
+			var body struct {
+				Success *bool `json:"success"`
+				Errors  []struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"errors"`
+			}
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("status=%d content type=%q", rec.Code, rec.Header().Get("Content-Type"))
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Success == nil || *body.Success || len(body.Errors) != 1 || body.Errors[0].Code != 10000 {
+				t.Fatalf("body %q: %v", rec.Body, err)
+			}
+			for _, want := range []string{`"gw caps"`, `"gw add cloudflare:<scope>=<zone>"`, "GW_CLOUDFLARE_GRANT=<scope>@<zone>"} {
+				if !strings.Contains(body.Errors[0].Message, want) {
+					t.Errorf("message %q lacks %q", body.Errors[0].Message, want)
+				}
+			}
+		})
+	}
+}
+
 func TestResetTransportsPrunesCachedTransports(t *testing.T) {
 	proxy := NewHandler(nil, auditlog.New(io.Discard, 8))
 	defer proxy.CloseIdleConnections()
@@ -986,6 +1049,8 @@ type reloadRaceAuthorizer struct {
 }
 
 func (a *reloadRaceAuthorizer) IsLocked() bool { return false }
+
+func (*reloadRaceAuthorizer) CloudflareOrigin() string { return "" }
 
 func (a *reloadRaceAuthorizer) InjectionHeaders() []bearer.HeaderTemplate {
 	tmpl, err := secretpolicy.ParseHeaderTemplate(a.res.Inject.Header)

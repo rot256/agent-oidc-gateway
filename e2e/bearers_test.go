@@ -703,7 +703,10 @@ func TestIntegrationBearers(t *testing.T) {
 			t.Fatal("deletion retired the credential of a live sibling")
 		}
 		waitForProviderCleanup(t, f.cf)
-		f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusUnauthorized)
+		// An expired bearer on the Cloudflare route gets a Cloudflare API error.
+		if _, body := f.request(t, f.plain, http.MethodGet, zone, sibling.Token, http.StatusForbidden); !strings.Contains(body, `"code":10000`) {
+			t.Fatalf("expired bearer: %q", body)
+		}
 
 		last := f.issue(t, audience, grant)
 		f.request(t, f.plain, http.MethodGet, zone, last.Token, http.StatusOK)

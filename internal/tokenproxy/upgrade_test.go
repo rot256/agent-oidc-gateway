@@ -1123,6 +1123,8 @@ type expiringAuth struct {
 
 func (a *expiringAuth) IsLocked() bool { return false }
 
+func (*expiringAuth) CloudflareOrigin() string { return "" }
+
 func (a *expiringAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
 }

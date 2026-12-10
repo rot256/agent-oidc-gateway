@@ -84,6 +84,8 @@ func (a *revocableAuth) Revoke(tok string) {
 
 func (a *revocableAuth) IsLocked() bool { return false }
 
+func (*revocableAuth) CloudflareOrigin() string { return "" }
+
 func (a *revocableAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -613,6 +615,8 @@ type scriptedAuth struct {
 }
 
 func (a *scriptedAuth) IsLocked() bool { return false }
+
+func (*scriptedAuth) CloudflareOrigin() string { return "" }
 
 func (a *scriptedAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}

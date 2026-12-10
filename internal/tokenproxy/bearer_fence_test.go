@@ -25,6 +25,8 @@ type forwardingAuth func(context.Context, string, string, *credservice.TokenAuth
 
 func (f forwardingAuth) IsLocked() bool { return false }
 
+func (forwardingAuth) CloudflareOrigin() string { return "" }
+
 func (f forwardingAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
 }

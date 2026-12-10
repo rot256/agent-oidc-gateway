@@ -29,6 +29,8 @@ type rotatingAuth struct {
 
 func (a *rotatingAuth) IsLocked() bool { return false }
 
+func (*rotatingAuth) CloudflareOrigin() string { return "" }
+
 func (a *rotatingAuth) InjectionHeaders() []bearer.HeaderTemplate {
 	return []bearer.HeaderTemplate{{Header: "Authorization", Prefix: "Bearer "}}
 }

@@ -83,6 +83,8 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 
 func (a *fixtureAuthority) IsLocked() bool { return a.svc.IsLocked() }
 
+func (*fixtureAuthority) CloudflareOrigin() string { return "" }
+
 func (a *fixtureAuthority) InjectionHeaders() []bearer.HeaderTemplate {
 	return a.svc.InjectionHeaders()
 }

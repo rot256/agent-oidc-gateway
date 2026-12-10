@@ -111,6 +111,21 @@ func (m *Manager) InjectionHeaders() []bearer.HeaderTemplate {
 	return headers
 }
 
+// CloudflareOrigin returns the origin of the configured Cloudflare API, or ""
+// when Cloudflare is not configured.
+func (m *Manager) CloudflareOrigin() string {
+	c, err := m.getCore()
+	if err != nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.unlock()
+	if c.cf == nil {
+		return ""
+	}
+	return c.cf.Origin()
+}
+
 // AuthorizeToken inspects a forwarding bearer without acquiring an upstream
 // credential. The proxy loads Cloudflare credentials only before dispatch.
 func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, selected *TokenAuthResult) (*TokenAuthResult, error) {
