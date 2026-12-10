@@ -339,11 +339,15 @@ func allRows(pages []skillPage) []string {
 
 // isGWToken reports whether a shell token runs gw: gw itself, a path to it
 // (./gw, ~/bin/gw), or gw opening a command substitution, subshell or quoted
-// script ($(gw, (gw, `gw, sh -c 'gw).
+// script ($(gw, (gw, `gw, sh -c 'gw), including after an assignment
+// (ID=$(gw, ID="$(gw, ID=`gw) or a pipe or process substitution (|gw, <(gw).
 func isGWToken(tok string) bool {
-	tok = strings.TrimLeft(tok, "$(`'\"")
-	return tok == "gw" || strings.HasSuffix(tok, "/gw")
+	return gwTokenPattern.MatchString(tok)
 }
+
+// gwTokenPattern matches a token that ends in gw not preceded by a name
+// character, so "gw", "./gw", "ID=$(gw" match and "pgw", "gw.md" do not.
+var gwTokenPattern = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])gw$`)
 
 // gwInvocations splits a code unit into the gw invocations it contains: the
 // tokens after each gw token, up to a shell separator or the next gw token.
@@ -801,6 +805,10 @@ func TestSkillCommandsCatchesDrift(t *testing.T) {
 		{"relative path", "```sh\n./gw frobnicate --now\n```\n", unknownCmd},
 		{"home path", "```sh\n~/bin/gw frobnicate --now\n```\n", unknownCmd},
 		{"command substitution", "```sh\necho \"$(gw frobnicate --now)\"\n```\n", unknownCmd},
+		{"assigned substitution", "```sh\nID=$(gw frobnicate --now)\n```\n", unknownCmd},
+		{"quoted assigned substitution", "```sh\nID=\"$(gw frobnicate --now)\"\n```\n", unknownCmd},
+		{"exported substitution", "```sh\nexport TOKEN=$(gw caps --frobnicate)\n```\n", "unknown flag `gw caps --frobnicate`"},
+		{"assigned backticks", "```sh\nID=`gw frobnicate --now`\n```\n", unknownCmd},
 		{"quoted script", "```sh\nsh -c 'gw frobnicate --now'\n```\n", unknownCmd},
 		{"continuation line", "```sh\ngw add github:read=OWNER/REPO \\\n  --frobnicate\n```\n", unknownFlag},
 		{"continuation past the block", "```sh\ngw frobnicate \\\n```\n", unsupported},
