@@ -58,6 +58,8 @@ done
 export PATH="/usr/local/lib/gw/bin:$PATH"
 ```
 
+`cf` here is Cloudflare's CLI. On machines where `cf` is Cloud Foundry's CLI, leave `cf` out of the loop: the link comes first in `PATH` and would hide Cloud Foundry's `cf`.
+
 `gw` never creates these symlinks at runtime. When launching an underlying tool, `gw` skips any `PATH` entry that resolves to the running `gw` executable and caps wrapper handoff depth (`GW_WRAP_DEPTH`, max 16) so overlapping installations cannot loop. To run a native tool directly with your own credentials, invoke its native path (for example `/usr/bin/git`, `/usr/local/bin/aws`, or `/usr/bin/gh`) or omit `/usr/local/lib/gw/bin` from `PATH`; note that a native `git` started inside an already-wrapped `gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND` settings unless cleared.
 
 #### Sandboxed agents

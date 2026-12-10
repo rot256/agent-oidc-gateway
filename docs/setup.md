@@ -106,6 +106,8 @@ export PATH="/usr/local/lib/gw/bin:$PATH"
 ```
 
 Install only the links you want; `gw <tool> ...` works without any links.
+Leave out the `cf` link on machines where `cf` is Cloud Foundry's CLI: the
+link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 
 - `gw` never creates these links itself.
 - All wrappers, including `git`, find the native tool on `PATH` after skipping
