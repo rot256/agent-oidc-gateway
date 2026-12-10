@@ -57,3 +57,14 @@ func TestEscapeDisplayName(t *testing.T) {
 		})
 	}
 }
+
+func TestEscapeDisplayNameKeepsLiteralEscapesDistinct(t *testing.T) {
+	zwj := EscapeDisplayName("alpha\u200dbeta")
+	literal := EscapeDisplayName(`alpha\u200dbeta`)
+	if zwj == literal {
+		t.Fatalf("ZWJ and literal backslash escape both render as %q", zwj)
+	}
+	if literal != `alpha\\u200dbeta` {
+		t.Fatalf("EscapeDisplayName(literal) = %q, want doubled backslash", literal)
+	}
+}
