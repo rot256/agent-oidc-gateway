@@ -1908,7 +1908,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	// 8. Interrupted gw wait -> exits 1 cleanly when context is canceled during ?wait=.
-	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	code, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending request, got code=%d", code)
 	}

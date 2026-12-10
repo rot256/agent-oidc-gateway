@@ -837,12 +837,6 @@ func (b *gwBridge) serve(c net.Conn) {
 	b.returned.Add(1)
 }
 
-func (b *gwBridge) setHandler(h *Handler) {
-	b.mu.Lock()
-	b.h = h
-	b.mu.Unlock()
-}
-
 func (b *gwBridge) Close() {
 	_ = b.ln.Close()
 	b.cancel()
@@ -1194,24 +1188,6 @@ func waitOrFatal(t testing.TB, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-	}
-}
-
-// waitOrDone waits for target to close, failing immediately with worker output
-// if done closes before target is reached.
-func waitOrDone(t testing.TB, target, done <-chan struct{}, what string, detail func() string) {
-	t.Helper()
-	select {
-	case <-target:
-		return
-	default:
-	}
-	select {
-	case <-target:
-	case <-done:
-		t.Fatalf("operation exited before %s: %s", what, detail())
 	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 	}
