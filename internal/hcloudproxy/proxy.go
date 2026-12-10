@@ -843,9 +843,16 @@ func (h *Handler) streamResponse(
 		}
 	}
 
+	// A fixed-length response is complete on the wire after its final
+	// successful flush. Do not abort the connection if revocation follows
+	// that flush: the client may already be sending its next request.
+	remaining := resp.ContentLength
+	fixedLength := remaining >= 0 && w.Header().Get("Content-Length") != ""
+
 	w.WriteHeader(resp.StatusCode)
 	flush()
-	if method == http.MethodHead || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
+	if method == http.MethodHead || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified ||
+		(fixedLength && remaining == 0) {
 		return
 	}
 
@@ -868,6 +875,12 @@ func (h *Handler) streamResponse(
 				abortResponse()
 			}
 			flush()
+			if fixedLength {
+				remaining -= int64(n)
+				if remaining == 0 {
+					return
+				}
+			}
 		}
 		if readErr != nil {
 			// A clean upstream EOF can race revocation while Read is blocked.

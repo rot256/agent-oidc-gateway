@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -761,4 +762,82 @@ func waitForProviderCleanup(t *testing.T, f *cffake.Fake) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// pauseAfterBodyFlush holds the handler after net/http has sent the complete
+// fixed-length response, so the client can revoke its grant in that interval.
+type pauseAfterBodyFlush struct {
+	http.ResponseWriter
+	bodyWritten bool
+	pause       func()
+}
+
+func (w *pauseAfterBodyFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *pauseAfterBodyFlush) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.bodyWritten = w.bodyWritten || n > 0
+	return n, err
+}
+
+func (w *pauseAfterBodyFlush) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err == nil && w.bodyWritten {
+		w.pause()
+	}
+	return err
+}
+
+func TestHetznerCompletedPostKeepsConnectionAfterRevoke(t *testing.T) {
+	const path = "/hcloud/fixture/v1/certificates"
+	const body = `{"name":"managed","type":"managed","domain_names":["example.com"]}`
+	flushed, resume := make(chan struct{}), make(chan struct{})
+	done := make(chan any, 1)
+	var watched atomic.Bool
+	f := newBearerFixture(t, time.Hour, func(server *http.Server) {
+		base := server.Handler
+		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != path || !watched.CompareAndSwap(false, true) {
+				base.ServeHTTP(w, r)
+				return
+			}
+			defer func() {
+				p := recover()
+				done <- p
+				if p != nil {
+					panic(p)
+				}
+			}()
+			base.ServeHTTP(&pauseAfterBodyFlush{ResponseWriter: w, pause: func() {
+				close(flushed)
+				<-resume
+			}}, r)
+		})
+	})
+	write := f.grant(t, "hcloud:write", "fixture")
+	dns := f.grant(t, "hcloud:dns", "fixture/example.com")
+	b := f.issue(t, "hetzner/fixture", "")
+	unpause := sync.OnceFunc(func() { close(resume) })
+	defer unpause()
+	resp, got := f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusCreated)
+	if got != "{}" || resp.ContentLength != 2 {
+		t.Fatalf("expected complete fixed-length response, got %q with length %d", got, resp.ContentLength)
+	}
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not flush the response payload")
+	}
+	f.revoke(t, dns)
+	unpause()
+	select {
+	case failure := <-done:
+		if failure != nil {
+			t.Fatalf("grant revocation aborted the front connection after the complete POST response: %v", failure)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not finish the POST")
+	}
+	f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusForbidden)
+	f.revoke(t, write)
 }
