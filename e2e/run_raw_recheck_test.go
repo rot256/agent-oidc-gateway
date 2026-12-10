@@ -101,8 +101,7 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 	}
 	got := run([]string{"RAW_PRIMARY=gwref:raw/deploy-key", "GW_AWS_TARGET=fixture"}, "run", "/bin/sh", "-c", "echo launched")
 	if got.code == 0 || got.out != "" ||
-		!strings.Contains(got.err, `run: gw add 'aws:assume=fixture'`) ||
-		!strings.Contains(got.err, `Check remaining redemptions with "gw status"`) {
+		!strings.Contains(got.err, `run: gw add 'aws:assume=fixture'; check remaining redemptions with "gw status"`) {
 		t.Fatalf("AWS grant expired after the redemption: exit %d, stderr %q; want the AWS hint and the redemptions notice", got.code, got.err)
 	}
 }
