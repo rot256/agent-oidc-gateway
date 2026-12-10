@@ -47,7 +47,7 @@ Without a live `sign:commit` grant, `gw git` does not enable gateway commit sign
 gw add sign:commit
 # Pass the new approval_url to the human, then:
 gw wait
-gw git commit --amend --no-edit
+gw git commit --amend --no-edit -S
 ```
 
 ## SSH to a box

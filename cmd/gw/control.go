@@ -770,7 +770,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 			return exitUsage
 		}
 		if !utf8.ValidString(gid) {
-			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.ErrInvalidUTF8.Error())
+			fmt.Fprintf(opts.stderr, "gw rm: %s\n", gwclient.ErrInvalidUTF8.Error())
 			return exitUsage
 		}
 	}
@@ -784,7 +784,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 			return exitUsage
 		}
 		if !utf8.ValidString(pf.strings["source-ip"]) {
-			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.ErrInvalidUTF8.Error())
+			fmt.Fprintf(opts.stderr, "gw rm: %s\n", gwclient.ErrInvalidUTF8.Error())
 			return exitUsage
 		}
 	}
@@ -798,7 +798,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 	default:
 		parsed, err := parsePositionalPairs(pf.positional)
 		if err != nil {
-			fmt.Fprintf(opts.stderr, "gw release: %s\n", gwclient.FormatClientError(err))
+			fmt.Fprintf(opts.stderr, "gw rm: %s\n", gwclient.FormatClientError(err))
 			return exitUsage
 		}
 		sourceIP := pf.strings["source-ip"]

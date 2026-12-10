@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2571,4 +2572,41 @@ func TestCLIWaitRequiresPendingID(t *testing.T) {
 	if code != exitError || out != "" || !strings.Contains(errOut, "invalid gateway response: pending request is missing pending_id") || cg.waitPolls.Load() != 0 {
 		t.Fatalf("gw wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
 	}
+}
+
+func TestRmInvalidUTF8NamesCurrentCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"grant_id", []string{"rm", "--grant", "gr_\xff"}},
+		{"source_ip", []string{"rm", "--source-ip", "192.0.2.1\xff", "aws:assume=deploy"}},
+		{"pair", []string{"rm", "github:contents:write=acme/widgets@work-\xff"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := run(t.Context(), tc.args, "", func(string) string { return "" }, &out, &errOut, time.Now)
+			want := "gw rm: " + gwclient.ErrInvalidUTF8.Error() + "\n"
+			if code != exitUsage || out.Len() != 0 || errOut.String() != want {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want %d, empty stdout, %q", code, out.String(), errOut.String(), exitUsage, want)
+			}
+		})
+	}
+}
+
+func TestAgentSkillResignExampleExplicitlySigns(t *testing.T) {
+	contents, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(contents), "\n") {
+		args := strings.Fields(line)
+		if len(args) >= 3 && args[0] == "gw" && args[1] == "git" && args[2] == "commit" && slices.Contains(args[3:], "--amend") {
+			if !slices.Contains(args[3:], "-S") {
+				t.Fatalf("re-sign example depends on commit.gpgSign: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("agent skill is missing a re-sign example")
 }
