@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -65,6 +67,13 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 // status and any terminating signal are the child's. started is false when
 // no candidate could run, with code the status exec would have reported.
 func superviseAWS(ctx context.Context, paths []string, status int, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code int, started bool) {
+	// SIGQUIT (^\) after aws ended cancels the recheck, as SIGINT and
+	// SIGTERM do, instead of ending gw with a Go trace.
+	if !isInheritedIgnored(syscall.SIGQUIT) {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGQUIT)
+		defer stop()
+	}
 	code, sig, started := superviseChild(paths, status, argv, environ)
 	if !started {
 		return code, false
@@ -77,7 +86,7 @@ func superviseAWS(ctx context.Context, paths []string, status int, argv, environ
 	// failed; AWS refusing credentials bound to an address the agent no
 	// longer has is one of each. Usage errors (2, 252), configuration
 	// errors (253) and interrupts (130) are not. A cancelled gw (SIGINT,
-	// SIGTERM) does not start a lookup.
+	// SIGTERM, SIGQUIT) does not start a lookup.
 	if (code == 1 || code == 254 || code == 255) && ctx.Err() == nil {
 		recheckCtx, cancel := context.WithTimeout(ctx, awsRecheckTimeout)
 		gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)

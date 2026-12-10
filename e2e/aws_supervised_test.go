@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -462,6 +463,45 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 		if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 7 {
 			t.Fatalf("%s: SIGTSTP aws ignores: %v", mode(supervised), ws)
 		}
+	}
+
+	// SIGQUIT (^\) while gw rechecks the address after aws failed cancels
+	// the recheck: gw ends with aws's status, without a Go trace. The
+	// lookup goes through a proxy that never answers.
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	lookups := make(chan net.Conn, 1)
+	go func() {
+		for {
+			conn, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			lookups <- conn
+		}
+	}()
+	var stderr bytes.Buffer
+	cmd = s.command(true, short, "aws", "254")
+	cmd.Env = append(cmd.Env, "HTTPS_PROXY=http://"+proxy.Addr().String())
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case conn := <-lookups:
+		defer conn.Close()
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("gw did not look up the address after aws exited 254")
+	}
+	_ = cmd.Process.Signal(syscall.SIGQUIT)
+	waitDone(t, cmd, "SIGQUIT during the recheck")
+	if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 254 || stderr.Len() != 0 {
+		t.Fatalf("SIGQUIT during the recheck: %v, stderr %q", ws, stderr.String())
 	}
 
 	// nohup: SIGHUP ignored when gw starts stays ignored for aws, and a
