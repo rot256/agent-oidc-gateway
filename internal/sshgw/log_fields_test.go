@@ -37,6 +37,35 @@ func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
 	}
 }
 
+// SSH connections refused for lacking a valid certificate, whether for
+// git, a bastion target or signing, are written to the output stream but
+// kept out of the gateway log window: anyone who can reach the listener
+// can cause them.
+func TestSSHInvalidCertificateStaysOutOfWindow(t *testing.T) {
+	for _, user := range []string{"git", "box+account", "sign"} {
+		t.Run(user, func(t *testing.T) {
+			var out bytes.Buffer
+			log := auditlog.New(&out, 10)
+			s := &Server{log: log, gitHandler: nopGitHandler{}}
+			if _, err := s.authenticateUser(user, nil); err == nil {
+				t.Fatal("expected invalid certificate rejection")
+			}
+			if got := out.String(); !strings.Contains(got, `"msg":"ssh_auth_rejected"`) ||
+				!strings.Contains(got, `"reason":"invalid_certificate"`) || strings.Contains(got, "unauthenticated") {
+				t.Fatalf("SSH certificate refusal output = %s, want the refusal without the window marker", got)
+			}
+			if lines := log.Window().Lines; len(lines) != 0 {
+				t.Fatalf("SSH certificate refusal entered the log window: %q", lines)
+			}
+		})
+	}
+}
+
+// nopGitHandler stands in for the git gateway, so the git user is served.
+type nopGitHandler struct{}
+
+func (nopGitHandler) HandleExec(context.Context, GitExecRequest) {}
+
 func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
 	const raw = "unconfirmed-ssh-type@example.com"
 	var out bytes.Buffer

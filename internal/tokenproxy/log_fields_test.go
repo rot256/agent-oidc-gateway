@@ -45,13 +45,21 @@ func TestForwardUnauthenticatedDenialsStayOutOfWindow(t *testing.T) {
 		{http.MethodGet, "/fwd/https/example.com/v1/check", "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "invalid_token"},
 		{http.MethodGet, "/fwd/ftp/example.com/", "", "invalid_path"},
 		{http.MethodTrace, "/fwd/https/example.com/", "", "method_not_allowed"},
+		{http.MethodGet, "/fwd/https/example.com/v1/check?a;b", "", "invalid_query"},
+		{http.MethodGet, "/fwd/https/example.com/v1/check?bad=%zz", "", "invalid_query"},
+		{http.MethodGet, "/fwd/https/example.com/v1/check", "", "tls_peer_required"},
 	} {
 		out.Reset()
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		if tc.token != "" {
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 		}
-		h.ServeHTTP(httptest.NewRecorder(), req)
+		if tc.reason == "tls_peer_required" {
+			// No TLS peer: the request did not come through the listener.
+			NewHandler(&staticAuth{}, log).ServeHTTP(httptest.NewRecorder(), req)
+		} else {
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		}
 		if !strings.Contains(out.String(), `"reason":"`+tc.reason+`"`) || strings.Contains(out.String(), "unauthenticated") {
 			t.Fatalf("%s: output stream = %s, want the denial without the window marker", tc.reason, out.String())
 		}
