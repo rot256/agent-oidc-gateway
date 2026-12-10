@@ -356,11 +356,16 @@ func dieBySignal(sig syscall.Signal) {
 	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	// The kernel's struct sigaction with SIG_DFL (0), no flags and an empty
-	// mask is all zeros; the buffer exceeds it on every architecture.
+	// mask is all zeros; the buffer exceeds it on every architecture. The
+	// last argument is the kernel's sigset size, 8 bytes (64 signals) on
+	// every Linux architecture except MIPS, which gw is not built for.
 	var dfl [8]uint64
 	_, _, _ = unix.RawSyscall6(unix.SYS_RT_SIGACTION, uintptr(sig), uintptr(unsafe.Pointer(&dfl)), 0, 8, 0, 0)
+	// Sigset_t words are 64 bits on 64-bit architectures and 32 bits on
+	// 32-bit ones; place sig's bit by the word size actually in use.
 	var set unix.Sigset_t
-	set.Val[(int(sig)-1)/64] |= 1 << ((uint(sig) - 1) % 64)
+	bits := uint(unsafe.Sizeof(set.Val[0])) * 8
+	set.Val[(uint(sig)-1)/bits] |= 1 << ((uint(sig) - 1) % bits)
 	_ = unix.PthreadSigmask(unix.SIG_UNBLOCK, &set, nil)
 	_ = unix.Tgkill(unix.Getpid(), unix.Gettid(), sig)
 	os.Exit(128 + int(sig))
