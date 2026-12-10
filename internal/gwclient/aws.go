@@ -147,7 +147,7 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 			switch {
 			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 				return AWSCredentialProcess{}, ErrAWSGrant
-			case remote.Status == http.StatusConflict && remote.Code == "grant_expiring":
+			case remote.Status == http.StatusConflict && remote.Code == codeGrantExpiring:
 				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
 			case remote.Status == http.StatusConflict && (remote.Code == "aws_target_required" || remote.Code == "aws_policy_too_large"):
 				return AWSCredentialProcess{}, awsTargetConflict(remote)

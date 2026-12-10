@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -134,11 +135,11 @@ type RemoteAPIError struct {
 var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"gw wait\" to check the latest request")
 
 func (e *RemoteAPIError) isPendingRequestGone() bool {
-	return e != nil && e.Status == http.StatusGone && e.Code == "pending_request_gone"
+	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
 }
 
 func (e *RemoteAPIError) isLocked() bool {
-	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "locked"
+	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == codeLocked
 }
 
 func (e *RemoteAPIError) isShuttingDown() bool {
@@ -211,141 +212,115 @@ func (e *RemoteAPIError) Unwrap() error {
 	return nil
 }
 
-func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {
-	switch {
-	case status == http.StatusUnauthorized && code == "unauthorized":
-		return "authentication required or bootstrap token rejected", false, true
-	case status == http.StatusUnauthorized && code == "certificate_expired":
-		return "client certificate expired; run \"gw init\" to enroll a new identity", true, true
-	case status == http.StatusUnauthorized && code == "issuer_changed":
-		return "client certificate issuer changed; run \"gw init\" to re-enroll", true, true
-	case status == http.StatusUnauthorized && code == "certificate_invalid":
-		return "client certificate does not match active enrollment", false, true
-	case status == http.StatusForbidden && code == "client_disabled":
-		return "enrollment is disabled; run \"gw init\" to enroll a new identity", true, true
-	case status == http.StatusForbidden && code == "enrollment_expired":
-		return "enrollment has expired; run \"gw init\" to enroll a new identity", true, true
-	case status == http.StatusForbidden && code == "identity_inactive":
-		return "this identity no longer has active access", false, true
-	case status == http.StatusForbidden && code == "permission_denied":
-		return "request denied by gateway policy", false, true
-	case status == http.StatusForbidden && code == "grant_missing":
-		return "a matching grant is required", false, true
-	case status == http.StatusForbidden && code == "cutoff_active":
-		return "gateway clock has not passed client cutoff", false, true
-	case status == http.StatusBadRequest && code == "invalid_input":
-		return "invalid operation input", false, true
-	case status == http.StatusBadRequest && code == "label_not_found":
-		return "a supplied label does not exist in this repository", false, true
-	case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && code == "upstream_rejected":
-		return "GitHub rejected the request; check the target and supplied fields", true, true
-	case status == http.StatusBadRequest && code == "origin_mismatch":
-		return "request origin does not match gateway origin", false, true
-	case status == http.StatusBadRequest && code == "invalid_slug":
-		return "invalid workspace slug (" + agentpki.SlugFormatHint + ")", false, true
-	case status == http.StatusBadRequest && code == "invalid_csr":
-		return "invalid enrollment CSR", false, true
-	case status == http.StatusBadRequest && code == "invalid_json":
-		return "invalid JSON request body", false, true
-	case status == http.StatusBadRequest && code == "invalid_query":
-		return "invalid request query parameters", false, true
-	case status == http.StatusBadRequest && code == "invalid_request":
-		return "invalid request parameters", false, true
-	case status == http.StatusBadRequest && code == "invalid_pairs":
-		return "one or more pairs in the request are invalid", false, true
-	case status == http.StatusBadRequest && code == "too_many_pairs":
-		return "too many pairs in batch (maximum 128)", false, true
-	case status == http.StatusBadRequest && code == "invalid_public_key":
-		return "gateway rejected the SSH public key", false, true
-	case status == http.StatusNotFound && code == "not_found":
-		return "gateway route not found", false, true
-	case status == http.StatusNotFound && code == "ssh_not_configured":
-		return "SSH is not configured on this gateway", false, true
-	case status == http.StatusNotFound && code == "github_not_configured":
-		return "GitHub is not configured on this gateway", false, true
-	case status == http.StatusNotFound && code == "topic_not_found":
-		return "documentation topic not found; run \"gw docs\" for overview", true, true
-	case status == http.StatusNotFound && code == "request_not_found":
-		return "request not found", false, true
-	case status == http.StatusNotFound && code == "grant_not_found":
-		return "no live grant matches the specified ID", false, true
-	case status == http.StatusNotFound && code == "tokenize_not_found":
-		return "stored secret not found", false, true
-	case status == http.StatusNotFound && code == "own_missing":
-		return "stored secret is missing or expired", false, true
-	case status == http.StatusMethodNotAllowed && code == "method_not_allowed":
-		return "HTTP method not allowed", false, true
-	case status == http.StatusConflict && code == "issuer_mismatch":
-		return "gateway client issuer changed during enrollment; retry \"gw init\"", true, true
-	case status == http.StatusConflict && code == "config_changed":
-		return "gateway configuration changed during request; retry", true, true
-	case status == http.StatusConflict && code == "access_changed":
-		return "access changed during the request; retry", true, true
-	case status == http.StatusConflict && code == "quota_exceeded":
-		return "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true, true
-	case status == http.StatusConflict && code == "lifetime_slug_quota_exceeded":
-		return "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true, true
-	case status == http.StatusConflict && code == "head_changed":
-		return "pull request head changed; review the current tip before merging", true, true
-	case status == http.StatusConflict && code == "base_changed":
-		return "pull request base branch changed before merging; retry after checking the target branch", true, true
-	case status == http.StatusConflict && code == "merge_queue":
-		return "pull request uses a merge queue; merge it on GitHub", true, true
-	case status == http.StatusConflict && code == "merge_refused":
-		return "GitHub refused to merge this pull request", false, true
-	case status == http.StatusConflict && code == "workflow_ambiguous":
-		return "more than one workflow matches; use its ID or file name", true, true
-	case status == http.StatusConflict && code == "pr_closed":
-		return "the pull request is closed", false, true
-	case status == http.StatusConflict && code == "pr_revision_changed":
-		return "the pull request changed while loading the result; retry the request", true, true
-	case status == http.StatusConflict && code == "issues_disabled":
-		return "issues are disabled for this repository", false, true
-	case status == http.StatusConflict && code == "run_in_progress":
-		return "workflow run is still in progress; logs will be available when it is complete", true, true
-	case status == http.StatusConflict && code == "job_in_progress":
-		return "workflow job is still in progress; logs will be available when it is complete", true, true
-	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
-		return "request body exceeds size limit", false, true
-	case status == http.StatusRequestEntityTooLarge && code == "value_too_large":
-		return "secret exceeds 64 KiB limit", false, true
-	case status == http.StatusTooManyRequests && code == "tokenize_limit":
-		return "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true, true
-	case status == http.StatusTooManyRequests && code == "tokenize_capacity":
-		return "gateway stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true, true
-	case status == http.StatusTooManyRequests && code == "rate_limited":
-		return "rate limit exceeded; retry later", true, true
-	case status == http.StatusTooManyRequests && code == "limit_reached":
-		return "gateway limit reached for this identity or client; retry or release unused access", true, true
-	case status == http.StatusBadGateway && code == "upstream_unavailable":
-		return "gateway could not verify target with upstream service; retry", true, true
-	case status == http.StatusBadGateway && code == "request_interrupted":
-		return "gateway could not finish checking this request; retry", true, true
-	case status == http.StatusBadGateway && code == "labels_refused":
-		return "GitHub did not accept the requested issue labels", false, true
-	case status == http.StatusBadGateway && code == "result_too_large":
-		return "complete GitHub result exceeds the gateway limit", false, true
-	case status == http.StatusServiceUnavailable && code == "unavailable":
-		return "gateway is unavailable", false, true
-	case status == http.StatusServiceUnavailable && code == "shutting_down":
-		return "gateway is shutting down", false, true
-	case status == http.StatusServiceUnavailable && code == "store_fenced":
-		return "gateway namespace store is fenced pending operator verification", false, true
-	case status == http.StatusServiceUnavailable && code == "store_unavailable":
-		return "gateway namespace store is unavailable", false, true
-	case status == http.StatusServiceUnavailable && code == "issuer_unavailable":
-		return "gateway client issuer is unavailable", false, true
-	case status == http.StatusServiceUnavailable && code == "clock_not_advanced":
-		return "gateway clock is not ready for enrollment", false, true
-	case status == http.StatusServiceUnavailable && code == "certificate_expired":
-		return "gateway could not publish a valid certificate; retry", true, true
-	case status == http.StatusInternalServerError && code == "internal_error":
-		return "gateway could not complete the request", false, true
-	case status == http.StatusInternalServerError && code == "invalid_raw_value":
-		return "the raw secret cannot be delivered as an environment value", false, true
-	default:
-		return "", false, false
+// remoteErrorInfo describes one gateway error code gw explains.
+type remoteErrorInfo struct {
+	status  int
+	code    string
+	desc    string
+	hasHint bool
+}
+
+// remoteErrors lists the gateway error codes gw recognizes, with the
+// diagnostic it prints for each. The agent skill drift test checks every
+// code against examples/skills/gw (see RemoteErrorCodes).
+var remoteErrors = []remoteErrorInfo{
+	{http.StatusUnauthorized, "unauthorized", "authentication required or bootstrap token rejected", false},
+	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"gw init\" to enroll a new identity", true},
+	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"gw init\" to re-enroll", true},
+	{http.StatusUnauthorized, "certificate_invalid", "client certificate does not match active enrollment", false},
+	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"gw init\" to enroll a new identity", true},
+	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"gw init\" to enroll a new identity", true},
+	{http.StatusForbidden, "identity_inactive", "this identity no longer has active access", false},
+	{http.StatusForbidden, "permission_denied", "request denied by gateway policy", false},
+	{http.StatusForbidden, "grant_missing", "a matching grant is required", false},
+	{http.StatusForbidden, "cutoff_active", "gateway clock has not passed client cutoff", false},
+	{http.StatusBadRequest, "invalid_input", "invalid operation input", false},
+	{http.StatusBadRequest, "label_not_found", "a supplied label does not exist in this repository", false},
+	{http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
+	{http.StatusUnprocessableEntity, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
+	{http.StatusBadRequest, "origin_mismatch", "request origin does not match gateway origin", false},
+	{http.StatusBadRequest, "invalid_slug", "invalid workspace slug (" + agentpki.SlugFormatHint + ")", false},
+	{http.StatusBadRequest, "invalid_csr", "invalid enrollment CSR", false},
+	{http.StatusBadRequest, "invalid_json", "invalid JSON request body", false},
+	{http.StatusBadRequest, "invalid_query", "invalid request query parameters", false},
+	{http.StatusBadRequest, "invalid_request", "invalid request parameters", false},
+	{http.StatusBadRequest, "invalid_pairs", "one or more pairs in the request are invalid", false},
+	{http.StatusBadRequest, "too_many_pairs", "too many pairs in batch (maximum 128)", false},
+	{http.StatusBadRequest, "invalid_public_key", "gateway rejected the SSH public key", false},
+	{http.StatusNotFound, "not_found", "gateway route not found", false},
+	{http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this gateway", false},
+	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this gateway", false},
+	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"gw docs\" for overview", true},
+	{http.StatusNotFound, "request_not_found", "request not found", false},
+	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},
+	{http.StatusNotFound, "tokenize_not_found", "stored secret not found", false},
+	{http.StatusNotFound, "own_missing", "stored secret is missing or expired", false},
+	{http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed", false},
+	{http.StatusConflict, "issuer_mismatch", "gateway client issuer changed during enrollment; retry \"gw init\"", true},
+	{http.StatusConflict, "config_changed", "gateway configuration changed during request; retry", true},
+	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
+	{http.StatusConflict, "quota_exceeded", "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true},
+	{http.StatusConflict, "lifetime_slug_quota_exceeded", "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true},
+	{http.StatusConflict, "head_changed", "pull request head changed; review the current tip before merging", true},
+	{http.StatusConflict, "base_changed", "pull request base branch changed before merging; retry after checking the target branch", true},
+	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
+	{http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request", false},
+	{http.StatusConflict, "workflow_ambiguous", "more than one workflow matches; use its ID or file name", true},
+	{http.StatusConflict, "pr_closed", "the pull request is closed", false},
+	{http.StatusConflict, "pr_revision_changed", "the pull request changed while loading the result; retry the request", true},
+	{http.StatusConflict, "issues_disabled", "issues are disabled for this repository", false},
+	{http.StatusConflict, "run_in_progress", "workflow run is still in progress; logs will be available when it is complete", true},
+	{http.StatusConflict, "job_in_progress", "workflow job is still in progress; logs will be available when it is complete", true},
+	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},
+	{http.StatusRequestEntityTooLarge, "value_too_large", "secret exceeds 64 KiB limit", false},
+	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, "tokenize_capacity", "gateway stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true},
+	{http.StatusTooManyRequests, "rate_limited", "rate limit exceeded; retry later", true},
+	{http.StatusTooManyRequests, "limit_reached", "gateway limit reached for this identity or client; retry or release unused access", true},
+	{http.StatusBadGateway, "upstream_unavailable", "gateway could not verify target with upstream service; retry", true},
+	{http.StatusBadGateway, "request_interrupted", "gateway could not finish checking this request; retry", true},
+	{http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels", false},
+	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds the gateway limit", false},
+	{http.StatusServiceUnavailable, "unavailable", "gateway is unavailable", false},
+	{http.StatusServiceUnavailable, "shutting_down", "gateway is shutting down", false},
+	{http.StatusServiceUnavailable, "store_fenced", "gateway namespace store is fenced pending operator verification", false},
+	{http.StatusServiceUnavailable, "store_unavailable", "gateway namespace store is unavailable", false},
+	{http.StatusServiceUnavailable, "issuer_unavailable", "gateway client issuer is unavailable", false},
+	{http.StatusServiceUnavailable, "clock_not_advanced", "gateway clock is not ready for enrollment", false},
+	{http.StatusServiceUnavailable, "certificate_expired", "gateway could not publish a valid certificate; retry", true},
+	{http.StatusInternalServerError, "internal_error", "gateway could not complete the request", false},
+	{http.StatusInternalServerError, "invalid_raw_value", "the raw secret cannot be delivered as an environment value", false},
+}
+
+// Gateway error codes gw handles where they occur rather than through
+// remoteErrors.
+const (
+	codePendingRequestGone = "pending_request_gone"
+	codeLocked             = "locked"
+	codeRawSizeLimit       = "raw_size_limit"
+	codeGrantExpiring      = "grant_expiring"
+	codeBearerLimit        = "bearer_limit"
+)
+
+// RemoteErrorCodes returns every gateway error code gw recognizes, in table
+// order followed by the codes handled where they occur.
+func RemoteErrorCodes() []string {
+	var codes []string
+	for _, e := range remoteErrors {
+		if !slices.Contains(codes, e.code) {
+			codes = append(codes, e.code)
+		}
 	}
+	return append(codes, codePendingRequestGone, codeLocked, codeRawSizeLimit, codeGrantExpiring, codeBearerLimit)
+}
+
+func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {
+	for _, e := range remoteErrors {
+		if e.status == status && e.code == code {
+			return e.desc, e.hasHint, true
+		}
+	}
+	return "", false, false
 }
 
 type apiErrorEnvelope struct {

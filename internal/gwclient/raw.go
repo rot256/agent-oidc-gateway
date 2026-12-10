@@ -200,7 +200,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, ErrOwnMissing
-		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == "raw_size_limit":
+		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == codeRawSizeLimit:
 			return nil, safeError("raw values exceed the environment or gateway response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
 			return nil, safeWrap(fmt.Sprintf("raw redemption failed: %s. Retry in %s", remote.Error(), time.Duration(remote.RetryAfter)*time.Second), remote)
