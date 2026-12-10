@@ -877,7 +877,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 
 	exactStdinInput := "{\n  \"defaults\": { \"source_ip\": \"93.184.216.77\" },\n  \"pairs\": [\n    { \"permission\": \"aws:assume\", \"target\": \"deploy-role\" }\n  ]\n}\n"
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, exactStdinInput, "add", "--json", "-")
-	if code != exitOK || errOut != "" || !strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
+	if code != exitOK || errOut != "" || !strings.Contains(out, "standing aws:assume deploy-role source_ip=93.184.216.77 ") {
 		t.Fatalf("valid --json stdin failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if gotBody := string(cg.lastRecordedRequestBody()); gotBody != exactStdinInput {

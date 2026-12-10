@@ -501,7 +501,19 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	const target = "fixture@arn:aws:s3:::fixture/object"
 	in := map[string]string{"target": target}
 	f.expect(t, bootstrap, route, enrolled.Token, in, http.StatusUnauthorized, nil)
-	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
+	// fixture-aws is approval-free: standing access vends without a grant.
+	var standing aws.Credentials
+	f.expect(t, agent, route, "", in, http.StatusOK, &standing)
+	if want := stsfake.VendCredentials(1, "scoped"); standing.AccessKeyID != want.AccessKeyID {
+		t.Fatal("standing AWS access returned the wrong credentials")
+	}
+	for range 3 {
+		select {
+		case <-calls:
+		default:
+			t.Fatal("missing STS call for standing AWS access")
+		}
+	}
 	batch := map[string]any{"pairs": []map[string]any{
 		{"permission": "aws:assume", "target": target, "lifetime": "2m", "refresh": false},
 	}}
@@ -514,7 +526,7 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 	f.expect(t, agent, "/gw/v1/requests", "", batch, http.StatusOK, &granted)
 	var out aws.Credentials
 	f.expect(t, agent, route, "", in, http.StatusOK, &out)
-	want := stsfake.VendCredentials(1, "scoped")
+	want := stsfake.VendCredentials(2, "scoped")
 	if len(granted.Pairs) != 1 || out.AccessKeyID != want.AccessKeyID || out.SecretAccessKey.Reveal() != want.SecretAccessKey ||
 		out.Token.Reveal() != want.SessionToken || out.Expiration.After(granted.Pairs[0].ExpiresAt.Truncate(time.Second)) {
 		t.Fatal("mTLS vend returned the wrong credential stage or expiry")
@@ -576,10 +588,15 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.
 		}
 	}
 	f.expect(t, agent, "/gw/v1/release", "", map[string][]string{"grant_ids": {granted.Pairs[0].ID}}, http.StatusOK, nil)
-	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
+	// Standing access still covers the target, with its cached credentials.
+	var after aws.Credentials
+	f.expect(t, agent, route, "", in, http.StatusOK, &after)
+	if after.AccessKeyID != standing.AccessKeyID {
+		t.Fatal("standing AWS access after release returned other credentials")
+	}
 	select {
 	case <-calls:
-		t.Fatal("denied or released grant called STS")
+		t.Fatal("released grant or cached standing access called STS")
 	default:
 	}
 	return out

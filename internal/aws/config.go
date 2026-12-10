@@ -41,7 +41,15 @@ func IsPermission(p string) bool {
 	return p == Permission
 }
 
+// SourceIPPeer makes standing AWS access bind credentials to the address
+// the gateway sees for the agent's mTLS connection, instead of the public
+// address gw detects (aws.source_ip: peer).
+const SourceIPPeer = "peer"
+
 type Config struct {
+	// SourceIP selects where the source IP of standing AWS access comes
+	// from: empty for the address gw reports, or SourceIPPeer.
+	SourceIP        string              `yaml:"source_ip,omitempty"`
 	Region          string              `yaml:"region,omitempty"`
 	STSEndpointURL  string              `yaml:"sts_endpoint_url,omitempty"`
 	AccessKeyID     string              `yaml:"access_key_id,omitempty"`
@@ -72,6 +80,9 @@ var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9
 // source_ip_from_agent: false without source_ips keep loading and log a warning
 // in NewVendor if oversized.
 func (c Config) Validate() error {
+	if c.SourceIP != "" && c.SourceIP != SourceIPPeer {
+		return cfgval.Check("aws.source_ip must be peer or unset", fmt.Errorf("aws: source_ip %q must be %q or unset", c.SourceIP, SourceIPPeer))
+	}
 	if strings.TrimSpace(c.STSEndpointURL) != "" {
 		if err := cfgval.ValidateHTTPSOrigin("aws.sts_endpoint_url", c.STSEndpointURL); err != nil {
 			return err

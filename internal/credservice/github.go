@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"slices"
 	"strings"
 	"sync"
@@ -290,7 +291,10 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		if s != nil {
 			candidate = findGrant(s, pair, now, 0)
 		}
+		// Standing AWS access is used only through the credentials route,
+		// which binds the source IP.
 		_, standing := c.cfg.StandingAccess(standingTerms(principal, pair))
+		standing = standing && !aws.IsPermission(pair.Permission)
 		if !checkRepo {
 			res, err := c.authorizeStandingLocked(ctx, src, s, pair, now, candidate, standing, slotErr)
 			c.unlock()

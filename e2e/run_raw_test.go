@@ -343,7 +343,6 @@ exit 42
 	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
 	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=missing"}, target...)
-	fail(4, "no matching AWS grant; run: gw add 'aws:assume=fixture' --source-ip '1.1.1.1'", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
 	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")

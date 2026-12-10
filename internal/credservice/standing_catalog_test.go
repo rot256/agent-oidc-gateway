@@ -32,7 +32,7 @@ func TestStandingCatalogDecided(t *testing.T) {
 		"hetzner:storage:read":       grants.StandingAllowed,
 		"hetzner:storage:write":      grants.StandingAllowed,
 		"hetzner:storage:dangerous":  grants.StandingAllowed,
-		"aws:assume":                 grants.StandingInstantOnly,
+		"aws:assume":                 grants.StandingAllowed,
 		"gateway:logs":               grants.StandingInstantOnly,
 		"cloudflare:dns-edit":        grants.StandingAllowed,
 	}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -191,6 +193,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil
 		}
 		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, s.now())
+		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
+			// Standing access covers the target; the gateway binds the
+			// source IP when the helper fetches credentials.
+			return nil
+		}
 		return err
 	}
 	if err := checkAWSGrant(); err != nil {
@@ -393,4 +400,15 @@ func remainingExecBytes(path string, argv, env []string) (int, error) {
 func checkExecSize(path string, argv, env []string) error {
 	_, err := remainingExecBytes(path, argv, env)
 	return err
+}
+
+// standingAWSTarget reports whether a standing AWS rule covers target.
+func standingAWSTarget(standing []RuleSummary, target string) bool {
+	parsed, err := aws.ParseTarget(target)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(standing, func(rule RuleSummary) bool {
+		return rule.Permission == aws.Permission && aws.MatchesTarget(rule.Target, parsed)
+	})
 }

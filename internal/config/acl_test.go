@@ -1035,9 +1035,6 @@ func TestGatewayLogsApprovalFree(t *testing.T) {
 	if err := cfg.validateACL(); err != nil {
 		t.Fatalf("access: none for gateway:logs: %v", err)
 	}
-	if cfg.ForbidsAutoApproval(logpolicy.Pair()) {
-		t.Fatal("ForbidsAutoApproval(gateway:logs) = true")
-	}
 	if !cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.IsAutoApproved(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}) {
 		t.Fatal("gateway:logs in an access: none group is not approval-free")
 	}

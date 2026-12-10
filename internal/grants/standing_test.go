@@ -13,16 +13,14 @@ func TestStandingEligibleDefaultsFalse(t *testing.T) {
 			t.Errorf("StandingEligible(%q) = true for an unclassified permission", perm)
 		}
 	}
-	// Operator policy decides: raw secrets (without a budget) and dangerous
-	// Hetzner permissions may be standing access.
-	for _, perm := range []string{"token:raw", "hcloud:dangerous", "hetzner:storage:dangerous"} {
+	// Operator policy decides: raw secrets (without a budget), AWS and
+	// dangerous Hetzner permissions may be standing access.
+	for _, perm := range []string{"token:raw", "aws:assume", "hcloud:dangerous", "hetzner:storage:dangerous"} {
 		if !StandingEligible(perm) {
 			t.Errorf("StandingEligible(%q) = false, want standing access", perm)
 		}
 	}
-	for _, perm := range []string{"aws:assume", "gateway:logs"} {
-		if StandingEligible(perm) {
-			t.Errorf("StandingEligible(%q) = true, want instant only", perm)
-		}
+	if StandingEligible("gateway:logs") {
+		t.Error("StandingEligible(gateway:logs) = true, want instant only")
 	}
 }

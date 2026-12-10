@@ -622,6 +622,7 @@ func (c *memoryCore) clearIdentityHistoryLocked(principalID string) {
 		delete(c.latestByID, st.latest.id)
 		delete(c.identities, principalID)
 	}
+	delete(c.awsSourceIPs, principalID)
 	if term := c.terminalByID[principalID]; term != nil {
 		for e := term.Front(); e != nil; {
 			next := e.Next()
@@ -640,11 +641,17 @@ func (c *memoryCore) clearAllHistoryLocked() {
 	clear(c.recordsByID)
 	clear(c.recordsByIdentity)
 	clear(c.identities)
+	clear(c.awsSourceIPs)
 	clear(c.latestByID)
 }
 
 func (c *memoryCore) pruneExpiredIdentitiesLocked(now time.Time) {
 	for id, st := range c.identities {
+		if !now.Before(c.identityDeadlineLocked(st.principal, now)) || !st.peer.CurrentEnrollment() {
+			c.clearIdentityHistoryLocked(id)
+		}
+	}
+	for id, st := range c.awsSourceIPs {
 		if !now.Before(c.identityDeadlineLocked(st.principal, now)) || !st.peer.CurrentEnrollment() {
 			c.clearIdentityHistoryLocked(id)
 		}

@@ -31,9 +31,9 @@ const (
 
 // standingClasses decides each fixed permission name. Terms only a request
 // can supply are decided by config, not here: a raw secret rule with a
-// redemption budget is approved at once instead. A dangerous Hetzner
-// permission is scoped at use time by the writes the identity holds then.
-// AWS needs a source IP fixed at request time. Reading the gateway log
+// redemption budget is approved at once instead. An AWS source IP is
+// supplied at use time, and a dangerous Hetzner permission is scoped at use
+// time by the writes the identity holds then. Reading the gateway log
 // always needs a grant.
 var standingClasses = map[string]StandingClass{
 	githubpolicy.PermRead:              StandingAllowed,
@@ -49,7 +49,7 @@ var standingClasses = map[string]StandingClass{
 	sshpolicy.PermSignCommit:  StandingAllowed,
 	secretpolicy.PermTokenUse: StandingAllowed,
 	secretpolicy.PermTokenRaw: StandingAllowed,
-	aws.Permission:            StandingInstantOnly,
+	aws.Permission:            StandingAllowed,
 	logpolicy.PermLogs:        StandingInstantOnly,
 
 	hetznerpolicy.PermHCloudRead:              StandingAllowed,

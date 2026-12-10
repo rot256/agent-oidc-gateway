@@ -227,48 +227,25 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 	}
 }
 
-func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
+// An approval-free AWS rule is standing access even when its template takes
+// the agent's source IP and sets no source_ips: the operator decided.
+func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{
-		"aws-auto":   {"aws:assume agent-only"},
-		"aws-manual": {"aws:assume manual-agent"},
-	}
-	cfg.Access = map[string]*config.AccessEntry{
-		"aws-auto":   {None: true},
-		"aws-manual": {Principals: []string{"user:alice"}},
-	}
+	cfg.CredentialGroups = map[string][]string{"aws-auto": {"aws:assume agent-only"}}
+	cfg.Access = map[string]*config.AccessEntry{"aws-auto": {None: true}}
 	cfg.AWS.Templates = map[string]aws.Template{
-		"agent-only":   {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}"},
-		"manual-agent": {RoleARN: "arn:aws:iam::123456789012:role/manual-agent", SessionPolicy: "{}"},
+		"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}"},
 	}
-	mgr, core := reloadTestCore(t, cfg)
-	ctx := t.Context()
+	mgr, _ := reloadTestCore(t, cfg)
 	identity := newTestIdentity(t, mgr)
-
-	// Auto-approved request without operator ceiling must be rejected without creating a session.
-	var bad *batchError
-	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+	res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
-	}); !errors.As(err, &bad) || len(bad.issues) != 1 || !strings.Contains(bad.issues[0].Message, "source_ips") {
-		t.Fatalf("expected clear error rejecting auto-approved agent-only template, got %v", err)
-	}
-	core.mu.RLock()
-	sessions := len(core.sessionsByID)
-	core.mu.RUnlock()
-	if sessions != 0 {
-		t.Fatalf("rejected auto-approve request leaked %d session(s)", sessions)
-	}
-
-	// Human-approved request for a source_ip_from_agent template without ceiling must succeed.
-	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
-		Pairs: []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "93.184.216.34"}},
 	})
-	if err != nil || req.Status != RequestPending {
-		t.Fatalf("human-approved agent-only request failed: %+v, %v", req, err)
+	if err != nil || len(res.Outcomes) != 1 || res.Outcomes[0].Outcome != pairEntryStanding.String() {
+		t.Fatalf("approval-free AWS without a source_ips limit: %+v, %v", res, err)
 	}
-	view, err := mgr.ApprovePageView(ctx, req.RequestID)
-	if err != nil || len(view.PairViews) != 1 || !view.PairViews[0].AWSIPLocked || len(view.PairViews[0].AWSSourceIPs) != 0 || view.PairViews[0].AWSSourceIP != "93.184.216.34" {
-		t.Fatalf("ApprovePageView for human-approved agent-only: %+v, %v", view, err)
+	if standing, _ := mgr.Config().StandingRules(); !slices.Contains(standing, config.RuleSummary{Permission: "aws:assume", Target: "agent-only"}) {
+		t.Fatalf("approval-free AWS rule not listed as standing: %+v", standing)
 	}
 }
 
@@ -288,7 +265,7 @@ func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
 	mgr, core := reloadTestCore(t, cfg)
 	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "default", Pairs: []PairInput{
 		{Permission: "aws:assume", Target: "locked"},
 		{Permission: "aws:assume", Target: "keep"},
 		{Permission: "aws:assume", Target: "pending"},

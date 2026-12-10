@@ -59,7 +59,7 @@ func TestStandingAccessRules(t *testing.T) {
 		{"permission wildcard names each member", "hcloud:read", "other", "hcloud:read other"},
 		{"wildcard member dangerous", "hcloud:dangerous", "other", "hcloud:dangerous other"},
 		{"wildcard DNS needs a zone", "hcloud:dns", "other/example.com", ""},
-		{"AWS needs request terms", "aws:assume", "deploy", ""},
+		{"AWS takes its source IP at use time", "aws:assume", "deploy", "aws:assume deploy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, ok := c.StandingAccess(agent(mustPair(t, tc.perm, tc.target)))
@@ -86,8 +86,8 @@ func TestStandingAccessRules(t *testing.T) {
 	}
 
 	standing, instant := c.StandingRules()
-	// The label pattern leaves a term to the request; AWS needs a source IP.
-	if len(standing) != 6 || len(instant) != 2 {
+	// Only the label pattern leaves a term to the request.
+	if len(standing) != 7 || len(instant) != 1 {
 		t.Fatalf("standing %+v, instant %+v", standing, instant)
 	}
 	if got := c.StandingHetzner("staging"); len(got) != 0 {

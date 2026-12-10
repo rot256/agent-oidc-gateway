@@ -403,7 +403,7 @@ func TestAgentReleaseAWSIPAndID(t *testing.T) {
 	ctx := t.Context()
 	issue := func(ip string) RequestPairResult {
 		return controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":"test-role","source_ip":%q}]}`, ip)), http.StatusOK).Pairs[0]
+			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":"test-role","source_ip":%q,"lifetime":"1h"}]}`, ip)), http.StatusOK).Pairs[0]
 	}
 	a, b, c := issue("93.184.216.34"), issue("93.184.216.35"), issue("93.184.216.36")
 	if a.Outcome != "new" || b.Outcome != "new" || c.Outcome != "new" {

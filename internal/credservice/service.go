@@ -107,8 +107,10 @@ type memoryCore struct {
 	identityResets        map[string]identityReset
 	issuer                enroll.Issuer
 
-	pendingByID       map[string]*pendingRequest
-	identities        map[string]*identityState
+	pendingByID map[string]*pendingRequest
+	identities  map[string]*identityState
+	// awsSourceIPs holds each identity's source IP for standing AWS access.
+	awsSourceIPs      map[string]awsIdentityIP
 	latestByID        map[string]*requestRecord
 	records           list.List
 	recordsByIdentity map[string]*list.List

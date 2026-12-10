@@ -675,17 +675,6 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 	return false
 }
 
-// ForbidsAutoApproval reports whether pair must not use an automatic
-// (access: none) authorization path — specifically, an aws:assume template
-// with source_ip_from_agent enabled (the default) and no operator source_ips ceiling.
-func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
-	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
-		return false
-	}
-	tmpl, ok := c.AWS.Templates[pair.Target.AWS.Template]
-	return ok && tmpl.EffectiveSourceIPFromAgent() && len(tmpl.SourceIPs) == 0
-}
-
 // ApprovalPair holds the request-specific terms used by access paths.
 // MaxRedemptions is zero for an unlimited raw grant, or for non-raw pairs.
 // BranchPrefix is the requesting identity's agent/<name>/ prefix, if known.
@@ -722,8 +711,6 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 		if entry.MaxRedemptions != nil && (n == 0 || n > int(*entry.MaxRedemptions)) {
 			return false
 		}
-	} else if entry.None && c.ForbidsAutoApproval(terms.Pair) {
-		return false
 	}
 	return slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
 		return rule.MatchesApprovalPair(terms)
@@ -920,6 +907,20 @@ func (c *Config) StandingHetzner(project string) []Standing {
 	return out
 }
 
+// StandingAWSTargets returns the targets of the approval-free AWS rules, in
+// group name and rule order.
+func (c *Config) StandingAWSTargets() []string {
+	var out []string
+	for _, group := range c.standingGroups() {
+		for _, r := range c.rulesForGroup(group) {
+			if aws.IsPermission(r.Permission) && c.isStanding(group, r) {
+				out = append(out, r.Target)
+			}
+		}
+	}
+	return out
+}
+
 // RuleSummary names a credential rule without its group or approvers.
 type RuleSummary struct {
 	Permission string `json:"permission"`
@@ -932,14 +933,6 @@ type RuleSummary struct {
 func (c *Config) StandingRules() (standing, instant []RuleSummary) {
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
-			if aws.IsPermission(r.Permission) {
-				if target, err := aws.ParseTarget(r.Target); err == nil && c.ForbidsAutoApproval(grants.Pair{
-					Permission: r.Permission,
-					Target:     grants.Target{Kind: grants.TargetAWS, AWS: target},
-				}) {
-					continue
-				}
-			}
 			summary := RuleSummary{Permission: r.Permission, Target: r.Target}
 			if c.isStanding(group, r) {
 				standing = append(standing, summary)

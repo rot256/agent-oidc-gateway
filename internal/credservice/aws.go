@@ -9,13 +9,17 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -28,6 +32,12 @@ var (
 	errAWSSourceIPRequired   = errors.New("AWS source IP required")
 	errAWSInvalidSourceIP    = errors.New("invalid AWS source IP")
 	errAWSUnexpectedSourceIP = errors.New("unexpected AWS source IP")
+	// errAWSStandingTarget asks the caller to fetch for the one target
+	// standing access names.
+	errAWSStandingTarget = errors.New("standing AWS target")
+	// errAWSTargetForSourceIP reports a source IP sent without a target
+	// when standing access names no single target.
+	errAWSTargetForSourceIP = errors.New("AWS source IP without a target")
 )
 
 type awsCredentialsInput struct {
@@ -43,11 +53,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	var pair grants.Pair
 	var err error
 	all := in.Target == ""
-	if all {
-		if in.SourceIP != "" {
-			return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Set target when supplying source_ip.", nil)
-		}
-	} else {
+	if !all {
 		pair, err = grants.ParsePair(aws.Permission, in.Target, nil)
 		if err != nil {
 			return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "Use an AWS template or a template with an exact resource ARN.", nil)
@@ -66,10 +72,17 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	var union *awsUnionVend
 	var ip string
 	if all {
-		members, union, err = c.awsUnionLocked(ctx, identity)
-	} else {
+		members, union, err = c.awsUnionLocked(ctx, identity, in.SourceIP)
+		if errors.Is(err, errAWSStandingTarget) {
+			// No live grant or record: the one target that standing
+			// access names, if there is exactly one.
+			pair, all = grants.Pair{Permission: aws.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: c.standingAWSTargetLocked()}}, false
+			in.Target, err = pair.Target.AWS.String(), nil
+		}
+	}
+	if !all {
 		var g *grantState
-		g, ip, err = c.awsGrantLocked(identity, pair, in.SourceIP)
+		g, ip, err = c.awsGrantLocked(ctx, identity, pair, in.SourceIP, bearer.PeerIP(bearer.RequestContext(r)))
 		if err == nil {
 			err = gwcompat.Check(ctx)
 			members = []*grantState{g}
@@ -185,7 +198,9 @@ func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState
 	case errors.Is(err, errAWSUnknownTemplate):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "Unknown AWS template. Check capabilities for configured templates.", nil)
 	case errors.Is(err, errAWSSourceIPRequired):
-		return writeControlError(w, http.StatusBadRequest, errcode.SourceIPRequired, "This AWS template requires source_ip. Supply the live grant's source_ip.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.SourceIPRequired, "This AWS template binds credentials to your public source IP. Supply source_ip.", nil)
+	case errors.Is(err, errAWSTargetForSourceIP):
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Set target when supplying source_ip.", nil)
 	case errors.Is(err, errAWSUnexpectedSourceIP):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Omit source_ip for this AWS template.", nil)
 	case errors.Is(err, errAWSInvalidSourceIP):
@@ -248,19 +263,27 @@ type awsUnionVend struct {
 	lease   func() (*aws.Lease, error)
 }
 
-func (c *memoryCore) awsUnionLocked(ctx context.Context, identity Identity) ([]*grantState, *awsUnionVend, error) {
+func (c *memoryCore) awsUnionLocked(ctx context.Context, identity Identity, sourceIP string) ([]*grantState, *awsUnionVend, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, nil, err
 	}
+	var members []*grantState
+	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
+		members = c.liveAWSGrantsLocked(s, now)
+	}
+	// A source IP is only ever sent for standing access, and with no live
+	// grant or record standing access names the target.
+	if sourceIP != "" || len(members) == 0 {
+		if (c.standingAWSTargetLocked() != aws.Target{}) {
+			return nil, nil, errAWSStandingTarget
+		}
+		if sourceIP != "" {
+			return nil, nil, errAWSTargetForSourceIP
+		}
+		return nil, nil, ErrAccessDenied
+	}
 	s := c.active[identity.ID()]
-	if s == nil || !c.pruneSessionLocked(s, now) {
-		return nil, nil, ErrAccessDenied
-	}
-	members := c.liveAWSGrantsLocked(s, now)
-	if len(members) == 0 {
-		return nil, nil, ErrAccessDenied
-	}
 	if err := gwcompat.Check(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -306,7 +329,7 @@ func (c *memoryCore) liveAWSGrantsLocked(s *sessionState, now time.Time) []*gran
 	})
 }
 
-func (c *memoryCore) awsGrantLocked(identity Identity, pair grants.Pair, sourceIP string) (*grantState, string, error) {
+func (c *memoryCore) awsGrantLocked(ctx context.Context, identity Identity, pair grants.Pair, sourceIP string, peer netip.Addr) (*grantState, string, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, "", err
@@ -316,30 +339,136 @@ func (c *memoryCore) awsGrantLocked(identity Identity, pair grants.Pair, sourceI
 	if !ok {
 		return nil, "", errAWSUnknownTemplate
 	}
-	ip, err := template.ValidateAgentSourceIP(sourceIP)
-	if err != nil {
-		switch {
-		case errors.Is(err, aws.ErrSourceIPUnexpected):
-			return nil, "", errAWSUnexpectedSourceIP
-		case errors.Is(err, aws.ErrSourceIPRequired):
-			return nil, "", errAWSSourceIPRequired
-		default:
-			return nil, "", errAWSInvalidSourceIP
-		}
+	s := c.active[identity.ID()]
+	if s != nil && !c.pruneSessionLocked(s, now) {
+		s = nil
 	}
-	var best *grantState
-	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {
+	ip, ipErr := template.ValidateAgentSourceIP(sourceIP)
+	if ipErr == nil && s != nil {
+		var best *grantState
 		for _, g := range s.grantIndex[pairIndexKey(pair)] {
-			if g.awsLease == nil || g.awsLease.Target != target || g.awsSourceIP() != ip {
+			if g.isStanding() || g.awsLease == nil || g.awsLease.Target != target || g.awsSourceIP() != ip {
 				continue
 			}
 			if preferredGrant(g, best) {
 				best = g
 			}
 		}
+		if best != nil {
+			c.holdForOperationLocked(ctx, best)
+			return best, ip, nil
+		}
 	}
-	if best == nil {
+	st, standing := c.cfg.StandingAccess(standingTerms(identity.principal(), pair))
+	if !standing {
+		if ipErr != nil {
+			return nil, "", awsSourceIPError(ipErr)
+		}
 		return nil, ip, ErrAccessDenied
 	}
-	return best, ip, nil
+	ip, err := c.standingAWSSourceIPLocked(identity, template, sourceIP, peer)
+	if err != nil {
+		return nil, "", err
+	}
+	if s == nil {
+		if s, err = c.startSlotLocked(identity, now, slotForGrant); err != nil {
+			return nil, "", err
+		}
+	}
+	g, err := c.addStandingLocked(s, st, repoBinding{}, "", ip, now)
+	if err != nil {
+		return nil, "", err
+	}
+	c.holdForOperationLocked(ctx, g)
+	return g, ip, nil
+}
+
+func awsSourceIPError(err error) error {
+	switch {
+	case errors.Is(err, aws.ErrSourceIPUnexpected):
+		return errAWSUnexpectedSourceIP
+	case errors.Is(err, aws.ErrSourceIPRequired):
+		return errAWSSourceIPRequired
+	default:
+		return errAWSInvalidSourceIP
+	}
+}
+
+// awsIdentityIP is an identity's source IP for standing AWS access. It never
+// expires: gw replaces it by reporting a different address, and it is removed
+// when the identity ends.
+type awsIdentityIP struct {
+	principal agentpki.SealedPrincipal
+	peer      enroll.Peer
+	ip        string
+}
+
+// standingAWSSourceIPLocked returns the source IP that standing AWS
+// credentials from template are bound to for identity. A template that does
+// not take the agent's source IP needs none. Otherwise the address is the
+// mTLS peer when aws.source_ip is peer; else the one gw reports, which
+// replaces the stored one; else the stored one. With none, gw is asked for
+// it (errAWSSourceIPRequired). Every address must be one the template
+// allows.
+func (c *memoryCore) standingAWSSourceIPLocked(identity Identity, template aws.Template, reported string, peer netip.Addr) (string, error) {
+	if !template.EffectiveSourceIPFromAgent() {
+		if reported != "" {
+			return "", errAWSUnexpectedSourceIP
+		}
+		return "", nil
+	}
+	if c.cfg.AWS.SourceIP == aws.SourceIPPeer {
+		if !peer.IsValid() {
+			return "", errAWSInvalidSourceIP
+		}
+		ip, err := template.ValidateAgentSourceIP(peer.String())
+		if err != nil {
+			return "", errAWSInvalidSourceIP
+		}
+		return ip, nil
+	}
+	id := identity.ID()
+	if reported == "" {
+		stored, ok := c.awsSourceIPs[id]
+		if !ok {
+			return "", errAWSSourceIPRequired
+		}
+		reported = stored.ip
+	}
+	ip, err := template.ValidateAgentSourceIP(reported)
+	if err != nil {
+		return "", errAWSInvalidSourceIP
+	}
+	if stored, ok := c.awsSourceIPs[id]; !ok || stored.ip != ip {
+		if c.awsSourceIPs == nil {
+			c.awsSourceIPs = make(map[string]awsIdentityIP)
+		}
+		c.awsSourceIPs[id] = awsIdentityIP{principal: identity.principal(), peer: identity.peer, ip: ip}
+		// Records bound to the replaced address are no longer used.
+		if s := c.active[id]; s != nil {
+			for _, gid := range slices.Clone(s.grantOrder) {
+				if g := s.grants[gid]; g != nil && g.isStanding() && g.awsLease != nil && g.awsSourceIP() != "" && g.awsSourceIP() != ip {
+					c.revokeGrantLocked(g)
+				}
+			}
+		}
+	}
+	return ip, nil
+}
+
+// standingAWSTargetLocked returns the one AWS target that approval-free
+// rules name exactly, or the zero target when they name none or several.
+func (c *memoryCore) standingAWSTargetLocked() aws.Target {
+	var found aws.Target
+	for _, rule := range c.cfg.StandingAWSTargets() {
+		target, err := aws.ParseTarget(rule)
+		if err != nil {
+			continue
+		}
+		if found != (aws.Target{}) && found != target {
+			return aws.Target{}
+		}
+		found = target
+	}
+	return found
 }

@@ -57,6 +57,11 @@ func newAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call) bool) 
 
 func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call) bool, audit io.Writer) *awsFixture {
 	t.Helper()
+	return newConfiguredAWSFixture(t, before, audit, nil)
+}
+
+func newConfiguredAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call) bool, audit io.Writer, configure func(*config.Config)) *awsFixture {
+	t.Helper()
 	f := &awsFixture{start: time.Now().UTC().Truncate(time.Second).Add(350 * time.Millisecond)}
 	sts := stsfake.NewServer(t, f.now, func(r *http.Request, call stsfake.Call) bool {
 		if call.Form.Get("Action") == "AssumeRole" {
@@ -74,7 +79,9 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	cfg := enrolled.Config(t, concConfig(t), f.now())
 	cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
 	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume " + awsFixed, "aws:assume " + awsBound, "aws:assume " + awsOtherRole, "aws:assume " + awsSameRole}
-	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
+	// Approved by a person: these tests exercise grants, which approval-free
+	// rules would replace with standing access.
+	cfg.Access["aws-auto"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 	template := aws.Template{
 		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
 		SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, SourceIPFromAgent: new(false), AllowedRegions: []string{"us-east-1"},
@@ -89,6 +96,9 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	cfg.AWS.Templates[awsSameRole] = template
 	template.SourceIPFromAgent = nil // unset defaults to true
 	cfg.AWS.Templates[awsBound] = template
+	if configure != nil {
+		configure(cfg)
+	}
 	var err error
 	f.m, err = NewUnlocked(cfg, auditlog.New(audit, 50), WithClock(f.now))
 	if err != nil {
@@ -110,6 +120,16 @@ func (f *awsFixture) requestGrant(t *testing.T, peer *http.Request, target, ip, 
 	t.Helper()
 	out := controlResult[submission](t, control(f.m, t.Context(), peer, http.MethodPost, routeRequests,
 		fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"source_ip":%q,"lifetime":%q,"refresh":%t}]}`, target, ip, lifetime, refresh)), http.StatusOK)
+	if out.Status == RequestPending {
+		approved := approveRequest(t, f.m, out.RequestID)
+		caps := controlResult[CapabilitiesResult](t, control(f.m, t.Context(), peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+		for _, g := range caps.LiveGrantTerms {
+			if g.GrantID == approved.GrantID {
+				return g
+			}
+		}
+		t.Fatalf("approved grant missing: %+v", caps.LiveGrantTerms)
+	}
 	if out.Status != RequestApproved || len(out.Pairs) != 1 {
 		t.Fatalf("unexpected grant result: %+v", out)
 	}
@@ -706,13 +726,7 @@ func TestAgentAWSVendRefreshesOnlyBackingGrant(t *testing.T) {
 	f := newAWSFixture(t, nil)
 	request := func(ip string) RequestPairResult {
 		t.Helper()
-		result := controlResult[submission](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRequests,
-			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"source_ip":%q,"lifetime":"2m"}]}`,
-				awsBound, ip)), http.StatusOK)
-		if len(result.Pairs) != 1 || result.Pairs[0].Outcome != "new" {
-			t.Fatal("expected a new sliding grant")
-		}
-		return result.Pairs[0]
+		return f.requestGrant(t, f.peer, awsBound, ip, "2m", true)
 	}
 	backing := request(awsTestIPv4)
 	request(awsTestIPv6)
