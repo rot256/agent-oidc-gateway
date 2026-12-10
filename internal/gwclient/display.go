@@ -168,7 +168,8 @@ func FormatClientError(err error) string {
 	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
-		return withGrantHint(SanitizeDisplayText(apiErr.Error()), apiErr)
+		// Error is safe by construction: fixed text and sanitized parts.
+		return withGrantHint(apiErr.Error(), apiErr)
 	}
 	var transportErr *TransportError
 	if errors.As(err, &transportErr) {

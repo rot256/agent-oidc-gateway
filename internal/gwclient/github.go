@@ -89,14 +89,14 @@ func FormatGitHubAPIError(err error) string {
 	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
-		msg := SanitizeDisplayText(apiErr.Error())
+		msg := apiErr.Error() // safe by construction
 		if apiErr.Status == http.StatusNotFound && apiErr.Code == "not_found" {
 			msg = "gateway error (404 not_found): GitHub target not found"
 		}
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
 			msg = fmt.Sprintf("%s (retry after %ds)", msg, apiErr.RetryAfter)
 		}
-		return withGrantHint(SanitizeDisplayText(msg), apiErr)
+		return withGrantHint(msg, apiErr)
 	}
 	return FormatClientError(err)
 }
