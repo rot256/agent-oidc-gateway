@@ -104,8 +104,18 @@ names the pair, for example
 (`hetzner:storage:read`, `hetzner:storage:write` or `hetzner:storage:dangerous` for Storage Box calls,
 `hcloud:dns=<project>/<zone>` for a zone named in the path). When policy would
 refuse that pair the message ends `gateway policy does not allow it: ask the human`
-instead. Other policy refusals are `permission_denied` and end with the same
-advice; invalid requests are `invalid_request`. Failures of Hetzner itself
+instead. Other policy refusals are `permission_denied`: a request no grant can
+allow (a body field outside the reviewed allowlist, a resource type the gateway
+does not support, an operation the gateway refuses) ends with
+`gateway policy does not allow it: ask the human`; a resource outside your
+grant's scope (another label, another zone named by ID) only says so: use a
+resource in scope or `gw add` a pair that covers it. Invalid requests are
+`invalid_request`.
+
+Before any call, `gw hcloud` and `gw run` print `no matching Hetzner grant`
+with the commands for the selected project, `gateway policy does not allow a
+Hetzner grant on <project>: ask the human` when policy refuses it, or, with
+no project selected, the projects policy allows (or that there are none). Failures of Hetzner itself
 (502) and refusals before a call reaches policy are an HTTP status with a
 plain-text message, so `hcloud` retries a 502 as it would retry Hetzner's.
 
@@ -118,7 +128,7 @@ plain-text message, so `hcloud` retries a 502 as it would retry Hetzner's.
 | 403 | `project mismatch` | The bearer is for another project. Set `GW_HCLOUD_PROJECT`. |
 | 403 | `access denied` | No live grant covers the call. `gw add` the permission for the project. |
 | 403 | `access denied: the grant ended; check gw status and add it again` (`grant_missing`) | The grant ended during the call. `gw add` it again. |
-| 403 | `route not allowed: the gateway does not support this Hetzner API operation` (`permission_denied`) | Ask the human. |
+| 403 | `route not allowed: the gateway does not support this Hetzner API operation` (`permission_denied`) | Not supported through the gateway; no grant or approval changes that. Do it another way or tell the human. |
 | 403 | `destination address is not public` | The configured endpoint resolves to a private address. Tell the human. |
 | 403 | `write operation requires hcloud:write grant`, `dangerous operation requires hcloud:dangerous grant matching write scope`, `grant does not permit read operations` (each ending `run: gw add ...`) | Run the printed `gw add`. |
 | 403 | `DNS operation requires hcloud:dns grant` and other `... requires <permission>` messages | `gw add` the named permission for the same project and scope. |

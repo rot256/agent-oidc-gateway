@@ -37,3 +37,5 @@ CF_API_TOKEN=gwref:cloudflare/workers@account gw run ./deploy-worker.sh
 - `GW_CA_FILE` must be set (gateway CA PEM path, or `system`).
 - The minted token is deleted when the grant ends.
 - Refusals from the forwarding proxy are listed in [secrets](secrets.md#forwarding-refusals).
+- On a gateway without Cloudflare, `gw run` says `the gateway has no Cloudflare
+  configured`: no grant helps; tell the human.
