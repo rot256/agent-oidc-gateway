@@ -223,12 +223,17 @@ func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, o
 	}
 
 	if sel.Target != "" && sel.SourceIP == "" {
-		sel, err = s.selectAWSReadOnly(helperCtx, sel)
-		if err != nil {
+		// A live grant for the target names its source IP. Without one,
+		// standing access may cover the target.
+		granted, err := s.selectAWSReadOnly(helperCtx, sel)
+		switch {
+		case err == nil:
+			sel = granted
+		case !errors.Is(err, ErrAWSGrant):
 			return AWSCredentialProcess{}, wrapHelperErr(err, "fetch")
 		}
 	}
-	creds, err := s.fetchAWSCredentials(helperCtx, sel)
+	creds, err := s.fetchAWSWithSourceIP(helperCtx, sel, opts)
 	if err != nil {
 		return AWSCredentialProcess{}, wrapHelperErr(err, "fetch")
 	}

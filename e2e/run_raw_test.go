@@ -202,7 +202,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(1, "workspace", []string{"GW_AWS_TARGET=fixture"}, target...)
 	fail(2, "invalid Hetzner selection", []string{"RAW_PRIMARY=" + ref, "GW_HCLOUD_PROJECT=bad!"}, target...)
 	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_TARGET=bad!"}, target...)
-	fail(2, "GW_AWS_SOURCE_IP requires GW_AWS_TARGET", []string{"RAW_PRIMARY=" + ref, "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
+	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")

@@ -319,6 +319,7 @@ const (
 	codeBearerLimit        = "bearer_limit"
 	codeAWSTargetRequired  = "aws_target_required"
 	codeAWSPolicyTooLarge  = "aws_policy_too_large"
+	codeSourceIPRequired   = "source_ip_required"
 )
 
 // RemoteErrorCodes returns every gateway error code gw recognizes, in table
@@ -385,7 +386,10 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
-	checkWorkspace     func(*Workspace) error
+	// DetectSourceIP finds the public source IP that standing AWS access
+	// binds credentials to; nil uses PublicIPv4.
+	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
+	checkWorkspace func(*Workspace) error
 }
 
 // GatewaySession holds an authenticated pinned mTLS client and validated

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -207,4 +208,56 @@ func recordInheritedIgnoredSignals() {
 			inheritedIgnoredSignals = append(inheritedIgnoredSignals, sig)
 		}
 	}
+}
+
+// runChildTool runs path as a child with the terminal's standard streams,
+// forwarding SIGTERM and SIGHUP sent to gw (the terminal sends SIGINT and
+// SIGQUIT to the child itself). It returns the exit status as a shell
+// reports it and the terminating signal, if any.
+func runChildTool(path string, argv, environ []string) (int, syscall.Signal, error) {
+	cmd := &exec.Cmd{Path: path, Args: argv, Env: environ, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+	forward := make(chan os.Signal, 2)
+	signal.Notify(forward, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(forward)
+	if err := cmd.Start(); err != nil {
+		return 0, 0, err
+	}
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case sig := <-forward:
+				_ = cmd.Process.Signal(sig)
+			case <-done:
+				return
+			}
+		}
+	}()
+	_ = cmd.Wait()
+	close(done)
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok {
+		return cmd.ProcessState.ExitCode(), 0, nil
+	}
+	if status.Signaled() {
+		return 128 + int(status.Signal()), status.Signal(), nil
+	}
+	return status.ExitStatus(), 0, nil
+}
+
+// childStartFailure reports a child that could not start as an exec
+// failure is reported.
+func childStartFailure(stderr io.Writer, command string, err error) int {
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "%s: program not found\n", command)
+		return 127
+	}
+	fmt.Fprintf(stderr, "%s: could not execute program\n", command)
+	return 126
+}
+
+// raiseSignal ends gw with sig, as the child it ran ended.
+func raiseSignal(sig syscall.Signal) {
+	signal.Reset(sig)
+	_ = syscall.Kill(os.Getpid(), sig)
 }
