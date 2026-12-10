@@ -94,13 +94,10 @@ const (
 	defaultRealGitHubRepo = "gw-test-user/gw-canary"
 	realGitHubCanarySlug  = "canary"
 
-	// Literal expected first-enrollment identity and heartbeat destination on
-	// this branch. Update these to "canary", "agent/canary/", and
-	// "agent/canary/heartbeat" when feat/agent-names (bare-slug first
-	// enrollments) lands.
-	expectedCanaryAgentName       = "canary-00000000"
-	expectedCanaryBranchPrefix    = "agent/canary-00000000/"
-	expectedCanaryHeartbeatBranch = "agent/canary-00000000/heartbeat"
+	// Literal expected first-enrollment identity and heartbeat destination.
+	expectedCanaryAgentName       = "canary"
+	expectedCanaryBranchPrefix    = "agent/canary/"
+	expectedCanaryHeartbeatBranch = "agent/canary/heartbeat"
 )
 
 // realGitHubHostKeys pins GitHub's published SSH host keys from
@@ -233,9 +230,9 @@ idp:
   username_claim_unique: true
 credential_groups:
   canary:
-    - "github:read %s"
-    - "github:write %s@%s*"
-    - "github:pr %s"
+    - "github:contents:read %s"
+    - "github:contents:write %s@%s*"
+    - "github:pull-requests:write %s"
     - "sign:commit"
 access:
   "gateway:sessions": ["idp:ops"]
@@ -609,25 +606,25 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 		t.Fatalf("SSHUpstreamAddr = %q, want empty (default github.com:22)", cfg.GitHub.SSHUpstreamAddr)
 	}
 
-	readPair, err := grants.ParsePair("github:read", defaultRealGitHubRepo, nil)
+	readPair, err := grants.ParsePair("github:contents:read", defaultRealGitHubRepo, nil)
 	if err != nil || !cfg.IsAutoApprovedPair(readPair) {
-		t.Fatalf("expected github:read to be auto-approved (err=%v)", err)
+		t.Fatalf("expected github:contents:read to be auto-approved (err=%v)", err)
 	}
-	prPair, err := grants.ParsePair("github:pr", defaultRealGitHubRepo, nil)
+	prPair, err := grants.ParsePair("github:pull-requests:write", defaultRealGitHubRepo, nil)
 	if err != nil || !cfg.IsAutoApprovedPair(prPair) {
-		t.Fatalf("expected github:pr to be auto-approved (err=%v)", err)
+		t.Fatalf("expected github:pull-requests:write to be auto-approved (err=%v)", err)
 	}
 	signPair, err := grants.ParsePair("sign:commit", "", nil)
 	if err != nil || !cfg.IsAutoApprovedPair(signPair) {
 		t.Fatalf("expected sign:commit to be auto-approved (err=%v)", err)
 	}
-	mainWrite, err := grants.ParsePair("github:write", defaultRealGitHubRepo+"@main", nil)
+	mainWrite, err := grants.ParsePair("github:contents:write", defaultRealGitHubRepo+"@main", nil)
 	if err != nil || cfg.IsAutoApprovedPair(mainWrite) {
-		t.Fatalf("expected github:write on main to be denied (err=%v)", err)
+		t.Fatalf("expected github:contents:write on main to be denied (err=%v)", err)
 	}
 	if !grantval.MatchGlob(expectedCanaryBranchPrefix+"*", expectedCanaryHeartbeatBranch) ||
 		grantval.MatchGlob(expectedCanaryBranchPrefix+"*", "main") ||
-		grantval.MatchGlob(expectedCanaryBranchPrefix+"*", "agent/other-00000000/heartbeat") {
+		grantval.MatchGlob(expectedCanaryBranchPrefix+"*", "agent/other/heartbeat") {
 		t.Fatal("unexpected branch glob matching for canary write rule")
 	}
 
@@ -819,7 +816,7 @@ func TestRealGitHubAPIVerifiers(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "access denied: missing github:write gw-test-user/gw-canary@main; run: gw request github:write=gw-test-user/gw-canary@main"
+	const mainReason = "access denied: missing github:contents:write gw-test-user/gw-canary@main; run: gw add github:contents:write=gw-test-user/gw-canary@main"
 	mainOut := "To ssh://git@gw.invalid/gw-test-user/gw-canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (gateway: " + mainReason + ")\n" +
 		"error: failed to push some refs\n"
@@ -837,20 +834,21 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "access denied: missing github:write gw-test-user/gw-canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "access denied: missing github:contents:write gw-test-user/gw-canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
 	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main (gateway: "+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (gateway: pushing tags is not allowed)\n"
-	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", "pushing tags is not allowed") {
+	const tagReason = "access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; run: gw add github:contents:write=gw-test-user/gw-canary@tag:canary-refused-abcd"
+	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (gateway: " + tagReason + ")\n"
+	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
 	}
 
-	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (gateway: pushing tags is not allowed)\n"
-	if matchRemoteRejectedLine(splitLines, "HEAD", "main", "pushing tags is not allowed") {
+	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (gateway: " + tagReason + ")\n"
+	if matchRemoteRejectedLine(splitLines, "HEAD", "main", tagReason) {
 		t.Fatal("matched destination ref and gateway reason across different lines")
 	}
 
@@ -859,8 +857,8 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 		t.Fatal("matched local non-fast-forward rejection as remote gateway refusal")
 	}
 
-	if !containsExactLine("remote: hello\ngateway: access denied: missing github:read gw-test-user/gw-canary; run: gw request github:read=gw-test-user/gw-canary\nfatal: Could not read\n",
-		"gateway: access denied: missing github:read gw-test-user/gw-canary; run: gw request github:read=gw-test-user/gw-canary") {
+	if !containsExactLine("remote: hello\ngateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add github:contents:read=gw-test-user/gw-canary\nfatal: Could not read\n",
+		"gateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add github:contents:read=gw-test-user/gw-canary") {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
 	if containsExactLine("prefix gateway: access denied\n", "gateway: access denied") {
@@ -1048,11 +1046,11 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	t.Logf("enrolled agent=%s branch=%s", caps.Name, heartbeatBranch)
 
-	// Step 2: Request auto-approved grants for read, heartbeat branch write, PR, and commit signing.
-	mustGW("request-grants", wsDir, nil, "request",
-		"github:read="+envCfg.repoSlug,
-		"github:write="+envCfg.repoSlug+"@"+heartbeatBranch,
-		"github:pr="+envCfg.repoSlug,
+	// Step 2: Add auto-approved grants for read, heartbeat branch write, PR, and commit signing.
+	mustGW("add-grants", wsDir, nil, "add",
+		"github:contents:read="+envCfg.repoSlug,
+		"github:contents:write="+envCfg.repoSlug+"@"+heartbeatBranch,
+		"github:pull-requests:write="+envCfg.repoSlug,
 		"sign:commit",
 	)
 
@@ -1093,8 +1091,14 @@ func TestRealGitHubE2E(t *testing.T) {
 		mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+defaultBranch)
 	}
 
-	// Step 6: Create a gateway-signed heartbeat commit and verify its SSH signature locally.
+	// Step 6: Opt the cloned repo into gateway commit signing, create a
+	// gateway-signed heartbeat commit, and verify its SSH signature locally.
 	// Writing README.md also lets step 8 verify the pushed branch content via `gw gh repo view --branch`.
+	mustGit("configure-signing", cloneDir, "config", "gpg.format", "ssh")
+	mustGit("configure-signing", cloneDir, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
+	mustGit("configure-signing", cloneDir, "config", "commit.gpgSign", "true")
+	mustGit("configure-signing", cloneDir, "config", "user.name", commitName)
+	mustGit("configure-signing", cloneDir, "config", "user.email", commitEmail)
 	nonce := randomHexToken(t, 8)
 	marker := fmt.Sprintf("gw-canary-heartbeat %s %s", time.Now().UTC().Format(time.RFC3339), nonce)
 	readmeBody := "# gw-canary\n\n" + marker + "\n"
@@ -1152,9 +1156,8 @@ func TestRealGitHubE2E(t *testing.T) {
 	mustGW("prepare-main-probe", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "canary refused main probe "+nonce)
 	mainProbeSrc := strings.TrimSpace(mustGit("prepare-main-probe", cloneDir, "rev-parse", "HEAD").out)
 
-	lowerRepo := strings.ToLower(envCfg.repoSlug)
 	tagName := "canary-refused-" + nonce
-	foreignBranch := "agent/other-00000000/heartbeat"
+	foreignBranch := "agent/other/heartbeat"
 	refusedTargets := []struct {
 		name            string
 		refspec         string
@@ -1167,21 +1170,21 @@ func TestRealGitHubE2E(t *testing.T) {
 			refspec:         mainProbeSrc + ":refs/heads/" + defaultBranch,
 			srcName:         mainProbeSrc,
 			destName:        defaultBranch,
-			wantExactReason: fmt.Sprintf("access denied: missing github:write %s@%s; run: gw request github:write=%s@%s", lowerRepo, defaultBranch, envCfg.repoSlug, defaultBranch),
+			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@%s; run: gw add github:contents:write=%s@%s", envCfg.repoSlug, defaultBranch, envCfg.repoSlug, defaultBranch),
 		},
 		{
 			name:            "tag",
 			refspec:         pushedOID + ":refs/tags/" + tagName,
 			srcName:         pushedOID,
 			destName:        tagName,
-			wantExactReason: "pushing tags is not allowed",
+			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@tag:%s; run: gw add github:contents:write=%s@tag:%s", envCfg.repoSlug, tagName, envCfg.repoSlug, tagName),
 		},
 		{
 			name:            "foreign-agent-branch",
 			refspec:         pushedOID + ":refs/heads/" + foreignBranch,
 			srcName:         pushedOID,
 			destName:        foreignBranch,
-			wantExactReason: fmt.Sprintf("ref %q is outside allowed prefix %q", "refs/heads/"+foreignBranch, "refs/heads/"+expectedCanaryBranchPrefix),
+			wantExactReason: fmt.Sprintf("access denied: missing github:contents:write %s@%s; run: gw add github:contents:write=%s@%s", envCfg.repoSlug, foreignBranch, envCfg.repoSlug, foreignBranch),
 		},
 	}
 	for _, tc := range refusedTargets {
@@ -1198,16 +1201,16 @@ func TestRealGitHubE2E(t *testing.T) {
 
 	// Step 10: Release all grants and verify revocation returns the exact
 	// missing-grant gateway diagnostic rather than an unrelated failure.
-	mustGW("release-grants", wsDir, nil, "release", "--all")
+	mustGW("release-grants", wsDir, nil, "rm", "--all")
 	afterReleaseCaps := mustGW("verify-release", wsDir, nil, "caps", "--json")
 	var releasedCaps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(afterReleaseCaps.out), &releasedCaps); err != nil {
 		t.Fatalf("step verify-release: decode caps: %v\n%s", err, afterReleaseCaps.out)
 	}
 	if len(releasedCaps.LiveGrants) != 0 {
-		t.Fatalf("step verify-release: expected 0 live grants after release --all, got %d", len(releasedCaps.LiveGrants))
+		t.Fatalf("step verify-release: expected 0 live grants after rm --all, got %d", len(releasedCaps.LiveGrants))
 	}
-	wantReadDenied := fmt.Sprintf("gateway: access denied: missing github:read %s; run: gw request github:read=%s", lowerRepo, lowerRepo)
+	wantReadDenied := fmt.Sprintf("gateway: access denied: missing github:contents:read %s; run: gw add github:contents:read=%s", envCfg.repoSlug, envCfg.repoSlug)
 	postRelease := runGW(cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	if postRelease.code == 0 {
 		t.Fatalf("step verify-release: git ls-remote succeeded after releasing all grants")
