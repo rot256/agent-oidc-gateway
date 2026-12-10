@@ -224,9 +224,12 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	for _, body := range []string{
 		`{"target":"fixed","grant_id":"gr_123"}`, `{"target":"fixed","target":"bound"}`,
 		`{"target":"FIXED"}`, `{"target":"fixed@arn:aws:s3:::bucket/*"}`,
-		`{"source_ip":"93.184.216.10"}`,
 	} {
 		controlProblem(t, control(f.m, ctx, f.peer, http.MethodPost, routeAWSCredentials, body), http.StatusBadRequest)
+	}
+	// A source IP without a target is not for anything the agent holds.
+	if p := controlProblem(t, control(f.m, ctx, f.peer, http.MethodPost, routeAWSCredentials, `{"source_ip":"93.184.216.10"}`), http.StatusForbidden); p.Code != errcode.GrantMissing {
+		t.Fatalf("targetless source IP with nothing to bind: %+v", p)
 	}
 
 	unknown := controlProblem(t, f.vend(f.peer, "unknown-template", ""), http.StatusBadRequest)
