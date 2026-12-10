@@ -282,6 +282,8 @@ type viewReviewRequest struct {
 
 // IssueView projects one issue without querying other numbered resources.
 func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueViewResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, false)
 	if err != nil {
 		return nil, err
@@ -291,6 +293,8 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 
 // PRView projects one pull request and its review data.
 func (s *Service) PRView(ctx context.Context, in IssueViewInput) (*api.PRViewResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, true)
 	if err != nil {
 		return nil, err

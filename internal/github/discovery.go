@@ -32,6 +32,8 @@ func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credserv
 }
 
 func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in api.PRDiffInput) (*api.PRDiffResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if !validNumber(in.Number) {
 		return nil, ErrInvalidInput
 	}
@@ -107,6 +109,8 @@ func validateFileCount(changedFiles, total *int) error {
 }
 
 func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, in api.RepoViewInput) (*api.RepoViewResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if in.Branch != "" {
 		if _, _, err := ValidateRepo(in.Repo); err != nil {
 			return nil, err

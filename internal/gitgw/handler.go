@@ -286,7 +286,10 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	// Do not impose a wall-clock operation timeout on relayed clones, fetches,
 	// or pushes; GitHub's own limits apply, while opCtx cancels immediately on
 	// agent disconnect (ctx), grant/session revocation, or gateway shutdown.
-	opCtx, cancelOp := context.WithCancel(ctx)
+	// The operation holds every grant it is authorized under until it ends.
+	opCtx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
+	opCtx, cancelOp := context.WithCancel(opCtx)
 	defer cancelOp()
 	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
 	defer stopBase()
@@ -382,9 +385,6 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		failExec(req, message+"\n")
 		return
 	}
-	// The operation is in flight under authRes until it returns.
-	defer authRes.Hold()()
-
 	// Take a config snapshot after authorization. Reload revokes the grant
 	// if any GitHub settings changed, including during snapshot selection.
 	op, err := h.forOperation()
@@ -455,14 +455,10 @@ func (h *Handler) watchAuthorization(
 	sessDone <-chan struct{},
 ) {
 	current := initial
-	release := current.Hold()
-	defer func() { release() }()
 	ticker := time.NewTicker(h.recheckInterval)
 	defer ticker.Stop()
 	follow := func(next *credservice.AuthorizationResult) {
-		held := next.Hold()
-		release()
-		current, release = next, held
+		current = next
 	}
 
 	for {

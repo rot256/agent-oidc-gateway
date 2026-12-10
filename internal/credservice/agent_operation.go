@@ -46,8 +46,12 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 		if status := readBoundedControlJSON(w, r, &in, maxRequest, true); status != 0 {
 			return status
 		}
+		// The grants the operation is authorized under stay held until the
+		// result has been checked and written.
+		ctx, endOperation := WithOperation(r.Context())
+		defer endOperation()
 		deadline := earliestDeadline(time.Now().Add(25*time.Second), identity.principal().NotAfter())
-		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		ctx, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
 		if gwcompat.Check(ctx) != nil {
 			ctx = WithoutGrantActivity(ctx)

@@ -30,6 +30,8 @@ type listFilters struct {
 }
 
 func (s *Service) PRList(ctx context.Context, identity credservice.Identity, in api.PRListInput) (*api.PRListResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	f := listFilters{state: in.State, head: in.Head, base: in.Base, author: in.Author, assignee: in.Assignee,
 		labels: in.Labels, draft: in.Draft, search: in.Search, limit: in.Limit, fields: in.Fields}
 	if len(f.fields) == 0 {
@@ -48,6 +50,8 @@ func (s *Service) PRList(ctx context.Context, identity credservice.Identity, in 
 }
 
 func (s *Service) IssueList(ctx context.Context, identity credservice.Identity, in api.IssueListInput) (*api.IssueListResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	f := listFilters{state: in.State, author: in.Author, assignee: in.Assignee, labels: in.Labels,
 		milestone: in.Milestone, mention: in.Mention, search: in.Search, limit: in.Limit, fields: in.Fields}
 	if len(f.fields) == 0 {

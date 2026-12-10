@@ -26,6 +26,8 @@ type workflow struct {
 // CIRuns returns the selected run rows, resolving workflow names separately
 // from the REST run's name and display title.
 func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}

@@ -32,6 +32,8 @@ type ghReviewResponse struct {
 // PRReview submits a pull request review (APPROVE, COMMENT, or REQUEST_CHANGES)
 // using the gateway's main GitHub token (requires github:pull-requests:write).
 func (s *Service) PRReview(ctx context.Context, in PRReviewInput) (*PRReviewResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}

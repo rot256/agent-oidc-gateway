@@ -115,13 +115,14 @@ func (g *grantState) lastActivity() time.Time {
 
 // standingInUseLocked reports whether something in flight depends on the
 // standing record g: an operation holding or bound to it, a signature being
-// delivered under it, or a derived bearer it backs.
+// delivered under it, or a derived bearer it backs. A project-wide Hetzner
+// bearer is backed by every record for its project.
 func (c *memoryCore) standingInUseLocked(s *sessionState, g *grantState) bool {
 	if g.holds > 0 || len(g.requestCancels) > 0 || len(g.signDeliveries) > 0 || g.cfUse != nil {
 		return true
 	}
 	for _, b := range s.bearers {
-		if b.grant == g {
+		if b.grant == g || (b.grant == nil && b.audience.project != "" && matchesHetznerProject(g, b.audience.project)) {
 			return true
 		}
 	}

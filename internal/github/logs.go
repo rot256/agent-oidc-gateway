@@ -46,6 +46,8 @@ type workflowJob struct {
 // CILog reads one job log or the logs of failed jobs in a run. Every download
 // contributes to the same compressed, expanded and excerpt budgets.
 func (s *Service) CILog(ctx context.Context, in CILogInput) (*api.CILogResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if in.StepLogs {
 		return s.ciStepLog(ctx, in)
 	}

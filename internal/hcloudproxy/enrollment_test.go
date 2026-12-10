@@ -62,7 +62,7 @@ func (a *testAuthorizer) AuthorizeHetznerToken(_ context.Context, token, project
 	if binding.project != project {
 		return &hetznerpolicy.HetznerAuthResult{Project: binding.project}, credservice.ErrDestinationMismatch
 	}
-	result, err := a.svc.AuthorizeHetzner(binding.identity, project)
+	result, err := a.svc.AuthorizeHetzner(context.Background(), binding.identity, project)
 	if errors.Is(err, credservice.ErrInvalidSession) || (result == nil && errors.Is(err, credservice.ErrAccessDenied)) {
 		return nil, credservice.ErrInvalidToken
 	}

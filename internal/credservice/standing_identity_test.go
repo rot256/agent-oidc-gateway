@@ -29,7 +29,7 @@ func TestStandingAccessNeedsCurrentIdentity(t *testing.T) {
 			return err
 		},
 		"hetzner": func(m *Manager, i Identity) error {
-			_, err := m.AuthorizeHetzner(i, "staging")
+			_, err := m.AuthorizeHetzner(context.Background(), i, "staging")
 			return err
 		},
 		"forwarding": func(m *Manager, i Identity) error {
@@ -141,19 +141,19 @@ func TestStandingRepoWideWriteNeedsCoverage(t *testing.T) {
 func TestStandingAccessRuleRemovalEndsGitPushAndSSH(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rule      string
-		authorize func(*Manager, string, Identity) (*AuthorizationResult, error)
+		authorize func(context.Context, *Manager, string, Identity) (*AuthorizationResult, error)
 	}{
 		"git push": {
 			rule: "github:contents:write " + standingRepo + "@agent/{agent}/*",
-			authorize: func(m *Manager, session string, i Identity) (*AuthorizationResult, error) {
-				return m.AuthorizeGitPush(t.Context(), session, "example", "standing",
+			authorize: func(ctx context.Context, m *Manager, session string, i Identity) (*AuthorizationResult, error) {
+				return m.AuthorizeGitPush(ctx, session, "example", "standing",
 					grants.Target{Kind: grants.TargetRepoBranch, Branch: i.BranchPrefix().String() + "topic"})
 			},
 		},
 		"ssh session": {
 			rule: "ssh:box1:agent",
-			authorize: func(m *Manager, session string, _ Identity) (*AuthorizationResult, error) {
-				return m.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "ssh:box1:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}})
+			authorize: func(ctx context.Context, m *Manager, session string, _ Identity) (*AuthorizationResult, error) {
+				return m.AuthorizeSession(ctx, session, grants.Pair{Permission: "ssh:box1:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}})
 			},
 		},
 	} {
@@ -162,14 +162,14 @@ func TestStandingAccessRuleRemovalEndsGitPushAndSSH(t *testing.T) {
 			mgr, _ := newStandingManager(t, cfg)
 			identity := newTestIdentity(t, mgr)
 			session := standingSSHSession(t, mgr, identity)
-			res, err := tc.authorize(mgr, session, identity)
+			ctx, endOperation := WithOperation(t.Context())
+			defer endOperation()
+			res, err := tc.authorize(ctx, mgr, session, identity)
 			if err != nil {
 				t.Fatal(err)
 			}
 			inFlight, cancel := res.BindContext(context.Background())
 			defer cancel()
-			release := res.Hold()
-			defer release()
 
 			next := *mgr.Config()
 			next.CredentialGroups = maps.Clone(next.CredentialGroups)

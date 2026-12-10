@@ -306,6 +306,8 @@ func (s *Service) authorizeToolPair(ctx context.Context, identity credservice.Id
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:issues:write).
 func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -369,6 +371,8 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 
 // IssueCreate opens a new issue (requires github:issues:write).
 func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.IssueMutationResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -417,6 +421,8 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.Is
 
 // IssueSetState opens or closes a GitHub issue, refusing pull requests (requires github:issues:write).
 func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*api.IssueMutationResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -503,6 +509,8 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 // PRCreate creates a pull request targeting an allowed base branch
 // (requires github:pull-requests:write).
 func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutationResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -644,6 +652,8 @@ func (s *Service) authorizePRWrite(ctx context.Context, identity credservice.Ide
 // PREdit edits title, body, state, or draft status of a pull request
 // (requires github:pull-requests:write).
 func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -720,6 +730,8 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 
 // PRComment posts a comment on a pull request (requires github:pull-requests:write).
 func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.CommentResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}

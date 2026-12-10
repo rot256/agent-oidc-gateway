@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -320,10 +321,11 @@ func TestStandingAccessLimit(t *testing.T) {
 	clock := func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
 	mgr, _ := newStandingManager(t, cfg, WithClock(clock))
 	identity := newTestIdentity(t, mgr)
-	read := func(repo string) (*AuthorizationResult, error) {
+	readIn := func(ctx context.Context, repo string) (*AuthorizationResult, error) {
 		advance.Add(int64(time.Millisecond))
-		return mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", repo))
+		return mgr.Authorize(ctx, identity, concPair(t, "github:contents:read", repo))
 	}
+	read := func(repo string) (*AuthorizationResult, error) { return readIn(t.Context(), repo) }
 	uses := make([]*AuthorizationResult, maxStandingPerIdentity)
 	for i := range maxStandingPerIdentity {
 		var err error
@@ -365,11 +367,11 @@ func TestStandingAccessLimit(t *testing.T) {
 		if i == 1 {
 			repo = "example/repo-new"
 		}
-		res, err := read(repo)
-		if err != nil {
+		ctx, endOperation := WithOperation(t.Context())
+		releases = append(releases, endOperation)
+		if _, err := readIn(ctx, repo); err != nil {
 			t.Fatalf("%s: %v", repo, err)
 		}
-		releases = append(releases, res.Hold())
 	}
 	if _, err := read("example/one-too-many"); !errors.Is(err, ErrStandingLimit) {
 		t.Fatalf("standing access with every record in use: %v", err)
@@ -378,5 +380,45 @@ func TestStandingAccessLimit(t *testing.T) {
 	releases[5]()
 	if _, err := read("example/one-too-many"); err != nil {
 		t.Fatalf("standing access after a use ended: %v", err)
+	}
+}
+
+// An agent operation holds the standing records it is authorized under until
+// it has answered: newer standing uses at the limit replace other records,
+// and the final check does not turn the completed operation into a denial.
+func TestAgentOperationHoldsStandingRecords(t *testing.T) {
+	cfg := standingConfig(t)
+	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:read example/*")
+	mgr, _ := newStandingManager(t, cfg)
+	const route = "/gw/v1/test/standing-hold"
+	var auth *AuthorizationResult
+	op := JSONAgentOperation(1<<10, 1<<10, func(ctx context.Context, identity Identity, _ struct{}) (struct{}, error) {
+		var err error
+		if auth, err = mgr.Authorize(ctx, identity, concPair(t, "github:contents:read", "example/held")); err != nil {
+			return struct{}{}, err
+		}
+		if err := CheckAgentOperation(ctx, auth); err != nil {
+			return struct{}{}, err
+		}
+		for i := range maxStandingPerIdentity {
+			if _, err := mgr.Authorize(context.Background(), identity, concPair(t, "github:contents:read", fmt.Sprintf("example/repo-%d", i))); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}, func(struct{}, error) AgentProblem { return AgentProblem{} })
+	handler := mgr.AgentHandler(map[string]AgentOperation{route: op})
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hold")
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+route, strings.NewReader("{}"))
+	r.TLS = peer.TLS
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, r)
+	if out.Code != http.StatusOK {
+		t.Fatalf("operation under a standing record: HTTP %d: %s", out.Code, out.Body)
+	}
+	select {
+	case <-auth.Done:
+		t.Fatal("the operation's standing record was replaced while in flight")
+	default:
 	}
 }

@@ -60,8 +60,9 @@ func matchesHetznerProject(g *grantState, project string) bool {
 }
 
 // AuthorizeHetzner projects the live grants for one enrolled identity and
-// project for the in-process provider transport.
-func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerpolicy.HetznerAuthResult, error) {
+// project for the in-process provider transport. Under WithOperation the
+// backing grants are held until the operation ends.
+func (m *Manager) AuthorizeHetzner(ctx context.Context, identity Identity, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
@@ -83,10 +84,10 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 		slot, err := c.slotForIdentityLocked(identity, now)
 		return err == nil && slot == s
 	}
-	return c.projectHetznerLocked(s, project, nil, current, now)
+	return c.projectHetznerLocked(ctx, s, project, nil, current, now)
 }
 
-func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *derivedBearer, current func(context.Context, time.Time) bool, now time.Time) (*hetznerpolicy.HetznerAuthResult, error) {
+func (c *memoryCore) projectHetznerLocked(ctx context.Context, s *sessionState, project string, b *derivedBearer, current func(context.Context, time.Time) bool, now time.Time) (*hetznerpolicy.HetznerAuthResult, error) {
 	var best *grantState
 	var backingGrants int
 	backing := make(map[grants.Pair][]*grantState)
@@ -99,6 +100,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 			best = g
 		}
 		backingGrants++
+		c.holdForOperationLocked(ctx, g)
 		for _, pair := range g.projectPairs() {
 			backing[pair] = append(backing[pair], g)
 		}
@@ -265,5 +267,5 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string
 			return nil, err
 		}
 	}
-	return c.projectHetznerLocked(b.slot, project, b, current, now)
+	return c.projectHetznerLocked(ctx, b.slot, project, b, current, now)
 }

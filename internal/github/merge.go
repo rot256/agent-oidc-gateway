@@ -83,6 +83,8 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 // caller's SHA is checked against the freshly read tip and sent unchanged as
 // GitHub's CAS.
 func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}

@@ -173,6 +173,11 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		wantFence := (route == routeRequests || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
 		countSubmission := route == routeRequests && r.Method == http.MethodPost
 		identity, fence, err := m.admit(r, wantFence, countSubmission)
+		// Every agent call is one operation: the grants it is authorized
+		// under stay held until it has answered.
+		opCtx, endOperation := WithOperation(r.Context())
+		defer endOperation()
+		r = r.WithContext(opCtx)
 		if fence != nil {
 			defer identity.core.dropRequestFence(identity.ID(), fence, countSubmission)
 		}

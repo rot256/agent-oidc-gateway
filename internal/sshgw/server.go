@@ -605,17 +605,12 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 	bc.watched[key] = struct{}{}
 	bc.mu.Unlock()
 
-	// The connection is in flight under the grant it watches.
-	release := authRes.Hold()
 	bc.wg.Add(1)
 	go func() {
 		defer bc.wg.Done()
-		defer func() { release() }()
 		current := authRes
 		follow := func(next *credservice.AuthorizationResult) {
-			held := next.Hold()
-			release()
-			current, release = next, held
+			current = next
 		}
 
 		recheckTicker := time.NewTicker(bc.srv.recheckInterval)
@@ -740,7 +735,9 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		return
 	}
 
-	connCtx, cancelConn := context.WithCancel(s.baseCtx)
+	// The connection holds every grant it is authorized under until it ends.
+	opCtx, endOperation := credservice.WithOperation(s.baseCtx)
+	connCtx, cancelConn := context.WithCancel(opCtx)
 	bc := &bastionConn{
 		srv:       s,
 		sconn:     sconn,
@@ -759,6 +756,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			s.log.Warn("ssh_conn_limit_reached", "session", sessionID, "mode", mode, "limit", s.maxConnsPerSession)
 		}
 		bc.closeAll()
+		endOperation()
 		return
 	}
 	defer func() {
@@ -769,6 +767,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		for _, unguard := range bc.signGuards {
 			unguard()
 		}
+		endOperation()
 		s.unregisterConn(bc, sessionID)
 	}()
 

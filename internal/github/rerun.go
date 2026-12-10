@@ -16,6 +16,8 @@ import (
 // CIRerun reruns a workflow run (or its failed jobs) in the repository.
 // Requires github:actions:write on the repository.
 func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*api.CIRerunResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}

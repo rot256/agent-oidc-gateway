@@ -249,7 +249,7 @@ type grantState struct {
 	expiryTimer *time.Timer
 
 	// holds counts operations in flight under this grant (see
-	// AuthorizationResult.Hold).
+	// WithOperation).
 	holds int
 
 	// SSH transports used to deliver signatures, closed when the grant ends.
@@ -1512,6 +1512,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 	if !c.isGrantLiveLocked(matched, now) {
 		return nil, ErrAccessDenied
 	}
+	c.holdForOperationLocked(ctx, matched)
 	if countsAsUse(ctx) {
 		c.usePairLocked(s, pair, now, repoID)
 	}

@@ -13,6 +13,8 @@ import (
 )
 
 func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, in api.CIRunViewInput) (*api.CIRunViewResult, error) {
+	ctx, endOperation := credservice.WithOperation(ctx)
+	defer endOperation()
 	if (in.RunID > 0) == (in.JobID > 0) || in.RunID < 0 || in.JobID < 0 ||
 		in.Attempt < 0 || in.Attempt > 2147483647 || in.MetadataOnly && in.IncludeDetails ||
 		in.ExcludeArtifacts && !in.IncludeDetails {
