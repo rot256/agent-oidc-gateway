@@ -886,12 +886,11 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			if err != nil {
 				bc.srv.log.Warn("ssh_exec_denied", bc.channelAuditFields("", "exec", payload.Command)...)
 				replyRequest(req, true)
-				if errors.Is(err, credservice.ErrInvalidSession) {
-					finishChannelError(ch, "gateway: session ended\n")
+				msg, ended := authFailureStderr(err, sshBoxPair(bc.box, bc.account, "exec"))
+				finishChannelError(ch, msg)
+				if ended {
 					bc.closeAll()
-					return
 				}
-				finishChannelError(ch, missingGrantStderr(sshBoxPair(bc.box, bc.account, "exec"), err))
 				return
 			}
 			bc.watchGrant(authRes, "exec")

@@ -111,14 +111,14 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 				"reason", signErrorReason(err),
 			)
 			replyRequest(req, true)
-			switch {
-			case errors.Is(err, credservice.ErrInvalidSession):
-				finishChannelError(ch, "gateway: session ended\n")
-				bc.closeAll()
-			case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
 				finishChannelError(ch, "gateway: commit signing is not configured\n")
-			default:
-				finishChannelError(ch, missingGrantStderr(signCommitPair(), err))
+				return
+			}
+			msg, ended := authFailureStderr(err, signCommitPair())
+			finishChannelError(ch, msg)
+			if ended {
+				bc.closeAll()
 			}
 			return
 		}
@@ -186,20 +186,18 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			"session", bc.sessionID,
 			"reason", signErrorReason(err),
 		)
-		if errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession) {
-			if errors.Is(err, credservice.ErrInvalidSession) {
-				finishChannelError(ch, "gateway: session ended\n")
-			} else {
-				finishChannelError(ch, missingGrantStderr(signCommitPair(), err))
-			}
-			bc.closeAll()
-			return
-		}
 		switch {
+		case errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession):
+			msg, _ := authFailureStderr(err, signCommitPair())
+			finishChannelError(ch, msg)
+			bc.closeAll()
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
 			finishChannelError(ch, "gateway: commit author/committer does not match configured commit identity\n")
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
 			finishChannelError(ch, "gateway: commit signing refused: invalid unsigned git commit payload\n")
+		case isAuthFailure(err):
+			msg, _ := authFailureStderr(err, signCommitPair())
+			finishChannelError(ch, msg)
 		default:
 			finishChannelError(ch, "commit signing refused\n")
 		}
@@ -276,6 +274,39 @@ func missingGrantStderr(pair grants.Pair, err error) string {
 	return credservice.MissingGrantMessage(pair, advice) + "\n"
 }
 
+// isAuthFailure reports whether err is an authorization outcome that
+// authFailureStderr has its own message for.
+func isAuthFailure(err error) bool {
+	var missing *credservice.MissingGrantError
+	return errors.As(err, &missing) ||
+		errors.Is(err, credservice.ErrStandingLimit) ||
+		errors.Is(err, credservice.ErrActiveIdentityLimit) ||
+		errors.Is(err, credservice.ErrConfigChanged)
+}
+
+// authFailureStderr maps an authorization error for pair to the agent's
+// stderr line by type, and reports whether the session has ended. Only a
+// missing or ended grant names the pair to add.
+func authFailureStderr(err error, pair grants.Pair) (string, bool) {
+	var missing *credservice.MissingGrantError
+	switch {
+	case errors.Is(err, credservice.ErrInvalidSession), errors.Is(err, credservice.ErrClosed):
+		return "gateway: session ended\n", true
+	case errors.Is(err, credservice.ErrStandingLimit):
+		return "gateway: standing access limit reached: every standing access record of this identity is in use; retry when one of its operations or bearers ends\n", false
+	case errors.Is(err, credservice.ErrActiveIdentityLimit):
+		return "gateway: this client has too many active identities; release unused access and retry\n", false
+	case errors.Is(err, credservice.ErrConfigChanged):
+		return "gateway: configuration changed; retry\n", false
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "gateway: access check interrupted; retry\n", false
+	case errors.As(err, &missing), errors.Is(err, credservice.ErrAccessDenied):
+		return missingGrantStderr(pair, err), false
+	default:
+		return "gateway: could not check access; retry\n", false
+	}
+}
+
 func finishChannelError(ch ssh.Channel, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
@@ -300,6 +331,10 @@ func signErrorReason(err error) string {
 		return "commit_identity_mismatch"
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return "session_not_live"
+	case errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):
+		return "limit_reached"
+	case errors.Is(err, credservice.ErrConfigChanged):
+		return "config_changed"
 	case errors.Is(err, credservice.ErrAccessDenied),
 		errors.Is(err, credservice.ErrRequestExpired),
 		errors.Is(err, credservice.ErrRequestDeclined):
