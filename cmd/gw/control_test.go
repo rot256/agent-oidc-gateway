@@ -39,6 +39,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -329,6 +330,8 @@ type cliRealGateway struct {
 	overrideDocs           string
 	overrideCapsRaw        []byte
 	overrideRequestListRaw []byte
+	overrideLogs           []byte
+	overrideLogsTruncated  bool
 	renewalOffline         atomic.Bool
 	offlineRenewals        atomic.Int32
 	locked                 atomic.Bool
@@ -580,7 +583,17 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			docsOverride := cg.overrideDocs
 			capsOverride := bytes.Clone(cg.overrideCapsRaw)
 			requestListOverride := bytes.Clone(cg.overrideRequestListRaw)
+			logsOverride, logsTruncated := bytes.Clone(cg.overrideLogs), cg.overrideLogsTruncated
 			cg.mu.Unlock()
+
+			if len(logsOverride) > 0 && r.URL.Path == gwclient.RouteLogs && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				if logsTruncated {
+					w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
+				}
+				_, _ = w.Write(logsOverride)
+				return
+			}
 
 			if docsOverride != "" && strings.HasPrefix(r.URL.Path, gwclient.RouteDocsPrefix) && r.Method == http.MethodGet {
 				w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

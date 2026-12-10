@@ -270,6 +270,49 @@ func logsDenied(t *testing.T, rec *httptest.ResponseRecorder, what string) {
 	}
 }
 
+// Log access ends with the grant: revoked by the approver, expired, or
+// released by the agent.
+func TestAgentLogsEndWithGrant(t *testing.T) {
+	for _, end := range []string{"revoke", "expire", "release"} {
+		t.Run(end, func(t *testing.T) {
+			clock := &logsTestClock{now: time.Now()}
+			log := auditlog.New(io.Discard, 0, auditlog.WithClock(clock.Now))
+			m, err := newTestManager(t, logsConfig(t), log, WithClock(clock.Now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+			reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+			approved := grantLogs(t, m, reader)
+			if rec := control(m, t.Context(), reader, http.MethodGet, routeLogs, ""); rec.Code != http.StatusOK {
+				t.Fatalf("logs with the grant = %d: %s", rec.Code, rec.Body)
+			}
+			switch end {
+			case "revoke":
+				auth, err := m.Authorize(WithoutGrantActivity(t.Context()), admitTestPeer(t, m, reader), logpolicy.Pair())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := m.RevokeGrant(t.Context(), auth.SessionID, auth.GrantID, concApprover, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "expire":
+				clock.Advance(approved.ExpiresAt.Sub(clock.Now()) + time.Second)
+			case "release":
+				controlResult[releaseResult](t, control(m, t.Context(), reader, http.MethodPost, routeRelease,
+					`{"grant_ids":["`+approved.GrantID+`"]}`), http.StatusOK)
+			}
+			rec := control(m, t.Context(), reader, http.MethodGet, routeLogs, "")
+			logsDenied(t, rec, "after "+end)
+			if end != "expire" {
+				if p := controlProblem(t, rec, http.StatusForbidden); p.Code != errcode.GrantMissing {
+					t.Fatalf("logs after %s = %+v, want grant_missing", end, p)
+				}
+			}
+		})
+	}
+}
+
 // revokeOnWrite revokes the reader's gateway:logs grant while the gateway
 // writes the gateway_logs_read line, after the read took its snapshot and
 // before it sends the response.
