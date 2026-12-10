@@ -1153,58 +1153,56 @@ func gitPushAuthFailure(
 		}
 		reason = "access_denied"
 		msg = "gateway: access denied"
-		{
-			type refDenial struct {
-				reason string
-				msg    string
+		type refDenial struct {
+			reason string
+			msg    string
+		}
+		byRef := make(map[string]refDenial)
+		firstSet := false
+		for i, pair := range missing.MissingPairs() {
+			if pair.Permission != githubpolicy.PermContentsWrite {
+				continue
 			}
-			byRef := make(map[string]refDenial)
-			firstSet := false
-			for i, pair := range missing.MissingPairs() {
-				if pair.Permission != githubpolicy.PermContentsWrite {
-					continue
+			pair, advice := credservice.WithRepoSpelling(pair, missing.AdviceFor(i), owner, repo)
+			refReason := "access_denied"
+			var refKey string
+			switch pair.Target.Kind {
+			case grants.TargetRepoBranch:
+				if pair.Target.AllowDelete {
+					refReason = "delete_denied"
 				}
-				pair, advice := credservice.WithRepoSpelling(pair, missing.AdviceFor(i), owner, repo)
-				refReason := "access_denied"
-				var refKey string
-				switch pair.Target.Kind {
-				case grants.TargetRepoBranch:
-					if pair.Target.AllowDelete {
-						refReason = "delete_denied"
-					}
-					refKey = "refs/heads/" + pair.Target.Branch
-				case grants.TargetRepoTag:
-					switch {
-					case pair.Target.AllowDelete:
-						refReason = "delete_denied"
-					case pair.Target.AllowUpdate:
-						refReason = "tag_update_denied"
-					default:
-						refReason = "tag_denied"
-					}
-					refKey = "refs/tags/" + pair.Target.Tag
+				refKey = "refs/heads/" + pair.Target.Branch
+			case grants.TargetRepoTag:
+				switch {
+				case pair.Target.AllowDelete:
+					refReason = "delete_denied"
+				case pair.Target.AllowUpdate:
+					refReason = "tag_update_denied"
+				default:
+					refReason = "tag_denied"
 				}
-				refMsg := credservice.MissingGrantMessage(pair, advice)
-				if !firstSet {
-					reason = refReason
-					msg = refMsg
-					firstSet = true
-				}
-				if refKey != "" {
-					byRef[refKey] = refDenial{reason: refReason, msg: refMsg}
+				refKey = "refs/tags/" + pair.Target.Tag
+			}
+			refMsg := credservice.MissingGrantMessage(pair, advice)
+			if !firstSet {
+				reason = refReason
+				msg = refMsg
+				firstSet = true
+			}
+			if refKey != "" {
+				byRef[refKey] = refDenial{reason: refReason, msg: refMsg}
+			}
+		}
+		if len(byRef) > 0 {
+			decisions = make([]pushRefDecision, len(updates))
+			for i, u := range updates {
+				if d, denied := byRef[u.Ref]; denied {
+					decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: false, Reason: d.reason, Message: d.msg}
+				} else {
+					decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
 				}
 			}
-			if len(byRef) > 0 {
-				decisions = make([]pushRefDecision, len(updates))
-				for i, u := range updates {
-					if d, denied := byRef[u.Ref]; denied {
-						decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: false, Reason: d.reason, Message: d.msg}
-					} else {
-						decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
-					}
-				}
-				return reason, decisions, msg
-			}
+			return reason, decisions, msg
 		}
 		decisions = denyAllUpdates(updates, reason, msg)
 		return reason, decisions, msg
