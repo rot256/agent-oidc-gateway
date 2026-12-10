@@ -1,8 +1,10 @@
 package credservice
 
 import (
+	"context"
 	"errors"
 	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,5 +133,60 @@ func TestStandingRepoWideWriteNeedsCoverage(t *testing.T) {
 	}
 	if _, err := mgr.AuthorizeGitPush(t.Context(), session, "example", "standing"); err != nil {
 		t.Fatalf("git push admission: %v", err)
+	}
+}
+
+// A reload that removes the rule behind standing access ends a git push and
+// an SSH session in flight under it at once.
+func TestStandingAccessRuleRemovalEndsGitPushAndSSH(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rule      string
+		authorize func(*Manager, string, Identity) (*AuthorizationResult, error)
+	}{
+		"git push": {
+			rule: "github:contents:write " + standingRepo + "@agent/{agent}/*",
+			authorize: func(m *Manager, session string, i Identity) (*AuthorizationResult, error) {
+				return m.AuthorizeGitPush(t.Context(), session, "example", "standing",
+					grants.Target{Kind: grants.TargetRepoBranch, Branch: i.BranchPrefix().String() + "topic"})
+			},
+		},
+		"ssh session": {
+			rule: "ssh:box1:agent",
+			authorize: func(m *Manager, session string, _ Identity) (*AuthorizationResult, error) {
+				return m.AuthorizeSession(t.Context(), session, grants.Pair{Permission: "ssh:box1:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "box1"}})
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := standingConfig(t)
+			mgr, _ := newStandingManager(t, cfg)
+			identity := newTestIdentity(t, mgr)
+			session := standingSSHSession(t, mgr, identity)
+			res, err := tc.authorize(mgr, session, identity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inFlight, cancel := res.BindContext(context.Background())
+			defer cancel()
+			release := res.Hold()
+			defer release()
+
+			next := *mgr.Config()
+			next.CredentialGroups = maps.Clone(next.CredentialGroups)
+			next.CredentialGroups["standing"] = slices.DeleteFunc(slices.Clone(cfg.CredentialGroups["standing"]), func(rule string) bool {
+				return rule == tc.rule
+			})
+			if err := mgr.applyConfig(mgr.core, &next, nil); err != nil {
+				t.Fatal(err)
+			}
+			if inFlight.Err() == nil {
+				t.Fatalf("removing %q left the %s in flight", tc.rule, name)
+			}
+			select {
+			case <-res.Done:
+			default:
+				t.Fatalf("removing %q left the %s's grant open", tc.rule, name)
+			}
+		})
 	}
 }
