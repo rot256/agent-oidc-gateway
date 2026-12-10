@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -776,20 +775,15 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 				if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != grantID {
 					t.Fatalf("unexpected selective release result: %+v", rel)
 				}
-				// Selective release does not fence the unrelated in-flight tokenize;
-				// RevokeIdentity finds the live operation fence and revokes it.
-				if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
-					t.Fatalf("RevokeIdentity after selective release = %v, want nil", err)
-				}
 			} else {
 				if err := m.RevokeGrant(t.Context(), sid, grantID, concApprover, nil); err != nil {
 					t.Fatalf("RevokeGrant(final grant): %v", err)
 				}
-				// Owner clicks "End current access": principal now has no slot, bucket,
-				// or registered fence, so RevokeIdentity returns ErrGrantNotFound (UI success).
-				if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); !errors.Is(err, ErrGrantNotFound) {
-					t.Fatalf("RevokeIdentity after final grant ended = %v, want ErrGrantNotFound", err)
-				}
+			}
+			// The owner can revoke through the in-flight operation after a
+			// selective release, or through retained history after grant revocation.
+			if err := m.RevokeIdentity(t.Context(), owner.ID(), concApprover, nil); err != nil {
+				t.Fatalf("RevokeIdentity after %s: %v", trigger, err)
 			}
 
 			// Release the earlier tokenize POST: its closed fence must reject the store.

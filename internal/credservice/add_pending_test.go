@@ -2096,3 +2096,39 @@ func TestLatestAndPendingSurviveGlobalIdentityPressure(t *testing.T) {
 		}
 	})
 }
+
+func TestRevokeIdentityWithOnlyRequestHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t))
+		peer, owner := enrollTestPeer(t, m)
+		ctx := t.Context()
+		add := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		if err := m.DeclineRequest(requestNonceCtx(ctx, m, add.PendingID), add.PendingID, concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		m.core.mu.Lock()
+		hasActive := m.core.active[owner.ID()] != nil
+		m.core.mu.Unlock()
+		if hasActive {
+			t.Fatal("declined request retained an active slot")
+		}
+		before := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
+		if len(before.Requests) != 1 || before.Requests[0].Status != RequestDeclined {
+			t.Fatalf("history before revocation = %+v, want the declined add", before)
+		}
+
+		if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
+			t.Fatalf("revoke identity with only history: %v", err)
+		}
+		m.core.mu.Lock()
+		hasState := m.core.identities[owner.ID()] != nil || m.core.recordsByIdentity[owner.ID()] != nil ||
+			m.core.latestByID[add.RequestID] != nil || m.core.recordsByID[add.RequestID] != nil ||
+			m.core.pendingByID[add.PendingID] != nil || m.core.terminalByID[owner.ID()] != nil
+		m.core.mu.Unlock()
+		if hasState {
+			t.Fatal("revocation retained request state")
+		}
+	})
+}

@@ -386,6 +386,9 @@ func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
 	if f := c.operations[id]; f != nil {
 		return f.peer, true
 	}
+	if state := c.identities[id]; state != nil {
+		return state.peer, true
+	}
 	return enroll.Peer{}, false
 }
 
@@ -398,6 +401,7 @@ func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason s
 	}
 	c.clearOwnBucketLocked(id)
 	c.clearIdentityHistoryLocked(id)
+	delete(c.observedLeaves, id)
 }
 
 func (c *memoryCore) resetAdmissionsLocked() {
