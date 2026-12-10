@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
@@ -50,7 +51,8 @@ func hcloudGrantMissing(project string) error {
 	if project == "" {
 		project = "PROJECT"
 	}
-	return safeSentinel(ErrHCloudGrant, fmt.Sprintf("; use \"gw add hcloud:read=%s\" or \"gw add hetzner:storage:read=%s\"", project, project))
+	return safeSentinel(ErrHCloudGrant, "; "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHCloudRead, Target: project}})+
+		" or "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHetznerStorageRead, Target: project}}))
 }
 
 func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, error) {
