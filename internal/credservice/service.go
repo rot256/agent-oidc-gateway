@@ -27,6 +27,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -1350,6 +1351,26 @@ func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string, 
 	}
 }
 
+// PermissionCapabilities returns the permission catalog: every built-in
+// permission, aws:assume when AWS templates are configured, and one
+// cloudflare:<scope> row per scope in cf (which may be nil).
+func PermissionCapabilities(awsConfigured bool, cf *cloudflare.Capability) []grantval.PermissionCapability {
+	perms := slices.Concat(
+		githubpolicy.PermissionCapabilities(),
+		sshpolicy.SigningPermissionCapabilities(),
+		secretpolicy.PermissionCapabilities(),
+		sshpolicy.BoxPermissionCapabilities(),
+		hetznerpolicy.PermissionCapabilities(),
+	)
+	if awsConfigured {
+		perms = append(perms, awsPermission)
+	}
+	if cf != nil {
+		perms = append(perms, cf.PermissionCapabilities()...)
+	}
+	return perms
+}
+
 func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
 	c.mu.Lock()
 	defer c.unlock()
@@ -1359,17 +1380,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	}
 	if err := gwcompat.Check(ctx); err != nil {
 		return nil, err
-	}
-	perms := slices.Concat(
-		githubpolicy.PermissionCapabilities(),
-		sshpolicy.SigningPermissionCapabilities(),
-		secretpolicy.PermissionCapabilities(),
-		sshpolicy.BoxPermissionCapabilities(),
-		hetznerpolicy.PermissionCapabilities(),
-	)
-
-	if len(c.cfg.AWS.Templates) != 0 {
-		perms = append(perms, awsPermission)
 	}
 	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
 
@@ -1391,7 +1401,6 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		NotAfter:            p.NotAfter(),
 		EnrollmentExpiresAt: c.identityDeadlineLocked(p, now),
 		LiveGrantTerms:      []RequestPairResult{},
-		Permissions:         perms,
 		GitHubScope:         githubpolicy.Scope,
 		RepoPolicies:        repoPolicies,
 		Boxes:               boxes,
@@ -1414,8 +1423,8 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 	}
 	if c.cf != nil {
 		res.Cloudflare = c.cf.Capability()
-		res.Permissions = append(res.Permissions, res.Cloudflare.PermissionCapabilities()...)
 	}
+	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
 
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {

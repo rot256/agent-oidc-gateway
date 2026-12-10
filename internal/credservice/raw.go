@@ -67,13 +67,13 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 		hasOwn := item.Own != ""
 		if hasSecret == hasOwn || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
 			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name or tokenized reference and a positive max_value_bytes limit.", []PairIssue{{
-				Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
+				Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
 			}})
 		}
 		if hasOwn {
 			if item.Grant != nil || secretpolicy.ValidateOwnTokenRef(item.Own) != nil {
 				return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact tokenized reference without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
-					Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
+					Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
 				}})
 			}
 			continue
@@ -86,7 +86,7 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 		}
 		if err != nil || !validID {
 			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name, an optional full grant ID, and a positive max_value_bytes limit.", []PairIssue{{
-				Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
+				Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
 			}})
 		}
 		pairs[i] = pair
