@@ -64,9 +64,9 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
-	_, err = matchAWSSelection(AWSSelection{}, nil, nil, time.Now())
-	if !errors.Is(err, ErrAWSGrant) || !strings.Contains(FormatClientError(err), "aws:assume=<template>") {
-		t.Fatalf("no target: %v", err)
+	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, time.Now())
+	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (gw caps shows their terms)"; FormatClientError(err) != want {
+		t.Fatalf("no target: %q, want %q", FormatClientError(err), want)
 	}
 }
 

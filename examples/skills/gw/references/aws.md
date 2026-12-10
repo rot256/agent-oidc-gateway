@@ -62,5 +62,8 @@ GW_AWS_TARGET=<template> GW_AWS_SOURCE_IP=<ip> gw run terraform plan
   `checkip.amazonaws.com` (VPN, IPv6, proxy). Errors listing several targets
   mean you must set `GW_AWS_TARGET`.
 - A missing grant prints `no matching AWS grant; run: gw add 'aws:assume=<template>' --source-ip '<ip>'`
-  for the selected target and source IP (exit 4). With no target selected and
-  no grant it prints `run: gw add aws:assume=<template> (templates: gw caps)`.
+  for the selected target and source IP (exit 4); for a template policy
+  refuses it says `gateway policy does not allow ...: ask the human`. With no
+  target selected and no grant it names the templates policy allows
+  (`add aws:assume for one of the templates ...`), says to ask the human when
+  there are none, or that the gateway has no AWS templates configured.

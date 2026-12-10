@@ -28,10 +28,32 @@ const (
 var (
 	ErrAWSUsage = errors.New("invalid AWS selection")
 	ErrAWSGrant = errors.New("no matching AWS grant")
-	// errAWSNoGrant is a missing AWS grant with no target selected, so
-	// there is no one pair to name.
-	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; run: gw add aws:assume=<template> (templates: gw caps)")
+	// errAWSNoGrant is a missing AWS grant with no target selected, when
+	// the templates policy allows are unknown: there is no one pair to name.
+	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps lists")
 )
+
+// awsNoGrant says what to do without any AWS grant and no target selected,
+// given the configured templates from the capabilities listing: the
+// templates policy allows the agent, to ask the human when it allows none,
+// or that the gateway has no AWS templates.
+func awsNoGrant(templates []AWSTemplateCapability) error {
+	var allowed []string
+	for _, t := range templates {
+		if !t.Refused {
+			allowed = append(allowed, t.Name)
+		}
+	}
+	switch {
+	case len(templates) == 0:
+		return safeSentinel(ErrAWSGrant, "; the gateway has no AWS templates configured")
+	case len(allowed) == 0:
+		return safeSentinel(ErrAWSGrant, "; gateway policy does not allow an AWS grant: ask the human")
+	default:
+		return safeSentinel(ErrAWSGrant, "; add aws:assume for one of the templates "+EscapeDisplayName(strings.Join(allowed, ", "))+
+			" (gw caps shows their terms)")
+	}
+}
 
 // AWSSelection identifies one exact grant selector, including its source IP.
 // A zero selection asks the gateway to combine the live grants.
@@ -106,7 +128,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 	switch len(matches) {
 	case 0:
 		if requested.Target == "" {
-			return AWSSelection{}, errAWSNoGrant
+			return AWSSelection{}, awsNoGrant(templates)
 		}
 		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{{
 			Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP,
