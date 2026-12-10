@@ -19,8 +19,6 @@ import (
 type pocketIDSetup struct {
 	issuerURL string
 	clientID  string
-	aliceID   string
-	bobID     string
 	aliceCtx  context.Context
 	bobCtx    context.Context
 }
@@ -66,32 +64,6 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		t.Fatalf("parse Pocket ID group response: %v body=%s", err, string(grpBody))
 	}
 
-	createUser := func(username, email, firstName string, groupIDs []string) string {
-		payload, _ := json.Marshal(map[string]any{
-			"username":      username,
-			"email":         email,
-			"firstName":     firstName,
-			"lastName":      "Example",
-			"displayName":   firstName + " Example",
-			"emailVerified": true,
-			"userGroupIds":  groupIDs,
-		})
-		st, data := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/users", apiHeaders, bytes.NewReader(payload))
-		if st != http.StatusCreated && st != http.StatusOK {
-			t.Fatalf("Pocket ID create user %s failed: status=%d body=%s", username, st, string(data))
-		}
-		var u struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(data, &u); err != nil || u.ID == "" {
-			t.Fatalf("parse Pocket ID user %s: %v body=%s", username, err, string(data))
-		}
-		return u.ID
-	}
-
-	aliceID := createUser("alice", "alice@example.com", "Alice", []string{grpResp.ID})
-	bobID := createUser("bob", "bob@example.com", "Bob", []string{})
-
 	// 2. Register one plain OIDC login client (public PKCE, no API/PAR/scopes).
 	clientPayload, _ := json.Marshal(map[string]any{
 		"id":           "gateway-e2e",
@@ -106,34 +78,38 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		t.Fatalf("Pocket ID create OIDC client failed: status=%d body=%s", code, string(clientBody))
 	}
 
-	// 3. Enroll a real WebAuthn passkey per user in their own Chrome profile.
-	enrollPasskey := func(userID, username string) context.Context {
+	// 3. Sign up each user with a single-use invite and enroll a passkey.
+	enrollPasskey := func(username, email, firstName string, groupIDs []string) context.Context {
 		ctx, _ := newHeadlessBrowser(t, pki)
 
-		st, tokBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/users/"+userID+"/one-time-access-token", apiHeaders, strings.NewReader(`{}`))
-		if st != http.StatusCreated && st != http.StatusOK {
-			t.Fatalf("Pocket ID create one-time token for %s: status=%d body=%s", username, st, string(tokBody))
+		invite, err := json.Marshal(map[string]any{
+			"ttl":          "15m",
+			"usageLimit":   1,
+			"userGroupIds": groupIDs,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		var tokResp struct {
+		status, inviteBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/signup-tokens", apiHeaders, bytes.NewReader(invite))
+		if status != http.StatusCreated {
+			t.Fatalf("Pocket ID create signup invite for %s: status=%d", username, status)
+		}
+		var inviteResponse struct {
 			Token string `json:"token"`
 		}
-		if err := json.Unmarshal(tokBody, &tokResp); err != nil || tokResp.Token == "" {
-			t.Fatalf("parse one-time token for %s: %v body=%s", username, err, string(tokBody))
+		if err := json.Unmarshal(inviteBody, &inviteResponse); err != nil || inviteResponse.Token == "" {
+			t.Fatalf("Pocket ID signup invite for %s is missing its token", username)
 		}
 
-		// Navigate to Pocket ID origin and exchange the one-time token for a session cookie.
+		// Sign up on the Pocket ID origin so Chrome stores its session cookie.
 		if err := chromedp.Do(ctx, chromedp.Navigate(issuerURL+"/login")); err != nil {
 			t.Fatalf("navigate /login for %s: %v", username, err)
 		}
-		exchStatus, err := chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(`(async () => {
-			const resp = await fetch('/api/one-time-access-token/' + encodeURIComponent(%q), {
-				method: 'POST',
-				credentials: 'include'
-			});
-			return resp.status;
-		})()`, tokResp.Token), chromedp.EvalAwaitPromise))
-		if err != nil || exchStatus != http.StatusOK {
-			t.Fatalf("exchange one-time access token for %s: status=%d err=%v", username, exchStatus, err)
+		status, err = signUpPocketID(ctx, pocketIDSignup{
+			Username: username, Email: email, FirstName: firstName, LastName: "Example", Token: inviteResponse.Token,
+		})
+		if err != nil || status != http.StatusCreated {
+			t.Fatalf("Pocket ID signup failed for %s: status=%d", username, status)
 		}
 
 		// Open /settings/account and register a real WebAuthn passkey via the virtual authenticator.
@@ -168,17 +144,39 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		return ctx
 	}
 
-	aliceCtx := enrollPasskey(aliceID, "alice")
-	bobCtx := enrollPasskey(bobID, "bob")
+	aliceCtx := enrollPasskey("alice", "alice@example.com", "Alice", []string{grpResp.ID})
+	bobCtx := enrollPasskey("bob", "bob@example.com", "Bob", nil)
 
 	return &pocketIDSetup{
 		issuerURL: issuerURL,
 		clientID:  "gateway-e2e",
-		aliceID:   aliceID,
-		bobID:     bobID,
 		aliceCtx:  aliceCtx,
 		bobCtx:    bobCtx,
 	}
+}
+
+type pocketIDSignup struct {
+	Username  string `json:"username"`
+	Email     string `json:"email"`
+	FirstName string `json:"firstName"`
+	LastName  string `json:"lastName"`
+	Token     string `json:"token"`
+}
+
+func signUpPocketID(ctx context.Context, signup pocketIDSignup) (int, error) {
+	body, err := json.Marshal(signup)
+	if err != nil {
+		return 0, err
+	}
+	return chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(`(async () => {
+		const resp = await fetch('/api/signup', {
+			method: 'POST',
+			credentials: 'include',
+			headers: { 'Content-Type': 'application/json' },
+			body: %q,
+		});
+		return resp.status;
+	})()`, body), chromedp.EvalAwaitPromise))
 }
 
 // signInViaPocketID completes gateway /login -> Pocket ID WebAuthn passkey -> /login/callback.
