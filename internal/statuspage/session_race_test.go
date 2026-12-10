@@ -27,8 +27,11 @@ import (
 // between authentication and the CSRF token issued for the rendered page.
 type raceHookService struct {
 	credservice.Service
-	onIsLocked atomic.Pointer[func()]
-	onApproved atomic.Pointer[func()]
+	onIsLocked      atomic.Pointer[func()]
+	onBeforeApprove atomic.Pointer[func()]
+	onApproved      atomic.Pointer[func()]
+	onBeforeDecline atomic.Pointer[func()]
+	onBeforeRevoke  atomic.Pointer[func()]
 }
 
 func (s *raceHookService) IsLocked() bool {
@@ -39,11 +42,42 @@ func (s *raceHookService) IsLocked() bool {
 }
 
 func (s *raceHookService) ApproveRequest(ctx context.Context, id, approver string, groups []string) (*credservice.ApproveRequestResult, error) {
+	if f := s.onBeforeApprove.Swap(nil); f != nil {
+		(*f)()
+	}
 	res, err := s.Service.ApproveRequest(ctx, id, approver, groups)
 	if f := s.onApproved.Swap(nil); f != nil {
 		(*f)()
 	}
 	return res, err
+}
+
+func (s *raceHookService) DeclineRequest(ctx context.Context, id, approver string, groups []string) error {
+	if f := s.onBeforeDecline.Swap(nil); f != nil {
+		(*f)()
+	}
+	return s.Service.DeclineRequest(ctx, id, approver, groups)
+}
+
+func (s *raceHookService) RevokeGrant(ctx context.Context, sessionID, grantID, actor string, groups []string) error {
+	if f := s.onBeforeRevoke.Swap(nil); f != nil {
+		(*f)()
+	}
+	return s.Service.RevokeGrant(ctx, sessionID, grantID, actor, groups)
+}
+
+func (s *raceHookService) RevokeIdentity(ctx context.Context, principalID, actor string, groups []string) error {
+	if f := s.onBeforeRevoke.Swap(nil); f != nil {
+		(*f)()
+	}
+	return s.Service.RevokeIdentity(ctx, principalID, actor, groups)
+}
+
+func (s *raceHookService) RevokeAll(ctx context.Context, actor string, groups []string) (int, error) {
+	if f := s.onBeforeRevoke.Swap(nil); f != nil {
+		(*f)()
+	}
+	return s.Service.RevokeAll(ctx, actor, groups)
 }
 
 // logoutHook returns a hook that logs sess out through POST /logout.
@@ -277,4 +311,190 @@ func TestApproveEvictedSessionDuringLookup(t *testing.T) {
 	if _, err := svc.AuthorizeSession(context.Background(), res.SessionID, res.Pairs[0]); err == nil {
 		t.Fatalf("AuthorizeSession succeeded; evicted session must not install a grant")
 	}
+}
+
+// TestRevokeEvictedSessionRefused verifies that UI-initiated revocations
+// (grant, identity, all) and declines refuse with 401 when the operator's UI
+// session is evicted after CSRF verification but before the mutation commits.
+func TestRevokeEvictedSessionRefused(t *testing.T) {
+	newEnv := func(t *testing.T) (*credservice.Manager, *raceHookService, *concHarness, *groupSwitchAuth, *auditlog.Logger) {
+		t.Helper()
+		cfg := testStatusConfig()
+		cfg.Access = map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"idp:viewers"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"idp:approvers"}},
+			"all-github":               {Principals: []string{"idp:approvers"}},
+		}
+		log := auditlog.New(io.Discard, 200)
+		svc, err := credservice.NewUnlocked(
+			enrolled.Config(t, cfg, time.Now()),
+			log,
+			credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, _ string) (githubpolicy.RepoIdentity, error) {
+				return githubpolicy.RepoIdentity{ID: 42, DefaultBranch: "main"}, nil
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewUnlocked: %v", err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+
+		hooked := &raceHookService{Service: svc}
+		auth := newGroupSwitchAuth(idp.User{
+			Sub:      "sub-alice",
+			Username: "alice",
+			Groups:   []string{"viewers", "approvers"},
+		})
+		h := NewHandler(hooked, auth, log, "gw1", WithBaseURL(concOrigin))
+		c := &concHarness{h: h, auth: auth.base}
+		return svc, hooked, c, auth, log
+	}
+
+	approveGrant := func(t *testing.T, svc *credservice.Manager, c *concHarness, sess *http.Cookie) (*credservice.RequestAccessResult, string, string) {
+		t.Helper()
+		res := newPendingRequest(t, svc)
+		path := "/approve/" + res.RequestID
+		form := c.approvalForms(t, sess, path, 1)[0]
+		if r := c.do(http.MethodPost, path+"/continue", sess, form); r.Code != http.StatusOK {
+			t.Fatalf("approve request: %d %q", r.Code, r.Body)
+		}
+		snap, err := svc.StatusSnapshot(context.Background())
+		if err != nil {
+			t.Fatalf("StatusSnapshot: %v", err)
+		}
+		if len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 1 {
+			t.Fatalf("unexpected snapshot after approve: %+v", snap.Sessions)
+		}
+		return res, snap.Sessions[0].PrincipalID, snap.Sessions[0].Grants[0].ID
+	}
+
+	evictByRelogin := func(t *testing.T, c *concHarness, auth *groupSwitchAuth) *func() {
+		f := func() {
+			auth.setGroups([]string{"viewers"})
+			if _, err := c.login(); err != nil {
+				t.Errorf("evicting relogin: %v", err)
+			}
+		}
+		return &f
+	}
+
+	for _, kind := range []string{"grant", "identity", "all"} {
+		t.Run("revoke_"+kind, func(t *testing.T) {
+			svc, hooked, c, auth, log := newEnv(t)
+			sess1 := c.mustLogin(t)
+			res, principalID, grantID := approveGrant(t, svc, c, sess1)
+
+			tok, err := c.csrfFrom(sess1, "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hooked.onBeforeRevoke.Store(evictByRelogin(t, c, auth))
+
+			form := url.Values{"csrf_token": {tok}}
+			path := "/revoke/" + kind
+			switch kind {
+			case "grant":
+				form.Set("authority_id", res.SessionID)
+				form.Set("grant_id", grantID)
+			case "identity":
+				form.Set("principal_id", principalID)
+			}
+
+			resp := c.do(http.MethodPost, path, sess1, form)
+			if resp.Code != http.StatusUnauthorized {
+				t.Fatalf("POST %s after session eviction = %d %q, want 401", path, resp.Code, resp.Body)
+			}
+			if !strings.Contains(resp.Body, "Sign in again and reopen the page to continue.") {
+				t.Fatalf("POST %s body = %q, want session-ended message", path, resp.Body)
+			}
+			if hooked.onBeforeRevoke.Load() != nil {
+				t.Fatalf("POST %s: eviction hook did not run", path)
+			}
+			if _, err := svc.AuthorizeSession(context.Background(), res.SessionID, res.Pairs[0]); err != nil {
+				t.Fatalf("AuthorizeSession after refused revoke %s: %v (grant must stay live)", kind, err)
+			}
+			for _, ev := range []string{"grant_revoked", "session_revoked", "all_revoked"} {
+				if n := countAudit(log, ev, ""); n != 0 {
+					t.Fatalf("audit %s logged %d times, want 0", ev, n)
+				}
+			}
+		})
+	}
+
+	t.Run("decline", func(t *testing.T) {
+		svc, hooked, c, auth, _ := newEnv(t)
+		sess1 := c.mustLogin(t)
+		res := newPendingRequest(t, svc)
+		path := "/approve/" + res.RequestID
+		forms := c.approvalForms(t, sess1, path, 2)
+		declineForm := forms[1]
+
+		hooked.onBeforeDecline.Store(evictByRelogin(t, c, auth))
+		resp := c.do(http.MethodPost, path+"/decline", sess1, declineForm)
+		if resp.Code != http.StatusUnauthorized {
+			t.Fatalf("POST decline after session eviction = %d %q, want 401", resp.Code, resp.Body)
+		}
+		view, err := svc.ApprovePageView(context.Background(), res.RequestID)
+		if err != nil {
+			t.Fatalf("ApprovePageView: %v", err)
+		}
+		if view.State != credservice.RequestPending {
+			t.Fatalf("request state = %s, want pending after refused decline", view.State)
+		}
+	})
+}
+
+// TestApproveHoldsSessionLockThroughCommit checks that logout cannot
+// acquire the session lock at the last expiry check before grant installation.
+func TestApproveHoldsSessionLockThroughCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var h *Handler
+		var sample atomic.Bool
+		var held atomic.Bool
+		clock := func() time.Time {
+			if sample.Load() {
+				locked := !h.sessMu.TryLock()
+				if !locked {
+					h.sessMu.Unlock()
+				}
+				held.Store(locked)
+			}
+			return time.Now()
+		}
+		log := auditlog.New(io.Discard, 200)
+		svc, err := credservice.NewUnlocked(
+			enrolled.Config(t, testStatusConfig(), time.Now()), log, credservice.WithClock(clock),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Close()
+
+		hooked := &raceHookService{Service: svc}
+		c := newConcHarness(hooked, log)
+		h = c.h
+		sess := c.mustLogin(t)
+		res, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: newUIIdentity(t, svc),
+			Pairs:    []credservice.PairInput{{Permission: "token:use", Target: "https://api.openai.com"}},
+			Lifetime: "1h",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/approve/" + res.RequestID
+		form := c.approvalForms(t, sess, path, 1)[0]
+		start := func() { sample.Store(true) }
+		stop := func() { sample.Store(false) }
+		hooked.onBeforeApprove.Store(&start)
+		hooked.onApproved.Store(&stop)
+		if resp := c.do(http.MethodPost, path+"/continue", sess, form); resp.Code != http.StatusOK {
+			t.Fatalf("POST approve = %d %q, want 200", resp.Code, resp.Body)
+		}
+		if !held.Load() {
+			t.Fatal("session lock was free at the final approval clock sample")
+		}
+		if _, err := svc.AuthorizeSession(t.Context(), res.SessionID, res.Pairs[0]); err != nil {
+			t.Fatalf("approved grant is unusable: %v", err)
+		}
+	})
 }

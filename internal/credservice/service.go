@@ -1525,32 +1525,35 @@ func (c *memoryCore) isClosedLocked() bool {
 
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
+	defer c.unlockAsync()
 	if c.isClosedLocked() {
-		c.mu.Unlock()
 		return ErrClosed
 	}
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return err
+	}
+	defer releaseSession()
+	actorGroups = liveGroups
+
 	issuer, subject := c.actorSubject(ctx, actorUsername)
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
-		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
 	g, ok := s.grants[grantID]
 	if !ok {
-		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
 	allowed := c.canRevokeAll(actorUsername, actorGroups) || g.ownedBy(issuer, subject)
 	if !allowed {
 		c.queueWarnLocked("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
-		c.unlockAsync()
 		return ErrNotAuthorized
 	}
 	c.fenceRequestsLocked(s.principal.ID())
 	c.revokeGrantLocked(g)
 	c.pruneSessionLocked(s, c.now().UTC())
 	c.queueInfoLocked("grant_revoked", "session", sessionID, "grant", grantID, "actor", actorUsername)
-	c.unlockAsync()
 	return nil
 }
 
@@ -1582,39 +1585,49 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 
 func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
+	defer c.unlockAsync()
 	if c.isClosedLocked() {
-		c.mu.Unlock()
 		return ErrClosed
 	}
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return err
+	}
+	defer releaseSession()
+	actorGroups = liveGroups
+
 	if !c.canRevokeAll(actorUsername, actorGroups) {
 		if _, known := c.principalPeerLocked(principalID); known {
 			c.queueWarnLocked("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
 		} else {
 			c.queueWarnLocked("session_revoke_denied", "actor", actorUsername)
 		}
-		c.unlockAsync()
 		return ErrNotAuthorized
 	}
 	peer, ok := c.principalPeerLocked(principalID)
 	if !ok {
-		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
 	c.revokePrincipalLocked(principalID, peer, "revoked_by_owner", c.now().UTC())
 	c.queueInfoLocked("session_revoked", "principal_id", principalID, "actor", actorUsername)
-	c.unlockAsync()
 	return nil
 }
 
 func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error) {
 	c.mu.Lock()
+	defer c.unlockAsync()
 	if c.isClosedLocked() {
-		c.mu.Unlock()
 		return 0, ErrClosed
 	}
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return 0, err
+	}
+	defer releaseSession()
+	actorGroups = liveGroups
+
 	if !c.canRevokeAll(actorUsername, actorGroups) {
 		c.queueWarnLocked("all_revoke_denied", "actor", actorUsername)
-		c.unlockAsync()
 		return 0, ErrNotAuthorized
 	}
 	count := len(c.sessionsByID)
@@ -1625,7 +1638,6 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 	}
 	c.retireAllLocked("revoked_by_owner", c.now().UTC())
 	c.queueInfoLocked("all_revoked", "sessions_revoked", count, "actor", actorUsername)
-	c.unlockAsync()
 	return count, nil
 }
 

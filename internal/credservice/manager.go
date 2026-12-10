@@ -634,7 +634,7 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 		return nil, err
 	}
 	return c.approvePageView(ctx, requestID, func(pairs []pairWithSpec) error {
-		liveGroups, err := currentActorGroups(ctx, groups)
+		liveGroups, err := checkActorSessionOnce(ctx, groups)
 		if err != nil {
 			return err
 		}

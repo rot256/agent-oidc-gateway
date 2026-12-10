@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -71,13 +72,16 @@ func WithRequestNonce(ctx context.Context, nonce string) context.Context {
 }
 
 // ApproverSessionCheck verifies that the UI session performing a review or
-// decision is still live and returns its current verified groups. Returning
-// ok=false causes the operation to fail with ErrApproverSessionEnded.
-type ApproverSessionCheck func() (groups []string, ok bool)
+// authority mutation is still live and returns its current verified groups
+// along with a release function that must be called after the mutation
+// completes (before releasing the core lock). Returning ok=false causes the
+// operation to fail with ErrApproverSessionEnded; release is not called when
+// ok is false.
+type ApproverSessionCheck func() (groups []string, release func(), ok bool)
 
 type approverSessionCheckCtxKey struct{}
 
-// WithApproverSessionCheck binds a review or approval decision to a live UI
+// WithApproverSessionCheck binds a review or authority mutation to a live UI
 // session check invoked under the core lock before returning or committing.
 func WithApproverSessionCheck(ctx context.Context, check ApproverSessionCheck) context.Context {
 	if check == nil {
@@ -86,18 +90,30 @@ func WithApproverSessionCheck(ctx context.Context, check ApproverSessionCheck) c
 	return context.WithValue(ctx, approverSessionCheckCtxKey{}, check)
 }
 
-func currentActorGroups(ctx context.Context, fallback []string) ([]string, error) {
+func acquireActorSession(ctx context.Context, fallback []string) ([]string, func(), error) {
 	if ctx == nil {
-		return fallback, nil
+		return fallback, func() {}, nil
 	}
 	check, ok := ctx.Value(approverSessionCheckCtxKey{}).(ApproverSessionCheck)
 	if !ok || check == nil {
-		return fallback, nil
+		return fallback, func() {}, nil
 	}
-	liveGroups, live := check()
+	liveGroups, release, live := check()
 	if !live {
-		return nil, ErrApproverSessionEnded
+		return nil, nil, ErrApproverSessionEnded
 	}
+	if release == nil {
+		release = func() {}
+	}
+	return liveGroups, release, nil
+}
+
+func checkActorSessionOnce(ctx context.Context, fallback []string) ([]string, error) {
+	liveGroups, release, err := acquireActorSession(ctx, fallback)
+	if err != nil {
+		return nil, err
+	}
+	release()
 	return liveGroups, nil
 }
 
@@ -434,20 +450,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
 		return nil, ErrInvalidSession
 	}
-	liveGroups, err := currentActorGroups(ctx, actorGroups)
-	if err != nil {
-		return nil, err
-	}
-	actorGroups = liveGroups
-	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
-		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
-		return &ApproveRequestResult{
-			RequestID: pr.id,
-			Status:    pr.state,
-			Pairs:     append([]grants.Pair(nil), pr.pairs...),
-			Reason:    "not_authorized",
-		}, ErrNotAuthorized
-	}
 	// Recheck provider bindings without holding the core lock. Appending pairs
 	// to a pending request replaces pr.pairSpecs and pr.repoBindings with fresh
 	// copies, so these snapshots stay immutable and any concurrent addition is
@@ -456,10 +458,26 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return ps.cloudflareResource != ""
 	})
 	var defaultBranches map[string]string
+	var lookupErr error
+	var lookedUpCF *cloudflare.Manager
 	if len(pr.repoBindings) > 0 || hasCloudflare {
+		liveGroups, err := checkActorSessionOnce(ctx, actorGroups)
+		if err != nil {
+			return nil, err
+		}
+		actorGroups = liveGroups
+		if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+			c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
+			return &ApproveRequestResult{
+				RequestID: pr.id,
+				Status:    pr.state,
+				Pairs:     append([]grants.Pair(nil), pr.pairs...),
+				Reason:    "not_authorized",
+			}, ErrNotAuthorized
+		}
 		resolver, cf, specs, bindings := c.repoResolver, c.cf, pr.pairSpecs, pr.repoBindings
+		lookedUpCF = cf
 		c.unlock()
-		var lookupErr error
 		defaultBranches, lookupErr = c.approveRepoBindings(ctx, bindings, resolver)
 		if lookupErr == nil && hasCloudflare {
 			for _, ps := range specs {
@@ -473,17 +491,23 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			}
 		}
 		c.mu.Lock()
-		now = c.now().UTC()
 		if c.isClosedLocked() {
 			return nil, ErrClosed
 		}
-		// Recheck the approver's UI session before surfacing lookup results or
-		// proceeding to install grants.
-		liveGroups, err = currentActorGroups(ctx, actorGroups)
-		if err != nil {
-			return nil, err
-		}
-		actorGroups = liveGroups
+	}
+
+	// Hold the UI session lock alongside c.mu through final validation and grant
+	// installation so logout or session eviction is strictly ordered before or
+	// after the approval commits.
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseSession()
+	actorGroups = liveGroups
+
+	if len(pr.repoBindings) > 0 || hasCloudflare {
+		now = c.now().UTC()
 		c.expirePendingIfDueLocked(pr, now)
 		if pr.state != RequestPending {
 			return &ApproveRequestResult{
@@ -493,13 +517,18 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		if hasCloudflare && cf != c.cf {
+		if hasCloudflare && lookedUpCF != c.cf {
 			return nil, ErrApprovalTermsChanged
 		}
-		// Recheck approval eligibility in case config or session groups changed during the lookup.
-		if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
-			return nil, ErrNotAuthorized
-		}
+	}
+	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
+		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
+		return &ApproveRequestResult{
+			RequestID: pr.id,
+			Status:    pr.state,
+			Pairs:     append([]grants.Pair(nil), pr.pairs...),
+			Reason:    "not_authorized",
+		}, ErrNotAuthorized
 	}
 	submitted, _ := ctx.Value(approvalTermsCtxKey{}).(string)
 	if submitted == "" {
@@ -511,7 +540,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	for i := range grantIDs {
 		id, err := generateRandomID("gr_")
 		if err != nil {
-			c.markPendingTerminalLocked(pr, RequestExpired, "internal_error", now)
+			c.markPendingTerminalLocked(pr, RequestExpired, "internal_error", c.now().UTC())
 			return nil, err
 		}
 		grantIDs[i] = id
@@ -529,14 +558,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 	if !c.pruneSessionLocked(s, now) {
 		return nil, ErrInvalidSession
-	}
-	liveGroups, err = currentActorGroups(ctx, actorGroups)
-	if err != nil {
-		return nil, err
-	}
-	actorGroups = liveGroups
-	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
-		return nil, ErrNotAuthorized
 	}
 	specs := c.approvalSpecsLocked(pr, s, now)
 	if len(s.grants)+len(specs) > maxLiveGrantsPerIdentity {
@@ -623,6 +644,13 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if c.isClosedLocked() {
 		return ErrClosed
 	}
+	liveGroups, releaseSession, err := acquireActorSession(ctx, actorGroups)
+	if err != nil {
+		return err
+	}
+	defer releaseSession()
+	actorGroups = liveGroups
+
 	now := c.now().UTC()
 
 	pr := c.findRequestLocked(requestID, now)
@@ -635,11 +663,6 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	liveGroups, err := currentActorGroups(ctx, actorGroups)
-	if err != nil {
-		return err
-	}
-	actorGroups = liveGroups
 	if !c.canApproveAllPairs(actorUsername, actorGroups, pr.pairSpecs) {
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized

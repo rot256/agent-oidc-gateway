@@ -406,28 +406,29 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	return &cp, true
 }
 
-func (h *Handler) liveSessionGroups(sess *uiSession) ([]string, bool) {
+func (h *Handler) lockLiveSessionGroups(sess *uiSession) ([]string, func(), bool) {
 	if sess == nil {
-		return nil, false
+		return nil, nil, false
 	}
-	now := h.now().UTC()
 	h.sessMu.Lock()
-	defer h.sessMu.Unlock()
+	now := h.now().UTC()
 	live, ok := h.sessions[sess.key]
 	if !ok {
-		return nil, false
+		h.sessMu.Unlock()
+		return nil, nil, false
 	}
 	if !now.Before(live.expiresAt) {
 		delete(h.sessions, sess.key)
-		return nil, false
+		h.sessMu.Unlock()
+		return nil, nil, false
 	}
-	return slices.Clone(live.groups), true
+	return slices.Clone(live.groups), h.sessMu.Unlock, true
 }
 
 func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
 	ctx := credservice.WithActorIdentity(r.Context(), sess.issuer, sess.rawSub)
-	return credservice.WithApproverSessionCheck(ctx, func() ([]string, bool) {
-		return h.liveSessionGroups(sess)
+	return credservice.WithApproverSessionCheck(ctx, func() ([]string, func(), bool) {
+		return h.lockLiveSessionGroups(sess)
 	})
 }
 
@@ -437,7 +438,6 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		return err
 	}
 	sum := sha256.Sum256([]byte(tok))
-	now := h.now().UTC()
 	principal := user.Username
 	if principal == "" {
 		principal = user.Sub
@@ -453,6 +453,7 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 
 	allowed := h.svc.CanAccessUI(principal, groups)
 	h.sessMu.Lock()
+	now := h.now().UTC()
 	for k, s := range h.sessions {
 		sameUser := s.issuer == issuer && s.rawSub == rawSub
 		if (sameUser && (!allowed || s.sub != principal || !slices.Equal(s.groups, groups))) || !now.Before(s.expiresAt) {
@@ -1141,6 +1142,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		sid := r.PostForm.Get("authority_id")
 		gid := r.PostForm.Get("grant_id")
 		if err := h.svc.RevokeGrant(actCtx, sid, gid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
@@ -1151,6 +1156,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	case "identity":
 		pid := r.PostForm.Get("principal_id")
 		if err := h.svc.RevokeIdentity(actCtx, pid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
@@ -1160,6 +1169,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		}
 	case "all":
 		if _, err := h.svc.RevokeAll(actCtx, sess.sub, groups); err != nil {
+			if errors.Is(err, credservice.ErrApproverSessionEnded) {
+				h.rejectUnauthenticated(w, r)
+				return
+			}
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return

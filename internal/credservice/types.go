@@ -52,8 +52,8 @@ var (
 	ErrRequestDeclined = errors.New("request_declined")
 	// ErrNotAuthorized indicates the signed-in user lacks permission for the requested UI action or pair.
 	ErrNotAuthorized = errors.New("not authorized")
-	// ErrApproverSessionEnded indicates the approver's UI session ended or was
-	// replaced before the review or decision committed.
+	// ErrApproverSessionEnded indicates the operator's UI session ended or was
+	// replaced before the review or authority mutation committed.
 	ErrApproverSessionEnded = errors.New("approver session ended")
 
 	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
