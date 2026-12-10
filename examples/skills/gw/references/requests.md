@@ -139,7 +139,10 @@ redemption cap (`<n>` is that cap). When policy would refuse that pair
 git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
 AWS and Hetzner (where `hcloud` prints the message), including the checks gw
 makes before contacting the gateway (signing, AWS and Hetzner use the
-`refused` marks of `gw caps`). When the gateway names no pair, gw prints no
+refusal marks `gw caps` prints: `sign_commit_refused: true`; `refused=true`
+and `allowed_targets=` on an AWS template; `refused=` with the permissions
+refused on a whole Hetzner project and `allowed=` with the narrower grants
+policy allows there). When the gateway names no pair, gw prints no
 command rather than guess one:
 
 ```

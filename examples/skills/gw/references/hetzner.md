@@ -113,9 +113,15 @@ resource in scope or `gw add` a pair that covers it. Invalid requests are
 `invalid_request`.
 
 Before any call, `gw hcloud` and `gw run` print `no matching Hetzner grant`
-with the commands for the selected project, `gateway policy does not allow a
-Hetzner grant on <project>: ask the human` when policy refuses it, or, with
-no project selected, the projects policy allows (or that there are none). Failures of Hetzner itself
+with a `gw add` command for each of `hcloud:read` and `hetzner:storage:read`
+on the selected project that policy allows, naming the one it refuses. When
+it refuses both, the message says so and lists what policy allows on the
+project instead (for example
+`it allows hcloud:dns=<project>/example.com (run: gw add ...)`); only when
+it allows nothing there does it say `gateway policy does not allow a Hetzner
+grant on <project>: ask the human`. With no project selected it names the
+projects policy allows a grant on (set `GW_HCLOUD_PROJECT` to one of them),
+or says there are none. Failures of Hetzner itself
 (502) and refusals before a call reaches policy are an HTTP status with a
 plain-text message, so `hcloud` retries a 502 as it would retry Hetzner's.
 

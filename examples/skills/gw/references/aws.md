@@ -63,7 +63,10 @@ GW_AWS_TARGET=<template> GW_AWS_SOURCE_IP=<ip> gw run terraform plan
   mean you must set `GW_AWS_TARGET`.
 - A missing grant prints `no matching AWS grant; run: gw add 'aws:assume=<template>' --source-ip '<ip>'`
   for the selected target and source IP (exit 4); for a template policy
-  refuses it says `gateway policy does not allow ...: ask the human`. With no
-  target selected and no grant it names the templates policy allows
-  (`add aws:assume for one of the templates ...`), says to ask the human when
-  there are none, or that the gateway has no AWS templates configured.
+  refuses it says `gateway policy does not allow ...: ask the human`, and
+  names a resource-restricted target policy allows on it if there is one.
+  With no target selected and no grant it names the templates policy allows
+  (`add aws:assume for one of the templates ...`) and the targets it allows
+  only with a resource restriction (`only with a resource restriction: ...`),
+  says to ask the human when there are none, or that the gateway has no AWS
+  templates configured.
