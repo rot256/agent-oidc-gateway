@@ -316,13 +316,97 @@ var addFlagSpecs = []flagSpec{
 	{name: "json", kind: flagString},
 }
 
-func runAdd(ctx context.Context, args []string, opts cliOptions) int {
+// addCommand is a parsed gw add command line.
+type addCommand struct {
+	help bool
+	// jsonSource is the --json argument; the request is then read from it.
+	jsonSource string
+	input      gwclient.RequestSubmissionInput
+	// lookupSourceIP is set when AWS pairs bound to a source IP get the
+	// looked-up public address (--source-ip auto, or no --source-ip).
+	lookupSourceIP bool
+}
+
+// parseAddArgs parses the arguments of gw add. On a usage error it returns
+// the message gw add prints after "gw add: ".
+func parseAddArgs(args []string) (addCommand, string, bool) {
 	pf, errMsg, ok := parseInterspersedFlags(args, addFlagSpecs)
 	if !ok {
-		fmt.Fprintf(opts.stderr, "gw add: %s; run \"gw add --help\" for usage\n", errMsg)
-		return exitUsage
+		return addCommand{}, errMsg + "; run \"gw add --help\" for usage", false
 	}
 	if pf.help {
+		return addCommand{help: true}, "", true
+	}
+	if pf.stringSet["json"] {
+		jsonSource := pf.strings["json"]
+		if jsonSource == "" {
+			return addCommand{}, "--json requires a file path or \"-\"; run \"gw add --help\" for usage", false
+		}
+		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
+			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] {
+			return addCommand{}, "--json cannot be combined with positional pairs or term flags", false
+		}
+		return addCommand{jsonSource: jsonSource}, "", true
+	}
+	if len(pf.positional) == 0 {
+		return addCommand{}, "specify at least one permission[=target]; run \"gw add --help\" for usage", false
+	}
+	if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
+		return addCommand{}, "--lifetime requires a non-empty value; run \"gw add --help\" for usage", false
+	}
+	if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
+		return addCommand{}, "--source-ip requires a non-empty value; run \"gw add --help\" for usage", false
+	}
+
+	var maxRedemptions *int
+	if pf.stringSet["max-redemptions"] {
+		n, err := strconv.ParseInt(pf.strings["max-redemptions"], 10, 32)
+		if err != nil || n <= 0 {
+			return addCommand{}, "--max-redemptions must be an integer from 1 to 2147483647", false
+		}
+		maxRedemptions = new(int(n))
+	}
+
+	var refreshPtr *bool
+	if pf.boolSet["refresh"] {
+		v := pf.bools["refresh"]
+		refreshPtr = &v
+	}
+
+	sourceIP := pf.strings["source-ip"]
+	flagAutoIP := false
+	if sourceIP == "auto" {
+		flagAutoIP = true
+		sourceIP = ""
+	}
+
+	pairs, err := parsePositionalPairs(pf.positional)
+	if err != nil {
+		return addCommand{}, gwclient.FormatClientError(err), false
+	}
+	lifetime := pf.strings["lifetime"]
+	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
+		return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
+	}
+	for i := range pairs {
+		pairs[i].Lifetime = lifetime
+		pairs[i].Refresh = refreshPtr
+		pairs[i].SourceIP = sourceIP
+		pairs[i].MaxRedemptions = maxRedemptions
+	}
+	return addCommand{
+		input:          gwclient.RequestSubmissionInput{Pairs: pairs},
+		lookupSourceIP: (flagAutoIP || !pf.stringSet["source-ip"]) && hasAWSPair(pairs),
+	}, "", true
+}
+
+func runAdd(ctx context.Context, args []string, opts cliOptions) int {
+	cmd, errMsg, ok := parseAddArgs(args)
+	if !ok {
+		fmt.Fprintf(opts.stderr, "gw add: %s\n", errMsg)
+		return exitUsage
+	}
+	if cmd.help {
 		printAddUsage(opts.stdout)
 		return exitOK
 	}
@@ -330,82 +414,15 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 	var (
 		useRawJSON bool
 		rawJSON    []byte
-		subInput   gwclient.RequestSubmissionInput
-		flagAutoIP bool
+		subInput   = cmd.input
 	)
-
-	if pf.stringSet["json"] {
-		jsonSource := pf.strings["json"]
-		if jsonSource == "" {
-			fmt.Fprintln(opts.stderr, "gw add: --json requires a file path or \"-\"; run \"gw add --help\" for usage")
-			return exitUsage
-		}
-		if len(pf.positional) > 0 || pf.stringSet["lifetime"] || pf.boolSet["refresh"] ||
-			pf.stringSet["source-ip"] || pf.stringSet["max-redemptions"] {
-			fmt.Fprintln(opts.stderr, "gw add: --json cannot be combined with positional pairs or term flags")
-			return exitUsage
-		}
-		loadedRaw, code := readAndValidateRequestJSON(ctx, jsonSource, opts)
+	if cmd.jsonSource != "" {
+		loadedRaw, code := readAndValidateRequestJSON(ctx, cmd.jsonSource, opts)
 		if code != exitOK {
 			return code
 		}
 		useRawJSON = true
 		rawJSON = loadedRaw
-	} else {
-		if len(pf.positional) == 0 {
-			fmt.Fprintln(opts.stderr, "gw add: specify at least one permission[=target]; run \"gw add --help\" for usage")
-			return exitUsage
-		}
-		if pf.stringSet["lifetime"] && pf.strings["lifetime"] == "" {
-			fmt.Fprintln(opts.stderr, "gw add: --lifetime requires a non-empty value; run \"gw add --help\" for usage")
-			return exitUsage
-		}
-		if pf.stringSet["source-ip"] && pf.strings["source-ip"] == "" {
-			fmt.Fprintln(opts.stderr, "gw add: --source-ip requires a non-empty value; run \"gw add --help\" for usage")
-			return exitUsage
-		}
-
-		var maxRedemptions *int
-		if pf.stringSet["max-redemptions"] {
-			n, err := strconv.ParseInt(pf.strings["max-redemptions"], 10, 32)
-			if err != nil || n <= 0 {
-				fmt.Fprintln(opts.stderr, "gw add: --max-redemptions must be an integer from 1 to 2147483647")
-				return exitUsage
-			}
-			maxRedemptions = new(int(n))
-		}
-
-		var refreshPtr *bool
-		if pf.boolSet["refresh"] {
-			v := pf.bools["refresh"]
-			refreshPtr = &v
-		}
-
-		sourceIP := pf.strings["source-ip"]
-		if sourceIP == "auto" {
-			flagAutoIP = true
-			sourceIP = ""
-		}
-
-		pairs, err := parsePositionalPairs(pf.positional)
-		if err != nil {
-			fmt.Fprintf(opts.stderr, "gw add: %s\n", gwclient.FormatClientError(err))
-			return exitUsage
-		}
-		lifetime := pf.strings["lifetime"]
-		if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
-			fmt.Fprintf(opts.stderr, "gw add: %s\n", gwclient.ErrInvalidUTF8.Error())
-			return exitUsage
-		}
-		for i := range pairs {
-			pairs[i].Lifetime = lifetime
-			pairs[i].Refresh = refreshPtr
-			pairs[i].SourceIP = sourceIP
-			pairs[i].MaxRedemptions = maxRedemptions
-		}
-		subInput = gwclient.RequestSubmissionInput{
-			Pairs: pairs,
-		}
 	}
 
 	// Open and validate the workspace session before any external source-IP
@@ -422,7 +439,7 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 		var autoIPIndices []int
 		// --source-ip auto and an omitted --source-ip both fill in the looked-up
 		// address only for AWS pairs whose template is bound to a source IP.
-		if (flagAutoIP || !pf.stringSet["source-ip"]) && hasAWSPair(subInput.Pairs) {
+		if cmd.lookupSourceIP {
 			caps, capErr := sess.GetCapabilities(ctx)
 			if capErr != nil {
 				printControlAPIError(opts.stderr, "gw add", capErr, false)
