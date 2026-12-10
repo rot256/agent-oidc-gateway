@@ -18,20 +18,22 @@ const maxRequestPage = 100
 const maxRequestWait = 60 * time.Second
 
 var (
-	errPollLimit = errors.New("too many status calls waiting for this identity")
-	errCursor    = errors.New("invalid cursor")
+	errPollLimit   = errors.New("too many status calls waiting for this identity")
+	errCursor      = errors.New("invalid cursor")
+	errPendingGone = errors.New("pending request is gone")
 )
 
 type requestView struct {
-	RequestID      string              `json:"request_id"`
-	PendingID      string              `json:"pending_id,omitempty"`
-	Status         RequestState        `json:"status"`
-	ApprovalURL    string              `json:"approval_url,omitempty"`
-	CreatedAt      time.Time           `json:"created_at"`
-	ExpiresAt      time.Time           `json:"expires_at"`
-	TerminalAt     *time.Time          `json:"terminal_at,omitzero"`
-	TerminalReason string              `json:"terminal_reason,omitempty"`
-	Pairs          []RequestPairResult `json:"pairs"`
+	RequestID         string              `json:"request_id"`
+	PendingID         string              `json:"pending_id,omitempty"`
+	PendingGeneration string              `json:"pending_generation,omitempty"`
+	Status            RequestState        `json:"status"`
+	ApprovalURL       string              `json:"approval_url,omitempty"`
+	CreatedAt         time.Time           `json:"created_at"`
+	ExpiresAt         time.Time           `json:"expires_at"`
+	TerminalAt        *time.Time          `json:"terminal_at,omitzero"`
+	TerminalReason    string              `json:"terminal_reason,omitempty"`
+	Pairs             []RequestPairResult `json:"pairs"`
 }
 
 type requestPage struct {
@@ -139,6 +141,7 @@ func (c *memoryCore) viewRecordLocked(rec *requestRecord) requestView {
 	} else {
 		pr := rec.pending
 		view.PendingID = pr.id
+		view.PendingGeneration = pr.generation
 		view.Status = pr.state
 		view.ExpiresAt = pr.expiresAt
 		view.TerminalAt = deadlinePointer(pr.terminalAt)
@@ -203,13 +206,14 @@ func (c *memoryCore) viewPendingLocked(pr *pendingRequest) requestView {
 		s = nil
 	}
 	view := requestView{
-		RequestID:      pr.id,
-		PendingID:      pr.id,
-		Status:         pr.state,
-		CreatedAt:      pr.createdAt,
-		ExpiresAt:      pr.expiresAt,
-		TerminalAt:     deadlinePointer(pr.terminalAt),
-		TerminalReason: pr.reason,
+		RequestID:         pr.id,
+		PendingID:         pr.id,
+		PendingGeneration: pr.generation,
+		Status:            pr.state,
+		CreatedAt:         pr.createdAt,
+		ExpiresAt:         pr.expiresAt,
+		TerminalAt:        deadlinePointer(pr.terminalAt),
+		TerminalReason:    pr.reason,
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)
@@ -337,7 +341,7 @@ func (c *memoryCore) waitPendingLocked(ctx context.Context, identity Identity, p
 	return nil
 }
 
-func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id string, wait time.Duration) (requestView, error) {
+func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id, generation string, wait time.Duration) (requestView, error) {
 	owner := identity.ID()
 	c.mu.Lock()
 	defer c.unlock()
@@ -346,14 +350,17 @@ func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id st
 		return requestView{}, err
 	}
 	pr := c.findPendingUnitLocked(owner, id, now)
-	if pr == nil {
-		return requestView{}, ErrRequestNotFound
+	if pr == nil || pr.generation != generation {
+		return requestView{}, errPendingGone
 	}
 	if err := gwcompat.Check(ctx); err != nil {
 		return requestView{}, err
 	}
 	if err := c.waitPendingLocked(ctx, identity, pr, wait, now); err != nil {
 		return requestView{}, err
+	}
+	if c.findPendingUnitLocked(owner, id, c.now().UTC()) != pr {
+		return requestView{}, errPendingGone
 	}
 	return c.viewPendingLocked(pr), nil
 }

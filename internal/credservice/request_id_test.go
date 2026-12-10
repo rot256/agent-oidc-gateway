@@ -438,3 +438,60 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingStatusRejectsReusedIDBetweenPolls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newConcManager(t, concConfig(t), WithSweeperInterval(24*time.Hour))
+		peer, _ := enrollTestPeer(t, m)
+		ctx := t.Context()
+		const reusedID = "aaaaaaaa"
+		m.core.mu.Lock()
+		m.core.newRequestID = func() (string, error) { return reusedID, nil }
+		m.core.mu.Unlock()
+
+		first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+		findPollPath := func(add submission) string {
+			t.Helper()
+			// Read directly from the wire so the same test can exercise a
+			// server whose list schema predates pending generations.
+			type selection struct {
+				PendingID  string `json:"pending_id"`
+				Generation string `json:"pending_generation"`
+			}
+			selected := controlResult[selection](t, control(m, ctx, peer, http.MethodGet,
+				routeRequests+"/"+add.RequestID, ""), http.StatusOK)
+			if selected.PendingID != reusedID {
+				t.Fatalf("selected pending ID = %q, want %q", selected.PendingID, reusedID)
+			}
+			path := routePendingRequests + "/" + selected.PendingID + "?wait=1"
+			if selected.Generation != "" {
+				path += "&generation=" + selected.Generation
+			}
+			return path
+		}
+		oldPath := findPollPath(first)
+		view := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, oldPath, ""), http.StatusOK)
+		if view.Status != RequestPending {
+			t.Fatalf("first poll = %+v, want pending", view)
+		}
+		if err := m.DeclineRequest(requestNonceCtx(ctx, m, reusedID), reusedID, concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(m.core.terminalGrace + time.Second)
+		replacement := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		if replacement.PendingID != reusedID {
+			t.Fatalf("replacement pending ID = %q, want reuse of %q", replacement.PendingID, reusedID)
+		}
+
+		problem := controlProblem(t, control(m, ctx, peer, http.MethodGet, oldPath, ""), http.StatusGone)
+		if problem.Code != "pending_request_gone" {
+			t.Fatalf("old poll error = %+v, want pending_request_gone", problem)
+		}
+		view = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, findPollPath(replacement), ""), http.StatusOK)
+		if view.Status != RequestPending || len(view.Pairs) != 1 || view.Pairs[0].Permission != "github:read" {
+			t.Fatalf("fresh poll = %+v, want pending replacement", view)
+		}
+	})
+}

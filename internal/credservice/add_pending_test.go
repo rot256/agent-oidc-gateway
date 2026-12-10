@@ -1873,6 +1873,8 @@ func TestPendingUnitWaitRouteSurvivesFIFOEviction(t *testing.T) {
 		if appended.RequestID == first.RequestID || appended.PendingID != first.PendingID {
 			t.Fatalf("appended add = %+v, want distinct request_id with pending_id=%q", appended, first.PendingID)
 		}
+		selected := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+appended.RequestID, ""), http.StatusOK)
+		path := routePendingRequests + "/" + selected.PendingID + "?generation=" + selected.PendingGeneration + "&wait=1"
 		// Evict both records from the FIFO via 128 auto adds.
 		auto := `{"pairs":[{"permission":"github:read","target":"` + concAutoRepo + `"}]}`
 		for range maxTerminalPerIdentity {
@@ -1880,13 +1882,13 @@ func TestPendingUnitWaitRouteSurvivesFIFOEviction(t *testing.T) {
 		}
 		// The appended record was evicted from FIFO (404), but waiting on pending_id works across poll boundaries.
 		controlProblem(t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+appended.RequestID, ""), http.StatusNotFound)
-		view := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routePendingRequests+"/"+appended.PendingID+"?wait=1", ""), http.StatusOK)
+		view := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, path, ""), http.StatusOK)
 		if view.Status != RequestPending || view.PendingID != first.PendingID || len(view.Pairs) != 2 {
 			t.Fatalf("pending unit poll before approve = %+v, want pending with 2 pairs", view)
 		}
 		approveRequest(t, m, appended.PendingID)
 		add(auto)
-		view = controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routePendingRequests+"/"+appended.PendingID+"?wait=1", ""), http.StatusOK)
+		view = controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, path, ""), http.StatusOK)
 		if view.Status != RequestApproved || view.PendingID != first.PendingID || len(view.Pairs) != 2 {
 			t.Fatalf("pending unit poll after approve = %+v, want approved with 2 pairs", view)
 		}
@@ -2084,13 +2086,14 @@ func TestLatestAndPendingSurviveGlobalIdentityPressure(t *testing.T) {
 		if len(page.Requests) != 1 || page.Requests[0].RequestID != pend.RequestID || page.Requests[0].PendingID != pend.PendingID || page.Requests[0].Status != RequestPending {
 			t.Fatalf("limit=1 after global identity pressure = %+v, want pending %s", page, pend.RequestID)
 		}
-		pendingView := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routePendingRequests+"/"+pend.PendingID, ""), http.StatusOK)
+		path := routePendingRequests + "/" + pend.PendingID + "?generation=" + page.Requests[0].PendingGeneration
+		pendingView := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, path, ""), http.StatusOK)
 		if pendingView.Status != RequestPending || pendingView.PendingID != pend.PendingID {
 			t.Fatalf("pending route after global identity pressure = %+v, want pending %s", pendingView, pend.PendingID)
 		}
 
 		approveRequest(t, m, pend.PendingID)
-		waited := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routePendingRequests+"/"+pend.PendingID+"?wait=1", ""), http.StatusOK)
+		waited := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, path+"&wait=1", ""), http.StatusOK)
 		if waited.Status != RequestApproved || waited.PendingID != pend.PendingID {
 			t.Fatalf("pending route after approve = %+v, want approved %s", waited, pend.PendingID)
 		}

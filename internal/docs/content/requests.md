@@ -98,12 +98,12 @@ grant already satisfies all requested terms without refreshing it), `new`, or
 the bounded add-history FIFO, so later history eviction never loses it). If
 that add sent pairs for approval and its linked pending unit is still pending
 (including a mixed add, whose auto-approved pairs are already live), `gw wait`
-blocks on the pending unit by its `pending_id` until it is decided.
+blocks on the pending unit until it is decided.
 Otherwise—if the newest add was auto-only or held-only (even when an older
 manual request is still pending), or its linked pending unit was already
 decided—`gw wait` reports that newest record immediately. It exits 0 when
-approved, 11 when declined, 12 when expired, and 1 when canceled, when no
-request exists, or on operational error. `gw clear` cancels the pending request
+approved, 11 when declined, 12 when expired, 13 when the selected request is
+no longer available, and 1 when canceled, when no request exists, or on error. `gw clear` cancels the pending request
 while leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
 for that). `gw rm <pair>...` releases matching grants (use `--source-ip` to
 narrow an AWS pair release to one IP binding) while leaving broader grants
@@ -148,9 +148,10 @@ immutable sequence, so cursor pagination (`limit` 1–100 and `cursor` from
 `next_cursor`) remains stable across appends.
 `GET /gw/v1/requests/{id}?wait=60` returns one history record (or pending unit
 by `pending_id`) and long-polls up to 60 seconds when pending.
-`GET /gw/v1/requests/pending/{id}?wait=60` returns and long-polls a pending
-approval unit directly by its `pending_id` without depending on any history
-record remaining in the FIFO (at most two concurrent waits per identity).
+`GET /gw/v1/requests/pending/{id}?generation=GENERATION&wait=60` long-polls a
+pending approval unit using the selected record’s `pending_id` and
+`pending_generation`. The gateway returns HTTP 410 (`pending_request_gone`)
+when that unit is unavailable. At most two waits per identity can run at once.
 `DELETE /gw/v1/requests` cancels the identity's pending request without touching
 active grants and returns `{"canceled_request_ids":[...]}`.
 

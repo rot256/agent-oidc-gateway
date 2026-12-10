@@ -910,9 +910,13 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if err != nil {
 		return nil, err
 	}
-	var reqNonce string
+	var reqNonce, pendingGeneration string
 	if existing == nil && len(manual) > 0 {
 		reqNonce, err = generateRandomID("")
+		if err != nil {
+			return nil, err
+		}
+		pendingGeneration, err = generateRandomID("")
 		if err != nil {
 			return nil, err
 		}
@@ -1041,6 +1045,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
 		id:           recID,
 		nonce:        reqNonce,
+		generation:   pendingGeneration,
 		principalID:  id,
 		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,

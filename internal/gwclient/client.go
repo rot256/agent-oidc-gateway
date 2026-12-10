@@ -130,6 +130,13 @@ type RemoteAPIError struct {
 	awsOmittedCandidates int
 }
 
+// ErrPendingRequestGone indicates that a selected pending request is no longer available.
+var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"gw wait\" to check the latest request")
+
+func (e *RemoteAPIError) isPendingRequestGone() bool {
+	return e != nil && e.Status == http.StatusGone && e.Code == "pending_request_gone"
+}
+
 func (e *RemoteAPIError) isLocked() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "locked"
 }
@@ -144,6 +151,9 @@ func (e *RemoteAPIError) isShuttingDown() bool {
 func (e *RemoteAPIError) Error() string {
 	if e == nil {
 		return ""
+	}
+	if e.isPendingRequestGone() {
+		return ErrPendingRequestGone.Error()
 	}
 	if e.isLocked() {
 		return ErrGatewayLocked.Error()
@@ -177,12 +187,17 @@ func (e *RemoteAPIError) hasRemediationHint() bool {
 	return ok && hasHint
 }
 
-// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses,
-// ErrGatewayShuttingDown for HTTP 503 "shutting_down" responses, and
-// agentpki.ErrInvalidSlug for HTTP 400 "invalid_slug" responses.
+// Unwrap exposes ErrPendingRequestGone when the pending request a wait was
+// bound to has been replaced or removed, ErrGatewayLocked for HTTP 503
+// "locked" responses, ErrGatewayShuttingDown for HTTP 503 "shutting_down"
+// responses, and agentpki.ErrInvalidSlug for HTTP 400 "invalid_slug"
+// responses.
 func (e *RemoteAPIError) Unwrap() error {
 	if e == nil {
 		return nil
+	}
+	if e.isPendingRequestGone() {
+		return ErrPendingRequestGone
 	}
 	if e.isLocked() {
 		return ErrGatewayLocked

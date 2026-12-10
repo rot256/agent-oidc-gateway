@@ -300,7 +300,8 @@ type pendingRequest struct {
 
 	repoBindings map[string]repoBinding
 	id           string
-	nonce        string
+	nonce        string // Approval form nonce.
+	generation   string // Pending status generation.
 	sessionID    string
 	pairs        []grants.Pair
 	pairSpecs    []pairWithSpec

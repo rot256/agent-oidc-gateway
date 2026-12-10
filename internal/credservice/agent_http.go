@@ -207,8 +207,10 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return badQuery()
 	}
 	keys := []string(nil)
-	if route == routeRequests+"/{id}" || route == routePendingRequests+"/{id}" {
+	if route == routeRequests+"/{id}" {
 		keys = []string{"wait"}
+	} else if route == routePendingRequests+"/{id}" {
+		keys = []string{"generation", "wait"}
 	} else if route == routeRequests && r.Method == http.MethodGet {
 		keys = []string{"cursor", "limit"}
 	} else if route == routeBearers+"/{id}" && r.Method == http.MethodGet {
@@ -304,6 +306,10 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		if !requestid.Valid(id) {
 			return writeOperationError(w, ErrRequestNotFound)
 		}
+		generation := query.Get("generation")
+		if !validHandle(generation) {
+			return badQuery()
+		}
 		var wait time.Duration
 		if value := query.Get("wait"); value != "" {
 			sec, err := strconv.Atoi(value)
@@ -315,7 +321,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		if wait > 0 {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + 10*time.Second))
 		}
-		res, err := c.pendingStatus(r.Context(), identity, id, wait)
+		res, err := c.pendingStatus(r.Context(), identity, id, generation, wait)
 		if err != nil {
 			return writeOperationError(w, err)
 		}
@@ -473,6 +479,8 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusUnauthorized, "certificate_expired", "The client certificate is outside its validity period.", nil)
 	case errors.Is(err, ErrInvalidSession):
 		return writeControlError(w, http.StatusForbidden, "identity_inactive", "This identity no longer has access.", nil)
+	case errors.Is(err, errPendingGone):
+		return writeControlError(w, http.StatusGone, "pending_request_gone", "This pending request is no longer available. Run \"gw wait\" to check the latest request.", nil)
 	case errors.Is(err, ErrRequestNotFound):
 		return writeControlError(w, http.StatusNotFound, "request_not_found", "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):

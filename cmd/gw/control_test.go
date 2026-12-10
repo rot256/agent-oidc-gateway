@@ -319,6 +319,7 @@ type cliRealGateway struct {
 	mgr         *credservice.Manager
 	srv         *http.Server
 	waitPolls   atomic.Int64
+	waitGone    atomic.Bool
 	onFirstWait func(reqID string)
 
 	lastRequestBody []byte
@@ -583,6 +584,12 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 
 			if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RoutePendingRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
 				cg.waitPolls.Add(1)
+				if cg.waitGone.Load() {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusGone)
+					_, _ = io.WriteString(w, `{"error":{"code":"pending_request_gone"}}`)
+					return
+				}
 				cg.mu.Lock()
 				hook := cg.onFirstWait
 				cg.onFirstWait = nil
@@ -2462,5 +2469,22 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 	}
 	if len(decoded.Secrets) != 1 || decoded.Secrets[0].Description != orig.Secrets[0].Description {
 		t.Fatalf("secret description changed: got %q, want %q", decoded.Secrets[0].Description, orig.Secrets[0].Description)
+	}
+}
+
+func TestCLIWaitReportsGone(t *testing.T) {
+	cg := startCLIRealGateway(t, time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC), 30*24*time.Hour)
+	workDir := t.TempDir()
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "waitgone"); code != exitOK {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit"); code != exitPending {
+		t.Fatalf("gw add: code=%d err=%q", code, errOut)
+	}
+
+	cg.waitGone.Store(true)
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "wait")
+	if code != 13 || out != "" || !strings.Contains(errOut, "this pending request is no longer available") || cg.waitPolls.Load() != 1 {
+		t.Fatalf("gw wait: code=%d out=%q err=%q polls=%d", code, out, errOut, cg.waitPolls.Load())
 	}
 }

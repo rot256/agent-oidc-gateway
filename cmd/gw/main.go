@@ -27,6 +27,7 @@ const (
 	exitPending      = 10
 	exitDeclined     = 11
 	exitExpired      = 12
+	exitPendingGone  = 13
 )
 
 type cliOptions struct {

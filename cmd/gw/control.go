@@ -183,8 +183,8 @@ func printWaitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Wait for the most recent access request if it is pending, or report its")
 	fmt.Fprintln(w, "outcome immediately if it was already decided.")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, and 1 when canceled,")
-	fmt.Fprintln(w, "when no request exists, or on operational error.")
+	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, 13 when the")
+	fmt.Fprintln(w, "selected request is gone, and 1 when canceled, missing, or on error.")
 }
 
 func printClearUsage(w io.Writer) {
@@ -499,12 +499,15 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 	if view.Status == gwclient.RequestStatePending {
 		var waitErr error
 		if view.PendingID != "" {
-			view, waitErr = sess.WaitPendingStatus(ctx, view.PendingID, gwclient.MaxWaitPollSeconds)
+			view, waitErr = sess.WaitPendingStatus(ctx, view.PendingID, view.PendingGeneration, gwclient.MaxWaitPollSeconds)
 		} else {
 			view, waitErr = sess.WaitRequestStatus(ctx, view.RequestID, gwclient.MaxWaitPollSeconds)
 		}
 		if waitErr != nil {
 			printControlAPIError(opts.stderr, "gw wait", waitErr, false)
+			if errors.Is(waitErr, gwclient.ErrPendingRequestGone) {
+				return exitPendingGone
+			}
 			return exitError
 		}
 	}
