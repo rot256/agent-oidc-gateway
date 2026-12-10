@@ -922,10 +922,13 @@ func isZoneRoute(rt Route) bool {
 // reference on EOF or Close so net/http's transport does not retain the body
 // while streaming the upstream response.
 type releaseOnEOFReader struct {
-	b []byte
+	mu sync.Mutex
+	b  []byte
 }
 
 func (r *releaseOnEOFReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.b) == 0 {
 		return 0, io.EOF
 	}
@@ -938,6 +941,8 @@ func (r *releaseOnEOFReader) Read(p []byte) (int, error) {
 }
 
 func (r *releaseOnEOFReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.b = nil
 	return nil
 }
