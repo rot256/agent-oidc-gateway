@@ -469,7 +469,7 @@ secrets:
 	}
 
 	// 1. WebSocket-style Upgrade (101 Switching Protocols): bytes flow both ways,
-	//    upstream sees real secret (never gwd_), extra creds stripped, pipelined bytes preserved.
+	//    upstream sees real secret (never gwd_), other headers pass through, pipelined bytes preserved.
 	_, sessID1, grantID1, clusterTok := mintToken("cluster-api")
 	wsKey := "dGhlIHNhbXBsZSBub25jZQ=="
 	rawWSReq := fmt.Sprintf(
@@ -482,8 +482,8 @@ secrets:
 			"Sec-WebSocket-Key: %s\r\n"+
 			"Sec-WebSocket-Protocol: v5.channel.k8s.io\r\n"+
 			"Sec-WebSocket-Extensions: permessage-deflate\r\n"+
-			"Cookie: sid=attacker\r\n"+
-			"X-Api-Key: attacker-key\r\n"+
+			"Cookie: sid=agent\r\n"+
+			"X-Api-Key: agent-key\r\n"+
 			"\r\n%s",
 		upstreamHostPort, clusterTok, wsKey, testMaskedFrame("pipelined-hello|"),
 	)
@@ -502,8 +502,11 @@ secrets:
 	if gotHdr.Get("Authorization") != "Bearer "+realSecret {
 		t.Fatalf("upstream Authorization = %q, want Bearer <realSecret>", gotHdr.Get("Authorization"))
 	}
-	if gotHdr.Get("Cookie") != "" || gotHdr.Get("X-Api-Key") != "" {
-		t.Fatalf("credential headers were not stripped: cookie=%q x-api-key=%q", gotHdr.Get("Cookie"), gotHdr.Get("X-Api-Key"))
+	if gotHdr.Get("Cookie") != "sid=agent" || gotHdr.Get("X-Api-Key") != "agent-key" {
+		t.Fatalf("agent headers not passed through: cookie=%q x-api-key=%q", gotHdr.Get("Cookie"), gotHdr.Get("X-Api-Key"))
+	}
+	if n := len(gotHdr.Values("Authorization")); n != 1 {
+		t.Fatalf("upstream Authorization values = %d, want only the injected one", n)
 	}
 
 	if gotHdr.Get("Sec-WebSocket-Extensions") != "permessage-deflate" {

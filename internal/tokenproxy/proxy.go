@@ -882,53 +882,6 @@ func collectConnectionTokens(h http.Header) map[string]struct{} {
 	return extra
 }
 
-func isCredentialHeader(canonName string) bool {
-	lower := strings.ToLower(canonName)
-	switch lower {
-	case "authorization",
-		"proxy-authorization",
-		"cookie",
-		"x-api-key",
-		"api-key",
-		"x-auth-token",
-		"x-access-token",
-		"x-secret-key",
-		"x-token",
-		"x-session-token",
-		"x-session-key",
-		"x-csrf-token",
-		"x-xsrf-token",
-		"x-goog-api-key",
-		"x-functions-key",
-		"ocp-apim-subscription-key",
-		"private-token",
-		"api-token",
-		"auth-token":
-		return true
-	}
-	for _, substr := range []string{
-		"authorization",
-		"cookie",
-		"api-key",
-		"apikey",
-		"auth-token",
-		"access-token",
-		"session-token",
-		"session-key",
-		"private-token",
-		"api-token",
-		"secret",
-		"password",
-		"passwd",
-		"credential",
-	} {
-		if strings.Contains(lower, substr) {
-			return true
-		}
-	}
-	return false
-}
-
 func copySanitizedRequestHeaders(dst, src http.Header) {
 	connTokens := collectConnectionTokens(src)
 	for k, vals := range src {
@@ -940,9 +893,6 @@ func copySanitizedRequestHeaders(dst, src http.Header) {
 			continue
 		}
 		if _, strip := strippedForwardHeaders[canon]; strip {
-			continue
-		}
-		if isCredentialHeader(canon) {
 			continue
 		}
 		for _, v := range vals {

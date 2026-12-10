@@ -269,7 +269,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 
 	hostPort := strings.TrimPrefix(origin, "https://")
 
-	// 1. Valid header-injected request with a 256 KiB streaming body + extra credential headers stripped.
+	// 1. Valid header-injected request with a 256 KiB streaming body; other agent headers pass through unchanged.
 	payload := bytes.Repeat([]byte("x"), 256<<10)
 	pr, pw := io.Pipe()
 	go func() {
@@ -278,8 +278,8 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 	}()
 	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?q=hello", pr)
 	req.Header.Set("X-Api-Key", tok)
-	req.Header.Set("Authorization", "Bearer attacker")
-	req.Header.Set("Cookie", "sid=attacker")
+	req.Header.Set("Authorization", "Bearer agent")
+	req.Header.Set("Cookie", "sid=agent")
 	resp, err := gw.Client().Do(req)
 	if err != nil {
 		t.Fatalf("Do header-inject: %v", err)
@@ -295,8 +295,8 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 	if gotAPIKey != realSecret {
 		t.Errorf("upstream X-Api-Key = %q, want %q", gotAPIKey, realSecret)
 	}
-	if gotAuthHeader != "" || gotCookie != "" {
-		t.Errorf("credential headers were not stripped: auth=%q cookie=%q", gotAuthHeader, gotCookie)
+	if gotAuthHeader != "Bearer agent" || gotCookie != "sid=agent" {
+		t.Errorf("agent headers not passed through: auth=%q cookie=%q", gotAuthHeader, gotCookie)
 	}
 	if gotBodyBytes != len(payload) {
 		t.Errorf("upstream body bytes=%d want %d", gotBodyBytes, len(payload))
