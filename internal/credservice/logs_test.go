@@ -328,6 +328,41 @@ func TestAgentLogsRevokedBeforeWriteSendsNothing(t *testing.T) {
 	logsDenied(t, rec, "revoked during the read")
 }
 
+// deadlineRecorder records the write deadlines a handler sets.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(d time.Time) error {
+	r.deadlines = append(r.deadlines, d)
+	return nil
+}
+
+// The logs response may be 32 MiB: it gets its own write deadline instead of
+// the listener's 30 seconds, which a link below about 9 Mbit/s cannot meet.
+func TestAgentLogsExtendsWriteDeadline(t *testing.T) {
+	m := newConcManager(t, logsConfig(t))
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	grantLogs(t, m, reader)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, enrolled.Origin+routeLogs, nil)
+	req.TLS = reader.TLS
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	start := time.Now()
+	m.AgentHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logs = %d: %s", rec.Code, rec.Body)
+	}
+	if len(rec.deadlines) == 0 {
+		t.Fatal("the logs route kept the listener's write deadline")
+	}
+	d := rec.deadlines[0]
+	if d.Before(start.Add(enrollproto.LogsTransferTimeout)) || d.After(time.Now().Add(enrollproto.LogsTransferTimeout)) {
+		t.Fatalf("logs write deadline = %v after the request, want %v", d.Sub(start), enrollproto.LogsTransferTimeout)
+	}
+}
+
 // revokingRecorder revokes the grant once the first log line is written.
 type revokingRecorder struct {
 	*httptest.ResponseRecorder

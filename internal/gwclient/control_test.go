@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
@@ -1384,5 +1385,47 @@ func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
 	if got := err.Error(); got != "gateway error (422 diff_contains_credentials)" {
 		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
+	}
+}
+
+// GET /gw/v1/logs can return 32 MiB, which needs more than the 30-second
+// control timeout on a slow link; its client allows the gateway's transfer
+// timeout, and no more than a bounded margin beyond it.
+func TestGetLogsAllowsLongTransfer(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
+	origHandler := gw.server.Handler
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == RouteLogs {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set(enrollproto.LogsTruncatedHeader, "true")
+			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
+			return
+		}
+		origHandler.ServeHTTP(w, r)
+	})
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession: %v", err)
+	}
+	defer sess.Close()
+
+	client, err := sess.logsHTTPClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.Timeout < enrollproto.LogsTransferTimeout || client.Timeout > enrollproto.LogsTransferTimeout+time.Minute {
+		t.Fatalf("logs client timeout = %v, want at least the gateway's %v and at most a minute more", client.Timeout, enrollproto.LogsTransferTimeout)
+	}
+	if sess.HTTPClient.Timeout >= enrollproto.LogsTransferTimeout {
+		t.Fatalf("control client timeout = %v; only the logs client may wait that long", sess.HTTPClient.Timeout)
+	}
+	got, err := sess.GetLogs(context.Background())
+	if err != nil || string(got.Lines) != "{\"msg\":\"a\"}\n" || !got.Truncated {
+		t.Fatalf("GetLogs = %+v, %v", got, err)
 	}
 }

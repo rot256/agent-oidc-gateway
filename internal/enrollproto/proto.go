@@ -3,6 +3,8 @@
 // the static gw client (internal/gwclient).
 package enrollproto
 
+import "time"
+
 const (
 	// RouteEnroll is the bootstrap enrollment endpoint.
 	RouteEnroll = "/gw/v1/enroll"
@@ -20,6 +22,12 @@ const (
 	// 24-hour window lost its oldest lines to the gateway's size limit.
 	LogsTruncatedHeader = "X-Gw-Logs-Truncated"
 )
+
+// LogsTransferTimeout bounds sending a GET /gw/v1/logs response. The window
+// holds up to 32 MiB, more than the 30-second deadline of other control
+// responses lets a slow link receive; ten minutes covers links down to about
+// 450 kbit/s.
+const LogsTransferTimeout = 10 * time.Minute
 
 // EnrollRequest is the JSON body for POST /gw/v1/enroll.
 type EnrollRequest struct {

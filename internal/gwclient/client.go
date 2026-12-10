@@ -451,6 +451,26 @@ func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client
 	return c, nil
 }
 
+// logsHTTPClient returns a client for GET /gw/v1/logs. The response can be
+// 32 MiB, so the whole exchange may take up to the gateway's
+// enrollproto.LogsTransferTimeout rather than the usual control timeout;
+// the response headers must still arrive within the control timeout.
+func (s *GatewaySession) logsHTTPClient() (*http.Client, error) {
+	gen := s.generation()
+	if gen == nil {
+		return nil, errors.New("session generation is not loaded")
+	}
+	certCopy := gen.ClientTLSCert
+	c, err := newSessionMTLSClient(s.Endpoint, &certCopy, s.nowFn, tlsutil.PinnedHTTPClientOptions{
+		ResponseHeaderTimeout: defaultControlTimeout,
+		RequestTimeout:        enrollproto.LogsTransferTimeout + defaultControlTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create pinned logs mTLS client: %w", err)
+	}
+	return c, nil
+}
+
 func (s *GatewaySession) observeResponse(resp *http.Response) {
 	if s == nil || resp == nil {
 		return

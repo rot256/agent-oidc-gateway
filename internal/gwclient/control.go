@@ -353,7 +353,12 @@ func (s *GatewaySession) GetLogs(ctx context.Context) (GatewayLog, error) {
 		return GatewayLog{}, wrapTransportError("could not build gateway request", err)
 	}
 	req.Header.Set("Accept", "application/x-ndjson, application/json;q=0.9")
-	resp, err := s.doRequest(s.HTTPClient, req)
+	client, err := s.logsHTTPClient()
+	if err != nil {
+		return GatewayLog{}, err
+	}
+	defer client.CloseIdleConnections()
+	resp, err := s.doRequest(client, req)
 	if err != nil {
 		return GatewayLog{}, err
 	}

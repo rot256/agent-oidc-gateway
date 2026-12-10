@@ -55,6 +55,9 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	live, cancel := auth.BindContext(r.Context())
 	defer cancel()
 	rc := http.NewResponseController(w)
+	// The window can hold more than the listener's ordinary write deadline
+	// lets a slow link receive.
+	_ = rc.SetWriteDeadline(time.Now().Add(enrollproto.LogsTransferTimeout))
 	stopWatch := context.AfterFunc(live, func() { _ = rc.SetWriteDeadline(time.Now()) })
 	defer stopWatch()
 
