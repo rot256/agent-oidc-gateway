@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -55,7 +56,10 @@ const (
 	LoginAuthTimeout = 20 * time.Second
 )
 
-var errSessionCapacity = errors.New("statuspage: session store at capacity")
+var (
+	errSessionCapacity = errors.New("statuspage: session store at capacity")
+	errStaleLogin      = errors.New("statuspage: login expired or superseded")
+)
 
 // UIAuthClient is the OIDC login client used by the owner UI (§5.6, §10b).
 type UIAuthClient interface {
@@ -76,6 +80,16 @@ type uiSession struct {
 	csrfTokens map[string]time.Time
 }
 
+type loginSubject struct {
+	issuer  string
+	subject string
+}
+
+type loginAttempt struct {
+	sequence  uint64
+	expiresAt time.Time
+}
+
 type loginCookiePayload struct {
 	State        string        `json:"s"`
 	CodeVerifier secret.String `json:"v"`
@@ -83,6 +97,7 @@ type loginCookiePayload struct {
 	RedirectURI  string        `json:"r"`
 	NextPath     string        `json:"p"`
 	ExpiresUnix  int64         `json:"e"`
+	Sequence     uint64        `json:"q"`
 }
 
 // HandlerOption configures optional Handler behavior.
@@ -128,13 +143,15 @@ type Handler struct {
 	logTmpl      *template.Template
 	errorTmpl    *template.Template
 
-	loginAEAD cipher.AEAD
+	loginAEAD         cipher.AEAD
+	nextLoginSequence atomic.Uint64
 
 	sessMu                sync.Mutex
 	maxSessions           int
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
 	consumedLoginStates   map[[32]byte]time.Time
+	latestLogin           map[loginSubject]loginAttempt
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -172,6 +189,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
+		latestLogin:           make(map[loginSubject]loginAttempt),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -432,7 +450,28 @@ func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
 	})
 }
 
-func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.User) error {
+func (h *Handler) registerVerifiedLogin(subject loginSubject, attempt loginAttempt) bool {
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	now := h.now()
+	for key, latest := range h.latestLogin {
+		if !now.Before(latest.expiresAt) {
+			delete(h.latestLogin, key)
+		}
+	}
+	if !now.Before(attempt.expiresAt) || attempt.sequence <= h.latestLogin[subject].sequence {
+		return false
+	}
+	// The subject is only known after verification. Retain the sequence
+	// while an earlier browser flow can still reach session installation.
+	h.latestLogin[subject] = loginAttempt{
+		sequence:  attempt.sequence,
+		expiresAt: now.Add(loginStateTTL + LoginAuthTimeout),
+	}
+	return true
+}
+
+func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.User, attempt loginAttempt) error {
 	tok, err := randomToken()
 	if err != nil {
 		return err
@@ -447,6 +486,11 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		rawSub = principal
 	}
 
+	subject := loginSubject{issuer: issuer, subject: rawSub}
+	if !h.registerVerifiedLogin(subject, attempt) {
+		return errStaleLogin
+	}
+
 	groups := slices.Clone(user.Groups)
 	slices.Sort(groups)
 	groups = slices.Compact(groups)
@@ -454,6 +498,10 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	allowed := h.svc.CanAccessUI(principal, groups)
 	h.sessMu.Lock()
 	now := h.now().UTC()
+	if !now.Before(attempt.expiresAt) || h.latestLogin[subject].sequence != attempt.sequence {
+		h.sessMu.Unlock()
+		return errStaleLogin
+	}
 	for k, s := range h.sessions {
 		sameUser := s.issuer == issuer && s.rawSub == rawSub
 		if (sameUser && (!allowed || s.sub != principal || !slices.Equal(s.groups, groups))) || !now.Before(s.expiresAt) {
@@ -903,6 +951,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		RedirectURI:  redirectURI,
 		NextPath:     nextPath,
 		ExpiresUnix:  exp.Unix(),
+		Sequence:     h.nextLoginSequence.Add(1),
 	})
 	if err != nil {
 		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
@@ -1026,7 +1075,12 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if principal == "" {
 		principal = user.Sub
 	}
-	if err := h.createSession(w, h.auth.Issuer(), user); err != nil {
+	attempt := loginAttempt{sequence: pl.Sequence, expiresAt: exp.Add(LoginAuthTimeout)}
+	if err := h.installSession(w, h.auth.Issuer(), user, attempt); err != nil {
+		if errors.Is(err, errStaleLogin) {
+			h.renderLogin(w, r, http.StatusBadRequest, pl.NextPath, "Sign in expired")
+			return
+		}
 		if errors.Is(err, credservice.ErrNotAuthorized) {
 			if h.log != nil {
 				h.log.Warn("ui_login_not_authorized", "sub", principal)

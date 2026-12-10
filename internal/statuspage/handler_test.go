@@ -2577,6 +2577,7 @@ func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {
 		State: "state-cap", CodeVerifier: secret.New("verifier"), Nonce: "nonce",
 		RedirectURI: "https://ui.example.com/login/callback", NextPath: "/",
 		ExpiresUnix: now.Add(5 * time.Minute).Unix(),
+		Sequence:    h.nextLoginSequence.Add(1),
 	})
 	if err != nil {
 		t.Fatal(err)

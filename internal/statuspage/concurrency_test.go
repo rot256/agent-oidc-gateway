@@ -47,8 +47,9 @@ func concSize(full, short int) int {
 // every login transaction by its state, so many logins can be in flight at
 // once. Tests pass the state back as the authorization code.
 type concUIAuth struct {
-	mu      sync.Mutex
-	pending map[string]concLoginTx
+	mu               sync.Mutex
+	pending          map[string]concLoginTx
+	distinctSubjects bool
 }
 
 type concLoginTx struct {
@@ -83,7 +84,11 @@ func (a *concUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI,
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != tx.challenge {
 		return idp.User{}, idp.ErrIDTokenInvalid
 	}
-	return idp.User{Sub: "approver-1", Username: "approver-1"}, nil
+	subject := "approver-1"
+	if a.distinctSubjects {
+		subject = code
+	}
+	return idp.User{Sub: subject, Username: "approver-1"}, nil
 }
 
 // concResp is a transport-independent view of one response.
@@ -644,6 +649,7 @@ func TestConcurrencyParallelLoginsBrowseLogout(t *testing.T) {
 	users := concSize(24, 6)
 	svc, log := newConcService(t)
 	c := newConcHarness(svc, log)
+	c.auth.distinctSubjects = true
 	keeper := c.mustLogin(t)
 	pending := newPendingRequest(t, svc)
 
@@ -1085,6 +1091,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newConcHarness(svc, log)
+	c.auth.distinctSubjects = true
 	c.srv = httptest.NewTLSServer(c.h)
 	transport := c.srv.Client().Transport.(*http.Transport).Clone()
 	c.client = &http.Client{
