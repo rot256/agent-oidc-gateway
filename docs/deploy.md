@@ -4,7 +4,7 @@ Complete example configuration files live in [examples/gateway.yaml](../examples
 
 ## 1. Install the binary
 
-Build from source with Go 1.27.4 or newer, as required by `go.mod`.
+Build from source with Go 1.27.5 or newer, as required by `go.mod`.
 
 ```sh
 git clone https://github.com/rot256/agent-oidc-gateway.git

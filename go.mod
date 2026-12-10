@@ -1,6 +1,6 @@
 module github.com/rot256/agent-oidc-gateway
 
-go 1.27.4
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
