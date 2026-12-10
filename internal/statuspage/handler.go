@@ -2,6 +2,7 @@ package statuspage
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -38,17 +39,18 @@ import (
 )
 
 const (
-	cspHeaderValue         = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-	sessionCookieName      = "__Host-gw_session"
-	loginCSRFCookieName    = "__Host-gw_login_csrf"
-	loginTxCookieName      = "__Host-gw_login_tx"
-	sessionLifetime        = time.Hour
-	loginStateTTL          = 10 * time.Minute
-	csrfTTL                = 30 * time.Minute
-	maxSessionCSRFTokens   = 64
-	maxConsumedLoginStates = 1024
-	maxUISessions          = 256
-	maxSessionsPerSubject  = 32
+	cspHeaderValue           = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	sessionCookieName        = "__Host-gw_session"
+	loginCSRFCookieName      = "__Host-gw_login_csrf"
+	loginTxCookieName        = "__Host-gw_login_tx"
+	sessionLifetime          = time.Hour
+	loginStateTTL            = 10 * time.Minute
+	csrfTTL                  = 30 * time.Minute
+	maxSessionCSRFTokens     = 64
+	maxConsumedLoginStates   = 1024
+	maxVerifiedLoginSubjects = 1024
+	maxUISessions            = 256
+	maxSessionsPerSubject    = 32
 
 	// LoginAuthTimeout bounds the combined OIDC round-trips during login start
 	// or callback below the UI server's 30s WriteTimeout so a slow IdP still
@@ -58,6 +60,7 @@ const (
 
 var (
 	errSessionCapacity = errors.New("statuspage: session store at capacity")
+	errLoginCapacity   = errors.New("statuspage: verified login store at capacity")
 	errStaleLogin      = errors.New("statuspage: login expired or superseded")
 )
 
@@ -86,6 +89,12 @@ type loginSubject struct {
 }
 
 type loginAttempt struct {
+	sequence  uint64
+	expiresAt time.Time
+}
+
+type verifiedLogin struct {
+	subject   loginSubject
 	sequence  uint64
 	expiresAt time.Time
 }
@@ -151,7 +160,9 @@ type Handler struct {
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
 	consumedLoginStates   map[[32]byte]time.Time
-	latestLogin           map[loginSubject]loginAttempt
+	latestLogin           map[loginSubject]*list.Element
+	loginExpiry           list.List // Oldest registration first.
+	untrackedLoginFloor   uint64
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -189,7 +200,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
-		latestLogin:           make(map[loginSubject]loginAttempt),
+		latestLogin:           make(map[loginSubject]*list.Element),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -450,25 +461,50 @@ func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
 	})
 }
 
-func (h *Handler) registerVerifiedLogin(subject loginSubject, attempt loginAttempt) bool {
+func (h *Handler) registerVerifiedLogin(subject loginSubject, attempt loginAttempt) error {
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	now := h.now()
-	for key, latest := range h.latestLogin {
-		if !now.Before(latest.expiresAt) {
-			delete(h.latestLogin, key)
+	for oldest := h.loginExpiry.Front(); oldest != nil; oldest = h.loginExpiry.Front() {
+		login := oldest.Value.(verifiedLogin)
+		if now.Before(login.expiresAt) {
+			break
 		}
+		delete(h.latestLogin, login.subject)
+		h.loginExpiry.Remove(oldest)
 	}
-	if !now.Before(attempt.expiresAt) || attempt.sequence <= h.latestLogin[subject].sequence {
-		return false
+	if !now.Before(attempt.expiresAt) {
+		return errStaleLogin
+	}
+	latest := h.latestLogin[subject]
+	if latest == nil {
+		if attempt.sequence <= h.untrackedLoginFloor {
+			return errStaleLogin
+		}
+		if len(h.latestLogin) >= maxVerifiedLoginSubjects {
+			// Don't evict an active record. Also refuse older callbacks
+			// for untracked subjects after space becomes available, since
+			// one of them could belong to this refused subject.
+			h.untrackedLoginFloor = attempt.sequence
+			return errLoginCapacity
+		}
+	} else if attempt.sequence <= latest.Value.(verifiedLogin).sequence {
+		return errStaleLogin
 	}
 	// The subject is only known after verification. Retain the sequence
 	// while an earlier browser flow can still reach session installation.
-	h.latestLogin[subject] = loginAttempt{
+	login := verifiedLogin{
+		subject:   subject,
 		sequence:  attempt.sequence,
 		expiresAt: now.Add(loginStateTTL + LoginAuthTimeout),
 	}
-	return true
+	if latest == nil {
+		h.latestLogin[subject] = h.loginExpiry.PushBack(login)
+	} else {
+		latest.Value = login
+		h.loginExpiry.MoveToBack(latest)
+	}
+	return nil
 }
 
 func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.User, attempt loginAttempt) error {
@@ -487,8 +523,8 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 	}
 
 	subject := loginSubject{issuer: issuer, subject: rawSub}
-	if !h.registerVerifiedLogin(subject, attempt) {
-		return errStaleLogin
+	if err := h.registerVerifiedLogin(subject, attempt); err != nil {
+		return err
 	}
 
 	groups := slices.Clone(user.Groups)
@@ -498,7 +534,8 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 	allowed := h.svc.CanAccessUI(principal, groups)
 	h.sessMu.Lock()
 	now := h.now().UTC()
-	if !now.Before(attempt.expiresAt) || h.latestLogin[subject].sequence != attempt.sequence {
+	latest := h.latestLogin[subject]
+	if !now.Before(attempt.expiresAt) || latest == nil || latest.Value.(verifiedLogin).sequence != attempt.sequence {
 		h.sessMu.Unlock()
 		return errStaleLogin
 	}
@@ -1093,6 +1130,13 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 				h.log.Warn("ui_login_failed", "code", "session_capacity")
 			}
 			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Too many active sign-in sessions. Try again later.")
+			return
+		}
+		if errors.Is(err, errLoginCapacity) {
+			if h.log != nil {
+				h.log.Warn("ui_login_failed", "code", "login_capacity")
+			}
+			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Sign in is busy. Try again later.")
 			return
 		}
 		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)

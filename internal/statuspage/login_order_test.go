@@ -2,8 +2,11 @@ package statuspage
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -18,6 +21,71 @@ import (
 func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.User) error {
 	attempt := loginAttempt{sequence: h.nextLoginSequence.Add(1), expiresAt: h.now().Add(LoginAuthTimeout)}
 	return h.installSession(w, issuer, user, attempt)
+}
+
+func TestVerifiedLoginSubjectCapacity(t *testing.T) {
+	const limit = maxVerifiedLoginSubjects
+	h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
+	now := time.Now()
+	h.now = func() time.Time { return now }
+
+	for i := range 3 * limit {
+		sub := fmt.Sprintf("denied-%d", i)
+		err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: sub})
+		if got := len(h.latestLogin); got > limit {
+			t.Fatalf("after %d distinct subjects, retained %d verified logins, want at most %d", i+1, got, limit)
+		}
+		if i < limit && !errors.Is(err, credservice.ErrNotAuthorized) {
+			t.Fatalf("login %d = %v, want ErrNotAuthorized", i+1, err)
+		}
+		if i >= limit && !errors.Is(err, errLoginCapacity) {
+			t.Fatalf("login %d = %v, want errLoginCapacity", i+1, err)
+		}
+	}
+}
+
+func TestVerifiedLoginOrderingAtCapacity(t *testing.T) {
+	h := NewHandler(nil, nil, nil, "gw1")
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	lifetime := loginStateTTL + LoginAuthTimeout
+	attempt := func() loginAttempt {
+		return loginAttempt{sequence: h.nextLoginSequence.Add(1), expiresAt: now.Add(lifetime)}
+	}
+	first := loginSubject{"issuer", "first"}
+	if err := h.registerVerifiedLogin(first, attempt()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	for i := 1; i < maxVerifiedLoginSubjects; i++ {
+		if err := h.registerVerifiedLogin(loginSubject{"issuer", fmt.Sprint(i)}, attempt()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	olderFirst := attempt()
+	now = now.Add(time.Second)
+	if err := h.registerVerifiedLogin(first, attempt()); err != nil {
+		t.Fatalf("refresh existing subject at capacity: %v", err)
+	}
+	if err := h.registerVerifiedLogin(first, olderFirst); !errors.Is(err, errStaleLogin) {
+		t.Fatalf("older callback at capacity = %v, want errStaleLogin", err)
+	}
+
+	untracked := loginSubject{"issuer", "untracked"}
+	olderUntracked := attempt()
+	if err := h.registerVerifiedLogin(untracked, attempt()); !errors.Is(err, errLoginCapacity) {
+		t.Fatalf("new subject at capacity = %v, want errLoginCapacity", err)
+	}
+	now = now.Add(lifetime - time.Second)
+	if err := h.registerVerifiedLogin(untracked, olderUntracked); !errors.Is(err, errStaleLogin) {
+		t.Fatalf("older callback after capacity frees = %v, want errStaleLogin", err)
+	}
+	if err := h.registerVerifiedLogin(untracked, attempt()); err != nil {
+		t.Fatalf("fresh callback after capacity frees: %v", err)
+	}
+	if got := len(h.latestLogin); got != 2 || h.latestLogin[first] == nil {
+		t.Fatalf("retained %d subjects after expiry, want only refreshed and fresh subjects", got)
+	}
 }
 
 type overlappingLoginAuth struct {
