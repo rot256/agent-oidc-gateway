@@ -33,6 +33,11 @@ type rawExecResult struct {
 // waiting for a receive-pack advertisement flush ("0000") before sending stdin.
 func runRawExec(t *testing.T, h *Handler, req sshgw.GitExecRequest, waitForFlush bool, stdin []byte) rawExecResult {
 	t.Helper()
+	return runRawExecWithAdvertisementHook(t, h, req, waitForFlush, stdin, nil)
+}
+
+func runRawExecWithAdvertisementHook(t *testing.T, h *Handler, req sshgw.GitExecRequest, waitForFlush bool, stdin []byte, afterAdvertisement func()) rawExecResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -64,7 +69,7 @@ func runRawExec(t *testing.T, h *Handler, req sshgw.GitExecRequest, waitForFlush
 			switch typ {
 			case frameStdout:
 				outBuf.Write(payload)
-				if waitForFlush && bytes.Contains(outBuf.Bytes(), []byte("0000")) {
+				if waitForFlush && bytes.Equal(payload, []byte("0000")) {
 					flushOnce.Do(func() { close(flushSeen) })
 				}
 			case frameStderr:
@@ -80,6 +85,9 @@ func runRawExec(t *testing.T, h *Handler, req sshgw.GitExecRequest, waitForFlush
 	if waitForFlush {
 		select {
 		case <-flushSeen:
+			if afterAdvertisement != nil {
+				afterAdvertisement()
+			}
 		case <-done:
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for advertisement flush")
@@ -428,6 +436,11 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 			wantExit:   0,
 			wantStdout: "ng refs/heads/main gateway: access denied: missing github:contents:write " + repoSlug + "@main; run: gw add 'github:contents:write=" + repoSlug + "@main'",
+			checkLog: func(t *testing.T, _ rawExecResult, logs string) {
+				if got := lastPushLog(t, logs); got.Reason != "access_denied" || strings.Contains(logs, `"repo":`) {
+					t.Errorf("unconfirmed repo or wrong denial reason in push audit:\n%s", logs)
+				}
+			},
 		},
 		{
 			name: "push_no_report_status_fallback",

@@ -84,7 +84,7 @@ type pushAuditEntry struct {
 	Client           string
 	SessionID        string
 	GrantID          string
-	Repo             string
+	Repo             string // Empty when the repository identity is unconfirmed.
 	RefCount         int
 	Decisions        []pushRefDecision
 	Result           string
@@ -106,12 +106,18 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 		opID = newOpID()
 	}
 
-	fields := []any{
-		"session", entry.SessionID,
-		"grant", entry.GrantID,
-		"repo", entry.Repo,
-		"direction", DirectionPush,
+	commonFields := func() []any {
+		fields := []any{
+			"session", entry.SessionID,
+			"grant", entry.GrantID,
+			"direction", DirectionPush,
+		}
+		if entry.Repo != "" {
+			fields = append(fields, "repo", entry.Repo)
+		}
+		return fields
 	}
+	fields := commonFields()
 	if totalChunks > 1 {
 		fields = append(fields,
 			"op_id", opID,
@@ -148,15 +154,11 @@ func (h *Handler) logPushAudit(entry pushAuditEntry) {
 	}
 
 	for chunkIdx := 1; chunkIdx < totalChunks; chunkIdx++ {
-		cont := []any{
-			"session", entry.SessionID,
-			"grant", entry.GrantID,
-			"repo", entry.Repo,
-			"direction", DirectionPush,
+		cont := append(commonFields(),
 			"op_id", opID,
-			"chunk", chunkIdx + 1,
+			"chunk", chunkIdx+1,
 			"chunks", totalChunks,
-		}
+		)
 		if chunkRefused := auditChunkSlice(refused, chunkIdx); len(chunkRefused) > 0 {
 			cont = append(cont, "refusal_reasons", chunkRefused)
 		}

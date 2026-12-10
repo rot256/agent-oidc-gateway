@@ -2,7 +2,9 @@ package gitgw
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,5 +100,41 @@ func TestGitRepoRecheckDenialOmitsUnconfirmedRepo(t *testing.T) {
 	if got := out.String(); strings.Contains(got, `"repo"`) ||
 		!strings.Contains(got, `"reason":"repo_identity_unverified"`) {
 		t.Fatalf("repository recheck audit = %s", got)
+	}
+}
+
+func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
+	const session = "alice"
+	const reason = "repo_identity_unverified"
+	const refCount = 2*maxLoggedRefs + 1
+	e := newConcEnv(t, session)
+
+	var push strings.Builder
+	for i := range refCount {
+		cmd := zeroOID + " " + e.mainOID + " " + concRef(session, fmt.Sprintf("topic-%d", i))
+		if i == 0 {
+			cmd += "\x00report-status"
+		}
+		push.WriteString(testPktLine(cmd + "\n"))
+	}
+	push.WriteString("0000")
+	res := runRawExecWithAdvertisementHook(t, e.h, sshgw.GitExecRequest{
+		SessionID: session,
+		Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+	}, true, []byte(push.String()), func() {
+		e.auth.replacement.Store(true)
+	})
+	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" gateway: GitHub repository identity does not match the grant") {
+		t.Fatalf("push did not report the repository identity refusal: %+v", res)
+	}
+
+	logs := e.logBuf.String()
+	group := collectPushAuditGroup(t, logs)
+	if group.Main.Reason != reason || group.Main.RefCount != refCount || len(group.Continuations) != 2 ||
+		!slices.Equal(group.AllRefusalReasons, slices.Repeat([]string{reason}, refCount)) {
+		t.Fatalf("unexpected push audit group: %+v", group)
+	}
+	if strings.Contains(logs, `"repo":`) {
+		t.Errorf("unconfirmed repo present in push audit:\n%s", logs)
 	}
 }

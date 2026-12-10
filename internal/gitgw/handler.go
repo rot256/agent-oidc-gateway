@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -681,7 +680,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
-	refusePush := func(outcome, reason string, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
+	refusePush := func(verifiedRepo, outcome, reason string, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
 		exitCode := uint32(1)
 		if useReportStatus {
@@ -696,7 +695,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			Client:     req.Client,
 			SessionID:  req.SessionID,
 			GrantID:    auth.GrantID,
-			Repo:       repoSlug,
+			Repo:       verifiedRepo,
 			RefCount:   refCount,
 			Decisions:  decisions,
 			Result:     outcome,
@@ -750,7 +749,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	if parseErr != nil {
 		reason, msg := classifyPushParseError(parseErr)
-		refusePush("rejected", reason, 0, pushCapabilities{}, nil, msg, !errors.Is(parseErr, ErrPushCommandListTooLarge))
+		refusePush(repoSlug, "rejected", reason, 0, pushCapabilities{}, nil, msg, !errors.Is(parseErr, ErrPushCommandListTooLarge))
 		return
 	}
 
@@ -790,7 +789,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// 1. Stream-level policy checks (ref namespaces and valid ref names).
 	targets, decisions, firstReason, allAllowed := evaluatePushCommandList(parsedPush)
 	if !allAllowed {
-		refusePush("rejected", firstReason, parsedPush.UpdateCount(), parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
+		refusePush(repoSlug, "rejected", firstReason, parsedPush.UpdateCount(), parsedPush.Caps, decisions, firstDeniedMessage(decisions), true)
 		return
 	}
 
@@ -799,24 +798,30 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if _, live := h.auth.SessionLive(req.SessionID); !live {
 		msg := "gateway: session ended"
 		updates := parsedPush.Updates()
-		refusePush("denied", "session_not_live", len(updates), parsedPush.Caps, denyAllUpdates(updates, "session_not_live", msg), msg, true)
+		refusePush("", "denied", "session_not_live", len(updates), parsedPush.Caps, denyAllUpdates(updates, "session_not_live", msg), msg, true)
 		return
 	}
 
 	pushAuth, authErr := h.auth.AuthorizeGitPush(ctx, req.SessionID, parsed.Owner, parsed.Repo, targets...)
 	targets = nil
-	if authErr != nil || pushAuth == nil || pushAuth.RepoID != auth.RepoID || pushAuth.BranchPrefix != auth.BranchPrefix {
+	repoVerified := authErr == nil && pushAuth != nil && pushAuth.RepoID == auth.RepoID
+	if !repoVerified || pushAuth.BranchPrefix != auth.BranchPrefix {
 		updates := parsedPush.Updates()
-		if outcome, reason, authDecisions, msg, ok := gitPushAuthFailure(pushAuth, authErr, parsed.Owner, parsed.Repo, auth.RepoID, auth.BranchPrefix, updates); !ok {
-			refusePush(outcome, reason, len(updates), parsedPush.Caps, authDecisions, msg, true)
-			return
+		reason, authDecisions, msg := gitPushAuthFailure(authErr, parsed.Owner, parsed.Repo, repoVerified, updates)
+		// A pre-connect verification is not enough when the final
+		// authorization cannot confirm the same repository identity.
+		verifiedRepo := ""
+		if repoVerified {
+			verifiedRepo = repoSlug
 		}
+		refusePush(verifiedRepo, "denied", reason, len(updates), parsedPush.Caps, authDecisions, msg, true)
+		return
 	}
 
 	if !h.configStillCurrent() {
 		msg := "gateway: Git configuration changed; retry"
 		updates := parsedPush.Updates()
-		refusePush("denied", "config_changed", len(updates), parsedPush.Caps, denyAllUpdates(updates, "config_changed", msg), msg, true)
+		refusePush(repoSlug, "denied", "config_changed", len(updates), parsedPush.Caps, denyAllUpdates(updates, "config_changed", msg), msg, true)
 		return
 	}
 
@@ -825,7 +830,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if pushCtx.Err() != nil {
 		msg := "gateway: Git grant ended; retry"
 		updates := parsedPush.Updates()
-		refusePush("denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
+		refusePush(repoSlug, "denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
 		return
 	}
 
@@ -1102,16 +1107,14 @@ func firstDeniedMessage(decisions []pushRefDecision) string {
 }
 
 func gitPushAuthFailure(
-	auth *credservice.AuthorizationResult,
 	err error,
 	owner, repo string,
-	repoID int64,
-	branchPrefix agentpki.BranchPrefix,
+	repoVerified bool,
 	updates []RefUpdate,
-) (outcome, reason string, decisions []pushRefDecision, msg string, ok bool) {
-	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
+) (reason string, decisions []pushRefDecision, msg string) {
+	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && !repoVerified) {
 		msg = "gateway: GitHub repository identity does not match the grant"
-		return "denied", "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg, false
+		return "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg
 	}
 	if err != nil {
 		reason = "access_denied"
@@ -1168,17 +1171,14 @@ func gitPushAuthFailure(
 						decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
 					}
 				}
-				return "denied", reason, decisions, msg, false
+				return reason, decisions, msg
 			}
 		}
 		decisions = denyAllUpdates(updates, reason, msg)
-		return "denied", reason, decisions, msg, false
+		return reason, decisions, msg
 	}
-	if auth.BranchPrefix != branchPrefix {
-		msg = "gateway: identity branch prefix changed; retry"
-		return "denied", "branch_prefix_mismatch", denyAllUpdates(updates, "branch_prefix_mismatch", msg), msg, false
-	}
-	return "", "", nil, "", true
+	msg = "gateway: identity branch prefix changed; retry"
+	return "branch_prefix_mismatch", denyAllUpdates(updates, "branch_prefix_mismatch", msg), msg
 }
 
 func replySSHRequest(req *ssh.Request, ok bool) {
