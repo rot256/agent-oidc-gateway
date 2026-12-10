@@ -8,7 +8,7 @@ tools such as Terraform.
 
 ```sh
 gw caps                                   # aws_templates: <template> source_ip_from_agent=...
-gw add aws:assume=readonly                # needs approval under the usual policy
+gw add aws:assume=<template>              # needs approval under the usual policy
 gw wait
 gw aws sts get-caller-identity --region us-east-1
 gw aws s3 ls s3://example-bucket/
@@ -17,8 +17,8 @@ gw aws s3 ls s3://example-bucket/
 Narrow a grant to one resource, or pin the source IP AWS will see:
 
 ```sh
-gw add aws:assume=read@arn:aws:s3:::example-bucket/report.csv
-gw add aws:assume=readonly --source-ip 203.0.113.10
+gw add aws:assume=<template>@arn:aws:s3:::example-bucket/report.csv
+gw add aws:assume=<template> --source-ip 203.0.113.10
 ```
 
 SDKs, Terraform, kubectl on EKS:
@@ -33,8 +33,8 @@ KUBECONFIG="$PWD/kubeconfig" gw run kubectl get pods
 Several grants with different templates or IPs: pick one.
 
 ```sh
-GW_AWS_TARGET=readonly gw aws s3 ls
-GW_AWS_TARGET=readonly GW_AWS_SOURCE_IP=203.0.113.10 gw run terraform plan
+GW_AWS_TARGET=<template> gw aws s3 ls
+GW_AWS_TARGET=<template> GW_AWS_SOURCE_IP=203.0.113.10 gw run terraform plan
 ```
 
 ## Reference

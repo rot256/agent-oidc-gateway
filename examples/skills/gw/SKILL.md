@@ -15,7 +15,7 @@ You hold no credentials. The gateway holds them and gives you grants. The loop:
 ```sh
 gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \
   github:pull-requests:write=OWNER/REPO sign:commit
-gw wait                      # only if gw add printed approval_url (exit 10)
+gw wait                      # PR write and sign:commit need approval (exit 10)
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/fix-typo
 # edit, then:

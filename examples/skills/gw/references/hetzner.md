@@ -7,13 +7,31 @@
 
 ```sh
 gw caps                                   # hetzner_projects: <project> ...
-gw add hcloud:read=<project> hetzner:storage:read=<project>
-gw wait                                   # if approval is needed
+gw add hcloud:read=<project>
+gw wait                                   # only if gw add printed approval_url
 gw hcloud server list
+```
+
+Whether read needs approval depends on the project: check `approval_free` in
+`gw caps`. Storage Box and DNS permissions are granted only where a config rule
+allows them; otherwise `gw add` refuses them with `permission_denied`.
+
+```sh
+gw add hetzner:storage:read=<project>
+gw wait                                   # only if gw add printed approval_url
 gw hcloud storage-box list
 ```
 
-Write access, optionally limited to resources with a label:
+Write access (needs approval under the usual policy):
+
+```sh
+gw add hcloud:write=<project>
+gw wait
+gw hcloud server create --name dev-1 --type <type> --image <image>
+```
+
+Limit write to resources with a label. The label key must be listed in the
+project's `scope_label_keys` in `gw caps`; otherwise the pair is refused:
 
 ```sh
 gw add 'hcloud:write=<project>[env=dev]'
@@ -60,5 +78,28 @@ Quote targets with `[...]` in the shell.
 - The bearer is reused across runs and expires after the gateway's idle
   timeout (default 2 hours) or when the grant ends; re-running extends it. It
   only works from the same egress IP.
-- A refused call returns an HTTP error (usually 403) with a short message;
-  request the matching permission or scope.
+- Locked, fenced or shutting-down gateways answer 503 with a JSON `locked`,
+  `store_fenced` or `shutting_down` code (see [requests](requests.md)). A DNS
+  call Hetzner failed without a code of its own carries `upstream_error`.
+
+## Refusals
+
+Other refusals are an HTTP status with a plain-text message.
+
+| Status | Message | What to do |
+| --- | --- | --- |
+| 400 | `invalid hcloud proxy path`, `invalid query string`, `invalid upstream request`, `failed to read request body` | Use `gw hcloud` or the URL `gw run` sets; do not build proxy URLs by hand. |
+| 401 | `TLS peer required` | Connect over TLS with `GW_CA_FILE` set. |
+| 401 | `invalid token` | The bearer expired or its grant ended. Run the command again. |
+| 401, 403 | `token placement rejected` | Send the bearer once, as `Authorization: Bearer`, and nowhere else. |
+| 403 | `project mismatch` | The bearer is for another project. Set `GW_HCLOUD_PROJECT`. |
+| 403 | `access denied` | No live grant covers the call, or it ended. `gw add` the permission for the project. |
+| 403 | `route not allowed` | The gateway does not support this API route. |
+| 403 | `destination address is not public` | The configured endpoint resolves to a private address. Tell the human. |
+| 403 | `write operation requires hcloud:write grant`, `dangerous operation requires hcloud:dangerous grant matching write scope`, `DNS operation requires hcloud:dns grant` and other `... requires <permission>` messages | `gw add` the named permission for the same project and scope. |
+| 403 | `... is outside grant scope`, `resource does not carry required grant label`, `... under a label-scoped grant`, `... cannot be proven inside grant scope` | The call reaches resources your scope does not cover. Use resources with your label, or request an unscoped grant. |
+| 403 | `action is not in the reviewed policy allowlist`, `operation is refused by gateway policy`, `route class is not permitted`, `body field "<field>" is not allowed for this route`, `unsupported ...` | The gateway does not allow this call or field. Ask the human. |
+| 400 | `... requires a JSON body`, `invalid JSON request body`, `request body is not allowed for this method`, `invalid DNS record name in body` | Fix the request. |
+| 413 | `request body exceeds size limit` | Bodies are limited to 64 MiB. |
+| 500 | `upstream configuration error` | Gateway misconfiguration. Tell the human. |
+| 502 | `upstream request failed`, `upstream response exceeds size limit`, `upstream returned an invalid zone response`, `unexpected protocol upgrade from upstream`, `upstream ... returned invalid ...`, `failed to verify target resource scope` | Hetzner failed or answered something the gateway cannot check. Retry; tell the human if it repeats. |

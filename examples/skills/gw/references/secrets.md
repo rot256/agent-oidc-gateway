@@ -6,8 +6,9 @@ the program starts; nothing is written to disk.
 
 ## Examples
 
-Raw secret value in a program's environment (`token:raw`, needs approval under
-the usual policy):
+Raw secret value in a program's environment (`token:raw`, only for secrets
+`gw caps` marks `raw=true`; needs approval unless the operator made the secret
+approval-free with a redemption budget):
 
 ```sh
 gw caps                                     # secrets: <secret> raw=true ...
@@ -75,3 +76,27 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 
 Stored secrets live in gateway memory only: at most 64 per identity, lost on a
 gateway restart, usable only by you, no approval or budget.
+
+## Forwarding refusals
+
+`token:use` and Cloudflare bearers go through the gateway's forwarding proxy.
+A locked, fenced or shutting-down gateway answers 503 with a JSON `locked`,
+`store_fenced` or `shutting_down` code (see [requests](requests.md)). Other
+refusals are an HTTP status with a plain-text message; anything else is the
+destination's own response.
+
+| Status | Message | What to do |
+| --- | --- | --- |
+| 400 | `invalid forward path`, `invalid query string`, `invalid upstream request` | Build URLs from `<NAME>_GW_URL` plus the API path. |
+| 400 | `only WebSocket upgrades are supported`, `upgrade request must not have a body` | Only plain WebSocket upgrades are relayed. |
+| 401 | `TLS peer required` | Connect over TLS with `<NAME>_GW_CA_FILE` or `GW_CA_FILE`. |
+| 401 | `invalid token` | The bearer expired or its grant ended. Start the program again with `gw run`. |
+| 401, 403 | `token placement rejected` | Send the bearer once, in the secret's configured header, and nowhere else. |
+| 403 | `destination mismatch` | The bearer is for another destination. Use the URL from the same reference. |
+| 403 | `access denied` | No live grant, or it ended mid-request. `gw add` the `token:use` (or `cloudflare:`) pair. |
+| 403 | `upgrade not permitted` | This secret does not allow WebSocket upgrades. |
+| 403 | `destination address is not public` | The destination resolves to a private address. Tell the human. |
+| 405 | `method not allowed` | `TRACE` and `CONNECT` are not relayed. |
+| 500 | `upstream configuration error`, `streaming unavailable` | Gateway-side problem. Tell the human. |
+| 502 | `upstream request failed`, `upstream credential unavailable`, `unexpected protocol upgrade from upstream`, `invalid upstream upgrade response`, `upstream connection does not support upgrade`, `upgrade not supported` | The destination or credential minting failed. Retry; tell the human if it repeats. |
+| 505 | `upgrade requires HTTP/1.1` | Send WebSocket upgrades over HTTP/1.1. |

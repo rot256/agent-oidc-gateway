@@ -8,12 +8,19 @@ and CI. Both work only for github.com.
 Start a feature on your own branches (no approval under the usual policy):
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \
-  github:pull-requests:write=OWNER/REPO
+gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*'
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/feat/login
 gw git commit -am "feat: add login"
 gw git push -u origin HEAD
+```
+
+Open a pull request for it (`pull-requests:write` needs approval under the
+usual policy):
+
+```sh
+gw add github:pull-requests:write=OWNER/REPO
+gw wait                       # pass the approval_url to the human first
 gw gh pr create -R OWNER/REPO --title "feat: add login" --body "Adds login."
 ```
 
@@ -74,8 +81,10 @@ gw gh issue comment 7 -R OWNER/REPO --body "Fixed in #42."
 gw gh issue close 7 -R OWNER/REPO --reason completed
 ```
 
-Delete your branch after merge, or push a release tag (both need the option
-on the grant and a rule that allows it):
+Delete your branch after merge, or push a release tag. Both need the option on
+the grant and a config rule that allows it. The usual policy has no such rule,
+so there `gw add` refuses these pairs with `permission_denied`; where the
+operator added one, they need approval:
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@agent/<name>/* delete'
@@ -163,5 +172,5 @@ Every routed command also takes `-R`/`--repo OWNER/REPO` (not `repo view`) and
 `run view --log`/`--log-failed` print the last 256 KiB. `pr merge` without
 `--match-head-commit` merges the head as it is right before the call.
 `gw gh` exits 3 for a host other than github.com, 4 when the workspace is not
-enrolled. A missing grant prints `gateway error (403 grant_missing)` with the
+enrolled, 2 when canceled (interrupted, or stdin closed while it reads a body). A missing grant prints `gateway error (403 grant_missing)` with the
 `run: gw add ...` to fix it.

@@ -84,7 +84,7 @@ gw rm --all                   # release every grant (do this when done)
 | --- | --- |
 | 0 | Done, or request approved |
 | 1 | Error, policy refusal, rejected `gw add`, canceled or no request |
-| 2 | Invalid command or flags |
+| 2 | Invalid command or flags; `gw gh` canceled (interrupted, or stdin closed while it reads a body) |
 | 3 | `gw gh` aimed at a host other than github.com |
 | 4 | Missing provider grant (`gw run`, `gw aws`, `gw hcloud`); authentication needed (`gw gh`) |
 | 8 | `gw gh pr checks`: checks still pending |
