@@ -692,9 +692,14 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 }
 
 // ForbidsAutoApproval reports whether pair must not use an automatic
-// (access: none) authorization path — specifically, an aws:assume template
-// with source_ip_from_agent enabled (the default) and no operator source_ips ceiling.
+// (access: none) authorization path: gateway:logs, which always needs a human
+// approver even if a config bypassed validateACL, and an aws:assume template
+// with source_ip_from_agent enabled (the default) and no operator source_ips
+// ceiling.
 func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
+	if pair.Permission == logpolicy.PermLogs {
+		return true
+	}
 	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
 		return false
 	}
@@ -774,7 +779,8 @@ func (c *Config) ApprovalFreeRules() []string {
 			continue
 		}
 		for _, r := range c.rulesForGroup(groupName) {
-			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw {
+			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw ||
+				r.Permission == logpolicy.PermLogs {
 				continue
 			}
 			if aws.IsPermission(r.Permission) {

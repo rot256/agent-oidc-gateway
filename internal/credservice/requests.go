@@ -310,7 +310,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			continue
 		}
 		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
-			if cfg.ForbidsAutoApproval(pair) {
+			if aws.IsPermission(pair.Permission) && cfg.ForbidsAutoApproval(pair) {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the gateway owner to review the AWS template.")
 			} else {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Choose an allowed target or ask the gateway owner for access.")

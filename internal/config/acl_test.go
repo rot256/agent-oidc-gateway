@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/mldsa"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1027,5 +1028,26 @@ func TestGatewayLogsRule(t *testing.T) {
 	var aclErr *ACLError
 	if err := cfg.validateACL(); !errors.As(err, &aclErr) || aclErr.Reason != ACLAutoLogsDisallowed {
 		t.Fatalf("access: none for gateway:logs = %v, want %s", err, ACLAutoLogsDisallowed)
+	}
+}
+
+// gateway:logs is never approval-free at run time either, even in a config
+// that skipped validateACL, and even next to other approval-free rules.
+func TestGatewayLogsNeverAutoApproved(t *testing.T) {
+	cfg := &Config{
+		CredentialGroups: map[string][]string{"open": {"sign:commit", logpolicy.PermLogs}},
+		Access:           map[string]*AccessEntry{"open": {None: true}},
+	}
+	if !cfg.IsAutoApprovedPair(grants.Pair{Permission: "sign:commit", Target: grants.Target{Kind: grants.TargetNone}}) {
+		t.Fatal("sign:commit in the access: none group is not approval-free; the test config is wrong")
+	}
+	if !cfg.ForbidsAutoApproval(logpolicy.Pair()) {
+		t.Fatal("ForbidsAutoApproval(gateway:logs) = false")
+	}
+	if cfg.IsAutoApprovedPair(logpolicy.Pair()) || cfg.IsAutoApproved(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}) {
+		t.Fatal("gateway:logs is approval-free through an unvalidated access: none group")
+	}
+	if rules := cfg.ApprovalFreeRules(); slices.Contains(rules, logpolicy.PermLogs) {
+		t.Fatalf("ApprovalFreeRules() = %v lists gateway:logs", rules)
 	}
 }
