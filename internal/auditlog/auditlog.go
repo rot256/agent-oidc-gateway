@@ -21,6 +21,11 @@ import (
 	"unicode/utf8"
 )
 
+// DenialCode identifies a gateway-defined reason for refusing an operation.
+type DenialCode string
+
+func (c DenialCode) LogValue() slog.Value { return slog.StringValue(string(c)) }
+
 // Entry is a single audit log record kept in the rolling in-memory tail
 // for the owner status page (§10b, §11).
 type Entry struct {

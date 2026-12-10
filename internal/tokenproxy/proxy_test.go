@@ -903,3 +903,40 @@ func TestInjectTemplateExactMatching(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestForwardDenialsOmitUnconfirmedDestination(t *testing.T) {
+	const token = "gwd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const host = "unconfirmed-destination.example.com"
+	const approved = "https://approved-destination.example.com"
+	auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
+		token: {Destination: approved},
+	}}
+
+	for _, tc := range []struct {
+		name, query, token, reason string
+		status                     int
+	}{
+		{name: "invalid query", query: "?bad=%zz", reason: "invalid_query", status: http.StatusBadRequest},
+		{name: "missing token", reason: "missing_token", status: http.StatusUnauthorized},
+		{name: "invalid token", token: "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", reason: "invalid_token", status: http.StatusUnauthorized},
+		{name: "mismatch", token: token, reason: "destination_mismatch", status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := NewHandler(auth, auditlog.New(&out, 10))
+			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/check"+tc.query, nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			rec := httptest.NewRecorder()
+			enrolled.WithTLSPeer(h).ServeHTTP(rec, req)
+			got := out.String()
+			if rec.Code != tc.status || strings.Contains(got, host) || !strings.Contains(got, `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("forward denial status=%d audit=%s", rec.Code, got)
+			}
+			if tc.name == "mismatch" && !strings.Contains(got, `"approved_destination":"`+approved+`"`) {
+				t.Fatalf("mismatch lost the approved destination: %s", got)
+			}
+		})
+	}
+}

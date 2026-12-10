@@ -445,17 +445,17 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	sessionID, err := s.verifySessionCert(pubKey)
 	if err != nil {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "box", box, "account", account)
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_certificate"))
 		return nil, errors.New("invalid certificate")
 	}
 
 	if _, live := s.svc.SessionLive(sessionID); !live {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "session_not_live", "box", box, "account", account)
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialCode("session_not_live"))
 		return nil, errors.New("session is not live")
 	}
 
 	if _, err := s.svc.BoxCredentials(box, account); err != nil {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "unknown_box_or_account", "box", box, "account", account)
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", auditlog.DenialCode("unknown_box_or_account"))
 		return nil, errors.New("box or account not configured")
 	}
 

@@ -65,3 +65,17 @@ func TestSSHRefusedTypesLogEnumOnly(t *testing.T) {
 		t.Fatalf("expected type=other for unknown SSH types, got:\n%s", got)
 	}
 }
+
+func TestSSHAuthDenialOmitsUnconfirmedBoxAndAccount(t *testing.T) {
+	var out bytes.Buffer
+	s := &Server{log: auditlog.New(&out, 10)}
+	const box, account = "unconfirmed-box", "unconfirmed-account"
+	if _, err := s.authenticateUser(box+"+"+account, nil); err == nil {
+		t.Fatal("expected invalid certificate rejection")
+	}
+	got := out.String()
+	if strings.Contains(got, box) || strings.Contains(got, account) ||
+		!strings.Contains(got, `"reason":"invalid_certificate"`) {
+		t.Fatalf("SSH denial audit = %s", got)
+	}
+}

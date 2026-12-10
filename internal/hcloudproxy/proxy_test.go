@@ -1,6 +1,7 @@
 package hcloudproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -1568,5 +1569,35 @@ func TestHCloudAuditDecisionLogsOnlyKnownMethods(t *testing.T) {
 	}
 	if !strings.Contains(logs, `"msg":"hcloud_proxy_denied"`) || !strings.Contains(logs, `"method":"other"`) {
 		t.Fatalf("expected hcloud_proxy_denied with method=other, got:\n%s", logs)
+	}
+}
+
+func TestHetznerDenialsOmitUnconfirmedProject(t *testing.T) {
+	h := newTestHarness(t)
+	token, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	const project = "unconfirmed-project"
+
+	for _, tc := range []struct {
+		name, path, token, reason string
+		status                    int
+	}{
+		{name: "invalid path", path: "/v2/servers", reason: "invalid_path", status: http.StatusBadRequest},
+		{name: "invalid query", path: "/v1/servers?a=%zz", reason: "invalid_query", status: http.StatusBadRequest},
+		{name: "missing token", path: "/v1/servers", reason: "missing_token", status: http.StatusUnauthorized},
+		{name: "invalid token", path: "/v1/servers", token: "gwh_" + strings.Repeat("B", 60), reason: "invalid_token", status: http.StatusUnauthorized},
+		{name: "mismatch", path: "/v1/servers", token: token, reason: "project_mismatch", status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h.proxy.log = auditlog.New(&out, 10)
+			rec := h.do(http.MethodGet, "/hcloud/"+project+tc.path, tc.token, "")
+			got := out.String()
+			if rec.Code != tc.status || strings.Contains(got, project) || !strings.Contains(got, `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("Hetzner denial status=%d audit=%s", rec.Code, got)
+			}
+			if tc.name == "mismatch" && !strings.Contains(got, `"approved_project":"staging"`) {
+				t.Fatalf("mismatch lost the approved project: %s", got)
+			}
+		})
 	}
 }

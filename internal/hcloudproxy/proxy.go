@@ -237,25 +237,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	apiGroup, project, escapedSubpath, err := parseProxyPath(r.URL)
 	if err != nil {
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "invalid_path", http.StatusBadRequest)
+		h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", "invalid_path", http.StatusBadRequest)
 		http.Error(w, "invalid hcloud proxy path", http.StatusBadRequest)
 		return
 	}
 
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
+		h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
+		h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
 
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "tls_peer_required", http.StatusUnauthorized)
+		h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", "tls_peer_required", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -265,7 +265,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reason == "missing_token" {
 			status = http.StatusUnauthorized
 		}
-		h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", reason, status)
+		h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", auditlog.DenialCode(reason), status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -283,7 +283,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"alert", true,
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
-				"project", project,
+				"reason", auditlog.DenialCode("project_mismatch"),
 				"approved_project", authRes.Project,
 				"method", logMethod,
 				"route", "unknown",
@@ -293,7 +293,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			http.Error(w, "project mismatch", http.StatusForbidden)
 		case errors.Is(err, credservice.ErrInvalidToken):
-			h.logDecision("", "", "", project, logMethod, "unknown", "", "deny", "invalid_token", http.StatusUnauthorized)
+			h.logDecision("", "", "", "", logMethod, "unknown", "", "deny", "invalid_token", http.StatusUnauthorized)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 		default:
 			clientID, sessID, grantID := "", "", ""
@@ -302,7 +302,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				sessID = authRes.SessionID
 				grantID = authRes.GrantID
 			}
-			h.logDecision(clientID, sessID, grantID, project, logMethod, "unknown", "", "deny", "access_denied", http.StatusForbidden)
+			h.logDecision(clientID, sessID, grantID, "", logMethod, "unknown", "", "deny", "access_denied", http.StatusForbidden)
 			http.Error(w, "access denied", http.StatusForbidden)
 		}
 		return
@@ -562,7 +562,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
-		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
+		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", auditlog.DenialCode(pErr.reason), pErr.status)
 		http.Error(w, pErr.message, pErr.status)
 		return
 	}
@@ -1883,19 +1883,21 @@ func logMethod(method string) string {
 	}
 }
 
-func (h *Handler) logDecision(client, sessionID, grantID, project, method, route, resourceID, decision, reason string, status int) {
+func (h *Handler) logDecision(client, sessionID, grantID, project, method, route, resourceID, decision string, reason auditlog.DenialCode, status int) {
 	if h.log == nil {
 		return
 	}
 	args := []any{
 		"session", sessionID,
 		"grant", grantID,
-		"project", project,
 		"method", logMethod(method),
 		"route", route,
 		"resource_id", resourceID,
 		"decision", decision,
 		"status", status,
+	}
+	if project != "" {
+		args = append(args, "project", project)
 	}
 	if reason != "" {
 		args = append(args, "reason", reason)

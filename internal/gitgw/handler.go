@@ -278,7 +278,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
-			"reason", "shutting_down",
+			"reason", auditlog.DenialCode("shutting_down"),
 		)
 		failExec(req, "gateway: shutting down\n")
 		_ = req.Channel.Close()
@@ -310,7 +310,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
-			"reason", "invalid_command",
+			"reason", auditlog.DenialCode("invalid_command"),
 		)
 		failExec(req, "gateway: invalid git command\n")
 		return
@@ -319,10 +319,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	if req.GitProtocol != "" && !ValidGitProtocol(req.GitProtocol) {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
-			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "rejected",
-			"reason", "invalid_git_protocol",
+			"reason", auditlog.DenialCode("invalid_git_protocol"),
 		)
 		failExec(req, "gateway: invalid GIT_PROTOCOL\n")
 		return
@@ -345,10 +344,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	if !live {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
-			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", "session_not_live",
+			"reason", auditlog.DenialCode("session_not_live"),
 		)
 		failExec(req, "gateway: session ended\n")
 		return
@@ -359,7 +357,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		req.Client = authRes.Client
 	}
 	if err != nil || authRes.RepoID <= 0 {
-		reason := "access_denied"
+		reason := auditlog.DenialCode("access_denied")
 		hintPair := pair
 		hintPair.Target.Owner = parsed.Owner
 		hintPair.Target.Repo = parsed.Repo
@@ -376,7 +374,6 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		}
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
-			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
 			"reason", reason,
