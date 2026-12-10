@@ -131,6 +131,7 @@ func serverDeleteDenied(pErr *policyError, resType string) *policyError {
 	return &policyError{
 		status:  http.StatusForbidden,
 		reason:  "cross_resource_denied",
+		refused: pErr.refused,
 		message: fmt.Sprintf("server has an attached %s outside grant scope; deleting it would detach or delete that resource", resType),
 	}
 }

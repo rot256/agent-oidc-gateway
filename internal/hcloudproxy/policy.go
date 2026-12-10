@@ -24,6 +24,12 @@ type policyError struct {
 	// grant is the permission the agent lacks for this route, if the
 	// denial is a missing grant rather than a policy refusal.
 	grant grantKind
+	// refused is set when no grant can allow the request: the route,
+	// action or body field is outside the reviewed allowlist, gateway
+	// policy refuses the operation, or the request involves a resource
+	// type the gateway does not support. Other 403 denials are scope
+	// denials that a broader grant would lift.
+	refused bool
 	// dnsZone is the canonical zone a grantDNS denial needs, when the
 	// request names it; a request naming a zone by ID leaves it empty.
 	dnsZone string
@@ -274,6 +280,7 @@ func decidePolicy(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "refused_operation",
+			refused: true,
 			message: "operation is refused by gateway policy",
 		}
 	}
@@ -313,6 +320,7 @@ func decidePolicy(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "unclassified_route",
+			refused: true,
 			message: "route class is not permitted",
 		}
 	}
@@ -324,6 +332,7 @@ func decodeAndValidateRouteBody(rt Route, rawBody []byte) (bodyObj map[string]an
 		return nil, false, nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "unclassified_body_schema",
+			refused: true,
 			message: "route has no registered request body allowlist",
 		}
 	}
@@ -360,7 +369,7 @@ func evaluateDangerous(
 			status:  http.StatusForbidden,
 			reason:  "dangerous_not_granted",
 			grant:   grantDangerous,
-			message: "dangerous operation requires hcloud:dangerous grant matching write scope",
+			message: "dangerous operation requires " + grantDangerous.permission(matched.Route.API) + " grant matching write scope",
 		}
 	}
 
@@ -475,7 +484,7 @@ func evaluateWrite(
 			status:  http.StatusForbidden,
 			reason:  "write_not_granted",
 			grant:   grantWrite,
-			message: "write operation requires hcloud:write grant",
+			message: "write operation requires " + grantWrite.permission(matched.Route.API) + " grant",
 		}
 	}
 
@@ -883,6 +892,7 @@ func checkActionScope(
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "unclassified_action",
+			refused: true,
 			message: "action is not in the reviewed policy allowlist",
 		}
 	}
@@ -1108,6 +1118,7 @@ func checkExistingAttachments(
 				return &policyError{
 					status:  http.StatusForbidden,
 					reason:  "cross_resource_denied",
+					refused: true,
 					message: "primary_ip is assigned to unsupported resource type",
 				}
 			}
@@ -1192,6 +1203,7 @@ func checkExistingAttachments(
 				return &policyError{
 					status:  http.StatusForbidden,
 					reason:  "cross_resource_denied",
+					refused: true,
 					message: fmt.Sprintf("certificate is used by unsupported resource type %q", uType),
 				}
 			}
@@ -1242,6 +1254,7 @@ func checkVolumeExistingAttachment(
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
+				refused: true,
 				message: fmt.Sprintf("volume is attached to unsupported assignee type %q", aType),
 			}
 		}
@@ -1316,6 +1329,7 @@ func checkFetchedFirewallAppliedTo(
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
+				refused: true,
 				message: "firewall applied_to contains unsupported resource type",
 			}
 		}
@@ -1374,6 +1388,7 @@ func checkFetchedLoadBalancerTargets(
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
+				refused: true,
 				message: "load balancer contains unsupported target type",
 			}
 		}

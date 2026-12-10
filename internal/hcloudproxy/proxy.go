@@ -213,9 +213,10 @@ const policyRefusedAdvice = "; gateway policy does not allow it: ask the human"
 
 // writePolicyError writes pErr. A missing grant gets the grant_missing code,
 // need and what to do (the gw add command, or ask the human when policy
-// refuses the pair); a policy refusal says to ask the human. Upstream
-// failures (5xx) stay plain text, so Hetzner clients retry them by status as
-// they would retry Hetzner's own.
+// refuses the pair); a refusal no grant can lift says to ask the human; a
+// scope denial (the resource is outside the grant) carries only its
+// message. Upstream failures (5xx) stay plain text, so Hetzner clients retry
+// them by status as they would retry Hetzner's own.
 func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservice.GrantNeed) {
 	switch {
 	case need != nil:
@@ -224,8 +225,10 @@ func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservic
 		http.Error(w, pErr.message, pErr.status)
 	case pErr.grant != grantNone:
 		writeErrorBody(w, pErr.status, errcode.GrantMissing, pErr.message, nil)
-	case pErr.status == http.StatusForbidden:
+	case pErr.refused:
 		writeErrorBody(w, pErr.status, errcode.PermissionDenied, pErr.message+policyRefusedAdvice, nil)
+	case pErr.status == http.StatusForbidden:
+		writeErrorBody(w, pErr.status, errcode.PermissionDenied, pErr.message, nil)
 	default:
 		writeErrorBody(w, pErr.status, errcode.InvalidRequest, pErr.message, nil)
 	}
@@ -383,7 +386,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	matched, ok := h.matcher.Match(apiGroup, r.Method, escapedSubpath)
 	if !ok {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, logMethod, "unknown", "deny", "unknown_route", http.StatusForbidden)
-		writeErrorBody(w, http.StatusForbidden, errcode.PermissionDenied, "route not allowed: the gateway does not support this Hetzner API operation"+policyRefusedAdvice, nil)
+		writeErrorBody(w, http.StatusForbidden, errcode.PermissionDenied, "route not allowed: the gateway does not support this Hetzner API operation", nil)
 		return
 	}
 

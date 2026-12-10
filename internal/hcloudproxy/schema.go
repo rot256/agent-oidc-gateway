@@ -877,6 +877,7 @@ func validateAndCollectBody(schema *ObjectSchema, body map[string]any) (*collect
 			return nil, &policyError{
 				status:  http.StatusForbidden,
 				reason:  "unknown_body_field",
+				refused: true,
 				message: "request body fields are not permitted for this route",
 			}
 		}
@@ -899,6 +900,7 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "unknown_body_field",
+				refused: true,
 				message: fmt.Sprintf("body field %q is not allowed for this route", path),
 			}
 		}
@@ -1176,6 +1178,7 @@ func validateDiscriminatedFirewallTarget(obj map[string]any, prefix string) *pol
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: "unsupported firewall resource ref type",
 		}
 	}
@@ -1224,6 +1227,7 @@ func validateDiscriminatedLBTarget(obj map[string]any, prefix string, col *colle
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: "unsupported load balancer target type",
 		}
 	}
@@ -1304,6 +1308,7 @@ func collectTypedAssignee(obj map[string]any, idField, typeField, prefix string,
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
+				refused: true,
 				message: fmt.Sprintf("unsupported assignee type %q", aType),
 			}
 		}
@@ -1317,6 +1322,7 @@ func collectTypedAssignee(obj map[string]any, idField, typeField, prefix string,
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: fmt.Sprintf("unsupported assignee type %q", aType),
 		}
 	}

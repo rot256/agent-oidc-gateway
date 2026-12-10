@@ -208,6 +208,7 @@ func (r *scopeResolver) verifyIDsInScope(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: fmt.Sprintf("unsupported cross-resource type %q", resType),
 		}
 	}
@@ -598,6 +599,7 @@ func imageIsPrivate(obj map[string]any) (bool, *policyError) {
 		return false, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: fmt.Sprintf("unsupported image type %q", imgType),
 		}
 	}
@@ -713,6 +715,7 @@ func (r *scopeResolver) checkPrivateImageInScope(
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
+			refused: true,
 			message: fmt.Sprintf("unsupported image type %q", imgType),
 		}
 	}
