@@ -208,8 +208,8 @@ func TestHetznerChunkedBodyCapThroughAgentServer(t *testing.T) {
 		t.Fatalf("Admit: %v", err)
 	}
 	grantRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Identity: identity,
-		Pairs:    []credservice.PairInput{{Permission: "hcloud:write", Target: "staging"}},
+		Identity: identity, Lifetime: "default",
+		Pairs: []credservice.PairInput{{Permission: "hcloud:write", Target: "staging"}},
 	})
 	if err != nil || !grantRes.GrantedImmediately {
 		t.Fatalf("RequestAccess: %+v, %v", grantRes, err)

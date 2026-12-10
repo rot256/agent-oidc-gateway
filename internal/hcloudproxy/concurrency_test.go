@@ -504,7 +504,7 @@ func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			refresh := true
-			grantRes, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			grantRes, err := approveAccess(h.svc, t.Context(), credservice.RequestAccessInput{Lifetime: "default",
 				Identity: identity,
 				Pairs: []credservice.PairInput{
 					{Permission: "hcloud:read", Target: "staging", Lifetime: "2s", Refresh: &refresh},

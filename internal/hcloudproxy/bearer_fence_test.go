@@ -83,7 +83,7 @@ func TestConcurrencyHetznerSelectedGrantFencesBufferedResponse(t *testing.T) {
 			identity := h.auth.admit(t)
 			request := func(permission string) *credservice.RequestAccessResult {
 				t.Helper()
-				res, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+				res, err := approveAccess(h.svc, t.Context(), credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
 					{Permission: permission, Target: "staging"},
 				}})
 				if err != nil || !res.GrantedImmediately {
@@ -256,7 +256,7 @@ func TestHetznerSelectedGrantDeadlineStopsPendingWrite(t *testing.T) {
 	fixed := false
 	grant := func(permission, lifetime string) time.Time {
 		t.Helper()
-		res, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		res, err := approveAccess(h.svc, t.Context(), credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
 			{Permission: permission, Target: "staging", Lifetime: lifetime, Refresh: &fixed},
 		}})
 		if err != nil || !res.GrantedImmediately || res.ExpiresAt.IsZero() {
@@ -474,7 +474,7 @@ func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project,
 	}
 	results := make([]*credservice.RequestAccessResult, 0, len(pairs))
 	for _, p := range pairs {
-		res, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		res, err := approveAccess(svc, t.Context(), credservice.RequestAccessInput{Lifetime: "default",
 			Identity: identity,
 			Pairs:    []credservice.PairInput{p},
 		})

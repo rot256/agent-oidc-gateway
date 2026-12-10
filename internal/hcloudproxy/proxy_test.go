@@ -143,9 +143,11 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
-			"all-hcloud":               {None: true},
-			"all-hstorage":             {None: true},
-			"all-tokens":               {None: true},
+			// Approved by a person, so the narrow grants these tests issue
+			// are never widened by standing access to the whole family.
+			"all-hcloud":   {Principals: []string{"user:approver"}},
+			"all-hstorage": {Principals: []string{"user:approver"}},
+			"all-tokens":   {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(1 * time.Hour),
@@ -198,7 +200,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 func (h *testHarness) grantToken(pairs ...credservice.PairInput) (token, sessionID, grantID string) {
 	h.t.Helper()
 	identity := h.auth.admit(h.t)
-	res, err := h.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+	res, err := approveAccess(h.svc, context.Background(), credservice.RequestAccessInput{Lifetime: "default",
 		Identity: identity,
 		Pairs:    pairs,
 	})
@@ -662,11 +664,11 @@ func TestRevocationMidRequest(t *testing.T) {
 	identity := h.auth.admit(t)
 	ctx := t.Context()
 	projectPair := credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"}
-	project, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{projectPair}})
+	project, err := approveAccess(h.svc, ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{projectPair}})
 	if err != nil || !project.GrantedImmediately {
 		t.Fatalf("project grant: %+v, %v", project, err)
 	}
-	unrelated, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
+	unrelated, err := approveAccess(h.svc, ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{
 		{Permission: "token:use", Target: "other-api@https://api.example.com"},
 	}})
 	if err != nil || !unrelated.GrantedImmediately || unrelated.SessionID != project.SessionID {
@@ -1644,4 +1646,25 @@ func TestResetTransportsRebuildsTransport(t *testing.T) {
 	if tr2 == tr1 {
 		t.Fatal("getTransport returned stale transport after ResetTransports")
 	}
+}
+
+// approveAccess submits in and, when it needs a person, approves it as the
+// fixture's approver, so the pairs end up as one grant like an instant one.
+func approveAccess(svc *credservice.Manager, ctx context.Context, in credservice.RequestAccessInput) (*credservice.RequestAccessResult, error) {
+	res, err := svc.RequestAccess(ctx, in)
+	if err != nil || res.GrantedImmediately || res.Status != credservice.RequestPending {
+		return res, err
+	}
+	view, err := svc.ApprovePageView(ctx, res.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	approveCtx := credservice.WithApprovalTerms(credservice.WithRequestNonce(ctx, view.RequestNonce), view.Terms)
+	approved, err := svc.ApproveRequest(approveCtx, res.RequestID, "approver", nil)
+	if err != nil {
+		return nil, err
+	}
+	res.GrantedImmediately = approved.Status == credservice.RequestApproved
+	res.Status, res.GrantID, res.ExpiresAt = approved.Status, approved.GrantID, approved.ExpiresAt
+	return res, nil
 }

@@ -59,6 +59,30 @@ func matchesHetznerProject(g *grantState, project string) bool {
 	return pair.Target.Project == project && hetznerpolicy.IsPermission(pair.Permission) && len(g.projectPairs()) != 0
 }
 
+// hetznerUsePairsLocked returns what each grant of s on project gives for a
+// use now. A dangerous permission held as standing access is scoped at use
+// time, as a requested one is when granted: by the scoped writes s holds now
+// on the project (hetznerGrantScope).
+func (c *memoryCore) hetznerUsePairsLocked(s *sessionState, project string, now time.Time) func(*grantState) []grants.Pair {
+	standingDangerous := func(g *grantState) bool {
+		return g.isStanding() && hetznerWriteForDangerous(g.pairs[0].Permission) != ""
+	}
+	var held []grants.Pair
+	for _, g := range s.grants {
+		if matchesHetznerProject(g, project) && !standingDangerous(g) && c.isGrantLiveLocked(g, now) {
+			held = append(held, g.projectPairs()...)
+		}
+	}
+	return func(g *grantState) []grants.Pair {
+		if standingDangerous(g) {
+			if scope := hetznerGrantScope(g.pairs[0], held); scope != nil {
+				return scope
+			}
+		}
+		return g.projectPairs()
+	}
+}
+
 // AuthorizeHetzner projects the live grants for one enrolled identity and
 // project for the in-process provider transport. Under WithOperation the
 // backing grants are held until the operation ends.
@@ -88,12 +112,13 @@ func (m *Manager) AuthorizeHetzner(ctx context.Context, identity Identity, proje
 }
 
 func (c *memoryCore) projectHetznerLocked(ctx context.Context, s *sessionState, project string, b *derivedBearer, current func(context.Context, time.Time) bool, now time.Time) (*hetznerpolicy.HetznerAuthResult, error) {
+	pairsOf := c.hetznerUsePairsLocked(s, project, now)
 	var best *grantState
 	var backingGrants int
 	backing := make(map[grants.Pair][]*grantState)
 	for _, g := range s.grants {
 		if (b != nil && b.grant != nil && g != b.grant) || !matchesHetznerProject(g, project) ||
-			!c.isGrantLiveLocked(g, now) {
+			!c.isGrantLiveLocked(g, now) || len(pairsOf(g)) == 0 {
 			continue
 		}
 		if preferredGrant(g, best) {
@@ -101,7 +126,7 @@ func (c *memoryCore) projectHetznerLocked(ctx context.Context, s *sessionState, 
 		}
 		backingGrants++
 		c.holdForOperationLocked(ctx, g)
-		for _, pair := range g.projectPairs() {
+		for _, pair := range pairsOf(g) {
 			backing[pair] = append(backing[pair], g)
 		}
 	}

@@ -134,8 +134,8 @@ func FuzzPolicyProxy(f *testing.F) {
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
-			"all-hcloud":               {None: true},
-			"all-hstorage":             {None: true},
+			"all-hcloud":               {Principals: []string{"user:approver"}},
+			"all-hstorage":             {Principals: []string{"user:approver"}},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access: config.Duration(1 * time.Hour),
@@ -159,7 +159,7 @@ func FuzzPolicyProxy(f *testing.F) {
 	auth := &testAuthorizer{svc: svc}
 	mintPairs := func(pairs ...credservice.PairInput) string {
 		identity := auth.admit(f)
-		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		res, err := approveAccess(svc, context.Background(), credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: pairs})
 		if err != nil || !res.GrantedImmediately {
 			f.Fatalf("grant %+v failed: err=%v res=%+v", pairs, err, res)
 		}

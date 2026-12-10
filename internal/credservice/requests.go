@@ -367,8 +367,9 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
 			continue
 		}
-		// A lifetime or refresh setting asks for a grant with those terms.
-		item.standing = standing && lifetime == "" && refresh == nil
+		// A lifetime, refresh or redemption limit asks for a grant with
+		// those terms.
+		item.standing = standing && lifetime == "" && refresh == nil && item.maxRedemptions == 0
 		if githubpolicy.IsPermission(pair.Permission) {
 			item.slug = input.Target
 			if j := strings.IndexAny(item.slug, "@# "); j >= 0 {

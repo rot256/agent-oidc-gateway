@@ -160,11 +160,28 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			continue
 		}
 		pair := pairs[i]
+		raw := c.cfg.Secrets[pair.Target.Secret].Raw
 		var g *grantState
-		if s != nil && c.cfg.Secrets[pair.Target.Secret].Raw {
+		if s != nil && raw {
 			g = c.rawGrantLocked(s, pair, item.Grant, now)
 		}
+		if g == nil && raw && item.Grant == nil {
+			// An approval-free raw rule without a redemption budget is
+			// standing access.
+			if st, ok := c.cfg.StandingAccess(standingTerms(identity.principal(), pair)); ok {
+				var err error
+				if s == nil {
+					if s, err = c.startSlotLocked(identity, now, slotForGrant); err != nil {
+						return nil, apiProblem{}, 0, err
+					}
+				}
+				if g, err = c.addStandingLocked(s, st, repoBinding{}, "", now); err != nil {
+					return nil, apiProblem{}, 0, err
+				}
+			}
+		}
 		if g != nil {
+			c.holdForOperationLocked(ctx, g)
 			chosen[g] = struct{}{}
 			continue
 		}

@@ -214,11 +214,11 @@ func TestScopeLabelWrites(t *testing.T) {
 	// An expanded project token still enforces the label-write policy.
 	ctx := context.Background()
 	identity := h.auth.admit(t)
-	first, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
+	first, err := approveAccess(h.svc, ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
 	if err != nil || !first.GrantedImmediately {
 		t.Fatalf("first grant: %v %+v", err, first)
 	}
-	second, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:dangerous", "staging[env=dev]")}})
+	second, err := approveAccess(h.svc, ctx, credservice.RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:dangerous", "staging[env=dev]")}})
 	if err != nil || !second.GrantedImmediately {
 		t.Fatalf("second grant: %v %+v", err, second)
 	}
@@ -830,6 +830,7 @@ func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
 		t.Run(fmt.Sprintf("held=%t", alreadyHeld), func(t *testing.T) {
 			h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
 				cfg.CredentialGroups["all-hcloud"] = []string{"hcloud:write *"}
+				cfg.Access["all-hcloud"] = &config.AccessEntry{None: true}
 				cfg.CredentialGroups["dangerous"] = []string{"hcloud:dangerous *"}
 				cfg.Access["dangerous"] = &config.AccessEntry{Principals: []string{"user:approver"}}
 			})

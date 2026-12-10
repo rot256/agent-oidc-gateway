@@ -55,8 +55,10 @@ func TestStandingAccessRules(t *testing.T) {
 		{"not covered", "github:issues:read", "acme/app", ""},
 		{"exact label", "hcloud:write", "staging[env=dev]", "hcloud:write staging[env=dev]"},
 		{"label pattern names no pair", "hcloud:write", "prod[env=dev]", ""},
-		{"dangerous scope is a request term", "hcloud:dangerous", "staging", ""},
-		{"permission wildcard names no pair", "hcloud:read", "other", ""},
+		{"dangerous is scoped at use time", "hcloud:dangerous", "staging", "hcloud:dangerous staging"},
+		{"permission wildcard names each member", "hcloud:read", "other", "hcloud:read other"},
+		{"wildcard member dangerous", "hcloud:dangerous", "other", "hcloud:dangerous other"},
+		{"wildcard DNS needs a zone", "hcloud:dns", "other/example.com", ""},
 		{"AWS needs request terms", "aws:assume", "deploy", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,14 +86,16 @@ func TestStandingAccessRules(t *testing.T) {
 	}
 
 	standing, instant := c.StandingRules()
-	if len(standing) != 4 || len(instant) != 4 {
+	// The label pattern leaves a term to the request; AWS needs a source IP.
+	if len(standing) != 6 || len(instant) != 2 {
 		t.Fatalf("standing %+v, instant %+v", standing, instant)
 	}
 	if got := c.StandingHetzner("staging"); len(got) != 0 {
 		t.Fatalf("standing access on an unconfigured Hetzner project = %+v", got)
 	}
 	c.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {}}
-	if got := c.StandingHetzner("staging"); len(got) != 1 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") {
+	if got := c.StandingHetzner("staging"); len(got) != 2 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") ||
+		got[1].Pair != mustPair(t, "hcloud:dangerous", "staging") {
 		t.Fatalf("Hetzner standing access = %+v", got)
 	}
 }

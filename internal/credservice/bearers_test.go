@@ -204,9 +204,9 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"fixture": {Token: secret.New("project-fixture")}}
-		// Permission wildcards are not standing access: the grants alone back the bearer.
+		// Approved by a person, so the grants alone back the bearer.
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:* fixture", "hetzner:storage:* fixture"}
-		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Access["hetzner"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 		m, err := newTestManager(t, cfg, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -218,10 +218,10 @@ func TestHetznerProjectBearerSurvivesOnlyWhileGrantsOverlap(t *testing.T) {
 			res, err := m.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
 				{Permission: permission, Target: "fixture", Lifetime: lifetime},
 			}})
-			if err != nil || !res.GrantedImmediately {
+			if err != nil || res.Status != RequestPending {
 				t.Fatalf("grant %s: %v", permission, err)
 			}
-			return res.ExpiresAt
+			return approveRequest(t, m, res.RequestID).ExpiresAt
 		}
 		cloudEnd := grant("hcloud:read", "15m")
 		grant("hetzner:storage:read", "30m")
@@ -605,9 +605,9 @@ func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
 		t.Run(lifetime, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				cfg := testConfig()
-				// A permission wildcard is not standing access: the grant alone backs the bearer.
+				// Approved by a person, so the grant alone backs the bearer.
 				cfg.CredentialGroups["hetzner"] = []string{"hcloud:* fixture"}
-				cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+				cfg.Access["hetzner"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
 				cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
 					"fixture": {Token: secret.New("project-fixture")},
 				}
@@ -623,9 +623,10 @@ func TestHetznerUseKeepsIssueTimeBearerCeiling(t *testing.T) {
 				res, err := m.RequestAccess(t.Context(), RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
 					{Permission: pair.Permission, Target: "fixture", Lifetime: lifetime},
 				}})
-				if err != nil || !res.GrantedImmediately {
+				if err != nil || res.Status != RequestPending {
 					t.Fatalf("grant: %+v, %v", res, err)
 				}
+				approveRequest(t, m, res.RequestID)
 				start := time.Now()
 				b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
 					`{"audience":"hetzner/fixture"}`), http.StatusOK)

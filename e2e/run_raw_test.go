@@ -70,8 +70,8 @@ func TestIntegrationRunRaw(t *testing.T) {
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
-		// Standing access to the fixture project and secret only; the
-		// permission wildcard on "other" is granted at once by gw add.
+		// Standing access to both projects; gw add with a lifetime grants
+		// a pair on "other" instead.
 		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read fixture", "hcloud:* other"}
 		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
 		cfg.Access["forwarding"] = &config.AccessEntry{None: true}
@@ -342,13 +342,13 @@ exit 42
 	must(nil, "add", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
 	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
-	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=other"}, target...)
+	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=missing"}, target...)
 	fail(4, "no matching AWS grant; run: gw add 'aws:assume=fixture' --source-ip '1.1.1.1'", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
 	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")
 	writeHCloudOracleFile(t, fakeHCloud, "#!/bin/sh\necho unexpected-hcloud-exec\nexit 99\n", 0o700)
-	must(nil, "add", "hcloud:read=other")
+	must(nil, "add", "hcloud:read=other", "--lifetime", "1h")
 	for _, helpArg := range []string{"--help", "--help=false"} {
 		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
 		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||

@@ -24,14 +24,17 @@ const (
 	// StandingAllowed permissions may be standing access.
 	StandingAllowed
 	// StandingInstantOnly permissions always need a grant; an approval-free
-	// rule only approves their request at once.
+	// rule only approves their request at once. Reserved for gateway
+	// permissions the owner keeps out of standing access (gateway:logs).
 	StandingInstantOnly
 )
 
-// standingClasses decides each fixed permission name. Raw secrets and AWS
-// need terms fixed at request time (redemption limits, source IP, session
-// lifetime); dangerous Hetzner permissions are fixed when requested;
-// reading the gateway log always needs a grant.
+// standingClasses decides each fixed permission name. Terms only a request
+// can supply are decided by config, not here: a raw secret rule with a
+// redemption budget is approved at once instead. A dangerous Hetzner
+// permission is scoped at use time by the writes the identity holds then.
+// AWS needs a source IP fixed at request time. Reading the gateway log
+// always needs a grant.
 var standingClasses = map[string]StandingClass{
 	githubpolicy.PermRead:              StandingAllowed,
 	githubpolicy.PermContentsRead:      StandingAllowed,
@@ -45,17 +48,17 @@ var standingClasses = map[string]StandingClass{
 
 	sshpolicy.PermSignCommit:  StandingAllowed,
 	secretpolicy.PermTokenUse: StandingAllowed,
-	secretpolicy.PermTokenRaw: StandingInstantOnly,
+	secretpolicy.PermTokenRaw: StandingAllowed,
 	aws.Permission:            StandingInstantOnly,
 	logpolicy.PermLogs:        StandingInstantOnly,
 
 	hetznerpolicy.PermHCloudRead:              StandingAllowed,
 	hetznerpolicy.PermHCloudWrite:             StandingAllowed,
 	hetznerpolicy.PermHCloudDNS:               StandingAllowed,
-	hetznerpolicy.PermHCloudDangerous:         StandingInstantOnly,
+	hetznerpolicy.PermHCloudDangerous:         StandingAllowed,
 	hetznerpolicy.PermHetznerStorageRead:      StandingAllowed,
 	hetznerpolicy.PermHetznerStorageWrite:     StandingAllowed,
-	hetznerpolicy.PermHetznerStorageDangerous: StandingInstantOnly,
+	hetznerpolicy.PermHetznerStorageDangerous: StandingAllowed,
 }
 
 // ClassifyStanding returns the decision for permission. The families whose

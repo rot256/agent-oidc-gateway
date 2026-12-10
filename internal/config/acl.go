@@ -174,7 +174,6 @@ const (
 	ACLNullAccessEntry       ACLReason = "null_access_entry"
 	ACLUnknownGroup          ACLReason = "unknown_group"
 	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
-	ACLMissingMaxRedemptions ACLReason = "missing_max_redemptions"
 	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
 	ACLEmptyPrincipals       ACLReason = "empty_principals"
 )
@@ -202,8 +201,6 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access references unknown credential group %q", e.Group)
 	case ACLInvalidMaxRedemptions:
 		return fmt.Sprintf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", e.Group)
-	case ACLMissingMaxRedemptions:
-		return fmt.Sprintf("config: access.%s requires max_redemptions for automatic raw grants", e.Group)
 	case ACLAutoBuiltinDisallowed:
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
 	case ACLEmptyPrincipals:
@@ -598,9 +595,6 @@ func (c *Config) validateACL() error {
 			return &ACLError{Reason: ACLInvalidMaxRedemptions, Group: groupName}
 		}
 		if entry.None {
-			if groupHasRaw[groupName] && entry.MaxRedemptions == nil {
-				return &ACLError{Reason: ACLMissingMaxRedemptions, Group: groupName}
-			}
 			if isBuiltin || groupHasBuiltin[groupName] {
 				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
 			}
@@ -725,11 +719,7 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 		if n < 0 || n > math.MaxInt32 {
 			return false
 		}
-		if entry.MaxRedemptions != nil {
-			if n == 0 || n > int(*entry.MaxRedemptions) {
-				return false
-			}
-		} else if entry.None {
+		if entry.MaxRedemptions != nil && (n == 0 || n > int(*entry.MaxRedemptions)) {
 			return false
 		}
 	} else if entry.None && c.ForbidsAutoApproval(terms.Pair) {
@@ -802,13 +792,18 @@ type Standing struct {
 	Pair  grants.Pair // what the rule grants for this use; covers the used pair
 }
 
-// isStanding reports whether an approval-free rule is listed as standing
-// access: every permission it names is eligible (grants.StandingEligible)
-// and, for Hetzner, it names one pair per project. Other approval-free
-// rules let a request for their pairs be approved at once.
-func (r CredentialRule) isStanding() bool {
-	if hetznerpolicy.IsRulePermission(r.Permission) && !r.ProjectRule.HasStandingPair(r.Permission) {
+// isStanding reports whether an approval-free rule in group is standing
+// access: every permission it names is eligible (grants.StandingEligible),
+// a Hetzner rule names one pair per project for some permission it covers,
+// and a raw secret rule has no redemption budget. A budget is a term only a
+// request can apply, so a budgeted raw rule lets a request be approved at
+// once instead.
+func (c *Config) isStanding(group string, r CredentialRule) bool {
+	if c.rawBudgeted(group, r) {
 		return false
+	}
+	if hetznerpolicy.IsRulePermission(r.Permission) {
+		return r.ProjectRule.HasStandingPairs(r.Permission)
 	}
 	perms := []string{r.Permission}
 	if strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) {
@@ -822,13 +817,20 @@ func (r CredentialRule) isStanding() bool {
 	return true
 }
 
-// standingPair returns what this rule grants as standing access for terms.
-// Both the used pair's permission and the granted pair's permission must be
-// eligible for standing access (grants.StandingEligible); the rule's shape
-// decides the rest.
-func (r CredentialRule) standingPair(terms ApprovalPair) (grants.Pair, bool) {
+// rawBudgeted reports whether r is a raw secret rule whose group sets a
+// redemption budget (max_redemptions).
+func (c *Config) rawBudgeted(group string, r CredentialRule) bool {
+	entry := c.Access[group]
+	return r.Permission == secretpolicy.PermTokenRaw && entry != nil && entry.MaxRedemptions != nil
+}
+
+// standingPair returns what rule r in group grants as standing access for
+// terms. Both the used pair's permission and the granted pair's permission
+// must be eligible for standing access (grants.StandingEligible); the
+// rule's shape decides the rest.
+func (c *Config) standingPair(group string, r CredentialRule, terms ApprovalPair) (grants.Pair, bool) {
 	pair := terms.Pair
-	if !grants.StandingEligible(pair.Permission) {
+	if !grants.StandingEligible(pair.Permission) || c.rawBudgeted(group, r) {
 		return grants.Pair{}, false
 	}
 	var standing grants.Pair
@@ -837,8 +839,12 @@ func (r CredentialRule) standingPair(terms ApprovalPair) (grants.Pair, bool) {
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		standing, ok = r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
 	case hetznerpolicy.IsRulePermission(r.Permission):
-		standing, ok = r.ProjectRule.StandingPair(r.Permission, r.Target, pair.Target.Project)
-		ok = ok && grants.Covers(standing, pair)
+		for _, candidate := range r.ProjectRule.StandingPairs(r.Permission, r.Target, pair.Target.Project) {
+			if grants.Covers(candidate, pair) {
+				standing, ok = candidate, true
+				break
+			}
+		}
 	default:
 		standing, ok = pair, r.MatchesApprovalPair(terms)
 	}
@@ -865,7 +871,7 @@ func (c *Config) standingGroups() []string {
 func (c *Config) StandingAccess(terms ApprovalPair) (Standing, bool) {
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
-			if pair, ok := r.standingPair(terms); ok {
+			if pair, ok := c.standingPair(group, r, terms); ok {
 				return Standing{Group: group, Rule: r.Raw, Pair: pair}, true
 			}
 		}
@@ -883,7 +889,7 @@ func (c *Config) StandingStillAllowed(st Standing, terms ApprovalPair) bool {
 		if r.Raw != st.Rule {
 			continue
 		}
-		if pair, ok := r.standingPair(terms); ok && pair == st.Pair {
+		if pair, ok := c.standingPair(st.Group, r, terms); ok && pair == st.Pair {
 			return true
 		}
 	}
@@ -900,12 +906,14 @@ func (c *Config) StandingHetzner(project string) []Standing {
 	var out []Standing
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
-			if !hetznerpolicy.IsRulePermission(r.Permission) || !grants.StandingEligible(r.Permission) {
+			if !hetznerpolicy.IsRulePermission(r.Permission) {
 				continue
 			}
-			if pair, ok := r.ProjectRule.StandingPair(r.Permission, r.Target, project); ok &&
-				!slices.ContainsFunc(out, func(st Standing) bool { return st.Pair == pair }) {
-				out = append(out, Standing{Group: group, Rule: r.Raw, Pair: pair})
+			for _, pair := range r.ProjectRule.StandingPairs(r.Permission, r.Target, project) {
+				if grants.StandingEligible(pair.Permission) &&
+					!slices.ContainsFunc(out, func(st Standing) bool { return st.Pair == pair }) {
+					out = append(out, Standing{Group: group, Rule: r.Raw, Pair: pair})
+				}
 			}
 		}
 	}
@@ -920,13 +928,10 @@ type RuleSummary struct {
 
 // StandingRules returns the sorted, deduplicated rules that give standing
 // access, and the other approval-free rules, whose pairs a request grants
-// at once. Raw secret rules, group names and approvers are not listed (§5.1a).
+// at once. Group names and approvers are not listed (§5.1a).
 func (c *Config) StandingRules() (standing, instant []RuleSummary) {
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
-			if r.Permission == secretpolicy.PermTokenRaw {
-				continue
-			}
 			if aws.IsPermission(r.Permission) {
 				if target, err := aws.ParseTarget(r.Target); err == nil && c.ForbidsAutoApproval(grants.Pair{
 					Permission: r.Permission,
@@ -936,7 +941,7 @@ func (c *Config) StandingRules() (standing, instant []RuleSummary) {
 				}
 			}
 			summary := RuleSummary{Permission: r.Permission, Target: r.Target}
-			if r.isStanding() {
+			if c.isStanding(group, r) {
 				standing = append(standing, summary)
 			} else {
 				instant = append(instant, summary)

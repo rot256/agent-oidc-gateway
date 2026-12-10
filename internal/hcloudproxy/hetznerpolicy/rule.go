@@ -3,6 +3,7 @@ package hetznerpolicy
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -272,17 +273,8 @@ func (r ProjectRule) GrantsOn(rulePerm, ruleTarget, project string, scopeLabelKe
 	if ruleTarget != "" && ruleTarget != "*" && !matchGlobNoHetznerSep(r.ProjectPattern, project) {
 		return nil
 	}
-	var perms []string
-	switch rulePerm {
-	case "hcloud:*":
-		perms = []string{PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS}
-	case "hetzner:storage:*":
-		perms = []string{PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous}
-	default:
-		perms = []string{rulePerm}
-	}
 	var out []string
-	for _, perm := range perms {
+	for _, perm := range concretePermissions(rulePerm) {
 		switch {
 		case perm == PermHCloudDNS:
 			if r.HasLabel {
@@ -312,18 +304,29 @@ func (r ProjectRule) GrantsOn(rulePerm, ruleTarget, project string, scopeLabelKe
 	return out
 }
 
-// HasStandingPair reports whether the rule names one pair per project:
-// a concrete permission, and exact names for any label, DNS zone and record.
-// Rules with a permission wildcard or a '*' in a label, zone or record
-// pattern name no single pair, so they cannot be standing access. Whether
-// the permission itself may be standing access is decided by
-// grants.StandingEligible.
-func (r ProjectRule) HasStandingPair(rulePerm string) bool {
+// concretePermissions lists the permissions a rule permission names: the
+// members of a family wildcard, or the permission itself.
+func concretePermissions(rulePerm string) []string {
+	switch rulePerm {
+	case "hcloud:*":
+		return []string{PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS}
+	case "hetzner:storage:*":
+		return []string{PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous}
+	default:
+		return []string{rulePerm}
+	}
+}
+
+// hasStandingPair reports whether the rule names one pair per project for
+// the concrete permission perm: exact names for any label, DNS zone and
+// record. A '*' in a label, zone or record pattern leaves the concrete name
+// to the request, so such a rule is not standing access for perm.
+func (r ProjectRule) hasStandingPair(perm string) bool {
 	exact := func(s string) bool { return !strings.Contains(s, "*") }
 	switch {
-	case !IsPermission(rulePerm):
+	case !IsPermission(perm):
 		return false
-	case rulePerm == PermHCloudDNS:
+	case perm == PermHCloudDNS:
 		return r.HasZone && exact(r.ZonePattern) && (!r.HasRecord || exact(r.RecordPattern))
 	case r.HasLabel:
 		return exact(r.LabelKeyPattern) && exact(r.LabelValPattern)
@@ -332,22 +335,36 @@ func (r ProjectRule) HasStandingPair(rulePerm string) bool {
 	}
 }
 
-// StandingPair returns the pair that this rule grants on project as
-// standing access, when HasStandingPair holds and the project matches.
-func (r ProjectRule) StandingPair(rulePerm, ruleTarget, project string) (grantval.Pair, bool) {
-	if project == "" || !r.HasStandingPair(rulePerm) {
-		return grantval.Pair{}, false
+// HasStandingPairs reports whether the rule names one pair per project for
+// at least one permission it covers, so that it can be standing access.
+func (r ProjectRule) HasStandingPairs(rulePerm string) bool {
+	return slices.ContainsFunc(concretePermissions(rulePerm), r.hasStandingPair)
+}
+
+// StandingPairs returns the pairs that this rule grants on project as
+// standing access: one per permission it covers that names one pair, when
+// the project matches. A family wildcard such as hcloud:* gives each of its
+// members that does.
+func (r ProjectRule) StandingPairs(rulePerm, ruleTarget, project string) []grantval.Pair {
+	if project == "" {
+		return nil
 	}
-	target := grantval.Target{Kind: grantval.TargetHetznerProject, Project: project}
-	switch {
-	case rulePerm == PermHCloudDNS:
-		target = grantval.Target{Kind: grantval.TargetHCloudDNS, Project: project, Zone: r.ZonePattern, RecordName: r.RecordPattern}
-	case r.HasLabel:
-		target.HasLabel, target.LabelKey, target.LabelValue = true, r.LabelKeyPattern, r.LabelValPattern
+	var out []grantval.Pair
+	for _, perm := range concretePermissions(rulePerm) {
+		if !r.hasStandingPair(perm) {
+			continue
+		}
+		target := grantval.Target{Kind: grantval.TargetHetznerProject, Project: project}
+		switch {
+		case perm == PermHCloudDNS:
+			target = grantval.Target{Kind: grantval.TargetHCloudDNS, Project: project, Zone: r.ZonePattern, RecordName: r.RecordPattern}
+		case r.HasLabel:
+			target.HasLabel, target.LabelKey, target.LabelValue = true, r.LabelKeyPattern, r.LabelValPattern
+		}
+		pair := grantval.Pair{Permission: perm, Target: target}
+		if r.MatchesProject(rulePerm, ruleTarget, pair) {
+			out = append(out, pair)
+		}
 	}
-	pair := grantval.Pair{Permission: rulePerm, Target: target}
-	if !r.MatchesProject(rulePerm, ruleTarget, pair) {
-		return grantval.Pair{}, false
-	}
-	return pair, true
+	return out
 }
