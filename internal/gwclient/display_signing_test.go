@@ -55,3 +55,14 @@ func TestFormatClientErrorShowsGitSigningSentinels(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatClientErrorShowsWaitProtocolErrors(t *testing.T) {
+	protoErr := fmt.Errorf("wait: %w", &ProtocolError{Problem: "pending request is missing pending_id"})
+	if got, want := FormatClientError(protoErr), "invalid gateway response: pending request is missing pending_id"; got != want {
+		t.Fatalf("FormatClientError(protocol) = %q, want %q", got, want)
+	}
+	gone := fmt.Errorf("wait: %w", ErrPendingRequestGone)
+	if got := FormatClientError(gone); got != ErrPendingRequestGone.Error() {
+		t.Fatalf("FormatClientError(gone) = %q, want %q", got, ErrPendingRequestGone.Error())
+	}
+}

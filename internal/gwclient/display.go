@@ -264,6 +264,7 @@ var safeClientSentinels = []error{
 	ErrRepoSelection,
 	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
+	ErrPendingRequestGone,
 	ErrSignatureFileExists,
 	ErrTagSigningUnsupported,
 	ErrMissingSignCommitGrant,
@@ -337,6 +338,10 @@ func safeGatewayAuthoredMessage(err error) (string, bool) {
 	var awsPathErr awsConfigPathError
 	if errors.As(err, &awsPathErr) {
 		return awsPathErr.Error(), true
+	}
+	var protoErr *ProtocolError
+	if errors.As(err, &protoErr) {
+		return protoErr.Error(), true
 	}
 	for _, sentinel := range safeClientSentinels {
 		if errors.Is(err, sentinel) {
