@@ -23,69 +23,101 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	return h.installSession(w, issuer, user, attempt)
 }
 
-func TestVerifiedLoginSubjectCapacity(t *testing.T) {
-	const limit = maxVerifiedLoginSubjects
+func TestDistinctVerifiedSubjectsDoNotBlockLogin(t *testing.T) {
 	h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
 	now := time.Now()
 	h.now = func() time.Time { return now }
 
-	for i := range 3 * limit {
+	// The denied subjects never acquire a UI session. Their callbacks
+	// shouldn't take capacity away from a user who can sign in.
+	for i := range 1024 {
 		sub := fmt.Sprintf("denied-%d", i)
-		err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: sub})
-		if got := len(h.latestLogin); got > limit {
-			t.Fatalf("after %d distinct subjects, retained %d verified logins, want at most %d", i+1, got, limit)
+		if err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: sub}); !errors.Is(err, credservice.ErrNotAuthorized) {
+			t.Fatalf("denied login %d = %v, want ErrNotAuthorized", i+1, err)
 		}
-		if i < limit && !errors.Is(err, credservice.ErrNotAuthorized) {
-			t.Fatalf("login %d = %v, want ErrNotAuthorized", i+1, err)
-		}
-		if i >= limit && !errors.Is(err, errLoginCapacity) {
-			t.Fatalf("login %d = %v, want errLoginCapacity", i+1, err)
-		}
+	}
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "issuer", idp.User{Sub: "approver-1"}); err != nil {
+		t.Fatalf("authorized login after the burst: %v", err)
+	}
+	if len(w.Result().Cookies()) != 1 {
+		t.Fatal("authorized login did not receive a session cookie")
 	}
 }
 
-func TestVerifiedLoginOrderingAtCapacity(t *testing.T) {
-	h := NewHandler(nil, nil, nil, "gw1")
-	now := time.Now()
-	h.now = func() time.Time { return now }
-	lifetime := loginStateTTL + LoginAuthTimeout
-	attempt := func() loginAttempt {
-		return loginAttempt{sequence: h.nextLoginSequence.Add(1), expiresAt: now.Add(lifetime)}
+func TestReducedGroupsRetireOldSessionAfterLoginBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		groups    []string
+		newStatus int
+	}{
+		{"still_authorized", []string{"viewers"}, http.StatusSeeOther},
+		{"access_removed", nil, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, log := newGroupLoginService(t)
+			auth := newGroupSwitchAuth(idp.User{
+				Sub: "sub-alice", Username: "alice", Groups: []string{"viewers", "approvers"},
+			})
+			h := NewHandler(svc, auth, log, "gw1", WithBaseURL(concOrigin))
+			now := time.Now()
+			h.now = func() time.Time { return now }
+			c := &concHarness{h: h, auth: auth.base}
+			old := c.mustLogin(t)
+			r := httptest.NewRequest(http.MethodGet, concOrigin, nil)
+			r.AddCookie(old)
+			oldSession, ok := h.authenticatedSession(r)
+			if !ok {
+				t.Fatal("initial login did not establish a session")
+			}
+
+			// Keep Alice's cookie live but age her beyond the old verified
+			// login window before filling that store with other subjects.
+			now = now.Add(loginStateTTL + LoginAuthTimeout + time.Second)
+			for i := range 1024 {
+				err := h.createSession(httptest.NewRecorder(), auth.Issuer(), idp.User{Sub: fmt.Sprint(i)})
+				if !errors.Is(err, credservice.ErrNotAuthorized) {
+					t.Fatalf("denied login %d = %v, want ErrNotAuthorized", i+1, err)
+				}
+			}
+			if _, ok := h.authenticatedSession(r); !ok {
+				t.Fatal("old session expired before Alice signed in again")
+			}
+
+			auth.setGroups(tc.groups)
+			state, tx, err := c.startLogin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer := c.finishLogin(state, tx)
+			if groups, unlock, ok := h.lockLiveSessionGroups(oldSession); ok {
+				unlock()
+				t.Errorf("in-flight request can still use the old groups %v", groups)
+			}
+			if _, ok := h.authenticatedSession(r); ok {
+				t.Error("old cookie remained valid after re-login")
+			}
+			if newer.Code != tc.newStatus {
+				t.Fatalf("re-login = %d, want %d", newer.Code, tc.newStatus)
+			}
+		})
 	}
-	first := loginSubject{"issuer", "first"}
-	if err := h.registerVerifiedLogin(first, attempt()); err != nil {
+}
+
+func newGroupLoginService(t *testing.T) (*credservice.Manager, *auditlog.Logger) {
+	t.Helper()
+	cfg := testStatusConfig()
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"idp:viewers"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"idp:approvers"}},
+	}
+	log := auditlog.New(io.Discard, 100)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
+	if err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(time.Second)
-	for i := 1; i < maxVerifiedLoginSubjects; i++ {
-		if err := h.registerVerifiedLogin(loginSubject{"issuer", fmt.Sprint(i)}, attempt()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	olderFirst := attempt()
-	now = now.Add(time.Second)
-	if err := h.registerVerifiedLogin(first, attempt()); err != nil {
-		t.Fatalf("refresh existing subject at capacity: %v", err)
-	}
-	if err := h.registerVerifiedLogin(first, olderFirst); !errors.Is(err, errStaleLogin) {
-		t.Fatalf("older callback at capacity = %v, want errStaleLogin", err)
-	}
-
-	untracked := loginSubject{"issuer", "untracked"}
-	olderUntracked := attempt()
-	if err := h.registerVerifiedLogin(untracked, attempt()); !errors.Is(err, errLoginCapacity) {
-		t.Fatalf("new subject at capacity = %v, want errLoginCapacity", err)
-	}
-	now = now.Add(lifetime - time.Second)
-	if err := h.registerVerifiedLogin(untracked, olderUntracked); !errors.Is(err, errStaleLogin) {
-		t.Fatalf("older callback after capacity frees = %v, want errStaleLogin", err)
-	}
-	if err := h.registerVerifiedLogin(untracked, attempt()); err != nil {
-		t.Fatalf("fresh callback after capacity frees: %v", err)
-	}
-	if got := len(h.latestLogin); got != 2 || h.latestLogin[first] == nil {
-		t.Fatalf("retained %d subjects after expiry, want only refreshed and fresh subjects", got)
-	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc, log
 }
 
 type overlappingLoginAuth struct {
@@ -122,17 +154,7 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 		{"callback_starts_late", []string{"viewers"}, http.StatusSeeOther, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := testStatusConfig()
-			cfg.Access = map[string]*config.AccessEntry{
-				config.BuiltinPermSessions: {Principals: []string{"idp:viewers"}},
-				config.BuiltinPermRevoke:   {Principals: []string{"idp:approvers"}},
-			}
-			log := auditlog.New(io.Discard, 100)
-			svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer svc.Close()
+			svc, log := newGroupLoginService(t)
 			auth := &overlappingLoginAuth{
 				groupSwitchAuth: newGroupSwitchAuth(idp.User{
 					Sub: "sub-alice", Username: "alice", Groups: []string{"viewers", "approvers"},
@@ -142,6 +164,10 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 			}
 			h := NewHandler(svc, auth, log, "gw1", WithBaseURL(concOrigin))
 			c := &concHarness{h: h, auth: auth.base}
+			var existing *http.Cookie
+			if tc.newStatus == http.StatusForbidden {
+				existing = c.mustLogin(t)
+			}
 			olderState, olderTx, err := c.startLogin()
 			if err != nil {
 				t.Fatal(err)
@@ -176,8 +202,23 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 			if cookie := older.cookie(sessionCookieName); cookie != nil || older.Code == http.StatusSeeOther {
 				t.Fatalf("older callback restored a session: HTTP %d, session cookie = %t", older.Code, cookie != nil)
 			}
-			if n := c.sessionCount(); n != tc.sessions {
-				t.Fatalf("active sessions = %d, want %d", n, tc.sessions)
+			h.sessMu.Lock()
+			active := 0
+			for _, s := range h.sessions {
+				if !s.retired {
+					active++
+				}
+			}
+			h.sessMu.Unlock()
+			if active != tc.sessions {
+				t.Fatalf("active sessions = %d, want %d", active, tc.sessions)
+			}
+			if existing != nil {
+				r := httptest.NewRequest(http.MethodGet, concOrigin, nil)
+				r.AddCookie(existing)
+				if _, ok := h.authenticatedSession(r); ok {
+					t.Fatal("denied re-login did not retire the existing session")
+				}
 			}
 			if sess := newer.cookie(sessionCookieName); tc.sessions == 1 {
 				if resp := c.do(http.MethodGet, "/", sess, nil); resp.Code != http.StatusOK {

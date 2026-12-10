@@ -2,7 +2,6 @@ package statuspage
 
 import (
 	"bytes"
-	"container/list"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -39,18 +38,17 @@ import (
 )
 
 const (
-	cspHeaderValue           = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-	sessionCookieName        = "__Host-gw_session"
-	loginCSRFCookieName      = "__Host-gw_login_csrf"
-	loginTxCookieName        = "__Host-gw_login_tx"
-	sessionLifetime          = time.Hour
-	loginStateTTL            = 10 * time.Minute
-	csrfTTL                  = 30 * time.Minute
-	maxSessionCSRFTokens     = 64
-	maxConsumedLoginStates   = 1024
-	maxVerifiedLoginSubjects = 1024
-	maxUISessions            = 256
-	maxSessionsPerSubject    = 32
+	cspHeaderValue         = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	sessionCookieName      = "__Host-gw_session"
+	loginCSRFCookieName    = "__Host-gw_login_csrf"
+	loginTxCookieName      = "__Host-gw_login_tx"
+	sessionLifetime        = time.Hour
+	loginStateTTL          = 10 * time.Minute
+	csrfTTL                = 30 * time.Minute
+	maxSessionCSRFTokens   = 64
+	maxConsumedLoginStates = 1024
+	maxUISessions          = 256
+	maxSessionsPerSubject  = 32
 
 	// LoginAuthTimeout bounds the combined OIDC round-trips during login start
 	// or callback below the UI server's 30s WriteTimeout so a slow IdP still
@@ -60,7 +58,6 @@ const (
 
 var (
 	errSessionCapacity = errors.New("statuspage: session store at capacity")
-	errLoginCapacity   = errors.New("statuspage: verified login store at capacity")
 	errStaleLogin      = errors.New("statuspage: login expired or superseded")
 )
 
@@ -78,23 +75,14 @@ type uiSession struct {
 	sub        string
 	display    string   // UI label only; never used for authorization.
 	groups     []string // Verified IdP groups from this login session.
+	sequence   uint64
+	retired    bool // Holds only login order after a denied re-login.
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
 }
 
-type loginSubject struct {
-	issuer  string
-	subject string
-}
-
 type loginAttempt struct {
-	sequence  uint64
-	expiresAt time.Time
-}
-
-type verifiedLogin struct {
-	subject   loginSubject
 	sequence  uint64
 	expiresAt time.Time
 }
@@ -160,9 +148,6 @@ type Handler struct {
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
 	consumedLoginStates   map[[32]byte]time.Time
-	latestLogin           map[loginSubject]*list.Element
-	loginExpiry           list.List // Oldest registration first.
-	untrackedLoginFloor   uint64
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -200,7 +185,6 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
-		latestLogin:           make(map[loginSubject]*list.Element),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -422,12 +406,8 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
-	sess, ok := h.sessions[sum]
-	if !ok {
-		return nil, false
-	}
-	if !now.Before(sess.expiresAt) {
-		delete(h.sessions, sum)
+	sess := h.liveSessionLocked(sum, now)
+	if sess == nil {
 		return nil, false
 	}
 	cp := *sess
@@ -440,14 +420,8 @@ func (h *Handler) lockLiveSessionGroups(sess *uiSession) ([]string, func(), bool
 		return nil, nil, false
 	}
 	h.sessMu.Lock()
-	now := h.now().UTC()
-	live, ok := h.sessions[sess.key]
-	if !ok {
-		h.sessMu.Unlock()
-		return nil, nil, false
-	}
-	if !now.Before(live.expiresAt) {
-		delete(h.sessions, sess.key)
+	live := h.liveSessionLocked(sess.key, h.now().UTC())
+	if live == nil {
 		h.sessMu.Unlock()
 		return nil, nil, false
 	}
@@ -461,58 +435,24 @@ func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
 	})
 }
 
-func (h *Handler) registerVerifiedLogin(subject loginSubject, attempt loginAttempt) error {
-	h.sessMu.Lock()
-	defer h.sessMu.Unlock()
-	now := h.now()
-	for oldest := h.loginExpiry.Front(); oldest != nil; oldest = h.loginExpiry.Front() {
-		login := oldest.Value.(verifiedLogin)
-		if now.Before(login.expiresAt) {
-			break
-		}
-		delete(h.latestLogin, login.subject)
-		h.loginExpiry.Remove(oldest)
+// liveSessionLocked returns a session that can still authenticate. Retired
+// entries carry login order only and cannot authorize even in-flight requests.
+func (h *Handler) liveSessionLocked(key [32]byte, now time.Time) *uiSession {
+	s := h.sessions[key]
+	if s == nil {
+		return nil
 	}
-	if !now.Before(attempt.expiresAt) {
-		return errStaleLogin
+	if !now.Before(s.expiresAt) {
+		delete(h.sessions, key)
+		return nil
 	}
-	latest := h.latestLogin[subject]
-	if latest == nil {
-		if attempt.sequence <= h.untrackedLoginFloor {
-			return errStaleLogin
-		}
-		if len(h.latestLogin) >= maxVerifiedLoginSubjects {
-			// Don't evict an active record. Also refuse older callbacks
-			// for untracked subjects after space becomes available, since
-			// one of them could belong to this refused subject.
-			h.untrackedLoginFloor = attempt.sequence
-			return errLoginCapacity
-		}
-	} else if attempt.sequence <= latest.Value.(verifiedLogin).sequence {
-		return errStaleLogin
+	if s.retired {
+		return nil
 	}
-	// The subject is only known after verification. Retain the sequence
-	// while an earlier browser flow can still reach session installation.
-	login := verifiedLogin{
-		subject:   subject,
-		sequence:  attempt.sequence,
-		expiresAt: now.Add(loginStateTTL + LoginAuthTimeout),
-	}
-	if latest == nil {
-		h.latestLogin[subject] = h.loginExpiry.PushBack(login)
-	} else {
-		latest.Value = login
-		h.loginExpiry.MoveToBack(latest)
-	}
-	return nil
+	return s
 }
 
 func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.User, attempt loginAttempt) error {
-	tok, err := randomToken()
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256([]byte(tok))
 	principal := user.Username
 	if principal == "" {
 		principal = user.Sub
@@ -521,93 +461,32 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 	if rawSub == "" {
 		rawSub = principal
 	}
-
-	subject := loginSubject{issuer: issuer, subject: rawSub}
-	if err := h.registerVerifiedLogin(subject, attempt); err != nil {
-		return err
-	}
-
 	groups := slices.Clone(user.Groups)
 	slices.Sort(groups)
 	groups = slices.Compact(groups)
 
-	allowed := h.svc.CanAccessUI(principal, groups)
-	h.sessMu.Lock()
-	now := h.now().UTC()
-	latest := h.latestLogin[subject]
-	if !now.Before(attempt.expiresAt) || latest == nil || latest.Value.(verifiedLogin).sequence != attempt.sequence {
-		h.sessMu.Unlock()
-		return errStaleLogin
+	// CanAccessUI takes the service lock. Do not hold sessMu across it:
+	// approval mutations check the live session while holding that lock.
+	var tok string
+	var loginErr error
+	if h.svc.CanAccessUI(principal, groups) {
+		tok, loginErr = randomToken()
+	} else {
+		loginErr = credservice.ErrNotAuthorized
 	}
-	for k, s := range h.sessions {
-		sameUser := s.issuer == issuer && s.rawSub == rawSub
-		if (sameUser && (!allowed || s.sub != principal || !slices.Equal(s.groups, groups))) || !now.Before(s.expiresAt) {
-			delete(h.sessions, k)
-		}
-	}
-	if !allowed {
-		h.sessMu.Unlock()
-		return credservice.ErrNotAuthorized
-	}
-	limit := h.maxSessions
-	if limit <= 0 {
-		limit = maxUISessions
-	}
-	perSubLimit := h.maxSessionsPerSubject
-	if perSubLimit <= 0 {
-		perSubLimit = maxSessionsPerSubject
-	}
-	evictOldestForSubject := func() bool {
-		var oldestKey [32]byte
-		var oldest *uiSession
-		for k, s := range h.sessions {
-			if s.issuer != issuer || s.rawSub != rawSub {
-				continue
-			}
-			if oldest == nil || s.createdAt.Before(oldest.createdAt) ||
-				(s.createdAt.Equal(oldest.createdAt) && bytes.Compare(k[:], oldestKey[:]) < 0) {
-				oldest = s
-				oldestKey = k
-			}
-		}
-		if oldest == nil {
-			return false
-		}
-		delete(h.sessions, oldestKey)
-		return true
-	}
-	subjectCount := 0
-	for _, s := range h.sessions {
-		if s.issuer == issuer && s.rawSub == rawSub {
-			subjectCount++
-		}
-	}
-	for subjectCount >= perSubLimit {
-		if !evictOldestForSubject() {
-			break
-		}
-		subjectCount--
-	}
-	for len(h.sessions) >= limit {
-		// Never evict another subject's live session; only replace this
-		// subject's own oldest session when global capacity is full.
-		if !evictOldestForSubject() {
-			h.sessMu.Unlock()
-			return errSessionCapacity
-		}
-	}
-	h.sessions[sum] = &uiSession{
-		key:        sum,
+	session := &uiSession{
+		key:        sha256.Sum256([]byte(tok)),
 		issuer:     issuer,
 		rawSub:     rawSub,
 		sub:        principal,
 		display:    user.DisplayName,
 		groups:     groups,
-		createdAt:  now,
-		expiresAt:  now.Add(sessionLifetime),
+		sequence:   attempt.sequence,
 		csrfTokens: make(map[string]time.Time),
 	}
-	h.sessMu.Unlock()
+	if err := h.commitLogin(session, attempt.expiresAt, loginErr); err != nil {
+		return err
+	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -624,11 +503,103 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 	return nil
 }
 
+// commitLogin orders completion and session changes under the same lock.
+func (h *Handler) commitLogin(session *uiSession, loginExpires time.Time, loginErr error) error {
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	now := h.now().UTC()
+	sameSubject := func(s *uiSession) bool {
+		return s.issuer == session.issuer && s.rawSub == session.rawSub
+	}
+
+	for k, s := range h.sessions {
+		if !now.Before(s.expiresAt) {
+			delete(h.sessions, k)
+		} else if sameSubject(s) && s.sequence >= session.sequence {
+			return errStaleLogin
+		}
+	}
+	if !now.Before(loginExpires) {
+		loginErr = errStaleLogin
+	}
+
+	subjectCount := 0
+	keptRetired := false
+	for k, s := range h.sessions {
+		if !sameSubject(s) {
+			continue
+		}
+		switch {
+		case loginErr != nil:
+			// A denied re-login retires every old cookie. Keep the sequence
+			// in one existing slot until earlier flows can no longer finish.
+			// A subject without a session takes no space on denial.
+			if !keptRetired && now.Before(loginExpires) {
+				h.sessions[k] = &uiSession{
+					issuer:    session.issuer,
+					rawSub:    session.rawSub,
+					sequence:  session.sequence,
+					expiresAt: loginExpires,
+					retired:   true,
+				}
+				keptRetired = true
+			} else {
+				delete(h.sessions, k)
+			}
+		case s.retired || s.sub != session.sub || !slices.Equal(s.groups, session.groups):
+			delete(h.sessions, k)
+		default:
+			// Identical claims can keep their existing cookies and CSRF
+			// tokens. Advance their sequence so they too reject old flows.
+			s.sequence = session.sequence
+			subjectCount++
+		}
+	}
+	if loginErr != nil {
+		return loginErr
+	}
+
+	limit := h.maxSessions
+	if limit <= 0 {
+		limit = maxUISessions
+	}
+	perSubLimit := h.maxSessionsPerSubject
+	if perSubLimit <= 0 {
+		perSubLimit = maxSessionsPerSubject
+	}
+	for len(h.sessions) >= limit || subjectCount >= perSubLimit {
+		var oldestKey [32]byte
+		var oldest *uiSession
+		for k, s := range h.sessions {
+			if !sameSubject(s) {
+				continue
+			}
+			if oldest == nil || s.createdAt.Before(oldest.createdAt) ||
+				(s.createdAt.Equal(oldest.createdAt) && bytes.Compare(k[:], oldestKey[:]) < 0) {
+				oldest, oldestKey = s, k
+			}
+		}
+		// Never evict another subject's entry.
+		if oldest == nil {
+			return errSessionCapacity
+		}
+		delete(h.sessions, oldestKey)
+		subjectCount--
+	}
+
+	session.createdAt = now
+	session.expiresAt = now.Add(sessionLifetime)
+	h.sessions[session.key] = session
+	return nil
+}
+
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
 		sum := sha256.Sum256([]byte(cookie.Value))
 		h.sessMu.Lock()
-		delete(h.sessions, sum)
+		if h.liveSessionLocked(sum, h.now().UTC()) != nil {
+			delete(h.sessions, sum)
+		}
 		h.sessMu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -714,8 +685,8 @@ func (h *Handler) issueSessionCSRFToken(sess *uiSession, reuseExisting bool) (st
 
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
-	live, ok := h.sessions[sess.key]
-	if !ok {
+	live := h.liveSessionLocked(sess.key, now)
+	if live == nil {
 		return "", errSessionGone
 	}
 	for k, exp := range live.csrfTokens {
@@ -752,8 +723,8 @@ func (h *Handler) verifySessionCSRFToken(sess *uiSession, submitted string) bool
 	now := h.now().UTC()
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
-	live, ok := h.sessions[sess.key]
-	if !ok {
+	live := h.liveSessionLocked(sess.key, now)
+	if live == nil {
 		return false
 	}
 
@@ -1130,13 +1101,6 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 				h.log.Warn("ui_login_failed", "code", "session_capacity")
 			}
 			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Too many active sign-in sessions. Try again later.")
-			return
-		}
-		if errors.Is(err, errLoginCapacity) {
-			if h.log != nil {
-				h.log.Warn("ui_login_failed", "code", "login_capacity")
-			}
-			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Sign in is busy. Try again later.")
 			return
 		}
 		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
