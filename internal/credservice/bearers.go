@@ -145,6 +145,28 @@ func (c *memoryCore) removeGrantBearersLocked(s *sessionState, g *grantState) {
 	}
 }
 
+// extendHetznerBearerLocked slides a used Hetzner bearer's expiry by the
+// derived TTL, capped by the enrollment and identity deadlines and by the
+// backing grant, so a grant refreshed by this use keeps its bearer (and the
+// in-flight request that follows the bearer deadline) alive. Project-wide
+// bearers follow the latest live grant for their project.
+func (c *memoryCore) extendHetznerBearerLocked(b *derivedBearer, now time.Time) {
+	backing := b.grant
+	if backing == nil && b.audience.project != "" {
+		backing = c.findBearerGrantLocked(b.slot, bearerAudience{project: b.audience.project}, "", now)
+	}
+	if backing == nil {
+		return
+	}
+	end := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), b.slot.principal.NotAfter())
+	end = earliestDeadline(end, b.slot.deadline)
+	end = earliestDeadline(end, backing.expiry())
+	if end.After(b.expiresAt) {
+		b.expiresAt = end
+		c.scheduleBearerExpiryLocked(b, now)
+	}
+}
+
 func (c *memoryCore) scheduleBearerExpiryLocked(b *derivedBearer, now time.Time) {
 	if b.timer != nil {
 		b.timer.Stop()

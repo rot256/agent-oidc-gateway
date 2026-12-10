@@ -527,8 +527,9 @@ func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
 			if err := json.Unmarshal(out.Body.Bytes(), &issued); err != nil || out.Code != http.StatusOK || issued.Token == "" {
 				t.Fatalf("issue bearer: status=%d body=%q err=%v", out.Code, out.Body.String(), err)
 			}
-			if !issued.ExpiresAt.After(initialEnd) {
-				t.Fatalf("bearer expiry %v not after initial grant deadline %v", issued.ExpiresAt, initialEnd)
+			// Project-wide bearers are capped at the live grant deadline.
+			if issued.ExpiresAt.After(initialEnd) {
+				t.Fatalf("bearer expiry %v after grant deadline %v", issued.ExpiresAt, initialEnd)
 			}
 
 			// Wait ~1.1s before dispatching so FinishUse refreshes the 2s grant

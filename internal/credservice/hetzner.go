@@ -142,9 +142,14 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	live := func(g *grantState, now time.Time) bool {
 		return s.grants[g.id] == g && c.isGrantLiveLocked(g, now)
 	}
-	bearerDeadline := meta.ExpiresAt
 	deadline := func() time.Time {
-		end := earliestDeadline(bearerDeadline, s.deadline)
+		var end time.Time
+		if b != nil {
+			// Read the bearer live: a use that refreshed its grant may have
+			// extended it.
+			end = b.expiresAt
+		}
+		end = earliestDeadline(end, s.deadline)
 		for _, g := range selected {
 			end = earliestDeadline(end, g.expiry())
 		}
@@ -196,6 +201,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 				for _, g := range selected {
 					c.recordBearerUseLocked(b, g, now)
 				}
+				c.extendHetznerBearerLocked(b, now)
 			}
 			return deadline(), true
 		}
