@@ -83,12 +83,12 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string, 
 		return flags
 	}
 	ownPattern := "agent/" + agentName + "/*"
-	if agentName != "" && githubpolicy.PatternCovers(ownPattern, pair.Target.Branch) {
-		return flags
-	}
-	flags.outsideAgentPrefix = true
-	if owner, ok := githubpolicy.BranchOwnerFromPattern(pair.Target.Branch); ok && owner != agentName {
-		flags.branchOwner = owner
+	insideOwn := agentName != "" && githubpolicy.PatternCovers(ownPattern, pair.Target.Branch)
+	flags.outsideAgentPrefix = !insideOwn
+	if flags.outsideAgentPrefix {
+		if owner, ok := githubpolicy.BranchOwnerFromPattern(pair.Target.Branch); ok && owner != agentName {
+			flags.branchOwner = owner
+		}
 	}
 	defaultBranch = strings.TrimSpace(defaultBranch)
 	switch {
@@ -102,7 +102,8 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string, 
 	case githubpolicy.MatchRefPattern(pair.Target.Branch, defaultBranch):
 		flags.defaultBranch = DefaultBranchConfirmedDefault
 		flags.defaultBranchName = defaultBranch
-	default:
+	case flags.outsideAgentPrefix:
+		// The non-default note qualifies the outside-prefix warning.
 		flags.defaultBranch = DefaultBranchConfirmedNotDefault
 	}
 	return flags

@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -253,7 +254,7 @@ func (c *memoryCore) reviewCoverageLocked(pr *pendingRequest, specs []pairWithSp
 func defaultBranchBindingsForSpecs(bindings map[string]repoBinding, specs []pairWithSpec) map[string]repoBinding {
 	var needed map[string]repoBinding
 	for _, ps := range specs {
-		if !computeGitHubWriteFlags(ps.pair, ps.agentName, "", false).outsideAgentPrefix {
+		if ps.pair.Permission != githubpolicy.PermContentsWrite || ps.pair.Target.Kind != grants.TargetRepoBranch {
 			continue
 		}
 		key := repoSlug(ps.pair)

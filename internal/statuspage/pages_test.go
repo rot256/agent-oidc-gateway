@@ -700,6 +700,19 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
 			want, absent, want, absent)
 	})
+	t.Run("default branch under the agent prefix is flagged on approval only", func(t *testing.T) {
+		const branch = "agent/ui/release"
+		withOwnDefault := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: branch}, nil
+		})
+		branchName := `<code class="branch-name"><bdi>` + branch + `</bdi></code>`
+		run(t, withOwnDefault, func(prefix string) string { return "acme/widgets@" + prefix + "release" },
+			[]string{branchName, `<span class="pill danger">Dangerous: Default Branch</span>`},
+			[]string{`Not the default branch`},
+			[]string{branchName},
+			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
+		)
+	})
 	t.Run("bare write shows explicit @*, Dangerous pill, and default branch warning", func(t *testing.T) {
 		approveWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch (<code>main</code>).`}
 		sessionsWant := []string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>*</bdi></code>`, `<span class="pill danger">Dangerous</span>`, `Pattern can match the default branch.`}

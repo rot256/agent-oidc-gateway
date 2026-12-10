@@ -778,3 +778,39 @@ func TestAuthorizeGitPushBindsAllMatchedGrants(t *testing.T) {
 		t.Fatal("boundCtx was not cancelled when the second branch grant was revoked")
 	}
 }
+
+func TestApprovePageFlagsDefaultBranchUnderOwnPrefix(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:contents:write acme/*@*")
+	var defaultBranch string
+	var lookups int
+	m, err := newTestManager(t, cfg, nil, WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		lookups++
+		return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: defaultBranch}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	identity := newTestIdentity(t, m)
+	defaultBranch = identity.BranchPrefix().String() + "release"
+	req, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "github:contents:write", Target: "acme/widgets@" + defaultBranch},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := lookups
+	view, err := m.ApprovePageView(t.Context(), req.RequestID)
+	if err != nil || len(view.PairViews) != 1 {
+		t.Fatalf("approval view: %+v, %v", view, err)
+	}
+	pair := view.PairViews[0]
+	if pair.DefaultBranch != DefaultBranchConfirmedDefault || pair.DefaultBranchName != defaultBranch || pair.OutsideAgentPrefix {
+		t.Errorf("own default branch flags = (%v, %q, outside=%v), want (default, %q, outside=false)",
+			pair.DefaultBranch, pair.DefaultBranchName, pair.OutsideAgentPrefix, defaultBranch)
+	}
+	if lookups != before+1 {
+		t.Errorf("approval made %d repository lookups, want 1", lookups-before)
+	}
+}
