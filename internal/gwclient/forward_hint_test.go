@@ -1,0 +1,31 @@
+package gwclient
+
+import (
+	"strings"
+	"testing"
+)
+
+// A Cloudflare selector on a gateway without Cloudflare says so: no grant
+// would help, so gw prints no command.
+func TestCloudflareNotConfiguredNamesNoCommand(t *testing.T) {
+	sel, err := parseForwardSelector("cloudflare", "dns@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sel.baseURL("https://gw.example", nil)
+	if got := FormatClientError(err); got != "the gateway has no Cloudflare configured" {
+		t.Fatalf("FormatClientError = %q, want that Cloudflare is not configured", got)
+	}
+}
+
+// A grant_missing answer without need prints no command: gw cannot know
+// which pair policy would let the agent add.
+func TestForwardMissingGrantWithoutNeedNamesNoCommand(t *testing.T) {
+	sel, err := parseForwardSelector("token", "deploy@https://api.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FormatClientError(sel.missingGrant(nil)); got != "no matching forwarding grant" || strings.Contains(got, "gw add") {
+		t.Fatalf("FormatClientError = %q, want no command", got)
+	}
+}

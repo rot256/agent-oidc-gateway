@@ -14,6 +14,9 @@ import (
 var (
 	errForwardUsage = errors.New("invalid forwarding selector")
 	ErrForwardGrant = errors.New("no matching forwarding grant")
+	// ErrCloudflareNotConfigured reports a Cloudflare selector on a gateway
+	// without Cloudflare: no grant can serve it.
+	ErrCloudflareNotConfigured = errors.New("the gateway has no Cloudflare configured")
 )
 
 type forwardSelector struct {
@@ -46,7 +49,7 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 	path := ""
 	if f.pair.Target.Kind == grants.TargetCloudflare {
 		if capabilities == nil {
-			return "", f.missingGrant(nil)
+			return "", ErrCloudflareNotConfigured
 		}
 		u, err := url.Parse(capabilities.APIBaseURL)
 		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
@@ -62,11 +65,12 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 }
 
 // missingGrant returns the error for the selector's missing grant. needs
-// are the missing pairs the gateway named, with its policy advice; without
-// them gw names the selector's own pair.
+// are the missing pairs the gateway named, with its policy advice; when it
+// named none, gw prints no command, since only the gateway knows the pair
+// policy would let the agent add.
 func (f forwardSelector) missingGrant(needs []GrantNeed) error {
 	if len(needs) == 0 {
-		needs = []GrantNeed{{Permission: f.pair.Permission, Target: f.pair.Target.String()}}
+		return ErrForwardGrant
 	}
 	return newMissingGrantError(ErrForwardGrant, "", needs)
 }
