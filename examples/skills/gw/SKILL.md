@@ -12,7 +12,7 @@ You hold no credentials. Ask the gateway for the permissions you need with `gw a
 Work out every permission you need up front and pass them in one `gw add` call:
 
 ```sh
-gw add github:read=OWNER/REPO github:write=OWNER/REPO github:pr=OWNER/REPO sign:commit
+gw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' github:pull-requests:write=OWNER/REPO sign:commit
 # Pass the printed approval_url to the human once, then wait:
 gw wait
 
@@ -26,7 +26,7 @@ gw gh pr create -R OWNER/REPO --head agent/<name>/<topic> --base main --title ".
 gw rm --all
 ```
 
-A repo-wide `github:write=OWNER/REPO` grant pushes only to branches under `agent/<name>/`.
+`github:contents:write=OWNER/REPO@agent/<name>/*` covers only your own branches; a bare `github:contents:write=OWNER/REPO` covers every branch.
 
 If `git`, `gh`, `ssh`, `aws`, or `hcloud` are installed as symlinks to `gw` earlier in `PATH`, running them directly (`git`, `gh`, …) routes through the gateway the same as `gw git` or `gw gh`. Without those symlinks, prefix each command with `gw`.
 

@@ -180,7 +180,8 @@ already ends with `/`:
 
 ```sh
 PREFIX=$(gw caps | awk '/^branch_prefix: / { print $2; exit }')
-gw request github:contents:read=OWNER/REPO "github:contents:write=OWNER/REPO@${PREFIX}*" sign:commit --wait
+gw add github:contents:read=OWNER/REPO "github:contents:write=OWNER/REPO@${PREFIX}*" sign:commit
+gw wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b "${PREFIX}change"
 gw git -C REPO commit --allow-empty -S -m "fix: handle empty response"
@@ -227,10 +228,12 @@ Details: `gw docs git`, `gw docs ssh`.
 | Command | Purpose |
 | --- | --- |
 | `gw caps [--json]` | Permission catalog, `approval_free` rules, live grants. |
-| `gw request <perm>[=<target>]... [--wait]` | Request access. Options: `--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`. |
-| `gw request --json <file\|-> [--wait]` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--reason`, `--source-ip`, `--max-redemptions`). |
-| `gw status [<request_id>] [--wait]` | List grants and requests, or check/wait on one request. |
-| `gw release <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release grants or cancel pending requests (repeat `--grant` for each grant ID). |
+| `gw add <perm>[=<target>]...` | Add permissions. Approval-free pairs are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
+| `gw add --json <file\|->` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
+| `gw wait` | Wait for the most recent request to be decided. |
+| `gw status [<request_id>]` | List live grants and requests, or inspect one request. |
+| `gw clear` | Cancel the pending request without touching active grants. |
+| `gw rm <perm>[=<target>]... \| --grant <id> [--grant <id> ...] \| --all` | Release active grants (repeat `--grant` for each grant ID). |
 
 Exit codes: `0` approved/done, `10` pending approval, `11` declined, `12`
 expired, `4` no matching provider grant. Details: `gw docs requests`.
@@ -257,7 +260,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `client certificate expired; ...` / `enrollment has expired; run "gw init"` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Re-enroll with `gw init` (needs the bootstrap token again). An idle workspace whose certificate expired without renewal needs this even before `enrollment_expires_at`. |
 | `the gateway is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock the gateway. Offline `gw git` commands still work. |
 | `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (gateway returned HTTP 426). |
-| `missing sign:commit grant` | `gw request sign:commit --wait`, or commit with `--no-gpg-sign`. |
+| `missing sign:commit grant` | `gw add sign:commit` then `gw wait`, or commit with `--no-gpg-sign`. |
 | `gw <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate gw binaries` | Remove duplicate `gw` installs or wrapper directories from `PATH`. |
 | `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |

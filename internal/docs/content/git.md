@@ -12,7 +12,8 @@ automatically. Then use `gw git <args>` for GitHub remotes and gateway commit
 signing:
 
 ```sh
-gw request github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit --wait
+gw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
+gw wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b agent/<your-name>/change
 gw git -C REPO commit -S -m "fix: handle empty response"
@@ -64,7 +65,7 @@ Your existing signing setups work unchanged while fetching or pushing through
 ## Grants, identity, tags, and caveats
 
 - **Missing `sign:commit` grant**: signing fails naming
-  `gw request sign:commit` and committing unsigned (`--no-gpg-sign` or
+  `gw add sign:commit` and committing unsigned (`--no-gpg-sign` or
   `commit.gpgSign=false`). If the gateway has no signing key configured,
   signing fails suggesting `--no-gpg-sign`.
 - **Mismatched identity**: both commit author and committer must match the
