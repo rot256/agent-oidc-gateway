@@ -13,7 +13,8 @@ gw add cloudflare:dns-edit=example.com    # needs approval
 gw wait
 gw cf zones list
 gw cf dns records list --zone <zone-id>
-gw cf dns records create --zone <zone-id> --type A --name www --content 192.0.2.1
+gw cf dns records create --zone <zone-id> \
+  --body '{"type":"A","name":"www","content":"192.0.2.1"}'
 ```
 
 If `cf` is a link to `gw` earlier in `PATH`, plain `cf ...` is the same as
