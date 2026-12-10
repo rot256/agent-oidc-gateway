@@ -451,3 +451,40 @@ func TestAgentLogsStopWhenGrantEndsMidStream(t *testing.T) {
 		t.Fatalf("sent %d lines, %d of %d bytes after the grant was revoked, want only the first line", lines, rec.Body.Len(), want)
 	}
 }
+
+// An approval-free gateway:logs rule approves gw add instantly and creates a
+// grant, but is never standing access: without that grant the log stays
+// refused (rule 50).
+func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
+	cfg := concConfig(t)
+	cfg.CredentialGroups["logs"] = []string{logpolicy.PermLogs}
+	cfg.Access["logs"] = &config.AccessEntry{None: true}
+	m := newConcManager(t, cfg)
+	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	ctx := t.Context()
+
+	refused := func(when string) {
+		t.Helper()
+		p := controlProblem(t, control(m, ctx, peer, http.MethodGet, routeLogs, ""), http.StatusForbidden)
+		if p.Code != errcode.GrantMissing || len(p.Need) != 1 || p.Need[0] != (GrantNeed{Permission: logpolicy.PermLogs}) {
+			t.Fatalf("logs %s = %+v, want grant_missing naming gateway:logs", when, p)
+		}
+	}
+	refused("before gw add")
+
+	sub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"gateway:logs"}]}`), http.StatusOK)
+	if sub.Status != RequestApproved || len(sub.Pairs) != 1 || sub.Pairs[0].Outcome != "new" || sub.Pairs[0].GrantID == "" {
+		t.Fatalf("approval-free gateway:logs request = %+v, want an instant grant", sub)
+	}
+	if rec := control(m, ctx, peer, http.MethodGet, routeLogs, ""); rec.Code != http.StatusOK {
+		t.Fatalf("logs with the instant grant = %d: %s", rec.Code, rec.Body)
+	}
+
+	out := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
+		`{"pairs":[{"permission":"gateway:logs"}]}`), http.StatusOK)
+	if len(out.ReleasedGrantIDs) != 1 || out.ReleasedGrantIDs[0] != sub.Pairs[0].GrantID {
+		t.Fatalf("release gateway:logs = %+v", out)
+	}
+	refused("after the grant was released")
+}

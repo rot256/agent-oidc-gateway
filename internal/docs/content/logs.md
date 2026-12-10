@@ -1,7 +1,8 @@
 # Gateway log
 
 `gw logs` prints the gateway's log of the last 24 hours. It needs a
-`gateway:logs` grant, which always needs a person's approval:
+`gateway:logs` grant. The gateway's policy decides whether a person
+must approve it or it is approved at once:
 
 ```sh
 gw add gateway:logs
@@ -10,7 +11,9 @@ gw logs
 gw logs | grep <log id>
 ```
 
-There is no standing access to the log, not even to your own entries.
+There is no standing access to the log, not even to your own entries:
+even where no approval is needed, `gw logs` works only after
+`gw add gateway:logs`.
 The grant shows every entry: all agents and all repositories, including
 the ref names GitHub reports for other agents' pushes.
 

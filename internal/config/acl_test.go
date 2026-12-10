@@ -1002,8 +1002,8 @@ func TestACLTypedErrors(t *testing.T) {
 	}
 }
 
-// gateway:logs takes no target, needs an approver and is never approval-free
-// (rule 21): "access: none" on a group holding it is refused.
+// gateway:logs takes no target and, like any permission, may be manual or
+// approval-free (rule 50).
 func TestGatewayLogsRule(t *testing.T) {
 	rule, err := ParseCredentialRule(logpolicy.PermLogs)
 	if err != nil || rule.Permission != logpolicy.PermLogs || !rule.MatchesPair(logpolicy.Pair()) {
@@ -1024,30 +1024,24 @@ func TestGatewayLogsRule(t *testing.T) {
 	if cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.CanApprovePair("alice", nil, logpolicy.Pair()) {
 		t.Fatal("gateway:logs is not a manual approval for alice")
 	}
-	cfg.Access["logs"] = &AccessEntry{None: true}
-	var aclErr *ACLError
-	if err := cfg.validateACL(); !errors.As(err, &aclErr) || aclErr.Reason != ACLAutoLogsDisallowed {
-		t.Fatalf("access: none for gateway:logs = %v, want %s", err, ACLAutoLogsDisallowed)
-	}
 }
 
-// gateway:logs is never approval-free at run time either, even in a config
-// that skipped validateACL, and even next to other approval-free rules.
-func TestGatewayLogsNeverAutoApproved(t *testing.T) {
+// An operator may make gateway:logs approval-free with "access: none".
+func TestGatewayLogsApprovalFree(t *testing.T) {
 	cfg := &Config{
 		CredentialGroups: map[string][]string{"open": {"sign:commit", logpolicy.PermLogs}},
 		Access:           map[string]*AccessEntry{"open": {None: true}},
 	}
-	if !cfg.IsAutoApprovedPair(grants.Pair{Permission: "sign:commit", Target: grants.Target{Kind: grants.TargetNone}}) {
-		t.Fatal("sign:commit in the access: none group is not approval-free; the test config is wrong")
+	if err := cfg.validateACL(); err != nil {
+		t.Fatalf("access: none for gateway:logs: %v", err)
 	}
-	if !cfg.ForbidsAutoApproval(logpolicy.Pair()) {
-		t.Fatal("ForbidsAutoApproval(gateway:logs) = false")
+	if cfg.ForbidsAutoApproval(logpolicy.Pair()) {
+		t.Fatal("ForbidsAutoApproval(gateway:logs) = true")
 	}
-	if cfg.IsAutoApprovedPair(logpolicy.Pair()) || cfg.IsAutoApproved(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}) {
-		t.Fatal("gateway:logs is approval-free through an unvalidated access: none group")
+	if !cfg.IsAutoApprovedPair(logpolicy.Pair()) || !cfg.IsAutoApproved(ApprovalPair{Pair: logpolicy.Pair(), AgentName: "a"}) {
+		t.Fatal("gateway:logs in an access: none group is not approval-free")
 	}
-	if rules := cfg.ApprovalFreeRules(); slices.Contains(rules, logpolicy.PermLogs) {
-		t.Fatalf("ApprovalFreeRules() = %v lists gateway:logs", rules)
+	if rules := cfg.ApprovalFreeRules(); !slices.Equal(rules, []string{logpolicy.PermLogs, "sign:commit"}) {
+		t.Fatalf("ApprovalFreeRules() = %v, want gateway:logs and sign:commit", rules)
 	}
 }

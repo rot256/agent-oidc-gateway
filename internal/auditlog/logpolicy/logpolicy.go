@@ -9,8 +9,9 @@ import (
 )
 
 // PermLogs is the permission to read the gateway's log of the last 24 hours:
-// every entry, for all agents and repositories. It takes no target, always
-// needs approval and is never standing access.
+// every entry, for all agents and repositories. It takes no target and is
+// never standing access: reading needs a grant even where an approval-free
+// rule covers the permission (see grants.RequiresGrant).
 const PermLogs = "gateway:logs"
 
 // Pair is the only gateway:logs pair.

@@ -176,7 +176,6 @@ const (
 	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
 	ACLMissingMaxRedemptions ACLReason = "missing_max_redemptions"
 	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
-	ACLAutoLogsDisallowed    ACLReason = "auto_logs_disallowed"
 	ACLEmptyPrincipals       ACLReason = "empty_principals"
 )
 
@@ -207,8 +206,6 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access.%s requires max_redemptions for automatic raw grants", e.Group)
 	case ACLAutoBuiltinDisallowed:
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
-	case ACLAutoLogsDisallowed:
-		return fmt.Sprintf("config: access.%s cannot be \"none\": %s always needs approval", e.Group, logpolicy.PermLogs)
 	case ACLEmptyPrincipals:
 		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
 	default:
@@ -559,7 +556,6 @@ func (c *Config) validateACL() error {
 	compiled := make(map[string][]CredentialRule, len(c.CredentialGroups))
 	groupHasBuiltin := make(map[string]bool, len(c.CredentialGroups))
 	groupHasRaw := make(map[string]bool, len(c.CredentialGroups))
-	groupHasLogs := make(map[string]bool, len(c.CredentialGroups))
 	for name, rawRules := range c.CredentialGroups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
@@ -582,9 +578,6 @@ func (c *Config) validateACL() error {
 			}
 			if rule.Permission == secretpolicy.PermTokenRaw {
 				groupHasRaw[name] = true
-			}
-			if rule.Permission == logpolicy.PermLogs {
-				groupHasLogs[name] = true
 			}
 			rules = append(rules, rule)
 		}
@@ -610,9 +603,6 @@ func (c *Config) validateACL() error {
 			}
 			if isBuiltin || groupHasBuiltin[groupName] {
 				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
-			}
-			if groupHasLogs[groupName] {
-				return &ACLError{Reason: ACLAutoLogsDisallowed, Group: groupName}
 			}
 			continue
 		}
@@ -692,14 +682,9 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 }
 
 // ForbidsAutoApproval reports whether pair must not use an automatic
-// (access: none) authorization path: gateway:logs, which always needs a human
-// approver even if a config bypassed validateACL, and an aws:assume template
-// with source_ip_from_agent enabled (the default) and no operator source_ips
-// ceiling.
+// (access: none) authorization path — specifically, an aws:assume template
+// with source_ip_from_agent enabled (the default) and no operator source_ips ceiling.
 func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
-	if pair.Permission == logpolicy.PermLogs {
-		return true
-	}
 	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
 		return false
 	}
@@ -779,8 +764,7 @@ func (c *Config) ApprovalFreeRules() []string {
 			continue
 		}
 		for _, r := range c.rulesForGroup(groupName) {
-			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw ||
-				r.Permission == logpolicy.PermLogs {
+			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw {
 				continue
 			}
 			if aws.IsPermission(r.Permission) {

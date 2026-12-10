@@ -210,7 +210,8 @@ access:
   cf-dns: ["user:alice", "idp:gateway-ops"]
   # Approvers for Cloudflare Workers deploys on one account.
   cf-workers: ["user:alice", "user:bob"]
-  # Approvers for reading the gateway log (gateway:logs cannot be "none").
+  # Approvers for reading the gateway log. With "none", gw add gateway:logs
+  # is approved instantly; gw logs still needs that grant.
   logs: ["user:alice"]
 
 # Default grant lifetime.
