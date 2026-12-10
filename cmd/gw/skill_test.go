@@ -468,8 +468,14 @@ func TestSkillRefusalCodes(t *testing.T) {
 			}
 		}
 	}
+	// The gateway logs upgrade_required but answers an outdated gw with a
+	// plain-text HTTP 426, so an agent never sees the code; requests.md
+	// describes what gw prints instead.
+	if named[errcode.UpgradeRequired.String()] {
+		t.Errorf("requests.md lists %s, which the gateway never sends", errcode.UpgradeRequired)
+	}
 	for _, c := range errcode.All() {
-		if !named[c] {
+		if !named[c] && c != errcode.UpgradeRequired.String() {
 			t.Errorf("requests.md refusal tables do not name gateway error code %s", c)
 		}
 	}

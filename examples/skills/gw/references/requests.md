@@ -192,9 +192,13 @@ pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
 | `invalid_public_key` | Gateway refused the SSH key. Retry; report if it repeats. |
 | `origin_mismatch`, `invalid_csr`, `method_not_allowed`, `invalid_audience` | Client and gateway disagree. Check `GW_ORIGIN` and upgrade `gw`. |
 | `invalid_peer` | The gateway could not read the connection's address. Retry; tell the human if it repeats. |
-| `upgrade_required` | HTTP 426: `gw` is older than the gateway accepts; the message names the minimum version. Ask the human to upgrade `gw`. |
 | `upstream_error` | `gw hcloud` DNS call that Hetzner failed without an error code of its own. Retry. |
 | `shutting_down`, `store_fenced`, `store_unavailable`, `issuer_unavailable`, `clock_not_advanced`, `internal_error` | Gateway-side problem. Retry later; tell the human if it persists. |
+
+A `gw` older than the gateway accepts gets no code: the gateway answers HTTP
+426, and the command fails with exit 1 and a line such as "gw add: gw v0.2.3 is
+too old. Upgrade gw to v0.2.4 or later." (your version and the minimum). Ask
+the human to upgrade `gw`.
 
 ### During `gw init`
 
