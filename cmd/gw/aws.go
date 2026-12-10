@@ -59,7 +59,7 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 }
 
 // superviseAWS runs aws as a child instead of in place, choosing among paths
-// as exec would: after it fails, gw finds the public IP once
+// as exec would: after AWS refuses a request, gw finds the public IP once
 // and reports it if it changed from recorded, so the next command's
 // credentials are bound to the right address. Nothing is printed; the exit
 // status and any terminating signal are the child's. started is false when
@@ -72,8 +72,12 @@ func superviseAWS(ctx context.Context, paths []string, status int, argv, environ
 	if sig != 0 {
 		dieBySignal(sig)
 	}
-	if code != 0 {
-		recheckCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), awsRecheckTimeout)
+	// The AWS CLI exits 254 when a service returned an error (v2) and 255
+	// for errors in general (v1); AWS refusing credentials bound to an
+	// address the agent no longer has is one. A cancelled gw (SIGINT,
+	// SIGTERM) does not start a lookup.
+	if (code == 254 || code == 255) && ctx.Err() == nil {
+		recheckCtx, cancel := context.WithTimeout(ctx, awsRecheckTimeout)
 		gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)
 		cancel()
 	}
