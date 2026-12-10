@@ -21,59 +21,17 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func loadFilledExampleGatewayYAML(t *testing.T) []byte {
 	t.Helper()
-
-	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "gateway.yaml"))
-	if err != nil {
-		t.Fatalf("read examples/gateway.yaml: %v", err)
-	}
-
-	sshHostKey, _ := testSSHPrivateKeyPEM(t)
-	sshCAKey, _ := testSSHPrivateKeyPEM(t)
-	githubSSHKey, _ := testSSHPrivateKeyPEM(t)
-	signingKey, _ := testSSHPrivateKeyPEM(t)
-	box1AgentKey, _ := testSSHPrivateKeyPEM(t)
-	k8sCAPEM := testSelfSignedCAPEM(t)
-
-	clientCA, err := agentpki.GenerateCA("example client CA", time.Now(), agentpki.DefaultCAValidity)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	replacements := []struct {
-		placeholder string
-		value       string
-	}{
-		{"    REPLACE_ME_CLIENT_CA_CERT_PEM", indentBlock(string(clientCA.CertPEM), "    ")},
-		{"    REPLACE_ME_CLIENT_CA_KEY_PEM", indentBlock(string(clientCA.KeyPEM), "    ")},
-		{"    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY", indentBlock(sshHostKey, "    ")},
-		{"    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY", indentBlock(sshCAKey, "    ")},
-		{"    REPLACE_ME_GITHUB_SSH_PRIVATE_KEY", indentBlock(githubSSHKey, "    ")},
-		{"    REPLACE_ME_SIGNING_PRIVATE_KEY", indentBlock(signingKey, "    ")},
-		{"          REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY", indentBlock(box1AgentKey, "          ")},
-		{"          REPLACE_ME_K8S_CA_CERT_PEM", indentBlock(k8sCAPEM, "          ")},
-	}
-
-	filled := string(raw)
-	for _, r := range replacements {
-		if !strings.Contains(filled, r.placeholder) {
-			t.Fatalf("examples/gateway.yaml missing expected placeholder %q", strings.TrimSpace(r.placeholder))
-		}
-		filled = strings.Replace(filled, r.placeholder, r.value, 1)
-	}
-	return []byte(filled)
+	return examplegateway.Filled(t, filepath.Join("..", ".."))
 }
 
-func indentBlock(pemText, prefix string) string {
-	lines := strings.Split(strings.TrimRight(pemText, "\n"), "\n")
-	for i := range lines {
-		lines[i] = prefix + lines[i]
-	}
-	return strings.Join(lines, "\n")
+func indentBlock(text, prefix string) string {
+	return examplegateway.Indent(text, prefix)
 }
 
 func TestExampleGatewayConfigValid(t *testing.T) {
