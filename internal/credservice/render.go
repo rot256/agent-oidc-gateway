@@ -31,5 +31,6 @@ var UILogFields = map[string][]string{
 	"session_revoked":             {"session", "principal_id", "actor"},
 	"standing_access":             {"session", "grant"},
 	"standing_access_denied":      {"session", "reason"},
+	"standing_access_evicted":     {"session", "grant"},
 	"unlock_failed":               {},
 }

@@ -605,10 +605,18 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 	bc.watched[key] = struct{}{}
 	bc.mu.Unlock()
 
+	// The connection is in flight under the grant it watches.
+	release := authRes.Hold()
 	bc.wg.Add(1)
 	go func() {
 		defer bc.wg.Done()
+		defer func() { release() }()
 		current := authRes
+		follow := func(next *credservice.AuthorizationResult) {
+			held := next.Hold()
+			release()
+			current, release = next, held
+		}
 
 		recheckTicker := time.NewTicker(bc.srv.recheckInterval)
 		defer recheckTicker.Stop()
@@ -652,7 +660,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 					case <-time.After(10 * time.Millisecond):
 					}
 				}
-				current = next
+				follow(next)
 			case <-recheckTicker.C:
 				stopExpiry()
 				next, err := bc.checkGrant(mode, false)
@@ -660,7 +668,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 					bc.closeAll()
 					return
 				}
-				current = next
+				follow(next)
 			}
 		}
 	}()

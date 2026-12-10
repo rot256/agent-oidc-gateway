@@ -248,6 +248,10 @@ type grantState struct {
 
 	expiryTimer *time.Timer
 
+	// holds counts operations in flight under this grant (see
+	// AuthorizationResult.Hold).
+	holds int
+
 	// SSH transports used to deliver signatures, closed when the grant ends.
 	signDeliveries map[io.Closer]struct{}
 	requestCancels map[*context.CancelFunc]struct{}

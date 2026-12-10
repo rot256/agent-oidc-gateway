@@ -21,12 +21,12 @@ import (
 // rule no longer gives the same access.
 
 // maxStandingPerIdentity bounds the standing records one identity holds at a
-// time. Records idle for the access lifetime expire.
+// time. Records idle for the access lifetime expire; at the limit, a new
+// standing use replaces the least recently used record that nothing is using.
 const maxStandingPerIdentity = 512
 
-// ErrStandingLimit reports that an identity holds the maximum number of
-// standing access records, so a further standing use is refused until some
-// expire.
+// ErrStandingLimit reports that every one of an identity's standing access
+// records is in use, so a further standing use is refused until one ends.
 var ErrStandingLimit = errors.New("identity standing access limit reached")
 
 func standingTerms(p agentpki.SealedPrincipal, pair grants.Pair) config.ApprovalPair {
@@ -47,6 +47,7 @@ func (c *memoryCore) standingGrantLocked(s *sessionState, pair grants.Pair, bind
 // addStandingLocked returns the live record for st, adding it if needed.
 func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, binding repoBinding, cloudflareResource string, now time.Time) (*grantState, error) {
 	held := 0
+	var victim *grantState
 	for _, gid := range s.grantOrder {
 		g := s.grants[gid]
 		if g == nil || g.standing == nil {
@@ -58,10 +59,17 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 			return g, nil
 		}
 		held++
+		if !c.standingInUseLocked(s, g) && (victim == nil || g.lastActivity().Before(victim.lastActivity())) {
+			victim = g
+		}
 	}
 	if held >= maxStandingPerIdentity {
-		c.queueWarnLocked("standing_access_denied", "session", s.id, "client", s.client, "reason", "limit_reached")
-		return nil, ErrStandingLimit
+		if victim == nil {
+			c.queueWarnLocked("standing_access_denied", "session", s.id, "client", s.client, "reason", "limit_reached")
+			return nil, ErrStandingLimit
+		}
+		c.queueInfoLocked("standing_access_evicted", "session", s.id, "grant", victim.id, "client", s.client)
+		c.revokeGrantLocked(victim)
 	}
 	gid, err := generateRandomID("gr_")
 	if err != nil {
@@ -87,6 +95,29 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 	c.queueInfoLocked("standing_access", "session", s.id, "grant", gid, "client", s.client,
 		"group", st.Group, "rule", st.Rule)
 	return g, nil
+}
+
+// lastActivity is when g was last used, or created when never used.
+func (g *grantState) lastActivity() time.Time {
+	if last := g.lastUsedAt.at(); last.After(g.approvedAt) {
+		return last
+	}
+	return g.approvedAt
+}
+
+// standingInUseLocked reports whether something in flight depends on the
+// standing record g: an operation holding or bound to it, a signature being
+// delivered under it, or a derived bearer it backs.
+func (c *memoryCore) standingInUseLocked(s *sessionState, g *grantState) bool {
+	if g.holds > 0 || len(g.requestCancels) > 0 || len(g.signDeliveries) > 0 || g.cfUse != nil {
+		return true
+	}
+	for _, b := range s.bearers {
+		if b.grant == g {
+			return true
+		}
+	}
+	return false
 }
 
 // dropStaleStandingLocked revokes standing records for pair's repository that

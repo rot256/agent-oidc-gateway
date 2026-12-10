@@ -376,6 +376,8 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		failExec(req, message+"\n")
 		return
 	}
+	// The operation is in flight under authRes until it returns.
+	defer authRes.Hold()()
 
 	// Take a config snapshot after authorization. Reload revokes the grant
 	// if any GitHub settings changed, including during snapshot selection.
@@ -447,8 +449,15 @@ func (h *Handler) watchAuthorization(
 	sessDone <-chan struct{},
 ) {
 	current := initial
+	release := current.Hold()
+	defer func() { release() }()
 	ticker := time.NewTicker(h.recheckInterval)
 	defer ticker.Stop()
+	follow := func(next *credservice.AuthorizationResult) {
+		held := next.Hold()
+		release()
+		current, release = next, held
+	}
 
 	for {
 		var expC <-chan time.Time
@@ -495,7 +504,7 @@ func (h *Handler) watchAuthorization(
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			current = next
+			follow(next)
 		case <-ticker.C:
 			stopExpiry()
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
@@ -505,7 +514,7 @@ func (h *Handler) watchAuthorization(
 				cancelOp()
 				return
 			}
-			current = next
+			follow(next)
 		}
 	}
 }

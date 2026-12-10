@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -315,18 +316,67 @@ func TestAddReportsStandingAccess(t *testing.T) {
 func TestStandingAccessLimit(t *testing.T) {
 	cfg := standingConfig(t)
 	cfg.CredentialGroups["standing"] = append(cfg.CredentialGroups["standing"], "github:read example/*")
-	mgr, _ := newStandingManager(t, cfg)
+	var advance atomic.Int64
+	clock := func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
+	mgr, _ := newStandingManager(t, cfg, WithClock(clock))
 	identity := newTestIdentity(t, mgr)
+	read := func(repo string) (*AuthorizationResult, error) {
+		advance.Add(int64(time.Millisecond))
+		return mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", repo))
+	}
+	uses := make([]*AuthorizationResult, maxStandingPerIdentity)
 	for i := range maxStandingPerIdentity {
-		if _, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", fmt.Sprintf("example/repo-%d", i))); err != nil {
+		var err error
+		if uses[i], err = read(fmt.Sprintf("example/repo-%d", i)); err != nil {
 			t.Fatalf("repository %d: %v", i, err)
 		}
 	}
-	if _, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", "example/one-too-many")); !errors.Is(err, ErrStandingLimit) {
-		t.Fatalf("standing access beyond the limit: %v", err)
-	}
-	// Repeated use of held standing access is not limited.
-	if _, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:contents:read", "example/repo-0")); err != nil {
+	// Repeated use of held standing access is not limited, and makes
+	// repo-0 the most recently used record.
+	if _, err := read("example/repo-0"); err != nil {
 		t.Fatal(err)
+	}
+	// At the limit, a new repository replaces the least recently used
+	// record nothing is using (repo-1), not the agent's request.
+	if _, err := read("example/repo-new"); err != nil {
+		t.Fatalf("standing access at the limit: %v", err)
+	}
+	select {
+	case <-uses[1].Done:
+	default:
+		t.Fatal("the least recently used record was not replaced")
+	}
+	select {
+	case <-uses[0].Done:
+		t.Fatal("a recently used record was replaced")
+	default:
+	}
+
+	// A record in use is never replaced: with every record held, a further
+	// standing use is refused.
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for i := range maxStandingPerIdentity {
+		repo := fmt.Sprintf("example/repo-%d", i)
+		if i == 1 {
+			repo = "example/repo-new"
+		}
+		res, err := read(repo)
+		if err != nil {
+			t.Fatalf("%s: %v", repo, err)
+		}
+		releases = append(releases, res.Hold())
+	}
+	if _, err := read("example/one-too-many"); !errors.Is(err, ErrStandingLimit) {
+		t.Fatalf("standing access with every record in use: %v", err)
+	}
+	// Once an operation ends, its record can be replaced.
+	releases[5]()
+	if _, err := read("example/one-too-many"); err != nil {
+		t.Fatalf("standing access after a use ended: %v", err)
 	}
 }

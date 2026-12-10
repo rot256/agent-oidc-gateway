@@ -417,6 +417,47 @@ type AuthorizationResult struct {
 	grantCtxs []context.Context
 }
 
+// Hold marks the grants backing r as in use by an operation in flight until
+// release is called, so they are never chosen when the standing access limit
+// makes room for a new record. It does not bind cancellation: the operation
+// still watches Done or uses BindContext. release is safe to call more than
+// once.
+func (r *AuthorizationResult) Hold() (release func()) {
+	if r == nil || r.core == nil {
+		return func() {}
+	}
+	c := r.core
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessionsByID[r.SessionID]
+	if s == nil {
+		return func() {}
+	}
+	ids, ctxs := r.grantIDs, r.grantCtxs
+	if len(ids) == 0 && r.GrantID != "" {
+		ids, ctxs = []string{r.GrantID}, []context.Context{r.Ctx}
+	}
+	var held []*grantState
+	for i, gid := range ids {
+		g := s.grants[gid]
+		if g == nil || (i < len(ctxs) && ctxs[i] != nil && g.ctx != ctxs[i]) {
+			continue
+		}
+		g.holds++
+		held = append(held, g)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			for _, g := range held {
+				g.holds--
+			}
+			c.mu.Unlock()
+		})
+	}
+}
+
 // BindContext derives a child of parent that is cancelled immediately when any
 // grant backing r ends or is revoked. When r was produced by the credential
 // service, cancellation runs synchronously before the revoking call returns.
