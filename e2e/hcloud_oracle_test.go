@@ -74,7 +74,7 @@ type hcloudOracleGateway struct {
 
 func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcloudOracleGateway {
 	t.Helper()
-	f := &hcloudOracleGateway{}
+	f := &hcloudOracleGateway{bearerFixture: &bearerFixture{log: &syncBuffer{}}}
 	upstream := func(trace *hcloudOracleTrace, responses map[string]string) *httptest.Server {
 		t.Helper()
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +129,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 	for _, apply := range settings {
 		apply(cfg)
 	}
-	log := auditlog.New(io.Discard, 50)
+	log := auditlog.New(f.log, 50)
 	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithClock(func() time.Time {
 		return time.Now().Add(time.Duration(f.serverOffset.Load()))
 	}))
@@ -169,7 +169,8 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 	})
 	t.Cleanup(func() { _ = server.Close() })
 	go func() { _ = server.Serve(ln) }()
-	f.bearerFixture = &bearerFixture{service: svc, gateway: lifecycle{pki: pki, agentOrigin: "https://" + ln.Addr().String()}}
+	f.service = svc
+	f.gateway = lifecycle{pki: pki, agentOrigin: "https://" + ln.Addr().String()}
 	f.plain = f.gateway.agent(t, nil)
 	_, leaf := f.gateway.enroll(t, f.plain, enrolled.Token)
 	f.owner = f.gateway.agent(t, leaf)
@@ -787,8 +788,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	t.Run("Terraform", func(t *testing.T) {
 		issued := issuedBearers()
 		testHCloudTerraform(t, work, gw, terraform, provider, native, wrapped, f)
-		if issuedBearers() != issued || f.deletes.Load() != 0 {
-			t.Fatalf("expected Terraform to reuse the live bearer, got %d extra mints and %d deletes", issuedBearers()-issued, f.deletes.Load())
+		if extra := issuedBearers() - issued; extra != 1 || f.deletes.Load() != 0 {
+			t.Fatalf("expected one replacement bearer after Terraform's expiry case and no deletes, got %d extra issues and %d deletes", extra, f.deletes.Load())
 		}
 	})
 	t.Run("revoked grants stop handoff", func(t *testing.T) {
