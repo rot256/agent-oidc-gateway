@@ -1137,7 +1137,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	}
 	// Appending another manual pair creates its own record linked to the single pending request's approval URL.
 	appended1, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "example/manual-repo"}},
+		Pairs: []PairInput{{Permission: "github:contents:read", Target: "example/manual-repo"}},
 	})
 	if err != nil || appended1.RequestID == "" || appended1.RequestID == pending1.RequestID || appended1.ApprovalURL != pending1.ApprovalURL || len(appended1.Pairs) != 1 {
 		t.Fatalf("SubmitRequest append to pending1: %+v, err=%v", appended1, err)
@@ -1200,7 +1200,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 
 	// After decline, the next submission starts a third pending request.
 	pending3, err := sess.SubmitRequest(context.Background(), RequestSubmissionInput{
-		Pairs: []PairInput{{Permission: "github:write", Target: "example/manual-repo"}},
+		Pairs: []PairInput{{Permission: "github:contents:write", Target: "example/manual-repo"}},
 	})
 	if err != nil || pending3.Status != RequestStatePending || pending3.RequestID == pending2.RequestID {
 		t.Fatalf("SubmitRequest pending3: %+v, err=%v", pending3, err)
@@ -1382,7 +1382,7 @@ func TestWaitPendingMissingIDIsProtocolError(t *testing.T) {
 
 func TestRemovedDiffCredentialCodeUsesGenericError(t *testing.T) {
 	err := &RemoteAPIError{Status: http.StatusUnprocessableEntity, Code: "diff_contains_credentials"}
-	if got := err.Error(); got != "gateway error (HTTP 422)" {
-		t.Fatalf("unknown diff error = %q, want generic HTTP error", got)
+	if got := err.Error(); got != "gateway error (422 diff_contains_credentials)" {
+		t.Fatalf("unknown diff error = %q, want the generic unknown-code form", got)
 	}
 }
