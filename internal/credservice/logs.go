@@ -58,8 +58,20 @@ func (c *memoryCore) serveLogs(w http.ResponseWriter, r *http.Request, identity 
 	// The window can hold more than the listener's ordinary write deadline
 	// lets a slow link receive.
 	_ = rc.SetWriteDeadline(time.Now().Add(enrollproto.LogsTransferTimeout))
-	stopWatch := context.AfterFunc(live, func() { _ = rc.SetWriteDeadline(time.Now()) })
-	defer stopWatch()
+	// The watcher runs in its own goroutine. Wait for one that already
+	// started before returning: once the handler returns, the server may
+	// release the response writer (HTTP/2 does), and a late deadline call
+	// would then touch freed state outside the handler.
+	watchDone := make(chan struct{})
+	stopWatch := context.AfterFunc(live, func() {
+		defer close(watchDone)
+		_ = rc.SetWriteDeadline(time.Now())
+	})
+	defer func() {
+		if !stopWatch() {
+			<-watchDone
+		}
+	}()
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Length", strconv.Itoa(size))
