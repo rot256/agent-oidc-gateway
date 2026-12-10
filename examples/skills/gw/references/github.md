@@ -5,10 +5,10 @@ and CI. Both work only for github.com.
 
 ## Examples
 
-Start a feature on your own branches (no approval under the usual policy):
+Start a feature on your own branches. Under the usual policy reading and
+pushing `agent/<name>/*` is standing access, so there is nothing to add:
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*'   # no approval
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/feat/login
 gw git commit -am "feat: add login"
@@ -27,8 +27,7 @@ gw gh pr create -R OWNER/REPO --title "feat: add login" --body "Adds login."
 Start a feature on a shared branch pattern (needs approval):
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' \
-  github:pull-requests:write=OWNER/REPO   # needs approval
+gw add 'github:contents:write=OWNER/REPO@feat/*' github:pull-requests:write=OWNER/REPO   # needs approval
 gw wait                       # pass the approval_url to the human first
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b feat/login
@@ -39,10 +38,9 @@ gw git push -u origin HEAD
 `gw add` exits 10 while a request is pending, so do not chain it with `&&`.
 Run `gw wait` only when it printed an `approval_url`.
 
-Read-only work (auto-approved under the usual policy):
+Read-only work (standing access under the usual policy, nothing to add):
 
 ```sh
-gw add github:read=OWNER/REPO   # no approval
 gw git clone https://github.com/OWNER/REPO.git
 gw gh pr list -R OWNER/REPO --state open
 gw gh pr view 42 -R OWNER/REPO --comments
@@ -118,8 +116,8 @@ same category.
 | `github:actions:write` | `OWNER/REPO` | `run rerun`. |
 
 Under the usual policy `github:read` and `github:contents:write` on
-`OWNER/REPO@agent/<name>/*` are approval-free; check `approval_free` in
-`gw caps`. Quote targets containing `*` or a space.
+`OWNER/REPO@agent/<name>/*` are standing access: used without `gw add`. Check
+`standing` in `gw caps`. Quote targets containing `*` or a space.
 
 ## `gw git`
 

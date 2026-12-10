@@ -229,8 +229,8 @@ Details: `gw docs git`, `gw docs ssh`.
 
 | Command | Purpose |
 | --- | --- |
-| `gw caps [--json]` | Permission catalog, `approval_free` rules, live grants. |
-| `gw add <perm>[=<target>]...` | Add permissions. Approval-free pairs are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
+| `gw caps [--json]` | Permission catalog, `standing` and `instant` rules, live grants. |
+| `gw add <perm>[=<target>]...` | Add permissions. Pairs with standing access are reported as `standing` and need no grant; pairs matching an `instant` rule (or a standing pair given `--lifetime`/`--refresh`) are granted at once; others are added to the pending request (created if none is pending). Options: `--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`. |
 | `gw add --json <file\|->` | Submit a raw JSON request from a file or stdin. Separate form: rejects positional pairs and term flags (`--lifetime`, `--refresh`, `--source-ip`, `--max-redemptions`). |
 | `gw wait` | Wait for the most recent request to be decided. |
 | `gw status [<request_id>]` | List live grants and requests, or inspect one request. |

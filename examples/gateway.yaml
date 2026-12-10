@@ -124,9 +124,9 @@ credential_groups:
   # SSH fetch relays directly to GitHub.
   github-read-all:
     - "github:read *"
-  # Scoped automatic push access to each agent's own branch prefix.
+  # Push access to each agent's own branch prefix without approval.
   # {agent} expands to the requesting agent's bare allocated name.
-  # Operators who want scoped auto-approval write @agent/{agent}/* explicitly.
+  # Operators who want scoped approval-free pushes write @agent/{agent}/* explicitly.
   github-own-push:
     - "github:contents:write acme/*@agent/{agent}/*"
   # Broader GitHub write, PR, issue, Actions rerun, and commit-signing rules.
@@ -186,9 +186,12 @@ access:
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
   # Built-in permission to revoke any session or grant and to revoke all sessions.
   "gateway:revoke": ["user:alice"]
-  # Auto-granted immediately without browser approval ("none").
+  # "none": standing access, checked when the agent uses it. No request or
+  # grant is involved; the audit log names the group and rule on first use.
+  # Pairs that need request terms (raw redemption limits, AWS source IPs,
+  # lifetimes) are granted at once by gw add instead.
   github-read-all: none
-  # Auto-granted immediately for each agent's own agent/<name>/* branches.
+  # Standing access to each agent's own agent/<name>/* branches.
   github-own-push: none
   # Approvers for broader branch writes (including main/PR merge base), PR, issue, CI rerun, and commit-signing requests.
   github-agent: ["user:alice", "idp:gateway-github"]
@@ -200,7 +203,7 @@ access:
   automation: ["user:alice"]
   # Approvers for search API tokens.
   search: ["user:alice", "user:bob"]
-  # Auto-granted immediately without browser approval ("none") for Hetzner staging.
+  # Standing access to Hetzner staging ("none").
   hcloud-staging: none
   # Approvers for Hetzner production read-write access.
   hcloud-prod: ["user:alice", "idp:gateway-ops"]

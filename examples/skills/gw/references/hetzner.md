@@ -7,16 +7,16 @@
 
 ```sh
 gw caps                                   # hetzner_projects: <project> ...
-gw add hcloud:read=<project>              # staging: no approval; prod: needs approval
+gw add hcloud:read=<project>              # staging: standing; prod: needs approval
 gw wait                                   # only if gw add printed approval_url
 gw hcloud server list
 ```
 
 Whether read needs approval depends on the project: under the usual policy
-`staging` is approval-free and `prod` needs approval; check `approval_free` in
-`gw caps`. Storage Box and DNS permissions are granted only where a config rule
-allows them; otherwise `gw add` refuses them with `permission_denied`, as the
-usual policy does:
+reading `staging` is standing access (no `gw add` needed) and `prod` needs
+approval; `gw caps` lists each project's `standing` pairs. Storage Box and DNS
+permissions are granted only where a config rule allows them; otherwise
+`gw add` refuses them with `permission_denied`, as the usual policy does:
 
 ```sh
 gw add hetzner:storage:read=<project>     # refused

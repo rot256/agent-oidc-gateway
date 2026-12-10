@@ -5,7 +5,7 @@
 Ask for everything up front, pass the link once, wait:
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
+gw add 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
 # status: pending, approval_url: https://...  (exit 10)
 # Give the approval_url to the human, then:
 gw wait                                   # exit 0 approved, 11 declined, 12 expired
@@ -30,7 +30,7 @@ gw add aws:assume=<template> --source-ip <ip>                           # needs 
 Inspect, cancel, release:
 
 ```sh
-gw caps                       # your name, permission catalog, approval_free rules, live grants
+gw caps                       # your name, permission catalog, standing and instant rules, live grants
 gw status                     # live grants and recent requests
 gw status <request_id>        # one request; exit 0/10/11/12/1 like gw wait
 gw clear                      # cancel the pending request; grants stay
@@ -44,10 +44,14 @@ gw rm --all                   # release every grant (do this when done)
 - Each identity has at most one pending request. `gw add` with pairs that need
   a human creates it or appends to it and prints `status: pending`,
   `request_id`, `pending_id`, `approval_url`, and one line per pair; exit 10.
-- Pairs matching an `approval_free` rule (see `gw caps`) or already held are
-  granted at once, even in the same `gw add` as pending pairs; exit 0 when
-  nothing is left pending. Pair lines show the outcome (`new`, `extension`,
-  `held`) and `disposition=` `granted_now`, `held` or `sent_for_approval`.
+- Pairs that are standing access (`standing` in `gw caps`) need no grant:
+  `gw add` prints them as `standing <permission> <target>` and creates
+  nothing. They stay usable after `gw rm`; the gateway checks them on each use.
+- Pairs matching an `instant` rule, standing pairs given `--lifetime` or
+  `--refresh`, and pairs already held are granted at once, even in the same
+  `gw add` as pending pairs; exit 0 when nothing is left pending. Pair lines
+  show the outcome (`new`, `extension`, `held`) and `disposition=`
+  `granted_now`, `held` or `sent_for_approval`.
 - Approval, decline, expiry or `gw clear` ends the pending request. The next
   `gw add` that needs a human starts a new request with a new link.
 - `gw wait` waits on the newest `gw add`: if it sent pairs for approval and
@@ -56,7 +60,8 @@ gw rm --all                   # release every grant (do this when done)
   with a suggestion and the expected usage. A pair policy refuses may add
   `alternative: run: gw add ...`: an allowed pair for the same purpose (your
   own `agent/<name>/*` branches instead of another branch).
-- Limits: 128 pairs per `gw add`, 512 live grants per identity.
+- Limits: 128 pairs per `gw add`, 512 live grants per identity, standing
+  access to 512 targets at a time (`limit_reached`; unused ones expire).
 
 ## Terminal reasons
 
@@ -90,7 +95,7 @@ request).
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
 | `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
-| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, permission catalog, configured boxes, secrets, AWS templates, Hetzner projects, Cloudflare scopes, `approval_free`, live grants. |
+| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
 | `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
 | `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |

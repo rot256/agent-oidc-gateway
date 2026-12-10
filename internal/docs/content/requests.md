@@ -1,7 +1,16 @@
 # Request access
 
-Start with `gw caps` to inspect this gateway's permission catalog,
-`approval_free` rules, and your current `live_grants`:
+Start with `gw caps` to inspect this gateway's permission catalog, its
+`standing` and `instant` rules, and your current `live_grants`.
+
+Standing access needs no request: a pair covered by a `standing` rule is
+checked against the gateway's policy each time you use it, and the audit log
+records the rule that allowed it. It is not a grant, so it never appears in
+`live_grants` and `gw rm` does not remove it. It ends at once when the operator
+changes the rule, revokes your identity, or your identity expires. Pairs that
+need terms fixed when they are requested (a raw secret's redemption limit, an
+AWS source IP, a lifetime) are not standing access: a pair matching an
+`instant` rule is granted at once by `gw add`.
 
 ```sh
 gw caps
@@ -11,7 +20,7 @@ Add one or more `permission[=target]` pairs with `gw add`:
 
 ```sh
 gw add github:read=OWNER/REPO --lifetime 30m --refresh=false
-gw add 'github:contents:write=OWNER/REPO@agent/<your-name>/*' github:pull-requests:write=OWNER/REPO sign:commit
+gw add github:pull-requests:write=OWNER/REPO sign:commit
 gw add 'github:contents:write=OWNER/REPO@tag:v* update'
 gw add aws:assume=readonly
 gw add token:raw=deploy-key --max-redemptions 2
@@ -20,12 +29,16 @@ gw add token:raw=deploy-key --max-redemptions 2
 Every `gw add` creates its own immutable history record with its own
 `request_id` and a sequence number assigned once (never changed). That record
 stores exactly that add's pairs and, for each, its add-time classification
-(`disposition`: `granted_now`, `held`, or `sent_for_approval`) alongside its
-add-time outcome (`new`, `extension`, or `held`). Each identity has at most one pending request at a
+(`disposition`: `standing`, `granted_now`, `held`, or `sent_for_approval`)
+alongside its add-time outcome (`standing`, `new`, `extension`, or `held`). Each identity has at most one pending request at a
 time—the approval unit holding the set of manual pairs awaiting a human;
 processes sharing one enrollment share that pending request.
 
-- **Auto-only or held-only adds** (every pair matches an `approval_free` rule
+- **Standing pairs** (covered by a `standing` rule, added without `--lifetime`
+  or `--refresh`) are reported as `standing` and create no grant: there is
+  nothing to request. Adding them is never needed.
+- **Instant-only or held-only adds** (every pair is standing, matches an
+  `instant` rule, is a standing pair added with `--lifetime` or `--refresh`,
   or is already held) grant or confirm access immediately, create an approved
   history record with its own `request_id`, and exit 0—without touching any
   pending manual request.
@@ -38,8 +51,8 @@ processes sharing one enrollment share that pending request.
   from the linked pending request (`pending`, `approved`, `declined`, `expired`,
   or `canceled`). An open approval page must refresh before approving when new
   pairs are added.
-- **Mixed adds** (auto-approved or already-held pairs together with manual
-  pairs) grant the auto-approved pairs immediately (usable right away without
+- **Mixed adds** (instant or already-held pairs together with manual
+  pairs) grant the instant pairs immediately (usable right away without
   waiting), put only the manual pairs into the single pending request, create a
   history record with its own `request_id` linked to that pending request
   showing both the immediate outcomes and the linked pending pairs, print the
@@ -105,7 +118,7 @@ grant already satisfies all requested terms without refreshing it), `new`, or
 `gw wait` asks for the identity's newest add record (tracked separately from
 the bounded add-history FIFO, so later history eviction never loses it). If
 that add sent pairs for approval and its linked pending unit is still pending
-(including a mixed add, whose auto-approved pairs are already live), `gw wait`
+(including a mixed add, whose instant pairs are already live), `gw wait`
 blocks on the pending unit until it is decided.
 Otherwise—if the newest add was auto-only or held-only (even when an older
 manual request is still pending), or its linked pending unit was already

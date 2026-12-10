@@ -34,16 +34,18 @@ import (
 // ends with a claim comment, read by TestSkillAddClaims:
 //
 //	gw add sign:commit                  # needs approval
-//	gw add hcloud:read=<project>        # staging: no approval; prod: needs approval
+//	gw add hcloud:read=<project>        # staging: standing; prod: needs approval
 //
 // A note may follow: "(exit N)", the status gw add exits with, as in
 // "# needs approval (exit 10)", or after "refused" the gateway's error code,
 // as in "# refused (invalid_pairs)"; a refusal without one is
 // permission_denied.
-// The claims are "no approval" (every pair is granted at once), "needs
-// approval" (the request waits for a human) and "refused" (the gateway
-// rejects the request). A line naming <project> has one claim for every
-// configured Hetzner project, or a single claim that holds for all of them.
+// The claims are "standing" (every pair is standing access, so the gw add is
+// not needed at all), "no approval" (nothing waits and at least one pair is
+// granted at once), "needs approval" (the request waits for a human) and
+// "refused" (the gateway rejects the request). A line naming <project> has
+// one claim for every configured Hetzner project, or a single claim that
+// holds for all of them.
 //
 // The test runs each line as gw does: gw add's own argument parser, then the
 // request it sends, answered by a gateway running examples/gateway.yaml.
@@ -51,6 +53,7 @@ import (
 type skillClaim string
 
 const (
+	claimStanding      skillClaim = "standing"
 	claimNoApproval    skillClaim = "no approval"
 	claimNeedsApproval skillClaim = "needs approval"
 	claimRefused       skillClaim = "refused"
@@ -220,7 +223,7 @@ func parseSkillClaims(comment string) (map[string]skillClaim, skillClaimNote, bo
 			key, claim = "", part
 		}
 		switch c := skillClaim(claim); c {
-		case claimNoApproval, claimNeedsApproval, claimRefused:
+		case claimStanding, claimNoApproval, claimNeedsApproval, claimRefused:
 			if _, dup := out[key]; dup {
 				return nil, skillClaimNote{}, false
 			}
@@ -315,6 +318,11 @@ func (g *skillGateway) add(t *testing.T, cmd addCommand) skillOutcome {
 		exit := exitCodeForRequestState(sub.Status)
 		switch sub.Status {
 		case gwclient.RequestStateApproved:
+			if !slices.ContainsFunc(sub.Pairs, func(p gwclient.RequestPairResult) bool {
+				return p.Disposition != gwclient.DispositionStanding
+			}) {
+				return skillOutcome{claim: claimStanding, exit: exit}
+			}
 			return skillOutcome{claim: claimNoApproval, exit: exit}
 		case gwclient.RequestStatePending:
 			return skillOutcome{claim: claimNeedsApproval, exit: exit}
@@ -373,7 +381,7 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 		}
 		claims, note, ok := parseSkillClaims(add.comment)
 		if !ok {
-			errorf("%s: %q has no claim comment (# no approval, # needs approval, # refused, or <project>: <claim>; ..., optionally followed by (exit N), or by (<error code>) after refused)", add.where, add.command)
+			errorf("%s: %q has no claim comment (# standing, # no approval, # needs approval, # refused, or <project>: <claim>; ..., optionally followed by (exit N), or by (<error code>) after refused)", add.where, add.command)
 			continue
 		}
 		values := []string{""}
@@ -475,9 +483,11 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 		{"pr write claimed free", "```sh\ngw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \\\n  github:pull-requests:write=OWNER/REPO   # no approval\n```\n", mismatch},
 		{"no claim", "```sh\ngw add github:read=OWNER/REPO\n```\n", noClaim},
 		{"unknown claim", "```sh\ngw add github:read=OWNER/REPO # approval-free\n```\n", noClaim},
-		{"missing project", "```sh\ngw add hcloud:read=<project> # staging: no approval\n```\n", noProject},
+		{"missing project", "```sh\ngw add hcloud:read=<project> # staging: standing\n```\n", noProject},
 		{"refused pair", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*' # needs approval\n```\n", mismatch},
 		{"approval-free claimed pending", "```sh\ngw add github:read=OWNER/REPO # needs approval\n```\n", mismatch},
+		{"standing claimed granted", "```sh\ngw add github:read=OWNER/REPO # no approval\n```\n", mismatch},
+		{"grant with terms claimed standing", "```sh\ngw add github:read=OWNER/REPO --lifetime 30m # standing\n```\n", mismatch},
 		{"staging write claimed", "```sh\ngw add hcloud:write=<project> # needs approval\n```\n", mismatch},
 		// Review of 8d78ec8: lines that do more than run gw add went unchecked.
 		{"chained", "```sh\ncd REPO && gw add github:pull-requests:write=OWNER/REPO   # no approval\n```\n", notPlain},
@@ -503,7 +513,7 @@ func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
 		// Review of 75dc387: a continuation past the block hid the gw add.
 		{"continuation past the block", "```sh\ngw add github:pull-requests:write=OWNER/REPO \\\n```\n", unsupported},
 		// Review of 75dc387: notes were free text and refusals unspecific.
-		{"wrong exit note", "```sh\ngw add github:read=OWNER/REPO   # no approval (exit 10)\n```\n", wrongExit},
+		{"wrong exit note", "```sh\ngw add github:read=OWNER/REPO   # standing (exit 10)\n```\n", wrongExit},
 		{"free-text note", "```sh\ngw add github:read=OWNER/REPO   # no approval (usually)\n```\n", noClaim},
 		{"unknown code note", "```sh\ngw add 'github:contents:write=OWNER/REPO@tag:v*'   # refused (not_a_code)\n```\n", noClaim},
 		{"code note on a grant", "```sh\ngw add github:read=OWNER/REPO   # no approval (invalid_pairs)\n```\n", noClaim},

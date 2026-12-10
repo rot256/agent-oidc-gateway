@@ -5,16 +5,19 @@ description: "Get GitHub, git push and commit signing, SSH to a box, AWS, Cloudf
 
 # Using `gw`
 
-You hold no credentials. The gateway holds them and gives you grants. The loop:
+You hold no credentials. The gateway holds them. Some access is standing: the
+gateway's policy allows it whenever you use it, with no request and no grant.
+Under the usual policy that is reading repositories and pushing your own
+`agent/<name>/*` branches. Everything else needs a grant. The loop:
 
-1. Work out every permission the task needs and add them in one `gw add`.
+1. Work out every permission the task needs beyond standing access and add
+   them in one `gw add`.
 2. If it prints an `approval_url`, give that link to the human once and run `gw wait`.
 3. Do the work with `gw git`, `gw gh`, `gw ssh`, `gw aws`, `gw cf`, `gw hcloud` or `gw run`.
 4. Release what you hold with `gw rm --all`.
 
 ```sh
-gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<name>/*' \
-  github:pull-requests:write=OWNER/REPO sign:commit   # needs approval (exit 10)
+gw add github:pull-requests:write=OWNER/REPO sign:commit   # needs approval (exit 10)
 gw wait
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/fix-typo
@@ -35,16 +38,18 @@ prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
 
 Each `gw add` in these pages ends with what the usual policy does with it:
-`# no approval`, `# needs approval` or `# refused`, sometimes with the exit
-status, as in `(exit 10)`, or the refusal code when it is not
-`permission_denied`, as in `(invalid_pairs)`. Your gateway's policy may differ;
-`gw caps` lists its `approval_free` rules.
+`# standing` (no `gw add` needed), `# no approval` (granted at once),
+`# needs approval` or `# refused`, sometimes with the exit status, as in
+`(exit 10)`, or the refusal code when it is not `permission_denied`, as in
+`(invalid_pairs)`. Your gateway's policy may differ; `gw caps` lists its
+`standing` and `instant` rules.
 
 Rules of thumb:
 
-- Pairs matching an `approval_free` rule (`gw caps`) are granted at once. Under
-  the usual policy that is `github:read`, writes to your own `agent/<name>/*`
-  branches and `hcloud:read` on the `staging` project.
+- Standing access needs no `gw add`: just use it. `gw add` of a standing pair
+  prints `standing` and creates nothing; `gw rm` does not remove it.
+- Pairs matching an `instant` rule (`gw caps`) are granted at once, as are
+  standing pairs added with `--lifetime` or `--refresh`.
 - Other pairs wait for a human when a config rule lets someone approve them,
   and are refused otherwise. The usual policy refuses, for example, branch
   deletes, tags, raw secrets, Hetzner Storage Boxes and DNS, and `hcloud:write`
