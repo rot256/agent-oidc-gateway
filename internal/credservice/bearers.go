@@ -232,6 +232,25 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
 	}
+	// Check that the audience can be served before standing access records
+	// anything for it.
+	var origin string
+	switch {
+	case aud.project != "":
+		if _, ok := c.cfg.Hetzner.Projects[aud.project]; !ok {
+			return nil, 0, false, ErrAccessDenied
+		}
+	case aud.pair.Target.Kind == grants.TargetCloudflare:
+		if c.cf == nil {
+			return nil, 0, false, ErrAccessDenied
+		}
+		origin = c.cf.Origin()
+	default:
+		origin = aud.pair.Target.Destination
+		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, origin); !ok {
+			return nil, 0, false, ErrAccessDenied
+		}
+	}
 	var g *grantState
 	if s != nil {
 		g = c.findBearerGrantLocked(s, aud, grantID, now)
@@ -242,25 +261,8 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 			return nil, 0, false, err
 		}
 	}
-	if g == nil {
+	if g == nil || (aud.pair.Target.Kind == grants.TargetCloudflare && g.cloudflareResource == "") {
 		return nil, 0, false, ErrAccessDenied
-	}
-	var origin string
-	switch {
-	case aud.project != "":
-		if _, ok := c.cfg.Hetzner.Projects[aud.project]; !ok {
-			return nil, 0, false, ErrAccessDenied
-		}
-	case aud.pair.Target.Kind == grants.TargetCloudflare:
-		if c.cf == nil || g.cloudflareResource == "" {
-			return nil, 0, false, ErrAccessDenied
-		}
-		origin = c.cf.Origin()
-	default:
-		origin = aud.pair.Target.Destination
-		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, origin); !ok {
-			return nil, 0, false, ErrAccessDenied
-		}
 	}
 
 	var first time.Time

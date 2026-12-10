@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 func standingTestConfig(t *testing.T, rules ...string) *Config {
@@ -86,6 +87,10 @@ func TestStandingAccessRules(t *testing.T) {
 	if len(standing) != 4 || len(instant) != 4 {
 		t.Fatalf("standing %+v, instant %+v", standing, instant)
 	}
+	if got := c.StandingHetzner("staging"); len(got) != 0 {
+		t.Fatalf("standing access on an unconfigured Hetzner project = %+v", got)
+	}
+	c.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{"staging": {}}
 	if got := c.StandingHetzner("staging"); len(got) != 1 || got[0].Pair != mustPair(t, "hcloud:write", "staging[env=dev]") {
 		t.Fatalf("Hetzner standing access = %+v", got)
 	}

@@ -890,9 +890,13 @@ func (c *Config) StandingStillAllowed(st Standing, terms ApprovalPair) bool {
 	return false
 }
 
-// StandingHetzner returns the standing access on one Hetzner project: the
-// pair of each approval-free Hetzner rule that names one on the project.
+// StandingHetzner returns the standing access on one configured Hetzner
+// project: the pair of each approval-free Hetzner rule that names one on the
+// project. A project that is not configured has none.
 func (c *Config) StandingHetzner(project string) []Standing {
+	if _, ok := c.Hetzner.Projects[project]; !ok {
+		return nil
+	}
 	var out []Standing
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
