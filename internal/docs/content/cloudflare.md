@@ -25,8 +25,10 @@ except `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_BASE_URL` (the gateway URL
 for the Cloudflare API base), for every cf command. It removes
 `CLOUDFLARE_API_HEADERS`, whose extra headers could replace the bearer's
 `Authorization` header. The process environment takes precedence over a
-project `.env` file. Commands that do not call the API (help, `--version`,
-`--dry-run`, `cf dev`, `cf build`, ...) never contact the gateway.
+project `.env` file. Before starting `cf`, every `gw cf` invocation asks the
+gateway for its capabilities and, with a selectable grant, for that grant's
+bearer; `cf` itself contacts the gateway only for commands that call the API
+(not for help, `--version`, `--dry-run`, `cf dev`, `cf build`, ...).
 
 When exactly one Cloudflare grant is live, `CLOUDFLARE_API_TOKEN` is that
 grant's gateway bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
@@ -45,10 +47,11 @@ one with GW_CLOUDFLARE_GRANT=<scope>@<zone>.
 ```
 
 Without a gateway route for `cf` (not enrolled, `GW_CA_FILE` unset, or a
-gateway without Cloudflare access), `gw cf` prints why on stderr and still
-runs `cf`, with the placeholder token and an API base under the reserved
-`.invalid` domain, so API calls fail without reaching Cloudflare. It fails
-before starting `cf` when the gateway cannot be reached (exit 1) or
+gateway without Cloudflare access), or when the gateway cannot be used (it
+cannot be reached, is locked, or the live bearer limit is reached), `gw cf`
+prints why on stderr and still runs `cf`, with the placeholder token and an
+API base under the reserved `.invalid` domain, so API calls fail without
+reaching Cloudflare. It fails before starting `cf` only when
 `GW_CLOUDFLARE_GRANT` is malformed (exit 2).
 
 Account commands need the account ID. `cf` looks it up through the API; if the

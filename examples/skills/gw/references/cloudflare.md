@@ -60,8 +60,9 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   `[10000] No Cloudflare grant for this request. Run "gw caps" ...`. Run
   `gw caps`, then `gw add cloudflare:<scope>=<zone>` (or `=account`), or set
   `GW_CLOUDFLARE_GRANT`.
-- Not enrolled, `GW_CA_FILE` unset or no Cloudflare on the gateway: `gw cf`
-  says so on stderr and still runs `cf`; its API calls fail.
+- Not enrolled, `GW_CA_FILE` unset, no Cloudflare on the gateway, or the
+  gateway unreachable, locked or at its live bearer limit: `gw cf` says so on
+  stderr and still runs `cf`; its API calls fail.
   `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
 - Account commands need the account ID; if `cf` cannot look it up, set
   `CLOUDFLARE_ACCOUNT_ID`. Without a grant, that lookup prints only
