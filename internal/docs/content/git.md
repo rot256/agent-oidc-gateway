@@ -12,7 +12,7 @@ automatically. Then use `gw git <args>` for GitHub remotes and gateway commit
 signing:
 
 ```sh
-gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
+gw request github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b agent/<your-name>/change
 gw git -C REPO commit -S -m "fix: handle empty response"

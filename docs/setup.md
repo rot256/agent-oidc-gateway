@@ -180,7 +180,7 @@ already ends with `/`:
 
 ```sh
 PREFIX=$(gw caps | awk '/^branch_prefix: / { print $2; exit }')
-gw request github:read=OWNER/REPO github:write=OWNER/REPO sign:commit --wait
+gw request github:contents:read=OWNER/REPO "github:contents:write=OWNER/REPO@${PREFIX}*" sign:commit --wait
 gw git clone https://github.com/OWNER/REPO.git
 gw git -C REPO checkout -b "${PREFIX}change"
 gw git -C REPO commit --allow-empty -S -m "fix: handle empty response"
@@ -205,10 +205,11 @@ wrapped `gw git` inherits its routing environment). With the `ssh` symlink on
 `PATH`, any `git` that talks SSH to the gateway host, `/usr/bin/git` included,
 goes through `gw ssh`.
 
-**Pushing.** A repo-wide `github:write=OWNER/REPO` grant covers only branches
-under your `branch_prefix` (`agent/<name>/`). Non-agent branches require an
-exact `github:write=OWNER/REPO@BRANCH` grant; exact grants cannot authorize
-another agent's branch prefix.
+**Pushing.** A push needs a `github:contents:write` grant covering each ref:
+`github:contents:write=OWNER/REPO@agent/<name>/*` covers branches under your
+`branch_prefix`, `@BRANCH` or `@PATTERN*` covers other branches, a bare
+`OWNER/REPO` covers every branch, and `@tag:PATTERN` covers tags. Deleting a
+ref needs the `delete` option and moving an existing tag needs `update`.
 
 **Registering the key on GitHub.** `gw caps` prints `signing_public_key` and a
 ready-made `git_signing_config` line. Add `signing_public_key` to GitHub as an
