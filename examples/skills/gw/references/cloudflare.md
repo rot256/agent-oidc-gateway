@@ -62,7 +62,10 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   `CLOUDFLARE_ACCOUNT_ID`.
 - These reach other hosts and do not go through the gateway: `cf docs search`,
   `cf auth login`, `cf containers push`, `cf access`. Do not log in with
-  `cf auth login`; use a grant.
+  `cf auth login`; use a grant. `cf` also contacts sparrow.cloudflare.com
+  (telemetry; `gw cf` sets `CF_SEND_TELEMETRY=false` unless you set it),
+  registry.npmjs.org (update check, only in a terminal) and
+  update.argotunnel.com (cloudflared download). None of these gets the bearer.
 - A call outside the grant's zone or scope is refused by Cloudflare (403);
   `gw add` the scope and target you need.
 - `GW_CA_FILE` must be set (gateway CA PEM path, or `system`).

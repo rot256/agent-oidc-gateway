@@ -24,6 +24,11 @@ const (
 	envNodeExtraCAs = "NODE_EXTRA_CA_CERTS"
 )
 
+// envCFTelemetry turns cf's usage telemetry (sent to sparrow.cloudflare.com,
+// not through the gateway) on or off. gw cf turns it off unless the agent
+// chose a setting.
+const envCFTelemetry = "CF_SEND_TELEMETRY"
+
 // envCFAPIHeaders holds extra headers cf adds to every API request; an
 // authorization key in it would replace the bearer, so gw cf drops it.
 const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
@@ -186,18 +191,23 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 }
 
 // Environ replaces cf's API token and base URL (and, with a gateway CA file,
-// Node's extra CA file), drops cf's extra API headers, and keeps every other
-// setting of the parent.
+// Node's extra CA file), drops cf's extra API headers, turns cf's telemetry
+// off unless the parent sets it, and keeps every other setting of the parent.
 func (w CloudflareWiring) Environ(parent []string) []string {
-	child := make([]string, 0, len(parent)+3)
+	child := make([]string, 0, len(parent)+4)
+	telemetry := false
 	for _, pair := range StripBootstrapEnv(parent) {
 		name, _, _ := strings.Cut(pair, "=")
+		telemetry = telemetry || name == envCFTelemetry
 		if name == envCFAPIToken || name == envCFAPIBaseURL || name == envCFAPIHeaders || (name == envNodeExtraCAs && w.caFile != "") {
 			continue
 		}
 		child = append(child, pair)
 	}
 	child = append(child, envCFAPIToken+"="+w.token.Reveal(), envCFAPIBaseURL+"="+w.baseURL)
+	if !telemetry {
+		child = append(child, envCFTelemetry+"=false")
+	}
 	if w.caFile != "" {
 		child = append(child, envNodeExtraCAs+"="+w.caFile)
 	}

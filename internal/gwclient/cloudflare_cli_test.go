@@ -67,7 +67,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	want := []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct",
 		"CLOUDFLARE_API_TOKEN=bearer", "CLOUDFLARE_API_BASE_URL=https://gw.example/fwd/https/api.cloudflare.com/client/v4",
-		"NODE_EXTRA_CA_CERTS=/gw/ca.pem",
+		"CF_SEND_TELEMETRY=false", "NODE_EXTRA_CA_CERTS=/gw/ca.pem",
 	}
 	if got := w.Environ(parent); !slices.Equal(got, want) {
 		t.Fatalf("Environ = %q, want %q", got, want)
@@ -76,6 +76,16 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 	w.caFile = ""
 	want = []string{
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct", "NODE_EXTRA_CA_CERTS=/ambient.pem",
+		"CLOUDFLARE_API_TOKEN=bearer", "CLOUDFLARE_API_BASE_URL=https://gw.example/fwd/https/api.cloudflare.com/client/v4",
+		"CF_SEND_TELEMETRY=false",
+	}
+	if got := w.Environ(parent); !slices.Equal(got, want) {
+		t.Fatalf("Environ = %q, want %q", got, want)
+	}
+	// The agent's own telemetry setting stays.
+	parent = []string{"PATH=/bin", "CF_SEND_TELEMETRY=true"}
+	want = []string{
+		"PATH=/bin", "CF_SEND_TELEMETRY=true",
 		"CLOUDFLARE_API_TOKEN=bearer", "CLOUDFLARE_API_BASE_URL=https://gw.example/fwd/https/api.cloudflare.com/client/v4",
 	}
 	if got := w.Environ(parent); !slices.Equal(got, want) {

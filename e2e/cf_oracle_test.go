@@ -161,6 +161,9 @@ func TestCFOracle(t *testing.T) {
 		if got, want := vars["CLOUDFLARE_API_BASE_URL"], f.gateway.agentOrigin+"/fwd/https/"+strings.TrimPrefix(f.cf.BaseURL(), "https://"); got != want {
 			t.Fatalf("API base URL = %q, want %q", got, want)
 		}
+		if got := vars["CF_SEND_TELEMETRY"]; got != "false" {
+			t.Fatalf("CF_SEND_TELEMETRY = %q, want false", got)
+		}
 		if ca := vars["NODE_EXTRA_CA_CERTS"]; !filepath.IsAbs(ca) {
 			t.Fatalf("NODE_EXTRA_CA_CERTS = %q", ca)
 		}

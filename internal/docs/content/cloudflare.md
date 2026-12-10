@@ -46,6 +46,13 @@ gateway: `cf docs search` (public documentation search), `cf auth login`
 registry) and `cf access` to applications behind Cloudflare Access. `cf dev`
 runs locally. Everything else in `cf` uses the API base URL.
 
+`cf` itself also contacts sparrow.cloudflare.com (usage telemetry),
+registry.npmjs.org (its update check, which runs only when stderr is a
+terminal and not under CI) and update.argotunnel.com (the cloudflared download
+for `cf tunnels` and `cf access`). None of these requests carries the bearer.
+`gw cf` sets `CF_SEND_TELEMETRY=false` for API commands unless you set
+`CF_SEND_TELEMETRY` yourself; cf has no setting for the update check.
+
 A bearer expires after the gateway's `derived_ttl` idle timeout without reuse,
 or sooner if the grant, enrollment or client certificate ends. Each `gw cf`
 run reuses the live bearer and extends that timeout, or mints a new one.
