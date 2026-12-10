@@ -93,19 +93,22 @@ func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) 
 }
 
 // rawBudget returns the redemption budget a request for the raw secret in
-// terms needs under cfg, preferring a path that approves it at once: zero
-// when a path takes a request without a budget, otherwise the smallest
-// max_redemptions of a matching access entry that a path admits. ok is
-// false when policy refuses every budget.
+// terms needs under cfg, preferring the path that approves it at once:
+// zero when a path takes a request without a budget, otherwise the
+// max_redemptions of the access entry on that path that would grant it
+// (the largest when several would). ok is false when policy refuses every
+// budget.
 func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bool) {
-	candidates := append([]int{0}, cfg.RawRedemptionCaps(terms)...)
-	for _, admits := range []func(config.ApprovalPair) bool{
-		cfg.IsAutoApproved,
-		func(t config.ApprovalPair) bool { return cfg.HasApprover([]config.ApprovalPair{t}) },
+	for _, path := range []struct {
+		approvalFree bool
+		admits       func(config.ApprovalPair) bool
+	}{
+		{true, cfg.IsAutoApproved},
+		{false, func(t config.ApprovalPair) bool { return cfg.HasApprover([]config.ApprovalPair{t}) }},
 	} {
-		for _, n := range candidates {
+		for _, n := range append([]int{0}, cfg.RawRedemptionCaps(terms, path.approvalFree)...) {
 			terms.MaxRedemptions = n
-			if admits(terms) {
+			if path.admits(terms) {
 				return n, true
 			}
 		}

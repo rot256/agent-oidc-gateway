@@ -47,6 +47,25 @@ func TestRawNeedCarriesBudgetAndRefusal(t *testing.T) {
 	requireNeed(t, redeem("vault"), `{"permission":"token:raw","target":"vault","refused":true}`)
 }
 
+// A raw secret both an approval-free entry (cap 8) and an entry with
+// approvers (cap 3) cover is named with the approval-free entry's cap, the
+// one that grants it at once; before, gw was told the smaller cap 3, which
+// the approval-free entry also admits, so the agent got fewer redemptions
+// than policy gives it without asking.
+func TestRawNeedUsesCapOfGrantingEntry(t *testing.T) {
+	cfg := rawConfig()
+	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
+	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}, MaxRedemptions: new(int32(3))}
+	m := newConcManager(t, cfg)
+	p, _ := enrollTestPeer(t, m)
+	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
+		`{"items":[{"secret":"deploy","max_value_bytes":32}],"available_value_bytes":32}`)
+	if r.Code != http.StatusForbidden {
+		t.Fatalf("redeem deploy = %d %s, want 403", r.Code, r.Body)
+	}
+	requireNeed(t, r.Body.String(), `{"permission":"token:raw","target":"deploy","max_redemptions":8}`)
+}
+
 // A raw request without a budget, which only budgeted rules could approve,
 // names the same secret with the configured cap as the allowed alternative
 // instead of claiming no allowed pair serves the purpose.
