@@ -424,7 +424,7 @@ func TestRawReloadDoesNotExchangeAutomaticPathForHumanPath(t *testing.T) {
 
 func TestRawExplicitNullCannotInstallOrSpendGrant(t *testing.T) {
 	cfg := rawConfig()
-	cfg.Secrets["null-safe"] = secretpolicy.SecretConfig{Value: "null-safe-secret", Raw: true}
+	cfg.Secrets["null-safe"] = secretpolicy.SecretConfig{Value: secret.New("null-safe-secret"), Raw: true}
 	cfg.CredentialGroups["raw-auto"] = append(cfg.CredentialGroups["raw-auto"], "token:raw null-safe")
 	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
 	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}

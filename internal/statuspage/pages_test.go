@@ -2017,7 +2017,7 @@ func TestReviewGitHubPermissionWarningsAndOptions(t *testing.T) {
 func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
-		"deploy": {Value: "secret-val", Raw: true},
+		"deploy": {Value: secret.New("secret-val"), Raw: true},
 	}
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
 	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(3))}

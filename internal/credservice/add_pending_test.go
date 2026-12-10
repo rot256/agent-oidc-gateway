@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -376,7 +377,7 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 	newCfg := func(autoWrite bool) *config.Config {
 		cfg := concConfig(t)
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+			"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
 		}
 		if autoWrite {
 			cfg.CredentialGroups["hetzner-write-auto"] = []string{"hcloud:write staging[env=dev]"}
@@ -533,7 +534,7 @@ func TestPendingManualWriteDoesNotWidenAutoDangerousScope(t *testing.T) {
 	newCfg := func() *config.Config {
 		cfg := concConfig(t)
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+			"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
 		}
 		cfg.CredentialGroups["hetzner-auto"] = []string{
 			"hcloud:write staging[env=dev]",
@@ -619,7 +620,7 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 	newCfg := func(autoIncoming bool) *config.Config {
 		cfg := concConfig(t)
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+			"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
 		}
 		cfg.CredentialGroups["hetzner-dev-write"] = []string{"hcloud:write staging[env=dev]"}
 		cfg.Access["hetzner-dev-write"] = &config.AccessEntry{None: true}
@@ -721,7 +722,7 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 
 func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
+	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: secret.New("secret-val"), Raw: true}
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
 	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(2))}
 	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
@@ -887,7 +888,7 @@ func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 
 	t.Run("spending raw redemption invalidates pending extension digest and updates status", func(t *testing.T) {
 		cfg3 := concConfig(t)
-		cfg3.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
+		cfg3.Secrets["deploy"] = secretpolicy.SecretConfig{Value: secret.New("secret-val"), Raw: true}
 		cfg3.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
 		cfg3.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(3))}
 		cfg3.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
@@ -1300,7 +1301,7 @@ func TestRequestStatusMatchesApprovalPageDerivedTerms(t *testing.T) {
 		},
 	}
 	cfg.Secrets["api-key"] = secretpolicy.SecretConfig{
-		Value:        "secret-value",
+		Value:        secret.New("secret-value"),
 		Raw:          true,
 		Destinations: []string{"https://api.example.com"},
 		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
@@ -1368,7 +1369,7 @@ func TestRequestStatusMatchesApprovalPageDerivedTerms(t *testing.T) {
 
 func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 	cfg := concConfig(t)
-	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
+	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: secret.New("secret-val"), Raw: true}
 	cfg.CredentialGroups["raw-auto"] = []string{"token:raw deploy"}
 	cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(5))}
 	m := newConcManager(t, cfg)
@@ -1416,8 +1417,8 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-		"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
-		"other":   {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+		"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
+		"other":   {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
 	}
 	cfg.CredentialGroups["hetzner-auto"] = []string{
 		"hcloud:read staging*",
@@ -1742,7 +1743,7 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := concConfig(t)
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+			"staging": {Token: secret.New("test-key"), ScopeLabelKeys: []string{"env"}},
 		}
 		cfg.CredentialGroups["hetzner-auto"] = []string{"hcloud:write staging*"}
 		cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
@@ -1788,7 +1789,7 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := concConfig(t)
-		cfg.Secrets["auto-raw"] = secretpolicy.SecretConfig{Value: "val", Raw: true}
+		cfg.Secrets["auto-raw"] = secretpolicy.SecretConfig{Value: secret.New("val"), Raw: true}
 		cfg.CredentialGroups["raw-auto"] = []string{"token:raw auto-raw"}
 		cfg.Access["raw-auto"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(5))}
 		m := newConcManager(t, cfg)
