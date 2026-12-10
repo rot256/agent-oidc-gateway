@@ -30,8 +30,8 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	remOne := 1
-	gatewayRepo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "agent-oidc-gateway"}
-	infraRepo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "infra-deploy"}
+	gatewayRepo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "agent-oidc-gateway"}
+	infraRepo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra-deploy"}
 
 	workerBranches := []string{
 		"agent/worker-auth-01/fix-oidc-callback",
@@ -51,15 +51,15 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 		}
 	}
 	workerGrants := []credservice.GrantView{
-		mkWorkerGrant("gr-a1-read", grants.Pair{Permission: "github:read", Target: gatewayRepo}, "rot256/agent-oidc-gateway", 101),
-		mkWorkerGrant("gr-a1-pr", grants.Pair{Permission: "github:pr", Target: gatewayRepo}, "rot256/agent-oidc-gateway", 101),
+		mkWorkerGrant("gr-a1-read", grants.Pair{Permission: "github:read", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
+		mkWorkerGrant("gr-a1-pr", grants.Pair{Permission: "github:pr", Target: gatewayRepo}, "acme/agent-oidc-gateway", 101),
 	}
 	for i, br := range workerBranches {
 		p := grants.Pair{
 			Permission: "github:write",
-			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "agent-oidc-gateway", Branch: br},
+			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: br},
 		}
-		workerGrants = append(workerGrants, mkWorkerGrant("gr-a1-br-"+string(rune('1'+i)), p, "rot256/agent-oidc-gateway", 101))
+		workerGrants = append(workerGrants, mkWorkerGrant("gr-a1-br-"+string(rune('1'+i)), p, "acme/agent-oidc-gateway", 101))
 	}
 	workerGrants = append(workerGrants, mkWorkerGrant("gr-a1-sign", grants.Pair{Permission: "sign:commit"}, "", 0))
 
@@ -73,7 +73,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r1-read", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base,
 			Lifetime: "never", OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:read", Target: gatewayRepo}, RepoFullName: "rot256/agent-oidc-gateway", RepoID: 101,
+				Pair: grants.Pair{Permission: "github:read", Target: gatewayRepo}, RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				Lifetime: "never",
 			}},
 		},
@@ -81,8 +81,8 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r1-main-w", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "agent-oidc-gateway", Branch: "main"}},
-				RepoFullName: "rot256/agent-oidc-gateway", RepoID: 101,
+				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: "main"}},
+				RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 			}},
 		},
@@ -90,8 +90,8 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r1-main-m", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "agent-oidc-gateway", Branch: "main"}},
-				RepoFullName: "rot256/agent-oidc-gateway", RepoID: 101,
+				Pair:         grants.Pair{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "agent-oidc-gateway", Branch: "main"}},
+				RepoFullName: "acme/agent-oidc-gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute,
 			}},
 		},
@@ -99,7 +99,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-read", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:read", Target: infraRepo}, RepoFullName: "rot256/infra-deploy", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:read", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},
@@ -107,7 +107,7 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-pr", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:pr", Target: infraRepo}, RepoFullName: "rot256/infra-deploy", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:pr", Target: infraRepo}, RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},
@@ -115,8 +115,8 @@ func TestGenerateAgentsPreviews(t *testing.T) {
 			ID: "gr-a2-r2-br", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "infra-deploy", Branch: "agent/release-bot-02/bump-v0.3"}},
-				RepoFullName: "rot256/infra-deploy", RepoID: 202,
+				Pair:         grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "infra-deploy", Branch: "agent/release-bot-02/bump-v0.3"}},
+				RepoFullName: "acme/infra-deploy", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},

@@ -1141,7 +1141,7 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 
 func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	identity := testReviewIdentity()
-	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "gateway"}
 	branches := []string{
 		"agent/workspace-00000042/one",
 		"agent/workspace-00000042/two",
@@ -1156,15 +1156,15 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		{Permission: "sign:commit"},
 	}
 	pairViews := []credservice.ApprovePairView{
-		{Pair: pairs[0], RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
-		{Pair: pairs[1], RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
+		{Pair: pairs[0], RepoFullName: "acme/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
+		{Pair: pairs[1], RepoFullName: "acme/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true},
 		{Pair: pairs[2], AccessDuration: 12 * time.Hour, Refresh: true},
 	}
 	for _, br := range branches {
-		p := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: br}}
+		p := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "gateway", Branch: br}}
 		pairs = append(pairs, p)
 		pairViews = append(pairViews, credservice.ApprovePairView{
-			Pair: p, RepoFullName: "rot256/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true,
+			Pair: p, RepoFullName: "acme/gateway", RepoID: 42, AccessDuration: 12 * time.Hour, Refresh: true,
 		})
 	}
 
@@ -1178,7 +1178,7 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	body := page.Body.String()
 	want := []string{
 		`data-icon="github"`,
-		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
+		`<strong>GitHub</strong> <code><bdi>acme/gateway</bdi></code>`,
 		`<ul class="repo-rights compact">`,
 		`<span class="right-badge right-read">Contents Read</span>`, `<span class="right-badge right-pr">Pull Requests Read</span>`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
@@ -1196,14 +1196,14 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		"Reason", "should not appear", "Active grants", "Agent-chosen prefix",
 		"Key type", "Key Type", identity.Fingerprint, "Approve 9 permissions", "Requested permissions (9)",
 	})
-	if n := strings.Count(body, "rot256/gateway"); n != 1 {
+	if n := strings.Count(body, "acme/gateway"); n != 1 {
 		t.Errorf("repository name rendered %d times, want 1\n%s", n, body)
 	}
 	if n := strings.Count(body, "12h Idle"); n != 1 {
 		t.Errorf("shared lifetime rendered %d times, want 1\n%s", n, body)
 	}
 	// GitHub repository groups appear before non-GitHub rows.
-	if strings.Index(body, "rot256/gateway") > strings.Index(body, "Sign Commits") {
+	if strings.Index(body, "acme/gateway") > strings.Index(body, "Sign Commits") {
 		t.Errorf("expected repository group before non-GitHub permissions\n%s", body)
 	}
 }
@@ -1211,14 +1211,14 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 func TestReviewWriteAndBranchScopedPermissionsLayout(t *testing.T) {
 	identity := testReviewIdentity()
 	pairs := []grants.Pair{
-		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}},
-		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "release/*", AllowDelete: true}},
-		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "rot256", Repo: "app", Tag: "v*", AllowUpdate: true}},
+		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "main"}},
+		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "release/*", AllowDelete: true}},
+		{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "acme", Repo: "app", Tag: "v*", AllowUpdate: true}},
 	}
 	pairViews := []credservice.ApprovePairView{
-		{Pair: pairs[0], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
-		{Pair: pairs[1], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
-		{Pair: pairs[2], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
+		{Pair: pairs[0], RepoFullName: "acme/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
+		{Pair: pairs[1], RepoFullName: "acme/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
+		{Pair: pairs[2], RepoFullName: "acme/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true},
 	}
 	svc := &reviewRenderService{view: credservice.ApprovePageView{
 		RequestID: "deadbeef", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
@@ -1470,8 +1470,8 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	remOne := 1
-	repo1 := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
-	repo2 := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "infra"}
+	repo1 := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "gateway"}
+	repo2 := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra"}
 	branches := []string{
 		"agent/worker-01/one",
 		"agent/worker-01/two",
@@ -1492,12 +1492,12 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		}
 	}
 	a1Grants = append(a1Grants,
-		mk1("gr-read", grants.Pair{Permission: "github:contents:read", Target: repo1}, "rot256/gateway", 101),
-		mk1("gr-pr", grants.Pair{Permission: "github:pull-requests:read", Target: repo1}, "rot256/gateway", 101),
+		mk1("gr-read", grants.Pair{Permission: "github:contents:read", Target: repo1}, "acme/gateway", 101),
+		mk1("gr-pr", grants.Pair{Permission: "github:pull-requests:read", Target: repo1}, "acme/gateway", 101),
 	)
 	for i, br := range branches {
-		p := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: br}}
-		a1Grants = append(a1Grants, mk1("gr-br-"+string(rune('1'+i)), p, "rot256/gateway", 101))
+		p := grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "gateway", Branch: br}}
+		a1Grants = append(a1Grants, mk1("gr-br-"+string(rune('1'+i)), p, "acme/gateway", 101))
 	}
 	a1Grants = append(a1Grants, mk1("gr-sign", grants.Pair{Permission: "sign:commit"}, "", 0))
 
@@ -1510,8 +1510,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			ID: "gr-a2-r1-main-w", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "gateway", Branch: "main"}},
-				RepoFullName: "rot256/gateway", RepoID: 101,
+				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "gateway", Branch: "main"}},
+				RepoFullName: "acme/gateway", RepoID: 101,
 				AccessDuration:     30 * time.Minute,
 				OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 			}},
@@ -1520,8 +1520,8 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			ID: "gr-a2-r1-main-tag", ApprovedBy: "approver-1", ApprovedAt: base,
 			ExpiresAt: base.Add(30 * time.Minute), AccessDuration: 30 * time.Minute, OwnedByActor: true,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "rot256", Repo: "gateway", Tag: "v*"}},
-				RepoFullName: "rot256/gateway", RepoID: 101,
+				Pair:         grants.Pair{Permission: "github:contents:write", Target: grants.Target{Kind: grants.TargetRepoTag, Owner: "acme", Repo: "gateway", Tag: "v*"}},
+				RepoFullName: "acme/gateway", RepoID: 101,
 				AccessDuration: 30 * time.Minute,
 			}},
 		},
@@ -1529,7 +1529,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 			ID: "gr-a2-r2-read", AutoApproved: true, ApprovedBy: "policy:none", ApprovedAt: base,
 			ExpiresAt: base.Add(time.Hour), AccessDuration: time.Hour,
 			ReviewPairs: []credservice.ApprovePairView{{
-				Pair: grants.Pair{Permission: "github:contents:read", Target: repo2}, RepoFullName: "rot256/infra", RepoID: 202,
+				Pair: grants.Pair{Permission: "github:contents:read", Target: repo2}, RepoFullName: "acme/infra", RepoID: 202,
 				AccessDuration: time.Hour,
 			}},
 		},
@@ -1590,7 +1590,7 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 		`<code class="branch-name"><bdi>tag:v*</bdi></code>`,
 		`class="badge-revoke"`,
 		`class="revoke-x"`,
-		`title="Revoke GitHub Contents Read rot256/gateway for worker-01"`,
+		`title="Revoke GitHub Contents Read acme/gateway for worker-01"`,
 		`title="Revoke Sign Commits for worker-01"`,
 		`<h3 class="repo-sublist-heading">Write</h3>`,
 		// Safety signals
@@ -1638,9 +1638,9 @@ func TestSessionsPageCollapsedGroupedAndRevokeForms(t *testing.T) {
 
 func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "app"}
-	branchMain := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}
-	branchDev := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "agent/a/dev"}
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}
+	branchMain := grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "main"}
+	branchDev := grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "agent/a/dev"}
 
 	// Agent A: shared approver (alice) AND shared expiry (12h Idle, 21:00) + default branch write on main.
 	agentA := credservice.SessionView{
@@ -1651,7 +1651,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-a-read", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
 				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "acme/app", RepoID: 7,
 					AccessDuration: 12 * time.Hour, Refresh: true,
 				}},
 			},
@@ -1659,7 +1659,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-a-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour),
 				AccessDuration: 12 * time.Hour, Refreshable: true, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{
-					{Pair: grants.Pair{Permission: "github:contents:write", Target: branchMain}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
+					{Pair: grants.Pair{Permission: "github:contents:write", Target: branchMain}, RepoFullName: "acme/app", RepoID: 7, AccessDuration: 12 * time.Hour, Refresh: true, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault},
 				},
 			},
 		},
@@ -1674,7 +1674,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-b-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:write", Target: branchDev}, RepoFullName: "rot256/app", RepoID: 7,
+					Pair: grants.Pair{Permission: "github:contents:write", Target: branchDev}, RepoFullName: "acme/app", RepoID: 7,
 					AccessDuration: time.Hour,
 				}},
 			},
@@ -1697,7 +1697,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 				ID: "gr-c-1", ApprovedBy: "bob", ApprovedAt: base, ExpiresAt: base.Add(2 * time.Hour),
 				AccessDuration: 2 * time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "acme/app", RepoID: 7,
 					AccessDuration: 2 * time.Hour,
 				}},
 			},
@@ -1791,7 +1791,7 @@ func TestSessionsHoistingDifferingRowsAndUniformTagCSS(t *testing.T) {
 
 func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	mainBranch := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}
+	mainBranch := grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "main"}
 	hetznerDanger := grants.Pair{Permission: "hcloud:dangerous", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}}
 	rawSecret := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}}
 	signPair := grants.Pair{Permission: "sign:commit"}
@@ -1814,7 +1814,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 					ID: "gr-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(30 * time.Minute),
 					AccessDuration: 30 * time.Minute, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{{
-						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
+						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "acme/app", RepoID: 7,
 						AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 					}},
 				},
@@ -1832,7 +1832,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 					ID: "gr-all-main", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(15 * time.Minute),
 					AccessDuration: 15 * time.Minute, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{{
-						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "rot256/app", RepoID: 7,
+						Pair: grants.Pair{Permission: "github:contents:write", Target: mainBranch}, RepoFullName: "acme/app", RepoID: 7,
 						AccessDuration: 15 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: credservice.DefaultBranchConfirmedDefault,
 					}},
 				},
@@ -1890,7 +1890,7 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 
 func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "app"}
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}
 
 	t.Run("multi-pair grant names all pairs on every chip", func(t *testing.T) {
 		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
@@ -1901,8 +1901,8 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 					ID: "gr-multi", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 					AccessDuration: time.Hour, OwnedByActor: true,
 					ReviewPairs: []credservice.ApprovePairView{
-						{Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
-						{Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:contents:read", Target: repo}, RepoFullName: "acme/app", RepoID: 7, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repo}, RepoFullName: "acme/app", RepoID: 7, AccessDuration: time.Hour},
 					},
 				}},
 			}},
@@ -1910,15 +1910,15 @@ func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/", nil)
 		body := page.Body.String()
-		wantLabel := `Revoke grant: GitHub Contents Read rot256/app, GitHub Pull Requests Read rot256/app for worker-01`
+		wantLabel := `Revoke grant: GitHub Contents Read acme/app, GitHub Pull Requests Read acme/app for worker-01`
 		expectPage(t, page, http.StatusOK, []string{
 			`<div class="right-badge right-read has-revoke"><span>Contents Read</span>`,
 			`<div class="right-badge right-pr has-revoke"><span>Pull Requests Read</span>`,
 			`aria-label="` + wantLabel + `"`,
 			`title="` + wantLabel + `"`,
 		}, []string{
-			`aria-label="Revoke GitHub Contents Read rot256/app for worker-01"`,
-			`aria-label="Revoke GitHub Pull Requests Read rot256/app for worker-01"`,
+			`aria-label="Revoke GitHub Contents Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Pull Requests Read acme/app for worker-01"`,
 		})
 		if got := strings.Count(body, `aria-label="`+wantLabel+`"`); got != 2 {
 			t.Fatalf("got %d chips with multi-pair revoke label, want 2\n%s", got, body)

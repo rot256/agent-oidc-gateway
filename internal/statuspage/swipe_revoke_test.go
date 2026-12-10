@@ -104,9 +104,9 @@ func (s *nonAdminReviewService) CanRevokeAll(string, []string) bool { return fal
 
 func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	repoCompact := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "compact-repo"}
-	repoDetailed := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "detailed-repo"}
-	branchTarget := grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "compact-repo", Branch: "agent/worker-01/fix"}
+	repoCompact := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "compact-repo"}
+	repoDetailed := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "detailed-repo"}
+	branchTarget := grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "compact-repo", Branch: "agent/worker-01/fix"}
 
 	// Agent 1: compact repo-right chips + repo-branch + top-level permission-row.
 	agent1 := credservice.SessionView{
@@ -117,21 +117,21 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 				ID: "gr-chip-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:read", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repoCompact}, RepoFullName: "acme/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-chip-other", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: false,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repoCompact}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:pull-requests:read", Target: repoCompact}, RepoFullName: "acme/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-branch-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:write", Target: branchTarget}, RepoFullName: "rot256/compact-repo", RepoID: 1, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:write", Target: branchTarget}, RepoFullName: "acme/compact-repo", RepoID: 1, AccessDuration: time.Hour,
 				}},
 			},
 			{
@@ -153,14 +153,14 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 				ID: "gr-det-own", ApprovedBy: "approver-1", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
 				AccessDuration: time.Hour, OwnedByActor: true,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:contents:read", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: time.Hour,
+					Pair: grants.Pair{Permission: "github:contents:read", Target: repoDetailed}, RepoFullName: "acme/detailed-repo", RepoID: 2, AccessDuration: time.Hour,
 				}},
 			},
 			{
 				ID: "gr-det-other", ApprovedBy: "other-approver", ApprovedAt: base, ExpiresAt: base.Add(30 * time.Minute),
 				AccessDuration: 30 * time.Minute, OwnedByActor: false,
 				ReviewPairs: []credservice.ApprovePairView{{
-					Pair: grants.Pair{Permission: "github:issues:write", Target: repoDetailed}, RepoFullName: "rot256/detailed-repo", RepoID: 2, AccessDuration: 30 * time.Minute,
+					Pair: grants.Pair{Permission: "github:issues:write", Target: repoDetailed}, RepoFullName: "acme/detailed-repo", RepoID: 2, AccessDuration: 30 * time.Minute,
 				}},
 			},
 			{
