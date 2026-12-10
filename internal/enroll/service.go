@@ -666,6 +666,16 @@ func (p Peer) AuthorityAvailable() bool {
 	return pub != nil && pub.live && !pub.closed && !p.store.IsFenced()
 }
 
+// AuthorityClosed reports whether the peer's enrollment authority was
+// withdrawn for terminal shutdown, without taking the service lock.
+func (p Peer) AuthorityClosed() bool {
+	if p.published == nil {
+		return false
+	}
+	pub := p.published.Load()
+	return pub != nil && pub.closed
+}
+
 // AuthorityFenced reports whether the peer's enrollment authority is fenced
 // (and not terminally closed), without taking the service lock.
 func (p Peer) AuthorityFenced() bool {

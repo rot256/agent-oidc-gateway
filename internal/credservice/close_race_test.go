@@ -200,3 +200,22 @@ func TestConcurrencyCloseStaleCoreCalls(t *testing.T) {
 		t.Fatal("the closed core retained a live authority generation")
 	}
 }
+
+// An authorization that passed the closing check before Close withdrew the
+// enrollment authority must still report ErrClosed, not ErrLocked.
+func TestAuthorizeAfterAuthorityWithdrawnIsClosed(t *testing.T) {
+	mgr := newConcManager(t, concConfig(t))
+	s := concApprovedSession(t, mgr)
+	pair := concPair(t, "github:contents:read", concRepo)
+	c, err := mgr.getCore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The interleaving: the closing flag was still clear when the core
+	// checked it, then Close withdrew the authority.
+	mgr.enrollment.WithdrawAuthority()
+	if _, err := c.Authorize(t.Context(), s.identity, pair); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Authorize after authority withdrawal = %v, want ErrClosed", err)
+	}
+	closeWithin(t, mgr)
+}
