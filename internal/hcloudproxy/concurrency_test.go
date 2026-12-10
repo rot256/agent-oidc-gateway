@@ -16,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
@@ -91,6 +92,20 @@ func (b *syncBuffer) Reset() {
 	b.buf.Reset()
 }
 
+type streamAbortAudit struct {
+	syncBuffer
+	aborted chan struct{}
+	once    sync.Once
+}
+
+func (b *streamAbortAudit) Write(p []byte) (int, error) {
+	n, err := b.syncBuffer.Write(p)
+	if bytes.Contains(p, []byte(`"msg":"hcloud_proxy_stream_aborted"`)) {
+		b.once.Do(func() { close(b.aborted) })
+	}
+	return n, err
+}
+
 // newStreamingFront serves the proxy over real HTTP/1.
 func newStreamingFront(t *testing.T, h *testHarness, up *streamingUpstream) *httptest.Server {
 	t.Helper()
@@ -147,8 +162,9 @@ func TestConcurrencyRevokeCutsOffStream(t *testing.T) {
 		t.Run(revoke, func(t *testing.T) {
 			h := newTestHarness(t)
 			up := startStreamingUpstream(t, false)
-			var logBuf syncBuffer
-			front := newStreamingFrontWithLog(t, h, up, &logBuf)
+			logBuf := &streamAbortAudit{aborted: make(chan struct{})}
+			defer close(up.release)
+			front := newStreamingFrontWithLog(t, h, up, logBuf)
 			tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -209,14 +225,49 @@ func TestConcurrencyRevokeCutsOffStream(t *testing.T) {
 					t.Fatalf("stream ended %v after revoke; want < 2s", took)
 				}
 			case <-time.After(5 * time.Second):
-				close(up.release)
 				t.Fatal("revoked stream still open after 5s")
 			}
-			close(up.release)
-			if !strings.Contains(logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+			// A client read can fail as the connection is being torn down.
+			// Wait for the audit writer rather than sampling the log at that point.
+			select {
+			case <-logBuf.aborted:
+			case <-ctx.Done():
 				t.Fatalf("expected hcloud_proxy_stream_aborted log:\n%s", logBuf.String())
 			}
 		})
+	}
+}
+
+type eofAfter func()
+
+func (f eofAfter) Read([]byte) (int, error) {
+	f()
+	return 0, io.EOF
+}
+
+func TestStreamAuditsRevocationAtUpstreamEOF(t *testing.T) {
+	logBuf := &streamAbortAudit{aborted: make(chan struct{})}
+	h := &Handler{log: auditlog.New(logBuf, 10)}
+	w := httptest.NewRecorder()
+	revoked := false
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(eofAfter(func() { revoked = true })),
+	}
+	got := func() (aborted any) {
+		defer func() { aborted = recover() }()
+		h.streamResponse(w, http.NewResponseController(w), http.MethodGet, resp,
+			&hetznerpolicy.HetznerAuthResult{}, "staging", &MatchedRoute{},
+			func() bool { return revoked })
+		return nil
+	}()
+	if got != http.ErrAbortHandler {
+		t.Fatalf("stream ended with %v, want %v", got, http.ErrAbortHandler)
+	}
+	select {
+	case <-logBuf.aborted:
+	default:
+		t.Fatalf("stream aborted without its audit event:\n%s", logBuf.String())
 	}
 }
 

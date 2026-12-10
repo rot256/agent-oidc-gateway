@@ -857,12 +857,12 @@ func (h *Handler) streamResponse(
 			}
 			flush()
 		}
-		if readErr == io.EOF {
-			break
-		}
 		if readErr != nil {
+			// A clean upstream EOF can race revocation while Read is blocked.
 			if ended() {
 				logAborted()
+			} else if readErr == io.EOF {
+				break
 			}
 			abortResponse()
 		}
