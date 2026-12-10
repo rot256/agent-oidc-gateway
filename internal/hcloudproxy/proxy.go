@@ -20,7 +20,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
@@ -190,10 +189,12 @@ func writeShuttingDownError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down."))
 }
 
-// policyErrorBody is a policy denial in Hetzner's own error shape, so hcloud
-// and other Hetzner clients print its message. A missing grant also names
-// the pair to request in need, like the gateway's control API.
-type policyErrorBody struct {
+// errorBody is a gateway denial in Hetzner's own error shape, so hcloud and
+// other Hetzner clients print its message. Its codes are the gateway's own,
+// never Hetzner's, so no client takes a Hetzner-specific path (retrying,
+// reading details) for them. A missing grant also names the pair to request
+// in need, like the gateway's control API.
+type errorBody struct {
 	Error struct {
 		Code    errcode.Code            `json:"code"`
 		Message string                  `json:"message"`
@@ -201,23 +202,38 @@ type policyErrorBody struct {
 	} `json:"error"`
 }
 
-// writePolicyError writes pErr as a JSON error. A missing grant gets the
-// grant_missing code, the pair in need and the gw add command in the
-// message; other denials get a code for their status.
-func writePolicyError(w http.ResponseWriter, pErr *policyError, api APIGroup, project string) {
-	var body policyErrorBody
-	body.Error.Message = pErr.message
-	switch perm := pErr.grant.permission(api); {
-	case perm != "":
-		body.Error.Code = errcode.GrantMissing
-		body.Error.Need = []credservice.GrantNeed{{Permission: perm, Target: project}}
-		body.Error.Message += "; " + grantval.FormatRequestHint([]grantval.HintPair{{Permission: perm, Target: project}})
-	case pErr.status == http.StatusForbidden:
-		body.Error.Code = errcode.PermissionDenied
+// grantEndedMessage tells the agent the grant behind its token ended.
+const grantEndedMessage = "access denied: the grant ended; check gw status and add it again"
+
+// policyRefusedAdvice ends a refusal that no grant can lift.
+const policyRefusedAdvice = "; gateway policy does not allow it: ask the human"
+
+// writePolicyError writes pErr. A missing grant gets the grant_missing code,
+// need and what to do (the gw add command, or ask the human when policy
+// refuses the pair); a policy refusal says to ask the human. Upstream
+// failures (5xx) stay plain text, so Hetzner clients retry them by status as
+// they would retry Hetzner's own.
+func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservice.GrantNeed) {
+	switch {
+	case need != nil:
+		writeErrorBody(w, pErr.status, errcode.GrantMissing, pErr.message+"; "+need.AdviceText(), need)
 	case pErr.status >= http.StatusInternalServerError:
-		body.Error.Code = errcode.UpstreamUnavailable
+		http.Error(w, pErr.message, pErr.status)
+	case pErr.grant != grantNone:
+		writeErrorBody(w, pErr.status, errcode.GrantMissing, pErr.message, nil)
+	case pErr.status == http.StatusForbidden:
+		writeErrorBody(w, pErr.status, errcode.PermissionDenied, pErr.message+policyRefusedAdvice, nil)
 	default:
-		body.Error.Code = errcode.InvalidInput
+		writeErrorBody(w, pErr.status, errcode.InvalidRequest, pErr.message, nil)
+	}
+}
+
+// writeErrorBody writes a JSON error in Hetzner's shape.
+func writeErrorBody(w http.ResponseWriter, status int, code errcode.Code, message string, need *credservice.GrantNeed) {
+	var body errorBody
+	body.Error.Code, body.Error.Message = code, message
+	if need != nil {
+		body.Error.Need = []credservice.GrantNeed{*need}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -226,8 +242,14 @@ func writePolicyError(w http.ResponseWriter, pErr *policyError, api APIGroup, pr
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(pErr.status)
+	w.WriteHeader(status)
 	_, _ = w.Write(append(raw, '\n'))
+}
+
+// writeGrantEnded reports that the grant behind the agent's token ended
+// before the request completed.
+func writeGrantEnded(w http.ResponseWriter) {
+	writeErrorBody(w, http.StatusForbidden, errcode.GrantMissing, grantEndedMessage, nil)
 }
 
 func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
@@ -349,7 +371,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				grantID = authRes.GrantID
 			}
 			h.logDecision(clientID, sessID, grantID, "", logMethod, "unknown", "deny", "access_denied", http.StatusForbidden)
-			http.Error(w, "access denied", http.StatusForbidden)
+			writeGrantEnded(w)
 		}
 		return
 	}
@@ -358,7 +380,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	matched, ok := h.matcher.Match(apiGroup, r.Method, escapedSubpath)
 	if !ok {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, logMethod, "unknown", "deny", "unknown_route", http.StatusForbidden)
-		http.Error(w, "route not allowed", http.StatusForbidden)
+		writeErrorBody(w, http.StatusForbidden, errcode.PermissionDenied, "route not allowed: the gateway does not support this Hetzner API operation"+policyRefusedAdvice, nil)
 		return
 	}
 
@@ -528,7 +550,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
 				h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-				http.Error(w, "access denied", http.StatusForbidden)
+				writeGrantEnded(w)
 				return
 			}
 			var maxBytesErr *http.MaxBytesError
@@ -552,7 +574,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 
@@ -602,7 +624,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unlock, lockErr := h.lockProject(upstreamCtx, project)
 		if lockErr != nil {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-			http.Error(w, "access denied", http.StatusForbidden)
+			writeGrantEnded(w)
 			return
 		}
 		unlockProject = unlock
@@ -627,11 +649,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pErr != nil {
 		if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-			http.Error(w, "access denied", http.StatusForbidden)
+			writeGrantEnded(w)
 			return
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", auditlog.DenialCode(pErr.reason), pErr.status)
-		writePolicyError(w, pErr, matched.Route.API, project)
+		var need *credservice.GrantNeed
+		if perm := pErr.grant.permission(matched.Route.API); perm != "" {
+			need = &credservice.GrantNeed{Permission: perm, Target: project}
+		}
+		writePolicyError(w, pErr, need)
 		return
 	}
 
@@ -678,7 +704,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return !deadline.IsZero() && !time.Now().Before(deadline) && !refreshDeadline()
 	}
 	if ended() || upstreamCtx.Err() != nil {
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 	confirmed := false
@@ -740,7 +766,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawBody = nil
 	if !confirmed || ended() {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 	// Forward only an explicit minimal header allowlist so method-override or
@@ -775,7 +801,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if ended() {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-			http.Error(w, "access denied", http.StatusForbidden)
+			writeGrantEnded(w)
 			return
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "upstream_error", http.StatusBadGateway)
@@ -790,7 +816,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ended() {
 		forwardBody = nil
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 
@@ -856,7 +882,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 	h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "allow", "", resp.StatusCode)
@@ -1135,7 +1161,7 @@ func (h *Handler) serveProjectedZoneResponse(
 	if ended() {
 		root = nil
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, matched.Route.Method, matched.Route.Template, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 	if errors.Is(readErr, ErrResponseBodyTooLarge) {
@@ -1158,7 +1184,7 @@ func (h *Handler) serveProjectedZoneResponse(
 	if !beginDisclosure() {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "access denied", http.StatusForbidden)
+		writeGrantEnded(w)
 		return
 	}
 	w.Header().Del("Content-Length")

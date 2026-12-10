@@ -119,7 +119,7 @@ func TestConcurrencyHetznerSelectedGrantFencesBufferedResponse(t *testing.T) {
 			select {
 			case res := <-done:
 				if revoke == "selected" {
-					denied := res.err == nil && res.status == http.StatusForbidden && string(res.body) == "access denied\n"
+					denied := res.err == nil && res.status == http.StatusForbidden && string(res.body) == `{"error":{"code":"grant_missing","message":"`+grantEndedMessage+`"}}`+"\n"
 					aborted := res.err != nil && !strings.Contains(string(res.body), streamSecondChunk)
 					if !denied && !aborted {
 						t.Fatalf("response after selected revoke: %+v, want 403 or aborted stream without post-revoke bytes", res)

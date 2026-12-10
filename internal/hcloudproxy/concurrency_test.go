@@ -339,7 +339,7 @@ func TestConcurrencyRevokeDeniesBufferedZoneResponse(t *testing.T) {
 
 	select {
 	case res := <-done:
-		if res.err != nil || res.status != http.StatusForbidden || string(res.body) != "access denied\n" {
+		if res.err != nil || res.status != http.StatusForbidden || !strings.Contains(string(res.body), `"code":"grant_missing"`) {
 			t.Fatalf("revoked buffered zone response = %+v, want 403", res)
 		}
 		if took := time.Since(revokedAt); took > 2*time.Second {

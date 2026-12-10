@@ -46,7 +46,7 @@ func TestPolicyDenialBody(t *testing.T) {
 		},
 		{
 			name: "refused", method: http.MethodGet, path: "/hcloud/staging/v1/servers", tok: readTok, req: `{"x":1}`,
-			status: http.StatusBadRequest, code: "invalid_input", message: "request body is not allowed for this method",
+			status: http.StatusBadRequest, code: "invalid_request", message: "request body is not allowed for this method",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
