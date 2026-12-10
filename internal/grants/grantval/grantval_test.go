@@ -105,6 +105,8 @@ func TestPairRequestHintControlAndFormatFallback(t *testing.T) {
 		escape string
 	}{
 		{name: "zwj", branch: "a\u200db", escape: `a\u200db`},
+		{name: "variation_selector", branch: "review\ufe0f", escape: `review\ufe0f`},
+		{name: "default_ignorable", branch: "main\u115f", escape: `main\u115f`},
 		{name: "line_separator_u2028", branch: "a\u2028b", escape: `a\u2028b`},
 		{name: "paragraph_separator_u2029", branch: "a\u2029b", escape: `a\u2029b`},
 	}

@@ -112,16 +112,23 @@ func skipControlStringBody(s string, i int) int {
 	return i
 }
 
+// IsFormatOrIgnorable reports format and default-ignorable characters that
+// may disappear or affect rendering when printed literally.
+func IsFormatOrIgnorable(r rune) bool {
+	return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
+
 func isInvisibleOrControlDisplayRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (unicode.IsSpace(r) && r != ' ')
+	return unicode.IsControl(r) || IsFormatOrIgnorable(r) || (unicode.IsSpace(r) && r != ' ')
 }
 
 // EscapeDisplayName formats an identifier (such as a branch name or grant
 // target) for human-readable terminal output without dropping characters:
 // literal backslashes are doubled so escapes stay unambiguous, invalid UTF-8
 // bytes are rendered as \xNN, while control
-// characters, Unicode format/BiDi/joiner characters (unicode.Cf, such as ZWJ),
-// and non-ASCII whitespace (such as NBSP) are rendered visibly as \uXXXX (or
+// characters, Unicode format and default-ignorable characters, and non-ASCII
+// whitespace (such as NBSP) are rendered visibly as \uXXXX (or
 // \UXXXXXXXX above U+FFFF).
 func EscapeDisplayName(s string) string {
 	if s == "" {

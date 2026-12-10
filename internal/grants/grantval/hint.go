@@ -30,7 +30,7 @@ func posixSingleQuote(value string) string {
 }
 
 func isHintUnsafeRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029'
+	return unicode.IsControl(r) || termtext.IsFormatOrIgnorable(r) || r == '\u2028' || r == '\u2029'
 }
 
 func escapeJSONUnsafeRunes(raw []byte) string {
@@ -89,8 +89,8 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 // render invalid bytes unambiguously as \xNN, and suggest renaming the branch
 // or tag. Valid printable targets use POSIX single-quote quoting (escaping
 // embedded single quotes) so the command is byte-exact in every POSIX shell
-// regardless of locale. Valid targets containing control, Unicode format, or
-// U+2028/U+2029 line/paragraph separator runes omit the shell command, render
+// regardless of locale. Valid targets containing control, Unicode format,
+// default-ignorable, or U+2028/U+2029 separator runes omit the shell command, render
 // visible escapes, warn about invisible characters, and provide the exact JSON
 // payload for `gw add --json -`.
 func FormatRequestHint(pairs []HintPair) string {
