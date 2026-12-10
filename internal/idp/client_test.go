@@ -1,6 +1,7 @@
 package idp
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -13,6 +14,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +25,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -749,78 +753,67 @@ func TestDiscoveryErrorsUseFixedCategories(t *testing.T) {
 }
 
 func TestDiscoverCoalescesConcurrentFetchesWithoutCaching(t *testing.T) {
-	var hits atomic.Int32
-	firstEntered := make(chan struct{})
-	releaseFirst := make(chan struct{})
-
-	var srv *httptest.Server
-	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != discoveryWellKnownPath {
-			http.NotFound(w, r)
-			return
-		}
-		n := hits.Add(1)
-		if n == 1 {
-			close(firstEntered)
-			<-releaseFirst
-		}
-		_ = json.NewEncoder(w).Encode(DiscoveryMetadata{
-			Issuer:                        srv.URL,
-			AuthorizationEndpoint:         srv.URL + "/authorize",
-			TokenEndpoint:                 srv.URL + "/token",
-			JWKSURI:                       srv.URL + "/jwks",
+	synctest.Test(t, func(t *testing.T) {
+		const issuer = "https://idp.example"
+		var hits atomic.Int32
+		firstEntered := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		body, err := json.Marshal(DiscoveryMetadata{
+			Issuer:                        issuer,
+			AuthorizationEndpoint:         issuer + "/authorize",
+			TokenEndpoint:                 issuer + "/token",
+			JWKSURI:                       issuer + "/jwks",
 			CodeChallengeMethodsSupported: []string{"S256"},
 		})
-	}))
-	t.Cleanup(srv.Close)
-
-	c, err := NewClient(Config{
-		Issuer:     srv.URL,
-		ClientID:   "gw-ui",
-		HTTPClient: srv.Client(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	const workers = 8
-	errs := make(chan error, workers)
-	// Start the first caller and wait until its HTTP request is in flight.
-	go func() {
-		errs <- c.CheckCapabilities(context.Background())
-	}()
-	<-firstEntered
-
-	// Start the remaining concurrent callers while the first fetch is still in flight.
-	var joined sync.WaitGroup
-	for i := 1; i < workers; i++ {
-		joined.Add(1)
-		go func() {
-			joined.Done()
-			errs <- c.CheckCapabilities(context.Background())
-		}()
-	}
-	joined.Wait()
-	// Give the newly spawned goroutines a moment to enter discover() before releasing.
-	time.Sleep(25 * time.Millisecond)
-	close(releaseFirst)
-
-	for i := 0; i < workers; i++ {
-		if err := <-errs; err != nil {
-			t.Fatalf("concurrent CheckCapabilities[%d]: %v", i, err)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if got := hits.Load(); got != 1 {
-		t.Fatalf("concurrent discovery hits = %d, want 1", got)
-	}
+		c, err := NewClient(Config{
+			Issuer:   issuer,
+			ClientID: "gw-ui",
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if got := r.URL.String(); got != issuer+discoveryWellKnownPath {
+					return nil, fmt.Errorf("unexpected discovery URL %s", got)
+				}
+				if hits.Add(1) == 1 {
+					close(firstEntered)
+					<-releaseFirst
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			})},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	// A subsequent call after the flight completes must fetch fresh metadata (no caching).
-	if err := c.CheckCapabilities(context.Background()); err != nil {
-		t.Fatalf("second sequential CheckCapabilities: %v", err)
-	}
-	if got := hits.Load(); got != 2 {
-		t.Fatalf("total discovery hits after second call = %d, want 2", got)
-	}
+		const workers = 8
+		errs := make(chan error, workers)
+		check := func() { errs <- c.CheckCapabilities(t.Context()) }
+		go check()
+		<-firstEntered
+		for i := 1; i < workers; i++ {
+			go check()
+		}
+		// With the first fetch blocked, all callers must have settled before
+		// it can complete and clear the shared flight.
+		synctest.Wait()
+		close(releaseFirst)
+
+		for i := 0; i < workers; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent CheckCapabilities[%d]: %v", i, err)
+			}
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("concurrent discovery hits = %d, want 1", got)
+		}
+		if err := c.CheckCapabilities(t.Context()); err != nil {
+			t.Fatalf("second sequential CheckCapabilities: %v", err)
+		}
+		if got := hits.Load(); got != 2 {
+			t.Fatalf("total discovery hits after second call = %d, want 2", got)
+		}
+	})
 }
 
 func TestExchangeAndVerifyUserSharesSingleDeadline(t *testing.T) {
