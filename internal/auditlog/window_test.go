@@ -3,6 +3,7 @@ package auditlog
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -154,4 +155,49 @@ func TestWindowConcurrentWrites(t *testing.T) {
 	if got := log.Window(); len(got.Lines) != 400 {
 		t.Fatalf("window has %d lines, want 400", len(got.Lines))
 	}
+}
+
+// Records marked Unauthenticated go to the output stream, unchanged and
+// without the marker, and to the tail, but not to the window: whoever can
+// reach a listener must not be able to push the window's entries out.
+func TestWindowOmitsUnauthenticatedRecords(t *testing.T) {
+	var out bytes.Buffer
+	log := New(&out, 10, WithWindowMaxBytes(512))
+	log.Info("kept", "principal_id", "agent-a")
+	for range 100 {
+		log.Warn("noise", "reason", "missing_token", Unauthenticated())
+	}
+	log.Slog().With(Unauthenticated()).Warn("noise_with")
+	queued := log.NewQueued(func(level slog.Level, msg string, args ...any) {
+		_ = log.Emit(level, msg, args...)
+	})
+	queued.Warn("noise_queued", Unauthenticated(), "status", 401)
+
+	got := log.Window()
+	if len(got.Lines) != 1 || got.Truncated || !strings.Contains(windowText(got), `"msg":"kept"`) {
+		t.Fatalf("window = %q (truncated %v), want only the authenticated line", windowText(got), got.Truncated)
+	}
+	if strings.Contains(out.String(), "unauthenticated") {
+		t.Fatalf("output stream shows the marker: %s", out.String())
+	}
+	var plain bytes.Buffer
+	New(&plain, 1).Warn("noise", "reason", "missing_token")
+	if line := strings.SplitN(out.String(), "\n", 3)[1]; stripTime(line) != stripTime(strings.TrimSuffix(plain.String(), "\n")) {
+		t.Fatalf("marked line %q differs from an unmarked one %q", line, plain.String())
+	}
+	for _, msg := range []string{`"msg":"noise_with"`, `"msg":"noise_queued","status":401`} {
+		if !strings.Contains(out.String(), msg) {
+			t.Fatalf("output stream lacks %s: %s", msg, out.String())
+		}
+	}
+	tail := log.Tail()
+	last := tail[len(tail)-1]
+	if last.Message != "noise_queued" || len(last.Attrs) != 1 || last.Attrs[0].Key != "status" {
+		t.Fatalf("tail entry = %+v, want the queued record without the marker", last)
+	}
+}
+
+func stripTime(line string) string {
+	_, rest, _ := strings.Cut(line, `"level"`)
+	return rest
 }

@@ -420,7 +420,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 	if user == "git" && s.gitHandler != nil {
 		sessionID, err := s.verifySessionCert(pubKey)
 		if err != nil {
-			s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "git")
+			s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "git", auditlog.Unauthenticated())
 			return nil, errors.New("invalid certificate")
 		}
 		if _, live := s.svc.SessionLive(sessionID); !live {
@@ -438,13 +438,13 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	box, account, ok := parseBastionUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_username"))
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_username"), auditlog.Unauthenticated())
 		return nil, errors.New("username not permitted")
 	}
 
 	sessionID, err := s.verifySessionCert(pubKey)
 	if err != nil {
-		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_certificate"))
+		s.log.Warn("ssh_auth_rejected", "reason", auditlog.DenialCode("invalid_certificate"), auditlog.Unauthenticated())
 		return nil, errors.New("invalid certificate")
 	}
 

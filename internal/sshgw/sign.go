@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -34,7 +35,7 @@ func (s *Server) authorizeSign(ctx context.Context, sessionID string) (*credserv
 func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, error) {
 	sessionID, err := s.verifySessionCert(pubKey)
 	if err != nil {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "sign")
+		s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "sign", auditlog.Unauthenticated())
 		return nil, errors.New("invalid certificate")
 	}
 

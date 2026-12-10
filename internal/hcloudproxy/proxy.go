@@ -243,25 +243,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	apiGroup, project, escapedSubpath, err := parseProxyPath(r.URL)
 	if err != nil {
-		h.logDecision("", "", "", "", logMethod, "unknown", "deny", "invalid_path", http.StatusBadRequest)
+		h.logUnauthenticatedDenial(logMethod, "invalid_path", http.StatusBadRequest)
 		http.Error(w, "invalid hcloud proxy path", http.StatusBadRequest)
 		return
 	}
 
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
-		h.logDecision("", "", "", "", logMethod, "unknown", "deny", "invalid_query", http.StatusBadRequest)
+		h.logUnauthenticatedDenial(logMethod, "invalid_query", http.StatusBadRequest)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-		h.logDecision("", "", "", "", logMethod, "unknown", "deny", "invalid_query", http.StatusBadRequest)
+		h.logUnauthenticatedDenial(logMethod, "invalid_query", http.StatusBadRequest)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
 
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
-		h.logDecision("", "", "", "", logMethod, "unknown", "deny", "tls_peer_required", http.StatusUnauthorized)
+		h.logUnauthenticatedDenial(logMethod, "tls_peer_required", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -271,7 +271,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reason == "missing_token" {
 			status = http.StatusUnauthorized
 		}
-		h.logDecision("", "", "", "", logMethod, "unknown", "deny", auditlog.DenialCode(reason), status)
+		h.logUnauthenticatedDenial(logMethod, auditlog.DenialCode(reason), status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -298,7 +298,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			http.Error(w, "project mismatch", http.StatusForbidden)
 		case errors.Is(err, credservice.ErrInvalidToken):
-			h.logDecision("", "", "", "", logMethod, "unknown", "deny", "invalid_token", http.StatusUnauthorized)
+			h.logUnauthenticatedDenial(logMethod, "invalid_token", http.StatusUnauthorized)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 		default:
 			clientID, sessID, grantID := "", "", ""
@@ -1925,6 +1925,26 @@ func (h *Handler) logDecision(client, sessionID, grantID, project, method, route
 	if h.log == nil {
 		return
 	}
+	args := decisionArgs(client, sessionID, grantID, project, method, route, decision, reason, status)
+	if decision == "allow" {
+		h.log.Info("hcloud_proxy_request", args...)
+	} else {
+		h.log.Warn("hcloud_proxy_denied", args...)
+	}
+}
+
+// logUnauthenticatedDenial logs a request refused before it presented a valid
+// bearer. Such lines stay out of the gateway log window
+// (auditlog.Unauthenticated).
+func (h *Handler) logUnauthenticatedDenial(method string, reason auditlog.DenialCode, status int) {
+	if h.log == nil {
+		return
+	}
+	args := decisionArgs("", "", "", "", method, "unknown", "deny", reason, status)
+	h.log.Warn("hcloud_proxy_denied", append(args, auditlog.Unauthenticated())...)
+}
+
+func decisionArgs(client, sessionID, grantID, project, method, route, decision string, reason auditlog.DenialCode, status int) []any {
 	args := []any{
 		"session", sessionID,
 		"grant", grantID,
@@ -1939,12 +1959,7 @@ func (h *Handler) logDecision(client, sessionID, grantID, project, method, route
 	if reason != "" {
 		args = append(args, "reason", reason)
 	}
-	args = appendClientAttr(client, args)
-	if decision == "allow" {
-		h.log.Info("hcloud_proxy_request", args...)
-	} else {
-		h.log.Warn("hcloud_proxy_denied", args...)
-	}
+	return appendClientAttr(client, args)
 }
 
 func (h *Handler) logWarn(msg string, args ...any) {

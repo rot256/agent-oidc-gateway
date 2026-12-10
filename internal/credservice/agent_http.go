@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
@@ -190,18 +191,24 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 				status = m.serveControl(w, r, identity, route, fence)
 			}
 		}
-		hasAudit := m.audit.enqueue(deferredAudit{
-			level: auditInfo,
-			event: "agent_control",
-			args: []any{"method", r.Method, "route", route, "principal_id", identity.ID(),
-				"status", status, "duration_ms", time.Since(start).Milliseconds()},
-		})
+		args := []any{"method", r.Method, "route", route, "principal_id", identity.ID(),
+			"status", status, "duration_ms", time.Since(start).Milliseconds()}
+		if !hasVerifiedClientCert(r) {
+			args = append(args, auditlog.Unauthenticated())
+		}
+		hasAudit := m.audit.enqueue(deferredAudit{level: auditInfo, event: "agent_control", args: args})
 		producerDone = true
 		m.httpProducers.end()
 		if hasAudit {
 			m.audit.drain()
 		}
 	})
+}
+
+// hasVerifiedClientCert reports whether r came with a client certificate that
+// the TLS handshake verified against the gateway's agent CA.
+func hasVerifiedClientCert(r *http.Request) bool {
+	return r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && len(r.TLS.VerifiedChains) > 0
 }
 
 func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity Identity, route string, fence *requestFence) int {

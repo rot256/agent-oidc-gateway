@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -187,4 +189,71 @@ func TestAgentLogsSizeLimit(t *testing.T) {
 	if hasLogEntry(lines, "grant_approved", "") {
 		t.Fatal("the oldest entries were kept past the size limit")
 	}
+}
+
+// Requests without a verified client certificate or bootstrap token are
+// logged to the output stream but kept out of the window, so a flood of them
+// cannot push out the last 24 hours.
+func TestAgentLogsWindowSurvivesUnauthenticatedFlood(t *testing.T) {
+	var out bytes.Buffer
+	var outMu sync.Mutex
+	log := auditlog.New(&lockedWriter{mu: &outMu, w: &out}, 0, auditlog.WithWindowMaxBytes(16<<10))
+	m, err := newTestManager(t, logsConfig(t), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	grantLogs(t, m, reader)
+
+	h := m.AgentHandler()
+	for range 200 {
+		for _, req := range []*http.Request{
+			httptest.NewRequest(http.MethodGet, enrolled.Origin+routeCapabilities, nil),
+			httptest.NewRequest(http.MethodGet, enrolled.Origin+routeLogs, nil),
+			httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnroll, strings.NewReader("{}")),
+			httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnrollCheck, strings.NewReader("{}")),
+			httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteRenew, strings.NewReader("{}")),
+		} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s without credentials = %d, want 401", req.Method, req.URL.Path, rec.Code)
+			}
+		}
+		bad := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnroll, strings.NewReader("{}"))
+		bad.Header.Set("Authorization", "Bearer not-a-bootstrap-token")
+		h.ServeHTTP(httptest.NewRecorder(), bad)
+	}
+	outMu.Lock()
+	written := out.String()
+	outMu.Unlock()
+	if strings.Count(written, `"outcome":"unauthorized"`) < 600 || strings.Count(written, `"principal_id":"","status":401`) < 400 {
+		t.Fatal("the unauthenticated requests are missing from the output stream")
+	}
+
+	rec := control(m, t.Context(), reader, http.MethodGet, routeLogs, "")
+	if rec.Code != http.StatusOK || rec.Header().Get(enrollproto.LogsTruncatedHeader) != "" {
+		t.Fatalf("logs after the flood = %d %v, want the untruncated window", rec.Code, rec.Header())
+	}
+	lines := logLines(t, rec.Body.Bytes())
+	if !hasLogEntry(lines, "grant_approved", "") || !hasLogEntry(lines, "request_created", "") {
+		t.Fatal("the flood pushed the reader's request and approval out of the window")
+	}
+	for _, l := range lines {
+		if l["status"] == float64(http.StatusUnauthorized) || l["outcome"] == "unauthorized" {
+			t.Fatalf("window holds an unauthenticated line: %v", l)
+		}
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
 }

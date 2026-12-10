@@ -67,7 +67,7 @@ func (m *Manager) Admit(r *http.Request) (Identity, error) {
 // Capture the operation fence under the same lock as identity admission.
 // No request body or provider lookup may run before this capture.
 func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity, *requestFence, error) {
-	if r != nil && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0) {
+	if r != nil && !hasVerifiedClientCert(r) {
 		return Identity{}, nil, &enroll.APIError{
 			Status:  http.StatusUnauthorized,
 			Code:    errcode.Unauthorized,

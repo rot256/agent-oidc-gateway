@@ -21,13 +21,19 @@ import (
 
 func TestSSHAuthRejectedInvalidUsernameOmitsRawUser(t *testing.T) {
 	var out bytes.Buffer
-	s := &Server{log: auditlog.New(&out, 10)}
+	log := auditlog.New(&out, 10)
+	s := &Server{log: log}
 	if _, err := s.authenticateUser("unconfirmed-ssh-user", nil); err == nil {
 		t.Fatal("expected invalid username rejection")
 	}
 	if got := out.String(); strings.Contains(got, `"user"`) ||
 		!strings.Contains(got, `"reason":"invalid_username"`) {
 		t.Fatalf("SSH username refusal audit = %s", got)
+	}
+	// The peer has not authenticated, so the refusal stays out of the
+	// gateway log window.
+	if lines := log.Window().Lines; len(lines) != 0 {
+		t.Fatalf("SSH username refusal entered the log window: %q", lines)
 	}
 }
 

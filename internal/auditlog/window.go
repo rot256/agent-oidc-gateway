@@ -3,6 +3,7 @@ package auditlog
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -45,13 +46,49 @@ type WindowSnapshot struct {
 }
 
 // Window returns the log lines written in the last WindowSpan. TLS handshake
-// diagnostics, which bypass the in-memory tail, are not kept here either.
-// It is nil-safe.
+// diagnostics, which bypass the in-memory tail, are not kept here either, nor
+// are records marked Unauthenticated. It is nil-safe.
 func (l *Logger) Window() WindowSnapshot {
 	if l == nil || l.window == nil {
 		return WindowSnapshot{}
 	}
 	return l.window.snapshot()
+}
+
+// unauthenticatedMarker is the value of the attribute Unauthenticated returns.
+// Its type, not its key or any text, identifies the marker.
+type unauthenticatedMarker struct{}
+
+// Unauthenticated returns an attribute that marks a record as caused by a
+// peer the gateway has not authenticated: a request without a verified client
+// certificate, bearer or bootstrap token, an SSH connection without a valid
+// certificate, or a failed UI sign-in. Anyone who can reach a listener can
+// cause such records, so they are left out of Window, where they could
+// otherwise push out the entries of the last WindowSpan. The record is still
+// written to the output stream, without the marker, and kept in the tail.
+// Pass it among a log call's arguments, or to With.
+func Unauthenticated() slog.Attr {
+	return slog.Any("unauthenticated", unauthenticatedMarker{})
+}
+
+func isUnauthenticatedMarker(a slog.Attr) bool {
+	if a.Value.Kind() != slog.KindAny {
+		return false
+	}
+	_, ok := a.Value.Any().(unauthenticatedMarker)
+	return ok
+}
+
+// withoutUnauthenticatedMarker returns a copy of r without the marker.
+func withoutUnauthenticatedMarker(r slog.Record) slog.Record {
+	out := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	r.Attrs(func(a slog.Attr) bool {
+		if !isUnauthenticatedMarker(a) {
+			out.AddAttrs(a)
+		}
+		return true
+	})
+	return out
 }
 
 type windowLine struct {

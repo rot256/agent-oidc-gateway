@@ -198,6 +198,9 @@ func TestHTTPServerErrorLoggerEmitsSingleEventWithoutParsing(t *testing.T) {
 		if len(log.Tail()) != beforeLen+1 {
 			t.Fatalf("http_server_error did not enter ring for %q: before=%d after=%d", raw, beforeLen, len(log.Tail()))
 		}
+		if lines := log.Window().Lines; len(lines) != 0 {
+			t.Fatalf("http_server_error entered the log window for %q: %q", raw, lines)
+		}
 	}
 
 	// Nil logger must remain nil-safe.

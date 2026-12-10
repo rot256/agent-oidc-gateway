@@ -2063,6 +2063,14 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		}
 	}
 
+	// Denied sign-ins come from people the gateway has not authenticated, so
+	// they stay out of the gateway log window.
+	for _, line := range log.Window().Lines {
+		if strings.Contains(string(line), `"msg":"ui_login_not_authorized"`) {
+			t.Fatalf("a denied sign-in entered the gateway log window: %s", line)
+		}
+	}
+
 	// Confirm zero sign-in or logout records entered the operator ring.
 	h.uiLog.mu.Lock()
 	opEntries := h.uiLog.operator.appendAll(nil)

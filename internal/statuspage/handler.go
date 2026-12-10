@@ -1009,7 +1009,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 	authURL, err := h.auth.LoginAuthorizeURL(authCtx, redirectURI, state, nonce, challenge)
 	if err != nil {
 		if h.log != nil {
-			h.log.Warn("ui_login_start_failed", "code", "discovery_failed")
+			h.log.Warn("ui_login_start_failed", "code", "discovery_failed", auditlog.Unauthenticated())
 		}
 		h.renderLogin(w, r, http.StatusBadGateway, nextPath, "Identity provider unavailable")
 		return
@@ -1090,7 +1090,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 
 	if q.Get("error") != "" {
 		if h.log != nil {
-			h.log.Warn("ui_login_failed", "code", "provider_denied")
+			h.log.Warn("ui_login_failed", "code", "provider_denied", auditlog.Unauthenticated())
 		}
 		h.renderLogin(w, r, http.StatusForbidden, pl.NextPath, "Sign in denied")
 		return
@@ -1101,7 +1101,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := h.auth.ExchangeAndVerifyUser(authCtx, q.Get("code"), pl.RedirectURI, pl.CodeVerifier.Reveal(), pl.Nonce)
 	if err != nil {
 		if h.log != nil {
-			h.log.Warn("ui_login_failed", "code", "exchange_failed")
+			h.log.Warn("ui_login_failed", "code", "exchange_failed", auditlog.Unauthenticated())
 		}
 		h.renderLogin(w, r, http.StatusForbidden, pl.NextPath, "Sign in failed")
 		return
@@ -1119,14 +1119,14 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, credservice.ErrNotAuthorized) {
 			if h.log != nil {
-				h.log.Warn("ui_login_not_authorized", "sub", principal)
+				h.log.Warn("ui_login_not_authorized", "sub", principal, auditlog.Unauthenticated())
 			}
 			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this gateway.")
 			return
 		}
 		if errors.Is(err, errSessionCapacity) {
 			if h.log != nil {
-				h.log.Warn("ui_login_failed", "code", "session_capacity")
+				h.log.Warn("ui_login_failed", "code", "session_capacity", auditlog.Unauthenticated())
 			}
 			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Too many active sign-in sessions. Try again later.")
 			return

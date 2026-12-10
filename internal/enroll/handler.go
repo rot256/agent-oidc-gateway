@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
@@ -127,7 +128,18 @@ func extractBearerToken(r *http.Request) (string, bool) {
 }
 
 func (s *Service) logOutcome(method, route, client, principalID, outcome string, start time.Time) {
-	args := []any{
+	s.writeOutcome(outcomeArgs(method, route, client, principalID, outcome, start))
+}
+
+// logUnauthenticated logs the outcome of a request that presented no valid
+// bootstrap token or client certificate. Such lines stay out of the gateway
+// log window (auditlog.Unauthenticated).
+func (s *Service) logUnauthenticated(method, route, outcome string, start time.Time) {
+	s.writeOutcome(append(outcomeArgs(method, route, "", "", outcome, start), auditlog.Unauthenticated()))
+}
+
+func outcomeArgs(method, route, client, principalID, outcome string, start time.Time) []any {
+	return []any{
 		"method", method,
 		"route", route,
 		"client", client,
@@ -135,6 +147,9 @@ func (s *Service) logOutcome(method, route, client, principalID, outcome string,
 		"outcome", outcome,
 		"duration_ms", time.Since(start).Milliseconds(),
 	}
+}
+
+func (s *Service) writeOutcome(args []any) {
 	if s.auditEnqueue != nil {
 		s.auditEnqueue(slog.LevelInfo, "gw_control_request", args...)
 		if s.auditDrain != nil {
@@ -177,23 +192,23 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if apiErr := s.availabilityError(); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code.String(), start)
+		s.logUnauthenticated(r.Method, RouteEnroll, apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		s.logOutcome(r.Method, RouteEnroll, "", "", "client_cert_forbidden", start)
+		s.logUnauthenticated(r.Method, RouteEnroll, "client_cert_forbidden", start)
 		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.ClientCertForbidden, Message: "bootstrap enrollment must not present a client certificate"})
 		return
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
 		if apiErr := s.availabilityError(); apiErr != nil {
-			s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code.String(), start)
+			s.logUnauthenticated(r.Method, RouteEnroll, apiErr.Code.String(), start)
 			writeAPIError(w, apiErr)
 			return
 		}
-		s.logOutcome(r.Method, RouteEnroll, "", "", "unauthorized", start)
+		s.logUnauthenticated(r.Method, RouteEnroll, "unauthorized", start)
 		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "bootstrap bearer token is required"})
 		return
 	}
@@ -202,6 +217,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	// before doing body I/O or CSR verification.
 	var (
 		client     string
+		authOK     bool
 		startEpoch uint64
 		admitErr   *APIError
 	)
@@ -214,7 +230,6 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	case s.state.locked:
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	default:
-		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
 			admitErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "invalid bootstrap bearer token"}
@@ -229,6 +244,11 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.unlock()
+	if admitErr != nil && !authOK {
+		s.logUnauthenticated(r.Method, RouteEnroll, admitErr.Code.String(), start)
+		writeAPIError(w, admitErr)
+		return
+	}
 	if admitErr != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", admitErr.Code.String(), start)
 		writeAPIError(w, admitErr)
@@ -487,29 +507,30 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if apiErr := s.availabilityError(); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code.String(), start)
+		s.logUnauthenticated(r.Method, RouteEnrollCheck, apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "client_cert_forbidden", start)
+		s.logUnauthenticated(r.Method, RouteEnrollCheck, "client_cert_forbidden", start)
 		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.ClientCertForbidden, Message: "bootstrap check must not present a client certificate"})
 		return
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
 		if apiErr := s.availabilityError(); apiErr != nil {
-			s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code.String(), start)
+			s.logUnauthenticated(r.Method, RouteEnrollCheck, apiErr.Code.String(), start)
 			writeAPIError(w, apiErr)
 			return
 		}
-		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "unauthorized", start)
+		s.logUnauthenticated(r.Method, RouteEnrollCheck, "unauthorized", start)
 		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "bootstrap bearer token is required"})
 		return
 	}
 
 	var (
 		client     string
+		authOK     bool
 		startEpoch uint64
 		admitErr   *APIError
 	)
@@ -522,7 +543,6 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	case s.state.locked:
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	default:
-		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
 			admitErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "invalid bootstrap bearer token"}
@@ -537,6 +557,11 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.unlock()
+	if admitErr != nil && !authOK {
+		s.logUnauthenticated(r.Method, RouteEnrollCheck, admitErr.Code.String(), start)
+		writeAPIError(w, admitErr)
+		return
+	}
 	if admitErr != nil {
 		s.logOutcome(r.Method, RouteEnrollCheck, client, "", admitErr.Code.String(), start)
 		writeAPIError(w, admitErr)
@@ -616,7 +641,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
-		s.logOutcome(r.Method, RouteRenew, "", "", "unauthorized", start)
+		s.logUnauthenticated(r.Method, RouteRenew, "unauthorized", start)
 		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "verified client certificate is required"})
 		return
 	}

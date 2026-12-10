@@ -30,3 +30,33 @@ func TestForwardAuditLogsOnlyKnownMethods(t *testing.T) {
 		})
 	}
 }
+
+// Requests refused before they present a valid bearer are written to the
+// output stream but kept out of the gateway log window, so anyone who can
+// reach the listener cannot push out its entries.
+func TestForwardUnauthenticatedDenialsStayOutOfWindow(t *testing.T) {
+	var out bytes.Buffer
+	log := auditlog.New(&out, 10)
+	h := enrolled.WithTLSPeer(NewHandler(&staticAuth{}, log))
+	for _, tc := range []struct {
+		method, path, token, reason string
+	}{
+		{http.MethodGet, "/fwd/https/example.com/v1/check", "", "missing_token"},
+		{http.MethodGet, "/fwd/https/example.com/v1/check", "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "invalid_token"},
+		{http.MethodGet, "/fwd/ftp/example.com/", "", "invalid_path"},
+		{http.MethodTrace, "/fwd/https/example.com/", "", "method_not_allowed"},
+	} {
+		out.Reset()
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if !strings.Contains(out.String(), `"reason":"`+tc.reason+`"`) || strings.Contains(out.String(), "unauthenticated") {
+			t.Fatalf("%s: output stream = %s, want the denial without the window marker", tc.reason, out.String())
+		}
+	}
+	if got := log.Window(); len(got.Lines) != 0 {
+		t.Fatalf("unauthenticated denials entered the log window: %q", got.Lines)
+	}
+}

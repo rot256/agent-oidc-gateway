@@ -109,8 +109,9 @@ func New(w io.Writer, tailSize int, opts ...Option) *Logger {
 	handlerOpts := &slog.HandlerOptions{Level: slog.LevelInfo}
 	rb := newRingBuffer(tailSize)
 	h := &teeHandler{
-		next: slog.NewJSONHandler(recordWriter{out: out, keep: true}, handlerOpts),
-		tail: rb,
+		next:   slog.NewJSONHandler(recordWriter{out: out, keep: true}, handlerOpts),
+		unkept: slog.NewJSONHandler(recordWriter{out: out}, handlerOpts),
+		tail:   rb,
 	}
 	return &Logger{
 		slog:   slog.New(h),
@@ -221,7 +222,7 @@ type httpServerErrorWriter struct {
 
 func (w *httpServerErrorWriter) Write(p []byte) (int, error) {
 	if w.log != nil {
-		w.log.Warn("http_server_error", "server", w.server)
+		w.log.Warn("http_server_error", "server", w.server, Unauthenticated())
 	}
 	return len(p), nil
 }
@@ -321,11 +322,17 @@ func (l *Logger) AttachSink(key any, init func(initial []Entry, capacity int) Si
 }
 
 type teeHandler struct {
-	next      slog.Handler
-	tail      *ringBuffer
-	attrs     []Attr
-	clientKey string
-	group     string
+	next slog.Handler
+	// unkept writes the same JSON as next but leaves the line out of the
+	// window; records marked Unauthenticated go there.
+	unkept slog.Handler
+	// unauthenticated is set when WithAttrs received the Unauthenticated
+	// marker.
+	unauthenticated bool
+	tail            *ringBuffer
+	attrs           []Attr
+	clientKey       string
+	group           string
 }
 
 func extractClientKey(group string, a slog.Attr) (string, bool) {
@@ -358,7 +365,12 @@ func (h *teeHandler) tailAttr(a slog.Attr) Attr {
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	collected := slices.Clone(h.attrs)
 	clientKey := h.clientKey
+	unauthenticated := h.unauthenticated
 	r.Attrs(func(a slog.Attr) bool {
+		if isUnauthenticatedMarker(a) {
+			unauthenticated = true
+			return true
+		}
 		if ck, ok := extractClientKey(h.group, a); ok {
 			clientKey = ck
 		}
@@ -380,12 +392,22 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 		Attrs:     collected,
 		ClientKey: clientKey,
 	})
+	if unauthenticated {
+		return h.unkept.Handle(ctx, withoutUnauthenticatedMarker(r))
+	}
 	return h.next.Handle(ctx, r)
 }
 
 func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	out := *h
 	out.attrs = slices.Clone(h.attrs)
+	attrs = slices.DeleteFunc(slices.Clone(attrs), func(a slog.Attr) bool {
+		if isUnauthenticatedMarker(a) {
+			out.unauthenticated = true
+			return true
+		}
+		return false
+	})
 	for _, a := range attrs {
 		if ck, ok := extractClientKey(h.group, a); ok {
 			out.clientKey = ck
@@ -396,6 +418,7 @@ func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		}
 	}
 	out.next = h.next.WithAttrs(attrs)
+	out.unkept = h.unkept.WithAttrs(attrs)
 	return &out
 }
 
@@ -405,6 +428,7 @@ func (h *teeHandler) WithGroup(name string) slog.Handler {
 	}
 	out := *h
 	out.next = h.next.WithGroup(name)
+	out.unkept = h.unkept.WithGroup(name)
 	out.group = name
 	if h.group != "" {
 		out.group = h.group + "." + name

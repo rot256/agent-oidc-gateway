@@ -1603,11 +1603,17 @@ func TestHetznerDenialsOmitUnconfirmedProject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			h.proxy.log = auditlog.New(&out, 10)
+			log := auditlog.New(&out, 10)
+			h.proxy.log = log
 			rec := h.do(http.MethodGet, "/hcloud/"+project+tc.path, tc.token, "")
 			got := out.String()
 			if rec.Code != tc.status || strings.Contains(got, project) || !strings.Contains(got, `"reason":"`+tc.reason+`"`) {
 				t.Fatalf("Hetzner denial status=%d audit=%s", rec.Code, got)
+			}
+			// Only a denial after a valid bearer enters the gateway log
+			// window; anyone can cause the others.
+			if inWindow := len(log.Window().Lines) != 0; inWindow != (tc.name == "mismatch") {
+				t.Fatalf("Hetzner denial %q in the log window = %v", tc.reason, inWindow)
 			}
 			if tc.name == "mismatch" && !strings.Contains(got, `"approved_project":"staging"`) {
 				t.Fatalf("mismatch lost the approved project: %s", got)

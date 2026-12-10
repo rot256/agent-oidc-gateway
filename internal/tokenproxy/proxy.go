@@ -217,7 +217,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
 		prepareEarlyError()
-		h.logWarn("", "token_proxy_denied",
+		h.logUnauthenticatedDenial(
 			"reason", auditlog.DenialCode("method_not_allowed"),
 			"method", logMethod,
 			"status", http.StatusMethodNotAllowed,
@@ -229,7 +229,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	destOrigin, destHost, upstreamPath, rawUpstreamPath, err := parseForwardPath(r.URL)
 	if err != nil {
 		prepareEarlyError()
-		h.logWarn("", "token_proxy_denied",
+		h.logUnauthenticatedDenial(
 			"reason", auditlog.DenialCode("invalid_path"),
 			"method", logMethod,
 			"status", http.StatusBadRequest,
@@ -240,7 +240,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
 		prepareEarlyError()
-		h.logWarn("", "token_proxy_denied",
+		h.logUnauthenticatedDenial(
 			"reason", auditlog.DenialCode("invalid_query"),
 			"method", logMethod,
 			"status", http.StatusBadRequest,
@@ -250,7 +250,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		prepareEarlyError()
-		h.logWarn("", "token_proxy_denied",
+		h.logUnauthenticatedDenial(
 			"reason", auditlog.DenialCode("invalid_query"),
 			"method", logMethod,
 			"status", http.StatusBadRequest,
@@ -261,7 +261,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !bearer.PeerIP(r.Context()).IsValid() {
 		prepareEarlyError()
-		h.logWarn("", "token_proxy_denied", "reason", auditlog.DenialCode("tls_peer_required"), "method", logMethod, "status", http.StatusUnauthorized)
+		h.logUnauthenticatedDenial("reason", auditlog.DenialCode("tls_peer_required"), "method", logMethod, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -277,7 +277,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, bearer.ErrMultipleTokens):
 			reason = "multiple_tokens"
 		}
-		h.logWarn("", "token_proxy_denied", "reason", auditlog.DenialCode(reason), "method", logMethod, "status", status)
+		h.logUnauthenticatedDenial("reason", auditlog.DenialCode(reason), "method", logMethod, "status", status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -304,7 +304,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			http.Error(w, "destination mismatch", http.StatusForbidden)
 		case errors.Is(err, credservice.ErrInvalidToken):
-			h.logWarn("", "token_proxy_denied",
+			h.logUnauthenticatedDenial(
 				"reason", auditlog.DenialCode("invalid_token"),
 				"method", logMethod,
 				"status", http.StatusUnauthorized,
@@ -943,6 +943,13 @@ func (h *Handler) logWarn(client, msg string, args ...any) {
 	if h.log != nil {
 		h.log.Warn(msg, appendClientAttr(client, args)...)
 	}
+}
+
+// logUnauthenticatedDenial logs a request refused before it presented a valid
+// bearer. Such lines stay out of the gateway log window
+// (auditlog.Unauthenticated).
+func (h *Handler) logUnauthenticatedDenial(args ...any) {
+	h.logWarn("", "token_proxy_denied", append(args, auditlog.Unauthenticated())...)
 }
 
 func (h *Handler) logAlert(client, msg string, args ...any) {
