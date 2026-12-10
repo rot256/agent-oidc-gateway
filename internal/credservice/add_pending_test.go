@@ -29,15 +29,15 @@ func TestAddToPendingAppendsAtomicallyAndChangesTermsDigest(t *testing.T) {
 	cfg := concConfig(t)
 	// Restrict all-github to example/* so forbidden/repo is policy-denied and
 	// alice-only is exclusively approvable by user:alice (no common approver with concApprover).
-	cfg.CredentialGroups["all-github"] = []string{"github:read example/*", "github:write example/*", "sign:commit"}
-	cfg.CredentialGroups["alice-only"] = []string{"github:comment example/*"}
+	cfg.CredentialGroups["all-github"] = []string{"github:contents:read example/*", "github:contents:write example/*", "sign:commit"}
+	cfg.CredentialGroups["alice-only"] = []string{"github:issues:write example/*"}
 	cfg.Access["alice-only"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 	m := newConcManager(t, cfg)
 	peer, identity := enrollTestPeer(t, m)
 	ctx := t.Context()
 
 	first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if first.Status != RequestPending || first.RequestID == "" || first.ApprovalURL == "" {
 		t.Fatalf("first add = %+v, want pending with ID and URL", first)
 	}
@@ -98,12 +98,12 @@ func TestAddToPendingAppendsAtomicallyAndChangesTermsDigest(t *testing.T) {
 		},
 		{
 			name:   "policy denied pair",
-			body:   `{"pairs":[{"permission":"github:read","target":"forbidden/repo"}]}`,
+			body:   `{"pairs":[{"permission":"github:contents:read","target":"forbidden/repo"}]}`,
 			status: http.StatusForbidden,
 		},
 		{
 			name:   "no single approver for combined request",
-			body:   `{"pairs":[{"permission":"github:comment","target":"` + concRepo + `"}]}`,
+			body:   `{"pairs":[{"permission":"github:issues:write","target":"` + concRepo + `"}]}`,
 			status: http.StatusForbidden,
 		},
 	} {
@@ -130,7 +130,7 @@ func TestAddToPendingAppendsAtomicallyAndChangesTermsDigest(t *testing.T) {
 	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "sign:commit"}); err != nil {
 		t.Fatalf("Authorize(sign:commit): %v", err)
 	}
-	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "test-repo"}}); err != nil {
+	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "test-repo"}}); err != nil {
 		t.Fatalf("Authorize(github:read): %v", err)
 	}
 }
@@ -155,7 +155,7 @@ func TestAddAfterDecisionStartsNewRequest(t *testing.T) {
 		r1 := add("sign:commit", "")
 		approveRequest(t, m, r1.RequestID)
 
-		r2 := add("github:read", concRepo)
+		r2 := add("github:contents:read", concRepo)
 		if r2.RequestID == r1.RequestID || r2.ApprovalURL == r1.ApprovalURL {
 			t.Fatalf("after approve: got same request %q", r2.RequestID)
 		}
@@ -164,7 +164,7 @@ func TestAddAfterDecisionStartsNewRequest(t *testing.T) {
 		if err := m.DeclineRequest(requestNonceCtx(ctx, m, r2.RequestID), r2.RequestID, concApprover, nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}
-		r3 := add("github:read", concRepo)
+		r3 := add("github:contents:read", concRepo)
 		if r3.RequestID == r2.RequestID || r3.ApprovalURL == r2.ApprovalURL {
 			t.Fatalf("after decline: got same request %q", r3.RequestID)
 		}
@@ -174,7 +174,7 @@ func TestAddAfterDecisionStartsNewRequest(t *testing.T) {
 		if !slices.Equal(cleared.CanceledRequestIDs, []string{r3.RequestID}) {
 			t.Fatalf("clear = %+v, want [%s]", cleared, r3.RequestID)
 		}
-		r4 := add("github:read", concRepo)
+		r4 := add("github:contents:read", concRepo)
 		if r4.RequestID == r3.RequestID || r4.ApprovalURL == r3.ApprovalURL {
 			t.Fatalf("after clear: got same request %q", r4.RequestID)
 		}
@@ -182,7 +182,7 @@ func TestAddAfterDecisionStartsNewRequest(t *testing.T) {
 		// 4. After expire -> new request ID and link.
 		time.Sleep(requestExpiryDuration + time.Second)
 		synctest.Wait()
-		r5 := add("github:read", concRepo)
+		r5 := add("github:contents:read", concRepo)
 		if r5.RequestID == r4.RequestID || r5.ApprovalURL == r4.ApprovalURL {
 			t.Fatalf("after expire: got same request %q", r5.RequestID)
 		}
@@ -197,7 +197,7 @@ func TestClearPendingLeavesGrantsUntouchedAndWakesWaiter(t *testing.T) {
 
 		// Acquire an auto-approved live grant first.
 		auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if auto.Status != RequestApproved {
 			t.Fatalf("auto add = %+v, want approved", auto)
 		}
@@ -222,7 +222,7 @@ func TestClearPendingLeavesGrantsUntouchedAndWakesWaiter(t *testing.T) {
 		}
 
 		// Live grant is completely untouched.
-		if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err != nil {
+		if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err != nil {
 			t.Fatalf("live grant lost after clear: %v", err)
 		}
 		caps, err := m.Capabilities(ctx, identity)
@@ -256,8 +256,8 @@ func TestConcurrentAddAppendsBothPairsToSingleRequest(t *testing.T) {
 	ctx := t.Context()
 
 	bodies := []string{
-		`{"pairs":[{"permission":"github:read","target":"acme/concurrent-a"}]}`,
-		`{"pairs":[{"permission":"github:write","target":"acme/concurrent-b"}]}`,
+		`{"pairs":[{"permission":"github:contents:read","target":"acme/concurrent-a"}]}`,
+		`{"pairs":[{"permission":"github:contents:write","target":"acme/concurrent-b"}]}`,
 	}
 	results := make([]submission, len(bodies))
 	var wg sync.WaitGroup
@@ -311,7 +311,7 @@ func TestConcurrentAddAndApproveNeverApprovesUnreviewedPair(t *testing.T) {
 		identity := admitTestPeer(t, m, peer)
 		first, err := m.RequestAccess(ctx, RequestAccessInput{
 			Identity: identity,
-			Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+			Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 		})
 		if err != nil {
 			t.Fatalf("seed add: %v", err)
@@ -352,7 +352,7 @@ func TestConcurrentAddAndApproveNeverApprovesUnreviewedPair(t *testing.T) {
 		switch {
 		case appErr == nil:
 			// Approve won before add: only pair 1 was granted, and add created a new pending request for sign:commit.
-			if len(appRes.GrantIDs) != 1 || appRes.Pairs[0].Permission != "github:read" {
+			if len(appRes.GrantIDs) != 1 || appRes.Pairs[0].Permission != "github:contents:read" {
 				t.Fatalf("stale approval granted unreviewed pair: %+v", appRes)
 			}
 			if addRes.RequestID == first.RequestID || addRes.ApproveURL == first.ApproveURL {
@@ -873,7 +873,7 @@ func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 		redeemItems(t, m, peer, pin, false, 32, http.StatusOK)
 
 		appended := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		for _, p := range appended.Pairs {
 			if p.Permission == "token:raw" {
 				t.Fatalf("spent grant leaked into appended pending response: %+v", appended.Pairs)
@@ -982,15 +982,15 @@ func TestAutoAndHeldOnlyAddsWhilePendingRecordOwnApprovedEntry(t *testing.T) {
 	// Adding only an auto-granted pair while a request is pending records its own
 	// approved request with a new ID and higher sequence, leaving the pending request intact.
 	autoAdd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if autoAdd.Status != RequestApproved || autoAdd.RequestID == "" || autoAdd.RequestID == pend.RequestID || autoAdd.ApprovalURL != "" {
 		t.Fatalf("auto-only add while pending = %+v, want approved with own ID != %q and no link", autoAdd, pend.RequestID)
 	}
-	if len(autoAdd.Pairs) != 1 || autoAdd.Pairs[0].Permission != "github:read" || autoAdd.Pairs[0].Target != concAutoRepo || autoAdd.Pairs[0].GrantID == "" || autoAdd.Pairs[0].Outcome != "new" {
+	if len(autoAdd.Pairs) != 1 || autoAdd.Pairs[0].Permission != "github:contents:read" || autoAdd.Pairs[0].Target != concAutoRepo || autoAdd.Pairs[0].GrantID == "" || autoAdd.Pairs[0].Outcome != "new" {
 		t.Fatalf("auto-only add outcomes = %+v, want single newly granted auto-repo", autoAdd.Pairs)
 	}
 	autoGrantID := autoAdd.Pairs[0].GrantID
-	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err != nil {
+	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err != nil {
 		t.Fatalf("auto-granted pair not usable: %v", err)
 	}
 
@@ -1004,11 +1004,11 @@ func TestAutoAndHeldOnlyAddsWhilePendingRecordOwnApprovedEntry(t *testing.T) {
 	// Adding only an already-held pair while a request is pending also records its
 	// own approved request ordered newest by sequence.
 	heldAdd := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if heldAdd.Status != RequestApproved || heldAdd.RequestID == "" || heldAdd.RequestID == pend.RequestID || heldAdd.RequestID == autoAdd.RequestID || heldAdd.ApprovalURL != "" {
 		t.Fatalf("held-only add while pending = %+v, want approved with distinct ID and no link", heldAdd)
 	}
-	if len(heldAdd.Pairs) != 1 || heldAdd.Pairs[0].Permission != "github:read" || heldAdd.Pairs[0].GrantID != autoGrantID || heldAdd.Pairs[0].Outcome != "held" {
+	if len(heldAdd.Pairs) != 1 || heldAdd.Pairs[0].Permission != "github:contents:read" || heldAdd.Pairs[0].GrantID != autoGrantID || heldAdd.Pairs[0].Outcome != "held" {
 		t.Fatalf("held-only add outcomes = %+v, want single held auto-repo", heldAdd.Pairs)
 	}
 
@@ -1023,10 +1023,10 @@ func TestAutoAndHeldOnlyAddsWhilePendingRecordOwnApprovedEntry(t *testing.T) {
 	// A subsequent manual add appends to the existing pending request and creates
 	// its own newest history record linked to that pending request.
 	manualAppend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if manualAppend.Status != RequestPending || manualAppend.RequestID == "" ||
 		manualAppend.RequestID == pend.RequestID || manualAppend.ApprovalURL != pend.ApprovalURL ||
-		len(manualAppend.Pairs) != 1 || manualAppend.Pairs[0].Permission != "github:read" {
+		len(manualAppend.Pairs) != 1 || manualAppend.Pairs[0].Permission != "github:contents:read" {
 		t.Fatalf("manual append = %+v, want own ID != %q linked to %q with 1 pair", manualAppend, pend.RequestID, pend.ApprovalURL)
 	}
 	page = controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
@@ -1048,7 +1048,7 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	ctx := t.Context()
 
 	first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if first.Status != RequestPending || len(first.Pairs) != 1 || first.Pairs[0].RepoID != 11 {
 		t.Fatalf("first add = %+v, want pending with repo_id=11", first)
 	}
@@ -1059,7 +1059,7 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	// Go API returns typed *RepositoryIdentityChangedError wrapping ErrRepositoryIdentity.
 	_, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:write", Target: concRepo}},
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
 	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
@@ -1071,7 +1071,7 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 
 	// HTTP API refuses with 409 repository_identity_changed and installs no auto-grants from the same batch.
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"github:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
 	if problem.Code != "repository_identity_changed" {
 		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
 	}
@@ -1103,7 +1103,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 
 	// Auto-granted pair pins concAutoRepo to ID 11 on a live grant.
 	first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"sign:commit"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"sign:commit"}]}`), http.StatusOK)
 	if first.Status != RequestPending || len(first.Pairs) != 2 || first.Pairs[0].RepoID != 11 {
 		t.Fatalf("first add = %+v, want auto-granted repo_id=11 and pending sign:commit", first)
 	}
@@ -1113,7 +1113,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 
 	_, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
-		Pairs:    []PairInput{{Permission: "github:write", Target: concAutoRepo}},
+		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concAutoRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
 	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
@@ -1124,7 +1124,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 	}
 
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
+		`{"pairs":[{"permission":"github:contents:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
 	if problem.Code != "repository_identity_changed" {
 		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
 	}
@@ -1156,7 +1156,7 @@ func TestAutoAndHeldOnlyAddsOrderByMonotonicSeqAfterClear(t *testing.T) {
 	now = now.Add(-10 * time.Minute)
 	mu.Unlock()
 	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if auto.Status != RequestApproved || auto.RequestID == "" || auto.ApprovalURL != "" {
 		t.Fatalf("auto-only add = %+v, want approved with own request_id and no link", auto)
 	}
@@ -1174,7 +1174,7 @@ func TestAutoAndHeldOnlyAddsOrderByMonotonicSeqAfterClear(t *testing.T) {
 	now = now.Add(-10 * time.Minute)
 	mu.Unlock()
 	held := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if held.Status != RequestApproved || held.RequestID == "" || held.RequestID == auto.RequestID || len(held.Pairs) != 1 || held.Pairs[0].Outcome != "held" {
 		t.Fatalf("held-only add = %+v, want approved/held with own request_id", held)
 	}
@@ -1198,7 +1198,7 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	ctx := t.Context()
 
 	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
 	if auto.Status != RequestApproved || len(auto.Pairs) != 1 || auto.Pairs[0].GrantID == "" {
 		t.Fatalf("auto grant = %+v", auto)
 	}
@@ -1214,7 +1214,7 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	}
 
 	// Auto grant is gone, pending request is still pending and approvable.
-	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err == nil {
+	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err == nil {
 		t.Fatal("released grant still authorized")
 	}
 	view, err := m.ApprovePageView(ctx, pend.RequestID)
@@ -1378,14 +1378,14 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 
 	// Acquire live grants with broader/longer terms than the subsequent held-only add.
 	initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never","refresh":false},{"permission":"token:raw","target":"deploy","lifetime":"2h","refresh":false,"max_redemptions":5}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"never","refresh":false},{"permission":"token:raw","target":"deploy","lifetime":"2h","refresh":false,"max_redemptions":5}]}`), http.StatusOK)
 	if initial.Status != RequestApproved || len(initial.Pairs) != 2 {
 		t.Fatalf("initial auto add = %+v", initial)
 	}
 
 	// Held-only add submits shorter lifetime, refresh=true, and smaller max_redemptions.
 	held := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"30m","refresh":true},{"permission":"token:raw","target":"deploy","lifetime":"30m","refresh":false,"max_redemptions":2}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`","lifetime":"30m","refresh":true},{"permission":"token:raw","target":"deploy","lifetime":"30m","refresh":false,"max_redemptions":2}]}`), http.StatusOK)
 	if held.Status != RequestApproved || held.RequestID == "" || len(held.Pairs) != 2 {
 		t.Fatalf("held-only add = %+v", held)
 	}
@@ -1448,14 +1448,14 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 
 	// Unrelated auto github:read must succeed without conflicting_scope.
 	autoGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 	if autoGH.Status != RequestApproved || len(autoGH.Pairs) != 1 || autoGH.Pairs[0].GrantID == "" {
 		t.Fatalf("auto github:read under pre-existing Hetzner conflict = %+v", autoGH)
 	}
 
 	// Unrelated manual github:read, hcloud:read, and write on another project must succeed.
 	manualGH := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 	if manualGH.Status != RequestPending {
 		t.Fatalf("manual github:read under pre-existing Hetzner conflict = %+v", manualGH)
 	}
@@ -1472,7 +1472,7 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 
 	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
 	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
-		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
+		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
 	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != "conflicting_scope" {
 		t.Fatalf("mixed batch conflict = %+v, want single conflicting_scope on index 1 only", mixedConflict)
 	}
@@ -1498,7 +1498,7 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 				t.Fatalf("r1 = %+v", r1)
 			}
 			r2 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+				`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 			if r2.Status != RequestApproved || r2.RequestID == "" || r2.RequestID == r1.RequestID || r2.ApprovalURL != "" {
 				t.Fatalf("r2 = %+v", r2)
 			}
@@ -1511,9 +1511,9 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 
 			// Manual append creates a 3rd immutable record linked to r1's pending request.
 			r3 := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+				`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 			if r3.Status != RequestPending || r3.RequestID == "" || r3.RequestID == r1.RequestID || r3.RequestID == r2.RequestID ||
-				r3.ApprovalURL != r1.ApprovalURL || len(r3.Pairs) != 1 || r3.Pairs[0].Permission != "github:read" {
+				r3.ApprovalURL != r1.ApprovalURL || len(r3.Pairs) != 1 || r3.Pairs[0].Permission != "github:contents:read" {
 				t.Fatalf("r3 = %+v, want distinct ID linked to %q with 1 pair", r3, r1.ApprovalURL)
 			}
 
@@ -1556,7 +1556,7 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 			approveRequest(t, m, r1.RequestID)
 			waited := controlResult[requestView](t, <-waiter, http.StatusOK)
 			if waited.RequestID != r3.RequestID || waited.Status != RequestApproved ||
-				len(waited.Pairs) != 1 || waited.Pairs[0].Permission != "github:read" || waited.Pairs[0].GrantID == "" {
+				len(waited.Pairs) != 1 || waited.Pairs[0].Permission != "github:contents:read" || waited.Pairs[0].GrantID == "" {
 				t.Fatalf("waited r3 view = %+v, want approved with grant_id", waited)
 			}
 			v1 := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+r1.RequestID, ""), http.StatusOK)
@@ -1574,7 +1574,7 @@ func TestImmutableAddHistoryStablePaginationAndMixedAdd(t *testing.T) {
 		first := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 			`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		if mixed.Status != RequestPending || mixed.RequestID == "" || mixed.RequestID == first.RequestID ||
 			mixed.ApprovalURL != first.ApprovalURL || len(mixed.Pairs) != 2 {
 			t.Fatalf("mixed append = %+v, want own ID != %q linked to %q with 2 pairs", mixed, first.RequestID, first.ApprovalURL)
@@ -1611,11 +1611,11 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 
 				// Create an initial 30m live manual grant, then request a 2h pending extension.
 				initial := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-					`{"pairs":[{"permission":"github:read","target":"`+concRepo+`","lifetime":"30m","refresh":false}]}`), http.StatusOK)
+					`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`","lifetime":"30m","refresh":false}]}`), http.StatusOK)
 				approveRequest(t, m, initial.RequestID)
 
 				ext := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-					`{"pairs":[{"permission":"github:read","target":"`+concRepo+`","lifetime":"2h","refresh":false}]}`), http.StatusOK)
+					`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`","lifetime":"2h","refresh":false}]}`), http.StatusOK)
 				if ext.Status != RequestPending || len(ext.Pairs) != 1 || ext.Pairs[0].Outcome != "extension" {
 					t.Fatalf("pending extension = %+v, want pending extension", ext)
 				}
@@ -1673,7 +1673,7 @@ func TestPendingRecordNotEvictedAndWaiterSurvivesLaterAdds(t *testing.T) {
 		// Issue more than maxTerminalPerIdentity later auto/held adds while pend is pending.
 		for range maxTerminalPerIdentity + 4 {
 			auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+				`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 			if auto.Status != RequestApproved {
 				t.Fatalf("auto add = %+v", auto)
 			}
@@ -1709,7 +1709,7 @@ func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
 		}
 
 		auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if auto.Status != RequestApproved || auto.RequestID == "" {
 			t.Fatalf("auto add = %+v", auto)
 		}
@@ -1727,7 +1727,7 @@ func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
 		// Capacity pressure on the same client/global lists must not evict peer's newest record either.
 		for range maxTerminalPerIdentity + 4 {
 			other := controlResult[submission](t, control(m, ctx, peerOther, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+				`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 			if other.Status != RequestApproved {
 				t.Fatalf("other auto add = %+v", other)
 			}
@@ -1779,7 +1779,7 @@ func TestHeldHetznerWriteAllowedWithPreExistingPendingConflict(t *testing.T) {
 
 		// Same held prod write paired with a GitHub evidence lookup (exercising preflight too) must also succeed.
 		mixedHeld := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=prod]"},{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if mixedHeld.Status != RequestApproved || len(mixedHeld.Pairs) != 2 || mixedHeld.Pairs[0].Outcome != "held" || mixedHeld.Pairs[0].GrantID != prodGrantID {
 			t.Fatalf("mixed held prod write + github:read = %+v, want approved with held %s", mixedHeld, prodGrantID)
 		}
@@ -1798,14 +1798,14 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 
 		// Hold github:read concAutoRepo first so it is classified as "held" in the mixed add.
 		seed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 		if seed.Status != RequestApproved || len(seed.Pairs) != 1 || seed.Pairs[0].Disposition != "granted_now" {
 			t.Fatalf("seed add = %+v, want granted_now", seed)
 		}
 
 		// Mixed add with held + auto-granted + manual-pending pairs.
 		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"},{"permission":"token:raw","target":"auto-raw","lifetime":"1h","refresh":false,"max_redemptions":1},{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"token:raw","target":"auto-raw","lifetime":"1h","refresh":false,"max_redemptions":1},{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		if mixed.Status != RequestPending || len(mixed.Pairs) != 3 {
 			t.Fatalf("mixed add = %+v", mixed)
 		}
@@ -1821,9 +1821,9 @@ func TestApprovedMixedHistoryExposesPairDisposition(t *testing.T) {
 		want := []struct {
 			perm, outcome, disposition string
 		}{
-			{"github:read", "held", "held"},
+			{"github:contents:read", "held", "held"},
 			{"token:raw", "new", "granted_now"},
-			{"github:read", "new", "sent_for_approval"},
+			{"github:contents:read", "new", "sent_for_approval"},
 		}
 		for i, w := range want {
 			got := view.Pairs[i]
@@ -1842,7 +1842,7 @@ func TestWaitAcrossPollBoundaryAfterFIFOEviction(t *testing.T) {
 			return controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK)
 		}
 		first := add(`{"pairs":[{"permission":"sign:commit"}]}`)
-		auto := `{"pairs":[{"permission":"github:read","target":"` + concAutoRepo + `"}]}`
+		auto := `{"pairs":[{"permission":"github:contents:read","target":"` + concAutoRepo + `"}]}`
 		for range maxTerminalPerIdentity {
 			add(auto)
 		}
@@ -1870,14 +1870,14 @@ func TestPendingUnitWaitRouteSurvivesFIFOEviction(t *testing.T) {
 		if first.PendingID != first.RequestID {
 			t.Fatalf("first add pending_id = %q, want %q", first.PendingID, first.RequestID)
 		}
-		appended := add(`{"pairs":[{"permission":"github:read","target":"` + concRepo + `"}]}`)
+		appended := add(`{"pairs":[{"permission":"github:contents:read","target":"` + concRepo + `"}]}`)
 		if appended.RequestID == first.RequestID || appended.PendingID != first.PendingID {
 			t.Fatalf("appended add = %+v, want distinct request_id with pending_id=%q", appended, first.PendingID)
 		}
 		selected := controlResult[requestView](t, control(m, t.Context(), peer, http.MethodGet, routeRequests+"/"+appended.RequestID, ""), http.StatusOK)
 		path := routePendingRequests + "/" + selected.PendingID + "?generation=" + selected.PendingGeneration + "&wait=1"
 		// Evict both records from the FIFO via 128 auto adds.
-		auto := `{"pairs":[{"permission":"github:read","target":"` + concAutoRepo + `"}]}`
+		auto := `{"pairs":[{"permission":"github:contents:read","target":"` + concAutoRepo + `"}]}`
 		for range maxTerminalPerIdentity {
 			add(auto)
 		}
@@ -1992,7 +1992,7 @@ func TestRevokedAndExpiredIdentityDeletesHistory(t *testing.T) {
 			ctx := t.Context()
 
 			auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-				`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
+				`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"}]}`), http.StatusOK)
 			pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 				`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
 			if auto.Status != RequestApproved || pend.Status != RequestPending {

@@ -163,6 +163,15 @@ func TestAuthorizeGitPushBranchesTagsAndOptions(t *testing.T) {
 		len(bareReq.Outcomes) != 1 || bareReq.Outcomes[0].Target != "acme/widgets@*" {
 		t.Fatalf("bare github:contents:write request = %+v, %v; want pending acme/widgets@*", bareReq, err)
 	}
+	// Decline the bare request; otherwise later requests from this identity
+	// would be appended to it and approved together.
+	bareView, err := mgr.ApprovePageView(ctx, bareReq.RequestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView(bareReq): %v", err)
+	}
+	if err := mgr.DeclineRequest(WithRequestNonce(ctx, bareView.RequestNonce), bareReq.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("DeclineRequest(bareReq): %v", err)
+	}
 
 	// Own-prefix branch is covered by the pattern grant (without delete).
 	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", branchRef("acme", "widgets", ownBranch, false)); err != nil {

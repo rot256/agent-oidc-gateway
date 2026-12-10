@@ -380,7 +380,7 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				// up to re-acquire core.mu, directly exercising the pr != orig re-check.
 				reqY, err := m.RequestAccess(ctx, RequestAccessInput{
 					Identity: idB,
-					Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+					Pairs:    []PairInput{{Permission: "github:contents:read", Target: concRepo}},
 				})
 				if err != nil || reqY.RequestID != "bbbbbbbb" {
 					t.Fatalf("reqY = %+v, %v", reqY, err)
@@ -430,7 +430,7 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				if sameIdentity {
 					// Confirm a fresh poll sees Y, proving the waiter rendered its own held record X rather than Y.
 					got := controlResult[requestView](t, control(m, ctx, peerA, http.MethodGet, routeRequests+"/"+reusedID, ""), http.StatusOK)
-					if got.Status != RequestPending || len(got.Pairs) != 1 || got.Pairs[0].Permission != "github:read" {
+					if got.Status != RequestPending || len(got.Pairs) != 1 || got.Pairs[0].Permission != "github:contents:read" {
 						t.Fatalf("fresh poll for reused ID = %+v, want pending replacement request Y", got)
 					}
 				}
@@ -480,7 +480,7 @@ func TestPendingStatusRejectsReusedIDBetweenPolls(t *testing.T) {
 		}
 		time.Sleep(m.core.terminalGrace + time.Second)
 		replacement := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
-			`{"pairs":[{"permission":"github:read","target":"`+concRepo+`"}]}`), http.StatusOK)
+			`{"pairs":[{"permission":"github:contents:read","target":"`+concRepo+`"}]}`), http.StatusOK)
 		if replacement.PendingID != reusedID {
 			t.Fatalf("replacement pending ID = %q, want reuse of %q", replacement.PendingID, reusedID)
 		}
@@ -490,7 +490,7 @@ func TestPendingStatusRejectsReusedIDBetweenPolls(t *testing.T) {
 			t.Fatalf("old poll error = %+v, want pending_request_gone", problem)
 		}
 		view = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, findPollPath(replacement), ""), http.StatusOK)
-		if view.Status != RequestPending || len(view.Pairs) != 1 || view.Pairs[0].Permission != "github:read" {
+		if view.Status != RequestPending || len(view.Pairs) != 1 || view.Pairs[0].Permission != "github:contents:read" {
 			t.Fatalf("fresh poll = %+v, want pending replacement", view)
 		}
 	})
