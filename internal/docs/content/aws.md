@@ -16,8 +16,9 @@ with only one such target `GW_AWS_TARGET` is not needed either. If the
 template binds credentials to your source IP, the gateway keeps one public IP
 for you. When it has none, `gw aws` and `gw run` look up your public IP (as
 `--source-ip auto` does, or use `GW_AWS_SOURCE_IP`), send it and retry; when
-an AWS command fails after your address changed, gw looks it up once and sends
-the new one for the next command. None of this prints anything. Only an
+an AWS command fails with an AWS error (exit status 254 or 255) after your
+address changed, gw looks it up once and sends the new one for the next
+command. None of this prints anything. Only an
 address the template does not allow, or a lookup that cannot be done, is
 reported.
 
@@ -120,9 +121,12 @@ With live grants, send `{}` to `POST /gw/v1/aws/credentials` using your
 workspace's client certificate to combine compatible grants (HTTP 409 lists
 candidate targets when explicit selection is required), or send an exact target
 (plus `"source_ip"` when the template has `"source_ip_from_agent": true`;
-omitting it returns HTTP 400 with code `source_ip_required`). For standing
-access, `source_ip_required` means the gateway has no source IP for you yet:
-resend with `"source_ip"`, which the gateway keeps until you send another:
+omitting it while you hold a grant for the target returns HTTP 400 with code
+`source_ip_required`, and with nothing granted or standing HTTP 403
+`grant_missing`). For standing access, `source_ip_required` means the gateway
+has no source IP for you yet: resend with `"source_ip"`, with or without the
+target, which the gateway keeps until you send another. `ReportedSourceIP` in
+the response names the address standing credentials are bound to:
 
 ```json
 {"target":"read@arn:aws:s3:::example-bucket/object","source_ip":"198.51.100.10"}

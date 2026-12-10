@@ -15,20 +15,22 @@ gw aws sts get-caller-identity --region us-east-1
 GW_AWS_TARGET=<template> gw aws s3 ls s3://example-bucket/   # when several templates are standing
 ```
 
-Otherwise add the pair first:
+A template that is not standing needs a grant first: `gw add` the pair, then
+`gw wait` for approval. In the usual policy `<template>` is standing, so it
+needs no `gw add`:
 
 ```sh
-gw add aws:assume=<template>              # standing
-gw wait
+gw add aws:assume=<template>                                          # standing
 gw add aws:assume=<template>@arn:aws:s3:::example-bucket/report.csv   # standing
-gw add aws:assume=<template> --source-ip <ip>                         # standing
 ```
 
-Credentials are bound to your public IP when the template says
-`source_ip_from_agent=true`. gw finds and sends it when the gateway asks, and
-again after an AWS command fails because your address changed; you never see
-this. Set `GW_AWS_SOURCE_IP=<ip>` when AWS sees a different address than
-`checkip.amazonaws.com` reports.
+When the template says `source_ip_from_agent=true`, credentials are bound to
+your public IP. For a grant, `gw add` looks it up at `checkip.amazonaws.com`
+(`--source-ip <ip>` overrides). For standing access gw sends it when the
+gateway asks, and again when an AWS command fails with an AWS error after your
+address changed, so the next command gets credentials for the new address (the
+failed one is not rerun); you never see this. Set `GW_AWS_SOURCE_IP=<ip>` when
+AWS sees a different address than `checkip.amazonaws.com` reports.
 
 SDKs, Terraform, kubectl on EKS:
 
