@@ -315,12 +315,13 @@ func (r ProjectRule) GrantsOn(rulePerm, ruleTarget, project string, scopeLabelKe
 // HasStandingPair reports whether the rule names one pair per project:
 // a concrete permission, and exact names for any label, DNS zone and record.
 // Rules with a permission wildcard or a '*' in a label, zone or record
-// pattern name no single pair, so they cannot be standing access. Neither
-// can a dangerous permission, whose scope is fixed when it is requested.
+// pattern name no single pair, so they cannot be standing access. Whether
+// the permission itself may be standing access is decided by
+// grants.StandingEligible.
 func (r ProjectRule) HasStandingPair(rulePerm string) bool {
 	exact := func(s string) bool { return !strings.Contains(s, "*") }
 	switch {
-	case !IsPermission(rulePerm), rulePerm == PermHCloudDangerous, rulePerm == PermHetznerStorageDangerous:
+	case !IsPermission(rulePerm):
 		return false
 	case rulePerm == PermHCloudDNS:
 		return r.HasZone && exact(r.ZonePattern) && (!r.HasRecord || exact(r.RecordPattern))

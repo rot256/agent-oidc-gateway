@@ -802,40 +802,50 @@ type Standing struct {
 	Pair  grants.Pair // what the rule grants for this use; covers the used pair
 }
 
-// isStanding reports whether an approval-free rule is standing access.
-// Pairs that need request-time terms (raw secrets with redemption limits,
-// AWS with its source IP), Hetzner rules that name no single pair per
-// project and gateway:logs, which is never standing access, are granted at
-// once by a request instead.
+// isStanding reports whether an approval-free rule is listed as standing
+// access: every permission it names is eligible (grants.StandingEligible)
+// and, for Hetzner, it names one pair per project. Other approval-free
+// rules let a request for their pairs be approved at once.
 func (r CredentialRule) isStanding() bool {
-	switch {
-	case r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke,
-		r.Permission == secretpolicy.PermTokenRaw, aws.IsPermission(r.Permission),
-		r.Permission == logpolicy.PermLogs:
+	if hetznerpolicy.IsRulePermission(r.Permission) && !r.ProjectRule.HasStandingPair(r.Permission) {
 		return false
-	case hetznerpolicy.IsRulePermission(r.Permission):
-		return r.ProjectRule.HasStandingPair(r.Permission)
-	default:
-		return true
 	}
+	perms := []string{r.Permission}
+	if strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) {
+		perms = githubpolicy.RulePermissions(r.Permission)
+	}
+	for _, perm := range perms {
+		if !grants.StandingEligible(perm) {
+			return false
+		}
+	}
+	return true
 }
 
 // standingPair returns what this rule grants as standing access for terms.
+// Both the used pair's permission and the granted pair's permission must be
+// eligible for standing access (grants.StandingEligible); the rule's shape
+// decides the rest.
 func (r CredentialRule) standingPair(terms ApprovalPair) (grants.Pair, bool) {
 	pair := terms.Pair
-	switch {
-	case !r.isStanding():
-		return grants.Pair{}, false
-	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
-		return r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
-	case hetznerpolicy.IsRulePermission(r.Permission):
-		standing, ok := r.ProjectRule.StandingPair(r.Permission, r.Target, pair.Target.Project)
-		return standing, ok && grants.Covers(standing, pair)
-	case r.MatchesApprovalPair(terms):
-		return pair, true
-	default:
+	if !grants.StandingEligible(pair.Permission) {
 		return grants.Pair{}, false
 	}
+	var standing grants.Pair
+	var ok bool
+	switch {
+	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
+		standing, ok = r.RepoRule.StandingPair(r.Permission, terms.agentName(), pair)
+	case hetznerpolicy.IsRulePermission(r.Permission):
+		standing, ok = r.ProjectRule.StandingPair(r.Permission, r.Target, pair.Target.Project)
+		ok = ok && grants.Covers(standing, pair)
+	default:
+		standing, ok = pair, r.MatchesApprovalPair(terms)
+	}
+	if !ok || !grants.StandingEligible(standing.Permission) {
+		return grants.Pair{}, false
+	}
+	return standing, true
 }
 
 // standingGroups returns the approval-free credential groups in name order.
@@ -886,7 +896,7 @@ func (c *Config) StandingHetzner(project string) []Standing {
 	var out []Standing
 	for _, group := range c.standingGroups() {
 		for _, r := range c.rulesForGroup(group) {
-			if !hetznerpolicy.IsRulePermission(r.Permission) {
+			if !hetznerpolicy.IsRulePermission(r.Permission) || !grants.StandingEligible(r.Permission) {
 				continue
 			}
 			if pair, ok := r.ProjectRule.StandingPair(r.Permission, r.Target, project); ok &&

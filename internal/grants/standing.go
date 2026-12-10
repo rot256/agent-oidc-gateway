@@ -1,0 +1,82 @@
+package grants
+
+import (
+	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+)
+
+// StandingClass is the decision on whether an approval-free rule makes a
+// permission standing access (§5.1a), checked at use time with no request
+// or grant, or only lets a request for it be approved at once.
+type StandingClass int
+
+const (
+	// StandingUndecided is every permission nobody has classified. It is
+	// never standing access.
+	StandingUndecided StandingClass = iota
+	// StandingAllowed permissions may be standing access.
+	StandingAllowed
+	// StandingInstantOnly permissions always need a grant; an approval-free
+	// rule only approves their request at once.
+	StandingInstantOnly
+)
+
+// standingClasses decides each fixed permission name. Raw secrets and AWS
+// need terms fixed at request time (redemption limits, source IP, session
+// lifetime); dangerous Hetzner permissions are fixed when requested;
+// reading the gateway log always needs a grant.
+var standingClasses = map[string]StandingClass{
+	githubpolicy.PermRead:              StandingAllowed,
+	githubpolicy.PermContentsRead:      StandingAllowed,
+	githubpolicy.PermContentsWrite:     StandingAllowed,
+	githubpolicy.PermPullRequestsRead:  StandingAllowed,
+	githubpolicy.PermPullRequestsWrite: StandingAllowed,
+	githubpolicy.PermIssuesRead:        StandingAllowed,
+	githubpolicy.PermIssuesWrite:       StandingAllowed,
+	githubpolicy.PermActionsRead:       StandingAllowed,
+	githubpolicy.PermActionsWrite:      StandingAllowed,
+
+	sshpolicy.PermSignCommit:  StandingAllowed,
+	secretpolicy.PermTokenUse: StandingAllowed,
+	secretpolicy.PermTokenRaw: StandingInstantOnly,
+	aws.Permission:            StandingInstantOnly,
+	logpolicy.PermLogs:        StandingInstantOnly,
+
+	hetznerpolicy.PermHCloudRead:              StandingAllowed,
+	hetznerpolicy.PermHCloudWrite:             StandingAllowed,
+	hetznerpolicy.PermHCloudDNS:               StandingAllowed,
+	hetznerpolicy.PermHCloudDangerous:         StandingInstantOnly,
+	hetznerpolicy.PermHetznerStorageRead:      StandingAllowed,
+	hetznerpolicy.PermHetznerStorageWrite:     StandingAllowed,
+	hetznerpolicy.PermHetznerStorageDangerous: StandingInstantOnly,
+}
+
+// ClassifyStanding returns the decision for permission. The families whose
+// names come from config are decided as a whole: ssh:<box>:<account>[:exec]
+// and cloudflare:<scope> may be standing access.
+func ClassifyStanding(permission string) StandingClass {
+	if class, ok := standingClasses[permission]; ok {
+		return class
+	}
+	switch {
+	case strings.HasPrefix(permission, sshpolicy.PermissionPrefix), cloudflare.IsPermission(permission):
+		return StandingAllowed
+	default:
+		return StandingUndecided
+	}
+}
+
+// StandingEligible reports whether an approval-free rule may give standing
+// access to permission. It is false unless the permission is explicitly
+// allowed: anything new or unlisted is approved instantly by a request and
+// used through its grant.
+func StandingEligible(permission string) bool {
+	return ClassifyStanding(permission) == StandingAllowed
+}

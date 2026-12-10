@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -46,18 +47,29 @@ func IsReadPermission(perm string) bool {
 	}
 }
 
+// concretePermissions lists the concrete (non-shorthand) GitHub repository
+// permissions.
+var concretePermissions = []string{
+	PermContentsRead, PermContentsWrite,
+	PermPullRequestsRead, PermPullRequestsWrite,
+	PermIssuesRead, PermIssuesWrite,
+	PermActionsRead, PermActionsWrite,
+}
+
 // IsConcretePermission reports whether perm is a concrete (non-shorthand)
 // GitHub repository permission.
 func IsConcretePermission(perm string) bool {
-	switch perm {
-	case PermContentsRead, PermContentsWrite,
-		PermPullRequestsRead, PermPullRequestsWrite,
-		PermIssuesRead, PermIssuesWrite,
-		PermActionsRead, PermActionsWrite:
-		return true
-	default:
-		return false
+	return slices.Contains(concretePermissions, perm)
+}
+
+// RulePermissions returns the permissions a credential group rule with
+// permission rulePerm names: every concrete permission for the github:*
+// wildcard, rulePerm itself otherwise.
+func RulePermissions(rulePerm string) []string {
+	if rulePerm == ruleWildcard {
+		return slices.Clone(concretePermissions)
 	}
+	return []string{rulePerm}
 }
 
 // IsPermission reports whether perm is a valid GitHub permission, including
