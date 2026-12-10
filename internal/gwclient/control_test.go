@@ -1429,3 +1429,56 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 		t.Fatalf("GetLogs = %+v, %v", got, err)
 	}
 }
+
+// GetLogs itself must use the long-transfer client: a body that keeps
+// arriving after the ordinary control timeout still reads in full, while
+// the session's control client gives up on the same response.
+func TestGetLogsOutlastsControlTimeout(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
+	const delay = 3 * time.Second
+	origHandler := gw.server.Handler
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == RouteLogs {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, "{\"msg\":\"b\"}\n")
+			return
+		}
+		origHandler.ServeHTTP(w, r)
+	})
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	saved := defaultControlTimeout
+	defaultControlTimeout = delay / 3
+	t.Cleanup(func() { defaultControlTimeout = saved })
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession: %v", err)
+	}
+	defer sess.Close()
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, sess.Endpoint.Origin.Canonical+RouteLogs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := sess.HTTPClient.Do(req); err == nil {
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err == nil {
+			t.Fatalf("the control client read a body that took %v, past its %v timeout; the test cannot tell the clients apart", delay, defaultControlTimeout)
+		}
+	}
+	got, err := sess.GetLogs(context.Background())
+	if err != nil || string(got.Lines) != "{\"msg\":\"a\"}\n{\"msg\":\"b\"}\n" {
+		t.Fatalf("GetLogs of a body slower than the control timeout = %+v, %v", got, err)
+	}
+}

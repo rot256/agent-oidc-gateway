@@ -22,9 +22,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
+// defaultControlTimeout bounds an ordinary control-plane exchange. It is a
+// variable so tests can shorten it.
+var defaultControlTimeout = 30 * time.Second
+
 const (
 	maxControlResponseBytes = 256 << 10
-	defaultControlTimeout   = 30 * time.Second
 	renewAgeThreshold       = 24 * time.Hour
 	renewRemainingThreshold = 24 * time.Hour
 	enrollmentWarnThreshold = 3 * 24 * time.Hour
