@@ -50,10 +50,13 @@ type uploadPipe struct {
 	stoppedCh   chan struct{}
 	stoppedOnce sync.Once
 
-	startOnce sync.Once
-	stopOnce  sync.Once
-	mu        sync.Mutex
-	copyDone  chan struct{}
+	startOnce    sync.Once
+	stopReadOnce sync.Once
+	mu           sync.Mutex
+	copyDone     chan struct{}
+
+	srcMu     sync.Mutex // guards reads from src, not writes into pw
+	abandoned atomic.Bool
 }
 
 func newUploadPipe(src io.ReadCloser, setReadDL func(time.Time) error) *uploadPipe {
@@ -112,7 +115,19 @@ func (u *uploadPipe) copyLoop() {
 			return
 		}
 
+		u.srcMu.Lock()
+		if u.abandoned.Load() {
+			u.srcMu.Unlock()
+			return
+		}
 		n, err := u.src.Read(buf)
+		if err == io.EOF {
+			u.done.Store(true)
+		}
+		u.srcMu.Unlock()
+		if u.abandoned.Load() {
+			return
+		}
 		if n > 0 {
 			if _, werr := u.pw.Write(buf[:n]); werr != nil {
 				return
@@ -120,7 +135,6 @@ func (u *uploadPipe) copyLoop() {
 		}
 		if err != nil {
 			if err == io.EOF {
-				u.done.Store(true)
 				_ = u.pw.Close()
 				return
 			}
@@ -130,18 +144,31 @@ func (u *uploadPipe) copyLoop() {
 	}
 }
 
-// stop signals the copy goroutine to exit, closes the pipe reader, and expires
-// the inbound read deadline once (never extended) if the upload has not reached
-// EOF.
-func (u *uploadPipe) stop() {
-	u.stopOnce.Do(func() {
-		_ = u.Close()
+// stopReading interrupts an unfinished inbound body read at most once.
+func (u *uploadPipe) stopReading() {
+	u.stopReadOnce.Do(func() {
 		if !u.done.Load() {
 			if u.setReadDL == nil || u.setReadDL(aLongTimeAgo) != nil {
 				_ = u.src.Close()
 			}
 		}
 	})
+}
+
+// abandon stops reading the client body but leaves the transport-facing pipe
+// open. Returning a short request body to the HTTP/1 transport would close its
+// connection and truncate the response. finish closes the pipe after relaying
+// the response. Join only the source read, not a pending write to the pipe.
+func (u *uploadPipe) abandon() {
+	u.abandoned.Store(true)
+	u.stopReading()
+	u.srcMu.Lock()
+	u.srcMu.Unlock()
+}
+
+func (u *uploadPipe) stop() {
+	_ = u.Close()
+	u.stopReading()
 }
 
 // waitCopyDone joins the copy goroutine if it was started, without expiring the
@@ -697,11 +724,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if halfDuplex {
-		// The HTTP/1.x front waits for the outbound body to stop. The
-		// response can end independently while the upload is still active.
-		select {
-		case <-upload.stoppedCh:
-		case <-upstreamCtx.Done():
+		// A closing HTTP/1.x origin has signaled that this is its last
+		// response. Don't wait for the transport to close the request body:
+		// its writer can still be blocked reading from the upload pipe.
+		// Otherwise wait for the upload, since response EOF alone says
+		// nothing about whether the origin is still reading the request.
+		closingOrigin := resp.ProtoMajor == 1 && resp.Close
+		if !closingOrigin {
+			select {
+			case <-upload.stoppedCh:
+			case <-upstreamCtx.Done():
+			}
 		}
 		if grantRevoked.Load() || h.useEnded(authRes) {
 			deny("grant_ended", http.StatusForbidden, "access denied")
@@ -712,20 +745,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !upload.done.Load() {
 			w.Header().Set("Connection", "close")
-			if conn, ok := r.Context().Value(downstreamConnKey{}).(net.Conn); ok {
-				// Stop watching the request context just before our own read
-				// interruption. A disconnect during the handoff will still
-				// make the next socket read fail.
-				if !stopClientWatch() || r.Context().Err() != nil {
-					return
-				}
-				upload.finish()
-				stopDownstreamWatch := watchDownstreamDisconnect(conn, authRes.ExpiresAt, cancelUpstream)
-				defer stopDownstreamWatch()
+			// Stop watching the request context just before our own read
+			// interruption. A disconnect during the handoff will still make
+			// the next socket read fail.
+			if !stopClientWatch() || r.Context().Err() != nil {
+				return
+			}
+			if closingOrigin {
+				upload.abandon()
 			} else {
 				upload.finish()
 			}
-		} else {
+			if conn, ok := r.Context().Value(downstreamConnKey{}).(net.Conn); ok && !upload.done.Load() {
+				stopDownstreamWatch := watchDownstreamDisconnect(conn, authRes.ExpiresAt, cancelUpstream)
+				defer stopDownstreamWatch()
+			}
+		} else if !closingOrigin {
 			upload.waitCopyDone()
 		}
 	}

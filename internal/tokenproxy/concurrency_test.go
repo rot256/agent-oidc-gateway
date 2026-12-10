@@ -1623,15 +1623,12 @@ func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) 
 }
 
 // TestEarly4xxUpstreamWithStalledClientUpload verifies that a stalled request
-// read cannot delay the error response once the transport stops reading the
-// body, or when the front supports full duplex.
+// read cannot delay the error response when the origin closes the connection,
+// its transport stops reading the body, or the front supports full duplex.
 func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 	t.Parallel()
 	for _, h2Front := range []bool{false, true} {
 		for _, h2Upstream := range []bool{false, true} {
-			if !h2Front && !h2Upstream {
-				continue
-			}
 			t.Run(fmt.Sprintf("h2front=%v/h2upstream=%v", h2Front, h2Upstream), func(t *testing.T) {
 				t.Parallel()
 				const firstBytes = 16
@@ -1642,6 +1639,9 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 					if _, err := io.ReadFull(r.Body, buf[:]); err != nil {
 						return
 					}
+					if r.ProtoMajor == 1 {
+						w.Header().Set("Connection", "close")
+					}
 					w.Header().Set("Content-Type", "text/plain")
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = io.WriteString(w, "rejected early\n")
@@ -1651,6 +1651,7 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 				type result struct {
 					status int
 					body   string
+					close  bool
 					err    error
 				}
 				resCh := make(chan result, 1)
@@ -1677,7 +1678,7 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 						}
 						defer resp.Body.Close()
 						body, err := io.ReadAll(resp.Body)
-						resCh <- result{status: resp.StatusCode, body: string(body), err: err}
+						resCh <- result{status: resp.StatusCode, body: string(body), close: resp.Close, err: err}
 					}()
 				} else {
 					c, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), 5*time.Second)
@@ -1699,7 +1700,7 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 						}
 						defer resp.Body.Close()
 						body, err := io.ReadAll(resp.Body)
-						resCh <- result{status: resp.StatusCode, body: string(body), err: err}
+						resCh <- result{status: resp.StatusCode, body: string(body), close: resp.Close, err: err}
 					}()
 				}
 
@@ -1707,6 +1708,9 @@ func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 				case res := <-resCh:
 					if res.err != nil || res.status != http.StatusBadRequest || res.body != "rejected early\n" {
 						t.Fatalf("got status=%d body=%q err=%v, want 400 %q", res.status, res.body, res.err, "rejected early\n")
+					}
+					if res.close == h2Front {
+						t.Fatalf("response Close=%v, want %v", res.close, !h2Front)
 					}
 				case <-time.After(promptBound + 2*time.Second):
 					t.Fatal("early 4xx response stalled while client upload was blocked")

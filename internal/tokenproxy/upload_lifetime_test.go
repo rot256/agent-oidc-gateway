@@ -254,21 +254,15 @@ func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 }
 
 // TestEarly4xxFullErrorBodyMatrix verifies that a stalled upload receives the
-// complete error body when the upstream transport stops the upload or the
-// front supports full duplex. It covers both HTTP/1.1 body framings and
-// Expect: 100-continue.
+// complete error body when the HTTP/1.1 origin signals close, the transport
+// stops the upload, or the front supports full duplex. It covers both HTTP/1.1
+// body framings and Expect: 100-continue.
 func TestEarly4xxFullErrorBodyMatrix(t *testing.T) {
 	t.Parallel()
 	wantBody := strings.Repeat("detailed early rejection error body\n", 120)
 
 	for _, h2Front := range []bool{false, true} {
 		for _, h2Up := range []bool{false, true} {
-			// An HTTP/1.1 upstream response can arrive while the transport
-			// is still writing the request. An HTTP/1.1 front waits for
-			// that writer, so the client must keep sending in that case.
-			if !h2Front && !h2Up {
-				continue
-			}
 			for _, expect := range []bool{false, true} {
 				for _, partial := range []bool{false, true} {
 					for _, chunked := range []bool{false, true} {
@@ -288,6 +282,9 @@ func TestEarly4xxFullErrorBodyMatrix(t *testing.T) {
 										return
 									}
 								}
+								if r.ProtoMajor == 1 {
+									w.Header().Set("Connection", "close")
+								}
 								w.Header().Set("Content-Type", "text/plain")
 								w.WriteHeader(http.StatusBadRequest)
 								_, _ = io.WriteString(w, wantBody)
@@ -302,7 +299,9 @@ func TestEarly4xxFullErrorBodyMatrix(t *testing.T) {
 										_, _ = io.WriteString(pw, strings.Repeat("x", firstBytes))
 									}()
 								}
-								req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+								ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+								defer cancel()
+								req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 									f.front.URL+"/fwd/https/"+f.hostPort+"/upload", pr)
 								if err != nil {
 									t.Fatalf("new request: %v", err)

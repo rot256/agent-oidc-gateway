@@ -91,12 +91,25 @@ func TestHTTP1UploadContinuesAfterEmptyResponse(t *testing.T) {
 }
 
 func TestHTTP1StreamsLargeEarlyRejection(t *testing.T) {
+	for _, h2Upstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("h2upstream=%v", h2Upstream), func(t *testing.T) {
+			testHTTP1StreamsLargeEarlyRejection(t, h2Upstream)
+		})
+	}
+}
+
+func testHTTP1StreamsLargeEarlyRejection(t *testing.T, h2Upstream bool) {
+	t.Helper()
 	const bodySize = 65 << 20
 	chunk := strings.Repeat("x", 32<<10)
-	f := newConcFixtureFront(t, true, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f := newConcFixtureFront(t, h2Upstream, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		var first [1]byte
 		if _, err := io.ReadFull(r.Body, first[:]); err != nil {
 			return
+		}
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
 		}
 		w.Header().Set("Content-Length", fmt.Sprint(bodySize))
 		w.WriteHeader(http.StatusBadRequest)
