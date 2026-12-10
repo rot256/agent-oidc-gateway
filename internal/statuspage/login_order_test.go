@@ -19,29 +19,128 @@ import (
 
 // createSession installs a verified session for tests that do not exercise OIDC.
 func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.User) error {
-	attempt := loginAttempt{sequence: h.nextLoginSequence.Add(1), expiresAt: h.now().Add(LoginAuthTimeout)}
-	return h.installSession(w, issuer, user, attempt)
+	return h.installSession(w, issuer, user, newTestLoginAttempt(h))
 }
 
+func newTestLoginAttempt(h *Handler) loginAttempt {
+	return loginAttempt{sequence: h.nextLoginSequence.Add(1), expiresAt: h.now().Add(LoginAuthTimeout)}
+}
+
+const distinctLoginBurst = 1024
+
 func TestDistinctVerifiedSubjectsDoNotBlockLogin(t *testing.T) {
+	for _, count := range []int{maxRecentLoginSubjects, distinctLoginBurst} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
+			now := time.Now()
+			h.now = func() time.Time { return now }
+
+			// Start the authorized login immediately after a burst of denied
+			// callbacks, without waiting for any ordering records to expire.
+			for i := range count {
+				sub := fmt.Sprintf("denied-%d", i)
+				if err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: sub}); !errors.Is(err, credservice.ErrNotAuthorized) {
+					t.Fatalf("denied login %d = %v, want ErrNotAuthorized", i+1, err)
+				}
+			}
+			w := httptest.NewRecorder()
+			if err := h.createSession(w, "issuer", idp.User{Sub: "approver-1"}); err != nil {
+				t.Fatalf("authorized login after the burst: %v", err)
+			}
+			if len(w.Result().Cookies()) != 1 {
+				t.Fatal("authorized login did not receive a session cookie")
+			}
+		})
+	}
+}
+
+func TestLoginOrderingOverflowRejectsOlderCallbacks(t *testing.T) {
 	h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
 	now := time.Now()
 	h.now = func() time.Time { return now }
-
-	// The denied subjects never acquire a UI session. Their callbacks
-	// shouldn't take capacity away from a user who can sign in.
-	for i := range 1024 {
-		sub := fmt.Sprintf("denied-%d", i)
-		if err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: sub}); !errors.Is(err, credservice.ErrNotAuthorized) {
+	olderSame := newTestLoginAttempt(h)
+	olderUnrelated := newTestLoginAttempt(h)
+	for i := range distinctLoginBurst {
+		err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: fmt.Sprintf("denied-%d", i)})
+		if !errors.Is(err, credservice.ErrNotAuthorized) {
 			t.Fatalf("denied login %d = %v, want ErrNotAuthorized", i+1, err)
 		}
 	}
-	w := httptest.NewRecorder()
-	if err := h.createSession(w, "issuer", idp.User{Sub: "approver-1"}); err != nil {
-		t.Fatalf("authorized login after the burst: %v", err)
+	for _, tc := range []struct {
+		name    string
+		subject string
+		attempt loginAttempt
+	}{
+		{"same_subject", "denied-0", olderSame},
+		{"unrelated_subject", "unrelated", olderUnrelated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			err := h.installSession(w, "issuer", idp.User{Sub: tc.subject, Username: "approver-1"}, tc.attempt)
+			if !errors.Is(err, errStaleLogin) || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("older callback = %v, session cookie = %t, want errStaleLogin and no cookie", err, len(w.Result().Cookies()) != 0)
+			}
+		})
 	}
-	if len(w.Result().Cookies()) != 1 {
-		t.Fatal("authorized login did not receive a session cookie")
+}
+
+func TestLogoutDoesNotAllowOlderLoginToRestoreSession(t *testing.T) {
+	h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	user := idp.User{Sub: "sub-1", Username: "approver-1"}
+	older := newTestLoginAttempt(h)
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "issuer", user); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, concOrigin+"/logout", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	h.clearSession(httptest.NewRecorder(), r)
+	w = httptest.NewRecorder()
+	if err := h.installSession(w, "issuer", user, older); !errors.Is(err, errStaleLogin) || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("older callback = %v, session cookie = %t, want errStaleLogin and no cookie", err, len(w.Result().Cookies()) != 0)
+	}
+}
+
+func TestLoginOrderingKeepsNewerCompletionsAtCapacity(t *testing.T) {
+	h := NewHandler(&mockLockableService{}, nil, nil, "gw1")
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	for i := range maxRecentLoginSubjects - 1 {
+		err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: fmt.Sprint(i)})
+		if !errors.Is(err, credservice.ErrNotAuthorized) {
+			t.Fatal(err)
+		}
+	}
+	overflow := newTestLoginAttempt(h)
+	olderSame := newTestLoginAttempt(h)
+	olderUnrelated := newTestLoginAttempt(h)
+	if err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: "denied"}); !errors.Is(err, credservice.ErrNotAuthorized) {
+		t.Fatal(err)
+	}
+	if got := len(h.recentLogins); got != maxRecentLoginSubjects {
+		t.Fatalf("recent completions = %d, want %d", got, maxRecentLoginSubjects)
+	}
+	if err := h.installSession(httptest.NewRecorder(), "issuer", idp.User{Sub: "overflow"}, overflow); !errors.Is(err, credservice.ErrNotAuthorized) {
+		t.Fatalf("overflow callback = %v, want ErrNotAuthorized", err)
+	}
+	if got := len(h.recentLogins); got != 1 {
+		t.Fatalf("recent completions after overflow = %d, want 1", got)
+	}
+	if err := h.installSession(httptest.NewRecorder(), "issuer", idp.User{Sub: "denied", Username: "approver-1"}, olderSame); !errors.Is(err, errStaleLogin) {
+		t.Fatalf("callback newer than the floor but older than the subject's completion = %v, want errStaleLogin", err)
+	}
+	if err := h.installSession(httptest.NewRecorder(), "issuer", idp.User{Sub: "unrelated", Username: "approver-1"}, olderUnrelated); err != nil {
+		t.Fatalf("unrelated callback newer than the floor = %v", err)
+	}
+
+	now = now.Add(loginStateTTL + LoginAuthTimeout)
+	if err := h.createSession(httptest.NewRecorder(), "issuer", idp.User{Sub: "fresh", Username: "approver-1"}); err != nil {
+		t.Fatalf("fresh login after expiry = %v", err)
+	}
+	if got := len(h.recentLogins); got != 1 {
+		t.Fatalf("recent completions after expiry = %d, want 1", got)
 	}
 }
 
@@ -71,10 +170,10 @@ func TestReducedGroupsRetireOldSessionAfterLoginBurst(t *testing.T) {
 				t.Fatal("initial login did not establish a session")
 			}
 
-			// Keep Alice's cookie live but age her beyond the old verified
-			// login window before filling that store with other subjects.
+			// Keep Alice's cookie live but age her beyond the ordering
+			// window before filling the table with other subjects.
 			now = now.Add(loginStateTTL + LoginAuthTimeout + time.Second)
-			for i := range 1024 {
+			for i := range distinctLoginBurst {
 				err := h.createSession(httptest.NewRecorder(), auth.Issuer(), idp.User{Sub: fmt.Sprint(i)})
 				if !errors.Is(err, credservice.ErrNotAuthorized) {
 					t.Fatalf("denied login %d = %v, want ErrNotAuthorized", i+1, err)
@@ -148,10 +247,12 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 		newStatus     int
 		sessions      int
 		delayCallback bool
+		preSignIn     bool
 	}{
-		{"still_authorized", []string{"viewers"}, http.StatusSeeOther, 1, false},
-		{"access_removed", nil, http.StatusForbidden, 0, false},
-		{"callback_starts_late", []string{"viewers"}, http.StatusSeeOther, 1, true},
+		{"still_authorized", []string{"viewers"}, http.StatusSeeOther, 1, false, false},
+		{"access_removed", nil, http.StatusForbidden, 0, false, false},
+		{"access_removed_with_session", nil, http.StatusForbidden, 0, false, true},
+		{"callback_starts_late", []string{"viewers"}, http.StatusSeeOther, 1, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, log := newGroupLoginService(t)
@@ -165,7 +266,7 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 			h := NewHandler(svc, auth, log, "gw1", WithBaseURL(concOrigin))
 			c := &concHarness{h: h, auth: auth.base}
 			var existing *http.Cookie
-			if tc.newStatus == http.StatusForbidden {
+			if tc.preSignIn {
 				existing = c.mustLogin(t)
 			}
 			olderState, olderTx, err := c.startLogin()
@@ -202,15 +303,7 @@ func TestOverlappingLoginDoesNotRestoreOlderGroups(t *testing.T) {
 			if cookie := older.cookie(sessionCookieName); cookie != nil || older.Code == http.StatusSeeOther {
 				t.Fatalf("older callback restored a session: HTTP %d, session cookie = %t", older.Code, cookie != nil)
 			}
-			h.sessMu.Lock()
-			active := 0
-			for _, s := range h.sessions {
-				if !s.retired {
-					active++
-				}
-			}
-			h.sessMu.Unlock()
-			if active != tc.sessions {
+			if active := c.sessionCount(); active != tc.sessions {
 				t.Fatalf("active sessions = %d, want %d", active, tc.sessions)
 			}
 			if existing != nil {

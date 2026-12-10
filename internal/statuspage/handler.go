@@ -47,6 +47,7 @@ const (
 	csrfTTL                = 30 * time.Minute
 	maxSessionCSRFTokens   = 64
 	maxConsumedLoginStates = 1024
+	maxRecentLoginSubjects = 256
 	maxUISessions          = 256
 	maxSessionsPerSubject  = 32
 
@@ -75,14 +76,22 @@ type uiSession struct {
 	sub        string
 	display    string   // UI label only; never used for authorization.
 	groups     []string // Verified IdP groups from this login session.
-	sequence   uint64
-	retired    bool // Holds only login order after a denied re-login.
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
 }
 
+type loginSubject struct {
+	issuer string
+	rawSub string
+}
+
 type loginAttempt struct {
+	sequence  uint64
+	expiresAt time.Time
+}
+
+type loginCompletion struct {
 	sequence  uint64
 	expiresAt time.Time
 }
@@ -148,6 +157,8 @@ type Handler struct {
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
 	consumedLoginStates   map[[32]byte]time.Time
+	recentLogins          map[loginSubject]loginCompletion
+	loginSequenceFloor    uint64
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -185,6 +196,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
+		recentLogins:          make(map[loginSubject]loginCompletion),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -435,8 +447,7 @@ func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
 	})
 }
 
-// liveSessionLocked returns a session that can still authenticate. Retired
-// entries carry login order only and cannot authorize even in-flight requests.
+// liveSessionLocked returns a session that can still authenticate.
 func (h *Handler) liveSessionLocked(key [32]byte, now time.Time) *uiSession {
 	s := h.sessions[key]
 	if s == nil {
@@ -444,9 +455,6 @@ func (h *Handler) liveSessionLocked(key [32]byte, now time.Time) *uiSession {
 	}
 	if !now.Before(s.expiresAt) {
 		delete(h.sessions, key)
-		return nil
-	}
-	if s.retired {
 		return nil
 	}
 	return s
@@ -481,10 +489,9 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 		sub:        principal,
 		display:    user.DisplayName,
 		groups:     groups,
-		sequence:   attempt.sequence,
 		csrfTokens: make(map[string]time.Time),
 	}
-	if err := h.commitLogin(session, attempt.expiresAt, loginErr); err != nil {
+	if err := h.commitLogin(session, attempt, loginErr); err != nil {
 		return err
 	}
 
@@ -503,55 +510,74 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 	return nil
 }
 
+// advanceLoginFloorLocked discards orders covered by the floor. Later
+// completions may already be recorded and must not be discarded.
+func (h *Handler) advanceLoginFloorLocked(sequence uint64) {
+	if sequence <= h.loginSequenceFloor {
+		return
+	}
+	h.loginSequenceFloor = sequence
+	for subject, login := range h.recentLogins {
+		if login.sequence <= sequence {
+			delete(h.recentLogins, subject)
+		}
+	}
+}
+
+func (h *Handler) recordLoginLocked(subject loginSubject, sequence uint64, now time.Time) error {
+	var expiredFloor uint64
+	for _, login := range h.recentLogins {
+		if !now.Before(login.expiresAt) {
+			expiredFloor = max(expiredFloor, login.sequence)
+		}
+	}
+	// Do not admit an old callback if the wall clock moves backwards after
+	// its ordering record expires.
+	h.advanceLoginFloorLocked(expiredFloor)
+
+	previous, tracked := h.recentLogins[subject]
+	if sequence <= h.loginSequenceFloor || sequence <= previous.sequence {
+		return errStaleLogin
+	}
+	if !tracked && len(h.recentLogins) >= maxRecentLoginSubjects {
+		// Remember this completion without adding a subject slot. Older
+		// in-flight callbacks may have to retry, but new starts get higher
+		// sequences and this callback can still finish.
+		h.advanceLoginFloorLocked(sequence)
+		return nil
+	}
+	// An older flow can still be in flight for a full login lifetime after
+	// this completion. Keep the order independently of any session cookie.
+	h.recentLogins[subject] = loginCompletion{sequence, now.Add(loginStateTTL + LoginAuthTimeout)}
+	return nil
+}
+
 // commitLogin orders completion and session changes under the same lock.
-func (h *Handler) commitLogin(session *uiSession, loginExpires time.Time, loginErr error) error {
+func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr error) error {
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	now := h.now().UTC()
+	if err := h.recordLoginLocked(loginSubject{session.issuer, session.rawSub}, attempt.sequence, now); err != nil {
+		return err
+	}
+	if !now.Before(attempt.expiresAt) {
+		loginErr = errStaleLogin
+	}
 	sameSubject := func(s *uiSession) bool {
 		return s.issuer == session.issuer && s.rawSub == session.rawSub
 	}
 
-	for k, s := range h.sessions {
-		if !now.Before(s.expiresAt) {
-			delete(h.sessions, k)
-		} else if sameSubject(s) && s.sequence >= session.sequence {
-			return errStaleLogin
-		}
-	}
-	if !now.Before(loginExpires) {
-		loginErr = errStaleLogin
-	}
-
 	subjectCount := 0
-	keptRetired := false
 	for k, s := range h.sessions {
-		if !sameSubject(s) {
-			continue
-		}
 		switch {
-		case loginErr != nil:
-			// A denied re-login retires every old cookie. Keep the sequence
-			// in one existing slot until earlier flows can no longer finish.
-			// A subject without a session takes no space on denial.
-			if !keptRetired && now.Before(loginExpires) {
-				h.sessions[k] = &uiSession{
-					issuer:    session.issuer,
-					rawSub:    session.rawSub,
-					sequence:  session.sequence,
-					expiresAt: loginExpires,
-					retired:   true,
-				}
-				keptRetired = true
-			} else {
-				delete(h.sessions, k)
-			}
-		case s.retired || s.sub != session.sub || !slices.Equal(s.groups, session.groups):
+		case !now.Before(s.expiresAt):
+			delete(h.sessions, k)
+		case !sameSubject(s):
+			continue
+		case loginErr != nil || s.sub != session.sub || !slices.Equal(s.groups, session.groups):
 			delete(h.sessions, k)
 		default:
-			// Identical claims can keep their existing cookies and CSRF
-			// tokens. Advance their sequence so they too reject old flows.
-			s.sequence = session.sequence
+			// Identical claims can keep their existing cookies and CSRF tokens.
 			subjectCount++
 		}
 	}
