@@ -1,11 +1,15 @@
 package credservice
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -86,4 +90,49 @@ func TestAWSNeedMarksRefusedPair(t *testing.T) {
 		t.Fatalf("AWS credentials without grant = %d %s, want 403", r.Code, r.Body)
 	}
 	requireNeed(t, r.Body.String(), `{"permission":"aws:assume","target":"unruled","source_ip":"93.184.216.10","refused":true}`)
+}
+
+// The capabilities listing marks each AWS template and Hetzner project
+// policy refuses the agent, so gw says to ask the human instead of printing
+// a gw add command policy would refuse.
+func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
+	cfg := concConfig(t)
+	template := aws.Template{
+		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
+		SourceIPs: []string{"93.184.216.0/24"}, AllowedRegions: []string{"us-east-1"},
+	}
+	cfg.AWS = aws.Config{
+		Region: "us-east-1", STSEndpointURL: "https://sts.example.invalid", AccessKeyID: "fixture-issuer-key", SecretAccessKey: secret.New("fixture-issuer-secret"),
+		Templates: map[string]aws.Template{"ruled": template, "unruled": template},
+	}
+	cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+		"cloud": {Token: secret.New("cloud-key")}, "storage": {Token: secret.New("storage-key")}, "unruled": {Token: secret.New("other-key")},
+	}
+	cfg.CredentialGroups["cloud-ops"] = []string{"aws:assume ruled", "hcloud:read cloud", "hetzner:storage:read storage"}
+	cfg.Access["cloud-ops"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+	m := newConcManager(t, cfg)
+	p, _ := enrollTestPeer(t, m)
+	r := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
+	type entry struct {
+		Name    string `json:"name"`
+		Refused bool   `json:"refused"`
+	}
+	var caps struct {
+		AWSTemplates    []entry `json:"aws_templates"`
+		HetznerProjects []entry `json:"hetzner_projects"`
+	}
+	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &caps) != nil {
+		t.Fatalf("capabilities = %d %s", r.Code, r.Body)
+	}
+	refused := map[string]bool{}
+	for _, tmpl := range caps.AWSTemplates {
+		refused["aws/"+tmpl.Name] = tmpl.Refused
+	}
+	for _, hp := range caps.HetznerProjects {
+		refused["hetzner/"+hp.Name] = hp.Refused
+	}
+	want := map[string]bool{"aws/ruled": false, "aws/unruled": true, "hetzner/cloud": false, "hetzner/storage": false, "hetzner/unruled": true}
+	if !maps.Equal(refused, want) {
+		t.Fatalf("refused = %v, want %v", refused, want)
+	}
 }

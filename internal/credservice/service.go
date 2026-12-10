@@ -1391,9 +1391,17 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 
 	secrets := secretpolicy.Capabilities(c.cfg.Secrets)
 
-	hetznerProjects := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
-
 	p := identity.principal()
+	hetznerProjects := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
+	for i, hp := range hetznerProjects {
+		hetznerProjects[i].Refused = c.refusedLocked(p, hetznerpolicy.PermHCloudRead, hp.Name) &&
+			c.refusedLocked(p, hetznerpolicy.PermHetznerStorageRead, hp.Name)
+	}
+	awsTemplates := c.cfg.AWS.DescribeTemplates()
+	for i, t := range awsTemplates {
+		awsTemplates[i].Refused = c.refusedLocked(p, aws.Permission, t.Name)
+	}
+
 	res := &CapabilitiesResult{
 		GatewayVersion:      buildinfo.Version,
 		MinGWVersion:        gwcompat.Minimum,
@@ -1409,7 +1417,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		RepoPolicies:        repoPolicies,
 		Boxes:               boxes,
 		Secrets:             secrets,
-		AWSTemplates:        c.cfg.AWS.DescribeTemplates(),
+		AWSTemplates:        awsTemplates,
 		HetznerProjects:     hetznerProjects,
 		ApprovalFree:        c.cfg.ApprovalFreeRules(),
 		SigningPublicKey:    c.signingPubKey,

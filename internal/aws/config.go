@@ -363,6 +363,9 @@ type TemplateDescription struct {
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	// AllowedRegions lists the AWS Regions the template permits (all when empty).
 	AllowedRegions []string `json:"allowed_regions,omitempty"`
+	// Refused is set when gateway policy refuses the agent a request for
+	// the template without a resource restriction.
+	Refused bool `json:"refused,omitempty"`
 }
 
 func (c Config) DescribeTemplates() []TemplateDescription {

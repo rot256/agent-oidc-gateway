@@ -95,6 +95,13 @@ func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) 
 	return advisePair(c.cfg, terms)
 }
 
+// refusedLocked reports whether policy refuses the principal a request for
+// permission on target. Callers hold c.mu.
+func (c *memoryCore) refusedLocked(p agentpki.SealedPrincipal, permission, target string) bool {
+	pair, err := grants.ParsePair(permission, target, nil)
+	return err == nil && c.adviseLocked(p, pair).Refused
+}
+
 // needLocked returns the wire form of a pair the principal lacks, with
 // policy advice. Callers hold c.mu.
 func (c *memoryCore) needLocked(p agentpki.SealedPrincipal, pair grants.Pair) GrantNeed {

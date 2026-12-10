@@ -28,6 +28,10 @@ type HetznerProjectCapability struct {
 	Description    string   `json:"description,omitempty"`
 	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
 	ScopeLabelKeys []string `json:"scope_label_keys,omitempty"`
+	// Refused is set when gateway policy refuses the agent a request for
+	// both read permissions on the project (hcloud:read and
+	// hetzner:storage:read).
+	Refused bool `json:"refused,omitempty"`
 }
 
 // Capabilities describes the configured projects for the capabilities
