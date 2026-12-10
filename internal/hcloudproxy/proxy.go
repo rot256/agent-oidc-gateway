@@ -820,11 +820,7 @@ func (h *Handler) streamResponse(
 	logAborted := func() {
 		h.logStreamAborted(authRes, method, matched)
 	}
-	flush := func() {
-		if ended() {
-			logAborted()
-			abortResponse()
-		}
+	flushWritten := func() {
 		if err := rc.Flush(); err != nil {
 			if ended() {
 				logAborted()
@@ -832,19 +828,29 @@ func (h *Handler) streamResponse(
 			abortResponse()
 		}
 	}
+	flush := func() {
+		if ended() {
+			logAborted()
+			abortResponse()
+		}
+		flushWritten()
+	}
+	// A fixed-length response is complete once its whole body has been
+	// written: net/http may already have put every byte on the wire, and the
+	// client may be sending its next request on the connection. The final
+	// flush (flushWritten) therefore skips the grant check; it fails only if
+	// bytes are still buffered when revocation cuts the socket.
 
-	// A fixed-length response is complete on the wire after its final
-	// successful flush. Do not abort the connection if revocation follows
-	// that flush: the client may already be sending its next request.
 	remaining := resp.ContentLength
 	fixedLength := remaining >= 0 && w.Header().Get("Content-Length") != ""
 
 	w.WriteHeader(resp.StatusCode)
-	flush()
 	if method == http.MethodHead || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified ||
 		(fixedLength && remaining == 0) {
+		flushWritten()
 		return
 	}
+	flush()
 
 	buf := make([]byte, 32<<10)
 	for {
@@ -864,13 +870,14 @@ func (h *Handler) streamResponse(
 				}
 				abortResponse()
 			}
-			flush()
 			if fixedLength {
 				remaining -= int64(n)
 				if remaining == 0 {
+					flushWritten()
 					return
 				}
 			}
+			flush()
 		}
 		if readErr != nil {
 			// A clean upstream EOF can race revocation while Read is blocked.

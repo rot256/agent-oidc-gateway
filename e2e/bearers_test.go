@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -70,7 +71,7 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.upstream = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
 		switch r.URL.Path {
 		case "/echo", "/stream", "/upload", "/delayed", "/gzip", "/br", "/range":
@@ -136,6 +137,19 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 			case "/cloud/v1/zones":
 				_, _ = io.WriteString(w, `{"zones":[{"id":"123","name":"example.com"}],"meta":{"pagination":{"page":1,"next_page":null,"last_page":1}}}`)
 			case "/cloud/v1/certificates", "/cloud/v1/networks":
+				var created struct {
+					Name string `json:"name"`
+				}
+				if r.Method == http.MethodPost && json.NewDecoder(r.Body).Decode(&created) == nil && created.Name == largeResponseName {
+					w.Header().Set("Content-Length", strconv.Itoa(largeResponseSize))
+					w.WriteHeader(http.StatusCreated)
+					// Send the body in one write, as one TLS record, after the
+					// headers. (WriteString would copy it through net/http's
+					// buffers in pieces.)
+					_ = http.NewResponseController(w).Flush()
+					_, _ = w.Write(bytes.Repeat([]byte("x"), largeResponseSize))
+					return
+				}
 				w.WriteHeader(http.StatusCreated)
 				_, _ = io.WriteString(w, `{}`)
 			}
@@ -144,6 +158,9 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
+	// Full-size TLS records let the proxy read a large response in one piece.
+	f.upstream.TLS = &tls.Config{DynamicRecordSizingDisabled: true}
+	f.upstream.StartTLS()
 	t.Cleanup(f.upstream.Close)
 	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.upstream.Certificate().Raw}))
 	f.cf = cffake.New(t, true)
@@ -786,6 +803,123 @@ func (w *pauseAfterBodyFlush) FlushError() error {
 		w.pause()
 	}
 	return err
+}
+
+// largeResponseSize exceeds net/http's response buffers, so the proxy's
+// Write puts the whole body on the wire before any flush.
+const largeResponseSize = 12 << 10
+
+// largeResponseName selects the large response from the fixture upstream.
+const largeResponseName = "large-response"
+
+// pauseAfterBodyWrite holds the handler after the write that completes a
+// fixed-length response body and before the proxy's final flush.
+type pauseAfterBodyWrite struct {
+	http.ResponseWriter
+	written int
+	pause   func()
+}
+
+func (w *pauseAfterBodyWrite) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *pauseAfterBodyWrite) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.written += n
+	if err == nil && n > 0 && w.written == largeResponseSize {
+		w.pause()
+	}
+	return n, err
+}
+
+func TestHetznerWrittenPostKeepsConnectionAfterRevoke(t *testing.T) {
+	const path = "/hcloud/fixture/v1/certificates"
+	const body = `{"name":"` + largeResponseName + `","type":"managed","domain_names":["example.com"]}`
+	written, resume := make(chan struct{}), make(chan struct{})
+	done := make(chan any, 1)
+	var watched atomic.Bool
+	f := newBearerFixture(t, time.Hour, func(server *http.Server) {
+		base := server.Handler
+		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != path || !watched.CompareAndSwap(false, true) {
+				base.ServeHTTP(w, r)
+				return
+			}
+			defer func() {
+				p := recover()
+				done <- p
+				if p != nil {
+					panic(p)
+				}
+			}()
+			base.ServeHTTP(&pauseAfterBodyWrite{ResponseWriter: w, pause: func() {
+				close(written)
+				<-resume
+			}}, r)
+		})
+	})
+	write := f.grant(t, "hcloud:write", "fixture")
+	dns := f.grant(t, "hcloud:dns", "fixture/example.com")
+	b := f.issue(t, "hetzner/fixture", "")
+	unpause := sync.OnceFunc(func() { close(resume) })
+	defer unpause()
+
+	// The client reads the whole body while the proxy is held before its
+	// final flush.
+	resp, got := f.requestBody(t, f.plain, http.MethodPost, path, b.Token, strings.NewReader(body), http.StatusCreated)
+	if len(got) != largeResponseSize || resp.ContentLength != largeResponseSize {
+		t.Fatalf("expected complete fixed-length response, got %d bytes with length %d", len(got), resp.ContentLength)
+	}
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not write the response payload")
+	}
+	f.revoke(t, dns)
+
+	// Send the next request on the same connection before the proxy resumes.
+	sent := make(chan struct{})
+	result := make(chan error, 1)
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if !info.Reused {
+				t.Error("follow-up POST did not reuse the connection")
+			}
+		},
+		WroteRequest: func(httptrace.WroteRequestInfo) { close(sent) },
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, f.gateway.agentOrigin+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+b.Token)
+	go func() {
+		resp, err := f.plain.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				err = fmt.Errorf("status %d, want %d", resp.StatusCode, http.StatusForbidden)
+			}
+		}
+		result <- err
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("follow-up POST was not sent")
+	}
+	unpause()
+	select {
+	case failure := <-done:
+		if failure != nil {
+			t.Errorf("grant revocation aborted the front connection after the complete POST body: %v", failure)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not finish the POST")
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("follow-up POST on the same connection: %v", err)
+	}
+	f.revoke(t, write)
 }
 
 func TestHetznerCompletedPostKeepsConnectionAfterRevoke(t *testing.T) {
