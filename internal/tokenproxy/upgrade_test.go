@@ -1204,3 +1204,93 @@ func readTestWebSocketMessage(t *testing.T, src io.Reader) string {
 		}
 	}
 }
+
+// A WebSocket that outlives its handshake deadline through explicit bearer
+// reuse and then closes normally must not be reported as expired.
+func TestUpgrade_ReusedBearerCloseReason(t *testing.T) {
+	const tok = "gwd_RRRRGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+
+	_, origin, caPEM := startUpgradeUpstreamTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		conn, brw, err := rc.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = brw.Flush()
+		_, _ = io.Copy(conn, conn)
+	}))
+	hostPort := strings.TrimPrefix(origin, "https://")
+
+	var (
+		mu  sync.Mutex
+		now = time.Now()
+	)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	authResult := &credservice.TokenAuthResult{
+		SessionID:   "s-exp",
+		GrantID:     "g-exp",
+		SecretName:  "k8s",
+		Destination: origin,
+		SecretValue: secret.New("real-secret"),
+		Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+		UpstreamCA:  caPEM,
+		Upgrade:     true,
+		ExpiresAt:   now.Add(1 * time.Hour),
+	}
+	auth := forwardingAuth(func(_ context.Context, _, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		res := *authResult
+		return &res, nil
+	})
+
+	var logBuf syncBuffer
+	log := auditlog.New(&logBuf, 50)
+	proxy := NewHandler(auth, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
+	defer proxy.CloseIdleConnections()
+
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+	defer gw.Close()
+	gwAddr := strings.TrimPrefix(gw.URL, "http://")
+
+	c, err := net.DialTimeout("tcp", gwAddr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = fmt.Fprintf(c, "GET /fwd/https/%s/exec HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", hostPort, tok)
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade failed: err=%v resp=%+v", err, resp)
+	}
+
+	mu.Lock()
+	now = authResult.ExpiresAt.Add(time.Minute)
+	authResult.ExpiresAt = now.Add(time.Hour)
+	mu.Unlock()
+	c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(c, "OK"); err != nil {
+		t.Fatal(err)
+	}
+	var probe [2]byte
+	if _, err := io.ReadFull(br, probe[:]); err != nil || string(probe[:]) != "OK" {
+		t.Fatalf("bridge unavailable after reuse: %v", err)
+	}
+	c.Close()
+	until := time.Now().Add(time.Second)
+	for !strings.Contains(logBuf.String(), "token_proxy_upgrade_closed") && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "token_proxy_upgrade_closed") || strings.Contains(logs, `"close_reason":"grant_expired"`) {
+		t.Fatalf("audit after ordinary close: %s", logs)
+	}
+}

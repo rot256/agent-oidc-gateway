@@ -409,8 +409,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// If a response races the watcher's expiry check, recheck the same
 		// backing before deciding whether the old deadline still applies.
 		next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(upstreamCtx), rawToken, destOrigin, current)
-		return grantRevoked.Load() || err != nil || !sameBacking(current, next) ||
-			(isUpgrade && !next.Upgrade) || h.useEnded(next)
+		if grantRevoked.Load() || err != nil || !sameBacking(current, next) ||
+			(isUpgrade && !next.Upgrade) || h.useEnded(next) {
+			return true
+		}
+		liveAuth.CompareAndSwap(current, next)
+		return false
 	}
 	if isUpgrade {
 		if !authRes.Upgrade {
@@ -608,7 +612,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
-		hijacked = h.handleUpgradeResponse(w, r, resp, authRes, ended, setOnRevoke)
+		hijacked = h.handleUpgradeResponse(w, r, resp, authRes, liveAuth.Load, ended, setOnRevoke)
 		return
 	}
 

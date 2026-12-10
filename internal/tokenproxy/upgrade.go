@@ -100,6 +100,7 @@ func (h *Handler) handleUpgradeResponse(
 	r *http.Request,
 	resp *http.Response,
 	authRes *credservice.TokenAuthResult,
+	live func() *credservice.TokenAuthResult,
 	ended func() bool,
 	setOnRevoke func(func(string)),
 ) (hijacked bool) {
@@ -301,8 +302,13 @@ func (h *Handler) handleUpgradeResponse(
 	reasonMu.Lock()
 	finalReason := closeReason
 	reasonMu.Unlock()
-	if finalReason != "grant_ended" && !authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt) {
-		finalReason = "grant_expired"
+	// Report expiry against the live bearer deadline: explicit reuse can
+	// extend it after the handshake. ended rechecks the backing and publishes
+	// a renewed deadline before live is read.
+	if finalReason != "grant_ended" && ended() {
+		if current := live(); !current.ExpiresAt.IsZero() && !h.now().Before(current.ExpiresAt) {
+			finalReason = "grant_expired"
+		}
 	}
 
 	dur := max(0, h.now().Sub(start))
