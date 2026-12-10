@@ -46,7 +46,7 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 	path := ""
 	if f.pair.Target.Kind == grants.TargetCloudflare {
 		if capabilities == nil {
-			return "", f.missingGrant()
+			return "", f.missingGrant(nil)
 		}
 		u, err := url.Parse(capabilities.APIBaseURL)
 		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
@@ -61,10 +61,16 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 	return origin + "/fwd/https/" + strings.TrimPrefix(dest, "https://") + path, nil
 }
 
-func (f forwardSelector) missingGrant() error {
-	return newMissingGrantError(ErrForwardGrant, "", []GrantNeed{{Permission: f.pair.Permission, Target: f.pair.Target.String()}})
+// missingGrant returns the error for the selector's missing grant. needs
+// are the missing pairs the gateway named, with its policy advice; without
+// them gw names the selector's own pair.
+func (f forwardSelector) missingGrant(needs []GrantNeed) error {
+	if len(needs) == 0 {
+		needs = []GrantNeed{{Permission: f.pair.Permission, Target: f.pair.Target.String()}}
+	}
+	return newMissingGrantError(ErrForwardGrant, "", needs)
 }
 
 func (f forwardSelector) bearerRequest() fixedBearerRequest {
-	return fixedBearerRequest{audience: f.audience, prefix: bearer.ForwardPrefix, missingGrant: f.missingGrant()}
+	return fixedBearerRequest{audience: f.audience, prefix: bearer.ForwardPrefix, missingGrant: f.missingGrant}
 }

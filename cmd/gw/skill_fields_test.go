@@ -33,9 +33,12 @@ func TestSkillRefusalFields(t *testing.T) {
 			"alternative": "`alternative: run: gw add ...`",
 		}},
 		{reflect.TypeFor[credservice.GrantNeed](), all.String(), map[string]string{
-			"permission": "run: gw add",
-			"target":     "run: gw add",
-			"source_ip":  "--source-ip '<ip>'",
+			"permission":      "run: gw add",
+			"target":          "run: gw add",
+			"source_ip":       "--source-ip '<ip>'",
+			"max_redemptions": "--max-redemptions 1",
+			"refused":         "gateway policy does not allow ...: ask the human",
+			"alternative":     "or use ... instead (run: gw add ...)",
 		}},
 	} {
 		for i := range tc.typ.NumField() {

@@ -7,9 +7,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
+
+// rawNeedBudget is the redemption budget a missing raw secret is named with.
+// Every approval-free raw rule requires a budget, and every budgeted rule
+// admits the smallest one.
+const rawNeedBudget = 1
 
 // PairAdvice says what an agent can do about a pair it lacks.
 type PairAdvice struct {
@@ -17,53 +23,146 @@ type PairAdvice struct {
 	// pair: no rule approves it automatically and no approver may approve it.
 	Refused bool
 	// Alternative is an allowed pair that serves the same purpose when the
-	// pair is refused, such as a branch under the agent's own prefix. It is
-	// the zero Pair when there is none.
+	// pair is refused, such as a branch under the agent's own prefix or the
+	// same raw secret with a redemption budget. It is the zero Pair when
+	// there is none.
 	Alternative grants.Pair
+	// AlternativeMaxRedemptions is the redemption budget to request
+	// Alternative with; zero for anything but a raw secret.
+	AlternativeMaxRedemptions int
 }
 
 // HasAlternative reports whether a names an allowed alternative pair.
 func (a PairAdvice) HasAlternative() bool { return a.Alternative.Permission != "" }
 
-// adviseLocked returns the advice for one missing pair of the session's
-// identity under the current config. Callers hold c.mu.
-func (c *memoryCore) adviseLocked(s *sessionState, pair grants.Pair) PairAdvice {
-	return advisePair(c.cfg, pair, s.principal.Name(), s.principal.BranchPrefix())
+// NeedFor returns the wire form of a missing pair with the policy advice
+// for it: the pair to `gw add`, or, when policy refuses it, that the agent
+// must ask the human and the allowed alternative if there is one. A raw
+// secret is named with the redemption budget a request needs.
+func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
+	need := GrantNeed{Permission: pair.Permission, Target: pair.Target.String(), Refused: advice.Refused}
+	if pair.Permission == secretpolicy.PermTokenRaw {
+		need.MaxRedemptions = rawNeedBudget
+	}
+	if advice.Refused && advice.HasAlternative() {
+		alt := advice.Alternative
+		need.Alternative = &GrantNeed{
+			Permission:     alt.Permission,
+			Target:         alt.Target.String(),
+			MaxRedemptions: advice.AlternativeMaxRedemptions,
+		}
+	}
+	return need
+}
+
+// AdviceText says what to do about n, for gateway messages shown to the
+// agent: the gw add command, or, when policy refuses the pair, to ask the
+// human and the allowed alternative if there is one.
+func (n GrantNeed) AdviceText() string {
+	if !n.Refused {
+		return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
+	}
+	msg := "gateway policy does not allow it: ask the human"
+	if alt := n.Alternative; alt != nil {
+		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" +
+			grantval.FormatRequestHint([]grantval.HintPair{alt.hintPair()}) + ")"
+	}
+	return msg
+}
+
+func (n GrantNeed) hintPair() grantval.HintPair {
+	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
+}
+
+// Needs returns the wire form of every pair e names, with its advice.
+func (e *MissingGrantError) Needs() []GrantNeed {
+	pairs := e.MissingPairs()
+	needs := make([]GrantNeed, len(pairs))
+	for i, p := range pairs {
+		needs[i] = NeedFor(p, e.AdviceFor(i))
+	}
+	return needs
+}
+
+// adviseLocked returns the advice for one pair the principal lacks under
+// the current config. Callers hold c.mu.
+func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) PairAdvice {
+	terms := config.ApprovalPair{Pair: pair, AgentName: p.Name(), BranchPrefix: p.BranchPrefix()}
+	if pair.Permission == secretpolicy.PermTokenRaw {
+		terms.MaxRedemptions = rawNeedBudget
+	}
+	return advisePair(c.cfg, terms)
+}
+
+// needLocked returns the wire form of a pair the principal lacks, with
+// policy advice. Callers hold c.mu.
+func (c *memoryCore) needLocked(p agentpki.SealedPrincipal, pair grants.Pair) GrantNeed {
+	return NeedFor(pair, c.adviseLocked(p, pair))
+}
+
+// AdviseSession returns the policy advice for a pair the agent of the live
+// session sessionID lacks, or no advice when the session is gone.
+func (m *Manager) AdviseSession(sessionID string, pair grants.Pair) PairAdvice {
+	c, err := m.getCore()
+	if err != nil {
+		return PairAdvice{}
+	}
+	c.mu.Lock()
+	defer c.unlock()
+	s := c.sessionsByID[sessionID]
+	if s == nil {
+		return PairAdvice{}
+	}
+	return c.adviseLocked(s.principal, pair)
 }
 
 // missingGrantLocked builds the MissingGrantError for pairs the session
 // lacks, with policy advice for each. Callers hold c.mu.
 func (c *memoryCore) missingGrantLocked(s *sessionState, pairs []grants.Pair) *MissingGrantError {
+	return c.principalMissingGrantLocked(s.principal, pairs)
+}
+
+// principalMissingGrantLocked builds the MissingGrantError for pairs the
+// principal lacks, with policy advice for each. Callers hold c.mu.
+func (c *memoryCore) principalMissingGrantLocked(principal agentpki.SealedPrincipal, pairs []grants.Pair) *MissingGrantError {
 	e := &MissingGrantError{Pair: pairs[0], Pairs: pairs, Advice: make([]PairAdvice, len(pairs))}
 	for i, p := range pairs {
-		e.Advice[i] = c.adviseLocked(s, p)
+		e.Advice[i] = c.adviseLocked(principal, p)
 	}
 	return e
 }
 
-// advisePair reports whether policy refuses pair for the named agent and,
-// if it does, an allowed alternative. The only alternative the gateway can
-// derive is a branch under the agent's own prefix for Contents write on
-// another branch of the same repository.
-func advisePair(cfg *config.Config, pair grants.Pair, agentName string, prefix agentpki.BranchPrefix) PairAdvice {
-	if cfg == nil || requestable(cfg, pair, agentName, prefix) {
+// advisePair reports whether policy refuses a request with terms and, if it
+// does, an allowed alternative: the same raw secret with the smallest
+// redemption budget, or a branch under the agent's own prefix for Contents
+// write on another branch of the same repository.
+func advisePair(cfg *config.Config, terms config.ApprovalPair) PairAdvice {
+	if cfg == nil || requestable(cfg, terms) {
 		return PairAdvice{}
 	}
 	advice := PairAdvice{Refused: true}
-	if alt, ok := ownBranchPair(pair, prefix); ok && requestable(cfg, alt, agentName, prefix) {
-		advice.Alternative = alt
+	pair := terms.Pair
+	if pair.Permission == secretpolicy.PermTokenRaw && terms.MaxRedemptions != rawNeedBudget {
+		budgeted := terms
+		budgeted.MaxRedemptions = rawNeedBudget
+		if requestable(cfg, budgeted) {
+			advice.Alternative, advice.AlternativeMaxRedemptions = pair, rawNeedBudget
+		}
+		return advice
+	}
+	if alt, ok := ownBranchPair(pair, terms.BranchPrefix); ok {
+		own := terms
+		own.Pair = alt
+		if requestable(cfg, own) {
+			advice.Alternative = alt
+		}
 	}
 	return advice
 }
 
-// requestable reports whether a request for pair could be granted, either
-// at once by an approval-free rule or by some approver. A raw secret is
-// judged with the smallest budget, which every budgeted rule admits.
-func requestable(cfg *config.Config, pair grants.Pair, agentName string, prefix agentpki.BranchPrefix) bool {
-	terms := config.ApprovalPair{Pair: pair, BranchPrefix: prefix, AgentName: agentName}
-	if pair.Permission == secretpolicy.PermTokenRaw {
-		terms.MaxRedemptions = 1
-	}
+// requestable reports whether a request with terms could be granted, either
+// at once by an approval-free rule or by some approver.
+func requestable(cfg *config.Config, terms config.ApprovalPair) bool {
 	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms})
 }
 
@@ -103,6 +202,19 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 	default:
 		return msg + "; gateway policy does not allow it: ask the human"
 	}
+}
+
+// WithRepoSpelling returns a copy of e with every pair and alternative
+// naming the repository as the agent wrote it, for errors shown back to the
+// agent.
+func (e *MissingGrantError) WithRepoSpelling(owner, repo string) *MissingGrantError {
+	pairs := e.MissingPairs()
+	out := &MissingGrantError{Pairs: make([]grants.Pair, len(pairs)), Advice: make([]PairAdvice, len(pairs))}
+	for i, p := range pairs {
+		out.Pairs[i], out.Advice[i] = WithRepoSpelling(p, e.AdviceFor(i), owner, repo)
+	}
+	out.Pair = out.Pairs[0]
+	return out
 }
 
 // WithRepoSpelling returns pair and advice with the repository spelled as

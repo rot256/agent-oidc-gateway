@@ -369,7 +369,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	c.unlock()
 	switch {
 	case errors.Is(err, ErrAccessDenied):
-		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(aud, input.GrantID))
+		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(identity, aud, input.GrantID))
 	case err != nil:
 		return writeOperationError(w, err)
 	case retry > 0:
@@ -383,7 +383,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	return status
 }
 
-func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiProblem {
+func (c *memoryCore) bearerGrantMissing(identity Identity, aud bearerAudience, grantID string) apiProblem {
 	problem := apiProblem{Code: errcode.GrantMissing, Message: "Request a grant for this exact audience."}
 	if grantID != "" {
 		problem.Message = "The selected grant is unavailable or does not match this audience."
@@ -398,11 +398,11 @@ func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiP
 		}
 	case aud.pair.Target.Kind == grants.TargetCloudflare:
 		if _, ok := cloudflare.CatalogScopes(c.cfg.Cloudflare)[strings.TrimPrefix(aud.pair.Permission, cloudflare.PermissionPrefix)]; ok {
-			need = GrantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+			need = c.needLocked(identity.principal(), aud.pair)
 		}
 	default:
 		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, aud.pair.Target.Destination); ok {
-			need = GrantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+			need = c.needLocked(identity.principal(), aud.pair)
 		}
 	}
 	if need.Permission != "" {

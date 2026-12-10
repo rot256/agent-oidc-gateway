@@ -48,11 +48,18 @@ const (
 )
 
 // GrantNeed names a missing grant returned by the gateway when safe to
-// disclose. SourceIP is set for an AWS grant bound to a source address.
+// disclose. SourceIP is set for an AWS grant bound to a source address,
+// MaxRedemptions for a raw secret's redemption budget. Refused is set when
+// gateway policy refuses a request for the pair, so the agent must ask the
+// human; Alternative is then an allowed pair serving the same purpose, if
+// there is one.
 type GrantNeed struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip,omitempty"`
+	Permission     string     `json:"permission"`
+	Target         string     `json:"target"`
+	SourceIP       string     `json:"source_ip,omitempty"`
+	MaxRedemptions int        `json:"max_redemptions,omitzero"`
+	Refused        bool       `json:"refused,omitzero"`
+	Alternative    *GrantNeed `json:"alternative,omitempty"`
 }
 
 // ErrCertificateExpired indicates the local enrolled client certificate is

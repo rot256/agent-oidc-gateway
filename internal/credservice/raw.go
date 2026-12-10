@@ -170,7 +170,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		}
 		missing := apiProblem{
 			Code: errcode.GrantMissing, Message: "No live raw grant matches this selector.",
-			Need: []GrantNeed{{Permission: pair.Permission, Target: pair.Target.Secret}},
+			Need: []GrantNeed{c.needLocked(identity.principal(), pair)},
 		}
 		if !in.AllowMissing {
 			missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}

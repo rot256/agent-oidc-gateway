@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -252,6 +253,17 @@ type toolRepositoryKey struct{}
 
 func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	auth, err := s.auth.Authorize(ctx, identity, pair)
+	var missing *credservice.MissingGrantError
+	if errors.As(err, &missing) {
+		// Name the missing pair with the repository as the agent wrote it.
+		missing = missing.WithRepoSpelling(pair.Target.Owner, pair.Target.Repo)
+		for _, cause := range []error{credservice.ErrRepositoryIdentity, credservice.ErrInvalidSession} {
+			if errors.Is(err, cause) {
+				return nil, fmt.Errorf("%w: %w", cause, missing)
+			}
+		}
+		return nil, missing
+	}
 	if err != nil {
 		return nil, err
 	}

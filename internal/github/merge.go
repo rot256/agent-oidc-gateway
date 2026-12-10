@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,17 +20,6 @@ var (
 	errMergeQueue   = errors.New("pull request uses a merge queue")
 	errMergeRefused = errors.New("GitHub refused to merge the pull request")
 )
-
-type mergeContentsGrantError struct {
-	Permission string
-	Target     string
-}
-
-func (e *mergeContentsGrantError) Error() string {
-	return fmt.Sprintf("%s: missing %s %s", credservice.ErrAccessDenied, e.Permission, e.Target)
-}
-
-func (e *mergeContentsGrantError) Unwrap() error { return credservice.ErrAccessDenied }
 
 const mergeQuery = `query GatewayMergeGuard($owner:String!, $repo:String!, $number:Int!) {
 	repository(owner:$owner,name:$repo) {
@@ -132,12 +120,6 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: initial.BaseRef},
 	}
 	contentsAuth, err := s.authorizePair(ctx, in.Identity, "pr_merge", basePair)
-	if errors.Is(err, credservice.ErrAccessDenied) {
-		return nil, &mergeContentsGrantError{
-			Permission: githubpolicy.PermContentsWrite,
-			Target:     owner + "/" + repo + "@" + initial.BaseRef,
-		}
-	}
 	if err != nil {
 		return nil, err
 	}

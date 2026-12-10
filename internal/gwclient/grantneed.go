@@ -1,34 +1,48 @@
 package gwclient
 
 import (
-	"errors"
+	"math"
 	"net/http"
+	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // maxGrantNeeds bounds the missing pairs gw prints from one gateway error.
 const maxGrantNeeds = 16
 
 // sanitizeGrantNeeds keeps the missing pairs that are valid grant selectors,
-// so a hint never prints anything the gateway would not accept as a pair.
+// so a hint never prints anything the gateway would not accept as a pair. An
+// alternative that is not a valid selector is dropped.
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 	var out []GrantNeed
 	for _, n := range in {
 		if len(out) >= maxGrantNeeds {
 			break
 		}
-		if isValidGrantNeed(n) {
-			out = append(out, n)
+		if !isValidGrantNeed(n) {
+			continue
 		}
+		if alt := n.Alternative; alt != nil {
+			n.Alternative = nil
+			if n.Refused && alt.Alternative == nil && !alt.Refused && isValidGrantNeed(*alt) {
+				a := *alt
+				n.Alternative = &a
+			}
+		}
+		out = append(out, n)
 	}
 	return out
 }
 
 func isValidGrantNeed(n GrantNeed) bool {
 	if _, err := grants.ParsePair(n.Permission, n.Target, nil); err != nil {
+		return false
+	}
+	if n.MaxRedemptions != 0 && (n.Permission != secretpolicy.PermTokenRaw || n.MaxRedemptions < 0 || n.MaxRedemptions > math.MaxInt32) {
 		return false
 	}
 	if n.SourceIP == "" {
@@ -41,15 +55,33 @@ func isValidGrantNeed(n GrantNeed) bool {
 	return err == nil && addr.String() == n.SourceIP
 }
 
+func (n GrantNeed) hintPair() grantval.HintPair {
+	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
+}
+
+// formatGrantHintNeeds says what to do about sanitized needs: one `gw add`
+// command for the pairs policy allows, and for each pair policy refuses,
+// to ask the human and the allowed alternative if there is one. It is
+// terminal-safe and must not be sanitized again.
 func formatGrantHintNeeds(needs []GrantNeed) string {
-	if len(needs) == 0 {
-		return ""
+	var add []grantval.HintPair
+	var parts []string
+	for _, n := range needs {
+		if !n.Refused {
+			add = append(add, n.hintPair())
+			continue
+		}
+		msg := "gateway policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
+		if alt := n.Alternative; alt != nil {
+			msg += ", or use " + EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" +
+				grantval.FormatRequestHint([]grantval.HintPair{alt.hintPair()}) + ")"
+		}
+		parts = append(parts, msg)
 	}
-	pairs := make([]grantval.HintPair, len(needs))
-	for i, n := range needs {
-		pairs[i] = grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP}
+	if len(add) > 0 {
+		parts = append([]string{grantval.FormatRequestHint(add)}, parts...)
 	}
-	return grantval.FormatRequestHint(pairs)
+	return strings.Join(parts, "; ")
 }
 
 // isMissingGrant reports whether e is a gateway 403 grant_missing denial.
@@ -64,28 +96,6 @@ func (e *RemoteAPIError) grantHint() string {
 		return ""
 	}
 	return formatGrantHintNeeds(sanitizeGrantNeeds(e.Need))
-}
-
-// IsMissingGrantError reports whether err is a gateway 403 grant_missing denial.
-func IsMissingGrantError(err error) bool {
-	var apiErr *RemoteAPIError
-	return errors.As(err, &apiErr) && apiErr.isMissingGrant()
-}
-
-// FormatGrantHint formats a safe `gw add` hint when err is a gateway 403
-// grant_missing error naming the missing pairs. Printable targets use POSIX
-// single-quote quoting (escaping embedded single quotes) so the command is
-// byte-exact in every POSIX shell regardless of locale. Targets containing
-// control, Unicode format, or U+2028/U+2029 line/paragraph separator runes do
-// not emit a shell command; instead they render visible escapes, warn about
-// invisible characters, and provide the exact JSON payload for
-// `gw add --json -`.
-func FormatGrantHint(err error) string {
-	var apiErr *RemoteAPIError
-	if !errors.As(err, &apiErr) {
-		return ""
-	}
-	return apiErr.grantHint()
 }
 
 // withGrantHint appends the `gw add` hint of a grant_missing denial to its

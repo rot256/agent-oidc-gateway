@@ -264,7 +264,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")
 	}
-	fail(4, `raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key'`, append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
+	fail(4, `raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key' --max-redemptions 1`, append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
 	requireEvents("raw 1")
 	if text := must(peer, "status"); !strings.Contains(text, "remaining_redemptions=2") {
 		t.Fatal("a foreign pin spent the peer's own grant")
@@ -275,7 +275,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(2, "GW_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "GW_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; run: gw add 'token:raw=missing'`,
+	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; gateway policy does not allow token:raw=missing: ask the human`,
 		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=gwref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)

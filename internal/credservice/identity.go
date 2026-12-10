@@ -3,6 +3,7 @@ package credservice
 import (
 	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -647,7 +648,13 @@ func (c *memoryCore) pruneExpiredIdentitiesLocked(now time.Time) {
 
 func (c *memoryCore) Authorize(ctx context.Context, identity Identity, pair grants.Pair) (*AuthorizationResult, error) {
 	return c.authorizeWithRepo(ctx, []grants.Pair{pair}, func(now time.Time) (*sessionState, error) {
-		return c.slotForIdentityLocked(identity, now)
+		s, err := c.slotForIdentityLocked(identity, now)
+		if errors.Is(err, ErrInvalidSession) && c.checkIdentityLocked(identity, now) == nil {
+			// A current agent without a live slot holds no grants at all:
+			// name the pair it lacks.
+			return nil, fmt.Errorf("%w: %w", err, c.principalMissingGrantLocked(identity.principal(), []grants.Pair{pair}))
+		}
+		return s, err
 	}, false)
 }
 

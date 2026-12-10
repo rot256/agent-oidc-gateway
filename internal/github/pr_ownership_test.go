@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -137,11 +135,6 @@ func TestGitHubPermissionMappingAndWriteImpliesRead(t *testing.T) {
 		t.Fatalf("actions:write should cover ci-rerun: %d %s", w.Code, w.Body)
 	}
 
-	// 5. Ensure mergeContentsGrantError unwraps to credservice.ErrAccessDenied.
-	var mergeErr error = &mergeContentsGrantError{Permission: "github:contents:write", Target: "acme/widgets@main"}
-	if !errors.Is(mergeErr, credservice.ErrAccessDenied) {
-		t.Fatal("mergeContentsGrantError must unwrap to credservice.ErrAccessDenied")
-	}
 	_ = context.Background()
 	_ = enrolled.Origin
 }

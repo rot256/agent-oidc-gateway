@@ -546,11 +546,11 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if IsAuthenticationError(grantErr) {
 		t.Fatal("grant_missing must not be classified as authentication error")
 	}
-	if !IsMissingGrantError(grantErr) {
-		t.Fatal("expected IsMissingGrantError true")
+	if !grantErr.isMissingGrant() {
+		t.Fatal("expected isMissingGrant true")
 	}
 	wantHint := `run: gw add 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
-	gotHint := FormatGrantHint(grantErr)
+	gotHint := grantErr.grantHint()
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
 	}
@@ -573,7 +573,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	upstream422 := parseRemoteAPIError(&http.Response{StatusCode: http.StatusUnprocessableEntity, Header: make(http.Header)}, []byte(
 		`{"error":{"code":"upstream_rejected","message":"GitHub rejected the request. Check the target and supplied fields."}}`,
 	))
-	if IsAuthenticationError(upstream422) || IsMissingGrantError(upstream422) {
+	if IsAuthenticationError(upstream422) || upstream422.isMissingGrant() {
 		t.Fatalf("unexpected classification for 422 upstream_rejected: %v", upstream422)
 	}
 	if got := FormatGitHubAPIError(upstream422); !strings.Contains(got, "422 upstream_rejected") {
@@ -584,7 +584,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		StatusCode: http.StatusUpgradeRequired,
 		Header:     http.Header{gwcompat.MinimumHeader: []string{"v0.1.1"}},
 	}, []byte("Upgrade gw to v0.1.1 or later.\n"))
-	if IsAuthenticationError(upgradeErr) || IsMissingGrantError(upgradeErr) {
+	if IsAuthenticationError(upgradeErr) || upgradeErr.isMissingGrant() {
 		t.Fatal("upgrade_required must not be classified as authentication or missing-grant error")
 	}
 	if got := FormatGitHubAPIError(upgradeErr); !strings.Contains(got, "Upgrade gw to v0.1.1 or later.") {
@@ -802,7 +802,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 				if len(grantErr.Need) != 1 || grantErr.Need[0] != need {
 					t.Fatalf("parseRemoteAPIError Need = %+v, want [%+v]", grantErr.Need, need)
 				}
-				gotHint := FormatGrantHint(grantErr)
+				gotHint := grantErr.grantHint()
 				if gotHint != hint {
 					t.Fatalf("FormatGrantHint = %q, want %q", gotHint, hint)
 				}

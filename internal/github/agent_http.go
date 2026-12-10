@@ -188,7 +188,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	}
 	var upstream *APIError
 	var inProg *inProgressLogError
-	var mergeNeed *mergeContentsGrantError
+	var missing *credservice.MissingGrantError
 	var denied *PolicyDeniedError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
@@ -221,24 +221,17 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this gateway.")
 	case errors.Is(err, credservice.ErrRepositoryLookup):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
-	case errors.As(err, &mergeNeed):
+	case errors.As(err, &missing):
 		p := problem(http.StatusForbidden, errcode.GrantMissing, "A matching GitHub grant is required.")
-		if _, e := githubpolicy.ParsePairTarget(mergeNeed.Permission, mergeNeed.Target); e == nil {
-			p.Need = []credservice.GrantNeed{{Permission: mergeNeed.Permission, Target: mergeNeed.Target}}
-		}
+		p.Need = missing.Needs()
 		return p
 	case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, credservice.ErrRepositoryIdentity):
-		p := problem(http.StatusForbidden, errcode.GrantMissing, "A matching GitHub grant is required.")
-		if _, e := githubpolicy.ParsePairTarget(perm, target); e == nil {
-			// Access requests verify GitHub's exact repo spelling even
-			// though the in-memory grant index folds repo case.
-			p.Need = []credservice.GrantNeed{{Permission: perm, Target: target}}
-		}
-		return p
+		// The repository changed while the operation ran, or its grants
+		// were checked against different sessions: no single pair names
+		// what is missing.
+		return problem(http.StatusForbidden, errcode.GrantMissing, "A matching GitHub grant is required.")
 	case errors.As(err, &denied):
 		return problem(http.StatusForbidden, errcode.PermissionDenied, denied.Message)
-	case errors.Is(err, ErrPolicyDenied):
-		return problem(http.StatusForbidden, errcode.PermissionDenied, "Gateway policy does not allow this GitHub operation. Ask the human.")
 	case errors.As(err, &upstream):
 		switch upstream.StatusCode {
 		case http.StatusNotFound:

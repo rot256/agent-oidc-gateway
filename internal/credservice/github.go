@@ -300,7 +300,8 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		matched := findGrant(s, pair, now, id)
 		if matched == nil && findGrant(s, pair, now, 0) != nil {
 			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
-			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
+			// A new grant for the same pair pins the repository as it is now.
+			return nil, fmt.Errorf("%w: %s no longer matches the grant: %w", ErrRepositoryIdentity, slug, c.missingGrantLocked(s, []grants.Pair{pair}))
 		}
 		if matched == nil {
 			missingPair := pair

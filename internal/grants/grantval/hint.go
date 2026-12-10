@@ -3,6 +3,7 @@ package grantval
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -13,11 +14,13 @@ import (
 )
 
 // HintPair is one (permission, target) selector formatted into a `gw add` hint.
-// SourceIP is the AWS source address the grant is bound to, if any.
+// SourceIP is the AWS source address the grant is bound to, if any;
+// MaxRedemptions is the redemption budget a raw secret is requested with.
 type HintPair struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip,omitempty"`
+	Permission     string `json:"permission"`
+	Target         string `json:"target"`
+	SourceIP       string `json:"source_ip,omitempty"`
+	MaxRedemptions int    `json:"max_redemptions,omitzero"`
 }
 
 func (h HintPair) arg() string {
@@ -94,9 +97,9 @@ func invalidUTF8HintPrefix(pairs []HintPair) string {
 // regardless of locale. Valid targets containing control, Unicode format,
 // default-ignorable, or U+2028/U+2029 separator runes omit the shell command, render
 // visible escapes, warn about invisible characters, and provide the exact JSON
-// payload for `gw add --json -`. A source IP shared by every pair becomes
-// `--source-ip`; pairs with differing source IPs get the JSON payload, which
-// carries each pair's own.
+// payload for `gw add --json -`. A source IP and a redemption budget shared
+// by every pair become `--source-ip` and `--max-redemptions`; pairs with
+// differing terms get the JSON payload, which carries each pair's own.
 func FormatRequestHint(pairs []HintPair) string {
 	if len(pairs) == 0 {
 		return ""
@@ -123,7 +126,7 @@ func FormatRequestHint(pairs []HintPair) string {
 			hasUnsafe = true
 			break
 		}
-		sharedIP = sharedIP && p.SourceIP == pairs[0].SourceIP
+		sharedIP = sharedIP && p.SourceIP == pairs[0].SourceIP && p.MaxRedemptions == pairs[0].MaxRedemptions
 	}
 	if !hasUnsafe && sharedIP {
 		parts := make([]string, len(pairs))
@@ -133,6 +136,9 @@ func FormatRequestHint(pairs []HintPair) string {
 		cmd := "run: gw add " + strings.Join(parts, " ")
 		if ip := pairs[0].SourceIP; ip != "" {
 			cmd += " --source-ip " + posixSingleQuote(ip)
+		}
+		if n := pairs[0].MaxRedemptions; n > 0 {
+			cmd += " --max-redemptions " + strconv.Itoa(n)
 		}
 		return cmd
 	}

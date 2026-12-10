@@ -16,9 +16,11 @@ import (
 const fixedBearerRoute = "/gw/v1/bearers"
 
 type fixedBearerRequest struct {
-	audience     string
-	prefix       string
-	missingGrant error
+	audience string
+	prefix   string
+	// missingGrant returns the error for a missing grant, given the
+	// missing pairs the gateway named with its policy advice (if any).
+	missingGrant func(needs []GrantNeed) error
 }
 
 type fixedBearer struct {
@@ -42,7 +44,7 @@ func (s *GatewaySession) acquireFixedBearer(ctx context.Context, req fixedBearer
 		if errors.As(err, &remote) {
 			switch {
 			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
-				return fixedBearer{}, req.missingGrant
+				return fixedBearer{}, req.missingGrant(remote.Need)
 			case remote.Status == http.StatusTooManyRequests && remote.Code == codeBearerLimit:
 				if remote.RetryAfter > 0 {
 					return fixedBearer{}, safeError(fmt.Sprintf("live bearer limit reached; retry in %s", time.Duration(remote.RetryAfter)*time.Second))

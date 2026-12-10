@@ -128,15 +128,19 @@ pairs print as `pair[<index>] (<code>): <text>`, then `suggestion:`,
 `alternative: run: gw add ...`.
 
 A missing grant names the exact pair (the error's `need` field) and ends with
-`run: gw add ...`: run it, pass the new link, `gw wait`, retry. This holds for
-every area: GitHub, git push and fetch, SSH, signing, raw secrets, forwarded
-tokens, Cloudflare, AWS (`--source-ip` included) and Hetzner (where `hcloud`
-prints the message). When policy would refuse that pair, the message says
-`gateway policy does not allow it: ask the human` instead, and names an
-allowed alternative with its `gw add` command when one exists:
+`run: gw add ...`: run it, pass the new link, `gw wait`, retry. The command
+carries the terms the pair needs: `--source-ip '<ip>'` for AWS, and
+`--max-redemptions 1` for a raw secret. When policy would refuse that pair
+(`refused` in `need`), there is no `gw add` command: the message says
+`gateway policy does not allow ...: ask the human`, and names an allowed
+`alternative` with its `gw add` command when one exists:
+`or use ... instead (run: gw add ...)`. This holds for every area: GitHub,
+git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
+AWS and Hetzner (where `hcloud` prints the message):
 
 ```
 gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')
+raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 1
 ```
 
 ### Rejected pairs (`gw add`, `gw rm`, raw references)
@@ -162,7 +166,7 @@ gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway p
 
 | Code | What to do |
 | --- | --- |
-| `grant_missing` | Run the printed `gw add` hint, then `gw wait`. |
+| `grant_missing` | Run the printed `gw add` hint, then `gw wait`. If it says policy does not allow the pair, ask the human or use the named alternative. |
 | `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `gw gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `gw wait` was on was replaced or removed. Run `gw wait` again. |
 | `request_not_found` | Unknown request ID. Check `gw status`. |

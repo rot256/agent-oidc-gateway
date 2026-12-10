@@ -159,7 +159,7 @@ func newHCloudWiring(origin, project, caFile string) HCloudWiring {
 func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, project string) error {
 	result, err := s.acquireFixedBearer(ctx, fixedBearerRequest{
 		audience: "hetzner/" + project, prefix: bearer.HetznerPrefix,
-		missingGrant: hcloudGrantMissing(project),
+		missingGrant: func([]GrantNeed) error { return hcloudGrantMissing(project) },
 	})
 	if err != nil {
 		return err

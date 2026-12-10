@@ -83,7 +83,7 @@ func (s *stubAuth) Authorize(_ context.Context, _ credservice.Identity, pair gra
 			}, nil
 		}
 	}
-	return nil, credservice.ErrAccessDenied
+	return nil, &credservice.MissingGrantError{Pair: pair}
 }
 
 func (s *stubAuth) Capabilities(_ context.Context, _ credservice.Identity) (*credservice.CapabilitiesResult, error) {
@@ -1208,9 +1208,9 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 				if !errors.Is(err, credservice.ErrAccessDenied) {
 					t.Fatalf("PRMerge(release, unset allowed_bases) = %v, want ErrAccessDenied", err)
 				}
-				var grantErr *mergeContentsGrantError
-				if !errors.As(err, &grantErr) || grantErr.Target != "acme/widgets@release" {
-					t.Fatalf("PRMerge err = %v, want *mergeContentsGrantError for acme/widgets@release", err)
+				var grantErr *credservice.MissingGrantError
+				if !errors.As(err, &grantErr) || grantErr.Pair.Target.String() != "acme/widgets@release" {
+					t.Fatalf("PRMerge err = %v, want *MissingGrantError for acme/widgets@release", err)
 				}
 				if merges.Load() != 0 {
 					t.Fatalf("expected 0 merges, got %d", merges.Load())
@@ -1317,9 +1317,9 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 				if !errors.Is(err, credservice.ErrAccessDenied) {
 					t.Fatalf("PRMerge = %v, want ErrAccessDenied", err)
 				}
-				var grantErr *mergeContentsGrantError
-				if !errors.As(err, &grantErr) || grantErr.Target != "acme/widgets@release" {
-					t.Fatalf("PRMerge err = %v, want *mergeContentsGrantError for acme/widgets@release", err)
+				var grantErr *credservice.MissingGrantError
+				if !errors.As(err, &grantErr) || grantErr.Pair.Target.String() != "acme/widgets@release" {
+					t.Fatalf("PRMerge err = %v, want *MissingGrantError for acme/widgets@release", err)
 				}
 				if merges.Load() != 0 {
 					t.Fatalf("expected 0 merges, got %d", merges.Load())
@@ -1620,9 +1620,9 @@ func TestBranchNamesPreservedByteForByte(t *testing.T) {
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("PRMerge(grant=%q, base=%q) = %v, want ErrAccessDenied", plainBase, nbspBase, err)
 		}
-		var grantErr *mergeContentsGrantError
-		if !errors.As(err, &grantErr) || grantErr.Target != "acme/widgets@"+nbspBase {
-			t.Fatalf("PRMerge err = %v, want *mergeContentsGrantError for %q", err, "acme/widgets@"+nbspBase)
+		var grantErr *credservice.MissingGrantError
+		if !errors.As(err, &grantErr) || grantErr.Pair.Target.String() != "acme/widgets@"+nbspBase {
+			t.Fatalf("PRMerge err = %v, want *MissingGrantError for %q", err, "acme/widgets@"+nbspBase)
 		}
 		if merges.Load() != 0 {
 			t.Fatalf("expected 0 merges, got %d", merges.Load())

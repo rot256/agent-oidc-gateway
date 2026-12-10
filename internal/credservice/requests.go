@@ -318,10 +318,9 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if cfg.ForbidsAutoApproval(pair) {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the human to review the AWS template.")
-			} else if advice := advisePair(cfg, pair, agentName, branchPrefix); advice.HasAlternative() {
-				alt := advice.Alternative
+			} else if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
 				if issue := bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
-					issue.Alternative = &GrantNeed{Permission: alt.Permission, Target: alt.Target.String()}
+					issue.Alternative = NeedFor(pair, advice).Alternative
 				}
 			} else {
 				bad.add(i, pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it; no allowed pair serves the same purpose.")

@@ -75,9 +75,15 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 			members = []*grantState{g}
 		}
 	}
+	var need *GrantNeed
+	if !all && errors.Is(err, ErrAccessDenied) {
+		n := c.needLocked(identity.principal(), pair)
+		n.SourceIP = ip
+		need = &n
+	}
 	c.unlock()
 	if err != nil {
-		return writeAWSError(w, in.Target, ip, members, err)
+		return writeAWSError(w, need, members, err)
 	}
 
 	// Any withdrawn member cancels the wait for the lease and the STS calls.
@@ -88,7 +94,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	if union != nil {
 		lease, err = union.lease()
 		if err != nil {
-			return writeAWSError(w, in.Target, ip, members, err)
+			return writeAWSError(w, nil, members, err)
 		}
 		vendID = union.id
 	}
@@ -154,7 +160,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		defer audit()
 	}
 	if err != nil {
-		return writeAWSError(w, in.Target, ip, members, err)
+		return writeAWSError(w, nil, members, err)
 	}
 	// The response is committed under the authority lock above. The transport
 	// and audit sink can block and must run outside that lock.
@@ -168,7 +174,9 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	return http.StatusOK
 }
 
-func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantState, err error) int {
+// writeAWSError writes err as an agent-facing AWS error. need names the
+// exact grant a missing-grant error lacks, when the agent selected one.
+func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState, err error) int {
 	var unavailable *aws.Unavailable
 	if errors.As(err, &unavailable) && unavailable.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(unavailable.RetryAfter))
@@ -182,12 +190,12 @@ func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantSta
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Omit source_ip for this AWS template.", nil)
 	case errors.Is(err, errAWSInvalidSourceIP):
 		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements. Check capabilities for source_ip_from_agent and source_ips.", nil)
-	case errors.Is(err, ErrAccessDenied) && target == "":
+	case errors.Is(err, ErrAccessDenied) && need == nil:
 		return writeControlError(w, http.StatusForbidden, errcode.GrantMissing, "Request an AWS grant before fetching credentials.", nil)
 	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
 			Code: errcode.GrantMissing, Message: "Request this exact AWS grant before fetching credentials.",
-			Need: []GrantNeed{{Permission: aws.Permission, Target: target, SourceIP: ip}},
+			Need: []GrantNeed{*need},
 		})
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)

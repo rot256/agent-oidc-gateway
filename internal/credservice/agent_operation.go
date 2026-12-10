@@ -15,10 +15,18 @@ import (
 type AgentOperation func(http.ResponseWriter, *http.Request, Identity) int
 
 // GrantNeed names a missing grant when its target can be safely disclosed.
+// SourceIP and MaxRedemptions are the request terms the pair needs (an AWS
+// source address, a raw secret's redemption budget). Refused is set when
+// gateway policy would refuse a request for the pair, so the agent must ask
+// the human; Alternative is then an allowed pair serving the same purpose,
+// if there is one.
 type GrantNeed struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	SourceIP   string `json:"source_ip,omitempty"`
+	Permission     string     `json:"permission"`
+	Target         string     `json:"target"`
+	SourceIP       string     `json:"source_ip,omitempty"`
+	MaxRedemptions int        `json:"max_redemptions,omitzero"`
+	Refused        bool       `json:"refused,omitzero"`
+	Alternative    *GrantNeed `json:"alternative,omitempty"`
 }
 
 // AgentProblem describes a provider error using only agent-safe data.
@@ -55,10 +63,13 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			// Provider operations may see no active authority slot for a valid
 			// enrolled peer. Report missing grants, not an inactive enrollment.
 			if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
-				if check := identity.checkCurrent(); check == nil {
-					err = ErrAccessDenied
-				} else {
+				var missing *MissingGrantError
+				if check := identity.checkCurrent(); check != nil {
 					err = check
+				} else if errors.As(err, &missing) {
+					err = missing
+				} else {
+					err = ErrAccessDenied
 				}
 			}
 			p := classify(in, err)
