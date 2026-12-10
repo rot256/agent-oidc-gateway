@@ -53,6 +53,11 @@ type bearerFixture struct {
 	cf       *cffake.Fake
 	calls    atomic.Int32
 	stream   chan struct{}
+	// held receives a servers list request with held=1, which waits for
+	// release to be closed; heldCalls counts them.
+	held      chan struct{}
+	release   chan struct{}
+	heldCalls atomic.Int32
 }
 
 func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Server)) *bearerFixture {
@@ -62,7 +67,7 @@ func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Ser
 
 func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(*http.Server)) *bearerFixture {
 	t.Helper()
-	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{})}
+	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{}), held: make(chan struct{}, 1), release: make(chan struct{})}
 	var gzPayload bytes.Buffer
 	zw := gzip.NewWriter(&gzPayload)
 	_, _ = io.WriteString(zw, `{"compressed":"gzip"}`)
@@ -130,6 +135,15 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 			case "/cloud/v1/servers":
 				if r.URL.Query().Get("delayed") == "1" {
 					time.Sleep(400 * time.Millisecond)
+				}
+				if r.URL.Query().Get("held") == "1" {
+					f.heldCalls.Add(1)
+					f.held <- struct{}{}
+					select {
+					case <-f.release:
+					case <-r.Context().Done():
+						return
+					}
 				}
 				_, _ = io.WriteString(w, `{"servers":[{"id":10,"name":"fixture"}]}`)
 			case "/storage/v1/storage_boxes":
@@ -803,6 +817,60 @@ func (w *pauseAfterBodyFlush) FlushError() error {
 		w.pause()
 	}
 	return err
+}
+
+// An in-flight Hetzner request must follow a bearer deadline that explicit
+// reuse extended, instead of failing at the deadline it started with.
+func TestHetznerInflightFollowsExplicitReuse(t *testing.T) {
+	f := newBearerFixture(t, 1500*time.Millisecond)
+	f.grant(t, "hcloud:read", "fixture")
+	const audience = "hetzner/fixture"
+	b := f.issue(t, audience, "")
+	release := sync.OnceFunc(func() { close(f.release) })
+	defer release()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.gateway.agentOrigin+"/hcloud/fixture/v1/servers?held=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+b.Token)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := f.plain.Do(req)
+		if err == nil {
+			_, err = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if err == nil && resp.StatusCode != http.StatusOK {
+				err = fmt.Errorf("status %d, want %d", resp.StatusCode, http.StatusOK)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case <-f.held:
+	case <-time.After(time.Until(b.ExpiresAt)):
+		t.Fatal("request did not reach upstream before the bearer expired")
+	}
+
+	time.Sleep(time.Until(b.ExpiresAt.Add(-700 * time.Millisecond)))
+	var next issuedBearer
+	f.gateway.expect(t, f.owner, bearerRoute, "", map[string]any{"audience": audience, "reuse": true}, http.StatusOK, &next)
+	if next.ID != b.ID || next.ExpiresAt.Sub(b.ExpiresAt) < 500*time.Millisecond {
+		t.Fatalf("reuse returned bearer %s expiring %v, want %s expiring after %v", next.ID, next.ExpiresAt, b.ID, b.ExpiresAt)
+	}
+
+	// Release the upstream response after the original deadline.
+	time.Sleep(time.Until(b.ExpiresAt.Add(100 * time.Millisecond)))
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight request after explicit reuse: %v", err)
+	}
+	// The client transport retries an idempotent request whose connection
+	// broke, so a single upstream call shows the first attempt succeeded.
+	if calls := f.heldCalls.Load(); calls != 1 {
+		t.Fatalf("upstream saw %d attempts of the in-flight request, want 1", calls)
+	}
+	f.request(t, f.plain, http.MethodGet, "/hcloud/fixture/v1/servers", b.Token, http.StatusOK)
 }
 
 // largeResponseSize exceeds net/http's response buffers, so the proxy's

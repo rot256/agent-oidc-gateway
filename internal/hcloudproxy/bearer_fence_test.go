@@ -162,7 +162,8 @@ func (w *blockedHetznerWriter) FlushError() error {
 }
 
 func (w *blockedHetznerWriter) SetWriteDeadline(end time.Time) error {
-	if !end.After(time.Now()) {
+	// A zero deadline clears it.
+	if !end.IsZero() && !end.After(time.Now()) {
 		w.once.Do(func() { close(w.canceled) })
 	}
 	return nil
@@ -305,13 +306,13 @@ func TestHetznerSelectedGrantDeadlineStopsPendingWrite(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}()
 	awaitHetznerFence(t, w.flushing, "pending downstream flush")
-	if !w.readDeadline.Equal(cloudEnd) || !w.writeDeadline.Equal(cloudEnd) {
-		t.Fatalf("operation deadlines read %v, write %v, want selected grant deadline %v", w.readDeadline, w.writeDeadline, cloudEnd)
-	}
 	select {
 	case p := <-result:
 		if p != http.ErrAbortHandler || !errors.Is(w.err, os.ErrDeadlineExceeded) {
 			t.Fatalf("flush returned %v, handler recovered %v, want socket deadline and abort", w.err, p)
+		}
+		if w.writeDeadline.Before(cloudEnd) {
+			t.Fatalf("write cut at %v, before the selected grant deadline %v", w.writeDeadline, cloudEnd)
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("selected-grant expiry did not interrupt the pending flush")

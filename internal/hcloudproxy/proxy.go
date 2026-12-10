@@ -320,10 +320,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The grant watcher, not a socket deadline, ends front I/O at the
+	// operation deadline: it rechecks the bearer first, and explicit reuse
+	// may have extended it. A socket deadline would cancel the request at
+	// the deadline it was set to.
 	rc := http.NewResponseController(w)
+	clearFrontDeadlines := func() {
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 	if !authRes.ExpiresAt.IsZero() {
-		_ = rc.SetReadDeadline(authRes.ExpiresAt)
-		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
+		clearFrontDeadlines()
 	}
 
 	// Tie upstream work (pre-flight fetches, forwarded request, response stream)
@@ -352,7 +359,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setOnRevoke := func(fn func()) {
 		onRevokeMu.Lock()
 		onRevokeFn = fn
-		already := grantRevoked.Load()
+		already := grantRevoked.Load() || deadlineExpired.Load()
 		onRevokeMu.Unlock()
 		if already && fn != nil {
 			fn()
@@ -388,9 +395,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	triggerDeadlineEnd := sync.OnceFunc(func() {
 		onRevokeMu.Lock()
 		deadlineExpired.Store(true)
+		fn := onRevokeFn
 		upFn := onUpstreamEndFn
 		onRevokeMu.Unlock()
 		cancelUpstream()
+		if fn != nil {
+			fn()
+		}
 		if upFn != nil {
 			upFn()
 		}
@@ -414,8 +425,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if !end.IsZero() && !end.Equal(operationDeadline) {
-			_ = rc.SetReadDeadline(end)
-			_ = rc.SetWriteDeadline(end)
+			if operationDeadline.IsZero() {
+				clearFrontDeadlines()
+			}
 			operationDeadline = end
 			select {
 			case deadlineNotify <- struct{}{}:
@@ -433,10 +445,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
+	// refreshDeadline rechecks the authorization once the operation deadline
+	// has passed, following a deadline that explicit bearer reuse extended.
+	recheckDeadline := authRes.Deadline
+	refreshDeadline := func() bool {
+		if recheckDeadline == nil {
+			return false
+		}
+		end, ok := recheckDeadline(upstreamCtx)
+		return ok && time.Now().Before(end) && applyOperationDeadline(end)
+	}
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
-		h.watchGrant(upstreamCtx, watchStopCh, deadlineNotify, initial, currentDeadline, tryExpire, triggerGrantEnd, triggerDeadlineEnd)
+		h.watchGrant(upstreamCtx, watchStopCh, deadlineNotify, initial, currentDeadline, refreshDeadline, tryExpire, triggerGrantEnd, triggerDeadlineEnd)
 	}(authRes)
 	defer stopGrantWatch()
 
@@ -603,11 +625,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// revoked during pre-flight evaluation never dispatches the upstream call.
 	var selected []context.Context
 	ended := func() bool {
+		if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) ||
+			slices.ContainsFunc(selected, func(ctx context.Context) bool {
+				return ctx.Err() != nil
+			}) {
+			return true
+		}
+		// The watcher may not have followed an extended deadline yet.
 		deadline := currentDeadline()
-		return grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) ||
-			(!deadline.IsZero() && !time.Now().Before(deadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
-			return ctx.Err() != nil
-		})
+		return !deadline.IsZero() && !time.Now().Before(deadline) && !refreshDeadline()
 	}
 	if ended() || upstreamCtx.Err() != nil {
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -1382,6 +1408,7 @@ func (h *Handler) watchGrant(
 	deadlineCh <-chan struct{},
 	authRes *hetznerpolicy.HetznerAuthResult,
 	currentDeadline func() time.Time,
+	refreshDeadline func() bool,
 	tryExpire func() (time.Time, bool),
 	onRevoke func(),
 	onExpire func(),
@@ -1417,6 +1444,9 @@ func (h *Handler) watchGrant(
 				expiryCh = expiryTimer.C
 				return false
 			}
+			if refreshDeadline() {
+				continue
+			}
 			if _, expired := tryExpire(); expired {
 				onExpire()
 				return true
@@ -1450,10 +1480,6 @@ func (h *Handler) watchGrant(
 		case <-expiryCh:
 			expiryTimer = nil
 			expiryCh = nil
-			if _, expired := tryExpire(); expired {
-				onExpire()
-				return
-			}
 			if armOrExpire() {
 				return
 			}

@@ -188,6 +188,16 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 		}
 		return contexts, deadline(), true
 	}
+	meta.Deadline = func(ctx context.Context) (time.Time, bool) {
+		c.mu.Lock()
+		defer c.unlock()
+		now := c.now().UTC()
+		if ctx.Err() != nil || !current(ctx, now) ||
+			slices.ContainsFunc(selected, func(g *grantState) bool { return !live(g, now) }) {
+			return time.Time{}, false
+		}
+		return deadline(), true
+	}
 	if b != nil {
 		meta.FinishUse = func(ctx context.Context, accepted bool) (time.Time, bool) {
 			c.mu.Lock()
