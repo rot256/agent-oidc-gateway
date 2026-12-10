@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,7 +18,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
-func newLimitEnv(t *testing.T, customize func(*sshgw.Config)) *concEnv {
+type limitEnv struct {
+	*concEnv
+	audit *auditlog.Logger
+}
+
+func newLimitEnv(t *testing.T, customize func(*sshgw.Config)) *limitEnv {
 	t.Helper()
 	target := startFakeTarget(t)
 	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -56,7 +63,7 @@ func newLimitEnv(t *testing.T, customize func(*sshgw.Config)) *concEnv {
 		}
 	})
 	env.serve()
-	return env
+	return &limitEnv{concEnv: env, audit: log}
 }
 
 func TestSSHChannelLimitsPerConnPerSessionAndGlobal(t *testing.T) {
@@ -232,25 +239,78 @@ func TestSSHPerIdentityConnectionLimit(t *testing.T) {
 	sessA := env.newSession(t)
 	sessB := env.newSession(t)
 
-	c1 := env.dialBox(t, sessA)
-	defer c1.Close()
-	c2, err := env.dialAs("git", sessA)
-	if err != nil {
-		t.Fatalf("dial git: %v", err)
+	type result struct {
+		mode   string
+		client *ssh.Client
+		err    error
 	}
-	defer c2.Close()
-
-	// Third concurrent connection for sessA must be closed after registration rejects it.
-	c3, err := env.dialAs("sign", sessA)
-	if err == nil {
-		defer c3.Close()
-		done := make(chan error, 1)
-		go func() { done <- c3.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("3rd concurrent connection for sessA stayed open past MaxConnsPerSession=2")
+	probe := func(mode, user string) result {
+		c, err := env.dialAs(user, sessA)
+		if err != nil {
+			return result{mode: mode, err: err}
 		}
+		// Dial can return before the server decides whether to admit the
+		// connection. Successfully opening a channel proves admission.
+		s, err := c.NewSession()
+		if err == nil {
+			_ = s.Close()
+		}
+		return result{mode: mode, client: c, err: err}
+	}
+	transportClosed := func(err error) bool {
+		return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	}
+
+	attempts := []struct{ mode, user string }{
+		{"box", concBox + "+" + concAccount},
+		{"git", "git"},
+		{"sign", "sign"},
+	}
+	results := make(chan result, len(attempts))
+	for _, a := range attempts {
+		go func() { results <- probe(a.mode, a.user) }()
+	}
+	var admitted []*ssh.Client
+	var refused []string
+	for range attempts {
+		r := waitDone(t, "sessA admission probe", results)
+		if r.client == nil {
+			t.Errorf("%s SSH handshake failed: %v", r.mode, r.err)
+			continue
+		}
+		t.Cleanup(func() { _ = r.client.Close() })
+		switch {
+		case r.err == nil:
+			admitted = append(admitted, r.client)
+		case transportClosed(r.err):
+			refused = append(refused, r.mode)
+		default:
+			t.Errorf("%s admission probe failed unexpectedly: %v", r.mode, r.err)
+		}
+	}
+	if len(admitted) != 2 || len(refused) != 1 {
+		t.Fatalf("sessA admitted %d and disconnected %d, want 2 admitted and 1 disconnected", len(admitted), len(refused))
+	}
+
+	// The transport carries no limit-specific SSH error. Match the gateway's
+	// structured limit event to the identity and mode that disconnected.
+	limitRefusals := 0
+	for _, e := range env.audit.Tail() {
+		if e.Message == "ssh_conn_limit_reached" {
+			limitRefusals++
+			for _, want := range []auditlog.Attr{
+				{Key: "session", Value: sessA.id},
+				{Key: "mode", Value: refused[0]},
+				{Key: "limit", Value: "2"},
+			} {
+				if !slices.Contains(e.Attrs, want) {
+					t.Fatalf("connection limit event missing %+v: %+v", want, e.Attrs)
+				}
+			}
+		}
+	}
+	if limitRefusals != 1 {
+		t.Fatalf("got %d connection limit events, want 1", limitRefusals)
 	}
 
 	// Another identity (sessB) is unaffected by sessA's per-identity cap.
@@ -260,23 +320,24 @@ func TestSSHPerIdentityConnectionLimit(t *testing.T) {
 		t.Fatalf("sessB exec failed while sessA at limit: %v", err)
 	}
 
-	// Closing one of sessA's connections frees a slot.
-	_ = c2.Close()
-	waitFor(t, "sessA connection slot freed", func() bool {
-		c, err := env.dialAs("sign", sessA)
-		if err != nil {
-			return false
+	// Closing an admitted connection frees a slot. The server may not have
+	// processed the close yet, so retry only if it still closes the transport.
+	_ = admitted[0].Close()
+	deadline := time.Now().Add(concBoundary)
+	for {
+		go func() { results <- probe("sign", "sign") }()
+		r := waitDone(t, "sessA replacement probe", results)
+		if r.client == nil {
+			t.Fatalf("replacement SSH handshake failed: %v", r.err)
 		}
-		// Verify it stays open long enough to open a session channel.
-		s, err := c.NewSession()
-		if err != nil {
-			_ = c.Close()
-			return false
+		_ = r.client.Close()
+		if r.err == nil {
+			break
 		}
-		_ = s.Close()
-		_ = c.Close()
-		return true
-	})
+		if !transportClosed(r.err) || time.Now().After(deadline) {
+			t.Fatalf("sessA did not admit a replacement connection: %v", r.err)
+		}
+	}
 }
 
 func TestSSHListenerConnectionCap(t *testing.T) {
