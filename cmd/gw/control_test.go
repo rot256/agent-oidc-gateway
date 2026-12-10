@@ -481,6 +481,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			"auto-hcloud": {"hcloud:write staging*"},
 			"auto-ssh":    {"ssh:prod-box:ops"},
 			"manual-ops":  {"github:contents:write example/*@*", "sign:commit"},
+			"logs":        {"gateway:logs"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
@@ -490,6 +491,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			"auto-hcloud":              {None: true},
 			"auto-ssh":                 {None: true},
 			"manual-ops":               {Principals: []string{"user:" + approver}},
+			"logs":                     {Principals: []string{"user:" + approver}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"cli-client": {

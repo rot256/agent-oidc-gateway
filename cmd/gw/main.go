@@ -253,6 +253,7 @@ var gwCommands = map[string]gwCommand{
 	"rm":       {run: runRm, flags: flagSpecNames(rmFlagSpecs)},
 	"caps":     {run: runCaps, flags: flagSpecNames(capsFlagSpecs)},
 	"docs":     {run: runDocs},
+	"logs":     {run: runLogs},
 	"tokenize": {run: runTokenize, flags: tokenizeFlagNames},
 	"run":      {run: runProgram},
 	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) int {
@@ -291,6 +292,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "docs":
 		printDocsUsage(w)
+		return true
+	case "logs":
+		printLogsUsage(w)
 		return true
 	case "tokenize":
 		printTokenizeUsage(w)
@@ -341,6 +345,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  status [<request_id>]                  List grants and requests, or check one request")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
+	fmt.Fprintln(w, "  logs                                   Print the gateway's log of the last 24 hours (needs gateway:logs)")
 	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets from gateway memory")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")

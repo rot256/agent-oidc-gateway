@@ -27,6 +27,7 @@ Run `gw docs <topic>` to read any topic below:
 - `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `gw run` or the bearer HTTP routes.
 - `raw` ([/gw/v1/docs/raw](/gw/v1/docs/raw)) — request and redeem raw secrets into child environments with `gw run`.
 - `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in gateway memory with `gw tokenize` and redeem them with `gw run`.
+- `logs` ([/gw/v1/docs/logs](/gw/v1/docs/logs)) — read the gateway's log of the last 24 hours with `gw logs` (needs a `gateway:logs` grant).
 
 When `gw` is invoked through a symlink named `aws`, `gh`, `git`, `hcloud`, or
 `ssh`, it behaves the same as `gw <tool> <args...>`. Global installations create

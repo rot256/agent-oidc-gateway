@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
 
@@ -25,6 +26,8 @@ const (
 	RoutePendingRequests = "/gw/v1/requests/pending"
 	// RouteRelease is the mTLS-authenticated grant release route.
 	RouteRelease = "/gw/v1/release"
+	// RouteLogs is the mTLS-authenticated gateway log route (gateway:logs).
+	RouteLogs = "/gw/v1/logs"
 
 	// DefaultDocsTopic is the topic fetched when "gw docs" is called without an argument.
 	DefaultDocsTopic = "overview"
@@ -32,8 +35,11 @@ const (
 	MaxWaitPollSeconds = 60
 
 	maxAuthenticatedResponseBytes = 4 << 20
-	defaultRequestPageLimit       = 20
-	maxRequestListPages           = 256
+	// maxLogsResponseBytes bounds GET /gw/v1/logs. The gateway keeps at most
+	// 32 MiB of log lines.
+	maxLogsResponseBytes    = 64 << 20
+	defaultRequestPageLimit = 20
+	maxRequestListPages     = 256
 
 	maxConsecutiveWaitConflicts  = 8
 	maxConsecutiveWaitRateLimits = 24
@@ -325,6 +331,38 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 		return "", err
 	}
 	return s.doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
+}
+
+// GatewayLog is the gateway's log of the last 24 hours: JSON lines, oldest
+// first.
+type GatewayLog struct {
+	Lines []byte
+	// Truncated reports that the gateway dropped the oldest lines of the
+	// window to stay within its size limit.
+	Truncated bool
+}
+
+// GetLogs sends GET /gw/v1/logs over pinned mTLS. It needs a gateway:logs
+// grant.
+func (s *GatewaySession) GetLogs(ctx context.Context) (GatewayLog, error) {
+	if err := s.requireInitialized(); err != nil {
+		return GatewayLog{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Endpoint.Origin.Canonical+RouteLogs, nil)
+	if err != nil {
+		return GatewayLog{}, wrapTransportError("could not build gateway request", err)
+	}
+	req.Header.Set("Accept", "application/x-ndjson, application/json;q=0.9")
+	resp, err := s.doRequest(s.HTTPClient, req)
+	if err != nil {
+		return GatewayLog{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := readBoundedGatewayResponse(resp, maxLogsResponseBytes)
+	if err != nil {
+		return GatewayLog{}, err
+	}
+	return GatewayLog{Lines: raw, Truncated: resp.Header.Get(enrollproto.LogsTruncatedHeader) == "true"}, nil
 }
 
 // SubmitRequest sends POST /gw/v1/requests over pinned mTLS. All pair and

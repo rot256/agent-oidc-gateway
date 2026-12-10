@@ -407,7 +407,22 @@ func checkSkillCommandsAndFlags(t *testing.T, pages []skillPage, errorf func(for
 	t.Helper()
 	units := allUnits(pages)
 
+	for name := range skillExcludedCommands {
+		if _, ok := gwCommands[name]; !ok {
+			t.Errorf("excluded command gw %s does not exist", name)
+		}
+	}
 	for name, cmd := range gwCommands {
+		if _, excluded := skillExcludedCommands[name]; excluded {
+			for _, u := range slices.Concat(units, allRows(pages)) {
+				for _, inv := range gwInvocations(u) {
+					if inv[0] == name {
+						t.Errorf("skill shows `gw %s`, which it leaves out, in %q", name, u)
+					}
+				}
+			}
+			continue
+		}
 		var rows []string
 		for _, u := range slices.Concat(units, allRows(pages)) {
 			for _, inv := range gwInvocations(u) {
@@ -583,6 +598,12 @@ func TestSkillSSHOptions(t *testing.T) {
 	if !strings.Contains(page.text, "-o SendEnv=GIT_PROTOCOL") {
 		t.Error("ssh.md does not name -o SendEnv=GIT_PROTOCOL")
 	}
+}
+
+// skillExcludedCommands are gw commands the agent skill leaves out on purpose,
+// with the reason. `gw docs` documents them instead.
+var skillExcludedCommands = map[string]string{
+	"logs": "reading the gateway log is irrelevant for almost all agents; gw docs logs covers it",
 }
 
 // skillExcludedPermissions are catalog permissions the agent skill leaves out

@@ -21,6 +21,7 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"ssh",
 		"bearers",
 		"run",
+		"logs",
 	}
 	forbidden := []string{
 		"gw env",
