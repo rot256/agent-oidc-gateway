@@ -41,16 +41,24 @@ func isCABundleFilename(name string) bool {
 		return false
 	}
 	mid, ok = strings.CutSuffix(mid, caBundleSuffix)
-	if !ok || len(mid) != caBundleHashBytes*2 {
-		return false
-	}
-	for i := 0; i < len(mid); i++ {
-		c := mid[i]
+	return ok && len(mid) == hex.EncodedLen(caBundleHashBytes) && isLowerHex(mid)
+}
+
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}
 	return true
+}
+
+func isCABundleTempFilename(name string) bool {
+	name, ok := strings.CutPrefix(name, atomicTempPrefix)
+	i := strings.LastIndexByte(name, '.')
+	return ok && i >= 0 && isCABundleFilename(name[:i]) &&
+		len(name[i+1:]) == hex.EncodedLen(tempSuffixBytes) && isLowerHex(name[i+1:])
 }
 
 func isValidGeneratedConfigName(name string) bool {
@@ -112,7 +120,7 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 	}
 
 	if isBundle {
-		if err := w.checkCABundleCapacityLocked(genID, name, int64(len(content))); err != nil {
+		if err := w.checkCABundleCapacityLocked(int64(len(content))); err != nil {
 			return "", err
 		}
 	}
@@ -123,20 +131,23 @@ func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string
 }
 
 // checkCABundleCapacityLocked reserves room for the incoming CA bundle across
-// the workspace, including bundles still held by retired generations. The
-// exclusive workspace lock keeps accounting and publication ordered.
-func (w *Workspace) checkCABundleCapacityLocked(genID, name string, size int64) error {
+// the workspace, including bundles still held by retired generations and any
+// destination file that will coexist with the temporary file until rename.
+// The exclusive workspace lock keeps cleanup, accounting and publication ordered.
+func (w *Workspace) checkCABundleCapacityLocked(size int64) error {
 	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
 	if err != nil {
 		return err
 	}
+	gens := os.NewFile(uintptr(gensFD), gensDirName)
+	defer gens.Close()
 	remainingFiles := maxCABundleFiles - 1
 	remainingBytes := maxCABundleBytes - size
-	return visitConfigDir(gensFD, gensDirName, func(fd int, entry string) error {
+	return visitConfigDir(gens, func(entry string) error {
 		if validateGenerationID(entry) != nil {
 			return nil
 		}
-		genFD, err := openPrivateSubdir(fd, entry)
+		genFD, err := openPrivateSubdir(gensFD, entry)
 		if err != nil {
 			return err
 		}
@@ -149,12 +160,24 @@ func (w *Workspace) checkCABundleCapacityLocked(genID, name string, size int64) 
 			return err
 		}
 
-		return visitConfigDir(cfgFD, cfgDirName, func(fd int, bundle string) error {
-			if !isCABundleFilename(bundle) || (entry == genID && bundle == name) {
+		cfg := os.NewFile(uintptr(cfgFD), cfgDirName)
+		defer cfg.Close()
+		removed := false
+		err = visitConfigDir(cfg, func(bundle string) error {
+			// A temporary bundle can only be live while its writer holds
+			// the workspace lock, so any we find here are abandoned.
+			if isCABundleTempFilename(bundle) {
+				if err := syscall.Unlinkat(cfgFD, bundle); err != nil {
+					return fmt.Errorf("remove temporary CA bundle %s: %w", bundle, err)
+				}
+				removed = true
+				return nil
+			}
+			if !isCABundleFilename(bundle) {
 				return nil
 			}
 			var st unix.Stat_t
-			if err := unix.Fstatat(fd, bundle, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if err := unix.Fstatat(cfgFD, bundle, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				return fmt.Errorf("stat CA bundle %s: %w", bundle, err)
 			}
 			if st.Mode&unix.S_IFMT != unix.S_IFREG {
@@ -167,17 +190,25 @@ func (w *Workspace) checkCABundleCapacityLocked(genID, name string, size int64) 
 			remainingBytes -= st.Size
 			return nil
 		})
+		if err != nil {
+			return err
+		}
+		if removed {
+			// Make removal durable before the incoming file uses that space.
+			if err := syscall.Fsync(cfgFD); err != nil {
+				return fmt.Errorf("fsync config directory after removing temporary CA bundles: %w", err)
+			}
+		}
+		return nil
 	})
 }
 
-// visitConfigDir takes ownership of fd and reads directory entries in batches.
-func visitConfigDir(fd int, name string, visit func(fd int, entry string) error) error {
-	dir := os.NewFile(uintptr(fd), name)
-	defer dir.Close()
+// visitConfigDir reads directory entries in batches.
+func visitConfigDir(dir *os.File, visit func(entry string) error) error {
 	for {
 		entries, err := dir.ReadDir(32)
 		for _, entry := range entries {
-			if err := visit(fd, entry.Name()); err != nil {
+			if err := visit(entry.Name()); err != nil {
 				return err
 			}
 		}
@@ -185,7 +216,7 @@ func visitConfigDir(fd int, name string, visit func(fd int, entry string) error)
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read %s directory: %w", name, err)
+			return fmt.Errorf("read %s directory: %w", dir.Name(), err)
 		}
 	}
 }

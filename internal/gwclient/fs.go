@@ -19,6 +19,8 @@ const (
 	fileModePrivate  = 0o600
 	fileModeReadOnly = 0o400
 	modePermMask     = 0o7777
+	atomicTempPrefix = ".tmp."
+	tempSuffixBytes  = 8
 )
 
 var (
@@ -347,7 +349,7 @@ func writeFileAtomicAtMode(dirFD int, name string, data []byte, mode uint32) err
 	if err := validateSingleName(name); err != nil {
 		return err
 	}
-	tmpName, err := writeExclusiveTempAtMode(dirFD, ".tmp."+name+".", data, mode)
+	tmpName, err := writeExclusiveTempAtMode(dirFD, atomicTempPrefix+name+".", data, mode)
 	if err != nil {
 		return err
 	}
@@ -394,7 +396,7 @@ func writeExclusiveTempAt(dirFD int, prefix string, data []byte) (string, error)
 }
 
 func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32) (string, error) {
-	var rnd [8]byte
+	var rnd [tempSuffixBytes]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return "", fmt.Errorf("random temp suffix: %w", err)
 	}
