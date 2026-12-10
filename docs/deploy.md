@@ -48,11 +48,11 @@ install -m 0755 "gw_${TAG}_linux_${ARCH}" /usr/local/bin/gw
 
 Check the installed build with `gw --version`.
 
-When `gw` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `gw <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
+When `gw` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `cf`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `gw <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
 
 ```sh
 install -d -m 0755 /usr/local/lib/gw/bin
-for tool in aws gh git hcloud ssh; do
+for tool in aws cf gh git hcloud ssh; do
   ln -s /usr/local/bin/gw "/usr/local/lib/gw/bin/$tool"
 done
 export PATH="/usr/local/lib/gw/bin:$PATH"

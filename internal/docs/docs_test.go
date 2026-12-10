@@ -16,6 +16,7 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"git",
 		"aws",
 		"hcloud",
+		"cloudflare",
 		"raw",
 		"tokenize",
 		"ssh",

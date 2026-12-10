@@ -82,13 +82,13 @@ export GW_SERVER_CERT=/etc/gateway/gateway.crt
 export GW_DIR=/var/lib/agents/$USER/gw      # private, outside the workspace
 export PATH=/usr/local/lib/gw/bin:$PATH     # wrapper symlinks, see below
 # export GW_KNOWN_HOSTS_FILE=/etc/gateway/known_hosts  # if not at the gateway-advertised path
-# export GW_CA_FILE=/etc/gateway/ca.crt     # only for hcloud / bearer tools
+# export GW_CA_FILE=/etc/gateway/ca.crt     # only for hcloud / cf / bearer tools
 ```
 
 ## 3. Wrapper symlinks
 
-When `gw` is invoked through a symlink whose basename is `aws`, `gh`, `git`,
-`hcloud` or `ssh`, it runs `gw <tool> <args...>`, with one exception for `gh`
+When `gw` is invoked through a symlink whose basename is `aws`, `cf`, `gh`,
+`git`, `hcloud` or `ssh`, it runs `gw <tool> <args...>`, with one exception for `gh`
 help: invoking the `gh` symlink with no arguments, `-h`/`--help`, or `help`
 (including group/subcommand help) forwards to native `gh` and exits `127` when
 native `gh` is absent, whereas `gw gh --help` (and bare `gw gh` / `gw gh help`
@@ -99,7 +99,7 @@ directory that comes before the native tools in `PATH`, and use plain `ln -s`
 
 ```sh
 install -d -m 0755 /usr/local/lib/gw/bin
-for tool in aws gh git hcloud ssh; do
+for tool in aws cf gh git hcloud ssh; do
   ln -s /usr/local/bin/gw "/usr/local/lib/gw/bin/$tool"
 done
 export PATH="/usr/local/lib/gw/bin:$PATH"
@@ -245,6 +245,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `gw gh ...` | GitHub CLI operations (PRs, issues, runs) via the gateway, or native `gh`. | `gw docs github` |
 | `gw aws ...` | Native AWS CLI with an isolated home and gateway credentials. | `gw docs aws` |
 | `gw hcloud ...` | Native `hcloud` with gateway credentials; needs `GW_CA_FILE`. | `gw docs hcloud` |
+| `gw cf ...` | Native Cloudflare `cf` with its API requests sent through the gateway; needs `GW_CA_FILE`. | `gw docs cloudflare` |
 | `gw ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through the gateway SSH listener; other destinations run native `ssh`. | `gw docs ssh` |
 | `gw run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or tokenized secrets. | `gw docs run`, `bearers`, `raw`, `tokenize` |
 

@@ -24,16 +24,17 @@ Run `gw docs <topic>` to read any topic below:
 - `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw ssh` and inspect Git/SSH routing details and protocol.
 - `aws` ([/gw/v1/docs/aws](/gw/v1/docs/aws)) — run the AWS CLI and SDK consumers with `gw aws` and `gw run`.
 - `hcloud` ([/gw/v1/docs/hcloud](/gw/v1/docs/hcloud)) — run `hcloud` and Terraform with `gw hcloud` and `gw run`.
+- `cloudflare` ([/gw/v1/docs/cloudflare](/gw/v1/docs/cloudflare)) — run Cloudflare's `cf` CLI with `gw cf`, and other Cloudflare clients with `gw run`.
 - `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `gw run` or the bearer HTTP routes.
 - `raw` ([/gw/v1/docs/raw](/gw/v1/docs/raw)) — request and redeem raw secrets into child environments with `gw run`.
 - `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in gateway memory with `gw tokenize` and redeem them with `gw run`.
 - `logs` ([/gw/v1/docs/logs](/gw/v1/docs/logs)) — read the gateway's log of the last 24 hours with `gw logs` (needs a `gateway:logs` grant).
 
-When `gw` is invoked through a symlink named `aws`, `gh`, `git`, `hcloud`, or
-`ssh`, it behaves the same as `gw <tool> <args...>`. Global installations create
+When `gw` is invoked through a symlink named `aws`, `cf`, `gh`, `git`, `hcloud`,
+or `ssh`, it behaves the same as `gw <tool> <args...>`. Global installations create
 these links in a dedicated directory placed earlier in `PATH` than native tools
 (for example `install -d /usr/local/lib/gw/bin` and plain `ln -s /usr/local/bin/gw`
-for `aws`, `gh`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
+for `aws`, `cf`, `gh`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
 `gw` never creates these links at runtime. To run a native tool with your own
 credentials, call its native path or omit the wrapper directory from `PATH` (a
 native `git` started inside a wrapped `gw git` process still inherits transient
