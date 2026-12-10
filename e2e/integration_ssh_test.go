@@ -873,7 +873,7 @@ clients:
 	//    - unsigned commit (commit.gpgSign unset) makes zero gateway calls and
 	//      preserves the user's own git identity unchanged.
 	//    - explicit `-S` or `commit.gpgSign=true` fails with descriptive error
-	//      naming the operation, `gw request sign:commit`, and `--no-gpg-sign`.
+	//      naming the operation, `gw add sign:commit`, and `--no-gpg-sign`.
 	logsBeforeUnsigned := proc1.logs.String()
 	res := runCommand(t, repoDir, localIdentEnv, gwBin, "git", "commit", "-m", "unsigned initial")
 	if res.code != 0 {
@@ -900,7 +900,7 @@ clients:
 		if res.code == 0 {
 			t.Fatalf("%s without sign:commit unexpectedly succeeded", tc.name)
 		}
-		for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+		for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
 			if !strings.Contains(res.err, want) {
 				t.Fatalf("%s missing-grant stderr missing %q:\n%s", tc.name, want, res.err)
 			}
@@ -943,7 +943,7 @@ clients:
 
 	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "request", "sign:commit")
 	if reqRes.code != 0 {
-		t.Fatalf("gw request sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
+		t.Fatalf("gw add sign:commit failed: code=%d out=%q err=%q", reqRes.code, reqRes.out, reqRes.err)
 	}
 
 	// No signing config (even with sign:commit held): unsigned commit makes no

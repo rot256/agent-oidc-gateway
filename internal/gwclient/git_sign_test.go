@@ -1111,7 +1111,7 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 			if !errors.As(err, &missingGrantErr) || !errors.Is(err, ErrMissingSignCommitGrant) {
 				t.Fatalf("missing grant err = %v, want *MissingSignCommitGrantError", err)
 			}
-			for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+			for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("missing grant message %q missing %q", err.Error(), want)
 				}

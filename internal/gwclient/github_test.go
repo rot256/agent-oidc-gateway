@@ -810,7 +810,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 			}
 
 			if tc.noCommand {
-				if strings.Contains(hint, "run: gw request") {
+				if strings.Contains(hint, "run: gw add") {
 					t.Fatalf("control/format target emitted a shell command: %q", hint)
 				}
 				if !strings.Contains(hint, "invisible characters") {
@@ -824,7 +824,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 						t.Fatalf("no-command hint emitted raw control/format/separator rune U+%04X in %q", r, hint)
 					}
 				}
-				const jsonMarker = "use gw request --json - with "
+				const jsonMarker = "use gw add --json - with "
 				idx := strings.Index(hint, jsonMarker)
 				if idx < 0 {
 					t.Fatalf("no-command hint missing JSON payload marker: %q", hint)
@@ -841,7 +841,7 @@ func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
 				return
 			}
 
-			const prefix = "run: gw request "
+			const prefix = "run: gw add "
 			if !strings.HasPrefix(hint, prefix) {
 				t.Fatalf("printable target hint = %q, want prefix %q", hint, prefix)
 			}

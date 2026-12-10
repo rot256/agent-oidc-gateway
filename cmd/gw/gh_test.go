@@ -5201,7 +5201,7 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 
 	// 2. Missing grant -> exit 1 with shell-quoted github:pull-requests:write hint.
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--approve", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:pull-requests:write=Acme/widgets'`) {
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw add 'github:pull-requests:write=Acme/widgets'`) {
 		t.Fatalf("pr review without grant: code=%d out=%q err=%q", code, out, errOut)
 	}
 

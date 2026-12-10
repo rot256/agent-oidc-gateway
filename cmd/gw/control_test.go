@@ -2211,13 +2211,13 @@ func TestCLIRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	badTarget := "example/auto-repo@work-\xff"
 	code, _, stderr = cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+fffdTarget)
 	if code != exitOK {
-		t.Fatalf("gw request(U+FFFD): code=%d stderr=%q", code, stderr)
+		t.Fatalf("gw add(U+FFFD): code=%d stderr=%q", code, stderr)
 	}
 
 	// Request with raw 0xff must be rejected locally before hitting the gateway.
 	code, stdout, stderr := cg.execCLI(t, t.Context(), workDir, false, "", "request", "github:contents:write="+badTarget)
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "invalid UTF-8") {
-		t.Fatalf("gw request(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
+		t.Fatalf("gw add(0xff): code=%d stdout=%q stderr=%q, want exitUsage with invalid UTF-8", code, stdout, stderr)
 	}
 
 	// Release with raw 0xff must be rejected locally and leave the U+FFFD grant intact.

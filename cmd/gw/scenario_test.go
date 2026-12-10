@@ -341,7 +341,7 @@ type scenarioContext struct {
 // git verify-commit -> push under agent/<name>/ -> refused pushes (outside
 // prefix, force push, branch delete) and wrong-author commit -> upstream change
 // + fetch/pull -> PR create/view/merge with expected head SHA -> mid-session
-// grant revocation causing subsequent push and signing to fail with gw request hints.
+// grant revocation causing subsequent push and signing to fail with gw add hints.
 func TestGitScenarioEndToEnd(t *testing.T) {
 	gitBin, _ := requireGitBinary(t)
 	sshKeygen := requireSSHKeygenBinary(t)
@@ -679,7 +679,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (b) Tag and notes pushes -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/tags/v1.0.0"); code == 0 {
 		t.Fatalf("tag push unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request 'github:contents:write="+scenarioRepoSlug+"@tag:v1.0.0'") {
+	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@tag:v1.0.0'") {
 		t.Fatalf("tag push missing policy hint:\n%s", errOut)
 	}
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/notes/commits"); code == 0 {
@@ -691,7 +691,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	// (c) Branch delete -> refused
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "--delete", ownBranch); code == 0 {
 		t.Fatalf("branch delete unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "gw request 'github:contents:write="+scenarioRepoSlug+"@"+ownBranch+" delete'") {
+	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@"+ownBranch+" delete'") {
 		t.Fatalf("branch delete missing policy hint:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, upBare, env, "rev-parse", "refs/heads/"+ownBranch)); got != featOID {
@@ -757,7 +757,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "request",
 		"github:contents:write="+scenarioRepoSlug+"@main",
 	); code != 0 {
-		t.Fatalf("gw request @main failed (code=%d): %s", code, errOut)
+		t.Fatalf("gw add @main failed (code=%d): %s", code, errOut)
 	}
 	runScenarioPRLifecycle(t, scenarioContext{
 		gwBin:      gwBin,
@@ -771,7 +771,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		headSHA:    featOID,
 	})
 
-	// 9. Revoke grants mid-session -> next push and next signing fail with gw request hints,
+	// 9. Revoke grants mid-session -> next push and next signing fail with gw add hints,
 	// while plain `gw git commit` (without -S) behaves like plain git and prints nothing.
 	snap, err := unlocked.StatusSnapshot(context.Background())
 	if err != nil {
@@ -790,13 +790,13 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatal("expected at least one grant to revoke mid-session")
 	}
 
-	// Next push fails with `gw request github:contents:write=octo/widgets` hint.
+	// Next push fails with `gw add github:contents:write=octo/widgets` hint.
 	if err := os.WriteFile(filepath.Join(cloneDir, "post-revoke.txt"), []byte("after revoke\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "add", "post-revoke.txt")
 
-	// Next signing through gw as gpg.ssh.program fails with `gw request sign:commit`
+	// Next signing through gw as gpg.ssh.program fails with `gw add sign:commit`
 	// and unsigned-commit remedies (respecting commit.gpgSign=true without -c overrides).
 	if code, _, errOut := runSubprocess(t, cloneDir, env, nil, gwBin, "git",
 		"commit", "-m", "signed after revoke"); code == 0 {
@@ -815,7 +815,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatalf("unsigned gw git commit after revoke: code=%d err=%q", code, errOut)
 	}
 
-	// Next push fails with `gw request 'github:contents:write=octo/widgets@agent/<name>/*'` hint.
+	// Next push fails with `gw add 'github:contents:write=octo/widgets@agent/<name>/*'` hint.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/"+ownBranch); code == 0 {
 		t.Fatal("gw git push after revoke unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*'") {

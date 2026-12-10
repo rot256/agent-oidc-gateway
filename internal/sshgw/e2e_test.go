@@ -594,7 +594,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 	t.Run("ungranted_box_or_account_refused", func(t *testing.T) {
 		// Configured box and account without a grant authenticate, then fail at
-		// exec admission with the exact gw request hint on stderr.
+		// exec admission with the exact gw add hint on stderr.
 		for _, tc := range []struct {
 			user     string
 			wantHint string

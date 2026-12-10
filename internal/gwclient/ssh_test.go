@@ -1752,7 +1752,7 @@ func makeProxyCertAndCA(t *testing.T, now time.Time) (tls.Certificate, string) {
 
 // TestGatewaySSHInProcessE2E exercises the real merged credservice.Manager and
 // sshgw.Server in-process: enrolling a workspace, authenticating without grants
-// (receiving the "gw request ssh:box:ops:exec" hint on stderr), requesting an
+// (receiving the "gw add ssh:box:ops:exec" hint on stderr), requesting an
 // auto-approved box grant, executing commands with stdout/stderr/exit-status/
 // binary stdin, and releasing the grant.
 func TestGatewaySSHInProcessE2E(t *testing.T) {
@@ -2068,7 +2068,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		return code, outBuf.String(), errBuf.String(), err
 	}
 
-	// 1. Without grant: authenticates cleanly, returns exit 1 + gw request hint on stderr.
+	// 1. Without grant: authenticates cleanly, returns exit 1 + gw add hint on stderr.
 	code, out, errOut, err := execBox("echo ok", nil)
 	if err != nil {
 		t.Fatalf("no-grant exec returned transport error: %v", err)
@@ -2142,7 +2142,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		t.Fatalf("granted yes-eow: code=%d got5=%q errOut=%q err=%v", code, got5, eowErr.String(), err)
 	}
 
-	// 4. Release grant: next exec is denied again with the gw request hint.
+	// 4. Release grant: next exec is denied again with the gw add hint.
 	if _, err := sess.Release(t.Context(), gwclient.ReleaseInput{All: true}); err != nil {
 		t.Fatalf("Release: %v", err)
 	}

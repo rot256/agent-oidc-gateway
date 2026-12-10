@@ -382,7 +382,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", sshCfgPath),
 	}
 
-	// 1. Clone without github:contents:read grant must be refused with exact gw request hint.
+	// 1. Clone without github:contents:read grant must be refused with exact gw add hint.
 	t.Run("clone_without_read_grant_refused", func(t *testing.T) {
 		cloneDir := filepath.Join(t.TempDir(), "no-read")
 		out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)

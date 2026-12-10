@@ -452,7 +452,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	//   gateway is locked or unreachable.
 	// - When git asks to sign (commit.gpgSign=true or -S) without sign:commit,
 	//   signing fails with a descriptive message naming commit signing,
-	//   `gw request sign:commit`, and `--no-gpg-sign` / `commit.gpgSign=false`.
+	//   `gw add sign:commit`, and `--no-gpg-sign` / `commit.gpgSign=false`.
 	// - Not enrolled and GW_DIR unset remains plain git (personal signer untouched).
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -527,7 +527,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("%s without sign:commit unexpectedly succeeded", tc.name)
 		}
-		for _, want := range []string{"commit signing", "gw request sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
+		for _, want := range []string{"commit signing", "gw add sign:commit", "git commit --no-gpg-sign", "commit.gpgSign=false"} {
 			if !strings.Contains(string(errOut), want) {
 				t.Fatalf("%s without sign:commit missing %q in stderr:\n%s", tc.name, want, errOut)
 			}
@@ -1423,7 +1423,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	// naming the new identity to configure; passing -c user.name/email succeeds.
 	sg.setCommitIdentity(t, "Rotated Identity", "rotated@example.com")
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
-		t.Fatalf("gw request sign:commit after identity change failed: %s", errOut)
+		t.Fatalf("gw add sign:commit after identity change failed: %s", errOut)
 	}
 	if code, _, errOut := runSubprocess(t, repo, signEnabledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "mismatched after identity change"); code == 0 {
 		t.Fatal("commit with mismatched identity after gateway identity change unexpectedly succeeded")
@@ -1594,7 +1594,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
-		t.Fatalf("gw request sign:commit failed: %s", errOut)
+		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 
 	repo := filepath.Join(wsDir, "repo")
@@ -1973,7 +1973,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "request", "sign:commit"); code != 0 {
-		t.Fatalf("gw request sign:commit failed: %s", errOut)
+		t.Fatalf("gw add sign:commit failed: %s", errOut)
 	}
 
 	gwAllowed := filepath.Join(root, "gw_allowed")

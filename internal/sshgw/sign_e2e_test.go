@@ -206,7 +206,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	}
 
 	// 1. Identity without sign:commit grant authenticates to sign@, then fails at
-	//    exec admission with the exact gw request hint on stderr.
+	//    exec admission with the exact gw add hint on stderr.
 	t.Run("without_sign_grant_refused", func(t *testing.T) {
 		identity := newEnrolledIdentity(t, svc)
 		outNoSign, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{

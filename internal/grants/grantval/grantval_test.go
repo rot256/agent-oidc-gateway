@@ -17,61 +17,61 @@ func TestPairRequestHintShellQuoting(t *testing.T) {
 		{
 			name:     "bare permission without target",
 			pair:     Pair{Permission: "sign:commit", Target: Target{Kind: TargetNone}},
-			wantHint: "run: gw request 'sign:commit'",
+			wantHint: "run: gw add 'sign:commit'",
 			wantArg:  "sign:commit",
 		},
 		{
 			name:     "simple repo target quoted",
 			pair:     Pair{Permission: "github:contents:read", Target: Target{Kind: TargetRepo, Owner: "acme", Repo: "widgets"}},
-			wantHint: "run: gw request 'github:contents:read=acme/widgets'",
+			wantHint: "run: gw add 'github:contents:read=acme/widgets'",
 			wantArg:  "github:contents:read=acme/widgets",
 		},
 		{
 			name:     "simple branch quoted",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "main"}},
-			wantHint: "run: gw request 'github:contents:write=acme/widgets@main'",
+			wantHint: "run: gw add 'github:contents:write=acme/widgets@main'",
 			wantArg:  "github:contents:write=acme/widgets@main",
 		},
 		{
 			name:     "wildcard branch pattern quoted",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "agent/bot/*"}},
-			wantHint: "run: gw request 'github:contents:write=acme/widgets@agent/bot/*'",
+			wantHint: "run: gw add 'github:contents:write=acme/widgets@agent/bot/*'",
 			wantArg:  "github:contents:write=acme/widgets@agent/bot/*",
 		},
 		{
 			name:     "branch delete space quoted",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "release", AllowDelete: true}},
-			wantHint: "run: gw request 'github:contents:write=acme/widgets@release delete'",
+			wantHint: "run: gw add 'github:contents:write=acme/widgets@release delete'",
 			wantArg:  "github:contents:write=acme/widgets@release delete",
 		},
 		{
 			name:     "tag with single quote escaped",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "team's-fix"}},
-			wantHint: `run: gw request 'github:contents:write=acme/widgets@tag:team'\''s-fix'`,
+			wantHint: `run: gw add 'github:contents:write=acme/widgets@tag:team'\''s-fix'`,
 			wantArg:  "github:contents:write=acme/widgets@tag:team's-fix",
 		},
 		{
 			name:     "tag with single quote and options escaped",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoTag, Owner: "acme", Repo: "widgets", Tag: "team's-fix", AllowDelete: true, AllowUpdate: true}},
-			wantHint: `run: gw request 'github:contents:write=acme/widgets@tag:team'\''s-fix delete update'`,
+			wantHint: `run: gw add 'github:contents:write=acme/widgets@tag:team'\''s-fix delete update'`,
 			wantArg:  "github:contents:write=acme/widgets@tag:team's-fix delete update",
 		},
 		{
 			name:     "branch with dollar command substitution",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "fix$(id);$HOME"}},
-			wantHint: "run: gw request 'github:contents:write=acme/widgets@fix$(id);$HOME'",
+			wantHint: "run: gw add 'github:contents:write=acme/widgets@fix$(id);$HOME'",
 			wantArg:  "github:contents:write=acme/widgets@fix$(id);$HOME",
 		},
 		{
 			name:     "branch with backticks and hash",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "fix`whoami`#42"}},
-			wantHint: "run: gw request 'github:contents:write=acme/widgets@fix`whoami`#42'",
+			wantHint: "run: gw add 'github:contents:write=acme/widgets@fix`whoami`#42'",
 			wantArg:  "github:contents:write=acme/widgets@fix`whoami`#42",
 		},
 		{
 			name:     "branch with double quotes and pipes",
 			pair:     Pair{Permission: "github:contents:write", Target: Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: `feat/"a"|b&c`}},
-			wantHint: `run: gw request 'github:contents:write=acme/widgets@feat/"a"|b&c'`,
+			wantHint: `run: gw add 'github:contents:write=acme/widgets@feat/"a"|b&c'`,
 			wantArg:  `github:contents:write=acme/widgets@feat/"a"|b&c`,
 		},
 	}
@@ -86,7 +86,7 @@ func TestPairRequestHintShellQuoting(t *testing.T) {
 			if shErr != nil {
 				return
 			}
-			argExpr := strings.TrimPrefix(got, "run: gw request ")
+			argExpr := strings.TrimPrefix(got, "run: gw add ")
 			out, err := exec.Command(shPath, "-c", "printf '%s' "+argExpr).CombinedOutput()
 			if err != nil {
 				t.Fatalf("sh evaluation of %q failed: %v (%q)", got, err, string(out))
@@ -115,7 +115,7 @@ func TestPairRequestHintControlAndFormatFallback(t *testing.T) {
 				Target:     Target{Kind: TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: tc.branch},
 			}
 			got := p.RequestHint()
-			want := `target contains invisible characters (no shell command): github:contents:write=acme/widgets@` + tc.escape + `; use gw request --json - with {"pairs":[{"permission":"github:contents:write","target":"acme/widgets@` + tc.escape + `"}]}`
+			want := `target contains invisible characters (no shell command): github:contents:write=acme/widgets@` + tc.escape + `; use gw add --json - with {"pairs":[{"permission":"github:contents:write","target":"acme/widgets@` + tc.escape + `"}]}`
 			if got != want {
 				t.Fatalf("RequestHint(%s) =\n got: %q\nwant: %q", tc.name, got, want)
 			}
@@ -182,7 +182,7 @@ func TestPairRequestHintInvalidUTF8(t *testing.T) {
 			if strings.ContainsRune(got, '\u200d') {
 				t.Fatalf("RequestHint(%s) emitted raw ZWJ: %q", tc.name, got)
 			}
-			if strings.Contains(got, "run: gw request") || strings.Contains(got, "gw request --json") || strings.Contains(got, "{") {
+			if strings.Contains(got, "run: gw add") || strings.Contains(got, "gw add --json") || strings.Contains(got, "{") {
 				t.Fatalf("RequestHint(%s) unexpectedly emitted command or JSON: %q", tc.name, got)
 			}
 			if got != tc.want {
