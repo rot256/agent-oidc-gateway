@@ -296,11 +296,7 @@ func evaluateDNSRead(
 		}
 		matched.Params[resolvedZoneParam] = zoneName
 		if !caps.allowsDNSZoneRead(zoneName) {
-			return &policyError{
-				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
-				message: "DNS zone is outside grant scope",
-			}
+			return dnsZoneDenied(pathZoneName(matched), "DNS zone is outside grant scope")
 		}
 		return nil
 	case "/zones/{id_or_name}/actions", "/zones/{id_or_name}/actions/{action_id}",
@@ -311,11 +307,7 @@ func evaluateDNSRead(
 		}
 		matched.Params[resolvedZoneParam] = zoneName
 		if !caps.allowsDNSZoneWide(zoneName) {
-			return &policyError{
-				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
-				message: "operation requires zone-wide hcloud:dns grant",
-			}
+			return dnsZoneDenied(pathZoneName(matched), "operation requires zone-wide hcloud:dns grant")
 		}
 		return nil
 	case "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}":
@@ -422,11 +414,7 @@ func evaluateDNSWrite(
 			}
 		}
 		if !caps.allowsDNSZoneWide(zoneName) {
-			return nil, &policyError{
-				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
-				message: "DNS zone is outside grant scope",
-			}
+			return nil, dnsZoneDenied(zoneName, "DNS zone is outside grant scope")
 		}
 		if rt.Class == ClassDangerous && !dangerAll {
 			if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
@@ -457,11 +445,7 @@ func evaluateDNSWrite(
 			return nil, pErr
 		}
 		if !caps.allowsDNSZoneWide(zoneName) {
-			return nil, &policyError{
-				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
-				message: "zone-level DNS operation requires zone-wide hcloud:dns grant",
-			}
+			return nil, dnsZoneDenied(pathZoneName(matched), "zone-level DNS operation requires zone-wide hcloud:dns grant")
 		}
 		if rt.Class == ClassDangerous && !dangerAll {
 			if pErr := verifyZoneObjectLabels(zoneObj, dangerLabels); pErr != nil {
@@ -703,6 +687,19 @@ func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) 
 // resolveCanonicalZone resolves a path {id_or_name} (numeric zone ID or zone
 // name) to its canonical lowercase DNS zone name and decoded zone object.
 // Non-numeric zone names outside the grant are denied before any upstream call.
+// dnsZoneDenied denies a DNS operation on a zone outside the grant scope.
+// zone is the canonical zone the agent named in the path or body: the
+// denial then needs zone-wide hcloud:dns on it. An empty zone (named by ID,
+// or invalid) leaves the denial without a pair, so a zone name the agent did
+// not give is never sent back to it.
+func dnsZoneDenied(zone, message string) *policyError {
+	e := &policyError{status: http.StatusForbidden, reason: "dns_zone_denied", message: message}
+	if zone != "" {
+		e.grant, e.dnsZone = grantDNS, zone
+	}
+	return e
+}
+
 // pathZoneName returns the canonical zone the route path names, or "" when
 // it names none or names the zone by ID.
 func pathZoneName(matched *MatchedRoute) string {
@@ -733,12 +730,11 @@ func resolveCanonicalZone(
 
 	if !isPositiveInt64(idOrName) {
 		canonPathZone, err := hetznerpolicy.CanonicalDNSZoneName(idOrName)
-		if err != nil || !caps.allowsDNSZoneRead(canonPathZone) {
-			return "", nil, &policyError{
-				status:  http.StatusForbidden,
-				reason:  "dns_zone_denied",
-				message: "DNS zone is outside grant scope",
-			}
+		if err != nil {
+			return "", nil, dnsZoneDenied("", "DNS zone is outside grant scope")
+		}
+		if !caps.allowsDNSZoneRead(canonPathZone) {
+			return "", nil, dnsZoneDenied(canonPathZone, "DNS zone is outside grant scope")
 		}
 	}
 
