@@ -378,9 +378,10 @@ func TestEarly4xxFullErrorBodyMatrix(t *testing.T) {
 }
 
 // TestClientDisconnectMidUploadCancelsUpstream verifies that disconnecting the
-// client mid-upload always cancels the upstream request on both HTTP/1.1 and
-// HTTP/2 fronts, including HTTP/1.1 Expect: 100-continue uploads where upstream
-// has already flushed early 200 response headers.
+// client while the proxy is still reading the upload cancels the upstream
+// request on both HTTP/1.1 and HTTP/2 fronts. An early final response stops
+// an HTTP/1.1 Expect upload, so disconnects in that case are tested before
+// the origin sends headers.
 func TestClientDisconnectMidUploadCancelsUpstream(t *testing.T) {
 	t.Parallel()
 	const firstBytes = 16
@@ -395,8 +396,8 @@ func TestClientDisconnectMidUploadCancelsUpstream(t *testing.T) {
 	}{
 		{name: "h1_front/h1_up/mid_upload", h2Front: false, h2Up: false},
 		{name: "h1_front/h2_up/mid_upload", h2Front: false, h2Up: true},
-		{name: "h1_front/h2_up/expect_fixed_early_200", h2Front: false, h2Up: true, expect: true, earlyHeaders: true},
-		{name: "h1_front/h2_up/expect_chunked_early_200", h2Front: false, h2Up: true, expect: true, chunked: true, earlyHeaders: true},
+		{name: "h1_front/h2_up/expect_fixed_before_headers", h2Front: false, h2Up: true, expect: true},
+		{name: "h1_front/h2_up/expect_chunked_before_headers", h2Front: false, h2Up: true, expect: true, chunked: true},
 		{name: "h2_front/h1_up/mid_upload", h2Front: true, h2Up: false},
 		{name: "h2_front/h2_up/mid_upload", h2Front: true, h2Up: true},
 		{name: "h2_front/h2_up/early_200", h2Front: true, h2Up: true, earlyHeaders: true},
@@ -524,11 +525,6 @@ func TestClientDisconnectMidUploadCancelsUpstream(t *testing.T) {
 			case <-ready:
 			case <-time.After(5 * time.Second):
 				t.Fatal("upstream never received initial upload bytes")
-			}
-			if tc.earlyHeaders {
-				// Give the proxy a moment to receive the early upstream headers
-				// before the client disconnects mid-upload.
-				time.Sleep(50 * time.Millisecond)
 			}
 			_ = c.Close()
 
