@@ -190,14 +190,14 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if !explicitAWS {
 			return nil
 		}
-		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, s.now())
+		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, s.now())
 		return err
 	}
 	if err := checkAWSGrant(); err != nil {
 		return nil, err
 	}
 	if wantHCloudBearer {
-		project, err = matchHCloudProject(project, caps.LiveGrants, s.now())
+		project, err = matchHCloudProject(project, caps.LiveGrants, caps.HetznerProjects, s.now())
 		if !explicitHCloud && errors.Is(err, ErrHCloudGrant) {
 			wantHCloudBearer = false
 			err = nil
@@ -254,7 +254,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env[ref.envIndex] = ref.name + "=" + b.Token.Reveal()
 	}
 	if wantHCloudBearer {
-		if err := hcloud.prepareBearer(ctx, s, project); err != nil {
+		if err := hcloud.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
 			return nil, err
 		}
 		for i, entry := range env {

@@ -218,6 +218,9 @@ type AWSTemplateCapability struct {
 	SourceIPs         []string `json:"source_ips,omitempty"`
 	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
+	// Refused is set when gateway policy refuses this agent a request for
+	// the template without a resource restriction.
+	Refused bool `json:"refused,omitempty"`
 }
 
 // SecretCapability describes how a configured secret can be used.
@@ -235,6 +238,9 @@ type HetznerProjectCapability struct {
 	Description    string   `json:"description,omitempty"`
 	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
 	ScopeLabelKeys []string `json:"scope_label_keys,omitempty"`
+	// Refused is set when gateway policy refuses this agent a request for
+	// both read permissions on the project.
+	Refused bool `json:"refused,omitempty"`
 }
 
 // CommitIdentityCapability describes the author/committer identity used for gateway commit signing.
@@ -858,6 +864,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 				SourceIPs:         sanitizeStringSlice(t.SourceIPs),
 				SourceIPFromAgent: t.SourceIPFromAgent,
 				AllowedRegions:    sanitizeStringSlice(t.AllowedRegions),
+				Refused:           t.Refused,
 			}
 		}
 		caps.AWSTemplates = tmpls
@@ -883,6 +890,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 				Description:    SanitizeDisplayText(hp.Description),
 				AgentLabelKeys: sanitizeStringSlice(hp.AgentLabelKeys),
 				ScopeLabelKeys: sanitizeStringSlice(hp.ScopeLabelKeys),
+				Refused:        hp.Refused,
 			}
 		}
 		caps.HetznerProjects = hps

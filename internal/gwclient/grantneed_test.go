@@ -56,7 +56,7 @@ func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
 // gw names the AWS selection it could not match as the pair to add, with the
 // selected source IP; before, it printed a TARGET placeholder.
 func TestAWSSelectionMissingGrantHint(t *testing.T) {
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, time.Now())
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, nil, time.Now())
 	if !errors.Is(err, ErrAWSGrant) {
 		t.Fatalf("err = %v, want ErrAWSGrant", err)
 	}
@@ -64,7 +64,7 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
-	_, err = matchAWSSelection(AWSSelection{}, nil, time.Now())
+	_, err = matchAWSSelection(AWSSelection{}, nil, nil, time.Now())
 	if !errors.Is(err, ErrAWSGrant) || !strings.Contains(FormatClientError(err), "aws:assume=<template>") {
 		t.Fatalf("no target: %v", err)
 	}
@@ -97,5 +97,16 @@ func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 	long := parse(`{"error":{"code":"permission_denied","message":"` + strings.Repeat("é", 400) + `"}}`)
 	if got := FormatClientError(long); len(got) > 600 || !strings.HasSuffix(got, "é") {
 		t.Fatalf("long message not bounded on a rune boundary: %d bytes", len(got))
+	}
+}
+
+// An AWS template policy refuses the agent gets ask the human, not a gw
+// add command.
+func TestAWSSelectionRefusedTemplate(t *testing.T) {
+	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true}}
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, time.Now())
+	want := "no matching AWS grant; gateway policy does not allow aws:assume=deploy: ask the human"
+	if got := FormatClientError(err); got != want {
+		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
 }

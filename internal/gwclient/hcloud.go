@@ -47,15 +47,37 @@ func validateHCloudProject(project string) error {
 	return nil
 }
 
-func hcloudGrantMissing(project string) error {
+// hcloudGrantMissing says what to do without a Hetzner grant on project
+// (empty when none was selected), given the configured projects from the
+// capabilities listing: the gw add commands for a project policy allows,
+// to ask the human for one it refuses, and the projects to choose from
+// when none was selected.
+func hcloudGrantMissing(project string, projects []HetznerProjectCapability) error {
 	if project == "" {
-		project = "PROJECT"
+		var allowed []string
+		for _, p := range projects {
+			if !p.Refused {
+				allowed = append(allowed, p.Name)
+			}
+		}
+		switch {
+		case len(projects) == 0:
+			return safeSentinel(ErrHCloudGrant, "; the gateway has no Hetzner projects configured")
+		case len(allowed) == 0:
+			return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant: ask the human")
+		case len(allowed) > 1:
+			return safeSentinel(ErrHCloudGrant, "; add hcloud:read or hetzner:storage:read on one of the projects "+
+				EscapeDisplayName(strings.Join(allowed, ", ")))
+		}
+		project = allowed[0]
+	} else if slices.ContainsFunc(projects, func(p HetznerProjectCapability) bool { return p.Refused && p.Name == project }) {
+		return safeSentinel(ErrHCloudGrant, "; gateway policy does not allow a Hetzner grant on "+EscapeDisplayName(project)+": ask the human")
 	}
 	return safeSentinel(ErrHCloudGrant, "; "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHCloudRead, Target: project}})+
 		" or "+grantval.FormatRequestHint([]grantval.HintPair{{Permission: hetznerpolicy.PermHetznerStorageRead, Target: project}}))
 }
 
-func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, error) {
+func matchHCloudProject(project string, grants []RequestPairResult, projects []HetznerProjectCapability, now time.Time) (string, error) {
 	matches := make(map[string]struct{})
 	for _, grant := range grants {
 		if !hetznerpolicy.IsPermission(grant.Permission) || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
@@ -74,7 +96,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, now time.Tim
 				project = name
 			}
 		case 0:
-			return "", hcloudGrantMissing("")
+			return "", hcloudGrantMissing("", projects)
 		default:
 			projects := make([]string, 0, len(matches))
 			for name := range matches {
@@ -85,7 +107,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, now time.Tim
 		}
 	}
 	if _, ok := matches[project]; !ok {
-		return "", hcloudGrantMissing(project)
+		return "", hcloudGrantMissing(project, projects)
 	}
 	return project, nil
 }
@@ -131,7 +153,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	project, err = matchHCloudProject(project, caps.LiveGrants, s.now())
+	project, err = matchHCloudProject(project, caps.LiveGrants, caps.HetznerProjects, s.now())
 	if err != nil {
 		return HCloudWiring{}, err
 	}
@@ -144,7 +166,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 		return HCloudWiring{}, err
 	}
 	wiring := newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
-	if err := wiring.prepareBearer(ctx, s, project); err != nil {
+	if err := wiring.prepareBearer(ctx, s, project, caps.HetznerProjects); err != nil {
 		return HCloudWiring{}, err
 	}
 	return wiring, nil
@@ -158,10 +180,10 @@ func newHCloudWiring(origin, project, caFile string) HCloudWiring {
 	}
 }
 
-func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, project string) error {
+func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, project string, projects []HetznerProjectCapability) error {
 	result, err := s.acquireFixedBearer(ctx, fixedBearerRequest{
 		audience: "hetzner/" + project, prefix: bearer.HetznerPrefix,
-		missingGrant: func([]GrantNeed) error { return hcloudGrantMissing(project) },
+		missingGrant: func([]GrantNeed) error { return hcloudGrantMissing(project, projects) },
 	})
 	if err != nil {
 		return err

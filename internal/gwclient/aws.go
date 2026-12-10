@@ -77,10 +77,15 @@ func (s *GatewaySession) selectAWSReadOnly(ctx context.Context, requested AWSSel
 	if err != nil {
 		return AWSSelection{}, err
 	}
-	return matchAWSSelection(requested, caps.LiveGrants, s.now())
+	return matchAWSSelection(requested, caps.LiveGrants, caps.AWSTemplates, s.now())
 }
 
-func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now time.Time) (AWSSelection, error) {
+// matchAWSSelection picks the live AWS grant requested selects. Without
+// one, the missing pair is marked refused when policy refuses the agent
+// the template (templates is the capabilities listing), so gw says to ask
+// the human instead of printing a gw add command. A target with a resource
+// restriction is never marked: a rule may allow that resource alone.
+func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templates []AWSTemplateCapability, now time.Time) (AWSSelection, error) {
 	var matches []AWSSelection
 	for _, grant := range grants {
 		if grant.Permission != aws.Permission || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
@@ -105,6 +110,9 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now t
 		}
 		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{{
 			Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP,
+			Refused: slices.ContainsFunc(templates, func(t AWSTemplateCapability) bool {
+				return t.Refused && t.Name == requested.Target
+			}),
 		}})
 	case 1:
 	default:
