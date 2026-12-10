@@ -14,7 +14,9 @@ import (
 // base and, when a Cloudflare grant is selectable, the grant's gateway bearer
 // as its API token. Without one, commands that call the API get the
 // gateway's answer saying how to get a grant; the others run unchanged.
-// Without a gateway route cf runs too, after a note on stderr.
+// Without a gateway route, or when the gateway cannot be reached or used
+// (down, locked, bearer limit), cf runs too, after a note on stderr. Local
+// usage errors such as a malformed GW_CLOUDFLARE_GRANT stop gw cf.
 func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "gw cf: %s\n", err)
@@ -25,8 +27,10 @@ func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, std
 		return code
 	}
 	wiring, err := gwclient.PrepareCloudflare(ctx, opts)
+	var gatewayErr *gwclient.CloudflareGatewayError
 	switch {
-	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareUnavailable):
+	case errors.Is(err, gwclient.ErrCloudflareOffline), errors.Is(err, gwclient.ErrCloudflareUnavailable),
+		errors.As(err, &gatewayErr):
 		// cf still runs; only its API calls need the gateway.
 		fmt.Fprintf(stderr, "gw cf: %s; cf commands that call the Cloudflare API will fail\n", gwclient.FormatClientError(err))
 		wiring = gwclient.CloudflareNoRoute()

@@ -2,6 +2,7 @@ package gwclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -117,5 +118,21 @@ func TestNodeExtraCABundle(t *testing.T) {
 	env[EnvServiceCAFile] = "system"
 	if got, err := nodeExtraCABundle(getenv); got != nil || err != nil {
 		t.Fatalf("system: %q, %v", got, err)
+	}
+}
+
+// TestCloudflareGatewayFailure checks that a failure to use the gateway is a
+// CloudflareGatewayError, so gw cf still runs cf, unless the caller's context
+// ended, which stops gw cf.
+func TestCloudflareGatewayFailure(t *testing.T) {
+	cause := ErrGatewayLocked
+	var gatewayErr *CloudflareGatewayError
+	if err := cloudflareGatewayFailure(t.Context(), cause); !errors.As(err, &gatewayErr) || !errors.Is(err, ErrGatewayLocked) {
+		t.Fatalf("live context: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := cloudflareGatewayFailure(ctx, cause); errors.As(err, &gatewayErr) || err != cause {
+		t.Fatalf("ended context: %v", err)
 	}
 }

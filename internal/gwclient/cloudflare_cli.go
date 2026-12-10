@@ -38,6 +38,27 @@ var (
 	ErrCloudflareUnavailable = errors.New("this gateway offers no Cloudflare access; ask the human to configure it")
 )
 
+// CloudflareGatewayError reports that gw cf could not reach or use the
+// gateway: the session could not be opened, or the capabilities or bearer
+// request failed (gateway down, locked, bearer limit, network errors). cf
+// still runs, like without a gateway route; only its API calls fail.
+type CloudflareGatewayError struct {
+	Err error
+}
+
+func (e *CloudflareGatewayError) Error() string { return e.Err.Error() }
+
+func (e *CloudflareGatewayError) Unwrap() error { return e.Err }
+
+// cloudflareGatewayFailure marks err as a CloudflareGatewayError unless the
+// caller's context ended, which stops gw cf instead.
+func cloudflareGatewayFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &CloudflareGatewayError{Err: err}
+}
+
 type cloudflareGrant struct {
 	scope  string
 	target string
@@ -114,9 +135,10 @@ type CloudflareWiring struct {
 	caFile  string
 }
 
-// CloudflareNoRoute is the cf environment without a gateway route (not
-// enrolled, no GW_CA_FILE, or a gateway without Cloudflare access): cf runs,
-// and its API calls fail without reaching Cloudflare.
+// CloudflareNoRoute is the cf environment without a usable gateway route
+// (not enrolled, no GW_CA_FILE, a gateway without Cloudflare access, or a
+// CloudflareGatewayError): cf runs, and its API calls fail without reaching
+// Cloudflare.
 func CloudflareNoRoute() CloudflareWiring {
 	return CloudflareWiring{baseURL: cloudflareNoRouteURL, token: secret.New(CloudflareNoGrantToken)}
 }
@@ -125,7 +147,10 @@ func CloudflareNoRoute() CloudflareWiring {
 // gateway's forwarding URL as the API base and, when a Cloudflare grant is
 // selectable, its forwarding bearer as the API token. Without one the token
 // is CloudflareNoGrantToken. Without a gateway route for cf it fails with
-// ErrCloudflareOffline or ErrCloudflareUnavailable.
+// ErrCloudflareOffline or ErrCloudflareUnavailable, and when the gateway
+// cannot be reached or used with a *CloudflareGatewayError. A malformed
+// GW_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or GW_CA_FILE and failures to
+// write the CA file are local errors and are returned as they are.
 func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
@@ -149,19 +174,19 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 			return CloudflareWiring{}, ErrCloudflareOffline
 		}
-		return CloudflareWiring{}, err
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	defer func() { _ = s.Close() }()
 	caps, err := s.GetCapabilities(ctx)
 	if err != nil {
-		return CloudflareWiring{}, err
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	if caps.Cloudflare == nil {
 		return CloudflareWiring{}, ErrCloudflareUnavailable
 	}
 	baseURL, err := cloudflareBaseURL(s.Endpoint.Origin.Canonical, caps.Cloudflare)
 	if err != nil {
-		return CloudflareWiring{}, err
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	caBundle, err := nodeExtraCABundle(getenv)
 	if err != nil {
@@ -173,12 +198,15 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 	}
 	w := CloudflareWiring{baseURL: baseURL, token: secret.New(CloudflareNoGrantToken), caFile: caFile}
 	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, s.now())
-	if err != nil || !ok {
-		return w, err
+	if err != nil {
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
+	}
+	if !ok {
+		return w, nil
 	}
 	sel, err := parseForwardSelector("cloudflare", grant.String())
 	if err != nil {
-		return CloudflareWiring{}, errors.New("invalid Cloudflare grant in gateway response")
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, errors.New("invalid Cloudflare grant in gateway response"))
 	}
 	b, err := s.acquireFixedBearer(ctx, sel.bearerRequest())
 	switch {
@@ -186,7 +214,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		// The grant ended after the capabilities were read.
 		return w, nil
 	case err != nil:
-		return CloudflareWiring{}, err
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
 	w.token = b.Token
 	return w, nil
