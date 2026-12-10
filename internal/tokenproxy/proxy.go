@@ -35,160 +35,6 @@ const (
 // connection or stream deadlines (matching net/http's own idiom).
 var aLongTimeAgo = time.Unix(1, 0)
 
-// uploadPipe streams an inbound HTTP request body into an io.Pipe for the
-// outbound transport. The handler owns the copy goroutine and the inbound
-// connection's read deadline; the transport closing the pipe reader stops the
-// copy without touching inbound deadlines or r.Context().
-type uploadPipe struct {
-	src       io.ReadCloser
-	pr        *io.PipeReader
-	pw        *io.PipeWriter
-	setReadDL func(time.Time) error
-
-	done        atomic.Bool // true once src has reached io.EOF
-	pipeClosed  atomic.Bool // true once pr has been closed
-	stoppedCh   chan struct{}
-	stoppedOnce sync.Once
-
-	startOnce    sync.Once
-	stopReadOnce sync.Once
-	mu           sync.Mutex
-	copyDone     chan struct{}
-
-	srcMu     sync.Mutex // guards reads from src, not writes into pw
-	abandoned atomic.Bool
-}
-
-func newUploadPipe(src io.ReadCloser, setReadDL func(time.Time) error) *uploadPipe {
-	pr, pw := io.Pipe()
-	return &uploadPipe{
-		src:       src,
-		pr:        pr,
-		pw:        pw,
-		setReadDL: setReadDL,
-		stoppedCh: make(chan struct{}),
-	}
-}
-
-func (u *uploadPipe) signalStopped() {
-	u.stoppedOnce.Do(func() {
-		close(u.stoppedCh)
-	})
-}
-
-func (u *uploadPipe) Read(p []byte) (int, error) {
-	u.startOnce.Do(u.startCopy)
-	n, err := u.pr.Read(p)
-	if err != nil {
-		u.signalStopped()
-	}
-	return n, err
-}
-
-func (u *uploadPipe) Close() error {
-	u.pipeClosed.Store(true)
-	err := u.pr.Close()
-	u.signalStopped()
-	return err
-}
-
-func (u *uploadPipe) startCopy() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.pipeClosed.Load() {
-		return
-	}
-	ch := make(chan struct{})
-	u.copyDone = ch
-
-	go func() {
-		defer close(ch)
-		u.copyLoop()
-	}()
-}
-
-func (u *uploadPipe) copyLoop() {
-	buf := make([]byte, 32<<10)
-	for {
-		if u.pipeClosed.Load() {
-			_ = u.pw.CloseWithError(http.ErrBodyReadAfterClose)
-			return
-		}
-
-		u.srcMu.Lock()
-		if u.abandoned.Load() {
-			u.srcMu.Unlock()
-			return
-		}
-		n, err := u.src.Read(buf)
-		if err == io.EOF {
-			u.done.Store(true)
-		}
-		u.srcMu.Unlock()
-		if u.abandoned.Load() {
-			return
-		}
-		if n > 0 {
-			if _, werr := u.pw.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				_ = u.pw.Close()
-				return
-			}
-			_ = u.pw.CloseWithError(err)
-			return
-		}
-	}
-}
-
-// stopReading interrupts an unfinished inbound body read at most once.
-func (u *uploadPipe) stopReading() {
-	u.stopReadOnce.Do(func() {
-		if !u.done.Load() {
-			if u.setReadDL == nil || u.setReadDL(aLongTimeAgo) != nil {
-				_ = u.src.Close()
-			}
-		}
-	})
-}
-
-// abandon stops reading the client body but leaves the transport-facing pipe
-// open. Returning a short request body to the HTTP/1 transport would close its
-// connection and truncate the response. finish closes the pipe after relaying
-// the response. Join only the source read, not a pending write to the pipe.
-func (u *uploadPipe) abandon() {
-	u.abandoned.Store(true)
-	u.stopReading()
-	u.srcMu.Lock()
-	u.srcMu.Unlock()
-}
-
-func (u *uploadPipe) stop() {
-	_ = u.Close()
-	u.stopReading()
-}
-
-// waitCopyDone joins the copy goroutine if it was started, without expiring the
-// inbound read deadline.
-func (u *uploadPipe) waitCopyDone() {
-	u.mu.Lock()
-	ch := u.copyDone
-	u.mu.Unlock()
-	if ch != nil {
-		<-ch
-	}
-}
-
-// finish stops any in-flight upload copy and waits for the copy goroutine to
-// exit.
-func (u *uploadPipe) finish() {
-	u.stop()
-	u.waitCopyDone()
-}
-
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
 type TokenAuthorizer interface {
 	IsLocked() bool
@@ -307,25 +153,43 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 
+	r = r.WithContext(bearer.RequestContext(r))
 	rc := http.NewResponseController(w)
+
 	var (
 		outBody  io.Reader = http.NoBody
 		upload   *uploadPipe
 		hijacked bool
 	)
 	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
+	expectFront := hasBody && r.ProtoMajor == 1 && expectsContinue(r.Header)
+	upstreamParent := r.Context()
+	if expectFront {
+		upstreamParent = context.WithoutCancel(upstreamParent)
+	}
+	upstreamCtx, cancelUpstream := context.WithCancel(upstreamParent)
+	defer cancelUpstream()
+	var stopClientWatch func() bool
+	if expectFront {
+		stopClientWatch = context.AfterFunc(r.Context(), cancelUpstream)
+		defer stopClientWatch()
+	}
 	if hasBody {
-		upload = newUploadPipe(r.Body, rc.SetReadDeadline)
+		upload = newUploadPipe(r.Body, rc.SetReadDeadline, cancelUpstream)
+		outBody = upload
 		defer func() {
 			if !hijacked {
 				upload.finish()
 			}
 		}()
-		outBody = upload
 	}
+
 	prepareEarlyError := func() {
 		if hasBody && r.ProtoMajor == 1 {
 			w.Header().Set("Connection", "close")
+			if expectFront {
+				upload.finish()
+			}
 		}
 	}
 
@@ -381,7 +245,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
 		prepareEarlyError()
 		h.logWarn("", "token_proxy_denied", "reason", "tls_peer_required", "method", logMethod, "status", http.StatusUnauthorized)
@@ -475,24 +338,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
 	}
 
-	// On HTTP/1.x we may need to hand off disconnect detection to the
-	// socket after interrupting an unfinished inbound body read.
-	parentCtx := r.Context()
-	halfDuplex := upload != nil && r.ProtoMajor == 1
-	if halfDuplex {
-		parentCtx = context.WithoutCancel(parentCtx)
-	}
-	upstreamCtx, cancelUpstream := context.WithCancel(parentCtx)
-	defer cancelUpstream()
-	var stopClientWatch func() bool
-	if halfDuplex {
-		stopClientWatch = context.AfterFunc(r.Context(), cancelUpstream)
-		defer stopClientWatch()
-		if r.Context().Err() != nil {
-			cancelUpstream()
-		}
-	}
-
 	var (
 		grantRevoked atomic.Bool
 		onRevokeMu   sync.Mutex
@@ -536,12 +381,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	startWatch(authRes, false)
 	defer func() { stopWatch() }()
 
-	if upload != nil {
-		setOnRevoke(func(string) {
-			upload.stop()
-		})
-	}
-
 	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
 	if isUpgrade {
 		if !authRes.Upgrade {
@@ -556,6 +395,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("upgrade_requires_http1", http.StatusHTTPVersionNotSupported, "upgrade requires HTTP/1.1")
 			return
 		}
+	}
+
+	if upload != nil {
+		if r.ProtoMajor == 1 && !isUpgrade {
+			if err := rc.EnableFullDuplex(); err != nil {
+				deny("full_duplex_unavailable", http.StatusInternalServerError, "streaming unavailable")
+				return
+			}
+		}
+		setOnRevoke(func(string) { upload.stop() })
 	}
 
 	// Re-verify authorization immediately before dialing upstream so a grant
@@ -690,6 +539,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
+		cancelUpstream()
 		if errors.Is(err, errPrivateAddress) {
 			deny("private_address", http.StatusForbidden, "destination address is not public")
 			return
@@ -698,12 +548,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny("grant_ended", http.StatusForbidden, "access denied")
 			return
 		}
+		if r.Context().Err() != nil {
+			return
+		}
 		// Never log raw err.Error() since *url.Error includes outReq.URL, which
 		// may carry sensitive request query values.
 		deny("upstream_error", http.StatusBadGateway, "upstream request failed")
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		cancelUpstream()
+		_ = resp.Body.Close()
+	}()
 
 	if authRes.OnUpstreamStatus != nil {
 		authRes.OnUpstreamStatus(resp.StatusCode)
@@ -721,48 +577,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		hijacked = h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, grantRevoked.Load, setOnRevoke)
 		return
-	}
-
-	if halfDuplex {
-		// A closing HTTP/1.x origin has signaled that this is its last
-		// response. Don't wait for the transport to close the request body:
-		// its writer can still be blocked reading from the upload pipe.
-		// Otherwise wait for the upload, since response EOF alone says
-		// nothing about whether the origin is still reading the request.
-		closingOrigin := resp.ProtoMajor == 1 && resp.Close
-		if !closingOrigin {
-			select {
-			case <-upload.stoppedCh:
-			case <-upstreamCtx.Done():
-			}
-		}
-		if grantRevoked.Load() || h.useEnded(authRes) {
-			deny("grant_ended", http.StatusForbidden, "access denied")
-			return
-		}
-		if r.Context().Err() != nil || upstreamCtx.Err() != nil {
-			return
-		}
-		if !upload.done.Load() {
-			w.Header().Set("Connection", "close")
-			// Stop watching the request context just before our own read
-			// interruption. A disconnect during the handoff will still make
-			// the next socket read fail.
-			if !stopClientWatch() || r.Context().Err() != nil {
-				return
-			}
-			if closingOrigin {
-				upload.abandon()
-			} else {
-				upload.finish()
-			}
-			if conn, ok := r.Context().Value(downstreamConnKey{}).(net.Conn); ok && !upload.done.Load() {
-				stopDownstreamWatch := watchDownstreamDisconnect(conn, authRes.ExpiresAt, cancelUpstream)
-				defer stopDownstreamWatch()
-			}
-		} else if !closingOrigin {
-			upload.waitCopyDone()
-		}
 	}
 
 	h.logInfo(authRes.Client, "token_proxy_request",
@@ -823,6 +637,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 
+	if r.ProtoMajor == 1 && upload != nil && !upload.done.Load() {
+		// Once the headers are flushed we cannot add Connection: close.
+		// Commit to closing if the body is still open, in case the response
+		// finishes first and we must stop reading the upload.
+		w.Header().Set("Connection", "close")
+		if expectFront {
+			// Go's HTTP/1 server cannot flush final Expect headers while a
+			// body read is pending. The deadline used to join that read also
+			// cancels the front context, which must not kill the response.
+			if !stopClientWatch() || r.Context().Err() != nil {
+				return
+			}
+			upload.pause()
+		}
+	}
+
 	w.WriteHeader(resp.StatusCode)
 	if !flush() {
 		return
@@ -845,7 +675,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if readErr == io.EOF {
-			break
+			if upload != nil {
+				upload.finish()
+			}
+			return
 		}
 		if readErr != nil {
 			if grantRevoked.Load() || h.useEnded(authRes) {
@@ -972,6 +805,17 @@ var strippedForwardHeaders = map[string]struct{}{
 	"X-Forwarded-For":   {},
 	"X-Forwarded-Host":  {},
 	"X-Forwarded-Proto": {},
+}
+
+func expectsContinue(h http.Header) bool {
+	for token := range strings.FieldsFuncSeq(h.Get("Expect"), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	}) {
+		if strings.EqualFold(token, "100-continue") {
+			return true
+		}
+	}
+	return false
 }
 
 func collectConnectionTokens(h http.Header) map[string]struct{} {

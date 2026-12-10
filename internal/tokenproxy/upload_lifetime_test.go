@@ -45,9 +45,9 @@ func newTLSHTTP1FrontFixture(t *testing.T, h2Upstream bool, upstream http.Handle
 // TestUploadContinuesAfterEarlySuccess verifies that when upstream reads part
 // of a POST, flushes 200 early, and continues reading while the client sends
 // the remaining body 150 ms later, the full upload reaches upstream and the
-// full response reaches the client — with and without Expect: 100-continue,
-// over plain HTTP/1.1, TLS HTTP/1.1, and HTTP/2 fronts against both HTTP/1.1
-// and HTTP/2 upstreams.
+// full response reaches the client over plain HTTP/1.1, TLS HTTP/1.1, and
+// HTTP/2 fronts against both origin protocols. Only HTTP/2 fronts can keep
+// reading an Expect: 100-continue upload after an early response.
 func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 	t.Parallel()
 	const part1 = "first-16-bytes!!"
@@ -64,6 +64,9 @@ func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 	for _, fm := range []frontMode{frontH1Plain, frontH1TLS, frontH2TLS} {
 		for _, h2Up := range []bool{false, true} {
 			for _, expect := range []bool{false, true} {
+				if expect && fm != frontH2TLS {
+					continue
+				}
 				for _, chunked := range []bool{false, true} {
 					if fm == frontH2TLS && chunked {
 						continue
@@ -173,9 +176,6 @@ func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 
 							var hdr strings.Builder
 							fmt.Fprintf(&hdr, "POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\n", f.hostPort, tok)
-							if expect {
-								hdr.WriteString("Expect: 100-continue\r\n")
-							}
 							if chunked {
 								hdr.WriteString("Transfer-Encoding: chunked\r\n\r\n")
 							} else {
@@ -186,16 +186,6 @@ func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 							}
 
 							br := bufio.NewReader(conn)
-							if expect {
-								cont, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
-								if err != nil {
-									t.Fatalf("read 100-continue: %v", err)
-								}
-								if cont.StatusCode != http.StatusContinue {
-									t.Fatalf("expected 100 Continue, got %d", cont.StatusCode)
-								}
-							}
-
 							writeChunk := func(s string) error {
 								if !chunked {
 									_, err := io.WriteString(conn, s)
@@ -254,9 +244,8 @@ func TestUploadContinuesAfterEarlySuccess(t *testing.T) {
 }
 
 // TestEarly4xxFullErrorBodyMatrix verifies that a stalled upload receives the
-// complete error body when the HTTP/1.1 origin signals close, the transport
-// stops the upload, or the front supports full duplex. It covers both HTTP/1.1
-// body framings and Expect: 100-continue.
+// complete error body on all protocol pairs. It covers both HTTP/1.1 body
+// framings and Expect: 100-continue.
 func TestEarly4xxFullErrorBodyMatrix(t *testing.T) {
 	t.Parallel()
 	wantBody := strings.Repeat("detailed early rejection error body\n", 120)
@@ -552,18 +541,12 @@ func TestClientDisconnectMidUploadCancelsUpstream(t *testing.T) {
 	}
 }
 
-// TestClientDisconnectAfterExpectEarly200CancelsUpstream verifies that client
-// disconnect cancellation propagation remains active after an HTTP/1.1
-// Expect: 100-continue upload where upstream flushed early 200 response headers
-// before the upload finished.
-func TestClientDisconnectAfterExpectEarly200CancelsUpstream(t *testing.T) {
+// TestClientDisconnectAfterCompleteExpectUpload verifies that a completed
+// Expect upload still propagates a downstream disconnect during the response.
+func TestClientDisconnectAfterCompleteExpectUpload(t *testing.T) {
 	t.Parallel()
-	const (
-		part1 = "first-16-bytes!!"
-		part2 = "second-16-bytes!"
-	)
+	const payload = "complete upload"
 	tok := concToken(36)
-	uploadDone := make(chan struct{}, 1)
 	canceled := make(chan struct{}, 1)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -571,35 +554,34 @@ func TestClientDisconnectAfterExpectEarly200CancelsUpstream(t *testing.T) {
 	f := newConcFixtureFront(t, true, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
 		_ = rc.EnableFullDuplex()
-		var head [len(part1)]byte
-		if _, err := io.ReadFull(r.Body, head[:]); err != nil {
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != payload {
+			t.Errorf("origin upload = (%q, %v), want %q", body, err, payload)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "early\n")
+		_, _ = io.WriteString(w, "ready\n")
 		_ = rc.Flush()
 
-		if _, err := io.ReadAll(r.Body); err != nil {
-			return
-		}
-		uploadDone <- struct{}{}
 		select {
 		case <-r.Context().Done():
 			canceled <- struct{}{}
 		case <-stop:
 		}
 	}))
-	f.grant(tok, "disconnect-after-early-200-secret")
+	f.grant(tok, "disconnect-after-complete-expect-secret")
 
 	c, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), 5*time.Second)
 	if err != nil {
 		t.Fatalf("dial front: %v", err)
 	}
 	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	_, err = fmt.Fprintf(c, "POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
-		f.hostPort, tok, len(part1)+len(part2))
+		f.hostPort, tok, len(payload))
 	if err != nil {
 		t.Fatalf("write headers: %v", err)
 	}
@@ -608,17 +590,8 @@ func TestClientDisconnectAfterExpectEarly200CancelsUpstream(t *testing.T) {
 	if err != nil || cont.StatusCode != http.StatusContinue {
 		t.Fatalf("100-continue = (%v, %v)", cont, err)
 	}
-	if _, err := io.WriteString(c, part1); err != nil {
-		t.Fatalf("write part1: %v", err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if _, err := io.WriteString(c, part2); err != nil {
-		t.Fatalf("write part2: %v", err)
-	}
-	select {
-	case <-uploadDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("upstream did not finish reading upload")
+	if _, err := io.WriteString(c, payload); err != nil {
+		t.Fatalf("write upload: %v", err)
 	}
 
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
@@ -626,8 +599,8 @@ func TestClientDisconnectAfterExpectEarly200CancelsUpstream(t *testing.T) {
 		t.Fatalf("read response: %v", err)
 	}
 	line, err := bufio.NewReader(resp.Body).ReadString('\n')
-	if err != nil || line != "early\n" {
-		t.Fatalf("read early line = (%q, %v)", line, err)
+	if err != nil || line != "ready\n" || resp.Close {
+		t.Fatalf("response line = (%q, %v), close=%t", line, err, resp.Close)
 	}
 	_ = c.Close()
 
@@ -734,6 +707,9 @@ func TestUploadLifetimeNoGoroutineLeak(t *testing.T) {
 			t.Fatalf("dial: %v", err)
 		}
 		defer c.Close()
+		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		var hdr strings.Builder
 		fmt.Fprintf(&hdr, "POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\n", f.hostPort, tok)
 		if expect {
@@ -817,7 +793,7 @@ func (r *repeatingReader) Close() error { return nil }
 
 func BenchmarkUploadPipeRead(b *testing.B) {
 	src := &repeatingReader{chunk: bytes.Repeat([]byte("a"), 32<<10)}
-	u := newUploadPipe(src, nil)
+	u := newUploadPipe(src, nil, func() {})
 	defer u.finish()
 
 	buf := make([]byte, 32<<10)
@@ -837,7 +813,7 @@ func BenchmarkUploadPipeRead(b *testing.B) {
 
 func TestUploadPipeZeroAllocsPerRead(t *testing.T) {
 	src := &repeatingReader{chunk: bytes.Repeat([]byte("a"), 32<<10)}
-	u := newUploadPipe(src, nil)
+	u := newUploadPipe(src, nil, func() {})
 	defer u.finish()
 
 	buf := make([]byte, 32<<10)

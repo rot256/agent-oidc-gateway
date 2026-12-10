@@ -17,7 +17,7 @@ func TestHTTP1DisconnectAfterEarlyRejectionHeaders(t *testing.T) {
 		name, headers, first string
 	}{
 		{"content length", fmt.Sprintf("Content-Length: %d\r\n", stalledDeclared), "x"},
-		{"expect and chunked", "Expect: 100-continue\r\nTransfer-Encoding: chunked\r\n", "1\r\nx\r\n"},
+		{"chunked", "Transfer-Encoding: chunked\r\n", "1\r\nx\r\n"},
 	} {
 		t.Run(framing.name, func(t *testing.T) {
 			releaseBody := make(chan struct{})

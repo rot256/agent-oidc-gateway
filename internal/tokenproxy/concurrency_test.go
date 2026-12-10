@@ -164,7 +164,6 @@ func newConcFixtureFront(t *testing.T, h2Upstream, h2Front bool, upstream http.H
 		f.front.StartTLS()
 	} else {
 		f.front = httptest.NewUnstartedServer(enrolled.WithTLSPeer(f.proxy))
-		f.front.Config.ConnContext = WithDownstreamConn
 		f.front.Start()
 	}
 	t.Cleanup(func() {
@@ -1440,18 +1439,19 @@ func (u *stalledUploads) start(tok, pathQuery string) (*http.Response, error) {
 }
 
 // TestConcurrencyRevokeMidResponseUpload revokes a grant while its responses
-// are already streaming to HTTP/2 clients and the clients' uploads are still
-// open but stalled (full-duplex streaming is supported on HTTP/2 fronts;
-// HTTP/1.x fronts are half-duplex). Every response body must end with an error
+// are already streaming to clients and the clients' uploads are still
+// open but stalled. Every response body must end with an error
 // within promptBound of the revoke, and every upstream request must end,
 // without the client sending another byte.
 func TestConcurrencyRevokeMidResponseUpload(t *testing.T) {
 	t.Parallel()
-	for _, h2Upstream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("h2front=true/h2=%v", h2Upstream), func(t *testing.T) {
-			t.Parallel()
-			testRevokeMidResponseUpload(t, h2Upstream, true)
-		})
+	for _, h2Front := range []bool{false, true} {
+		for _, h2Upstream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2Upstream), func(t *testing.T) {
+				t.Parallel()
+				testRevokeMidResponseUpload(t, h2Upstream, h2Front)
+			})
+		}
 	}
 }
 
@@ -1623,8 +1623,7 @@ func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) 
 }
 
 // TestEarly4xxUpstreamWithStalledClientUpload verifies that a stalled request
-// read cannot delay the error response when the origin closes the connection,
-// its transport stops reading the body, or the front supports full duplex.
+// read cannot delay the error response.
 func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
 	t.Parallel()
 	for _, h2Front := range []bool{false, true} {
@@ -1958,9 +1957,8 @@ func TestUpstreamDialFailureWithExpectContinue(t *testing.T) {
 }
 
 // TestEarly4xxUpstreamWithExpectContinue verifies that when an HTTP/1.1 client
-// sends Expect: 100-continue, the final 4xx can flush once the outbound body
-// ends. The HTTP/2 transport cuts the upload short, while the HTTP/1.1 client
-// must finish sending when the upstream transport keeps reading.
+// sends Expect: 100-continue, the final 4xx is flushed even if the client
+// never sends the rest of the upload.
 func TestEarly4xxUpstreamWithExpectContinue(t *testing.T) {
 	t.Parallel()
 	for _, h2Upstream := range []bool{false, true} {
@@ -1989,13 +1987,9 @@ func TestEarly4xxUpstreamWithExpectContinue(t *testing.T) {
 				}
 				defer c.Close()
 
-				bodySize := stalledDeclared
-				if !h2Upstream {
-					bodySize = firstBytes
-				}
 				_, err = fmt.Fprintf(c,
 					"POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
-					f.hostPort, tok, bodySize)
+					f.hostPort, tok, stalledDeclared)
 				if err != nil {
 					t.Fatalf("write headers: %v", err)
 				}
@@ -2015,7 +2009,7 @@ func TestEarly4xxUpstreamWithExpectContinue(t *testing.T) {
 							return
 						}
 						if resp.StatusCode == http.StatusContinue {
-							if sendPartial || !h2Upstream {
+							if sendPartial {
 								if _, werr := io.WriteString(c, strings.Repeat("x", firstBytes)); werr != nil {
 									resCh <- result{err: werr}
 									return
