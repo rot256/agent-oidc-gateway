@@ -667,9 +667,19 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
-	c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)
+	// As with approval, check the deadline at the decision point, after
+	// authorization and while the approver session is still locked.
+	now = c.now().UTC()
+	c.expirePendingIfDueLocked(pr, now)
+	declined := pr.state == RequestPending
+	if declined {
+		c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)
+	}
 	if s := c.sessionsByID[pr.sessionID]; s != nil {
 		c.pruneSessionLocked(s, now)
+	}
+	if !declined {
+		return ErrRequestNotPending
 	}
 
 	c.queueInfoLocked("request_declined", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
