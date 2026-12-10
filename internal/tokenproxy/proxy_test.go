@@ -1058,3 +1058,122 @@ func TestPreReloadRequestDoesNotReinsertRetiredCATransport(t *testing.T) {
 		t.Fatalf("post-reset cached transports = %d, want 0 (retired CA transport must not be reinserted)", cached)
 	}
 }
+
+// eofOnRevokeBody yields one chunk, then ends the grant from inside the
+// blocked Read and reports a clean io.EOF once the proxy closes it. This is
+// what an HTTP/1.1 upstream body can return when revocation closes it.
+type eofOnRevokeBody struct {
+	reads     int
+	closeDone func()
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (b *eofOnRevokeBody) Read(p []byte) (int, error) {
+	b.reads++
+	if b.reads == 1 {
+		return copy(p, "before-revoke\n"), nil
+	}
+	b.closeDone()
+	select {
+	case <-b.closed:
+	case <-time.After(5 * time.Second):
+	}
+	return 0, io.EOF
+}
+
+func (b *eofOnRevokeBody) Close() error {
+	b.closeOnce.Do(func() { close(b.closed) })
+	return nil
+}
+
+// TestRevokedStreamCleanEOFIsAborted pins that a clean upstream EOF observed
+// after the grant ended is treated as an abort: the front stream is cut, not
+// ended cleanly, and token_proxy_stream_aborted is logged.
+func TestRevokedStreamCleanEOFIsAborted(t *testing.T) {
+	const (
+		tok        = "gwd_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+		sessionID  = "sess-eof"
+		grantID    = "gr-eof"
+		secretName = "eof-secret"
+	)
+	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	hostPort := strings.TrimPrefix(origin, "https://")
+
+	doneCh := make(chan struct{})
+	var closeOnce sync.Once
+	closeDone := func() { closeOnce.Do(func() { close(doneCh) }) }
+	auth := callbackAuth{fn: func(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+		return &credservice.TokenAuthResult{
+			SessionID:   sessionID,
+			GrantID:     grantID,
+			SecretName:  secretName,
+			Destination: origin,
+			SecretValue: secret.New("real-secret-value-12345"),
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+			UpstreamCA:  caPEM,
+			Done:        doneCh,
+		}, nil
+	}}
+
+	log := auditlog.New(io.Discard, 16)
+	proxy := NewHandler(auth, log)
+	defer proxy.CloseIdleConnections()
+	tr, err := proxy.transportForCA(caPEM, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.RegisterProtocol("https", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        http.Header{"Content-Type": {"text/plain"}},
+			ContentLength: -1,
+			Body:          &eofOnRevokeBody{closeDone: closeDone, closed: make(chan struct{})},
+			Request:       r,
+		}, nil
+	}))
+
+	front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+	defer front.Close()
+	req, _ := http.NewRequest(http.MethodGet, front.URL+"/fwd/https/"+hostPort+"/watch", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(resp.Body)
+	if string(body) != "before-revoke\n" {
+		t.Fatalf("body = %q, want only the pre-revocation chunk", body)
+	}
+	if !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		t.Fatalf("front read error = %v, want %v (stream aborted, not ended cleanly)", readErr, io.ErrUnexpectedEOF)
+	}
+
+	var aborted bool
+	for _, e := range log.Tail() {
+		if e.Message != "token_proxy_stream_aborted" {
+			continue
+		}
+		aborted = true
+		wantAttrs := []auditlog.Attr{
+			{Key: "reason", Value: "grant_ended"},
+			{Key: "session", Value: sessionID},
+			{Key: "grant", Value: grantID},
+			{Key: "secret_name", Value: secretName},
+			{Key: "destination", Value: origin},
+			{Key: "method", Value: auditlog.HTTPMethod(http.MethodGet)},
+		}
+		if e.Level != "WARN" || !slices.Equal(e.Attrs, wantAttrs) {
+			t.Fatalf("stream_aborted entry = (%s, %+v), want (WARN, %+v)", e.Level, e.Attrs, wantAttrs)
+		}
+	}
+	if !aborted {
+		t.Fatalf("missing token_proxy_stream_aborted audit entry: %+v", log.Tail())
+	}
+}

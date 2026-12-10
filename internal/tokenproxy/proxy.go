@@ -713,6 +713,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if readErr == io.EOF {
+			// Closing an HTTP/1.1 body on revocation can surface as a clean
+			// EOF; once the grant has ended the stream was cut, not finished.
+			if ended() {
+				logStreamAborted()
+				abortResponse()
+			}
 			if upload != nil {
 				upload.finish()
 			}
