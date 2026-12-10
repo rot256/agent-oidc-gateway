@@ -1,0 +1,375 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	secretpkg "github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
+	"golang.org/x/sys/unix"
+)
+
+// fakeAWS stands in for the AWS CLI on PATH.
+const fakeAWS = `#!/bin/sh
+case "$1" in
+  where) echo "$0 self=$$ parent=$PPID" ;;
+  name) echo "$0" ;;
+  sigign) grep SigIgn /proc/self/status ;;
+  term) kill -TERM $$ ;;
+  quit) kill -QUIT $$ ;;
+  segv) kill -SEGV $$ ;;
+  wait) echo $$ > "$2"; exec sleep 30 ;;
+  *) exit "$1" ;;
+esac
+`
+
+type supervisedAWS struct {
+	gw   string
+	work string
+	base []string
+}
+
+// env returns the environment for gw aws to run aws in place (exec) or
+// supervised: with GW_AWS_SOURCE_IP set the agent chose the address and gw
+// has nothing to recheck, so it runs aws in place.
+func (s *supervisedAWS) env(supervised bool, path string) []string {
+	env := slices.Clone(s.base)
+	env = append(env, "PATH="+path+":/usr/bin:/bin")
+	if !supervised {
+		env = append(env, "GW_AWS_SOURCE_IP=93.184.216.34")
+	}
+	return env
+}
+
+func (s *supervisedAWS) command(supervised bool, path string, args ...string) *exec.Cmd {
+	cmd := exec.Command(s.gw, args...)
+	cmd.Dir, cmd.Env = s.work, s.env(supervised, path)
+	return cmd
+}
+
+func mode(supervised bool) string {
+	if supervised {
+		return "supervised"
+	}
+	return "exec"
+}
+
+func waitStatus(cmd *exec.Cmd) syscall.WaitStatus {
+	return cmd.ProcessState.Sys().(syscall.WaitStatus)
+}
+
+// waitForPID waits for the fake aws to write its pid to file.
+func waitForPID(t *testing.T, file string) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(file); err == nil && strings.HasSuffix(string(raw), "\n") {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("aws did not start")
+	return 0
+}
+
+func waitDone(t *testing.T, cmd *exec.Cmd, what string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("%s: gw did not end", what)
+	}
+}
+
+// processGone reports whether pid has exited: it no longer exists, or it is
+// a zombie its new parent has not reaped yet.
+func processGone(pid int) bool {
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return true
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
+// When standing AWS access bound the selection's credentials to an address
+// gw reported, gw aws and gw run aws run aws as a child so they can report
+// a new address after AWS refuses the old one. The child must behave as if
+// gw had exec'd it: the same program, exit status, terminating signal,
+// signal dispositions and reactions to signals sent to gw.
+func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
+	root := t.TempDir()
+	gw := buildRunGW(t, root)
+	work := filepath.Join(root, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sts := stsfake.NewServer(t, time.Now, func(*http.Request, stsfake.Call) bool { return true })
+	f := newConfiguredBearerFixture(t, 3*time.Second, func(cfg *config.Config) {
+		cfg.CredentialGroups["aws"] = []string{"aws:assume bound"}
+		cfg.Access["aws"] = &config.AccessEntry{None: true}
+		cfg.AWS = aws.Config{
+			Region: "us-east-1", STSEndpointURL: sts.URL,
+			AccessKeyID: "gateway-issuer", SecretAccessKey: secretpkg.New("gateway-issuer-secret"),
+			Templates: map[string]aws.Template{"bound": {
+				RoleARN:       "arn:aws:iam::123456789012:role/fixture",
+				SourceIPs:     []string{"93.184.216.0/24"},
+				SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}`,
+			}},
+		}
+	})
+	short := filepath.Join(root, "a")
+	long := filepath.Join(root, "a-much-longer-directory-name")
+	broken := filepath.Join(root, "b")
+	for dir, script := range map[string]string{short: fakeAWS, long: fakeAWS, broken: "#!" + filepath.Join(root, "missing") + "\n"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "aws"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := runTestEnv(root, f.gateway)
+	base = slices.DeleteFunc(base, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
+	// A recheck's public IP lookup fails at once instead of leaving the
+	// machine; the gateway is reached directly.
+	base = append(base, "GW_AWS_TARGET=bound", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost")
+	s := &supervisedAWS{gw: gw, work: work, base: base}
+	run := func(env []string, args ...string) commandResult {
+		t.Helper()
+		return runCommand(t, work, env, gw, args...)
+	}
+	if got := run(append(s.env(false, short), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "aws-supervised"); got.code != 0 {
+		t.Fatalf("gw init: %+v", got)
+	}
+	// Report an address through the credential helper, as the AWS CLI
+	// would run it; gw records it for the selection.
+	helper := []string{"run", "/bin/sh", "-c", `exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"`}
+	if got := run(s.env(false, short), helper...); got.code != 0 || !strings.Contains(got.out, `"AccessKeyId"`) {
+		t.Fatalf("credential helper: %+v", got)
+	}
+
+	// The program: in place, aws has gw's pid; supervised, gw is its parent.
+	for _, args := range [][]string{{"aws", "where"}, {"run", "aws", "where"}} {
+		for _, supervised := range []bool{false, true} {
+			cmd := s.command(supervised, short+":"+long, args...)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s %v: %v", mode(supervised), args, err)
+			}
+			pid := strconv.Itoa(cmd.Process.Pid)
+			want := filepath.Join(short, "aws") + " self=" + pid
+			if supervised {
+				want = filepath.Join(short, "aws") + " self="
+			}
+			if !strings.HasPrefix(string(out), want) || supervised != strings.HasSuffix(strings.TrimSpace(string(out)), "parent="+pid) {
+				t.Fatalf("%s %v ran %q, want the first aws on PATH (gw pid %s)", mode(supervised), args, out, pid)
+			}
+		}
+	}
+
+	// Exit statuses, and exec's choice among PATH candidates when the first
+	// cannot run: gw run moves on to the next, gw aws runs only the first.
+	for _, tc := range []struct {
+		path string
+		args []string
+	}{
+		{short, []string{"aws", "0"}},
+		{short, []string{"aws", "3"}},
+		{short, []string{"aws", "254"}},
+		{short, []string{"run", "aws", "254"}},
+		{short, []string{"run", "aws", "255"}},
+		{broken + ":" + long, []string{"aws", "name"}},
+		{broken + ":" + long, []string{"run", "aws", "name"}},
+	} {
+		want := run(s.env(false, tc.path), tc.args...)
+		start := time.Now()
+		got := run(s.env(true, tc.path), tc.args...)
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("supervised %v took %v", tc.args, elapsed)
+		}
+		requireCommandResult(t, got, want)
+	}
+
+	// The child ending by a signal ends gw by the same signal, without a
+	// Go trace, every time.
+	for _, supervised := range []bool{false, true} {
+		for _, tc := range []struct {
+			arg string
+			sig syscall.Signal
+		}{{"term", syscall.SIGTERM}, {"quit", syscall.SIGQUIT}, {"segv", syscall.SIGSEGV}} {
+			for range 5 {
+				var stderr bytes.Buffer
+				cmd := s.command(supervised, short, "aws", tc.arg)
+				cmd.Stderr = &stderr
+				_ = cmd.Run()
+				if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != tc.sig || stderr.Len() != 0 {
+					t.Fatalf("%s aws %s: status %v (signaled %t), stderr %q", mode(supervised), tc.arg, ws.Signal(), ws.Signaled(), stderr.String())
+				}
+			}
+		}
+	}
+
+	// A signal sent to gw's pid alone, without a controlling terminal,
+	// reaches aws once and ends gw as it ends aws.
+	for _, supervised := range []bool{false, true} {
+		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP} {
+			pidFile := filepath.Join(root, fmt.Sprintf("pid-%s-%d", mode(supervised), sig))
+			var stderr bytes.Buffer
+			cmd := s.command(supervised, short, "aws", "wait", pidFile)
+			cmd.Stderr = &stderr
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			child := waitForPID(t, pidFile)
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			waitDone(t, cmd, fmt.Sprintf("%s %v", mode(supervised), sig))
+			if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != sig || stderr.Len() != 0 {
+				t.Fatalf("%s %v to gw: status %v (signaled %t), stderr %q", mode(supervised), sig, ws.Signal(), ws.Signaled(), stderr.String())
+			}
+			if !processGone(child) {
+				_ = syscall.Kill(child, syscall.SIGKILL)
+				t.Fatalf("%s %v to gw: aws still runs", mode(supervised), sig)
+			}
+		}
+	}
+
+	// nohup: SIGHUP ignored when gw starts stays ignored for aws, and a
+	// SIGHUP to gw changes nothing.
+	var sigIgn []string
+	for _, supervised := range []bool{false, true} {
+		cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" aws sigign`, gw)
+		cmd.Dir, cmd.Env = work, s.env(supervised, short)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s sigign: %v", mode(supervised), err)
+		}
+		sigIgn = append(sigIgn, string(out))
+
+		pidFile := filepath.Join(root, "pid-nohup-"+mode(supervised))
+		cmd = exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" aws wait "$1"`, gw, pidFile)
+		cmd.Dir, cmd.Env = work, s.env(supervised, short)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitForPID(t, pidFile)
+		_ = cmd.Process.Signal(syscall.SIGHUP)
+		time.Sleep(300 * time.Millisecond)
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		waitDone(t, cmd, "nohup "+mode(supervised))
+		if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("%s: ignored SIGHUP ended gw: %v", mode(supervised), ws)
+		}
+	}
+	if sigIgn[0] != sigIgn[1] || !strings.HasPrefix(sigIgn[0], "SigIgn:") {
+		t.Fatalf("ignored signals differ: exec %q, supervised %q", sigIgn[0], sigIgn[1])
+	}
+
+	// Killing gw kills aws, as killing the exec'd process would.
+	pidFile := filepath.Join(root, "pid-kill")
+	cmd := s.command(true, short, "aws", "wait", pidFile)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	child := waitForPID(t, pidFile)
+	if child == cmd.Process.Pid {
+		t.Fatal("aws was not supervised")
+	}
+	_ = cmd.Process.Kill()
+	waitDone(t, cmd, "SIGKILL")
+	deadline := time.Now().Add(5 * time.Second)
+	for !processGone(child) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+			t.Fatal("aws outlived a killed gw")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// On a terminal, aws gets ^C and ^\ from the terminal itself, once, and
+	// gw ends as aws ends, without a Go trace.
+	for _, supervised := range []bool{false, true} {
+		for _, tc := range []struct {
+			key byte
+			sig syscall.Signal
+		}{{0x03, syscall.SIGINT}, {0x1c, syscall.SIGQUIT}} {
+			pidFile := filepath.Join(root, fmt.Sprintf("pid-tty-%s-%d", mode(supervised), tc.sig))
+			ws, stderr := runOnTerminal(t, s.command(supervised, short, "aws", "wait", pidFile), pidFile, tc.key)
+			if !ws.Signaled() || ws.Signal() != tc.sig || stderr != "" {
+				t.Fatalf("%s %v from the terminal: status %v (signaled %t), stderr %q", mode(supervised), tc.sig, ws.Signal(), ws.Signaled(), stderr)
+			}
+		}
+	}
+}
+
+// runOnTerminal runs cmd as the foreground job of a new terminal, waits for
+// aws to start, types key and returns how cmd ended and its stderr.
+func runOnTerminal(t *testing.T, cmd *exec.Cmd, pidFile string, key byte) (syscall.WaitStatus, string) {
+	t.Helper()
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := os.NewFile(uintptr(fd), "ptmx")
+	defer master.Close()
+	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = bytes.NewBuffer(nil).ReadFrom(master) }()
+	waitForPID(t, pidFile)
+	if _, err := master.Write([]byte{key}); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, cmd, "terminal")
+	return waitStatus(cmd), stderr.String()
+}

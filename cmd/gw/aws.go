@@ -35,10 +35,10 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 }
 
 // runAWSTool runs aws in place, or supervised when standing AWS access bound
-// this workspace's credentials to a public source IP gw reported.
+// the selection's last credentials to a public source IP gw reported.
 func runAWSTool(ctx context.Context, path string, argv, environ []string, opts gwclient.SessionOptions, stderr io.Writer) int {
-	recorded, standing := gwclient.RecordedAWSSourceIP(ctx, opts)
-	if !standing {
+	recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts)
+	if !bound {
 		return execNativeTool(path, argv[0], argv[1:], environ, stderr)
 	}
 	nextEnv, err := withIncrementedWrapDepth(environ)
@@ -46,27 +46,38 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 		fmt.Fprintf(stderr, "gw %s: %s\n", argv[0], err)
 		return exitError
 	}
-	return superviseAWS(ctx, path, argv, nextEnv, opts, recorded, "gw "+argv[0], stderr)
+	code, started := superviseAWS(ctx, []string{path}, 127, argv, nextEnv, opts, recorded)
+	if !started {
+		if code == 127 {
+			fmt.Fprintf(stderr, "gw %s: %s not found\n", argv[0], argv[0])
+			return 127
+		}
+		fmt.Fprintf(stderr, "gw %s: could not execute %s\n", argv[0], argv[0])
+		return 126
+	}
+	return code
 }
 
-// superviseAWS runs aws as a child instead of in place: after it fails, gw
-// finds the public IP once and reports it if it changed from recorded, so
-// the next command's credentials are bound to the right address. Nothing is
-// printed; the exit status and any terminating signal are the child's.
-func superviseAWS(ctx context.Context, path string, argv, environ []string, opts gwclient.SessionOptions, recorded, command string, stderr io.Writer) int {
-	code, sig, err := runChildTool(path, argv, environ)
-	if err != nil {
-		return childStartFailure(stderr, command, err)
+// superviseAWS runs aws as a child instead of in place, choosing among paths
+// as exec would: after it fails, gw finds the public IP once
+// and reports it if it changed from recorded, so the next command's
+// credentials are bound to the right address. Nothing is printed; the exit
+// status and any terminating signal are the child's. started is false when
+// no candidate could run, with code the status exec would have reported.
+func superviseAWS(ctx context.Context, paths []string, status int, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code int, started bool) {
+	code, sig, started := superviseChild(paths, status, argv, environ)
+	if !started {
+		return code, false
 	}
-	if sig == 0 && code != 0 {
+	if sig != 0 {
+		dieBySignal(sig)
+	}
+	if code != 0 {
 		recheckCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), awsRecheckTimeout)
 		gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)
 		cancel()
 	}
-	if sig != 0 {
-		raiseSignal(sig)
-	}
-	return code
+	return code, true
 }
 
 const awsRecheckTimeout = 20 * time.Second

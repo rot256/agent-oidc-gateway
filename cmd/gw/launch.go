@@ -51,8 +51,12 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
 	if filepath.Base(argv[0]) == "aws" {
-		if recorded, standing := gwclient.RecordedAWSSourceIP(ctx, opts.sessionOptions()); standing {
-			return superviseAWS(ctx, path, argv, env, opts.sessionOptions(), recorded, "gw run", opts.stderr)
+		if recorded, bound := gwclient.RecordedAWSSourceIP(ctx, opts.sessionOptions()); bound {
+			code, started := superviseAWS(ctx, paths, code, argv, env, opts.sessionOptions(), recorded)
+			if !started {
+				return runExecFailure(opts.stderr, code)
+			}
+			return code
 		}
 	}
 	code = execProgramPaths(paths, code, argv, env)
