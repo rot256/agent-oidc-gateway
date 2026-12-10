@@ -557,24 +557,6 @@ func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end tim
 	m.mu.Unlock()
 }
 
-func logTokenStatus(status string) string {
-	switch status {
-	case "active":
-		return "active"
-	case "disabled", "expired", "not_active":
-		return "not_active"
-	default:
-		return "other"
-	}
-}
-
-func logCloudflareID(id string) string {
-	if reHexID.MatchString(id) {
-		return id
-	}
-	return "other"
-}
-
 func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) error {
 	req := t.req
 	req.ExpiresOn = formatTime(need)
