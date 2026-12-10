@@ -56,6 +56,28 @@ gw rm --all                   # release every grant (do this when done)
   with a suggestion and the expected usage.
 - Limits: 128 pairs per `gw add`, 512 live grants per identity.
 
+## Terminal reasons
+
+A request that ended without approval shows why in `gw status`
+(`terminal_reason=<reason>` in the list, `terminal_reason: <reason>` for one
+request).
+
+| Reason | Status | What happened and what to do |
+| --- | --- | --- |
+| `request_declined` | declined | The human declined. Ask them before adding the same pairs again. |
+| `request_expired` | expired | Nobody decided in time. `gw add` again and pass the new link. |
+| `cleared_by_identity` | canceled | You ran `gw clear`. |
+| `config_changed` | expired | A gateway config reload left no approver for the pairs or changed what they refer to. Check `gw caps`, then `gw add` again. |
+| `internal_error` | expired | The gateway failed while approving. `gw add` again; tell the human if it repeats. |
+| `identity_authority_ended` | expired | Your session had ended when the human approved. `gw add` again. |
+| `identity_authority_expired` | expired | Your certificate or enrollment ran out. Run any `gw` command; if it reports an enrollment error, `gw init` again. |
+| `identity_retired` | expired | A config reload ended your enrollment (client removed or disabled, or enrolled before its cutoff). Ask the human. |
+| `released_by_identity` | expired | Your identity released all its access. `gw add` again. |
+| `revoked_by_owner` | expired | A human revoked your access. Ask them before adding pairs again. |
+| `enrollment_locked` | expired | The gateway was locked. Retry once the operator unlocks it. |
+| `gateway_shutdown` | expired | The gateway shut down. `gw add` again once it is back. |
+| `no_active_authority` | | Ends a session that holds no grant and no pending request; never shown on a request. |
+
 ## Commands
 
 | Command | Flags | Notes |

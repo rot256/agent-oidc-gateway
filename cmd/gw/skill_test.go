@@ -430,6 +430,40 @@ func TestSkillRefusalCodes(t *testing.T) {
 	}
 }
 
+// TestSkillTerminalReasons checks the terminal reason table in requests.md
+// against the gateway's terminal reason definitions in both directions.
+func TestSkillTerminalReasons(t *testing.T) {
+	page := skillPageNamed(t, loadSkill(t), "references/requests.md")
+	_, section, ok := strings.Cut(page.text, "\n## Terminal reasons\n")
+	if !ok {
+		t.Fatal("requests.md has no \"## Terminal reasons\" section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+
+	known := map[string]bool{}
+	for _, r := range credservice.TerminalReasons() {
+		known[r] = true
+	}
+	named := map[string]bool{}
+	for line := range strings.SplitSeq(section, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimPrefix(line, "|"), "|")
+		for _, m := range inlineCode.FindAllStringSubmatch(first, -1) {
+			named[m[1]] = true
+			if !known[m[1]] {
+				t.Errorf("requests.md names terminal reason %s, which the gateway does not define", m[1])
+			}
+		}
+	}
+	for r := range known {
+		if !named[r] {
+			t.Errorf("requests.md terminal reasons do not name %s", r)
+		}
+	}
+}
+
 var markdownLink = regexp.MustCompile(`\]\(([^)#]+\.md)\)`)
 
 func TestSkillLinks(t *testing.T) {
