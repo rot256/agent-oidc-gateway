@@ -62,7 +62,7 @@ func (f forwardSelector) baseURL(origin string, capabilities *CloudflareCapabili
 }
 
 func (f forwardSelector) missingGrant() error {
-	return safeSentinel(ErrForwardGrant, "; "+f.pair.RequestHint())
+	return newMissingGrantError(ErrForwardGrant, "", []GrantNeed{{Permission: f.pair.Permission, Target: f.pair.Target.String()}})
 }
 
 func (f forwardSelector) bearerRequest() fixedBearerRequest {

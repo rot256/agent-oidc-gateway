@@ -15,7 +15,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 var (
@@ -53,40 +52,6 @@ func (e *NonGitHubHostError) Error() string {
 	return "the gateway supports github.com only; run gh directly for other hosts"
 }
 
-func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
-	const maxNeeds = 16
-	var out []GrantNeed
-	for _, n := range in {
-		if len(out) >= maxNeeds {
-			break
-		}
-		if !isValidGrantNeed(n) {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
-func isValidGrantNeed(n GrantNeed) bool {
-	if !githubpolicy.IsPermission(n.Permission) {
-		return false
-	}
-	if n.Target == "" || !utf8.ValidString(n.Target) {
-		return false
-	}
-	if _, err := githubpolicy.ParsePairTarget(n.Permission, n.Target); err != nil {
-		return false
-	}
-	return true
-}
-
-// IsMissingGrantError reports whether err is a gateway 403 grant_missing denial.
-func IsMissingGrantError(err error) bool {
-	var apiErr *RemoteAPIError
-	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && apiErr.Code == "grant_missing"
-}
-
 // IsAuthenticationError reports whether err indicates missing, expired, or
 // rejected workspace enrollment authentication (as opposed to a policy or
 // grant refusal on an authenticated identity).
@@ -116,45 +81,8 @@ func IsAuthenticationError(err error) bool {
 	return false
 }
 
-func formatGrantHintNeeds(needs []GrantNeed) string {
-	if len(needs) == 0 {
-		return ""
-	}
-	pairs := make([]grantval.HintPair, len(needs))
-	for i, n := range needs {
-		pairs[i] = grantval.HintPair{
-			Permission: n.Permission,
-			Target:     n.Target,
-		}
-	}
-	return grantval.FormatRequestHint(pairs)
-}
-
-// FormatGrantHint formats a safe `gw add` hint when err is a gateway 403
-// grant_missing error carrying validated GitHub Need selectors. Printable
-// targets use POSIX single-quote quoting (escaping embedded single quotes) so
-// the command is byte-exact in every POSIX shell regardless of locale. Targets
-// containing control, Unicode format, or U+2028/U+2029 line/paragraph separator
-// runes do not emit a shell command; instead they render visible escapes, warn
-// about invisible characters, and provide the exact JSON payload for
-// `gw add --json -`.
-func FormatGrantHint(err error) string {
-	var apiErr *RemoteAPIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "grant_missing" || len(apiErr.Need) == 0 {
-		return ""
-	}
-	valid := make([]GrantNeed, 0, len(apiErr.Need))
-	for _, n := range apiErr.Need {
-		if !isValidGrantNeed(n) {
-			continue
-		}
-		valid = append(valid, n)
-	}
-	return formatGrantHintNeeds(valid)
-}
-
 // FormatGitHubAPIError formats a safe diagnostic for errors returned by
-// /gw/v1/github/* routes, appending a safe `gw add` hint when applicable.
+// /gw/v1/github/* routes, including the `gw add` hint of a missing grant.
 func FormatGitHubAPIError(err error) string {
 	if err == nil {
 		return ""
@@ -168,11 +96,7 @@ func FormatGitHubAPIError(err error) string {
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
 			msg = fmt.Sprintf("%s (retry after %ds)", msg, apiErr.RetryAfter)
 		}
-		msg = SanitizeDisplayText(msg)
-		if hint := FormatGrantHint(apiErr); hint != "" {
-			msg = msg + "; " + hint
-		}
-		return msg
+		return withGrantHint(SanitizeDisplayText(msg), apiErr)
 	}
 	return FormatClientError(err)
 }

@@ -184,14 +184,14 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		switch {
 		case errors.Is(remote, ErrGatewayLocked):
 			return nil, remote
-		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
+		case remote.isMissingGrant():
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, safeWrap(fmt.Sprintf("%s for %q. Use \"gw add token:raw=%s --max-redemptions 1\"", ErrRawGrant.Error(), refs[i].name, refs[i].item.Secret), ErrRawGrant)
+					return nil, newMissingGrantError(ErrRawGrant, fmt.Sprintf(" for %q", refs[i].name), remote.Need)
 				}
 			}
-			return nil, ErrRawGrant
+			return nil, newMissingGrantError(ErrRawGrant, "", remote.Need)
 		case remote.Status == http.StatusNotFound && remote.Code == "own_missing":
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index

@@ -1,0 +1,84 @@
+package gwclient
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Every provider's grant_missing denial names the missing pair, and gw prints
+// the exact gw add command for it. Before, only GitHub pairs survived parsing.
+func TestMissingGrantHintAllProviders(t *testing.T) {
+	cases := []struct {
+		name string
+		need string
+		want string
+	}{
+		{"aws", `{"permission":"aws:assume","target":"deploy","source_ip":"8.8.8.8"}`,
+			`; run: gw add 'aws:assume=deploy' --source-ip '8.8.8.8'`},
+		{"raw", `{"permission":"token:raw","target":"deploy-key"}`, `; run: gw add 'token:raw=deploy-key'`},
+		{"token", `{"permission":"token:use","target":"api@https://api.example.com"}`,
+			`; run: gw add 'token:use=api@https://api.example.com'`},
+		{"ssh", `{"permission":"ssh:box:root:exec","target":"box"}`, `; run: gw add 'ssh:box:root:exec=box'`},
+		{"sign", `{"permission":"sign:commit","target":""}`, `; run: gw add 'sign:commit'`},
+		{"github", `{"permission":"github:issues:write","target":"Acme/widgets"}`,
+			`; run: gw add 'github:issues:write=Acme/widgets'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)},
+				[]byte(`{"error":{"code":"grant_missing","message":"x","need":[`+tc.need+`]}}`))
+			got := FormatClientError(err)
+			if !strings.HasPrefix(got, "gateway error (403 grant_missing): ") || !strings.HasSuffix(got, tc.want) {
+				t.Fatalf("FormatClientError = %q, want suffix %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A source IP on a non-AWS pair, or one that is not a canonical public
+// address, is not something gw add accepts, so it is not printed.
+func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
+	for _, need := range []string{
+		`{"permission":"token:raw","target":"deploy-key","source_ip":"8.8.8.8"}`,
+		`{"permission":"aws:assume","target":"deploy","source_ip":"10.0.0.1"}`,
+	} {
+		err := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)},
+			[]byte(`{"error":{"code":"grant_missing","message":"x","need":[`+need+`]}}`))
+		if got := FormatClientError(err); strings.Contains(got, "gw add") {
+			t.Fatalf("FormatClientError(%s) = %q, want no hint", need, got)
+		}
+	}
+}
+
+// gw names the AWS selection it could not match as the pair to add, with the
+// selected source IP; before, it printed a TARGET placeholder.
+func TestAWSSelectionMissingGrantHint(t *testing.T) {
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, time.Now())
+	if !errors.Is(err, ErrAWSGrant) {
+		t.Fatalf("err = %v, want ErrAWSGrant", err)
+	}
+	want := `no matching AWS grant; run: gw add 'aws:assume=deploy' --source-ip '8.8.8.8'`
+	if got := FormatClientError(err); got != want {
+		t.Fatalf("FormatClientError = %q, want %q", got, want)
+	}
+	_, err = matchAWSSelection(AWSSelection{}, nil, time.Now())
+	if !errors.Is(err, ErrAWSGrant) || !strings.Contains(FormatClientError(err), "aws:assume=<template>") {
+		t.Fatalf("no target: %v", err)
+	}
+}
+
+// A provider missing-grant error keeps the quoting of its hint intact: the
+// display layer must not escape the hint's own backslashes again.
+func TestMissingGrantErrorKeepsQuoting(t *testing.T) {
+	err := newMissingGrantError(ErrRawGrant, ` for "A'B"`, []GrantNeed{{Permission: "github:contents:write", Target: "o/r@it's"}})
+	want := `raw grant is missing or exhausted for "A'B"; run: gw add 'github:contents:write=o/r@it'\''s'`
+	if got := FormatClientError(err); got != want {
+		t.Fatalf("FormatClientError = %q, want %q", got, want)
+	}
+	if !errors.Is(err, ErrRawGrant) {
+		t.Fatal("MissingGrantError does not unwrap to its sentinel")
+	}
+}

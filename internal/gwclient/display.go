@@ -120,6 +120,11 @@ func FormatClientError(err error) string {
 	if errors.Is(err, context.Canceled) {
 		return "interrupted"
 	}
+	var missingErr *MissingGrantError
+	if errors.As(err, &missingErr) {
+		// Error is built from sanitized parts and a terminal-safe hint.
+		return missingErr.Error()
+	}
 	var hintErr *hintedError
 	if errors.As(err, &hintErr) {
 		return SanitizeDisplayText(hintErr.Error())
@@ -145,7 +150,7 @@ func FormatClientError(err error) string {
 	}
 	var apiErr *RemoteAPIError
 	if errors.As(err, &apiErr) {
-		return SanitizeDisplayText(apiErr.Error())
+		return withGrantHint(SanitizeDisplayText(apiErr.Error()), apiErr)
 	}
 	var transportErr *TransportError
 	if errors.As(err, &transportErr) {

@@ -47,10 +47,12 @@ const (
 	CallModeWrapper
 )
 
-// GrantNeed names a missing grant returned by the gateway when safe to disclose.
+// GrantNeed names a missing grant returned by the gateway when safe to
+// disclose. SourceIP is set for an AWS grant bound to a source address.
 type GrantNeed struct {
 	Permission string `json:"permission"`
 	Target     string `json:"target"`
+	SourceIP   string `json:"source_ip,omitempty"`
 }
 
 // ErrCertificateExpired indicates the local enrolled client certificate is
@@ -188,7 +190,7 @@ func (e *RemoteAPIError) hasRemediationHint() bool {
 		return true
 	}
 	_, hasHint, ok := safeRemoteErrorInfo(e.Status, e.Code)
-	return ok && hasHint
+	return ok && (hasHint || e.grantHint() != "")
 }
 
 // Unwrap exposes ErrPendingRequestGone when the pending request a wait was

@@ -27,7 +27,10 @@ const (
 
 var (
 	ErrAWSUsage = errors.New("invalid AWS selection")
-	ErrAWSGrant = errors.New("no matching AWS grant; use \"gw add aws:assume=TARGET\"")
+	ErrAWSGrant = errors.New("no matching AWS grant")
+	// errAWSNoGrant is a missing AWS grant with no target selected, so
+	// there is no one pair to name.
+	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; run: gw add aws:assume=<template> (templates: gw caps)")
 )
 
 // AWSSelection identifies one exact grant selector, including its source IP.
@@ -97,7 +100,12 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now t
 	}
 	switch len(matches) {
 	case 0:
-		return AWSSelection{}, ErrAWSGrant
+		if requested.Target == "" {
+			return AWSSelection{}, errAWSNoGrant
+		}
+		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{{
+			Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP,
+		}})
 	case 1:
 	default:
 		options := make([]string, 0, len(matches))
@@ -145,8 +153,10 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 		var remote *RemoteAPIError
 		if errors.As(err, &remote) {
 			switch {
-			case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
-				return AWSCredentialProcess{}, ErrAWSGrant
+			case remote.isMissingGrant() && len(remote.Need) > 0:
+				return AWSCredentialProcess{}, newMissingGrantError(ErrAWSGrant, "", remote.Need)
+			case remote.isMissingGrant():
+				return AWSCredentialProcess{}, errAWSNoGrant
 			case remote.Status == http.StatusConflict && remote.Code == codeGrantExpiring:
 				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
 			case remote.Status == http.StatusConflict && (remote.Code == codeAWSTargetRequired || remote.Code == codeAWSPolicyTooLarge):

@@ -264,7 +264,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")
 	}
-	fail(4, "raw grant is missing or exhausted", append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
+	fail(4, `raw grant is missing or exhausted for "RAW_PRIMARY"; run: gw add 'token:raw=deploy-key'`, append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
 	requireEvents("raw 1")
 	if text := must(peer, "status"); !strings.Contains(text, "remaining_redemptions=2") {
 		t.Fatal("a foreign pin spent the peer's own grant")
@@ -275,7 +275,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(2, "GW_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "GW_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `Use "gw add token:raw=missing --max-redemptions 1"`,
+	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"; run: gw add 'token:raw=missing'`,
 		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=gwref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
@@ -337,7 +337,7 @@ exit 42
 	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
 	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=other"}, target...)
-	fail(4, "no matching AWS grant", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
+	fail(4, "no matching AWS grant; run: gw add 'aws:assume=fixture' --source-ip '1.1.1.1'", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
 	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 	fakeHCloud := filepath.Join(work, "hcloud")
