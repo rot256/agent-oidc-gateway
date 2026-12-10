@@ -119,7 +119,9 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeRes
 		Permission: githubpolicy.PermContentsWrite,
 		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: initial.BaseRef},
 	}
-	contentsAuth, err := s.authorizePair(ctx, in.Identity, "pr_merge", basePair)
+	// The PR fixes the base branch: Contents write on another branch would
+	// not merge it.
+	contentsAuth, err := s.authorizeToolPair(ctx, in.Identity, "pr_merge", basePair, fixedTarget)
 	if err != nil {
 		return nil, err
 	}

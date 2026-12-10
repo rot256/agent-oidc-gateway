@@ -2,7 +2,11 @@ package github
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -60,5 +64,56 @@ func TestGitHubNeedCarriesPolicyAdvice(t *testing.T) {
 				t.Fatalf("%s without grant = %d %s\nwant need [%s]", tc.operation, w.Code, body, tc.need)
 			}
 		})
+	}
+}
+
+// A merge needs Contents write on the PR's base branch. When policy refuses
+// it, the need names no alternative branch: Contents write on the agent's
+// own branches would not merge the PR.
+func TestMergeBaseNeedNamesNoAlternative(t *testing.T) {
+	const headSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cfg := &config.Config{
+		Instance: "gw1",
+		CredentialGroups: map[string][]string{
+			"prs": {"github:pull-requests:write acme/*"},
+			"own": {"github:contents:write acme/*@agent/{agent}/*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"prs": {Principals: []string{"user:" + liveApprover}},
+			"own": {Principals: []string{"user:" + liveApprover}},
+		},
+		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		return 1001, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:write", "acme/widgets"})
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /graphql":
+			_ = json.NewEncoder(w).Encode(graphMergeResponseWithDefault(42, 1001, "main", "agent/x/work", "main", headSHA, false))
+		default:
+			t.Errorf("unexpected upstream route: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+	_, err = svc.PRMerge(context.Background(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: headSHA})
+	var missing *credservice.MissingGrantError
+	if !errors.As(err, &missing) || missing.Pair.Target.String() != "acme/widgets@main" {
+		t.Fatalf("PRMerge into main = %v, want a missing grant for acme/widgets@main", err)
+	}
+	need := missing.Needs()[0]
+	if !need.Refused || need.Alternative != nil {
+		t.Fatalf("merge base need = %+v, want refused with no alternative", need)
 	}
 }

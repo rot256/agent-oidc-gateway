@@ -251,12 +251,25 @@ func (s *Service) checkReady() error {
 
 type toolRepositoryKey struct{}
 
-func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+// targetChoice says whether the agent chose the target of a pair a tool
+// authorizes. When the operation fixes it (the base branch of a merge), a
+// missing pair names no alternative: another target would not serve.
+type targetChoice bool
+
+const (
+	agentTarget targetChoice = false
+	fixedTarget targetChoice = true
+)
+
+func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Identity, pair grants.Pair, choice targetChoice) (*credservice.AuthorizationResult, error) {
 	auth, err := s.auth.Authorize(ctx, identity, pair)
 	var missing *credservice.MissingGrantError
 	if errors.As(err, &missing) {
 		// Name the missing pair with the repository as the agent wrote it.
 		missing = missing.WithRepoSpelling(pair.Target.Owner, pair.Target.Repo)
+		if choice == fixedTarget {
+			missing = missing.WithoutAlternatives()
+		}
 		for _, cause := range []error{credservice.ErrRepositoryIdentity, credservice.ErrInvalidSession} {
 			if errors.Is(err, cause) {
 				return nil, fmt.Errorf("%w: %w", cause, missing)
@@ -277,7 +290,13 @@ func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Ide
 }
 
 func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
-	auth, err := s.authorizeForTool(ctx, identity, pair)
+	return s.authorizeToolPair(ctx, identity, tool, pair, agentTarget)
+}
+
+// authorizeToolPair is authorizePair with the target's origin; see
+// targetChoice.
+func (s *Service) authorizeToolPair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair, choice targetChoice) (*credservice.AuthorizationResult, error) {
+	auth, err := s.authorizeForTool(ctx, identity, pair, choice)
 	if err != nil {
 		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
 		return nil, err

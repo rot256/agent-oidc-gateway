@@ -1,6 +1,7 @@
 package credservice
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -202,6 +203,18 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 	default:
 		return msg + "; gateway policy does not allow it: ask the human"
 	}
+}
+
+// WithoutAlternatives returns a copy of e naming no alternative pairs, for
+// pairs whose target the operation fixes (such as the base branch of a
+// merge), where an allowed pair on another target would not serve.
+func (e *MissingGrantError) WithoutAlternatives() *MissingGrantError {
+	pairs := e.MissingPairs()
+	out := &MissingGrantError{Pair: e.Pair, Pairs: slices.Clone(pairs), Advice: make([]PairAdvice, len(pairs))}
+	for i := range pairs {
+		out.Advice[i] = PairAdvice{Refused: e.AdviceFor(i).Refused}
+	}
+	return out
 }
 
 // WithRepoSpelling returns a copy of e with every pair and alternative
