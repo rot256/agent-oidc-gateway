@@ -715,10 +715,6 @@ func TestIntegrationGWGitLazySigning(t *testing.T) {
 	token := enrolled.Token
 	ghToken := "ghp_e2e_lazy_sign_fixture"
 
-	dataDir := filepath.Join(root, "gw-data")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	knownHostsPath := filepath.Join(root, "known_hosts")
 	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 	allowedSigners := filepath.Join(root, "allowed_signers")
@@ -790,8 +786,7 @@ clients:
 			"-config", cfgPath,
 			"-allowed-key-types", "age",
 			"-allowed-recipients", testSymRecipient,
-			"-data-dir", dataDir,
-		}, secrets, "TestIntegrationGWGitLazySigning_"+suffix)
+		}, "TestIntegrationGWGitLazySigning_"+suffix)
 	}
 
 	wsDir := filepath.Join(root, "ws")

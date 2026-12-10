@@ -19,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
@@ -46,7 +47,7 @@ func TestE2EAgentNames(t *testing.T) {
 
 	startProc := func() *gatewayProc {
 		t.Helper()
-		proc := startGatewayProcess(t, bin, pki, cfgPath, []string{recipient}, keyPath, identity.String(), token)
+		proc := startGatewayProcess(t, bin, pki, cfgPath, []string{recipient}, keyPath)
 		f.wait(t)
 		return proc
 	}
@@ -88,7 +89,7 @@ func TestE2EAgentNames(t *testing.T) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	f.expect(t, bootstrap, enroll.RouteEnroll, token, enroll.EnrollRequest{
+	f.expect(t, bootstrap, enroll.RouteEnroll, token, enrollproto.EnrollRequest{
 		Origin: f.agentOrigin,
 		Slug:   "topic-2",
 		CSR:    string(csr),
@@ -98,7 +99,7 @@ func TestE2EAgentNames(t *testing.T) {
 	}
 
 	// 2b. Old gw (v0.2.3) is rejected with HTTP 426 before reserving "topic".
-	oldBody, err := json.Marshal(enroll.EnrollRequest{
+	oldBody, err := json.Marshal(enrollproto.EnrollRequest{
 		Origin: f.agentOrigin,
 		Slug:   "topic",
 		CSR:    string(csr),
