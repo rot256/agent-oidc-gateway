@@ -4,10 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
 func printLogsUsage(w io.Writer) {
@@ -45,9 +41,6 @@ func runLogs(ctx context.Context, args []string, opts cliOptions) int {
 	log, err := sess.GetLogs(ctx)
 	if err != nil {
 		printControlAPIError(opts.stderr, "gw logs", err, false)
-		if gwclient.IsMissingGrantError(err) {
-			fmt.Fprintln(opts.stderr, grantval.FormatRequestHint([]grantval.HintPair{{Permission: logpolicy.PermLogs}}))
-		}
 		return exitError
 	}
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw logs", escapeJSONTerminalRunes(log.Lines, true), "") {
