@@ -61,6 +61,7 @@ func TestCloudflareWiringEnviron(t *testing.T) {
 		"PATH=/bin", "HOME=/home/agent", "CLOUDFLARE_ACCOUNT_ID=acct",
 		"CLOUDFLARE_API_TOKEN=ambient", "CLOUDFLARE_API_BASE_URL=https://elsewhere.example/client/v4",
 		"NODE_EXTRA_CA_CERTS=/ambient.pem", "GW_CLIENT_TOKEN=bootstrap",
+		`CLOUDFLARE_API_HEADERS={"Authorization":"Bearer ambient"}`,
 	}
 	w := CloudflareWiring{baseURL: "https://gw.example/fwd/https/api.cloudflare.com/client/v4", token: secret.New("bearer"), caFile: "/gw/ca.pem"}
 	want := []string{

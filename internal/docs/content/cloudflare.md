@@ -26,8 +26,10 @@ and prints the `gw add` command to run.
 
 `gw cf` runs the native `cf` with your environment and arguments unchanged,
 except `CLOUDFLARE_API_TOKEN` (the gateway bearer) and
-`CLOUDFLARE_API_BASE_URL` (the gateway URL for the Cloudflare API base). The
-process environment takes precedence over a project `.env` file.
+`CLOUDFLARE_API_BASE_URL` (the gateway URL for the Cloudflare API base). It
+removes `CLOUDFLARE_API_HEADERS`, whose extra headers could replace the
+bearer's `Authorization` header. The process environment takes precedence
+over a project `.env` file.
 
 Only cf commands that call the Cloudflare API contact the gateway: the API
 commands of the pinned cf release (`cf schema --list`) and cf commands that

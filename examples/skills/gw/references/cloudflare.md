@@ -48,7 +48,7 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 | --- | --- |
 | Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
-| `gw cf` | Picks the only live Cloudflare grant, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account`. Sets `CLOUDFLARE_API_TOKEN` (bearer), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file); everything else is passed to `cf` unchanged. |
+| `gw cf` | Picks the only live Cloudflare grant, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account`. Sets `CLOUDFLARE_API_TOKEN` (bearer), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
 | Reference | `gwref:cloudflare/<scope>@<zone>` or `gwref:cloudflare/<scope>@account` in an environment variable for `gw run` |
 | Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_GW_URL` = gateway URL for the Cloudflare API base (`api_base_url`), `<NAME>_GW_CA_FILE` = CA bundle when `GW_CA_FILE` is a file |
 

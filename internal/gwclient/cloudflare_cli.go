@@ -24,6 +24,10 @@ const (
 	envNodeExtraCAs = "NODE_EXTRA_CA_CERTS"
 )
 
+// envCFAPIHeaders holds extra headers cf adds to every API request; an
+// authorization key in it would replace the bearer, so gw cf drops it.
+const envCFAPIHeaders = "CLOUDFLARE_API_HEADERS"
+
 var (
 	ErrCloudflareUsage   = errors.New("invalid Cloudflare selection")
 	ErrCloudflareGrant   = errors.New("no matching Cloudflare grant")
@@ -182,12 +186,13 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 }
 
 // Environ replaces cf's API token and base URL (and, with a gateway CA file,
-// Node's extra CA file) and keeps every other setting of the parent.
+// Node's extra CA file), drops cf's extra API headers, and keeps every other
+// setting of the parent.
 func (w CloudflareWiring) Environ(parent []string) []string {
 	child := make([]string, 0, len(parent)+3)
 	for _, pair := range StripBootstrapEnv(parent) {
 		name, _, _ := strings.Cut(pair, "=")
-		if name == envCFAPIToken || name == envCFAPIBaseURL || (name == envNodeExtraCAs && w.caFile != "") {
+		if name == envCFAPIToken || name == envCFAPIBaseURL || name == envCFAPIHeaders || (name == envNodeExtraCAs && w.caFile != "") {
 			continue
 		}
 		child = append(child, pair)

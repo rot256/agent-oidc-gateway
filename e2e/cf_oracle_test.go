@@ -47,7 +47,9 @@ func TestCFOracle(t *testing.T) {
 
 	f := newBearerFixture(t, time.Hour)
 	env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin",
-		"CLOUDFLARE_API_TOKEN=ambient-agent-token", "CLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4")
+		"CLOUDFLARE_API_TOKEN=ambient-agent-token", "CLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4",
+		// Extra API headers with an authorization key would replace the bearer.
+		`CLOUDFLARE_API_HEADERS={"Authorization":"Bearer ambient-header-token"}`)
 	// A project .env must not redirect cf or replace the bearer.
 	writeHCloudOracleFile(t, filepath.Join(work, ".env"),
 		"CLOUDFLARE_API_TOKEN=dotenv-token\nCLOUDFLARE_API_BASE_URL=https://127.0.0.1:1/client/v4\n", 0o600)
