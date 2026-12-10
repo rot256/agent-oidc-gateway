@@ -30,7 +30,9 @@ Start a feature on a shared branch pattern (needs approval):
 gw add github:read=OWNER/REPO 'github:contents:write=OWNER/REPO@feat/*' \
   github:pull-requests:write=OWNER/REPO   # needs approval
 gw wait                       # pass the approval_url to the human first
+gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b feat/login
+gw git commit -am "feat: add login"
 gw git push -u origin HEAD
 ```
 
