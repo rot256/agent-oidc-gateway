@@ -62,7 +62,7 @@ Use `--global` instead of the repo-local `config` to opt in everywhere.
 
 | Message starts with | What to do |
 | --- | --- |
-| `commit signing failed: missing sign:commit grant` | `gw add sign:commit`, `gw wait`, retry; or commit with `--no-gpg-sign`. |
+| `commit signing failed: missing sign:commit grant` | `gw add sign:commit`, `gw wait`, retry; or commit with `--no-gpg-sign`. If it says `gateway policy does not allow it: ask the human`, ask the human or commit with `--no-gpg-sign`. |
 | `commit author/committer does not match gateway commit identity` | Set `user.name`/`user.email` to the printed identity; for amend, rebase or cherry-pick of others' commits add `--reset-author`; or `--no-gpg-sign`. |
 | `commit signing is not configured on this gateway` | No signing key on this gateway. Commit with `--no-gpg-sign` and tell the human. |
 | `tag signing is not supported by the gateway` | `git tag --no-sign`. |

@@ -297,6 +297,7 @@ type CapabilitiesResponse struct {
 	HetznerProjects        []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree           []string                   `json:"approval_free,omitempty"`
 	SigningPublicKey       string                     `json:"signing_public_key,omitempty"`
+	SignCommitRefused      bool                       `json:"sign_commit_refused,omitempty"`
 	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitzero"`
 	Lifetimes              LifetimesCapability        `json:"lifetimes"`
 	Agent                  *AgentCapability           `json:"agent,omitzero"`

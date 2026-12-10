@@ -182,6 +182,9 @@ type CapabilitiesResult struct {
 	HetznerProjects     []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree        []string                                 `json:"approval_free,omitempty"`
 	SigningPublicKey    string                                   `json:"signing_public_key,omitempty"`
+	// SignCommitRefused is set when gateway policy refuses the agent a
+	// request for sign:commit.
+	SignCommitRefused bool `json:"sign_commit_refused,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// gateway signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`

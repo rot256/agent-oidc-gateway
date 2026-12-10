@@ -140,3 +140,32 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 		t.Fatalf("refused = %v, want %v", refused, want)
 	}
 }
+
+// The capabilities listing says when policy refuses the agent sign:commit,
+// so gw's signing helper says to ask the human instead of naming gw add.
+func TestCapabilitiesMarkRefusedSignCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+	}{{"allowed", true}, {"refused", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := concConfig(t)
+			if !tc.allowed {
+				delete(cfg.CredentialGroups, "signing")
+				delete(cfg.Access, "signing")
+			}
+			m := newConcManager(t, cfg)
+			p, _ := enrollTestPeer(t, m)
+			r := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
+			var caps struct {
+				SignCommitRefused bool `json:"sign_commit_refused"`
+			}
+			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &caps) != nil {
+				t.Fatalf("capabilities = %d %s", r.Code, r.Body)
+			}
+			if caps.SignCommitRefused == tc.allowed {
+				t.Fatalf("sign_commit_refused = %t with sign:commit allowed %t", caps.SignCommitRefused, tc.allowed)
+			}
+		})
+	}
+}

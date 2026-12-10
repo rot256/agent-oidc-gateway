@@ -156,6 +156,9 @@ func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
 // the workspace does not hold a live sign:commit grant.
 type MissingSignCommitGrantError struct {
 	Operation string
+	// Refused is set when gateway policy refuses the agent sign:commit, so
+	// the message says to ask the human instead of naming gw add.
+	Refused bool
 }
 
 func (e *MissingSignCommitGrantError) Error() string {
@@ -163,8 +166,12 @@ func (e *MissingSignCommitGrantError) Error() string {
 	if op == "" {
 		op = "commit signing"
 	}
-	return fmt.Sprintf("%s failed: missing %s grant; run \"gw add %s\" to request it, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
-		op, sshpolicy.PermSignCommit, sshpolicy.PermSignCommit)
+	request := fmt.Sprintf("run \"gw add %s\" to request it", sshpolicy.PermSignCommit)
+	if e.Refused {
+		request = "gateway policy does not allow it: ask the human"
+	}
+	return fmt.Sprintf("%s failed: missing %s grant; %s, or commit without signing with \"git commit --no-gpg-sign\" (or set commit.gpgSign=false)",
+		op, sshpolicy.PermSignCommit, request)
 }
 
 func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMissingSignCommitGrant }
@@ -785,7 +792,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	}
 	if !hasSignCommit {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			&MissingSignCommitGrantError{Operation: "commit signing"}
+			&MissingSignCommitGrantError{Operation: "commit signing", Refused: caps.SignCommitRefused}
 	}
 
 	wantName := caps.CommitIdentity.Name
