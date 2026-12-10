@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"net/http"
 	"sort"
 	"strconv"
@@ -23,6 +24,9 @@ type policyError struct {
 	// grant is the permission the agent lacks for this route, if the
 	// denial is a missing grant rather than a policy refusal.
 	grant grantKind
+	// dnsZone is the canonical zone a grantDNS denial needs, when the
+	// request names it; a request naming a zone by ID leaves it empty.
+	dnsZone string
 }
 
 // grantKind is the kind of Hetzner permission a missing-grant denial needs.
@@ -34,6 +38,7 @@ const (
 	grantRead
 	grantWrite
 	grantDangerous
+	grantDNS
 )
 
 // permission returns the permission of kind k for api, or "" for grantNone.
@@ -52,9 +57,29 @@ func (k grantKind) permission(api APIGroup) string {
 		return hetznerpolicy.PermHCloudDangerous
 	case k == grantDangerous:
 		return hetznerpolicy.PermHetznerStorageDangerous
+	case k == grantDNS && cloud:
+		return hetznerpolicy.PermHCloudDNS
 	default:
 		return ""
 	}
+}
+
+// missingPair returns the pair a missing-grant denial needs in project, or
+// false when e is a policy refusal or names no exact target.
+func (e *policyError) missingPair(api APIGroup, project string) (grantval.Pair, bool) {
+	perm := e.grant.permission(api)
+	target := project
+	if e.grant == grantDNS {
+		if e.dnsZone == "" {
+			return grantval.Pair{}, false
+		}
+		target += "/" + e.dnsZone
+	}
+	if perm == "" {
+		return grantval.Pair{}, false
+	}
+	pair, err := hetznerpolicy.ParsePair(perm, target, nil)
+	return pair, err == nil
 }
 
 func (e *policyError) Error() string {
@@ -687,6 +712,7 @@ func checkManagedCertificateDNS(ctx context.Context, caps grantCapabilities, res
 		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "dns_not_granted",
+			grant:   grantDNS,
 			message: "managed certificate requires hcloud:dns grant covering every domain name",
 		}
 	}

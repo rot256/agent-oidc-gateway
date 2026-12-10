@@ -367,6 +367,8 @@ func evaluateDNSWrite(
 		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "dns_not_granted",
+			grant:   grantDNS,
+			dnsZone: pathZoneName(matched),
 			message: "DNS operation requires hcloud:dns grant",
 		}
 	}
@@ -701,6 +703,20 @@ func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) 
 // resolveCanonicalZone resolves a path {id_or_name} (numeric zone ID or zone
 // name) to its canonical lowercase DNS zone name and decoded zone object.
 // Non-numeric zone names outside the grant are denied before any upstream call.
+// pathZoneName returns the canonical zone the route path names, or "" when
+// it names none or names the zone by ID.
+func pathZoneName(matched *MatchedRoute) string {
+	idOrName := matched.Params["id_or_name"]
+	if idOrName == "" || isPositiveInt64(idOrName) {
+		return ""
+	}
+	zone, err := hetznerpolicy.CanonicalDNSZoneName(idOrName)
+	if err != nil {
+		return ""
+	}
+	return zone
+}
+
 func resolveCanonicalZone(
 	ctx context.Context,
 	caps grantCapabilities,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
@@ -35,6 +36,13 @@ var hetznerErrorCodes = []string{
 	"ca_too_many_authorizations_failed_recently", "ca_too_many_certificates_issued_for_registered_domain",
 	"ca_too_many_duplicate_certificates", "could_not_verify_domain_delegated_to_zone",
 	"dns_zone_not_found", "dns_zone_is_secondary_zone",
+}
+
+// wireNeed is a need entry as the gateway sends it.
+type wireNeed struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target"`
+	Refused    bool   `json:"refused"`
 }
 
 // hcloudGoError is what hcloud-go v2.54.0 makes of an error response
@@ -117,5 +125,56 @@ func TestUpstreamDenialRetriedLikeHetzner(t *testing.T) {
 	}
 	if requests != maxRetries+1 {
 		t.Fatalf("hcloud-go sent %d requests, want %d (every retry)", requests, maxRetries+1)
+	}
+}
+
+// A missing Hetzner permission that policy refuses says to ask the human,
+// carries refused in need, and names no gw add command.
+func TestRefusedHetznerGrantSaysAskTheHuman(t *testing.T) {
+	h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
+		cfg.CredentialGroups["all-hcloud"] = []string{"hcloud:read *", "hcloud:write *"}
+	})
+	writeTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+	rec := h.do(http.MethodPost, "/hcloud/staging/v1/images/10/actions/change_protection", writeTok, `{"delete":false}`)
+	var got struct {
+		Error struct {
+			Code    string     `json:"code"`
+			Message string     `json:"message"`
+			Need    []wireNeed `json:"need"`
+		} `json:"error"`
+	}
+	if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("dangerous without a rule = %d %q", rec.Code, rec.Body.String())
+	}
+	want := wireNeed{Permission: "hcloud:dangerous", Target: "staging", Refused: true}
+	if got.Error.Code != "grant_missing" || len(got.Error.Need) != 1 || got.Error.Need[0] != want {
+		t.Fatalf("error = %+v, want grant_missing with need %+v", got.Error, want)
+	}
+	if !strings.HasSuffix(got.Error.Message, "gateway policy does not allow it: ask the human") ||
+		strings.Contains(got.Error.Message, "gw add") {
+		t.Fatalf("message = %q, want ask the human and no gw add", got.Error.Message)
+	}
+}
+
+// A request naming a zone it holds no DNS grant for is a missing grant for
+// that zone, with the pair to request.
+func TestDNSNotGrantedNamesZone(t *testing.T) {
+	h := newTestHarness(t)
+	writeTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+	rec := h.do(http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/change_ttl", writeTok, `{"ttl":600}`)
+	var got struct {
+		Error struct {
+			Code    string     `json:"code"`
+			Message string     `json:"message"`
+			Need    []wireNeed `json:"need"`
+		} `json:"error"`
+	}
+	if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("DNS write without a DNS grant = %d %q", rec.Code, rec.Body.String())
+	}
+	want := wireNeed{Permission: "hcloud:dns", Target: "staging/example.com"}
+	if got.Error.Code != "grant_missing" || len(got.Error.Need) != 1 || got.Error.Need[0] != want ||
+		!strings.HasSuffix(got.Error.Message, "; run: gw add 'hcloud:dns=staging/example.com'") {
+		t.Fatalf("error = %+v, want grant_missing naming %+v", got.Error, want)
 	}
 }

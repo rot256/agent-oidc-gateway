@@ -64,6 +64,9 @@ var ErrResponseBodyTooLarge = errors.New("upstream response exceeds size limit")
 type HetznerAuthorizer interface {
 	IsLocked() bool
 	AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*hetznerpolicy.HetznerAuthResult, error)
+	// AdviseSession says whether policy refuses a pair the agent of a live
+	// session lacks, for the advice in a missing-grant denial.
+	AdviseSession(sessionID string, pair grants.Pair) credservice.PairAdvice
 }
 
 // Option customizes a Handler (base URL and CA overrides are for tests only).
@@ -654,8 +657,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, authRes.Project, r.Method, matched.Route.Template, "deny", auditlog.DenialCode(pErr.reason), pErr.status)
 		var need *credservice.GrantNeed
-		if perm := pErr.grant.permission(matched.Route.API); perm != "" {
-			need = &credservice.GrantNeed{Permission: perm, Target: project}
+		if pair, ok := pErr.missingPair(matched.Route.API, project); ok {
+			n := credservice.NeedFor(pair, h.auth.AdviseSession(authRes.SessionID, pair))
+			need = &n
 		}
 		writePolicyError(w, pErr, need)
 		return

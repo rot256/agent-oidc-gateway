@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -69,3 +70,7 @@ func (a *testAuthorizer) AuthorizeHetznerToken(_ context.Context, token, project
 }
 
 func (a *testAuthorizer) IsLocked() bool { return a.svc.IsLocked() }
+
+func (a *testAuthorizer) AdviseSession(sessionID string, pair grants.Pair) credservice.PairAdvice {
+	return a.svc.AdviseSession(sessionID, pair)
+}

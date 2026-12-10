@@ -28,6 +28,10 @@ type hetznerAuth func(context.Context, string, string) (*hetznerpolicy.HetznerAu
 
 func (f hetznerAuth) IsLocked() bool { return false }
 
+func (f hetznerAuth) AdviseSession(string, grants.Pair) credservice.PairAdvice {
+	return credservice.PairAdvice{}
+}
+
 func (f hetznerAuth) AuthorizeHetznerToken(ctx context.Context, raw, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 	return f(ctx, raw, project)
 }
