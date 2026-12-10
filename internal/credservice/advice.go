@@ -129,8 +129,8 @@ func (c *memoryCore) refusedLocked(p agentpki.SealedPrincipal, permission, targe
 // Hetzner project: the permissions it refuses on the whole project, in
 // hetznerpolicy.ProjectPermissions order, and the narrower grants a rule on
 // any access path allows (label-restricted targets for a permission
-// refused on the whole project, and DNS zones or records). Callers hold
-// c.mu.
+// refused on the whole project, with only the project's scope label keys,
+// and DNS zones or records). Callers hold c.mu.
 func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project string) (refused, allowed []string) {
 	for _, perm := range hetznerpolicy.ProjectPermissions() {
 		if c.refusedLocked(p, perm, project) {
@@ -141,7 +141,7 @@ func (c *memoryCore) hetznerMarksLocked(p agentpki.SealedPrincipal, project stri
 		if !hetznerpolicy.IsRulePermission(rule.Permission) {
 			continue
 		}
-		for _, grant := range rule.ProjectRule.GrantsOn(rule.Permission, rule.Target, project) {
+		for _, grant := range rule.ProjectRule.GrantsOn(rule.Permission, rule.Target, project, c.catalog.HetznerProjects[project]) {
 			perm, target, _ := strings.Cut(grant, "=")
 			if target == project || perm != hetznerpolicy.PermHCloudDNS && !slices.Contains(refused, perm) {
 				continue

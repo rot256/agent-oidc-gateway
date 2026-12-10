@@ -56,7 +56,10 @@ func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 // read is not reported as refused, and gw names only grants the gateway
 // accepts. Before, one refused bit stood for both read permissions, so the
 // DNS-only and write-only projects got "ask the human" and the Cloud-only
-// project got a hetzner:storage:read command policy refuses.
+// project got a hetzner:storage:read command policy refuses. A label rule
+// is named only with a label key in the project's scope_label_keys: before,
+// the nolabel and otherkey projects got gw add commands for env=dev that
+// the gateway refuses as invalid pairs.
 func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 	sess, caps := policyHintSession(t, func(cfg *config.Config) {
 		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
@@ -64,10 +67,14 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 			"writeonly": {Token: secret.New("write-tok")},
 			"cloudonly": {Token: secret.New("cloud-tok")},
 			"unruled":   {Token: secret.New("other-tok")},
+			"nolabel":   {Token: secret.New("nolabel-tok")},
+			"otherkey":  {Token: secret.New("otherkey-tok"), ScopeLabelKeys: []string{"team"}},
+			"labelled":  {Token: secret.New("labelled-tok"), ScopeLabelKeys: []string{"env"}},
 		}
 		delete(cfg.CredentialGroups, "auto-hcloud")
 		delete(cfg.Access, "auto-hcloud")
-		cfg.CredentialGroups["auto-hetzner"] = []string{"hcloud:dns dnsonly/example.com", "hcloud:write writeonly"}
+		cfg.CredentialGroups["auto-hetzner"] = []string{"hcloud:dns dnsonly/example.com", "hcloud:write writeonly",
+			"hcloud:write nolabel[env=dev]", "hcloud:* otherkey[env=dev]", "hcloud:* labelled[env=dev]"}
 		cfg.Access["auto-hetzner"] = &config.AccessEntry{None: true}
 		cfg.CredentialGroups["manual-hetzner"] = []string{"hcloud:read cloudonly"}
 		cfg.Access["manual-hetzner"] = &config.AccessEntry{Principals: []string{"user:alice"}}
@@ -78,6 +85,11 @@ func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {
 		{"writeonly", "no matching Hetzner grant; gateway policy refuses hcloud:read and hetzner:storage:read on writeonly; " +
 			"it allows hcloud:write=writeonly (run: gw add 'hcloud:write=writeonly')"},
 		{"cloudonly", "no matching Hetzner grant; run: gw add 'hcloud:read=cloudonly' (gateway policy refuses hetzner:storage:read on cloudonly)"},
+		{"nolabel", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on nolabel: ask the human"},
+		{"otherkey", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on otherkey: ask the human"},
+		{"labelled", "no matching Hetzner grant; gateway policy refuses hcloud:read and hetzner:storage:read on labelled; " +
+			"it allows hcloud:dangerous=labelled[env=dev] (run: gw add 'hcloud:dangerous=labelled[env=dev]'), " +
+			"hcloud:write=labelled[env=dev] (run: gw add 'hcloud:write=labelled[env=dev]')"},
 		{"unruled", "no matching Hetzner grant; gateway policy does not allow a Hetzner grant on unruled: ask the human"},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
