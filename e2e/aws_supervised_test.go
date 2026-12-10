@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,6 +36,9 @@ case "$1" in
   quit) kill -QUIT $$ ;;
   segv) kill -SEGV $$ ;;
   wait) echo $$ > "$2"; exec sleep 30 ;;
+  tree) sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait ;;
+  ssm) trap "" INT; env --default-signal=INT sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait; echo "ssm ended"; exit 5 ;;
+  igntstp) trap "" TSTP; echo $$ > "$2.tmp"; mv "$2.tmp" "$2"; sleep 1; exit 7 ;;
   *) exit "$1" ;;
 esac
 `
@@ -77,19 +81,96 @@ func waitStatus(cmd *exec.Cmd) syscall.WaitStatus {
 // waitForPID waits for the fake aws to write its pid to file.
 func waitForPID(t *testing.T, file string) int {
 	t.Helper()
+	return waitForPIDs(t, file)[0]
+}
+
+// waitForPIDs waits for the fake aws to write its pid, and those of the
+// processes it started, to file.
+func waitForPIDs(t *testing.T, file string) []int {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if raw, err := os.ReadFile(file); err == nil && strings.HasSuffix(string(raw), "\n") {
-			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if err != nil {
-				t.Fatal(err)
+			var pids []int
+			for field := range strings.FieldsSeq(string(raw)) {
+				pid, err := strconv.Atoi(field)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, pid)
 			}
-			return pid
+			return pids
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("aws did not start")
-	return 0
+	return nil
+}
+
+// groupOutcome is how a gw aws command ended after a signal to its process
+// group.
+type groupOutcome struct {
+	status   string
+	stdout   string
+	hungPipe bool
+	survivor bool
+}
+
+// signalGroup runs gw aws kind as the leader of a new session and process
+// group, with stdout a pipe, waits for aws to start, sends sig to the group
+// and reports how gw ended, whether its stdout stayed open after it ended,
+// and whether any process aws started outlived it.
+func (s *supervisedAWS) signalGroup(t *testing.T, supervised bool, path, kind, pidFile string, sig syscall.Signal) groupOutcome {
+	t.Helper()
+	stdout, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	cmd := s.command(supervised, path, "aws", kind, pidFile)
+	cmd.Stdout = w
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := waitForPIDs(t, pidFile)
+	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		<-done
+		t.Fatalf("%s aws %s, %v to gw's group: gw did not end", mode(supervised), kind, sig)
+	}
+	var out groupOutcome
+	_ = stdout.SetReadDeadline(time.Now().Add(2 * time.Second))
+	raw, err := io.ReadAll(stdout)
+	out.stdout, out.hungPipe = string(raw), errors.Is(err, os.ErrDeadlineExceeded)
+	if ws := waitStatus(cmd); ws.Signaled() {
+		out.status = "signal " + ws.Signal().String()
+	} else {
+		out.status = "exit " + strconv.Itoa(ws.ExitStatus())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for _, pid := range pids {
+		for !processGone(pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !processGone(pid) {
+			out.survivor = true
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	return out
 }
 
 func waitDone(t *testing.T, cmd *exec.Cmd, what string) {
@@ -277,9 +358,11 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	}
 
 	// A signal sent to gw's pid alone, without a controlling terminal,
-	// reaches aws once and ends gw as it ends aws.
+	// reaches aws once and ends gw as it ends aws. (gw absorbs SIGINT: it
+	// cannot tell one sent to its pid from one sent to its group, which
+	// aws gets from the kernel, and the AWS CLI catches it.)
 	for _, supervised := range []bool{false, true} {
-		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP} {
+		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP} {
 			pidFile := filepath.Join(root, fmt.Sprintf("pid-%s-%d", mode(supervised), sig))
 			var stderr bytes.Buffer
 			cmd := s.command(supervised, short, "aws", "wait", pidFile)
@@ -300,6 +383,84 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 				_ = syscall.Kill(child, syscall.SIGKILL)
 				t.Fatalf("%s %v to gw: aws still runs", mode(supervised), sig)
 			}
+		}
+	}
+
+	// A signal to gw's process group, without a controlling terminal (how
+	// agent harnesses stop a command), reaches aws and every process aws
+	// started, once, exactly as it does when aws runs in place: none
+	// survives holding gw's stdout open, and gw ends as it would in place.
+	for _, tc := range []struct {
+		kind string
+		sig  syscall.Signal
+	}{
+		{"tree", syscall.SIGTERM},
+		{"tree", syscall.SIGKILL},
+		// aws ignores SIGINT while a session plugin it started takes it.
+		{"ssm", syscall.SIGINT},
+	} {
+		var outcomes [2]groupOutcome
+		for i, supervised := range []bool{false, true} {
+			pidFile := filepath.Join(root, fmt.Sprintf("pid-group-%s-%s-%d", mode(supervised), tc.kind, tc.sig))
+			outcomes[i] = s.signalGroup(t, supervised, short, tc.kind, pidFile, tc.sig)
+		}
+		if outcomes[0].hungPipe || outcomes[0].survivor {
+			t.Fatalf("aws %s, %v to the group, in place: %+v", tc.kind, tc.sig, outcomes[0])
+		}
+		if outcomes[1] != outcomes[0] {
+			t.Fatalf("aws %s, %v to gw's group: supervised %+v, in place %+v", tc.kind, tc.sig, outcomes[1], outcomes[0])
+		}
+	}
+
+	// SIGTSTP to gw's group stops gw as it stops aws in place, and SIGCONT
+	// resumes it. (The group is not orphaned: the test is its parent, in
+	// the same session; the kernel does not stop an orphaned group.)
+	for _, supervised := range []bool{false, true} {
+		pidFile := filepath.Join(root, "pid-group-tstp-"+mode(supervised))
+		cmd := s.command(supervised, short, "aws", "wait", pidFile)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitForPID(t, pidFile)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTSTP)
+		stopped := make(chan bool, 1)
+		go func() {
+			var info unix.Siginfo
+			err := unix.Waitid(unix.P_PID, cmd.Process.Pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT, nil)
+			stopped <- err == nil && info.Code == 5 // CLD_STOPPED
+		}()
+		select {
+		case ok := <-stopped:
+			if !ok {
+				t.Fatalf("%s: SIGTSTP to the group ended gw instead of stopping it", mode(supervised))
+			}
+		case <-time.After(5 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("%s: SIGTSTP to the group did not stop gw", mode(supervised))
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGCONT)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		waitDone(t, cmd, "group SIGTSTP "+mode(supervised))
+		if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("%s: after SIGCONT, SIGTERM to the group: %v", mode(supervised), ws)
+		}
+	}
+
+	// SIGTSTP sent to gw's pid alone, when aws ignores it, stops neither:
+	// aws runs on and gw ends with it.
+	for _, supervised := range []bool{false, true} {
+		pidFile := filepath.Join(root, "pid-igntstp-"+mode(supervised))
+		cmd := s.command(supervised, short, "aws", "igntstp", pidFile)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitForPID(t, pidFile)
+		_ = cmd.Process.Signal(syscall.SIGTSTP)
+		waitDone(t, cmd, "ignored SIGTSTP "+mode(supervised))
+		if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 7 {
+			t.Fatalf("%s: SIGTSTP aws ignores: %v", mode(supervised), ws)
 		}
 	}
 

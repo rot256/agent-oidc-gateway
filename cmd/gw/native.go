@@ -219,38 +219,35 @@ func recordInheritedIgnoredSignals() {
 // exec would have reported.
 //
 // The child is meant to behave as if gw had exec'd it, so signals reach it
-// once, as they would reach that process:
+// as they would reach that process. The child stays in gw's process group,
+// with or without a controlling terminal: a signal sent to the group (by the
+// terminal, a shell's job control, or kill(-pgid) from whatever runs gw,
+// SIGKILL included) reaches the child and every process it starts straight
+// from the kernel, once, as it would after exec.
 //
-//   - With a controlling terminal, the child stays in gw's process group,
-//     so the terminal and the shell's job control (SIGINT, SIGQUIT, SIGTSTP,
-//     SIGCONT, SIGWINCH, SIGHUP from the shell) reach it directly. gw
-//     absorbs SIGINT and SIGQUIT instead of forwarding them: it cannot tell
-//     a keypress, which the child already got, from a signal sent to gw's
-//     pid alone, and delivering SIGINT twice interrupts the child's own
-//     cleanup. Job-control stops stop gw too, as the shell expects.
-//   - Without one (how agents run commands), nothing but kill(2) signals
-//     either process. The child gets its own process group, so a signal to
-//     gw's group reaches only gw, and gw forwards each signal once:
-//     SIGINT, SIGQUIT, SIGWINCH, SIGCONT and SIGTSTP (gw then stops
-//     itself, as an exec'd process would stop).
-//
-// In both cases gw forwards SIGHUP, SIGTERM, SIGUSR1 and SIGUSR2, whose
-// default action ends the child, so a second delivery from a group-wide
-// signal changes nothing. A signal ignored when gw started stays ignored:
-// gw neither handles nor forwards it, and the child inherits SIG_IGN. If gw
-// is killed, the kernel kills the child (Pdeathsig), as it would have
-// killed the exec'd process.
+// gw receives such a signal too and cannot tell it from one sent to its pid
+// alone, which only gw would get. It forwards to the child's pid the
+// signals that a second delivery cannot change for the AWS CLI, which does
+// not catch them: SIGHUP, SIGQUIT, SIGTERM, SIGUSR1 and SIGUSR2 (the first
+// delivery has already ended the child), SIGWINCH and SIGCONT (they do
+// nothing more the second time), and SIGTSTP (a stopped child stays
+// stopped). A program that caught one of these would run its handler twice
+// for a group-wide signal. gw absorbs SIGINT, which the AWS CLI catches to
+// stop a command, or ignores while a session plugin it started takes it: a
+// second SIGINT would interrupt its cleanup, so a SIGINT sent to gw's pid
+// alone does not reach it. On SIGTSTP gw stops itself, as the exec'd
+// process would be stopped, only once the child has stopped; a child that
+// ignores SIGTSTP keeps gw running. SIGSTOP and SIGKILL cannot be caught:
+// SIGSTOP sent to gw's pid alone stops only gw, and SIGKILL kills the child
+// through Pdeathsig, as it would have killed the exec'd process. A signal
+// ignored when gw started stays ignored: gw neither handles nor forwards it,
+// and the child inherits SIG_IGN.
 func superviseChild(paths []string, status int, argv, environ []string) (code int, sig syscall.Signal, started bool) {
-	ctty := hasControllingTerminal()
-	forward := []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGUSR1, syscall.SIGUSR2}
-	var absorb []os.Signal
-	if ctty {
-		absorb = []os.Signal{syscall.SIGINT, syscall.SIGQUIT}
-	} else {
-		forward = append(forward, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGTSTP)
-	}
-	forward = slices.DeleteFunc(forward, isInheritedIgnored)
-	absorb = slices.DeleteFunc(absorb, isInheritedIgnored)
+	forward := slices.DeleteFunc([]os.Signal{
+		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
+		syscall.SIGUSR2, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGTSTP,
+	}, isInheritedIgnored)
+	absorb := slices.DeleteFunc([]os.Signal{syscall.SIGINT}, isInheritedIgnored)
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, append(slices.Clone(forward), absorb...)...)
 	defer signal.Stop(signals)
@@ -264,7 +261,7 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 	attr := &os.ProcAttr{
 		Env:   environ,
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
-		Sys:   &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: !ctty},
+		Sys:   &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	}
 	var child *os.Process
 	for _, path := range paths {
@@ -299,7 +296,7 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 				}
 				_ = child.Signal(got)
 				if got == syscall.SIGTSTP {
-					_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+					go stopWithChild(child.Pid)
 				}
 			case <-done:
 				return
@@ -322,14 +319,24 @@ func isInheritedIgnored(sig os.Signal) bool {
 	return slices.Contains(inheritedIgnoredSignals, sig)
 }
 
-// hasControllingTerminal reports whether gw has a controlling terminal.
-func hasControllingTerminal() bool {
-	fd, err := unix.Open("/dev/tty", unix.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return false
+// cldStopped is the siginfo code of a child stopped by a signal.
+const cldStopped = 5
+
+// stopWithChild stops gw once the child pid has stopped, as the exec'd
+// process would be stopped. If the child ends instead, or has been reaped,
+// gw keeps running.
+func stopWithChild(pid int) {
+	var info unix.Siginfo
+	for {
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT, nil)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err == nil && info.Code == cldStopped {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+		}
+		return
 	}
-	_ = unix.Close(fd)
-	return true
 }
 
 // dieBySignal ends gw with sig, as the child it ran ended. Go's own handler
