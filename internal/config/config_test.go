@@ -428,6 +428,15 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 		{"0s", 0},
 		{"-1s", 0},
 		{"null", 0},
+		{"~", 0},
+		{"invalid", 0},
+		{"''", 0},
+		{"[]", 0},
+		{"{}", 0},
+		{"true", 0},
+		{"42", 0},
+		{"999999999999999999999999h", 0},
+		{"!custom 30m", 0},
 	} {
 		t.Run(test.value, func(t *testing.T) {
 			raw := base

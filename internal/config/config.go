@@ -23,8 +23,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-// ErrInvalidDerivedTTL indicates lifetimes.derived_ttl is null, non-positive,
-// or exceeds DefaultDerivedTTL (2h).
+// ErrInvalidDerivedTTL indicates lifetimes.derived_ttl is malformed,
+// non-positive, or greater than DefaultDerivedTTL (2h).
 var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived_ttl (bearer idle timeout) must be positive and at most 2h")
 
 // Config is the decrypted gateway instance configuration (§12a).
@@ -215,8 +215,11 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			if strings.HasPrefix(childPath, "agent.") && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
 			}
-			if childPath == "lifetimes.derived_ttl" && v.Tag == "!!null" {
-				return cfgval.Check(ErrInvalidDerivedTTL.Error(), fmt.Errorf("%w: must not be null", ErrInvalidDerivedTTL))
+			if childPath == "lifetimes.derived_ttl" {
+				var duration Duration
+				if v.ShortTag() != "!!str" || duration.UnmarshalYAML(v) != nil {
+					return cfgval.Check(ErrInvalidDerivedTTL.Error(), ErrInvalidDerivedTTL)
+				}
 			}
 			if repo, ok := strings.CutPrefix(path, "github.repos."); ok && keyName == "allowed_bases" && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				canon := strings.ToLower(strings.TrimSpace(repo))
