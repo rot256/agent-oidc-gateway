@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"maps"
 	"net/http"
@@ -192,7 +193,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	f := newAWSFixture(t, nil)
 	ctx := t.Context()
 	p := controlProblem(t, control(f.m, ctx, nil, http.MethodPost, routeAWSCredentials, `{"target":"fixed"}`), http.StatusUnauthorized)
-	if p.Code != "unauthorized" {
+	if p.Code != errcode.Unauthorized {
 		t.Fatalf("bootstrap authenticated AWS vend: %+v", p)
 	}
 	wrongMethod := control(f.m, ctx, f.peer, http.MethodGet, routeAWSCredentials, "")
@@ -209,13 +210,13 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	}
 
 	unknown := controlProblem(t, f.vend(f.peer, "unknown-template", ""), http.StatusBadRequest)
-	if unknown.Code != "invalid_target" || len(unknown.Need) != 0 {
+	if unknown.Code != errcode.InvalidTarget || len(unknown.Need) != 0 {
 		t.Fatalf("unknown template was treated as a requestable grant: %+v", unknown)
 	}
 
 	scoped := awsFixed + "@" + awsResource
 	f.grant(t, f.peer, awsFixed, "", "never")
-	if p := controlProblem(t, f.vend(f.peer, scoped, ""), http.StatusForbidden); p.Code != "grant_missing" ||
+	if p := controlProblem(t, f.vend(f.peer, scoped, ""), http.StatusForbidden); p.Code != errcode.GrantMissing ||
 		len(p.Need) != 1 || p.Need[0] != (GrantNeed{Permission: aws.Permission, Target: scoped}) {
 		t.Fatalf("unscoped grant used for scoped target: %+v", p)
 	}
@@ -225,29 +226,29 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	controlProblem(t, f.vend(second, awsFixed, ""), http.StatusForbidden)
 	controlProblem(t, f.vend(second, scoped+"-sibling", ""), http.StatusForbidden)
 	unexpectedIP := controlProblem(t, f.vend(second, scoped, awsTestIPv4), http.StatusBadRequest)
-	if unexpectedIP.Code != "invalid_source_ip" || !strings.Contains(unexpectedIP.Message, "Omit source_ip") {
+	if unexpectedIP.Code != errcode.InvalidSourceIP || !strings.Contains(unexpectedIP.Message, "Omit source_ip") {
 		t.Fatalf("unexpected source IP gave incorrect guidance: %+v", unexpectedIP)
 	}
 
 	exactGrant := f.grant(t, f.peer, scoped, "", "5m")
 	boundGrant := f.grant(t, f.peer, awsBound, awsTestIPv6, "5m")
 	v4Grant := f.grant(t, f.peer, awsBound, awsTestIPv4, "5m")
-	if p := controlProblem(t, f.vend(f.peer, awsBound, "93.184.216.11"), http.StatusForbidden); p.Code != "grant_missing" ||
+	if p := controlProblem(t, f.vend(f.peer, awsBound, "93.184.216.11"), http.StatusForbidden); p.Code != errcode.GrantMissing ||
 		len(p.Need) != 1 || p.Need[0].SourceIP != "93.184.216.11" {
 		t.Fatalf("unexpected different IP result: %+v", p)
 	}
 	missingReq := controlProblem(t, control(f.m, ctx, f.peer, http.MethodPost, routeRequests,
 		fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q}]}`, awsBound)), http.StatusBadRequest)
-	if len(missingReq.Pairs) != 1 || missingReq.Pairs[0].Code != "source_ip_required" {
+	if len(missingReq.Pairs) != 1 || missingReq.Pairs[0].Code != errcode.SourceIPRequired {
 		t.Fatalf("missing source_ip on POST /gw/v1/requests = %+v, want pair code source_ip_required", missingReq)
 	}
 	missingVend := controlProblem(t, f.vend(f.peer, awsBound, ""), http.StatusBadRequest)
-	if missingVend.Code != "source_ip_required" {
+	if missingVend.Code != errcode.SourceIPRequired {
 		t.Fatalf("missing source_ip on POST /gw/v1/aws/credentials = %+v, want code source_ip_required", missingVend)
 	}
 	for _, ip := range []string{"1.1.1.1", "2606:2800:220::/48", "::ffff:93.184.216.10"} {
 		badIP := controlProblem(t, f.vend(f.peer, awsBound, ip), http.StatusBadRequest)
-		if badIP.Code != "invalid_source_ip" {
+		if badIP.Code != errcode.InvalidSourceIP {
 			t.Fatalf("invalid source_ip %q = %+v, want code invalid_source_ip", ip, badIP)
 		}
 	}
@@ -392,7 +393,7 @@ func TestAgentAWSVendUnionConflicts(t *testing.T) {
 			f.grant(t, f.peer, tc.b.Target, tc.b.SourceIP, "5m")
 			f.grant(t, f.peer, tc.a.Target, tc.a.SourceIP, "5m")
 			p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
-			if p.Code != "aws_target_required" || !strings.Contains(p.Message, tc.message) ||
+			if p.Code != errcode.AWSTargetRequired || !strings.Contains(p.Message, tc.message) ||
 				!strings.Contains(p.Message, "GW_AWS_TARGET") ||
 				!slices.Equal(p.Candidates, []awsCredentialsInput{tc.a, tc.b}) || f.callCount() != 0 {
 				t.Fatalf("expected ordered conflict with selectors and no STS calls: %+v", p)
@@ -420,7 +421,7 @@ func TestAgentAWSVendUnionPrefersRenewedGrant(t *testing.T) {
 	controlResult[releaseResult](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRelease,
 		fmt.Sprintf(`{"grant_ids":[%q]}`, renewal.GrantID)), http.StatusOK)
 	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
-	if p.Code != "grant_expiring" || f.callCount() != 6 {
+	if p.Code != errcode.GrantExpiring || f.callCount() != 6 {
 		t.Fatal("removing the preferred member did not restore the older member's bound")
 	}
 }
@@ -446,7 +447,7 @@ func TestAgentAWSVendUnionPackedPolicyLimit(t *testing.T) {
 	for i := range 2 {
 		rec := f.vend(f.peer, "", "")
 		p := controlProblem(t, rec, http.StatusConflict)
-		if p.Code != "aws_policy_too_large" || rec.Header().Get("Retry-After") != "5" ||
+		if p.Code != errcode.AWSPolicyTooLarge || rec.Header().Get("Retry-After") != "5" ||
 			strings.Contains(rec.Body.String(), "private STS error") || len(attempts) != 1 {
 			t.Fatalf("vend %d: unexpected packed size result, or backoff retried STS: %s", i, rec.Body.String())
 		}
@@ -464,7 +465,7 @@ func TestAgentAWSConflictBoundsChoices(t *testing.T) {
 		}, "")})
 	}
 	rec := httptest.NewRecorder()
-	writeAWSConflict(rec, "aws_target_required", "AWS grants use different templates.", members)
+	writeAWSConflict(rec, errcode.AWSTargetRequired, "AWS grants use different templates.", members)
 	var out struct {
 		Error apiProblem `json:"error"`
 	}
@@ -485,7 +486,7 @@ func TestAgentAWSVendUnionPolicyLimit(t *testing.T) {
 		f.grant(t, f.peer, awsFixed+"@"+awsResource+strings.Repeat("a", 400)+strconv.Itoa(i), "", "5m")
 	}
 	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
-	if p.Code != "aws_policy_too_large" || !strings.Contains(p.Message, "2,048") ||
+	if p.Code != errcode.AWSPolicyTooLarge || !strings.Contains(p.Message, "2,048") ||
 		!strings.Contains(p.Message, "GW_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
 		t.Fatalf("expected local policy size rejection: %+v", p)
 	}
@@ -527,7 +528,7 @@ func TestAgentAWSVendUnionFencesMemberChanges(t *testing.T) {
 			releaseSTS()
 			select {
 			case res := <-done:
-				if p := controlProblem(t, res, http.StatusConflict); p.Code != "access_changed" || strings.Contains(res.Body.String(), "scoped-") {
+				if p := controlProblem(t, res, http.StatusConflict); p.Code != errcode.AccessChanged || strings.Contains(res.Body.String(), "scoped-") {
 					t.Fatalf("membership change did not fence delivery: %+v", p)
 				}
 			case <-time.After(5 * time.Second):
@@ -660,7 +661,7 @@ func TestAgentAWSVendFencesInFlightResult(t *testing.T) {
 				case "lock":
 					status, code = http.StatusServiceUnavailable, "locked"
 				}
-				if p := controlProblem(t, out, status); p.Code != code || strings.Contains(out.Body.String(), "scoped-") {
+				if p := controlProblem(t, out, status); p.Code.String() != code || strings.Contains(out.Body.String(), "scoped-") {
 					t.Fatalf("late vend was not fenced: %+v", p)
 				}
 			case <-time.After(5 * time.Second):
@@ -752,7 +753,7 @@ func TestAgentAWSVendFailureAndBackoffDoNotRefreshGrant(t *testing.T) {
 		f.elapsed.Add(int64(advance))
 		out := f.vend(f.peer, awsFixed, "")
 		p := controlProblem(t, out, http.StatusBadGateway)
-		if p.Code != "upstream_unavailable" || out.Header().Get("Retry-After") == "" {
+		if p.Code != errcode.UpstreamUnavailable || out.Header().Get("Retry-After") == "" {
 			t.Fatalf("want sanitized failure with backoff, got %+v", p)
 		}
 		f.assertGrantExpiry(t, held.GrantID, *held.ExpiresAt)
@@ -798,7 +799,7 @@ func TestAgentAWSVendReportsExpiringGrantWithoutCallingSTS(t *testing.T) {
 
 	out := f.vend(f.peer, awsFixed, "")
 	p := controlProblem(t, out, http.StatusConflict)
-	if p.Code != "grant_expiring" || !strings.Contains(p.Message, "longer grant") || out.Header().Get("Retry-After") != "" {
+	if p.Code != errcode.GrantExpiring || !strings.Contains(p.Message, "longer grant") || out.Header().Get("Retry-After") != "" {
 		t.Fatalf("want actionable lifetime error without retry delay, got %+v", p)
 	}
 	if f.callCount() != 0 {

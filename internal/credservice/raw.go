@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"strconv"
 	"strings"
@@ -59,21 +60,21 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 		return status
 	}
 	if len(in.Items) == 0 || len(in.Items) > maxPairsPerRequest || in.AvailableValueBytes == nil || *in.AvailableValueBytes < 0 {
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit 1 to 128 items and a nonnegative available_value_bytes limit.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Submit 1 to 128 items and a nonnegative available_value_bytes limit.", nil)
 	}
 	pairs := make([]grants.Pair, len(in.Items))
 	for i, item := range in.Items {
 		hasSecret := item.Secret != ""
 		hasOwn := item.Own != ""
 		if hasSecret == hasOwn || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
-			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name or tokenized reference and a positive max_value_bytes limit.", []PairIssue{{
-				Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
+			return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact secret name or tokenized reference and a positive max_value_bytes limit.", []PairIssue{{
+				Index: i, Code: errcode.InvalidRawSelector, Message: "Check this raw selector and its byte limit.",
 			}})
 		}
 		if hasOwn {
 			if item.Grant != nil || secretpolicy.ValidateOwnTokenRef(item.Own) != nil {
-				return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact tokenized reference without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
-					Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
+				return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact tokenized reference without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
+					Index: i, Code: errcode.InvalidRawSelector, Message: "Check this raw selector and its byte limit.",
 				}})
 			}
 			continue
@@ -85,8 +86,8 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 			validID = found && validHandle(raw)
 		}
 		if err != nil || !validID {
-			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name, an optional full grant ID, and a positive max_value_bytes limit.", []PairIssue{{
-				Index: i, Code: string(issueInvalidRawSelector), Message: "Check this raw selector and its byte limit.",
+			return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact secret name, an optional full grant ID, and a positive max_value_bytes limit.", []PairIssue{{
+				Index: i, Code: errcode.InvalidRawSelector, Message: "Check this raw selector and its byte limit.",
 			}})
 		}
 		pairs[i] = pair
@@ -149,7 +150,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				continue
 			}
 			missing := apiProblem{
-				Code: "own_missing", Message: "No stored secret matches this reference.",
+				Code: errcode.OwnMissing, Message: "No stored secret matches this reference.",
 			}
 			if !in.AllowMissing {
 				missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
@@ -168,7 +169,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			continue
 		}
 		missing := apiProblem{
-			Code: "grant_missing", Message: "No live raw grant matches this selector.",
+			Code: errcode.GrantMissing, Message: "No live raw grant matches this selector.",
 			Need: []GrantNeed{{Permission: pair.Permission, Target: pair.Target.Secret}},
 		}
 		if !in.AllowMissing {
@@ -200,7 +201,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		if result.Error != nil {
 			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
-				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		} else if item.Own != "" {
 			tok := ownValues[i]
@@ -209,13 +210,13 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				return rawSizeFailure()
 			}
 			if !utf8.Valid(tok) || bytes.IndexByte(tok, 0) >= 0 {
-				return nil, apiProblem{Code: "invalid_raw_value", Message: "A stored secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InvalidRawValue, Message: "A stored secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
 			}
 			sum += len(tok)
 			encodedItem, err = encodeOwnRedeemItem(i, tok)
 			if err != nil {
 				clear(encodedItem[:cap(encodedItem)])
-				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		} else {
 			value := c.cfg.Secrets[pairs[i].Target.Secret].Value.Reveal()
@@ -224,13 +225,13 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				return rawSizeFailure()
 			}
 			if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-				return nil, apiProblem{Code: "invalid_raw_value", Message: "A raw secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InvalidRawValue, Message: "A raw secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
 			}
 			sum += len(value) // Every item consumes environment space, including aliases.
 			result.Value = &value
 			encodedItem, err = strictjson.Marshal(result)
 			if err != nil {
-				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+				return nil, apiProblem{Code: errcode.InternalError, Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
 		}
 
@@ -344,7 +345,7 @@ func encodeOwnRedeemItem(index int, value []byte) ([]byte, error) {
 
 func rawSizeFailure() ([]byte, apiProblem, int, error) {
 	return nil, apiProblem{
-		Code: "raw_size_limit", Message: "The raw values exceed a per-item, combined, or response byte limit.",
+		Code: errcode.RawSizeLimit, Message: "The raw values exceed a per-item, combined, or response byte limit.",
 	}, http.StatusRequestEntityTooLarge, nil
 }
 

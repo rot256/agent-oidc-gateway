@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net"
 	"net/http"
@@ -140,15 +141,15 @@ func (h *Handler) currentTransportGen() uint64 {
 }
 
 func writeLockedError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`)
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.Locked, "The gateway is locked."))
 }
 
 func writeStoreFencedError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, `{"error":{"code":"store_fenced","message":"The namespace store is fenced pending operator verification."}}`)
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.StoreFenced, "The namespace store is fenced pending operator verification."))
 }
 
 func writeShuttingDownError(w http.ResponseWriter) {
-	writeServiceUnavailableJSON(w, `{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`)
+	writeServiceUnavailableJSON(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down."))
 }
 
 func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {

@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"slices"
 	"strings"
 
@@ -73,11 +74,11 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 		if raw.Permission == githubpolicy.PermRead {
 			pair, err := grants.ParsePair(githubpolicy.PermRead, raw.Target, nil)
 			if err != nil {
-				bad.add(i, raw.Permission, issueInvalidPair, "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+				bad.add(i, raw.Permission, errcode.InvalidPair, "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
 				continue
 			}
 			if raw.SourceIP != "" {
-				bad.add(i, raw.Permission, issueInvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
+				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
 				continue
 			}
 			for _, readPerm := range githubpolicy.ReadPermissions() {
@@ -89,13 +90,13 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 		}
 		pair, err := grants.ParsePair(raw.Permission, raw.Target, nil)
 		if err != nil {
-			bad.add(i, raw.Permission, issueInvalidPair, "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
+			bad.add(i, raw.Permission, errcode.InvalidPair, "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
 			continue
 		}
 		if pair.Target.Kind == grants.TargetDestination && pair.Target.Secret == "" {
 			pair, err = grants.ParsePair(raw.Permission, raw.Target, catalog)
 			if err != nil {
-				bad.add(i, raw.Permission, issueUnresolvedDestination, "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
+				bad.add(i, raw.Permission, errcode.UnresolvedDestination, "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
 				continue
 			}
 		}
@@ -103,7 +104,7 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 		if raw.SourceIP != "" {
 			addr, err := aws.ParseAgentSourceIP(raw.SourceIP)
 			if err != nil || !aws.IsPermission(pair.Permission) {
-				bad.add(i, raw.Permission, issueInvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
+				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "This is not a valid AWS source_ip selector.", "Use the IP from a live grant or omit source_ip.")
 				continue
 			}
 			ip = addr.String()

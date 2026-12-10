@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"strings"
 	"time"
@@ -177,13 +178,13 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	}()
 
 	if len(in.Value) == 0 {
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Secret value must not be empty.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Secret value must not be empty.", nil)
 	}
 	if len(in.Value) > secretpolicy.MaxOwnTokenValueBytes {
-		return writeControlError(w, http.StatusRequestEntityTooLarge, "value_too_large", "Secret value exceeds the 64 KiB limit.", nil)
+		return writeControlError(w, http.StatusRequestEntityTooLarge, errcode.ValueTooLarge, "Secret value exceeds the 64 KiB limit.", nil)
 	}
 	if !utf8.Valid(in.Value) || bytes.IndexByte(in.Value, 0) >= 0 {
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Secret value must be valid UTF-8 without NUL bytes.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Secret value must be valid UTF-8 without NUL bytes.", nil)
 	}
 
 	var idBytes [secretpolicy.OwnTokenIDBytes]byte
@@ -230,7 +231,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	if c.ownTokenBytes+len(storedValue) > c.maxOwnTokenBytes ||
 		c.ownTokenBytesByClient[client]+len(storedValue) > clientLimit {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, "tokenize_capacity", "The stored secret memory cap for this client or gateway has been reached. Delete unused secrets with \"gw tokenize --delete\", wait for existing secrets to expire, or revoke unused identities and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or gateway has been reached. Delete unused secrets with \"gw tokenize --delete\", wait for existing secrets to expire, or revoke unused identities and try again.", nil)
 	}
 
 	owner := identity.ID()
@@ -240,15 +241,15 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	}
 	if b != nil && len(b.tokens) >= maxOwnTokensPerIdentity {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, "tokenize_limit", "This identity already has 64 stored secrets. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeLimit, "This identity already has 64 stored secrets. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
 	}
 	if b != nil && b.bytes+len(storedValue) > maxOwnTokenBytesPerIdentity {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, "tokenize_capacity", "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
 	}
 	if b != nil && b.tokens[ref] != nil {
 		c.unlock()
-		return writeControlError(w, http.StatusInternalServerError, "internal_error", "The gateway could not complete this request.", nil)
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not complete this request.", nil)
 	}
 	if b == nil {
 		p := identity.principal()
@@ -293,7 +294,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	ref := strings.TrimPrefix(r.URL.Path, routeTokenize+"/")
 	if err := secretpolicy.ValidateOwnTokenRef(ref); err != nil {
-		return writeControlError(w, http.StatusNotFound, "tokenize_not_found", "Stored secret not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
 	}
 	c.mu.Lock()
 	now := c.now().UTC()
@@ -305,12 +306,12 @@ func (c *memoryCore) serveDeleteTokenize(w http.ResponseWriter, r *http.Request,
 	b := c.ownTokens[owner]
 	if b == nil || !c.pruneOwnBucketLocked(b, now) {
 		c.mu.Unlock()
-		return writeControlError(w, http.StatusNotFound, "tokenize_not_found", "Stored secret not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
 	}
 	value, ok := b.tokens[ref]
 	if !ok {
 		c.mu.Unlock()
-		return writeControlError(w, http.StatusNotFound, "tokenize_not_found", "Stored secret not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.TokenizeNotFound, "Stored secret not found.", nil)
 	}
 	if err := gwcompat.Check(r.Context()); err != nil {
 		c.mu.Unlock()

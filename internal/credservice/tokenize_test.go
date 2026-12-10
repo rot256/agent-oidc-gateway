@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -71,11 +72,11 @@ func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
 	rB := control(m, t.Context(), pB, http.MethodPost, routeRawRedeem,
 		fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, ownItem))
 	probB := controlProblem(t, rB, http.StatusNotFound)
-	if probB.Code != "own_missing" || strings.Contains(rB.Body.String(), canary) {
+	if probB.Code != errcode.OwnMissing || strings.Contains(rB.Body.String(), canary) {
 		t.Fatalf("other identity redeem = %+v", probB)
 	}
 	resBAllow := redeemItems(t, m, pB, ownItem, true, 65536, http.StatusOK)
-	if len(resBAllow) != 1 || resBAllow[0].Value != nil || resBAllow[0].Error == nil || resBAllow[0].Error.Code != "own_missing" {
+	if len(resBAllow) != 1 || resBAllow[0].Value != nil || resBAllow[0].Error == nil || resBAllow[0].Error.Code != errcode.OwnMissing {
 		t.Fatalf("other identity allow_missing = %+v", resBAllow)
 	}
 	controlProblem(t, control(m, t.Context(), pB, http.MethodDelete, routeTokenize+"/"+ownID, ""), http.StatusNotFound)
@@ -180,7 +181,7 @@ func TestTokenizeSizeLimitsValidationAndMixedRawBatch(t *testing.T) {
 	// With allow_missing=true, raw succeeds and missing own returns own_missing.
 	mixed := redeemItems(t, m, p, rawItem+","+missingOwn, true, 2048, http.StatusOK)
 	if len(mixed) != 2 || mixed[0].Value == nil || *mixed[0].Value != rawTestValue ||
-		mixed[1].Value != nil || mixed[1].Error == nil || mixed[1].Error.Code != "own_missing" {
+		mixed[1].Value != nil || mixed[1].Error == nil || mixed[1].Error.Code != errcode.OwnMissing {
 		t.Fatalf("mixed allow_missing = %+v", mixed)
 	}
 }
@@ -238,7 +239,7 @@ func TestTokenizeGlobalByteBudget(t *testing.T) {
 
 		// Budget full: another identity is rejected without evicting A's live values.
 		rFull := control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rFull, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
+		if prob := controlProblem(t, rFull, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
 			t.Fatalf("global budget problem = %+v", prob)
 		}
 		resA := redeemItems(t, m, pA, fmt.Sprintf(`{"own":%q,"max_value_bytes":100}`, id1), false, 100, http.StatusOK)
@@ -378,7 +379,7 @@ func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
 		}
 		// 65th fails with 429 tokenize_limit.
 		r65 := control(m, t.Context(), p, http.MethodPost, routeTokenize, `{"value":"overflow"}`)
-		if prob := controlProblem(t, r65, http.StatusTooManyRequests); prob.Code != "tokenize_limit" {
+		if prob := controlProblem(t, r65, http.StatusTooManyRequests); prob.Code != errcode.TokenizeLimit {
 			t.Fatalf("65th tokenize problem = %+v", prob)
 		}
 		// Deleting one frees a slot.
@@ -789,7 +790,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 			// Release the earlier tokenize POST: its closed fence must reject the store.
 			close(tokBody.release)
 			<-tokDone
-			if prob := controlProblem(t, tokRec, http.StatusConflict); prob.Code != "access_changed" {
+			if prob := controlProblem(t, tokRec, http.StatusConflict); prob.Code != errcode.AccessChanged {
 				t.Fatalf("fenced tokenize POST problem = %+v, want 409 access_changed", prob)
 			}
 
@@ -1037,7 +1038,7 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 			tokenizePost(t, m, pA1, maxChunk, http.StatusOK)
 		}
 		rOverID := control(m, t.Context(), pA1, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rOverID, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
+		if prob := controlProblem(t, rOverID, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
 			t.Fatalf("per-identity byte cap problem = %+v, want tokenize_capacity", prob)
 		}
 
@@ -1050,7 +1051,7 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 		// Identity A3 (same compromised bootstrap token) is now capped at client-a's 2 MiB share.
 		pA3, _ := enrollFor(enrolled.Token, "a3")
 		rOverClient := control(m, t.Context(), pA3, http.MethodPost, routeTokenize, `{"value":"x"}`)
-		if prob := controlProblem(t, rOverClient, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
+		if prob := controlProblem(t, rOverClient, http.StatusTooManyRequests); prob.Code != errcode.TokenizeCapacity {
 			t.Fatalf("per-client share problem = %+v, want tokenize_capacity", prob)
 		}
 

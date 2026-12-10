@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"strings"
 	"sync/atomic"
@@ -44,7 +45,7 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 		}})
 		if initialID == 0 {
 			var bad *batchError
-			if req != nil || !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "upstream_unavailable" {
+			if req != nil || !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != errcode.UpstreamUnavailable {
 				t.Fatalf("unverified repository must not create a request: %+v, %v", req, err)
 			}
 			mgr.Close()
@@ -712,7 +713,7 @@ func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *test
 		t.Fatal("unknown github:write unexpectedly succeeded")
 	} else {
 		var bad *batchError
-		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "invalid_pair" {
+		if !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != errcode.InvalidPair {
 			t.Fatalf("unknown github:write err = %v, want invalid_pair batchError", err)
 		}
 	}

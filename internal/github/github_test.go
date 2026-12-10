@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -566,7 +567,7 @@ func TestPRMergeGuards(t *testing.T) {
 			}
 			if errors.Is(tc.wantErr, errBaseChanged) {
 				prob := githubProblem(err, githubpolicy.PermPullRequestsWrite, "acme/widgets", "invalid")
-				if prob.Status != http.StatusConflict || prob.Code != "base_changed" {
+				if prob.Status != http.StatusConflict || prob.Code != errcode.BaseChanged {
 					t.Fatalf("base_changed problem = %+v, want 409 base_changed", prob)
 				}
 			}

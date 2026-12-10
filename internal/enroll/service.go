@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -78,7 +79,7 @@ type runtimeState struct {
 // APIError is a structured JSON control error returned by enrollment routes.
 type APIError struct {
 	Status     int
-	Code       string
+	Code       errcode.Code
 	Message    string
 	RetryAfter int
 }
@@ -361,15 +362,15 @@ func (s *Service) PublishedFenced() bool {
 func (s *Service) availabilityError() *APIError {
 	pub := s.published.Load()
 	if pub == nil {
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	}
 	switch {
 	case pub.closed:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 	case pub.fenced:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case !pub.live:
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	default:
 		return nil
 	}
@@ -725,35 +726,35 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 	if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,
-			Code:    "unauthorized",
+			Code:    errcode.Unauthorized,
 			Message: "verified client certificate is required",
 		}
 	}
 	if s.isClosing() {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
-			Code:    "shutting_down",
+			Code:    errcode.ShuttingDown,
 			Message: "gateway is shutting down",
 		}
 	}
 	if s.fencedLocked() {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
-			Code:    "store_fenced",
+			Code:    errcode.StoreFenced,
 			Message: "namespace store is fenced pending operator verification",
 		}
 	}
 	if s.state.locked {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
-			Code:    "locked",
+			Code:    errcode.Locked,
 			Message: "gateway is locked",
 		}
 	}
 	if s.state.ca == nil {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusForbidden,
-			Code:    "client_disabled",
+			Code:    errcode.ClientDisabled,
 			Message: "client identity authority is not active",
 		}
 	}
@@ -761,21 +762,21 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,
-			Code:    "certificate_expired",
+			Code:    errcode.CertificateExpired,
 			Message: "client certificate is outside its validity period",
 		}
 	}
 	if s.store == nil {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
-			Code:    "store_unavailable",
+			Code:    errcode.StoreUnavailable,
 			Message: "namespace store is not available",
 		}
 	}
 	if s.fencedLocked() {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
-			Code:    "store_fenced",
+			Code:    errcode.StoreFenced,
 			Message: "namespace store is fenced pending operator verification",
 		}
 	}
@@ -785,13 +786,13 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		if err := agentpki.VerifyLeafChain(leaf, s.state.ca.Cert, now); err != nil {
 			return agentpki.SealedPrincipal{}, &APIError{
 				Status:  http.StatusUnauthorized,
-				Code:    "issuer_changed",
+				Code:    errcode.IssuerChanged,
 				Message: "client certificate is not valid under the current client CA",
 			}
 		}
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusForbidden,
-			Code:    "client_disabled",
+			Code:    errcode.ClientDisabled,
 			Message: "enrollment record not found",
 		}
 	}
@@ -801,13 +802,13 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		if !agentpki.EqualSPKIDigest(s.state.ca.SPKIDigest, claims.IssuerSPKIDigest) {
 			return agentpki.SealedPrincipal{}, &APIError{
 				Status:  http.StatusUnauthorized,
-				Code:    "issuer_changed",
+				Code:    errcode.IssuerChanged,
 				Message: "client certificate is not valid under the current client CA",
 			}
 		}
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,
-			Code:    "certificate_invalid",
+			Code:    errcode.CertificateInvalid,
 			Message: "client certificate does not match active enrollment record",
 		}
 	}
@@ -816,7 +817,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 	if !ok {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusForbidden,
-			Code:    "client_disabled",
+			Code:    errcode.ClientDisabled,
 			Message: "enrolled client is no longer enabled",
 		}
 	}
@@ -824,7 +825,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 		if principal.EnrolledAtUnixNano() <= clientCfg.IdentitiesNotBefore.UnixNano() {
 			return agentpki.SealedPrincipal{}, &APIError{
 				Status:  http.StatusForbidden,
-				Code:    "client_disabled",
+				Code:    errcode.ClientDisabled,
 				Message: "enrollment predates client cutoff",
 			}
 		}
@@ -833,7 +834,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 	if !now.Before(enrollmentExpiresAt) {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusForbidden,
-			Code:    "enrollment_expired",
+			Code:    errcode.EnrollmentExpired,
 			Message: "enrollment has exceeded maximum age",
 		}
 	}

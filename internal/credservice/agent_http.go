@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/url"
@@ -35,7 +36,7 @@ const (
 )
 
 type apiProblem struct {
-	Code              string                `json:"code"`
+	Code              errcode.Code          `json:"code"`
 	Message           string                `json:"message"`
 	Pairs             []PairIssue           `json:"pairs,omitempty"`
 	Need              []GrantNeed           `json:"need,omitempty"`
@@ -90,7 +91,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
 			if !m.httpProducers.begin() {
-				writeControlError(w, http.StatusServiceUnavailable, "shutting_down", "The gateway is shutting down.", nil)
+				writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
 				return
 			}
 			defer m.httpProducers.end()
@@ -139,7 +140,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		case providers[path] != nil:
 			route, method = path, http.MethodPost
 		default:
-			writeControlError(w, http.StatusNotFound, "not_found", "Route not found.", nil)
+			writeControlError(w, http.StatusNotFound, errcode.NotFound, "Route not found.", nil)
 			return
 		}
 		if r.Method != method {
@@ -152,7 +153,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 				allow = "POST, DELETE"
 			}
 			w.Header().Set("Allow", allow)
-			writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
+			writeControlError(w, http.StatusMethodNotAllowed, errcode.MethodNotAllowed, "Use a method listed in the Allow header.", nil)
 			return
 		}
 		if !m.httpProducers.begin() {
@@ -182,7 +183,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			if op := providers[route]; op != nil && r.URL.RawQuery == "" {
 				status = op(w, r, identity)
 			} else if op != nil {
-				status = writeControlError(w, http.StatusBadRequest, "invalid_query", "Do not send query parameters to this route.", nil)
+				status = writeControlError(w, http.StatusBadRequest, errcode.InvalidQuery, "Do not send query parameters to this route.", nil)
 			} else {
 				status = m.serveControl(w, r, identity, route, fence)
 			}
@@ -205,7 +206,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	c := identity.core
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	badQuery := func() int {
-		return writeControlError(w, http.StatusBadRequest, "invalid_query", "Query parameters do not match this route. See /gw/v1/docs/requests.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidQuery, "Query parameters do not match this route. See /gw/v1/docs/requests.", nil)
 	}
 	if err != nil {
 		return badQuery()
@@ -259,7 +260,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		topic := strings.TrimPrefix(r.URL.Path, routeDocs)
 		body, ok := docs.Topic(topic)
 		if !ok {
-			return writeControlError(w, http.StatusNotFound, "topic_not_found", "Topic not found. See /gw/v1/docs/overview.", nil)
+			return writeControlError(w, http.StatusNotFound, errcode.TopicNotFound, "Topic not found. See /gw/v1/docs/overview.", nil)
 		}
 		if gwcompat.Check(r.Context()) != nil {
 			return gwcompat.Reject(w)
@@ -390,15 +391,15 @@ func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, max
 	defer clear(raw[:cap(raw)])
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds "+strconv.FormatInt(maxBytes>>10, 10)+" KiB.", nil)
+		return writeControlError(w, http.StatusRequestEntityTooLarge, errcode.BodyTooLarge, "Request body exceeds "+strconv.FormatInt(maxBytes>>10, 10)+" KiB.", nil)
 	}
 	trimmed := strictjson.TrimWhitespace(raw)
 	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
 		strictjson.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
-		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Send one JSON object with the fields documented for this route.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidJSON, "Send one JSON object with the fields documented for this route.", nil)
 	}
 	if rejectNull && hasExplicitJSONNull(trimmed) {
-		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Omit unused optional fields instead of sending null.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidJSON, "Omit unused optional fields instead of sending null.", nil)
 	}
 	return 0
 }
@@ -426,7 +427,7 @@ func jsonResponse(w http.ResponseWriter, status int, value any) int {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"The gateway could not encode this response."}}` + "\n"))
+		_, _ = io.WriteString(w, errcode.Body(errcode.InternalError, "The gateway could not encode this response.")+"\n")
 		return http.StatusInternalServerError
 	}
 	body = append(body, '\n')
@@ -436,7 +437,7 @@ func jsonResponse(w http.ResponseWriter, status int, value any) int {
 	return status
 }
 
-func writeControlError(w http.ResponseWriter, status int, code, message string, pairs []PairIssue) int {
+func writeControlError(w http.ResponseWriter, status int, code errcode.Code, message string, pairs []PairIssue) int {
 	return writeControlProblem(w, status, apiProblem{Code: code, Message: message, Pairs: pairs})
 }
 
@@ -459,74 +460,74 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		}
 		return writeControlError(w, auth.Status, auth.Code, auth.Message, nil)
 	case errors.As(err, &batch):
-		status, code := http.StatusForbidden, "permission_denied"
+		status, code := http.StatusForbidden, errcode.PermissionDenied
 		for _, issue := range batch.issues {
 			switch issue.Code {
-			case "upstream_unavailable":
+			case errcode.UpstreamUnavailable:
 				if status != http.StatusBadRequest {
-					status, code = http.StatusBadGateway, "upstream_unavailable"
+					status, code = http.StatusBadGateway, errcode.UpstreamUnavailable
 				}
-			case "permission_denied", "no_batch_approver":
+			case errcode.PermissionDenied, errcode.NoBatchApprover:
 			default:
-				status, code = http.StatusBadRequest, "invalid_pairs"
+				status, code = http.StatusBadRequest, errcode.InvalidPairs
 			}
 		}
 		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
 	case errors.Is(err, ErrLocked):
-		return writeControlError(w, http.StatusServiceUnavailable, "locked", "The gateway is locked.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.", nil)
 	case errors.Is(err, ErrStoreFenced):
-		return writeControlError(w, http.StatusServiceUnavailable, "store_fenced", "The namespace store is fenced pending operator verification.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.StoreFenced, "The namespace store is fenced pending operator verification.", nil)
 	case errors.Is(err, ErrClosed):
-		return writeControlError(w, http.StatusServiceUnavailable, "shutting_down", "The gateway is shutting down.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, errcode.ShuttingDown, "The gateway is shutting down.", nil)
 	case errors.Is(err, errCertificateValidity):
-		return writeControlError(w, http.StatusUnauthorized, "certificate_expired", "The client certificate is outside its validity period.", nil)
+		return writeControlError(w, http.StatusUnauthorized, errcode.CertificateExpired, "The client certificate is outside its validity period.", nil)
 	case errors.Is(err, ErrInvalidSession):
-		return writeControlError(w, http.StatusForbidden, "identity_inactive", "This identity no longer has access.", nil)
+		return writeControlError(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.", nil)
 	case errors.Is(err, errPendingGone):
-		return writeControlError(w, http.StatusGone, "pending_request_gone", "This pending request is no longer available. Run \"gw wait\" to check the latest request.", nil)
+		return writeControlError(w, http.StatusGone, errcode.PendingRequestGone, "This pending request is no longer available. Run \"gw wait\" to check the latest request.", nil)
 	case errors.Is(err, ErrRequestNotFound):
-		return writeControlError(w, http.StatusNotFound, "request_not_found", "Request not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.RequestNotFound, "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
-		return writeControlError(w, http.StatusNotFound, "grant_not_found", "No live grant matches that ID.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.GrantNotFound, "No live grant matches that ID.", nil)
 	case errors.As(err, &repoChanged):
-		return writeControlError(w, http.StatusConflict, "repository_identity_changed",
+		return writeControlError(w, http.StatusConflict, errcode.RepositoryIdentityChanged,
 			"A GitHub repository's identity changed since it was bound to a live grant or pending request. Release matching grants with \"gw rm\" or clear the pending request with \"gw clear\" and try again.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
-		return writeControlError(w, http.StatusConflict, "access_changed", "Access changed during the request. Check capabilities and try again.", nil)
+		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
 	case errors.Is(err, errSubmissionLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity already has four submissions in progress. Try again when one finishes.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity already has four submissions in progress. Try again when one finishes.", nil)
 	case errors.Is(err, errLiveGrantLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity has too many live grants. Release unused grants and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This identity has too many live grants. Release unused grants and try again.", nil)
 	case errors.Is(err, errActiveLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This client has too many active identities. Release unused access and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.LimitReached, "This client has too many active identities. Release unused access and try again.", nil)
 	case errors.Is(err, errEmptyRequest):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at least one pair.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Submit at least one pair.", nil)
 	case errors.Is(err, errCursor):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use the next_cursor returned by the previous page.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use the next_cursor returned by the previous page.", nil)
 	case errors.Is(err, errSelector):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use exactly one of all, grant_ids, or pairs.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use exactly one of all, grant_ids, or pairs.", nil)
 	case errors.Is(err, errReleaseID):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use full grant IDs from live_grants.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use full grant IDs from live_grants.", nil)
 	case errors.Is(err, errReleaseLimit):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at most 128 release selectors.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Submit at most 128 release selectors.", nil)
 	case errors.Is(err, errInvalidDefaultLifetime):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use default, never, or a positive duration up to 365d for defaults.lifetime.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use default, never, or a positive duration up to 365d for defaults.lifetime.", nil)
 	case errors.Is(err, errInvalidDefaultRedemptions):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
 	case errors.Is(err, errInvalidDefaultIP):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a single public IP address for defaults.source_ip.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
-		return writeControlError(w, http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this gateway.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.SSHNotConfigured, "SSH is not configured on this gateway.", nil)
 	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
-		return writeControlError(w, http.StatusBadRequest, "invalid_public_key", "Send one OpenSSH public key in authorized_keys format.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidPublicKey, "Send one OpenSSH public key in authorized_keys format.", nil)
 	case errors.Is(err, ErrTooManyPairs):
-		return writeControlError(w, http.StatusBadRequest, "too_many_pairs", "Submit at most 128 pairs in a batch.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.TooManyPairs, "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		return writeControlError(w, http.StatusBadGateway, "request_interrupted", "The gateway could not finish checking this request.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.RequestInterrupted, "The gateway could not finish checking this request.", nil)
 	default:
-		return writeControlError(w, http.StatusInternalServerError, "internal_error", "The gateway could not complete this request.", nil)
+		return writeControlError(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not complete this request.", nil)
 	}
 }

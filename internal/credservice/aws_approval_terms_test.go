@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"strings"
 	"testing"
@@ -472,7 +473,7 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 			})
 			var bad *batchError
 			if res != nil || !errors.As(err, &bad) || len(bad.issues) != 1 ||
-				bad.issues[0].Index != 1 || bad.issues[0].Code != "permission_denied" {
+				bad.issues[0].Index != 1 || bad.issues[0].Code != errcode.PermissionDenied {
 				t.Fatalf("mixed request was not rejected atomically: %+v, %v", res, err)
 			}
 			caps, err := mgr.Capabilities(ctx, identity)

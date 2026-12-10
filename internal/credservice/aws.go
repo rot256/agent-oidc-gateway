@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"net/http"
 	"slices"
@@ -44,12 +45,12 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	all := in.Target == ""
 	if all {
 		if in.SourceIP != "" {
-			return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "Set target when supplying source_ip.", nil)
+			return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Set target when supplying source_ip.", nil)
 		}
 	} else {
 		pair, err = grants.ParsePair(aws.Permission, in.Target, nil)
 		if err != nil {
-			return writeControlError(w, http.StatusBadRequest, "invalid_target", "Use an AWS template or a template with an exact resource ARN.", nil)
+			return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "Use an AWS template or a template with an exact resource ARN.", nil)
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -174,34 +175,34 @@ func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantSta
 	}
 	switch {
 	case errors.Is(err, errAWSUnknownTemplate):
-		return writeControlError(w, http.StatusBadRequest, "invalid_target", "Unknown AWS template. Check capabilities for configured templates.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidTarget, "Unknown AWS template. Check capabilities for configured templates.", nil)
 	case errors.Is(err, errAWSSourceIPRequired):
-		return writeControlError(w, http.StatusBadRequest, "source_ip_required", "This AWS template requires source_ip. Supply the live grant's source_ip.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.SourceIPRequired, "This AWS template requires source_ip. Supply the live grant's source_ip.", nil)
 	case errors.Is(err, errAWSUnexpectedSourceIP):
-		return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "Omit source_ip for this AWS template.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "Omit source_ip for this AWS template.", nil)
 	case errors.Is(err, errAWSInvalidSourceIP):
-		return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "This source_ip does not match the AWS template's requirements. Check capabilities for source_ip_from_agent and source_ips.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidSourceIP, "This source_ip does not match the AWS template's requirements. Check capabilities for source_ip_from_agent and source_ips.", nil)
 	case errors.Is(err, ErrAccessDenied) && target == "":
-		return writeControlError(w, http.StatusForbidden, "grant_missing", "Request an AWS grant before fetching credentials.", nil)
+		return writeControlError(w, http.StatusForbidden, errcode.GrantMissing, "Request an AWS grant before fetching credentials.", nil)
 	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
-			Code: "grant_missing", Message: "Request this exact AWS grant before fetching credentials.",
+			Code: errcode.GrantMissing, Message: "Request this exact AWS grant before fetching credentials.",
 			Need: []GrantNeed{{Permission: aws.Permission, Target: target, SourceIP: ip}},
 		})
 	case errors.Is(err, aws.ErrGrantExpiring):
-		return writeControlError(w, http.StatusConflict, "grant_expiring", "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
+		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
 	case errors.Is(err, aws.ErrUnionTemplate), errors.Is(err, aws.ErrUnionSourceIP):
-		return writeAWSConflict(w, "aws_target_required", err.Error()+".", members)
+		return writeAWSConflict(w, errcode.AWSTargetRequired, err.Error()+".", members)
 	case errors.Is(err, aws.ErrUnionPolicySize):
-		return writeAWSConflict(w, "aws_policy_too_large", "The combined AWS policy exceeds the STS policy size limit (2,048 characters or AWS's packed limit).", members)
+		return writeAWSConflict(w, errcode.AWSPolicyTooLarge, "The combined AWS policy exceeds the STS policy size limit (2,048 characters or AWS's packed limit).", members)
 	case unavailable != nil:
-		return writeControlError(w, http.StatusBadGateway, "upstream_unavailable", "AWS did not issue credentials. Try again later.", nil)
+		return writeControlError(w, http.StatusBadGateway, errcode.UpstreamUnavailable, "AWS did not issue credentials. Try again later.", nil)
 	default:
 		return writeOperationError(w, err)
 	}
 }
 
-func writeAWSConflict(w http.ResponseWriter, code, message string, members []*grantState) int {
+func writeAWSConflict(w http.ResponseWriter, code errcode.Code, message string, members []*grantState) int {
 	// Each target is at most 512 bytes. Even with both display text and
 	// structured candidates, 64 choices fit within the client's 256 KiB cap.
 	const maxCandidates = 64

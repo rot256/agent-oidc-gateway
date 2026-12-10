@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"math/big"
 	"net"
@@ -1457,7 +1458,7 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 			VerifiedChains:   [][]*x509.Certificate{{cc.Leaf, h.ca.Cert}},
 		},
 	}
-	if _, apiErr := freshSvc.AuthenticateRequest(firstReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != "client_disabled" {
+	if _, apiErr := freshSvc.AuthenticateRequest(firstReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != errcode.ClientDisabled {
 		t.Fatalf("fresh process first request for cut-off identity = %v, want 403 client_disabled", apiErr)
 	}
 }
@@ -1564,7 +1565,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	if err := svcRestart.Reload(RuntimeConfig{Clients: clients, AgentIdentity: ai2d}); err != nil {
 		t.Fatal(err)
 	}
-	if _, apiErr := svcRestart.AuthenticateRequest(fakeReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != "enrollment_expired" {
+	if _, apiErr := svcRestart.AuthenticateRequest(fakeReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != errcode.EnrollmentExpired {
 		t.Fatalf("AuthenticateRequest after lowering max_identity_age = %v, want 403 enrollment_expired", apiErr)
 	}
 	rec := &responseRecorder{header: make(http.Header)}
@@ -1798,7 +1799,7 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 				}
 				return
 			}
-			if apiErr == nil || apiErr.Status != tc.wantStatus || apiErr.Code != tc.wantCode || apiErr.Message != tc.wantMsg {
+			if apiErr == nil || apiErr.Status != tc.wantStatus || apiErr.Code.String() != tc.wantCode || apiErr.Message != tc.wantMsg {
 				t.Fatalf("got %+v, want (%d, %q, %q)", apiErr, tc.wantStatus, tc.wantCode, tc.wantMsg)
 			}
 		})
@@ -1824,7 +1825,7 @@ func TestDecodeStrictJSONRejectsStrictViolations(t *testing.T) {
 			}
 			var dst enrollproto.CheckRequest
 			apiErr := decodeStrictJSON(req, maxCheckBodyBytes, &dst, false)
-			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.InvalidJSON {
 				t.Fatalf("decodeStrictJSON(%s) = %+v (dst=%+v), want 400 invalid_json", tc.name, apiErr, dst)
 			}
 		})
@@ -1849,7 +1850,7 @@ func TestDecodeStrictJSONRejectsNonJSONWhitespace(t *testing.T) {
 			}
 			var dst enrollproto.CheckRequest
 			apiErr := decodeStrictJSON(req, maxCheckBodyBytes, &dst, tc.allowEmpty)
-			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != errcode.InvalidJSON {
 				t.Fatalf("decodeStrictJSON(%s) = %+v (dst=%+v), want 400 invalid_json", tc.name, apiErr, dst)
 			}
 		})
@@ -1875,10 +1876,10 @@ func TestDecodeStrictJSONRejectsNonJSONWhitespace(t *testing.T) {
 }
 
 func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
-	if apiErr := mapReserveError(namestore.ErrClientEnrollmentCap); apiErr.Status != http.StatusConflict || apiErr.Code != "quota_exceeded" {
+	if apiErr := mapReserveError(namestore.ErrClientEnrollmentCap); apiErr.Status != http.StatusConflict || apiErr.Code != errcode.QuotaExceeded {
 		t.Fatalf("mapReserveError(ErrClientEnrollmentCap) = %+v, want 409 quota_exceeded", apiErr)
 	}
-	if apiErr := mapReserveError(namestore.ErrClientLifetimeSlugCap); apiErr.Status != http.StatusConflict || apiErr.Code != "lifetime_slug_quota_exceeded" || strings.Contains(strings.ToLower(apiErr.Message), "wait") || strings.Contains(strings.ToLower(apiErr.Message), "expire") {
+	if apiErr := mapReserveError(namestore.ErrClientLifetimeSlugCap); apiErr.Status != http.StatusConflict || apiErr.Code != errcode.LifetimeSlugQuotaExceeded || strings.Contains(strings.ToLower(apiErr.Message), "wait") || strings.Contains(strings.ToLower(apiErr.Message), "expire") {
 		t.Fatalf("mapReserveError(ErrClientLifetimeSlugCap) = %+v, want 409 lifetime_slug_quota_exceeded without wait/expire advice", apiErr)
 	}
 
@@ -2536,7 +2537,7 @@ func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
 		}
 		authReq := httptest.NewRequest(http.MethodGet, h.origin.Canonical+"/gw/v1/capabilities", nil)
 		authReq.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}, VerifiedChains: chains}
-		if _, apiErr := h.svc.AuthenticateRequest(authReq); apiErr == nil || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != wantCode {
+		if _, apiErr := h.svc.AuthenticateRequest(authReq); apiErr == nil || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code.String() != wantCode {
 			t.Fatalf("%s AuthenticateRequest = %+v, want 503 %q", stage, apiErr, wantCode)
 		}
 	}
@@ -2607,7 +2608,7 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 			CSR:    string(csrPEM),
 		})
 		var env errorEnvelope
-		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &env) != nil || env.Error.Code != "invalid_slug" || !strings.Contains(env.Error.Message, agentpki.SlugFormatHint) {
+		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &env) != nil || env.Error.Code != errcode.InvalidSlug || !strings.Contains(env.Error.Message, agentpki.SlugFormatHint) {
 			t.Fatalf("enroll(%q) = %d %s, want 400 invalid_slug mentioning %q", bad, resp.StatusCode, string(raw), agentpki.SlugFormatHint)
 		}
 	}

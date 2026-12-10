@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -494,7 +495,7 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 			}
 			controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, firstBody), http.StatusOK)
 			p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, secondBody), http.StatusBadRequest)
-			if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
+			if len(p.Pairs) == 0 || p.Pairs[0].Code != errcode.ConflictingScope {
 				t.Fatalf("dangerFirst=%t: expected conflicting_scope, got %+v", dangerFirst, p)
 			}
 		}
@@ -708,7 +709,7 @@ func TestHetznerScopeConflictConsistentAcrossGroupings(t *testing.T) {
 					controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
 				}
 				p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, failing), http.StatusBadRequest)
-				if len(p.Pairs) == 0 || p.Pairs[0].Code != "conflicting_scope" {
+				if len(p.Pairs) == 0 || p.Pairs[0].Code != errcode.ConflictingScope {
 					t.Fatalf("%s: expected conflicting_scope, got %+v", name, p)
 				}
 			}
@@ -1072,7 +1073,7 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	// HTTP API refuses with 409 repository_identity_changed and installs no auto-grants from the same batch.
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
-	if problem.Code != "repository_identity_changed" {
+	if problem.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
 	}
 
@@ -1125,7 +1126,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:write","target":"`+concAutoRepo+`"}]}`), http.StatusConflict)
-	if problem.Code != "repository_identity_changed" {
+	if problem.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
 	}
 }
@@ -1473,7 +1474,7 @@ func TestPreExistingPendingHetznerConflictDoesNotBlameUnrelatedPairs(t *testing.
 	// Mixed batch with github:read + conflicting hcloud:write on staging blames only index 1.
 	mixedConflict := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"hcloud:write","target":"staging[env=qa]"}]}`), http.StatusBadRequest)
-	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != "conflicting_scope" {
+	if len(mixedConflict.Pairs) != 1 || mixedConflict.Pairs[0].Index != 1 || mixedConflict.Pairs[0].Code != errcode.ConflictingScope {
 		t.Fatalf("mixed batch conflict = %+v, want single conflicting_scope on index 1 only", mixedConflict)
 	}
 

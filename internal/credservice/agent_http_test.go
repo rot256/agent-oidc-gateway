@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -185,7 +186,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/aaaaaaaa"} {
 		rec := control(m, ctx, nil, http.MethodGet, path, "")
 		p := controlProblem(t, rec, http.StatusUnauthorized)
-		if p.Code != "unauthorized" || rec.Header().Get(enrollproto.EnrollmentExpiresHeader) != "" {
+		if p.Code != errcode.Unauthorized || rec.Header().Get(enrollproto.EnrollmentExpiresHeader) != "" {
 			t.Fatalf("bootstrap-only %s: %+v header=%q", path, p, rec.Header().Get(enrollproto.EnrollmentExpiresHeader))
 		}
 	}
@@ -263,7 +264,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"reason":"review the change"}`,
 		`null`,
 	} {
-		if p := controlProblem(t, send(bad), http.StatusBadRequest); p.Code != "invalid_json" {
+		if p := controlProblem(t, send(bad), http.StatusBadRequest); p.Code != errcode.InvalidJSON {
 			t.Fatalf("strict JSON returned %+v", p)
 		}
 	}
@@ -285,13 +286,13 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	}
 	conflict := send(`{"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"1h"},
 		{"permission":"github:read","target":"example/auto-repo","lifetime":"2h"}]}`)
-	if p := controlProblem(t, conflict, http.StatusBadRequest); len(p.Pairs) != 2 || p.Pairs[0].Code != "conflicting_pair" {
+	if p := controlProblem(t, conflict, http.StatusBadRequest); len(p.Pairs) != 2 || p.Pairs[0].Code != errcode.ConflictingPair {
 		t.Fatalf("conflicting duplicate: %+v", p)
 	}
 	manual := send(`{"pairs":[{"permission":"github:read","target":"example/auto-repo"},
 		{"permission":"github:read","target":"private/repo"}]}`)
 	p = controlProblem(t, manual, http.StatusForbidden)
-	if len(p.Pairs) != 1 || p.Pairs[0].Code != "permission_denied" || lookups != 0 ||
+	if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.PermissionDenied || lookups != 0 ||
 		strings.Contains(manual.Body.String(), "approval_url") {
 		t.Fatalf("policy denial looked up a repository or produced a URL: %+v", p)
 	}
@@ -320,7 +321,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		r := send(fmt.Sprintf(`{"pairs":[{"permission":"github:read","target":"example/auto-repo"},
 			{"permission":"github:read","target":%q}]}`, tc.target))
 		p := controlProblem(t, r, tc.status)
-		if len(p.Pairs) != 1 || p.Pairs[0].Code != tc.code || strings.Contains(r.Body.String(), "gwc_never_print_this") {
+		if len(p.Pairs) != 1 || p.Pairs[0].Code.String() != tc.code || strings.Contains(r.Body.String(), "gwc_never_print_this") {
 			t.Fatalf("lookup failure: %+v", p)
 		}
 	}
@@ -538,7 +539,7 @@ func TestAgentRepoReplacementRefusedUntilReleased(t *testing.T) {
 	a := controlResult[submission](t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusOK).Pairs[0]
 	id = 22
 	p := controlProblem(t, control(m, t.Context(), peer, http.MethodPost, routeRequests, body), http.StatusConflict)
-	if p.Code != "repository_identity_changed" {
+	if p.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("replaced repo code = %q, want repository_identity_changed", p.Code)
 	}
 	controlResult[releaseResult](t, control(m, t.Context(), peer, http.MethodPost, routeRelease,
@@ -668,7 +669,7 @@ func TestAgentSSHCertificateAndGenerationFence(t *testing.T) {
 	noSSHPeer, _ := enrollTestPeer(t, noSSHMgr)
 	pubKey := concUserPubKey(t)
 	p := controlProblem(t, control(noSSHMgr, ctx, noSSHPeer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusNotFound)
-	if p.Code != "ssh_not_configured" {
+	if p.Code != errcode.SSHNotConfigured {
 		t.Fatalf("without ssh: code = %q, want ssh_not_configured", p.Code)
 	}
 
@@ -822,7 +823,7 @@ func TestAgentSSHCertFirstMintNotFencedByReleaseAllAndFencedByRevoke(t *testing.
 		<-done
 
 		problem := controlProblem(t, rec, http.StatusConflict)
-		if problem.Code != "access_changed" {
+		if problem.Code != errcode.AccessChanged {
 			t.Fatalf("fenced SSH cert mint error code = %q, want access_changed", problem.Code)
 		}
 		m.core.mu.Lock()
@@ -858,14 +859,14 @@ func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testin
 	}
 
 	// /gw/v1/state was removed and returns 404 both locked and unlocked.
-	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != "not_found" {
+	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != errcode.NotFound {
 		t.Fatalf("GET locked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
 	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != "not_found" {
+	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != errcode.NotFound {
 		t.Fatalf("GET unlocked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"strconv"
@@ -803,7 +804,7 @@ const resolvedZoneParam = "resolved_zone"
 // errors (Astra round 3, 4).
 func projectRecordScopedRead(matched *MatchedRoute, status int, root map[string]any) (map[string]any, error) {
 	if status < 200 || status >= 300 {
-		out := map[string]any{"error": map[string]any{"code": "upstream_error", "message": "upstream request failed"}}
+		out := map[string]any{"error": map[string]any{"code": errcode.UpstreamError.String(), "message": "upstream request failed"}}
 		if e, ok := root["error"].(map[string]any); ok {
 			if code, ok := e["code"].(string); ok {
 				out["error"].(map[string]any)["code"] = code

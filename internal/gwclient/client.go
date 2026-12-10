@@ -281,7 +281,6 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusBadGateway, "request_interrupted", "gateway could not finish checking this request; retry", true},
 	{http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels", false},
 	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds the gateway limit", false},
-	{http.StatusServiceUnavailable, "unavailable", "gateway is unavailable", false},
 	{http.StatusServiceUnavailable, "shutting_down", "gateway is shutting down", false},
 	{http.StatusServiceUnavailable, "store_fenced", "gateway namespace store is fenced pending operator verification", false},
 	{http.StatusServiceUnavailable, "store_unavailable", "gateway namespace store is unavailable", false},
@@ -300,6 +299,8 @@ const (
 	codeRawSizeLimit       = "raw_size_limit"
 	codeGrantExpiring      = "grant_expiring"
 	codeBearerLimit        = "bearer_limit"
+	codeAWSTargetRequired  = "aws_target_required"
+	codeAWSPolicyTooLarge  = "aws_policy_too_large"
 )
 
 // RemoteErrorCodes returns every gateway error code gw recognizes, in table
@@ -311,7 +312,8 @@ func RemoteErrorCodes() []string {
 			codes = append(codes, e.code)
 		}
 	}
-	return append(codes, codePendingRequestGone, codeLocked, codeRawSizeLimit, codeGrantExpiring, codeBearerLimit)
+	return append(codes, codePendingRequestGone, codeLocked, codeRawSizeLimit, codeGrantExpiring, codeBearerLimit,
+		codeAWSTargetRequired, codeAWSPolicyTooLarge)
 }
 
 func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {

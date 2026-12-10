@@ -133,15 +133,19 @@ pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
 | `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
 | `locked` | Gateway is locked. Ask the operator to unlock it, then retry. |
 | `unauthorized`, `certificate_invalid` | Workspace is not enrolled or the certificate is wrong. Ask the human; `gw init` if told to. |
-| `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired` | Enrollment ended. Run `gw init` again. (A 503 `certificate_expired` is a gateway hiccup: retry.) |
+| `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired`, `invalid_key` | Enrollment ended or its key is not one the gateway accepts. Run `gw init` again. (A 503 `certificate_expired` is a gateway hiccup: retry.) |
 | `identity_inactive` | Access for this identity was ended. Ask the human. |
 | `cutoff_active` | Gateway clock is behind. Retry later. |
-| `invalid_slug` | Fix `--name` (see `gw init`). |
 | `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
+| `repository_identity_changed` | A repository was deleted, recreated or transferred since it was granted or requested. `gw rm` its grants (or `gw clear`), then `gw add` again. |
 | `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. |
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
+| `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
+| `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |
+| `invalid_target` | Unknown AWS template or malformed resource ARN. Check `aws_templates` in `gw caps`. |
 | `bearer_limit` | 64 live bearers. Wait for some to expire. |
+| `bearer_not_found` | A bearer `gw` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
 | `label_not_found`, `labels_refused` | Issue or PR label does not exist or GitHub refused it. Use existing labels. |
 | `upstream_rejected` | GitHub rejected the call (e.g. approving your own PR). Check the target and fields. |
@@ -164,7 +168,18 @@ pairs print as `pair[<index>] (<code>): <text>`. A missing grant includes
 | `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |
 | `invalid_raw_value` | The raw secret cannot be an environment value. Ask the human. |
 | `invalid_public_key` | Gateway refused the SSH key. Retry; report if it repeats. |
-| `origin_mismatch`, `invalid_csr`, `method_not_allowed` | Client and gateway disagree. Check `GW_ORIGIN` and upgrade `gw`. |
-| `unavailable`, `shutting_down`, `store_fenced`, `store_unavailable`, `issuer_unavailable`, `clock_not_advanced`, `internal_error` | Gateway-side problem. Retry later; tell the human if it persists. |
+| `origin_mismatch`, `invalid_csr`, `method_not_allowed`, `invalid_audience` | Client and gateway disagree. Check `GW_ORIGIN` and upgrade `gw`. |
+| `invalid_peer` | The gateway could not read the connection's address. Retry; tell the human if it repeats. |
+| `upgrade_required` | HTTP 426: `gw` is older than the gateway accepts; the message names the minimum version. Ask the human to upgrade `gw`. |
+| `upstream_error` | `gw hcloud` DNS call that Hetzner failed without an error code of its own. Retry. |
+| `shutting_down`, `store_fenced`, `store_unavailable`, `issuer_unavailable`, `clock_not_advanced`, `internal_error` | Gateway-side problem. Retry later; tell the human if it persists. |
 
-HTTP 426 means `gw` is too old: the message names the minimum version.
+### During `gw init`
+
+| Code | What to do |
+| --- | --- |
+| `invalid_slug` | Fix `--name` (see `gw init`). |
+| `invalid_origin` | `GW_ORIGIN` is not a valid `https://host[:port]` origin. Ask the human for the right value. |
+| `client_cert_forbidden` | `gw init` presented a client certificate, which enrollment refuses. Upgrade `gw`. |
+| `invalid_issuer_spki` | `gw` sent a malformed issuer pin. Upgrade `gw`. |
+| `signing_failed`, `reservation_failed` | Gateway could not issue the certificate or reserve the name. Retry later; tell the human if it persists. |

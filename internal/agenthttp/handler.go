@@ -2,6 +2,7 @@
 package agenthttp
 
 import (
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"strings"
@@ -74,12 +75,12 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 	case h.svc.IsClosing():
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.ShuttingDown, "The gateway is shutting down.")+"\n")
 		return true
 	case h.svc.IsAgentFenced():
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":{"code":"store_fenced","message":"The namespace store is fenced pending operator verification."}}`+"\n")
+		_, _ = io.WriteString(w, errcode.Body(errcode.StoreFenced, "The namespace store is fenced pending operator verification.")+"\n")
 		return true
 	default:
 		return false

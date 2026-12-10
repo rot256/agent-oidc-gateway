@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,8 +42,8 @@ type errorEnvelope struct {
 }
 
 type errorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    errcode.Code `json:"code"`
+	Message string       `json:"message"`
 }
 
 // Handler returns an http.Handler serving /gw/v1/enroll, /gw/v1/enroll/check,
@@ -62,7 +63,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-var upgradeRequired = &APIError{Status: http.StatusUpgradeRequired, Code: "upgrade_required"}
+var upgradeRequired = &APIError{Status: http.StatusUpgradeRequired, Code: errcode.UpgradeRequired}
 
 func writeAPIError(w http.ResponseWriter, apiErr *APIError) {
 	if apiErr == upgradeRequired {
@@ -85,27 +86,27 @@ func decodeStrictJSON(r *http.Request, maxBytes int64, dst any, allowEmpty bool)
 		if allowEmpty {
 			return nil
 		}
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "request body is required"}
+		return &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidJSON, Message: "request body is required"}
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "failed to read request body"}
+		return &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidJSON, Message: "failed to read request body"}
 	}
 	if int64(len(raw)) > maxBytes {
-		return &APIError{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large", Message: "request body exceeds size limit"}
+		return &APIError{Status: http.StatusRequestEntityTooLarge, Code: errcode.BodyTooLarge, Message: "request body exceeds size limit"}
 	}
 	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 {
 		if allowEmpty {
 			return nil
 		}
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "request body is required"}
+		return &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidJSON, Message: "request body is required"}
 	}
 	if trimmed[0] != '{' {
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "malformed JSON request"}
+		return &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidJSON, Message: "malformed JSON request"}
 	}
 	if err := strictjson.Unmarshal(trimmed, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "malformed JSON request"}
+		return &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidJSON, Message: "malformed JSON request"}
 	}
 	return nil
 }
@@ -172,28 +173,28 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
-		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
+		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: errcode.MethodNotAllowed, Message: "POST is required"})
 		return
 	}
 	if apiErr := s.availabilityError(); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code, start)
+		s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		s.logOutcome(r.Method, RouteEnroll, "", "", "client_cert_forbidden", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "client_cert_forbidden", Message: "bootstrap enrollment must not present a client certificate"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.ClientCertForbidden, Message: "bootstrap enrollment must not present a client certificate"})
 		return
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
 		if apiErr := s.availabilityError(); apiErr != nil {
-			s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code, start)
+			s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code.String(), start)
 			writeAPIError(w, apiErr)
 			return
 		}
 		s.logOutcome(r.Method, RouteEnroll, "", "", "unauthorized", start)
-		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "bootstrap bearer token is required"})
+		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "bootstrap bearer token is required"})
 		return
 	}
 
@@ -207,21 +208,21 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 	case s.fencedLocked():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	default:
 		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
-			admitErr = &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "invalid bootstrap bearer token"}
+			admitErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "invalid bootstrap bearer token"}
 		} else {
 			startEpoch = s.state.epoch
 			current := gwcompat.Check(r.Context()) == nil
 			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC(), current); !allowed {
-				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "enrollment rate limit exceeded", RetryAfter: retryAfter}
+				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: errcode.RateLimited, Message: "enrollment rate limit exceeded", RetryAfter: retryAfter}
 			} else if !current {
 				admitErr = upgradeRequired
 			}
@@ -229,7 +230,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.unlock()
 	if admitErr != nil {
-		s.logOutcome(r.Method, RouteEnroll, client, "", admitErr.Code, start)
+		s.logOutcome(r.Method, RouteEnroll, client, "", admitErr.Code.String(), start)
 		writeAPIError(w, admitErr)
 		return
 	}
@@ -237,20 +238,20 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	// Body decoding, CSR verification, and randomness generation outside s.mu.
 	var req enrollproto.EnrollRequest
 	if apiErr := decodeStrictJSON(r, maxEnrollBodyBytes, &req, false); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnroll, client, "", apiErr.Code, start)
+		s.logOutcome(r.Method, RouteEnroll, client, "", apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	canonOrigin, err := tlsutil.CanonicalizeOrigin(req.Origin)
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_origin", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_origin", Message: "invalid canonical origin"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidOrigin, Message: "invalid canonical origin"})
 		return
 	}
 	if req.ExpectedIssuerSPKI != "" {
 		if _, err := agentpki.ValidateSPKIDigest(req.ExpectedIssuerSPKI); err != nil {
 			s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_issuer_spki", start)
-			writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_issuer_spki", Message: "malformed expected_issuer_spki digest"})
+			writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidIssuerSPKI, Message: "malformed expected_issuer_spki digest"})
 			return
 		}
 	}
@@ -258,7 +259,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_slug", start)
 		writeAPIError(w, &APIError{
 			Status:  http.StatusBadRequest,
-			Code:    "invalid_slug",
+			Code:    errcode.InvalidSlug,
 			Message: "invalid workspace slug (" + agentpki.SlugFormatHint + ")",
 		})
 		return
@@ -266,13 +267,13 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	pubKey, err := agentpki.ParseAndVerifyCSR([]byte(req.CSR))
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_csr", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_csr", Message: "invalid ML-DSA-65 CSR"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidCSR, Message: "invalid ML-DSA-65 CSR"})
 		return
 	}
 	rawLeafSPKI, err := x509.MarshalPKIXPublicKey(pubKey)
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_csr", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_csr", Message: "failed to encode CSR public key"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidCSR, Message: "failed to encode CSR public key"})
 		return
 	}
 	leafSPKIDigest := agentpki.SPKIDigest(rawLeafSPKI)
@@ -280,13 +281,13 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	nonce, err := agentpki.RandomNonce()
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "internal_error", start)
-		writeAPIError(w, &APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "failed to generate enrollment nonce"})
+		writeAPIError(w, &APIError{Status: http.StatusInternalServerError, Code: errcode.InternalError, Message: "failed to generate enrollment nonce"})
 		return
 	}
 	serialBig, err := agentpki.RandomSerial128()
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "internal_error", start)
-		writeAPIError(w, &APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "failed to generate certificate serial"})
+		writeAPIError(w, &APIError{Status: http.StatusInternalServerError, Code: errcode.InternalError, Message: "failed to generate certificate serial"})
 		return
 	}
 
@@ -307,58 +308,58 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		defer s.unlock()
 
 		if s.isClosing() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 			return
 		}
 		if s.fencedLocked() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 			return
 		}
 		if s.state.locked {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway locked before enrollment completed"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway locked before enrollment completed"}
 			return
 		}
 		if s.state.epoch != startEpoch {
-			apiErr = &APIError{Status: http.StatusConflict, Code: "config_changed", Message: "gateway configuration changed during enrollment"}
+			apiErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "gateway configuration changed during enrollment"}
 			return
 		}
 		if s.state.advertisedOrigin != "" && canonOrigin.Canonical != s.state.advertisedOrigin {
-			apiErr = &APIError{Status: http.StatusBadRequest, Code: "origin_mismatch", Message: "request origin does not match gateway origin"}
+			apiErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match gateway origin"}
 			return
 		}
 		if s.state.ca == nil {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is not configured"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is not configured"}
 			return
 		}
 		if req.ExpectedIssuerSPKI != "" && !agentpki.EqualSPKIDigest(req.ExpectedIssuerSPKI, s.state.ca.SPKIDigest) {
-			apiErr = &APIError{Status: http.StatusConflict, Code: "issuer_mismatch", Message: "current client issuer SPKI does not match expected_issuer_spki"}
+			apiErr = &APIError{Status: http.StatusConflict, Code: errcode.IssuerMismatch, Message: "current client issuer SPKI does not match expected_issuer_spki"}
 			return
 		}
 		if s.store == nil {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_unavailable", Message: "namespace store is not available"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreUnavailable, Message: "namespace store is not available"}
 			return
 		}
 		if s.fencedLocked() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 			return
 		}
 
 		now := s.now().UTC()
 		if err := agentpki.ValidateCAForIssuance(s.state.ca, now); err != nil {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is outside its validity window"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is outside its validity window"}
 			return
 		}
 		if !namestore.IsValidUnixNano(now) {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "clock_not_advanced", Message: "gateway clock is not valid for enrollment"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "gateway clock is not valid for enrollment"}
 			return
 		}
 		nb, na, enrollmentExpiresAt, err := agentpki.ComputeLeafValidity(now, now.UnixNano(), s.state.certLifetime, s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "cannot construct valid leaf lifetime"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "cannot construct valid leaf lifetime"}
 			return
 		}
 		if s.isClosing() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 			return
 		}
 
@@ -385,7 +386,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			NotAfter:  na,
 		})
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusInternalServerError, Code: "signing_failed", Message: "failed to issue client certificate"}
+			apiErr = &APIError{Status: http.StatusInternalServerError, Code: errcode.SigningFailed, Message: "failed to issue client certificate"}
 			return
 		}
 		principal, err := agentpki.VerifyLeafIdentity(leafCert, s.state.ca.Cert, agentpki.IdentityClaims{
@@ -397,7 +398,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			IssuerSPKIDigest:   s.state.ca.SPKIDigest,
 		}, enrolledAt)
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusInternalServerError, Code: "signing_failed", Message: "issued leaf failed identity verification"}
+			apiErr = &APIError{Status: http.StatusInternalServerError, Code: errcode.SigningFailed, Message: "issued leaf failed identity verification"}
 			return
 		}
 		principalID = principal.ID()
@@ -410,16 +411,16 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		pubNow := s.now().UTC()
 		switch {
 		case s.isClosing():
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 			return
 		case s.fencedLocked():
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced"}
 			return
 		case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is no longer valid at publication"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is no longer valid at publication"}
 			return
 		case pubNow.Before(leafCert.NotBefore) || !pubNow.Before(leafCert.NotAfter) || !pubNow.Before(enrollmentExpiresAt):
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "certificate_expired", Message: "issued certificate expired before publication"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.CertificateExpired, Message: "issued certificate expired before publication"}
 			return
 		}
 
@@ -441,7 +442,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if apiErr != nil {
-		s.logOutcome(r.Method, RouteEnroll, client, principalID, apiErr.Code, start)
+		s.logOutcome(r.Method, RouteEnroll, client, principalID, apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
@@ -451,27 +452,27 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 func mapReserveError(err error) *APIError {
 	switch {
 	case errors.Is(err, namestore.ErrFenced):
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case errors.Is(err, namestore.ErrWriteRefused):
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "store_unavailable", Message: "namespace store refused write before mutation"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreUnavailable, Message: "namespace store refused write before mutation"}
 	case errors.Is(err, namestore.ErrClientRemoved):
-		return &APIError{Status: http.StatusForbidden, Code: "client_disabled", Message: "client is disabled"}
+		return &APIError{Status: http.StatusForbidden, Code: errcode.ClientDisabled, Message: "client is disabled"}
 	case errors.Is(err, namestore.ErrCutoffActive):
-		return &APIError{Status: http.StatusForbidden, Code: "cutoff_active", Message: "gateway clock has not passed client cutoff"}
+		return &APIError{Status: http.StatusForbidden, Code: errcode.CutoffActive, Message: "gateway clock has not passed client cutoff"}
 	case errors.Is(err, namestore.ErrClockNotAdvanced), errors.Is(err, namestore.ErrClockOutOfRange):
-		return &APIError{Status: http.StatusServiceUnavailable, Code: "clock_not_advanced", Message: "gateway clock is not valid for enrollment"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "gateway clock is not valid for enrollment"}
 	case errors.Is(err, namestore.ErrClientEnrollmentCap):
-		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrClientLifetimeSlugCap):
-		return &APIError{Status: http.StatusConflict, Code: "lifetime_slug_quota_exceeded", Message: "client lifetime workspace slug cap reached; reuse an existing slug with --name"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.LifetimeSlugQuotaExceeded, Message: "client lifetime workspace slug cap reached; reuse an existing slug with --name"}
 	case errors.Is(err, namestore.ErrClientSlugCap):
-		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "client live workspace slug limit reached; reuse a stable slug with --name or wait for old enrollments to expire"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client live workspace slug limit reached; reuse a stable slug with --name or wait for old enrollments to expire"}
 	case errors.Is(err, namestore.ErrSnapshotTooLarge):
-		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrNamespaceSlugCap), errors.Is(err, namestore.ErrSlugExhausted):
-		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "name allocation quota exceeded"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "name allocation quota exceeded"}
 	default:
-		return &APIError{Status: http.StatusInternalServerError, Code: "reservation_failed", Message: "name reservation failed"}
+		return &APIError{Status: http.StatusInternalServerError, Code: errcode.ReservationFailed, Message: "name reservation failed"}
 	}
 }
 
@@ -482,28 +483,28 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
-		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
+		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: errcode.MethodNotAllowed, Message: "POST is required"})
 		return
 	}
 	if apiErr := s.availabilityError(); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code, start)
+		s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "client_cert_forbidden", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "client_cert_forbidden", Message: "bootstrap check must not present a client certificate"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.ClientCertForbidden, Message: "bootstrap check must not present a client certificate"})
 		return
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
 		if apiErr := s.availabilityError(); apiErr != nil {
-			s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code, start)
+			s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code.String(), start)
 			writeAPIError(w, apiErr)
 			return
 		}
 		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "unauthorized", start)
-		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "bootstrap bearer token is required"})
+		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "bootstrap bearer token is required"})
 		return
 	}
 
@@ -515,21 +516,21 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 	case s.fencedLocked():
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	default:
 		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
 		if !authOK {
-			admitErr = &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "invalid bootstrap bearer token"}
+			admitErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "invalid bootstrap bearer token"}
 		} else {
 			startEpoch = s.state.epoch
 			current := gwcompat.Check(r.Context()) == nil
 			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC(), current); !allowed {
-				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "admission rate limit exceeded", RetryAfter: retryAfter}
+				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: errcode.RateLimited, Message: "admission rate limit exceeded", RetryAfter: retryAfter}
 			} else if !current {
 				admitErr = upgradeRequired
 			}
@@ -537,21 +538,21 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	s.unlock()
 	if admitErr != nil {
-		s.logOutcome(r.Method, RouteEnrollCheck, client, "", admitErr.Code, start)
+		s.logOutcome(r.Method, RouteEnrollCheck, client, "", admitErr.Code.String(), start)
 		writeAPIError(w, admitErr)
 		return
 	}
 
 	var req enrollproto.CheckRequest
 	if apiErr := decodeStrictJSON(r, maxCheckBodyBytes, &req, false); apiErr != nil {
-		s.logOutcome(r.Method, RouteEnrollCheck, client, "", apiErr.Code, start)
+		s.logOutcome(r.Method, RouteEnrollCheck, client, "", apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
 	canonOrigin, err := tlsutil.CanonicalizeOrigin(req.Origin)
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnrollCheck, client, "", "invalid_origin", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_origin", Message: "invalid canonical origin"})
+		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: errcode.InvalidOrigin, Message: "invalid canonical origin"})
 		return
 	}
 
@@ -566,26 +567,26 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	switch {
 	case s.isClosing():
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 	case s.fencedLocked():
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.StoreFenced, Message: "namespace store is fenced pending operator verification"}
 	case s.state.locked:
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.Locked, Message: "gateway is locked"}
 	case s.state.epoch != startEpoch:
-		pubErr = &APIError{Status: http.StatusConflict, Code: "config_changed", Message: "gateway configuration changed during bootstrap check"}
+		pubErr = &APIError{Status: http.StatusConflict, Code: errcode.ConfigChanged, Message: "gateway configuration changed during bootstrap check"}
 	case s.state.advertisedOrigin != "" && canonOrigin.Canonical != s.state.advertisedOrigin:
-		pubErr = &APIError{Status: http.StatusBadRequest, Code: "origin_mismatch", Message: "request origin does not match gateway origin"}
+		pubErr = &APIError{Status: http.StatusBadRequest, Code: errcode.OriginMismatch, Message: "request origin does not match gateway origin"}
 	case s.state.ca == nil:
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is not configured"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is not configured"}
 	case agentpki.ValidateCAForIssuance(s.state.ca, s.now().UTC()) != nil:
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is outside its validity window"}
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is outside its validity window"}
 	default:
 		issuerSPKI = s.state.ca.SPKIDigest
 	}
 	s.unlock()
 
 	if pubErr != nil {
-		s.logOutcome(r.Method, RouteEnrollCheck, client, "", pubErr.Code, start)
+		s.logOutcome(r.Method, RouteEnrollCheck, client, "", pubErr.Code.String(), start)
 		writeAPIError(w, pubErr)
 		return
 	}
@@ -611,16 +612,16 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
-		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
+		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: errcode.MethodNotAllowed, Message: "POST is required"})
 		return
 	}
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
 		s.logOutcome(r.Method, RouteRenew, "", "", "unauthorized", start)
-		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "verified client certificate is required"})
+		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: errcode.Unauthorized, Message: "verified client certificate is required"})
 		return
 	}
 	if apiErr := s.availabilityError(); apiErr != nil {
-		s.logOutcome(r.Method, RouteRenew, "", "", apiErr.Code, start)
+		s.logOutcome(r.Method, RouteRenew, "", "", apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}
@@ -628,7 +629,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	// Decode optional small body outside s.mu so slow clients never block state transitions.
 	var req enrollproto.RenewRequest
 	if decErr := decodeStrictJSON(r, maxRenewBodyBytes, &req, true); decErr != nil {
-		s.logOutcome(r.Method, RouteRenew, "", "", decErr.Code, start)
+		s.logOutcome(r.Method, RouteRenew, "", "", decErr.Code.String(), start)
 		writeAPIError(w, decErr)
 		return
 	}
@@ -671,16 +672,16 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 				return
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
-				apiErr = &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "client certificate expired before renewal completed"}
+				apiErr = &APIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired, Message: "client certificate expired before renewal completed"}
 				return
 			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
-				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is no longer valid at publication"}
+				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is no longer valid at publication"}
 				return
 			case !pubNow.Before(enrollmentExpiresAt):
-				apiErr = &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "enrollment expired before renewal completed"}
+				apiErr = &APIError{Status: http.StatusForbidden, Code: errcode.EnrollmentExpired, Message: "enrollment expired before renewal completed"}
 				return
 			}
 			if gwcompat.Check(r.Context()) != nil {
@@ -703,22 +704,22 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if allowed, retryAfter := s.checkRenewThrottleLocked(principal.ID(), now); !allowed {
-			apiErr = &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "renewal rate limit exceeded", RetryAfter: retryAfter}
+			apiErr = &APIError{Status: http.StatusTooManyRequests, Code: errcode.RateLimited, Message: "renewal rate limit exceeded", RetryAfter: retryAfter}
 			return
 		}
 
 		if err := agentpki.ValidateCAForIssuance(s.state.ca, now); err != nil {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is outside its validity window"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is outside its validity window"}
 			return
 		}
 		nb, na, enrollmentExpiresAt, err := agentpki.ComputeLeafValidity(now, principal.EnrolledAtUnixNano(), s.state.certLifetime, s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "cannot extend leaf within enrollment lifetime"}
+			apiErr = &APIError{Status: http.StatusForbidden, Code: errcode.EnrollmentExpired, Message: "cannot extend leaf within enrollment lifetime"}
 			return
 		}
 		pubKey, ok := origLeaf.PublicKey.(*mldsa.PublicKey)
 		if !ok {
-			apiErr = &APIError{Status: http.StatusForbidden, Code: "invalid_key", Message: "peer certificate key is not ML-DSA-65"}
+			apiErr = &APIError{Status: http.StatusForbidden, Code: errcode.InvalidKey, Message: "peer certificate key is not ML-DSA-65"}
 			return
 		}
 		if gwcompat.Check(r.Context()) != nil {
@@ -727,7 +728,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		}
 		newSerialBig, err := agentpki.RandomSerial128()
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "failed to generate certificate serial"}
+			apiErr = &APIError{Status: http.StatusInternalServerError, Code: errcode.InternalError, Message: "failed to generate certificate serial"}
 			return
 		}
 		leafPEM, newLeafCert, err := agentpki.IssueLeaf(s.state.ca, agentpki.LeafParams{
@@ -738,7 +739,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			NotAfter:  na,
 		})
 		if err != nil {
-			apiErr = &APIError{Status: http.StatusInternalServerError, Code: "signing_failed", Message: "failed to renew client certificate"}
+			apiErr = &APIError{Status: http.StatusInternalServerError, Code: errcode.SigningFailed, Message: "failed to renew client certificate"}
 			return
 		}
 
@@ -750,15 +751,15 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ShuttingDown, Message: "gateway is shutting down"}
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
-				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "presented client certificate expired before renewal completed"}
+				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: errcode.CertificateExpired, Message: "presented client certificate expired before renewal completed"}
 			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
-				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is no longer valid at publication"}
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.IssuerUnavailable, Message: "client CA is no longer valid at publication"}
 			case !pubNow.Before(enrollmentExpiresAt):
-				return pubNow, &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "enrollment expired before renewal completed"}
+				return pubNow, &APIError{Status: http.StatusForbidden, Code: errcode.EnrollmentExpired, Message: "enrollment expired before renewal completed"}
 			case pubNow.Before(newLeafCert.NotBefore) || !pubNow.Before(newLeafCert.NotAfter):
-				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "certificate_expired", Message: "renewed certificate is not valid at publication"}
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: errcode.CertificateExpired, Message: "renewed certificate is not valid at publication"}
 			}
 
 			s.renewLast[principal.ID()] = pubNow
@@ -790,7 +791,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if apiErr != nil {
-		s.logOutcome(r.Method, RouteRenew, client, principalID, apiErr.Code, start)
+		s.logOutcome(r.Method, RouteRenew, client, principalID, apiErr.Code.String(), start)
 		writeAPIError(w, apiErr)
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"strings"
 	"unicode"
@@ -182,7 +183,7 @@ func agentOperation[I, O any](permission, invalid string, target func(I) string,
 }
 
 func githubProblem(err error, perm, target, invalid string) credservice.AgentProblem {
-	problem := func(status int, code, message string) credservice.AgentProblem {
+	problem := func(status int, code errcode.Code, message string) credservice.AgentProblem {
 		return credservice.AgentProblem{Status: status, Code: code, Message: message}
 	}
 	var upstream *APIError
@@ -190,43 +191,43 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	var mergeNeed *mergeContentsGrantError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
-		return problem(http.StatusBadRequest, "invalid_input", invalid)
+		return problem(http.StatusBadRequest, errcode.InvalidInput, invalid)
 	case errors.As(err, &inProg):
-		return problem(http.StatusConflict, inProg.kind+"_in_progress", inProg.Error())
+		return problem(http.StatusConflict, inProg.code, inProg.Error())
 	case errors.Is(err, errPRClosed):
-		return problem(http.StatusConflict, "pr_closed", "The pull request is closed.")
+		return problem(http.StatusConflict, errcode.PRClosed, "The pull request is closed.")
 	case errors.Is(err, errPRRevision):
-		return problem(http.StatusConflict, "pr_revision_changed", "The pull request changed while loading the result. Retry the request.")
+		return problem(http.StatusConflict, errcode.PRRevisionChanged, "The pull request changed while loading the result. Retry the request.")
 	case errors.Is(err, errIssuesDisabled):
-		return problem(http.StatusConflict, "issues_disabled", "Issues are disabled for this repository.")
+		return problem(http.StatusConflict, errcode.IssuesDisabled, "Issues are disabled for this repository.")
 	case errors.Is(err, errStaleHead):
-		return problem(http.StatusConflict, "head_changed", "The pull request head changed. Review the current tip before merging.")
+		return problem(http.StatusConflict, errcode.HeadChanged, "The pull request head changed. Review the current tip before merging.")
 	case errors.Is(err, errBaseChanged):
-		return problem(http.StatusConflict, "base_changed", "The pull request base branch changed before merging. Retry after checking the target branch.")
+		return problem(http.StatusConflict, errcode.BaseChanged, "The pull request base branch changed before merging. Retry after checking the target branch.")
 	case errors.Is(err, errMergeQueue):
-		return problem(http.StatusConflict, "merge_queue", "This pull request uses a merge queue. Merge it on GitHub.")
+		return problem(http.StatusConflict, errcode.MergeQueue, "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):
-		return problem(http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request. Check its current state on GitHub.")
+		return problem(http.StatusConflict, errcode.MergeRefused, "GitHub refused to merge this pull request. Check its current state on GitHub.")
 	case errors.Is(err, errLabelNotFound):
-		return problem(http.StatusBadRequest, "label_not_found", "A supplied label does not exist in this repository.")
+		return problem(http.StatusBadRequest, errcode.LabelNotFound, "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
-		return problem(http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels.")
+		return problem(http.StatusBadGateway, errcode.LabelsRefused, "GitHub did not accept the requested issue labels.")
 	case errors.Is(err, errWorkflowAmbiguous):
-		return problem(http.StatusConflict, "workflow_ambiguous", "More than one workflow matches. Use its ID or file name.")
+		return problem(http.StatusConflict, errcode.WorkflowAmbiguous, "More than one workflow matches. Use its ID or file name.")
 	case errors.Is(err, errResultLimit):
-		return problem(http.StatusBadGateway, "result_too_large", "The complete GitHub result exceeds the gateway limit.")
+		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds the gateway limit.")
 	case errors.Is(err, ErrNotConfigured):
-		return problem(http.StatusNotFound, "github_not_configured", "GitHub is not configured on this gateway.")
+		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this gateway.")
 	case errors.Is(err, credservice.ErrRepositoryLookup):
-		return problem(http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.")
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.As(err, &mergeNeed):
-		p := problem(http.StatusForbidden, "grant_missing", "A matching GitHub grant is required.")
+		p := problem(http.StatusForbidden, errcode.GrantMissing, "A matching GitHub grant is required.")
 		if _, e := githubpolicy.ParsePairTarget(mergeNeed.Permission, mergeNeed.Target); e == nil {
 			p.Need = []credservice.GrantNeed{{Permission: mergeNeed.Permission, Target: mergeNeed.Target}}
 		}
 		return p
 	case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, credservice.ErrRepositoryIdentity):
-		p := problem(http.StatusForbidden, "grant_missing", "A matching GitHub grant is required.")
+		p := problem(http.StatusForbidden, errcode.GrantMissing, "A matching GitHub grant is required.")
 		if _, e := githubpolicy.ParsePairTarget(perm, target); e == nil {
 			// Access requests verify GitHub's exact repo spelling even
 			// though the in-memory grant index folds repo case.
@@ -234,19 +235,19 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		}
 		return p
 	case errors.Is(err, ErrPolicyDenied):
-		return problem(http.StatusForbidden, "permission_denied", "Gateway policy does not allow this GitHub operation.")
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "Gateway policy does not allow this GitHub operation.")
 	case errors.As(err, &upstream):
 		switch upstream.StatusCode {
 		case http.StatusNotFound:
-			return problem(http.StatusNotFound, "not_found", "The GitHub target was not found.")
+			return problem(http.StatusNotFound, errcode.NotFound, "The GitHub target was not found.")
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			return problem(upstream.StatusCode, "upstream_rejected", "GitHub rejected the request. Check the target and supplied fields.")
+			return problem(upstream.StatusCode, errcode.UpstreamRejected, "GitHub rejected the request. Check the target and supplied fields.")
 		case http.StatusTooManyRequests:
-			return problem(http.StatusTooManyRequests, "rate_limited", "GitHub is rate limiting requests. Try again later.")
+			return problem(http.StatusTooManyRequests, errcode.RateLimited, "GitHub is rate limiting requests. Try again later.")
 		}
-		return problem(http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.")
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.Is(err, ErrUpstream), errors.Is(err, ErrRedirectBlocked):
-		return problem(http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.")
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	default:
 		return credservice.AgentProblem{}
 	}

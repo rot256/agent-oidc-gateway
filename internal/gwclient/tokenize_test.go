@@ -129,7 +129,7 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		if r.URL.Path == "/gw/v1/renew" && injectRenew503.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"retry later"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"store_unavailable","message":"retry later"}}`))
 			return
 		}
 		origHandler.ServeHTTP(w, r)
@@ -167,7 +167,7 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		t.Fatalf("OpenGatewaySession advisory renewal: %v", err)
 	}
 	_ = sess.Close()
-	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (gateway error (503 unavailable): gateway is unavailable)") {
+	if !strings.Contains(warnBuf.String(), "warning: certificate renewal failed (gateway error (503 store_unavailable): gateway namespace store is unavailable)") {
 		t.Fatalf("unexpected renewal warning: %q", warnBuf.String())
 	}
 

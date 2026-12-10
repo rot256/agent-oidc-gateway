@@ -324,7 +324,7 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		if len(env.Error.Need) > 0 {
 			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
-		if apiErr.Code == "aws_target_required" || apiErr.Code == "aws_policy_too_large" {
+		if apiErr.Code == codeAWSTargetRequired || apiErr.Code == codeAWSPolicyTooLarge {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}

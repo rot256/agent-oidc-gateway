@@ -10,6 +10,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/spf13/pflag"
@@ -381,6 +382,9 @@ func TestSkillPermissions(t *testing.T) {
 
 var gatewayErrorCode = regexp.MustCompile(`gateway error \(\d{3} ([a-z_]+)\)`)
 
+// TestSkillRefusalCodes checks the refusal tables in requests.md against the
+// gateway's error code registry in both directions, and that every code gw
+// recognizes is one the gateway can send.
 func TestSkillRefusalCodes(t *testing.T) {
 	pages := loadSkill(t)
 	page := skillPageNamed(t, pages, "references/requests.md")
@@ -391,8 +395,13 @@ func TestSkillRefusalCodes(t *testing.T) {
 	section, _, _ = strings.Cut(section, "\n## ")
 
 	known := map[string]bool{}
-	for _, c := range slices.Concat(gwclient.RemoteErrorCodes(), credservice.PairIssueCodes()) {
+	for _, c := range errcode.All() {
 		known[c] = true
+	}
+	for _, c := range gwclient.RemoteErrorCodes() {
+		if !known[c] {
+			t.Errorf("gw recognizes %s, which is not in the gateway's errcode registry", c)
+		}
 	}
 	named := map[string]bool{}
 	for line := range strings.SplitSeq(section, "\n") {
@@ -403,13 +412,13 @@ func TestSkillRefusalCodes(t *testing.T) {
 		for _, m := range inlineCode.FindAllStringSubmatch(first, -1) {
 			named[m[1]] = true
 			if !known[m[1]] {
-				t.Errorf("requests.md names unknown refusal code %s", m[1])
+				t.Errorf("requests.md names %s, which is not in the gateway's errcode registry", m[1])
 			}
 		}
 	}
-	for c := range known {
+	for _, c := range errcode.All() {
 		if !named[c] {
-			t.Errorf("requests.md refusal tables do not name %s", c)
+			t.Errorf("requests.md refusal tables do not name gateway error code %s", c)
 		}
 	}
 	for _, p := range pages {

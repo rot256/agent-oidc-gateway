@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"time"
 
@@ -69,7 +70,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 	if r != nil && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0) {
 		return Identity{}, nil, &enroll.APIError{
 			Status:  http.StatusUnauthorized,
-			Code:    "unauthorized",
+			Code:    errcode.Unauthorized,
 			Message: "verified client certificate is required",
 		}
 	}

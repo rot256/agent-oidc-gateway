@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"time"
 
@@ -23,7 +24,7 @@ type GrantNeed struct {
 // AgentProblem describes a provider error using only agent-safe data.
 type AgentProblem struct {
 	Status  int
-	Code    string
+	Code    errcode.Code
 	Message string
 	Need    []GrantNeed
 }
@@ -81,7 +82,7 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 			return respondError(err)
 		}
 		if int64(len(body)) > maxResult {
-			return writeControlError(w, http.StatusBadGateway, "result_too_large", "The result exceeds the gateway limit.", nil)
+			return writeControlError(w, http.StatusBadGateway, errcode.ResultTooLarge, "The result exceeds the gateway limit.", nil)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

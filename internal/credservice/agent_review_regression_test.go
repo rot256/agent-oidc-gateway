@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -94,7 +95,7 @@ func TestAgentSubmissionLimitIncludesFencedBodies(t *testing.T) {
 	}
 	ctx := t.Context()
 	p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, autoRequestBody), http.StatusTooManyRequests)
-	if p.Code != "limit_reached" {
+	if p.Code != errcode.LimitReached {
 		t.Fatalf("submission cap: %+v", p)
 	}
 	if err := m.RevokeIdentity(ctx, owner.ID(), concApprover, nil); err != nil {
@@ -128,7 +129,7 @@ func TestAgentReleaseUnqualifiedTokenDestination(t *testing.T) {
 				`{"pairs":[{"permission":"token:use","target":"https://api.example.com:443"}]}`)
 			if ambiguous {
 				p := controlProblem(t, release, http.StatusBadRequest)
-				if len(p.Pairs) != 1 || p.Pairs[0].Code != "unresolved_destination" {
+				if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.UnresolvedDestination {
 					t.Fatalf("ambiguous origin: %+v", p)
 				}
 				caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
@@ -210,7 +211,7 @@ func TestAgentHeldHetznerScopeAtCapacity(t *testing.T) {
 				}
 			}
 			problem := controlProblem(t, submitNeverPairs(t, m, peer, []PairInput{write, prodWrite, danger}), http.StatusTooManyRequests)
-			if problem.Code != "limit_reached" {
+			if problem.Code != errcode.LimitReached {
 				t.Fatalf("expected a new grant to require capacity: %+v", problem)
 			}
 		})
@@ -392,7 +393,7 @@ func TestAgentRejectsDisjointHetznerPairs(t *testing.T) {
 			body := fmt.Sprintf(`{"pairs":[{"permission":%q,"target":"staging[env=dev]"},{"permission":%q,"target":"staging[env=prod]"}]}`,
 				family+":write", family+":dangerous")
 			p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusBadRequest)
-			if len(p.Pairs) != 1 || p.Pairs[0].Code != "conflicting_scope" || p.Pairs[0].Index != 1 || p.Pairs[0].Suggestion == "" {
+			if len(p.Pairs) != 1 || p.Pairs[0].Code != errcode.ConflictingScope || p.Pairs[0].Index != 1 || p.Pairs[0].Suggestion == "" {
 				t.Fatalf("disjoint scopes: %+v", p)
 			}
 			caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
@@ -413,7 +414,7 @@ func TestAgentReleaseOmitsObsoleteRepoCoverage(t *testing.T) {
 	repoID = 22
 	narrow := `{"pairs":[{"permission":"github:contents:write","target":"example/auto-repo@topic"}]}`
 	// Requesting a changed repo ID while the old live grant is held is refused.
-	if p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusConflict); p.Code != "repository_identity_changed" {
+	if p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, narrow), http.StatusConflict); p.Code != errcode.RepositoryIdentityChanged {
 		t.Fatalf("changed repo ID code = %q, want repository_identity_changed", p.Code)
 	}
 	// Release the old grant, acquire the narrow grant for ID 22, and verify release ignores any grant bound to a different repo ID.
@@ -504,7 +505,7 @@ func TestAgentInvalidDefaultsSelectorsAndCursor(t *testing.T) {
 	for _, defaults := range []string{`{"lifetime":"bad"}`, `{"source_ip":"not-an-ip"}`} {
 		body := `{"defaults":` + defaults + `,"pairs":[{"permission":"github:read","target":"example/auto-repo","lifetime":"30m","source_ip":"93.184.216.34"}]}`
 		p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusBadRequest)
-		if p.Code != "invalid_request" || !strings.Contains(p.Message, "defaults.") || !strings.HasSuffix(p.Message, ".") {
+		if p.Code != errcode.InvalidRequest || !strings.Contains(p.Message, "defaults.") || !strings.HasSuffix(p.Message, ".") {
 			t.Fatalf("default error: %+v", p)
 		}
 	}

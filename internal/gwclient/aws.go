@@ -149,7 +149,7 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 				return AWSCredentialProcess{}, ErrAWSGrant
 			case remote.Status == http.StatusConflict && remote.Code == codeGrantExpiring:
 				return AWSCredentialProcess{}, safeError("the AWS grant expires too soon; request a longer grant")
-			case remote.Status == http.StatusConflict && (remote.Code == "aws_target_required" || remote.Code == "aws_policy_too_large"):
+			case remote.Status == http.StatusConflict && (remote.Code == codeAWSTargetRequired || remote.Code == codeAWSPolicyTooLarge):
 				return AWSCredentialProcess{}, awsTargetConflict(remote)
 			default:
 				return AWSCredentialProcess{}, remote
@@ -168,7 +168,7 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 
 func awsTargetConflict(remote *RemoteAPIError) error {
 	message := "The live AWS grants cannot be combined."
-	if remote.Code == "aws_policy_too_large" {
+	if remote.Code == codeAWSPolicyTooLarge {
 		message = "The combined AWS policy exceeds the STS size limit."
 	}
 	var options []string

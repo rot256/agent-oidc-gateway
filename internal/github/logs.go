@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,6 +28,7 @@ const maxFailedJobLogs = 10
 
 type inProgressLogError struct {
 	kind string
+	code errcode.Code
 	id   int64
 }
 
@@ -369,10 +371,10 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 	}
 
 	if selectedJob != nil && selectedJob.Status != "completed" {
-		return nil, &inProgressLogError{kind: "job", id: selectedJob.ID}
+		return nil, &inProgressLogError{kind: "job", code: errcode.JobInProgress, id: selectedJob.ID}
 	}
 	if rawRun.Status != "completed" {
-		return nil, &inProgressLogError{kind: "run", id: runID}
+		return nil, &inProgressLogError{kind: "run", code: errcode.RunInProgress, id: runID}
 	}
 
 	var jobs []api.CIJob

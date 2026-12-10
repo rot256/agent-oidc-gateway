@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -320,11 +321,11 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	}
 	aud, ok := parseBearerAudience(input.Audience)
 	if !ok || (input.GrantID != "" && !validGrantID(input.GrantID)) {
-		return writeControlError(w, http.StatusBadRequest, "invalid_audience", "Specify an exact audience and a grant ID when needed. See /gw/v1/docs/bearers.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidAudience, "Specify an exact audience and a grant ID when needed. See /gw/v1/docs/bearers.", nil)
 	}
 	ctx := bearer.RequestContext(r)
 	if !bearer.PeerIP(ctx).IsValid() {
-		return writeControlError(w, http.StatusUnauthorized, "invalid_peer", "A TLS transport peer address is required.", nil)
+		return writeControlError(w, http.StatusUnauthorized, errcode.InvalidPeer, "A TLS transport peer address is required.", nil)
 	}
 	prefix, size := bearer.ForwardPrefix, 32
 	if aud.project != "" {
@@ -373,7 +374,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		return writeOperationError(w, err)
 	case retry > 0:
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		return writeControlError(w, http.StatusTooManyRequests, "bearer_limit", "This identity has 64 live bearers. Wait for one to expire or delete an unused bearer.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.BearerLimit, "This identity has 64 live bearers. Wait for one to expire or delete an unused bearer.", nil)
 	}
 	// The operation committed under the authority lock. Revocation after
 	// commit cancels the credential even if its response is still in flight.
@@ -383,7 +384,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 }
 
 func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiProblem {
-	problem := apiProblem{Code: "grant_missing", Message: "Request a grant for this exact audience."}
+	problem := apiProblem{Code: errcode.GrantMissing, Message: "Request a grant for this exact audience."}
 	if grantID != "" {
 		problem.Message = "The selected grant is unavailable or does not match this audience."
 	}
@@ -443,15 +444,15 @@ func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id 
 func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, identity Identity, audience string, includeValue bool) int {
 	id := strings.TrimPrefix(r.URL.Path, routeBearers+"/")
 	if !validHandle(id) {
-		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.BearerNotFound, "Bearer not found.", nil)
 	}
 	aud, ok := parseBearerAudience(audience)
 	if !ok {
-		return writeControlError(w, http.StatusBadRequest, "invalid_audience", "Specify an exact audience. See /gw/v1/docs/bearers.", nil)
+		return writeControlError(w, http.StatusBadRequest, errcode.InvalidAudience, "Specify an exact audience. See /gw/v1/docs/bearers.", nil)
 	}
 	status, err := c.getBearerStatus(bearer.RequestContext(r), identity, id, aud, includeValue)
 	if errors.Is(err, errBearerNotFound) {
-		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.BearerNotFound, "Bearer not found.", nil)
 	}
 	if err != nil {
 		return writeOperationError(w, err)
@@ -485,11 +486,11 @@ func (c *memoryCore) deleteBearer(ctx context.Context, identity Identity, id str
 func (c *memoryCore) serveDeleteBearer(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	id := strings.TrimPrefix(r.URL.Path, routeBearers+"/")
 	if !validHandle(id) {
-		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+		return writeControlError(w, http.StatusNotFound, errcode.BearerNotFound, "Bearer not found.", nil)
 	}
 	if err := c.deleteBearer(r.Context(), identity, id); err != nil {
 		if errors.Is(err, errBearerNotFound) {
-			return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+			return writeControlError(w, http.StatusNotFound, errcode.BearerNotFound, "Bearer not found.", nil)
 		}
 		return writeOperationError(w, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -102,7 +103,7 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 		}
 		if tc.want == http.StatusForbidden {
 			problem := controlProblem(t, out, tc.want)
-			if problem.Code != "grant_missing" || len(problem.Pairs) != 1 || problem.Pairs[0].Index != 1 || out.Header().Get("X-Min-Gw-Version") != "" {
+			if problem.Code != errcode.GrantMissing || len(problem.Pairs) != 1 || problem.Pairs[0].Index != 1 || out.Header().Get("X-Min-Gw-Version") != "" {
 				t.Fatalf("missing required grant: %#v %v", problem, out.Header())
 			}
 		}
@@ -117,7 +118,7 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 		redeemItems(t, m, p, unpinned+","+undersized, partial, 1024, http.StatusRequestEntityTooLarge)
 	}
 	for i, r := range redeemItems(t, m, p, pinned+","+missing+","+unpinned, true, len(rawTestValue)*2, http.StatusOK) {
-		if r.Index != i || (i == 1 && (r.Value != nil || r.Error == nil || r.Error.Code != "grant_missing")) ||
+		if r.Index != i || (i == 1 && (r.Value != nil || r.Error == nil || r.Error.Code != errcode.GrantMissing)) ||
 			(i != 1 && (r.Value == nil || *r.Value != rawTestValue || r.Error != nil)) {
 			t.Fatalf("wrong indexed result at %d", i)
 		}
@@ -525,7 +526,7 @@ func TestRawMissingNeedAndCrossSecretPin(t *testing.T) {
 	// A valid identity with no active slot still gets indexed missing items.
 	missing := redeemItems(t, m, p, item, true, 32, http.StatusOK)
 	if len(missing) != 1 || missing[0].Index != 0 || missing[0].Value != nil ||
-		missing[0].Error == nil || missing[0].Error.Code != "grant_missing" || !slices.Equal(missing[0].Error.Need, want) {
+		missing[0].Error == nil || missing[0].Error.Code != errcode.GrantMissing || !slices.Equal(missing[0].Error.Need, want) {
 		t.Fatal("allow_missing without a slot did not return the exact missing grant")
 	}
 
@@ -534,7 +535,7 @@ func TestRawMissingNeedAndCrossSecretPin(t *testing.T) {
 	cross := fmt.Sprintf(`{"items":[{"secret":"backup","grant":%q,"max_value_bytes":32}],"available_value_bytes":32}`, issued.Pairs[0].GrantID)
 	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem, cross)
 	problem := controlProblem(t, r, http.StatusForbidden)
-	if problem.Code != "grant_missing" || !slices.Equal(problem.Need, want) ||
+	if problem.Code != errcode.GrantMissing || !slices.Equal(problem.Need, want) ||
 		len(problem.Pairs) != 1 || problem.Pairs[0].Index != 0 ||
 		strings.Contains(r.Body.String(), `"usage"`) || strings.Contains(r.Body.String(), `"suggestion"`) {
 		t.Fatalf("cross-secret pin returned the wrong safe problem: %+v", problem)
@@ -556,7 +557,7 @@ func TestRawInvalidUTF8AbortsPartialBatchWithoutSpending(t *testing.T) {
 	bad := `{"secret":"backup","max_value_bytes":32}`
 	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
 		`{"items":[`+valid+`,`+bad+`],"available_value_bytes":64,"allow_missing":true}`)
-	if problem := controlProblem(t, r, http.StatusInternalServerError); problem.Code != "invalid_raw_value" ||
+	if problem := controlProblem(t, r, http.StatusInternalServerError); problem.Code != errcode.InvalidRawValue ||
 		strings.Contains(r.Body.String(), rawTestValue) || strings.Contains(r.Body.String(), `"value"`) {
 		t.Fatal("invalid UTF-8 did not abort delivery safely")
 	}

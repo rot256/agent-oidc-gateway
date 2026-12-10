@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,12 +148,12 @@ func TestAgentRoutesRejectOldAndMalformedRequestIDs(t *testing.T) {
 	}
 	for _, id := range badIDs {
 		p := controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+id, ""), http.StatusNotFound)
-		if p.Code != "request_not_found" {
+		if p.Code != errcode.RequestNotFound {
 			t.Errorf("GET %s/%s code = %q, want request_not_found", routeRequests, id, p.Code)
 		}
 		cursor := base64.RawURLEncoding.EncodeToString([]byte("1/" + id))
 		p = controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"?cursor="+cursor, ""), http.StatusBadRequest)
-		if p.Code != "invalid_request" {
+		if p.Code != errcode.InvalidRequest {
 			t.Errorf("GET %s?cursor=(%s) code = %q, want invalid_request", routeRequests, id, p.Code)
 		}
 	}
@@ -486,7 +487,7 @@ func TestPendingStatusRejectsReusedIDBetweenPolls(t *testing.T) {
 		}
 
 		problem := controlProblem(t, control(m, ctx, peer, http.MethodGet, oldPath, ""), http.StatusGone)
-		if problem.Code != "pending_request_gone" {
+		if problem.Code != errcode.PendingRequestGone {
 			t.Fatalf("old poll error = %+v, want pending_request_gone", problem)
 		}
 		view = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, findPollPath(replacement), ""), http.StatusOK)
