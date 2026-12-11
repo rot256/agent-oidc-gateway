@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// referenceOpenSSHMatchPattern mirrors OpenSSH 10.0p2 match.c:match_pattern
+// referenceOpenSSHMatchPattern mirrors OpenSSH 10.6p2 match.c:match_pattern
 // for small inputs so iterative wildcardMatch equivalence can be checked
 // exhaustively.
 func referenceOpenSSHMatchPattern(s, pattern string) bool {

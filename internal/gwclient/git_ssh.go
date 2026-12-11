@@ -156,7 +156,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 		return resolveForeignGitSSH(ctx, sshArgs, isTransient, opts)
 	}
 
-	// Parse Git's SSH argv with the pinned OpenSSH 10.0p2 option grammar.
+	// Parse Git's SSH argv with the pinned OpenSSH 10.6p2 option grammar.
 	preOpts, idx, sawEndOfOpts, preQuery, preErr := parseSSHOptLoop(sshArgs, 0, false)
 	if preQuery || preErr || idx >= len(sshArgs) {
 		if slices.ContainsFunc(sshArgs, isReservedAliasToken) {

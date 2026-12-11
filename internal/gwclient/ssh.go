@@ -267,7 +267,7 @@ func DialGatewaySSH(
 // binary stdin (half-closing on EOF) and separate stdout/stderr streams to
 // completion, and parses "exit-status" explicitly.
 //
-// Matching OpenSSH 10.0p2, missing exit-status, exit-signal without
+// Matching OpenSSH 10.6p2, missing exit-status, exit-signal without
 // exit-status, refused exec requests, and transport/cancellation errors return
 // exit code 255.
 func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (int, error) {

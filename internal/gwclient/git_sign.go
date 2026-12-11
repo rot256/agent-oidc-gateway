@@ -507,7 +507,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []strin
 }
 
 // ClassifySignHelperArgs routes to the gateway ONLY when args exactly match one
-// of the two argv shapes Git 2.47.3 uses for `gpg.ssh.program` signing:
+// of the two argv shapes Git 2.56.1 uses for `gpg.ssh.program` signing:
 //
 //   - `-Y sign -n git -f <key> -U <file>`
 //   - `-Y sign -n git -f <key> <file>`

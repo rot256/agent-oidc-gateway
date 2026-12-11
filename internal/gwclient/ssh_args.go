@@ -46,18 +46,18 @@ type sshParsedOption struct {
 
 var sshDNSLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// isSSHBoolFlag matches OpenSSH 10.0p2 boolean short options (no operand).
+// isSSHBoolFlag matches OpenSSH 10.6p2 boolean short options (no operand).
 func isSSHBoolFlag(ch byte) bool {
 	switch ch {
 	case '1', '2', '4', '6', 'A', 'a', 'C', 'f', 'G', 'g', 'K', 'k',
-		'M', 'N', 'n', 'q', 's', 'T', 't', 'V', 'v', 'X', 'x', 'Y', 'y':
+		'M', 'N', 'n', 'q', 's', 'T', 't', 'V', 'v', 'X', 'x', 'Y', 'y', 'Z':
 		return true
 	default:
 		return false
 	}
 }
 
-// isSSHArgFlag matches OpenSSH 10.0p2 short options that take an operand.
+// isSSHArgFlag matches OpenSSH 10.6p2 short options that take an operand.
 func isSSHArgFlag(ch byte) bool {
 	switch ch {
 	case 'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l',
@@ -281,7 +281,9 @@ func parseSSHOptLoop(args []string, start int, afterHost bool) (opts []sshParsed
 				return opts, i + 1, false, true, false
 			}
 			if isSSHBoolFlag(ch) {
-				if ch == 'G' {
+				// -G prints the configuration and -Z the public keys it
+				// would try; both exit without connecting.
+				if ch == 'G' || ch == 'Z' {
 					isQuery = true
 				}
 				opts = append(opts, sshParsedOption{flag: ch, afterHost: afterHost})
@@ -358,11 +360,11 @@ func isSendEnvGitProtocol(raw string) bool {
 	return strings.EqualFold(key, "SendEnv") && val == "GIT_PROTOCOL"
 }
 
-// ClassifySSHArgs parses args using OpenSSH 10.0p2's option grammar (clustered
+// ClassifySSHArgs parses args using OpenSSH 10.6p2's option grammar (clustered
 // flags, attached/detached operands, "--", ssh:// URIs, and post-host options)
 // and routes invocations according to the explicit destination rule:
 //
-//   - Offline queries (-V, -Q, -G), pre-host parse errors, missing
+//   - Offline queries (-V, -Q, -G, -Z), pre-host parse errors, missing
 //     destinations, foreign users, bare hosts/aliases, and destinations whose
 //     literal host is not the gateway SSH host (GW_SSH_HOST or GW_ORIGIN host)
 //     go to native ssh unchanged.
