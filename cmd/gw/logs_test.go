@@ -17,7 +17,9 @@ func TestCLILogs(t *testing.T) {
 		}
 		cg.Advance(time.Second)
 	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), other, false, "", "add", "github:read=example/auto-repo"); code != exitOK {
+	// github:read is standing access here; --lifetime asks for a grant,
+	// which the approval-free rule grants at once.
+	if code, _, errOut := cg.execCLI(t, context.Background(), other, false, "", "add", "github:read=example/auto-repo", "--lifetime", "1h"); code != exitOK {
 		t.Fatalf("other agent gw add: code=%d err=%q", code, errOut)
 	}
 

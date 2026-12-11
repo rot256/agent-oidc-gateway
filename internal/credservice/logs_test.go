@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -484,6 +485,13 @@ func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
 		}
 	}
 	refused("before gw add")
+
+	// gw caps lists the rule as instant, never as standing access.
+	caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	logsRule := config.RuleSummary{Permission: logpolicy.PermLogs}
+	if slices.Contains(caps.Standing, logsRule) || !slices.Contains(caps.Instant, logsRule) {
+		t.Fatalf("capabilities standing = %v, instant = %v, want gateway:logs instant only", caps.Standing, caps.Instant)
+	}
 
 	sub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"gateway:logs"}]}`), http.StatusOK)

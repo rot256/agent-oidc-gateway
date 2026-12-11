@@ -281,20 +281,3 @@ func TestCloudflarePairs(t *testing.T) {
 		t.Error(err)
 	}
 }
-
-func TestRequiresGrant(t *testing.T) {
-	for perm, want := range map[string]bool{
-		"gateway:logs":          true,
-		"token:raw":             true,
-		"aws:assume":            true,
-		"token:use":             false,
-		"sign:commit":           false,
-		"github:contents:read":  false,
-		"github:contents:write": false,
-		"ssh:exec":              false,
-	} {
-		if got := RequiresGrant(perm); got != want {
-			t.Errorf("RequiresGrant(%q) = %v, want %v", perm, got, want)
-		}
-	}
-}

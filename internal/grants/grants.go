@@ -51,17 +51,6 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// RequiresGrant reports whether permission is usable only through a grant,
-// even where an approval-free rule covers it: such a rule approves the
-// request instantly and creates a grant, but never makes the permission
-// standing access checked at use time. Raw secrets and AWS sessions need
-// terms fixed at request time (redemption limits, source IP, session
-// lifetime); gateway:logs is never standing access, not even to an
-// agent's own log entries.
-func RequiresGrant(permission string) bool {
-	return permission == secretpolicy.PermTokenRaw || permission == logpolicy.PermLogs || aws.IsPermission(permission)
-}
-
 // ValidateScope validates a gateway permission name.
 func ValidateScope(scope string, cat *Catalog) error {
 	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
