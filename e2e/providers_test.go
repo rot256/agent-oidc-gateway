@@ -52,7 +52,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 	}
 
 	// 1. Create "ops" user group.
-	code, grpBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/user-groups", apiHeaders,
+	code, grpBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/admin/user-groups", apiHeaders,
 		strings.NewReader(`{"name":"ops","friendlyName":"Ops"}`))
 	if code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("Pocket ID create group failed: status=%d body=%s", code, string(grpBody))
@@ -73,7 +73,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		"pkceEnabled":  true,
 		"skipConsent":  true,
 	})
-	code, clientBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/oidc/clients", apiHeaders, bytes.NewReader(clientPayload))
+	code, clientBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/admin/clients", apiHeaders, bytes.NewReader(clientPayload))
 	if code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("Pocket ID create OIDC client failed: status=%d body=%s", code, string(clientBody))
 	}
@@ -90,7 +90,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, inviteBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/signup-tokens", apiHeaders, bytes.NewReader(invite))
+		status, inviteBody := httpJSON(t, hc, http.MethodPost, issuerURL+"/api/admin/signup-tokens", apiHeaders, bytes.NewReader(invite))
 		if status != http.StatusCreated {
 			t.Fatalf("Pocket ID create signup invite for %s: status=%d", username, status)
 		}
@@ -116,7 +116,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		if err := chromedp.Do(ctx, chromedp.Navigate(issuerURL+"/settings/account")); err != nil {
 			t.Fatalf("navigate /settings/account for %s: %v", username, err)
 		}
-		waitAndClickButton(t, ctx, "Add Passkey", 15*time.Second)
+		waitAndClickButton(t, ctx, "Add passkey", 15*time.Second)
 
 		// Wait until Pocket ID records the new WebAuthn credential on the backend.
 		credDeadline := time.Now().Add(15 * time.Second)
@@ -188,7 +188,10 @@ func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL st
 	waitForURLContains(t, ctx, "/login", 15*time.Second)
 	waitAndClickButton(t, ctx, "Sign In", 10*time.Second)
 
-	// Pocket ID authorize/login screen: click "Sign in" or "Authenticate" to trigger passkey.
+	// Pocket ID interaction screen: "Sign in with passkey" triggers the passkey,
+	// "Stay signed in" answers the keep-signed-in question a browser without a
+	// stored choice gets after signing in, and "Continue to <client>" finishes
+	// an interaction for an account that is already signed in.
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		loc, _ := chromedp.Run(ctx, chromedp.Location())
@@ -202,9 +205,9 @@ func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL st
 			}
 		}
 		if !strings.HasPrefix(loc, uiBaseURL) {
-			if clickButtonByText(ctx, "Sign in") == nil ||
-				clickButtonByText(ctx, "Authenticate") == nil ||
-				clickButtonByText(ctx, "Continue") == nil {
+			if clickButtonByText(ctx, "Sign in with passkey") == nil ||
+				clickButtonByText(ctx, "Stay signed in") == nil ||
+				clickButtonByText(ctx, "Continue to") == nil {
 				time.Sleep(1500 * time.Millisecond)
 				continue
 			}
