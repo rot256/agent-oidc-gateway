@@ -2713,12 +2713,12 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			return reportGHError(opts.stderr, err)
 		}
 
-		// gh 2.107.0 passes each log through go-gh's ASCII sanitizer
-		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): C0 and C1
-		// controls become caret notation, everything else is printed as is.
-		// The gateway has already stopped at invalid UTF-8, as gh does.
-		cleanedBytes, _ := ghtext.ContentOutSanitize([]byte(strings.ToValidUTF8(res.Excerpt, "\uFFFD")))
-		cleaned := string(cleanedBytes)
+		// The gateway formats the lines exactly as gh 2.107.0 prints them
+		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): each log read
+		// through go-gh's ASCII sanitizer, up to an invalid UTF-8 byte, and
+		// job and step names as gh's sanitizing API transport reads them,
+		// which leaves backspace and form feed alone.
+		cleaned := res.Excerpt
 		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
 			cleaned += "\n"
 		}

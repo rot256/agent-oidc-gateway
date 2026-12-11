@@ -4658,6 +4658,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_log_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_job_log_500", runsMode: "populated", logArchive: "unit_log_500", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
+		// Job and step names as gh's API transport reads them.
+		{name: "run_view_log_control_names", runsMode: "populated", logArchive: "control_names", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_job_control_names", runsMode: "populated", logArchive: "control_names", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
 		{name: "run_view_log_job_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1},
 		{name: "run_view_log_in_progress_job_err", runsMode: "job_in_progress", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},

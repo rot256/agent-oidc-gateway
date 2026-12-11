@@ -7,6 +7,8 @@ package ghtext
 import (
 	"bytes"
 	"errors"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -87,4 +89,54 @@ func caretNotation(c rune) string {
 		return `^\\`
 	}
 	return "^" + string(rune('@'+c))
+}
+
+// APIString returns what gh 2.107.0 reads for a string value s in a GitHub
+// REST JSON response. go-gh v2.17.1's API transport runs JSON responses
+// through the sanitizer in JSON mode: the escapes \u0000 to \u001f and
+// \u0080 to \u009f (other than \t, \n, \v and \r) and raw C1 controls
+// become caret notation. GitHub escapes backspace and form feed as \b and
+// \f, which the sanitizer leaves alone, and the other C0 controls as \u00XX.
+// A literal backslash followed by text that reads as such an escape is
+// encoded as an escaped backslash and that text, which the sanitizer
+// rewrites too: a backslash before "u001b" reads as a backslash before
+// "^[".
+func APIString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch {
+		case r == '\\':
+			b.WriteByte('\\')
+			if repl, ok := escapeTextCaret(s[i:]); ok {
+				b.WriteString(repl)
+				i += len("u00XX")
+			}
+		case r == '\b' || r == '\f':
+			b.WriteRune(r)
+		default:
+			if repl, ok := Caret(r); ok {
+				b.WriteString(repl)
+			} else {
+				b.WriteString(s[i-size : i])
+			}
+		}
+	}
+	return b.String()
+}
+
+// escapeTextCaret reports whether rest starts with the text of a JSON
+// \u00XX escape (lower-case "u", hex digits in either case) that go-gh's
+// mapJSONControlToCaret replaces, and with what.
+func escapeTextCaret(rest string) (string, bool) {
+	if len(rest) < len("u00XX") || !strings.HasPrefix(rest, "u00") {
+		return "", false
+	}
+	v, err := strconv.ParseUint(rest[3:5], 16, 8)
+	if err != nil {
+		return "", false
+	}
+	return Caret(rune(v))
 }

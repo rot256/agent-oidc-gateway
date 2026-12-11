@@ -443,7 +443,18 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		compressedLeft -= int64(len(raw))
 		return raw, nil
 	}
-	excerpt, truncated, stop, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, fetchJobLog)
+	// gh reads job and step names through its sanitizing API transport,
+	// then looks for the archive files named after them and prints them.
+	logJobs := make([]api.CIJob, len(jobs))
+	for i, job := range jobs {
+		job.Name = ghtext.APIString(job.Name)
+		job.Steps = slices.Clone(job.Steps)
+		for j := range job.Steps {
+			job.Steps[j].Name = ghtext.APIString(job.Steps[j].Name)
+		}
+		logJobs[i] = job
+	}
+	excerpt, truncated, stop, err := extractStepLogExcerpt(rawZip, logJobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, fetchJobLog)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +703,9 @@ func (tb *stepLogTailBuffer) finish(maxExcerpt int) (string, bool) {
 }
 
 // extractStepLogExcerpt formats the logs gh 2.107.0 prints for `gh run view
-// --log` (or --log-failed) as "<job>\t<step>\t<line>" lines, keeping the
+// --log` (or --log-failed) as "<job>\t<step>\t<line>" lines, exactly as gh
+// prints them, with job and step names as gh reads them (ghtext.APIString),
+// keeping the
 // last maxExcerpt bytes. fetchJobLog downloads the log of a job the archive
 // has no file for; every log read counts against maxExpanded. Like gh, it
 // stops at a log it cannot print in full: the excerpt then ends with what gh
@@ -756,7 +769,7 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 		// part of a line before a read error included, without one "\n"
 		// and then one "\r".
 		content, readErr := ghtext.ReaderBytes(b)
-		prefix := []byte(strings.ToValidUTF8(seg.jobName, "\uFFFD") + "\t" + strings.ToValidUTF8(seg.stepName, "\uFFFD") + "\t")
+		prefix := []byte(seg.jobName + "\t" + seg.stepName + "\t")
 		for len(content) > 0 {
 			line, rest, _ := bytes.Cut(content, []byte("\n"))
 			tb.appendLine(prefix, bytes.TrimSuffix(line, []byte("\r")))

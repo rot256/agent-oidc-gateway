@@ -41,3 +41,30 @@ func TestReaderBytes(t *testing.T) {
 		t.Fatalf("short invalid remainder: got %q, %v", got, err)
 	}
 }
+
+func TestAPIString(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"plain", "plain"},
+		// ESC and the C1 CSI become caret notation; \t, \n, \v and \r stay.
+		{"a\x1b[1m\u009bz", "a^[[1m^[z"},
+		{"t\tn\nv\vr\r", "t\tn\nv\vr\r"},
+		// GitHub sends backspace and form feed as \b and \f.
+		{"b\bf\f", "b\bf\f"},
+		{"\x00\x1c\x7f", "^@^\\\\\x7f"},
+		// Escape text after a literal backslash: lower-case u, hex in
+		// either case, only the escapes the sanitizer maps.
+		{`x\u001by`, `x\^[y`},
+		{`x\u001By`, `x\^[y`},
+		{`x\U001by`, `x\U001by`},
+		{`x\u0009y`, `x\u0009y`},
+		{`x\u0085y`, `x\^Ey`},
+		{`x\\u001by`, `x\\^[y`},
+		{`x\u001`, `x\u001`},
+		{`x\u00zz`, `x\u00zz`},
+		{"x\\\x1b", `x\^[`},
+	} {
+		if got := APIString(tc.in); got != tc.want {
+			t.Errorf("APIString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
