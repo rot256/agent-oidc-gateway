@@ -753,6 +753,10 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, cloneDir, env, "checkout", ownBranch)
 
+	// 7b. Shallow and partial clones and fetches, and submodules, through
+	// the gateway's git relay (not a recording server).
+	runScenarioRelayCloneShapes(t, gitBin, gwBin, wsDir, env, upBare, upMainOID, "agent/"+agentName+"/submodule", cloneDir)
+
 	// 8. PR create / view / merge with expected head SHA (merge into main
 	// requires contents:write on main, which an operator approves).
 	code, mainOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
@@ -815,5 +819,94 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		t.Fatal("push to main after revoke unexpectedly succeeded")
 	} else if !strings.Contains(string(errOut), "gw add 'github:contents:write="+scenarioRepoSlug+"@main'") {
 		t.Fatalf("push to main after revoke missing gw add hint:\n%s", errOut)
+	}
+}
+
+// runScenarioRelayCloneShapes runs shallow (--depth, --deepen, --unshallow)
+// and partial (--filter=blob:none, lazy blob fetch) clones and fetches, and a
+// submodule add, push and --recurse-submodules clone, all through gw git and
+// the gateway's git relay to the upstream bare repository. The submodule
+// points at the repository itself, so its clone goes through the relay too.
+func runScenarioRelayCloneShapes(t *testing.T, gitBin, gwBin, wsDir string, env []string, upBare, upMainOID, subBranch, configuredClone string) {
+	t.Helper()
+	gw := func(dir string, args ...string) string {
+		t.Helper()
+		code, out, errOut := runGitMirrorSubprocess(t, dir, env, gwBin, append([]string{"git"}, args...)...)
+		if code != 0 {
+			t.Fatalf("gw git %v (in %s) failed: code=%d err=%s", args, dir, code, errOut)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	plain := func(dir string, args ...string) string {
+		t.Helper()
+		return strings.TrimSpace(mustRunGitBin(t, gitBin, dir, env, args...))
+	}
+	upCount := plain(upBare, "rev-list", "--count", "refs/heads/main")
+	if n, err := strconv.Atoi(upCount); err != nil || n < 2 {
+		t.Fatalf("upstream main has %q commits, want at least 2 for --deepen", upCount)
+	}
+	url := "https://github.com/" + scenarioRepoSlug + ".git"
+
+	// Shallow clone, deepen, unshallow.
+	shallow := filepath.Join(wsDir, "shallow")
+	gw(wsDir, "clone", "--depth", "1", "--branch", "main", url, shallow)
+	if got := plain(shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("depth-1 clone is-shallow = %q", got)
+	}
+	if got, count := plain(shallow, "rev-parse", "HEAD"), plain(shallow, "rev-list", "--count", "HEAD"); got != upMainOID || count != "1" {
+		t.Fatalf("depth-1 clone HEAD=%s count=%s, want %s and 1", got, count, upMainOID)
+	}
+	gw(shallow, "fetch", "--deepen", "1", "origin", "main")
+	if count := plain(shallow, "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("after --deepen 1 count = %s, want 2", count)
+	}
+	gw(shallow, "fetch", "--depth", "1", "origin", "main")
+	gw(shallow, "fetch", "--unshallow", "origin")
+	if got, count := plain(shallow, "rev-parse", "--is-shallow-repository"), plain(shallow, "rev-list", "--count", "HEAD"); got != "false" || count != upCount {
+		t.Fatalf("after --unshallow is-shallow=%s count=%s, want false and %s", got, count, upCount)
+	}
+
+	// Partial clone: blobs are missing until a checkout or show fetches
+	// them lazily through gw git.
+	partial := filepath.Join(wsDir, "partial")
+	gw(wsDir, "clone", "--filter=blob:none", "--no-checkout", url, partial)
+	readmeBlob := plain(upBare, "rev-parse", "refs/heads/main:README.md")
+	if missing := plain(partial, "rev-list", "--objects", "--missing=print", "HEAD"); !strings.Contains(missing, "?"+readmeBlob) {
+		t.Fatalf("partial clone already has README.md blob %s:\n%s", readmeBlob, missing)
+	}
+	if got := gw(partial, "show", "HEAD:README.md"); got != strings.TrimSpace(plain(upBare, "show", "refs/heads/main:README.md")) {
+		t.Fatalf("lazy fetch README.md = %q", got)
+	}
+	gw(partial, "checkout", "main")
+
+	// Submodule: add the repository as its own submodule on an own branch,
+	// push it, and clone with --recurse-submodules.
+	subWork := filepath.Join(wsDir, "sub-parent")
+	gw(wsDir, "clone", "--branch", "main", url, subWork)
+	plain(subWork, "checkout", "-b", subBranch)
+	for _, key := range []string{"user.name", "user.email", "gpg.format", "user.signingKey", "commit.gpgSign"} {
+		plain(subWork, "config", key, plain(configuredClone, "config", "--get", key))
+	}
+	gw(subWork, "submodule", "add", url, "self")
+	gw(subWork, "commit", "-m", "Add self submodule")
+	gw(subWork, "push", "origin", "HEAD:refs/heads/"+subBranch)
+	subTip := plain(subWork, "rev-parse", "HEAD")
+	if got := plain(upBare, "rev-parse", "refs/heads/"+subBranch); got != subTip {
+		t.Fatalf("upstream %s = %s, want %s", subBranch, got, subTip)
+	}
+	recursed := filepath.Join(wsDir, "sub-recursed")
+	gw(wsDir, "clone", "--recurse-submodules", "--branch", subBranch, url, recursed)
+	if got := plain(filepath.Join(recursed, "self"), "rev-parse", "HEAD"); got != upMainOID {
+		t.Fatalf("submodule self HEAD = %s, want %s", got, upMainOID)
+	}
+	if b, err := os.ReadFile(filepath.Join(recursed, "self", "upstream.txt")); err != nil || string(b) != "upstream change\n" {
+		t.Fatalf("submodule self/upstream.txt = (%q, %v)", b, err)
+	}
+	// A shallow submodule update fetches only the recorded commit.
+	shallowSub := filepath.Join(wsDir, "sub-shallow")
+	gw(wsDir, "clone", "--branch", subBranch, url, shallowSub)
+	gw(shallowSub, "submodule", "update", "--init", "--depth", "1")
+	if got, count := plain(filepath.Join(shallowSub, "self"), "rev-parse", "HEAD"), plain(filepath.Join(shallowSub, "self"), "rev-list", "--count", "HEAD"); got != upMainOID || count != "1" {
+		t.Fatalf("shallow submodule HEAD=%s count=%s, want %s and 1", got, count, upMainOID)
 	}
 }
