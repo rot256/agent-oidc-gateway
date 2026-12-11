@@ -1229,10 +1229,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			write(http.StatusOK, map[string]any{"total_count": 0, "artifacts": []any{}})
 			return
 		}
+		// GitHub keeps listing an artifact past its retention period,
+		// marked expired.
 		write(http.StatusOK, map[string]any{
-			"total_count": 1,
+			"total_count": 2,
 			"artifacts": []any{
 				map[string]any{"id": 501, "name": "coverage-report", "size_in_bytes": 4096, "expired": false},
+				map[string]any{"id": 500, "name": "old-coverage-report", "size_in_bytes": 4096, "expired": true},
 			},
 		})
 
