@@ -142,3 +142,31 @@ func TestGraphQLForbiddenClassification(t *testing.T) {
 		}
 	}
 }
+
+// GitHub documents secondary rate limits that answer 403 with neither
+// Retry-After nor X-RateLimit-Remaining: 0; only GitHub's message, which
+// the gateway does not read, tells them apart from a refusal. So
+// upstream_forbidden allows for one and says only that retrying
+// immediately will not help.
+func TestUpstreamForbiddenAllowsSecondaryRateLimit(t *testing.T) {
+	mgr := newLiveManager(t)
+	peer, id := reviewAgent(t, mgr)
+	grantLive(t, mgr, id, [2]string{"github:actions:write", "acme/widgets"})
+	svc := reviewProvider(mgr, nil, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets" {
+			return jsonResponse(r, http.StatusOK, map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets"}), nil
+		}
+		return jsonResponse(r, http.StatusForbidden, map[string]any{
+			"message":           "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+			"documentation_url": "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+		}), nil
+	})
+	w := reviewCall(t, mgr.AgentHandler(svc.AgentOperations()), peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
+	var out struct {
+		Error struct{ Code, Message string }
+	}
+	const want = "GitHub refused the request: the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusForbidden || out.Error.Code != "upstream_forbidden" || out.Error.Message != want {
+		t.Fatalf("HTTP %d %s (%v), want 403 upstream_forbidden with %q", w.Code, w.Body.String(), err, want)
+	}
+}

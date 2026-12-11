@@ -183,12 +183,14 @@ func agentOperation[I, O any](permission, invalid string, target func(I) string,
 }
 
 // upstreamForbiddenProblem answers a request GitHub refused as forbidden.
-// GitHub's own message is not passed on.
+// GitHub's own message is not passed on. GitHub documents secondary rate
+// limits that answer 403 without Retry-After or X-RateLimit-Remaining: 0,
+// which only the message tells apart, so the answer allows for one.
 func upstreamForbiddenProblem() credservice.AgentProblem {
 	return credservice.AgentProblem{
 		Status:  http.StatusForbidden,
 		Code:    errcode.UpstreamForbidden,
-		Message: "GitHub refused the request. The gateway's GitHub credential may lack the permission, or GitHub does not allow this action on the target. Retrying will not help.",
+		Message: "GitHub refused the request: the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit. Retrying immediately will not help.",
 	}
 }
 

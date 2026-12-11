@@ -210,7 +210,7 @@ command rather than guess one. Examples:
 | `label_not_found`, `labels_refused` | Issue or PR label does not exist or GitHub refused it. Use existing labels. |
 | `upstream_rejected` | GitHub rejected the call (e.g. approving your own PR). Check the target and fields. |
 | `checks_forbidden` | The gateway's GitHub credential cannot read checks (`gw gh pr checks`, `--json statusCheckRollup`). Other PR reads work; ask the human if you need the checks. |
-| `upstream_forbidden` | GitHub refused the call: the gateway's GitHub credential lacks the permission, or GitHub does not allow it on this target (for example re-running a workflow run more than 30 days old). Retrying will not help; ask the human. |
+| `upstream_forbidden` | GitHub refused the call: the gateway's GitHub credential lacks the permission, GitHub does not allow it on this target (for example re-running a workflow run more than 30 days old), or GitHub applies a secondary rate limit after many requests. Retrying immediately will not help; ask the human. |
 | `head_changed` | PR head moved. Review the new tip, then merge with `--match-head-commit <sha>`. |
 | `base_changed` | PR base changed. Check the target branch and retry. |
 | `merge_queue` | Repository uses a merge queue. Ask the human to merge on GitHub. |

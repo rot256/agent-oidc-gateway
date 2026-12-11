@@ -303,7 +303,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "issues_disabled", "issues are disabled for this repository", false},
 	{http.StatusConflict, "run_in_progress", "workflow run is still in progress; logs will be available when it is complete", true},
 	{http.StatusConflict, "job_in_progress", "workflow job is still in progress; logs will be available when it is complete", true},
-	{http.StatusForbidden, "upstream_forbidden", "GitHub refused the request; the gateway's GitHub credential may lack the permission, or GitHub does not allow this action on the target; retrying will not help", false},
+	{http.StatusForbidden, "upstream_forbidden", "GitHub refused the request; the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help", false},
 	{http.StatusGone, "upstream_gone", "GitHub no longer has this content, such as logs past their retention period", false},
 	{http.StatusUnprocessableEntity, "too_many_job_logs", "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
 	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},

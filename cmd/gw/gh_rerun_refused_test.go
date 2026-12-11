@@ -18,7 +18,7 @@ func TestGHRunRerunRefusedByGitHub(t *testing.T) {
 	h.enrollWorkspace(t, wsDir, "agent")
 	h.grantPairs(t, wsDir, "github:actions:write=Acme/widgets")
 
-	const wantRefusal = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the request; the gateway's GitHub credential may lack the permission, or GitHub does not allow this action on the target; retrying will not help\n"
+	const wantRefusal = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the request; the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target, or GitHub may be applying a secondary rate limit; retrying immediately will not help\n"
 	for _, tc := range []struct {
 		name, runsMode, rerunMode string
 		args                      []string
