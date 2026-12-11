@@ -80,6 +80,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
@@ -576,17 +577,59 @@ func verifyGitHubCommitSignature(ctx context.Context, client *http.Client, apiBa
 	}
 }
 
-// wantCanaryMissingGrant pins the full diagnostic independently of its formatter.
-func wantCanaryMissingGrant(permission, target string) string {
-	arg := strings.ReplaceAll(permission+"="+target, "'", `'\''`)
-	return fmt.Sprintf("access denied: missing %s %s; run: gw add '%s'", permission, target, arg)
+// canaryRefusal is a pair the canary agent lacks together with the policy
+// advice the canary gateway config gives for it. TestCanaryRefusalAdvice
+// checks each advice against the config; the gateway's own formatter turns
+// it into the exact diagnostic line.
+type canaryRefusal struct {
+	pair   grants.Pair
+	advice credservice.PairAdvice
+}
+
+// message is the gateway's diagnostic line for the refusal, as git prints
+// it (`gateway: access denied: ...`).
+func (r canaryRefusal) message() string {
+	return credservice.MissingGrantMessage(r.pair, r.advice)
+}
+
+// canaryRefusedBranchWrite is Contents write on a branch outside the canary
+// agent's prefix: policy refuses it and offers the agent's own branches,
+// which the canary rule makes standing access.
+func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
+	pair, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+branch, nil)
+	if err != nil {
+		return canaryRefusal{}, err
+	}
+	alt, err := grants.ParsePair(githubpolicy.PermContentsWrite, repoSlug+"@"+expectedCanaryBranchPrefix+"*", nil)
+	if err != nil {
+		return canaryRefusal{}, err
+	}
+	return canaryRefusal{pair: pair, advice: credservice.PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true}}, nil
+}
+
+// canaryRefusedPair is a pair policy refuses with no alternative: a tag
+// write, or a read of a repository the canary rule does not name.
+func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
+	pair, err := grants.ParsePair(permission, target, nil)
+	if err != nil {
+		return canaryRefusal{}, err
+	}
+	return canaryRefusal{pair: pair, advice: credservice.PairAdvice{Refused: true}}, nil
+}
+
+// canaryUnconfiguredRepo names a repository next to the canary that the
+// canary rule does not cover; the test only reads it, and the gateway
+// refuses before contacting GitHub.
+func canaryUnconfiguredRepo(repoSlug string) string {
+	return repoSlug + "-unconfigured"
 }
 
 // matchRemoteRejectedLine reports whether output contains the exact git push
-// status line ` ! [remote rejected] <srcName> -> <destName> (gateway: <wantExactReason>)`
-// (allowing only Git's status-column space padding after `[remote rejected]`).
-func matchRemoteRejectedLine(output, srcName, destName, wantExactReason string) bool {
-	wantTail := srcName + " -> " + destName + " (gateway: " + wantExactReason + ")"
+// status line ` ! [remote rejected] <srcName> -> <destName> (<wantMessage>)`
+// (allowing only Git's status-column space padding after `[remote rejected]`),
+// where wantMessage is the gateway's whole `gateway: ...` diagnostic.
+func matchRemoteRejectedLine(output, srcName, destName, wantMessage string) bool {
+	wantTail := srcName + " -> " + destName + " (" + wantMessage + ")"
 	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimRight(line, "\r")
 		rest, ok := strings.CutPrefix(line, " ! [remote rejected] ")
@@ -887,53 +930,118 @@ func TestRealGitHubAPIVerifiers(t *testing.T) {
 	}
 }
 
-func TestCanaryMatchesProductionGrantReasons(t *testing.T) {
-	const src = "0123456789abcdef0123456789abcdef01234567"
+// canaryTestConfig parses the real-GitHub gateway config the test renders,
+// with offline stand-ins for every secret.
+func canaryTestConfig(t *testing.T) *config.Config {
+	t.Helper()
+	root := t.TempDir()
+	pki := newE2EPKI(t, root)
+	f := newLifecycle(t, pki)
+	gwHost := makeSSHKeyPair(t)
+	khPath := filepath.Join(root, "known_hosts")
+	enrolled.WritePrivateFile(t, khPath, []byte(fmt.Sprintf("[127.0.0.1]:2222 %s\n", gwHost.pubAuth)))
+	cfg, err := config.ParseStrict([]byte(renderRealGitHubGatewayConfig(realGitHubGatewayParams{
+		lifecycle:      f,
+		sshAddr:        "127.0.0.1:2222",
+		sshPort:        2222,
+		knownHostsPath: khPath,
+		gwHostPrivPEM:  gwHost.privPEM,
+		gwCAPrivPEM:    makeSSHKeyPair(t).privPEM,
+		signingKeyPEM:  makeSSHKeyPair(t).privPEM,
+		githubToken:    "ghp_offline_config_check_only",
+		githubSSHKey:   makeSSHKeyPair(t).privPEM,
+		commitName:     "gw-test-user",
+		commitEmail:    "12345+gw-test-user@users.noreply.github.com",
+		repoSlug:       defaultRealGitHubRepo,
+		branchPrefix:   expectedCanaryBranchPrefix,
+		issuerURL:      "https://issuer.example.test",
+		clientToken:    enrolled.Token,
+		ca:             enrolled.Namespace(t, time.Now()),
+	})))
+	if err != nil {
+		t.Fatalf("ParseStrict real-GitHub config: %v", err)
+	}
+	return cfg
+}
+
+// TestCanaryRefusalAdvice checks the advice each expected refusal carries
+// against the canary gateway config: the pair is neither standing access,
+// approval-free nor approvable, and an alternative is standing access.
+func TestCanaryRefusalAdvice(t *testing.T) {
+	cfg := canaryTestConfig(t)
+	terms := func(p grants.Pair) config.ApprovalPair {
+		return config.ApprovalPair{Pair: p, AgentName: expectedCanaryAgentName}
+	}
+	mustRefusal := func(r canaryRefusal, err error) canaryRefusal {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
 	for _, tc := range []struct {
-		name, ref, dest string
+		name    string
+		refusal canaryRefusal
+		want    string
 	}{
-		{"default_branch", "@main", "main"},
-		{"tag", "@tag:canary-refused-abcd", "canary-refused-abcd"},
-		{"foreign_branch", "@agent/other/heartbeat", "agent/other/heartbeat"},
-		{"post_release", "", ""},
+		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
+			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"},
+		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
+			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@agent/other/heartbeat; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"},
+		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
+			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"},
+		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
+			"gateway: access denied: missing github:contents:read gw-test-user/gw-canary-unconfigured; gateway policy does not allow it: ask the human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			permission := githubpolicy.PermContentsWrite
-			if tc.ref == "" {
-				permission = githubpolicy.PermContentsRead
+			p := terms(tc.refusal.pair)
+			if _, standing := cfg.StandingAccess(p); standing || cfg.IsAutoApproved(p) || cfg.HasApprover([]config.ApprovalPair{p}) {
+				t.Fatalf("canary config allows %s, want it refused", tc.refusal.pair)
 			}
-			target := defaultRealGitHubRepo + tc.ref
-			pair, err := grants.ParsePair(permission, target, nil)
-			if err != nil {
-				t.Fatal(err)
+			if !tc.refusal.advice.Refused {
+				t.Fatal("advice does not mark the pair refused")
 			}
-			reason := "access denied: missing " + pair.String() + "; " + pair.RequestHint()
-			want := wantCanaryMissingGrant(permission, target)
-			if tc.ref == "" {
-				if !containsExactLine("gateway: "+reason+"\nfatal: Could not read\n", "gateway: "+want) {
-					t.Fatalf("read reason %q does not match canary expectation %q", reason, want)
+			if tc.refusal.advice.HasAlternative() {
+				if _, standing := cfg.StandingAccess(terms(tc.refusal.advice.Alternative)); standing != tc.refusal.advice.AlternativeStanding {
+					t.Fatalf("alternative %s standing = %v, advice says %v", tc.refusal.advice.Alternative, standing, tc.refusal.advice.AlternativeStanding)
 				}
-			} else {
-				line := fmt.Sprintf(" ! [remote rejected] %s -> %s (gateway: %s)", src, tc.dest, reason)
-				if !matchRemoteRejectedLine(line, src, tc.dest, want) {
-					t.Fatalf("push reason %q does not match canary expectation %q", reason, want)
-				}
+			}
+			if got := tc.refusal.message(); got != tc.want {
+				t.Fatalf("message = %q\nwant      %q", got, tc.want)
 			}
 		})
+	}
+	// Every pair the canary agent uses is standing access, so releasing its
+	// grants leaves them usable.
+	for _, s := range []string{
+		"github:contents:read=" + defaultRealGitHubRepo,
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryHeartbeatBranch,
+		"github:pull-requests:write=" + defaultRealGitHubRepo,
+		"github:issues:read=" + defaultRealGitHubRepo,
+		"sign:commit",
+	} {
+		perm, target, _ := strings.Cut(s, "=")
+		pair, err := grants.ParsePair(perm, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, standing := cfg.StandingAccess(terms(pair)); !standing {
+			t.Fatalf("%s is not standing access in the canary config", s)
+		}
 	}
 }
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "access denied: missing github:contents:write gw-test-user/gw-canary@main; run: gw add 'github:contents:write=gw-test-user/gw-canary@main'"
+	const mainReason = "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"
 	mainOut := "To ssh://git@gw.invalid/gw-test-user/gw-canary.git\n" +
-		" ! [remote rejected] " + mainOID + " -> main (gateway: " + mainReason + ")\n" +
+		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
 	if !matchRemoteRejectedLine(mainOut, mainOID, "main", mainReason) {
 		t.Fatalf("expected exact main refusal line to match:\n%s", mainOut)
 	}
 	// Column-padded status line must also match.
-	paddedOut := " ! [remote rejected]     " + mainOID + " -> main (gateway: " + mainReason + ")\n"
+	paddedOut := " ! [remote rejected]     " + mainOID + " -> main (" + mainReason + ")\n"
 	if !matchRemoteRejectedLine(paddedOut, mainOID, "main", mainReason) {
 		t.Fatalf("expected padded refusal line to match:\n%s", paddedOut)
 	}
@@ -943,20 +1051,20 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "access denied: missing github:contents:write gw-test-user/gw-canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
-	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main (gateway: "+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
+	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main ("+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; run: gw add 'github:contents:write=gw-test-user/gw-canary@tag:canary-refused-abcd'"
-	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (gateway: " + tagReason + ")\n"
+	const tagReason = "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"
+	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (" + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
 	}
 
-	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (gateway: " + tagReason + ")\n"
+	splitLines := " ! [remote rejected] HEAD -> main (non-fast-forward)\nremote: (" + tagReason + ")\n"
 	if matchRemoteRejectedLine(splitLines, "HEAD", "main", tagReason) {
 		t.Fatal("matched destination ref and gateway reason across different lines")
 	}
@@ -966,8 +1074,8 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 		t.Fatal("matched local non-fast-forward rejection as remote gateway refusal")
 	}
 
-	if !containsExactLine("remote: hello\ngateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add 'github:contents:read=gw-test-user/gw-canary'\nfatal: Could not read\n",
-		"gateway: access denied: missing github:contents:read gw-test-user/gw-canary; run: gw add 'github:contents:read=gw-test-user/gw-canary'") {
+	const readReason = "gateway: access denied: missing github:contents:read gw-test-user/gw-canary-unconfigured; gateway policy does not allow it: ask the human"
+	if !containsExactLine("remote: hello\n"+readReason+"\nfatal: Could not read\n", readReason) {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
 	if containsExactLine("prefix gateway: access denied\n", "gateway: access denied") {
@@ -1279,7 +1387,8 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 
 	// Step 9: Attempt refused pushes and assert exact complete `[remote rejected]`
-	// status lines (` ! [remote rejected] <src> -> <dst> (gateway: <exact reason>)`).
+	// status lines (` ! [remote rejected] <src> -> <dst> (<gateway diagnostic>)`),
+	// the diagnostic formatted by the gateway's own advice code.
 	// Build a disposable local commit directly on top of the current defaultBranch
 	// tip so the default-branch push is a strict fast-forward and can only be
 	// rejected by the gateway (never locally as non-fast-forward).
@@ -1290,33 +1399,40 @@ func TestRealGitHubE2E(t *testing.T) {
 
 	tagName := "canary-refused-" + nonce
 	foreignBranch := "agent/other/heartbeat"
+	mustRefusal := func(r canaryRefusal, err error) canaryRefusal {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("step refused-push: %v", err)
+		}
+		return r
+	}
 	refusedTargets := []struct {
-		name            string
-		refspec         string
-		srcName         string
-		destName        string
-		wantExactReason string
+		name     string
+		refspec  string
+		srcName  string
+		destName string
+		refusal  canaryRefusal
 	}{
 		{
-			name:            "default-branch",
-			refspec:         mainProbeSrc + ":refs/heads/" + defaultBranch,
-			srcName:         mainProbeSrc,
-			destName:        defaultBranch,
-			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@"+defaultBranch),
+			name:     "default-branch",
+			refspec:  mainProbeSrc + ":refs/heads/" + defaultBranch,
+			srcName:  mainProbeSrc,
+			destName: defaultBranch,
+			refusal:  mustRefusal(canaryRefusedBranchWrite(envCfg.repoSlug, defaultBranch)),
 		},
 		{
-			name:            "tag",
-			refspec:         pushedOID + ":refs/tags/" + tagName,
-			srcName:         pushedOID,
-			destName:        tagName,
-			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@tag:"+tagName),
+			name:     "tag",
+			refspec:  pushedOID + ":refs/tags/" + tagName,
+			srcName:  pushedOID,
+			destName: tagName,
+			refusal:  mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@tag:"+tagName)),
 		},
 		{
-			name:            "foreign-agent-branch",
-			refspec:         pushedOID + ":refs/heads/" + foreignBranch,
-			srcName:         pushedOID,
-			destName:        foreignBranch,
-			wantExactReason: wantCanaryMissingGrant(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@"+foreignBranch),
+			name:     "foreign-agent-branch",
+			refspec:  pushedOID + ":refs/heads/" + foreignBranch,
+			srcName:  pushedOID,
+			destName: foreignBranch,
+			refusal:  mustRefusal(canaryRefusedBranchWrite(envCfg.repoSlug, foreignBranch)),
 		},
 	}
 	for _, tc := range refusedTargets {
@@ -1325,14 +1441,15 @@ func TestRealGitHubE2E(t *testing.T) {
 		if res.code == 0 {
 			t.Fatalf("step refused-push(%s): push to %s unexpectedly succeeded:\n%s", tc.name, tc.refspec, combined)
 		}
-		if !matchRemoteRejectedLine(combined, tc.srcName, tc.destName, tc.wantExactReason) {
-			t.Fatalf("step refused-push(%s): missing exact [remote rejected] line %q -> %q (gateway: %s):\n%s",
-				tc.name, tc.srcName, tc.destName, tc.wantExactReason, combined)
+		if want := tc.refusal.message(); !matchRemoteRejectedLine(combined, tc.srcName, tc.destName, want) {
+			t.Fatalf("step refused-push(%s): missing exact [remote rejected] line %q -> %q (%s):\n%s",
+				tc.name, tc.srcName, tc.destName, want, combined)
 		}
 	}
 
-	// Step 10: Release all grants and verify revocation returns the exact
-	// missing-grant gateway diagnostic rather than an unrelated failure.
+	// Step 10: Release all grants. The canary rule is standing access, so
+	// reads keep working without grants; a repository the rule does not name
+	// is refused with the gateway's exact diagnostic.
 	mustGW("release-grants", wsDir, nil, "rm", "--all")
 	afterReleaseCaps := mustGW("verify-release", wsDir, nil, "caps", "--json")
 	var releasedCaps gwclient.CapabilitiesResponse
@@ -1342,14 +1459,19 @@ func TestRealGitHubE2E(t *testing.T) {
 	if len(releasedCaps.LiveGrants) != 0 {
 		t.Fatalf("step verify-release: expected 0 live grants after rm --all, got %d", len(releasedCaps.LiveGrants))
 	}
-	wantReadDenied := "gateway: " + wantCanaryMissingGrant(githubpolicy.PermContentsRead, envCfg.repoSlug)
-	postRelease := runGW(cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
-	if postRelease.code == 0 {
-		t.Fatalf("step verify-release: git ls-remote succeeded after releasing all grants")
+	standingRead := mustGW("verify-release", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
+	if got := strings.Fields(standingRead.out); len(got) != 2 || got[0] != pushedOID {
+		t.Fatalf("step verify-release: standing read ls-remote = %q, want %s", standingRead.out, pushedOID)
 	}
-	if !containsExactLine(postRelease.err, wantReadDenied) {
-		t.Fatalf("step verify-release: expected exact gateway diagnostic %q after release --all\nstdout:\n%s\nstderr:\n%s",
-			wantReadDenied, postRelease.out, postRelease.err)
+	unconfigured := canaryUnconfiguredRepo(envCfg.repoSlug)
+	wantReadDenied := mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, unconfigured)).message()
+	refusedRead := runGW(cloneDir, nil, "git", "ls-remote", "https://github.com/"+unconfigured+".git")
+	if refusedRead.code == 0 {
+		t.Fatalf("step verify-release: git ls-remote of %s succeeded", unconfigured)
+	}
+	if !containsExactLine(refusedRead.err, wantReadDenied) {
+		t.Fatalf("step verify-release: expected exact gateway diagnostic %q\nstdout:\n%s\nstderr:\n%s",
+			wantReadDenied, refusedRead.out, refusedRead.err)
 	}
 
 	// Step 11: Shut down gateway and assert no secrets leaked into logs.
