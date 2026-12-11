@@ -54,7 +54,8 @@ gw rm --all                   # release every grant (do this when done)
   maximum lifetime after approval however it is used. `gw caps` shows
   `lifetimes: idle=<d> max=<m>` (`fixed max=<m>` without an idle timeout) and,
   under `rule_lifetimes:`, rules with their own (when several cover a pair,
-  the smallest maximum applies with that rule's idle timeout). Pair lines
+  the smallest maximum applies with that rule's idle timeout; an idle
+  timeout reaching the maximum makes the grant fixed, `refresh=false`). Pair lines
   show `max_lifetime=` and, on a live grant, `deadline=`; when it passes,
   `gw add` the pair again. `--lifetime` and `--refresh` (Commands below) are
   for unusual cases only. Pair lines
@@ -103,7 +104,7 @@ request).
 | Command | Flags | Notes |
 | --- | --- | --- |
 | `gw init [--name <slug>]` | `--name` | Enroll this workspace once. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
-| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (e.g. `30m`, `2h`, `7d`, max 365d), `--refresh[=<bool>]` (default true: finite grants extend on use), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
+| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |

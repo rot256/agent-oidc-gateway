@@ -231,7 +231,7 @@ type RequestAccessInput struct {
 
 	Pairs          []PairInput
 	Lifetime       string // default, a positive duration, or never
-	Refresh        *bool  // nil defaults to true (§5.3)
+	Refresh        *bool  // nil: true where an idle timeout applies (and the lifetime is below the maximum)
 	SourceIP       string
 	MaxRedemptions *int
 	public         bool // applies the public agent API permission restrictions

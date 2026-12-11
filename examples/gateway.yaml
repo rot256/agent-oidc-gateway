@@ -214,7 +214,11 @@ access:
   # Approvers for Hetzner production read-write access. Its grants end after
   # 1h without use and 8h after approval at the latest, however they are
   # used; these replace the gateway-wide lifetimes below for the pairs this
-  # group's rules cover. With only max, grants are fixed to it.
+  # group's rules cover. With only max, the gateway-wide idle still applies
+  # if it is shorter; otherwise grants are fixed and end at max. Agents may
+  # ask for a lifetime longer than idle (gw add --lifetime) as long as it is
+  # within max. gw caps lists the lifetimes of every rule that sets its own,
+  # approval-gated or not.
   hcloud-prod:
     approvers: ["user:alice", "idp:gateway-ops"]
     lifetimes:
@@ -233,15 +237,17 @@ access:
 # Gateway-wide grant lifetimes (set idle, max or both). An access entry can
 # set its own idle and max under "lifetimes:" (as hcloud-prod does above);
 # when several entries cover a pair, the smallest max applies with that
-# entry's idle, and an idle above the max is the max. Durations take Go
-# units or days (7d), at most 365d.
+# entry's idle. An idle at or above the max that applies makes grants fixed:
+# they end at the max after approval and do not extend on use. Durations
+# take Go units or days (7d), at most 365d.
 lifetimes:
   # Idle timeout: a grant ends after this long without use; each use
   # restarts it. Without idle anywhere, grants are fixed to max.
   idle: 12h
   # Optional maximum lifetime: every grant ends this long after approval at
-  # the latest, however it is used. gw add refuses longer lifetimes and
-  # never. Unset, only the 365d limit applies.
+  # the latest, however it is used. gw add accepts a --lifetime longer than
+  # idle up to max, and refuses longer lifetimes and never. Unset, only the
+  # 365d limit applies.
   # max: 7d
   # Not a grant lifetime: how long a derived bearer (the stand-in token gw
   # run, gw cf and gw hcloud hand to the tool) stays valid after gw issues or

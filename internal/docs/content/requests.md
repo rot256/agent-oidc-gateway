@@ -107,16 +107,17 @@ latest, however it is used), or both; with only a maximum it is fixed to it.
 without an idle timeout) and, under `rule_lifetimes`, the rules that set
 their own. A rule's values replace the gateway-wide ones for the pairs it
 covers; when several rules cover a pair, the smallest maximum applies with
-that rule's idle timeout, and an idle timeout above the maximum is the
-maximum. Pair lines show the terms: `lifetime=default`, `duration=` (the idle
+that rule's idle timeout, and an idle timeout reaching the maximum makes the
+grant fixed (`refresh=false`). Pair lines show the terms: `lifetime=default`, `duration=` (the idle
 timeout, or the fixed lifetime), `refresh=`, `max_lifetime=` and, on a live
 grant, `deadline=` when it differs from `expires_at`. When the deadline
 passes, `gw add` the pair again.
 
 For unusual cases `gw add` takes `--lifetime` (`default`, `never`, or a
-positive duration such as `30m` or `2d` up to 365 days) and `--refresh[=bool]`
-(by default a grant restarts its lifetime on each admitted use when an idle
-timeout applies). A standing pair added with either becomes a grant. A
+positive duration such as `30m` or `2d`, within the pair's maximum lifetime
+and at most 365 days) and `--refresh[=bool]` (by default a grant restarts its
+lifetime on each admitted use when an idle timeout applies). A lifetime may
+be longer than the idle timeout; one at the maximum is fixed. A standing pair added with either becomes a grant. A
 lifetime longer than the pair's maximum lifetime, or `never` when a maximum
 applies, is refused with `lifetime_exceeds_maximum`; the error names the
 maximum and gives the `gw add` without `--lifetime`. The gateway never
