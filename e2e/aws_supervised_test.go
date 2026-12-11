@@ -30,9 +30,13 @@ import (
 // fakeAWS stands in for the AWS CLI on PATH. Kinds that take a pid file
 // write it only once aws, and every process it started, reacts to signals
 // as it will for the rest of its run. The shell writes the file with one
-// echo, a builtin (readers wait for its final newline), and never waits for
-// a child after it: bash defers a SIGINT that arrives while it waits for a
-// child and drops it when the child exits normally.
+// echo, a builtin (readers wait for its final newline). The kinds tests
+// interrupt with SIGINT once the file appears (wait, and ssm's plugin) exec
+// their last command after the echo instead of waiting for it as a child:
+// bash defers a SIGINT that arrives while it waits for a child and drops it
+// when the child exits normally. tree and igntstp do wait for a child after
+// the echo; their tests send other signals (tree's end the shell, igntstp's
+// SIGTSTP is ignored).
 const fakeAWS = `#!/bin/sh
 case "$1" in
   where) echo "$0 self=$$ parent=$PPID" ;;
