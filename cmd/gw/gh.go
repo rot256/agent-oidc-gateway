@@ -2258,6 +2258,14 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 	if event != githubapi.PRReviewEventApprove && !hasBodyFlag && !hasFileFlag {
 		return ghFallbackNative
 	}
+	// gh refuses an empty body for a comment or request-changes review
+	// (a whitespace body goes to GitHub) with a flag error before any
+	// request: the message, then the command's usage, or its full help
+	// when gh detects an agent. Native gh prints exactly that, as for
+	// gh's other flag errors.
+	if event != githubapi.PRReviewEventApprove && hasBodyFlag && pf.body == "" {
+		return ghFallbackNative
+	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
@@ -2271,17 +2279,10 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if bCode != exitOK {
 			return bCode
 		}
-		// gh refuses only an empty body, before any request; a
-		// whitespace body goes to GitHub.
-		if body == "" {
-			switch event {
-			case githubapi.PRReviewEventComment:
-				fmt.Fprintln(opts.stderr, "body cannot be blank for comment review")
-				return exitGHError
-			case githubapi.PRReviewEventRequestChanges:
-				fmt.Fprintln(opts.stderr, "body cannot be blank for request-changes review")
-				return exitGHError
-			}
+		// An empty --body-file: native gh reads the same empty file (or
+		// stdin, already at its end) and refuses it the same way.
+		if body == "" && event != githubapi.PRReviewEventApprove {
+			return ghFallbackNative
 		}
 	}
 

@@ -2903,6 +2903,9 @@ exit 23
 		t.Fatalf("git config gh-resolved gheRepoDir: %v (%s)", err, out)
 	}
 
+	if err := os.WriteFile(filepath.Join(wsDir, "empty-review.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pipedBody := []byte("piped-body-18bytes")
 
 	passthroughCases := []struct {
@@ -2920,6 +2923,22 @@ exit 23
 			name:  "api_with_stdin",
 			args:  []string{"api", "repos/Acme/widgets/dispatches", "--method", "POST", "--input", "-"},
 			stdin: []byte("{\"event_type\":\"build\"}\nsecond line\x00binary"),
+		},
+		// gh refuses an empty comment or request-changes review body with a
+		// flag error (message and usage, or full help under an agent)
+		// before any request; native gh prints it.
+		{
+			name: "pr_review_comment_empty_body",
+			args: []string{"pr", "review", "42", "-R", "Acme/widgets", "--comment", "-b", ""},
+		},
+		{
+			name: "pr_review_request_changes_empty_body_file",
+			args: []string{"pr", "review", "42", "--request-changes", "--body-file", "empty-review.md"},
+		},
+		{
+			name:  "pr_review_comment_empty_stdin",
+			args:  []string{"pr", "review", "42", "-c", "-F", "-"},
+			stdin: []byte{},
 		},
 		{
 			name: "pr_view_web_flag",
@@ -4235,8 +4254,28 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		}, extra...)
 	}
 
+	// Native gh for the cases gw gh hands to it (nativeGH): the oracle
+	// binary itself, reached through PATH as gw finds any native gh.
+	nativeOracleDir := filepath.Join(root, "native-oracle")
+	if err := os.Mkdir(nativeOracleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ghOracle, filepath.Join(nativeOracleDir, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	nativeOracleEnv := []string{
+		"PATH=" + nativeOracleDir + ":/usr/bin:/bin",
+		"TMPDIR=" + oracleTmp,
+		"GH_CONFIG_DIR=" + filepath.Join(homeGW, "ghcfg"),
+		"GH_TOKEN=" + testGHOracleToken,
+		"HTTPS_PROXY=" + h.upstream.proxyURL,
+		"HTTP_PROXY=" + h.upstream.proxyURL,
+		"SSL_CERT_FILE=" + h.upstream.caFile,
+	}
+
 	type pairedCase struct {
 		name            string
+		nativeGH        bool // gw gh hands the command to native gh (here the oracle) before contacting the gateway
 		prMode          string
 		issueMode       string
 		runsMode        string
@@ -4257,6 +4296,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		wantRunsBranch  string
 		wantLocalErr    bool // assert zero gateway requests on local parse/validation/repo errors
 		compareErrs     bool // true when stderr string itself is identical (not just non-empty on exit 1)
+		// When the messages differ by design (gh prints GitHub's GraphQL
+		// error, gw gh the gateway's refusal), each side's stderr must
+		// contain these.
+		oracleErrHas, gwErrHas string
 	}
 
 	allPRJSON := strings.Join(prViewJSONFields, ",")
@@ -4384,8 +4427,13 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_review_request_changes_stdin", prMode: "populated", stdin: []byte("Please fix line 10\n"), args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_request_changes_body", prMode: "populated", args: []string{"pr", "review", "42", "--request-changes", "-b", "Needs tests"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_approve_empty_file", prMode: "populated", args: []string{"pr", "review", "42", "-a", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_review_comment_empty_body_fails", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true},
-		{name: "pr_review_request_changes_empty_file_fails", prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true},
+		// gh refuses an empty comment or request-changes body with a flag
+		// error (message, blank line, usage; full help under an agent);
+		// gw gh hands these to native gh, so stderr matches byte for byte.
+		{name: "pr_review_comment_empty_body_fails", nativeGH: true, prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
+		{name: "pr_review_request_changes_empty_file_fails", nativeGH: true, prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
+		{name: "pr_review_request_changes_empty_stdin_fails", nativeGH: true, prMode: "populated", stdin: []byte{}, args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
+		{name: "pr_review_comment_empty_body_agent_full_help", nativeGH: true, prMode: "populated", extraEnv: []string{"CLAUDECODE=1"}, args: []string{"pr", "review", "42", "--comment", "--body="}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
 		{name: "pr_merge_squash", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "--match-head-commit", testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_squash_auto_head", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_merge", prMode: "populated", args: []string{"pr", "merge", "42", "-m", "--match-head-commit=" + testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4398,8 +4446,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// gh sends an empty or blank comment body and GitHub refuses it;
 		// gw gh sends it too (one refused write each). The messages differ:
 		// gh prints GitHub's GraphQL error, gw gh the gateway's 422.
-		{name: "issue_comment_empty_body_refused_by_github", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", ""}, wantCode: 1, wantWrites: 1},
-		{name: "pr_comment_whitespace_body_refused_by_github", prMode: "populated", args: []string{"pr", "comment", "42", "-b", "  "}, wantCode: 1, wantWrites: 1},
+		{name: "issue_comment_empty_body_refused_by_github", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", ""}, wantCode: 1, wantWrites: 1,
+			oracleErrHas: "GraphQL: Body cannot be blank (addComment)\n", gwErrHas: "(422 upstream_rejected)"},
+		{name: "pr_comment_whitespace_body_refused_by_github", prMode: "populated", args: []string{"pr", "comment", "42", "-b", "  "}, wantCode: 1, wantWrites: 1,
+			oracleErrHas: "GraphQL: Body cannot be blank (addComment)\n", gwErrHas: "(422 upstream_rejected)"},
 		{name: "issue_close_not_planned", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "not planned"}, wantCode: 0, wantWrites: 1, wantCloseReason: "not_planned", compareErrs: true},
 		{name: "issue_close_not_planned_mixed_case_maps_completed", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "Not Planned"}, wantCode: 0, wantWrites: 1, wantCloseReason: "completed", compareErrs: true},
 		{name: "issue_close_not_planned_uppercase_maps_completed", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "NOT PLANNED"}, wantCode: 0, wantWrites: 1, wantCloseReason: "completed", compareErrs: true},
@@ -4649,7 +4699,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.gitSetup)
 			configureState()
 			gwHitsBefore := h.gatewayHits.Load()
-			gwRes := runCapturedSubprocess(t, twinPath, gwEnv(tc.extraEnv...), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
+			caseGWEnv := gwEnv(tc.extraEnv...)
+			if tc.nativeGH {
+				caseGWEnv = gwEnv(slices.Concat(nativeOracleEnv, tc.extraEnv)...)
+			}
+			gwRes := runCapturedSubprocess(t, twinPath, caseGWEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
 			gwRes.writes = st.writes.Load()
 			gwHitsDelta := h.gatewayHits.Load() - gwHitsBefore
 			st.mu.Lock()
@@ -4682,6 +4736,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			if !tc.compareErrs && (len(gwRes.stderr) == 0) != (len(oracleRes.stderr) == 0) {
 				t.Fatalf("stderr presence mismatch: gw=%q oracle=%q", gwRes.stderr, oracleRes.stderr)
+			}
+			if !bytes.Contains(oracleRes.stderr, []byte(tc.oracleErrHas)) || !bytes.Contains(gwRes.stderr, []byte(tc.gwErrHas)) {
+				t.Fatalf("stderr content mismatch:\n  gw:     %q, want it to contain %q\n  oracle: %q, want it to contain %q", gwRes.stderr, tc.gwErrHas, oracleRes.stderr, tc.oracleErrHas)
 			}
 			if tc.stdin != nil && gwRes.stdinRead != oracleRes.stdinRead {
 				t.Fatalf("stdin bytes consumed mismatch: gw=%d oracle=%d", gwRes.stdinRead, oracleRes.stdinRead)
@@ -5726,13 +5783,10 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected request-changes payload: event=%q body=%q", gotEvent, gotBody)
 	}
 
-	// 5. An empty body for --comment fails locally with 0 upstream writes,
-	// with gh's message; a whitespace body goes to GitHub, as with gh.
+	// 5. A whitespace body goes to GitHub, as with gh. (gh refuses an
+	// empty one locally; gw gh hands that to native gh, see
+	// TestGHNativePassthrough.)
 	st.resetCounters()
-	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "", "-R", "Acme/widgets")
-	if code != 1 || out != "" || errOut != "body cannot be blank for comment review\n" || st.writes.Load() != 0 {
-		t.Fatalf("empty comment review: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
-	}
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "   ", "-R", "Acme/widgets")
 	st.mu.Lock()
 	gotBody, _ = st.lastReviewedPR["body"].(string)
