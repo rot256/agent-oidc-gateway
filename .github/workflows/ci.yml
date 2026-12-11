@@ -92,7 +92,7 @@ jobs:
 
       - name: Install and run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
 
       - name: Start target OpenSSH server for tests
