@@ -59,22 +59,33 @@ func (n GrantNeed) hintPair() grantval.HintPair {
 	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
 }
 
+// standingUseText says that a pair is standing access, usable at once.
+const standingUseText = "standing access: no gw add needed"
+
 // formatGrantHintNeeds says what to do about sanitized needs: one `gw add`
 // command for the pairs policy allows, and for each pair policy refuses,
-// to ask the human and the allowed alternative if there is one. It is
+// to ask the human and the allowed alternative if there is one. A pair
+// standing access covers is named as such, never with gw add. It is
 // terminal-safe and must not be sanitized again.
 func formatGrantHintNeeds(needs []GrantNeed) string {
 	var add []grantval.HintPair
 	var parts []string
 	for _, n := range needs {
-		if !n.Refused {
+		switch {
+		case n.Standing && !n.Refused:
+			parts = append(parts, EscapeDisplayName(n.Permission+"="+n.Target)+" ("+standingUseText+")")
+			continue
+		case !n.Refused:
 			add = append(add, n.hintPair())
 			continue
 		}
 		msg := "gateway policy does not allow " + EscapeDisplayName(n.Permission+"="+n.Target) + ": ask the human"
 		if alt := n.Alternative; alt != nil {
-			msg += ", or use " + EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" +
-				grantval.FormatRequestHint([]grantval.HintPair{alt.hintPair()}) + ")"
+			use := standingUseText
+			if !alt.Standing {
+				use = grantval.FormatRequestHint([]grantval.HintPair{alt.hintPair()})
+			}
+			msg += ", or use " + EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + use + ")"
 		}
 		parts = append(parts, msg)
 	}

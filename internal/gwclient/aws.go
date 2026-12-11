@@ -58,11 +58,12 @@ func awsSourceIPFile(target string) string {
 }
 
 // awsNoGrant says what to do without any AWS grant and no target selected,
-// given the configured templates from the capabilities listing: the
-// templates policy allows the agent, the resource-restricted targets it
-// allows on templates it refuses without a restriction, to ask the human
+// given the configured templates and standing rules from the capabilities
+// listing: the templates policy allows the agent, the resource-restricted
+// targets it allows on templates it refuses without a restriction (named
+// as standing access where a standing rule covers them), to ask the human
 // when it allows neither, or that the gateway has no AWS templates.
-func awsNoGrant(templates []AWSTemplateCapability) error {
+func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error {
 	var allowed, restricted []string
 	for _, t := range templates {
 		if !t.Refused {
@@ -70,8 +71,11 @@ func awsNoGrant(templates []AWSTemplateCapability) error {
 			continue
 		}
 		for _, target := range t.AllowedTargets {
-			restricted = append(restricted, EscapeDisplayName(aws.Permission+"="+target)+" ("+
-				grantval.FormatRequestHint([]grantval.HintPair{{Permission: aws.Permission, Target: target}})+")")
+			use := standingUseText
+			if !standingAWSTarget(standing, target) {
+				use = grantval.FormatRequestHint([]grantval.HintPair{{Permission: aws.Permission, Target: target}})
+			}
+			restricted = append(restricted, EscapeDisplayName(aws.Permission+"="+target)+" ("+use+")")
 		}
 	}
 	switch {
@@ -138,7 +142,7 @@ func (s *GatewaySession) selectAWSReadOnly(ctx context.Context, requested AWSSel
 	if err != nil {
 		return AWSSelection{}, err
 	}
-	return matchAWSSelection(requested, caps.LiveGrants, caps.AWSTemplates, s.now())
+	return matchAWSSelection(requested, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
 }
 
 // matchAWSSelection picks the live AWS grant requested selects. Without
@@ -146,7 +150,7 @@ func (s *GatewaySession) selectAWSReadOnly(ctx context.Context, requested AWSSel
 // the template (templates is the capabilities listing), so gw says to ask
 // the human instead of printing a gw add command. A target with a resource
 // restriction is never marked: a rule may allow that resource alone.
-func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templates []AWSTemplateCapability, now time.Time) (AWSSelection, error) {
+func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templates []AWSTemplateCapability, standing []RuleSummary, now time.Time) (AWSSelection, error) {
 	var matches []AWSSelection
 	for _, grant := range grants {
 		if grant.Permission != aws.Permission || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
@@ -167,7 +171,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 	switch len(matches) {
 	case 0:
 		if requested.Target == "" {
-			return AWSSelection{}, awsNoGrant(templates)
+			return AWSSelection{}, awsNoGrant(templates, standing)
 		}
 		need := GrantNeed{Permission: aws.Permission, Target: requested.Target, SourceIP: requested.SourceIP}
 		if i := slices.IndexFunc(templates, func(t AWSTemplateCapability) bool {
@@ -175,7 +179,8 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, templ
 		}); i >= 0 {
 			need.Refused = true
 			if alts := templates[i].AllowedTargets; len(alts) > 0 {
-				need.Alternative = &GrantNeed{Permission: aws.Permission, Target: alts[0], SourceIP: requested.SourceIP}
+				need.Alternative = &GrantNeed{Permission: aws.Permission, Target: alts[0], SourceIP: requested.SourceIP,
+					Standing: standingAWSTarget(standing, alts[0])}
 			}
 		}
 		return AWSSelection{}, newMissingGrantError(ErrAWSGrant, "", []GrantNeed{need})

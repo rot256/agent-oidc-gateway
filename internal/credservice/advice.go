@@ -32,6 +32,9 @@ type PairAdvice struct {
 	// AlternativeMaxRedemptions is the redemption budget to request
 	// Alternative with; zero for anything but a raw secret.
 	AlternativeMaxRedemptions int
+	// AlternativeStanding is set when standing access covers Alternative:
+	// the agent uses it without gw add.
+	AlternativeStanding bool
 }
 
 // HasAlternative reports whether a names an allowed alternative pair.
@@ -49,6 +52,7 @@ func NeedFor(pair grants.Pair, advice PairAdvice) GrantNeed {
 			Permission:     alt.Permission,
 			Target:         alt.Target.String(),
 			MaxRedemptions: advice.AlternativeMaxRedemptions,
+			Standing:       advice.AlternativeStanding,
 		}
 	}
 	return need
@@ -63,11 +67,22 @@ func (n GrantNeed) AdviceText() string {
 	}
 	msg := "gateway policy does not allow it: ask the human"
 	if alt := n.Alternative; alt != nil {
-		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" +
-			grantval.FormatRequestHint([]grantval.HintPair{alt.hintPair()}) + ")"
+		msg += ", or use " + termtext.EscapeDisplayName(alt.Permission+"="+alt.Target) + " instead (" + alt.useText() + ")"
 	}
 	return msg
 }
+
+// useText says how to get the allowed alternative n: nothing to add for
+// standing access, otherwise its gw add command.
+func (n GrantNeed) useText() string {
+	if n.Standing {
+		return standingUseText
+	}
+	return grantval.FormatRequestHint([]grantval.HintPair{n.hintPair()})
+}
+
+// standingUseText says that a pair is standing access, usable at once.
+const standingUseText = "standing access: no gw add needed"
 
 func (n GrantNeed) hintPair() grantval.HintPair {
 	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}
@@ -231,14 +246,18 @@ func advisePair(cfg *config.Config, terms config.ApprovalPair) PairAdvice {
 		own.Pair = alt
 		if requestable(cfg, own) {
 			advice.Alternative = alt
+			_, advice.AlternativeStanding = cfg.StandingAccess(own)
 		}
 	}
 	return advice
 }
 
-// requestable reports whether a request with terms could be granted, either
+// requestable reports whether the agent can have terms: by standing access,
 // at once by an approval-free rule or by some approver.
 func requestable(cfg *config.Config, terms config.ApprovalPair) bool {
+	if _, ok := cfg.StandingAccess(terms); ok {
+		return true
+	}
 	return cfg.IsAutoApproved(terms) || cfg.HasApprover([]config.ApprovalPair{terms})
 }
 
@@ -273,8 +292,12 @@ func MissingGrantMessage(pair grants.Pair, advice PairAdvice) string {
 		return msg + "; " + pair.RequestHint()
 	case advice.HasAlternative():
 		alt := advice.Alternative
+		use := alt.RequestHint()
+		if advice.AlternativeStanding {
+			use = standingUseText
+		}
 		return msg + "; gateway policy does not allow it: ask the human, or use " +
-			termtext.EscapeDisplayName(alt.String()) + " instead (" + alt.RequestHint() + ")"
+			termtext.EscapeDisplayName(alt.String()) + " instead (" + use + ")"
 	default:
 		return msg + "; gateway policy does not allow it: ask the human"
 	}

@@ -192,7 +192,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if !explicitAWS {
 			return nil
 		}
-		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, s.now())
+		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, caps.AWSTemplates, caps.Standing, s.now())
 		if errors.Is(err, ErrAWSGrant) && standingAWSTarget(caps.Standing, awsSelection.Target) {
 			// Standing access covers the target; the gateway binds the
 			// source IP when the helper fetches credentials.

@@ -56,7 +56,7 @@ func TestMissingGrantHintRejectsBadSourceIP(t *testing.T) {
 // gw names the AWS selection it could not match as the pair to add, with the
 // selected source IP; before, it printed a TARGET placeholder.
 func TestAWSSelectionMissingGrantHint(t *testing.T) {
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, nil, time.Now())
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy", SourceIP: "8.8.8.8"}, nil, nil, nil, time.Now())
 	if !errors.Is(err, ErrAWSGrant) {
 		t.Fatalf("err = %v, want ErrAWSGrant", err)
 	}
@@ -64,7 +64,7 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
-	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, time.Now())
+	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, nil, time.Now())
 	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (gw caps shows their terms)"; FormatClientError(err) != want {
 		t.Fatalf("no target: %q, want %q", FormatClientError(err), want)
 	}
@@ -100,11 +100,31 @@ func TestPermissionDeniedPrintsGatewayMessage(t *testing.T) {
 	}
 }
 
+// A resource-restricted AWS target standing access covers is named as
+// standing access, with no gw add command, both for a selected template
+// policy refuses and with no template selected.
+func TestAWSSelectionStandingAlternative(t *testing.T) {
+	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true, AllowedTargets: []string{"deploy@arn:aws:s3:::bucket"}}}
+	standing := []RuleSummary{{Permission: "aws:assume", Target: "deploy@arn:aws:s3:::bucket"}}
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, standing, time.Now())
+	want := "no matching AWS grant; gateway policy does not allow aws:assume=deploy: ask the human, " +
+		"or use aws:assume=deploy@arn:aws:s3:::bucket instead (standing access: no gw add needed)"
+	if got := FormatClientError(err); got != want {
+		t.Fatalf("FormatClientError = %q, want %q", got, want)
+	}
+	_, err = matchAWSSelection(AWSSelection{}, nil, templates, standing, time.Now())
+	want = "no matching AWS grant; gateway policy allows aws:assume only with a resource restriction: " +
+		"aws:assume=deploy@arn:aws:s3:::bucket (standing access: no gw add needed)"
+	if got := FormatClientError(err); got != want {
+		t.Fatalf("FormatClientError = %q, want %q", got, want)
+	}
+}
+
 // An AWS template policy refuses the agent gets ask the human, not a gw
 // add command.
 func TestAWSSelectionRefusedTemplate(t *testing.T) {
 	templates := []AWSTemplateCapability{{Name: "deploy", Refused: true}}
-	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, time.Now())
+	_, err := matchAWSSelection(AWSSelection{Target: "deploy"}, nil, templates, nil, time.Now())
 	want := "no matching AWS grant; gateway policy does not allow aws:assume=deploy: ask the human"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)

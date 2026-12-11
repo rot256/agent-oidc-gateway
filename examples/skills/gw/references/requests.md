@@ -59,7 +59,9 @@ gw rm --all                   # release every grant (do this when done)
 - A rejected `gw add` changes nothing. The error lists `pair[<index>] (<code>)`
   with a suggestion and the expected usage. A pair policy refuses may add
   `alternative: run: gw add ...`: an allowed pair for the same purpose (your
-  own `agent/<name>/*` branches instead of another branch).
+  own `agent/<name>/*` branches instead of another branch), or
+  `alternative: <pair> (standing access: no gw add needed)` when standing
+  access covers it: just use it.
 - Limits: 128 pairs per `gw add`, 512 live grants per identity, standing
   access to 512 targets at a time (a new target replaces the least recently
   used one not in use; a target is in use while an operation runs under it or
@@ -133,7 +135,8 @@ Wrapped tools (`gw git`, `gw gh`, `gw run ...`) otherwise exit with the tool's o
 Gateway errors print as `gateway error (<status> <code>): <text>`; rejected
 pairs print as `pair[<index>] (<code>): <text>`, then `suggestion:`,
 `usage:` and, for a refused pair with an allowed alternative,
-`alternative: run: gw add ...`.
+`alternative: run: gw add ...` (or the pair and
+`(standing access: no gw add needed)`).
 
 A missing grant names the exact pair (the error's `need` field) and ends with
 `run: gw add ...`: run it, pass the new link, `gw wait`, retry. The command
@@ -143,7 +146,10 @@ redemption cap (`<n>` is that cap). When policy would refuse that pair
 (`refused` in `need`), there is no `gw add` command: the message says
 `gateway policy does not allow ...: ask the human`, and names an allowed
 `alternative` with its `gw add` command when one exists:
-`or use ... instead (run: gw add ...)`. This holds for every area: GitHub,
+`or use ... instead (run: gw add ...)`. An alternative that standing access
+covers (`standing` in the alternative) needs no `gw add`:
+`or use ... instead (standing access: no gw add needed)`. This holds for
+every area: GitHub,
 git push and fetch, SSH, signing, raw secrets, forwarded tokens, Cloudflare,
 AWS and Hetzner (where `hcloud` prints the message), including the checks gw
 makes before contacting the gateway (signing, AWS and Hetzner use the
@@ -153,7 +159,7 @@ refused on a whole Hetzner project and `allowed=` with the narrower grants
 policy allows there). When the gateway names no pair, gw prints no
 command rather than guess one. Examples:
 
-- `gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (run: gw add 'github:contents:write=OWNER/REPO@agent/<name>/*')`
+- `gateway: access denied: missing github:contents:write OWNER/REPO@main; gateway policy does not allow it: ask the human, or use github:contents:write OWNER/REPO@agent/<name>/* instead (standing access: no gw add needed)`
 - `raw grant is missing or exhausted for "DEPLOY_TOKEN"; run: gw add 'token:raw=deploy' --max-redemptions 5`
 
 ### Rejected pairs (`gw add`, `gw rm`, raw references)

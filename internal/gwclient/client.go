@@ -52,13 +52,15 @@ const (
 // MaxRedemptions for a raw secret's redemption budget. Refused is set when
 // gateway policy refuses a request for the pair, so the agent must ask the
 // human; Alternative is then an allowed pair serving the same purpose, if
-// there is one.
+// there is one. Standing is set on an alternative that standing access
+// covers, so the agent uses it without gw add.
 type GrantNeed struct {
 	Permission     string     `json:"permission"`
 	Target         string     `json:"target"`
 	SourceIP       string     `json:"source_ip,omitempty"`
 	MaxRedemptions int        `json:"max_redemptions,omitzero"`
 	Refused        bool       `json:"refused,omitzero"`
+	Standing       bool       `json:"standing,omitzero"`
 	Alternative    *GrantNeed `json:"alternative,omitempty"`
 }
 

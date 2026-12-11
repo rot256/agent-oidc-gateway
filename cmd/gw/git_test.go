@@ -1640,10 +1640,11 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 
 	// Push to a non-agent branch with only own-prefix grant MUST be refused.
 	// Policy allows only the agent's own branches, so the refusal says to
-	// ask the human and names them as the alternative.
+	// ask the human and names them as the alternative, which is standing
+	// access: no gw add.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead (run: gw add 'github:contents:write=octo/widgets@agent/demo/*')"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead (standing access: no gw add needed)"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing alternative %q:\n%s", wantHint, errOut)
 	}
 

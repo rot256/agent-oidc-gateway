@@ -118,7 +118,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 		cfg.CredentialGroups["manual-aws"] = []string{"aws:assume " + target}
 		cfg.Access["manual-aws"] = &config.AccessEntry{Principals: []string{"user:alice"}}
 	})
-	_, err := matchAWSSelection(AWSSelection{}, caps.LiveGrants, caps.AWSTemplates, time.Now())
+	_, err := matchAWSSelection(AWSSelection{}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got := FormatClientError(err)
 	want := "no matching AWS grant; gateway policy allows aws:assume only with a resource restriction: " +
 		"aws:assume=" + target + " (run: gw add 'aws:assume=" + target + "')"
@@ -127,7 +127,7 @@ func TestAWSHintNamesResourceRestriction(t *testing.T) {
 	}
 	requireHintAccepted(t, sess, got)
 
-	_, err = matchAWSSelection(AWSSelection{Target: "scoped"}, caps.LiveGrants, caps.AWSTemplates, time.Now())
+	_, err = matchAWSSelection(AWSSelection{Target: "scoped"}, caps.LiveGrants, caps.AWSTemplates, caps.Standing, time.Now())
 	got = FormatClientError(err)
 	want = "no matching AWS grant; gateway policy does not allow aws:assume=scoped: ask the human, or use aws:assume=" + target +
 		" instead (run: gw add 'aws:assume=" + target + "')"

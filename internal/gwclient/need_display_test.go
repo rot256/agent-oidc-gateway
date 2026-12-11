@@ -30,6 +30,14 @@ func TestMissingGrantFollowsPolicyAdvice(t *testing.T) {
 				`or use github:contents:write=o/r@agent/a/* instead (run: gw add 'github:contents:write=o/r@agent/a/*')`,
 		},
 		{
+			// An alternative standing access covers needs no gw add.
+			name: "standing_alternative",
+			need: `{"permission":"github:contents:write","target":"o/r@main","refused":true,` +
+				`"alternative":{"permission":"github:contents:write","target":"o/r@agent/a/*","standing":true}}`,
+			want: `gateway policy does not allow github:contents:write=o/r@main: ask the human, ` +
+				`or use github:contents:write=o/r@agent/a/* instead (standing access: no gw add needed)`,
+		},
+		{
 			name: "raw_budget",
 			need: `{"permission":"token:raw","target":"deploy","max_redemptions":1}`,
 			want: `run: gw add 'token:raw=deploy' --max-redemptions 1`,

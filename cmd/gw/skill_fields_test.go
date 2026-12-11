@@ -38,6 +38,7 @@ func TestSkillRefusalFields(t *testing.T) {
 			"source_ip":       "--source-ip '<ip>'",
 			"max_redemptions": "--max-redemptions <n>",
 			"refused":         "gateway policy does not allow ...: ask the human",
+			"standing":        "(standing access: no gw add needed)",
 			"alternative":     "or use ... instead (run: gw add ...)",
 		}},
 	} {
