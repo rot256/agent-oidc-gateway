@@ -200,7 +200,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 			SSHPort:        config.AgentPort(sshPort),
 			KnownHostsPath: khFile,
 		},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    rawSSHLn.Addr().String(),
 			HostKey: secret.New(gwHostPEM),

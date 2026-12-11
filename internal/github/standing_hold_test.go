@@ -24,7 +24,7 @@ import (
 func TestStandingEvictionKeepsInFlightAPICall(t *testing.T) {
 	cfg := &config.Config{
 		Instance:  "test-gw",
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		CredentialGroups: map[string][]string{
 			"standing": {"github:read acme/*", "github:issues:write acme/*"},
 		},

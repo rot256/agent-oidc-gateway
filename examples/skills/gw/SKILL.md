@@ -48,8 +48,10 @@ Rules of thumb:
 
 - Standing access needs no `gw add`: just use it. `gw add` of a standing pair
   prints `standing` and creates nothing; `gw rm` does not remove it.
-- Pairs matching an `instant` rule (`gw caps`) are granted at once, as are
-  standing pairs added with `--lifetime` or `--refresh`.
+- Pairs matching an `instant` rule (`gw caps`) are granted at once.
+- Do not pass `--lifetime` or `--refresh`: the operator configures how long
+  grants last (`lifetimes` in `gw caps`). A grant ends at its maximum lifetime
+  even while in use; `gw add` it again then.
 - Other pairs wait for a human when a config rule lets someone approve them,
   and are refused otherwise. The usual policy refuses, for example, branch
   deletes, tags, raw secrets, Hetzner Storage Boxes and DNS, and `hcloud:write`

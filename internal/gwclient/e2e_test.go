@@ -269,9 +269,8 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			SigningPublicKey:    signPub,
 			CommitIdentity:      commitIdent,
 			Lifetimes: LifetimesCapability{
-				Default: "1h",
-				Maximum: "365d",
-				Options: []string{"default", "duration", "never"},
+				Idle: "1h",
+				Max:  "365d",
 			},
 			BranchPrefix: p.BranchPrefix().String(),
 			LiveGrants:   grants,

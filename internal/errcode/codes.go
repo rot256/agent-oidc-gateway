@@ -56,6 +56,7 @@ var (
 	JobInProgress             = define("job_in_progress")
 	LabelNotFound             = define("label_not_found")
 	LabelsRefused             = define("labels_refused")
+	LifetimeExceedsMaximum    = define("lifetime_exceeds_maximum")
 	LifetimeSlugQuotaExceeded = define("lifetime_slug_quota_exceeded")
 	LimitReached              = define("limit_reached")
 	Locked                    = define("locked")

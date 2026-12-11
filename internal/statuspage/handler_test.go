@@ -234,7 +234,7 @@ func testStatusConfig() *config.Config {
 			"secrets":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token: secret.New("do-not-leak-github-token"),
@@ -1714,7 +1714,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	uiAuth := &stubUIAuth{sub: "approver-1"}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
-	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
+	cfg.Lifetimes.Idle = new(config.Lifetime(48 * time.Hour))
 	noRefresh := false
 	cfg.Secrets = map[string]secretpolicy.SecretConfig{
 		"openai": {

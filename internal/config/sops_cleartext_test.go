@@ -741,7 +741,7 @@ idp:
   client_id: gateway-main
 # encrypt-me
 lifetimes:
-  access: 12h
+  idle: 12h
 # encrypt-me
 github:
   token: ghp_secret

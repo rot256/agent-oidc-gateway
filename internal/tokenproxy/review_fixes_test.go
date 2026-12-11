@@ -263,7 +263,7 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 			"stream-apis":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"stream-api": {

@@ -19,7 +19,7 @@ gw caps
 Add one or more `permission[=target]` pairs with `gw add`:
 
 ```sh
-gw add github:read=OWNER/REPO --lifetime 30m --refresh=false
+gw add github:read=OWNER/REPO
 gw add github:pull-requests:write=OWNER/REPO sign:commit
 gw add 'github:contents:write=OWNER/REPO@tag:v* update'
 gw add aws:assume=readonly
@@ -91,13 +91,36 @@ While the gateway is locked, every `gw` command that contacts it fails with
 "the gateway is locked; an operator must unlock it before agents can use it".
 
 Use the exact GitHub owner and repository spelling. `gw add` accepts
-`--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`
-up to 365 days), `--refresh[=bool]` (finite grants refresh on admitted use
-unless set to `false`), `--source-ip <ip|auto>` (AWS source IP binding;
-defaults to `auto` via `checkip.amazonaws.com` for bound templates, which is
-the default unless an operator sets `source_ip_from_agent: false`), and
-`--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)). For per-pair
+`--source-ip <ip|auto>` (AWS source IP binding; defaults to `auto` via
+`checkip.amazonaws.com` for bound templates, which is the default unless an
+operator sets `source_ip_from_agent: false`), `--max-redemptions <n>` (for
+[raw grants](/gw/v1/docs/raw)), and the lifetime options below. For per-pair
 options in one batch, pass `--json <file|->`.
+
+## Grant lifetimes
+
+You normally pass no lifetime: the operator configures how long grants last.
+A grant has an idle timeout (it ends after that long without use; each use
+restarts it), a maximum lifetime (it ends that long after approval at the
+latest, however it is used), or both; with only a maximum it is fixed to it.
+`gw caps` shows the gateway-wide `lifetimes: idle=... max=...` (`fixed max=...`
+without an idle timeout) and, under `rule_lifetimes`, the rules that set
+their own. A rule's values replace the gateway-wide ones for the pairs it
+covers; when several rules cover a pair, the smallest maximum applies with
+that rule's idle timeout, and an idle timeout above the maximum is the
+maximum. Pair lines show the terms: `lifetime=default`, `duration=` (the idle
+timeout, or the fixed lifetime), `refresh=`, `max_lifetime=` and, on a live
+grant, `deadline=` when it differs from `expires_at`. When the deadline
+passes, `gw add` the pair again.
+
+For unusual cases `gw add` takes `--lifetime` (`default`, `never`, or a
+positive duration such as `30m` or `2d` up to 365 days) and `--refresh[=bool]`
+(by default a grant restarts its lifetime on each admitted use when an idle
+timeout applies). A standing pair added with either becomes a grant. A
+lifetime longer than the pair's maximum lifetime, or `never` when a maximum
+applies, is refused with `lifetime_exceeds_maximum`; the error names the
+maximum and gives the `gw add` without `--lifetime`. The gateway never
+shortens a requested lifetime to fit.
 
 Submit at most 128 pairs per request. Each identity can hold up to 512 live
 grants and four submissions in progress (you can still request pairs you already
@@ -138,8 +161,13 @@ a single configured secret.
 `POST /gw/v1/requests` accepts a JSON batch:
 
 ```json
-{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false}}
+{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}]}
 ```
+
+Each pair and the optional batch-wide `defaults` object may set `lifetime`,
+`refresh`, `source_ip` and `max_redemptions`; a pair's own value wins. Pair
+results report `lifetime`, `access_duration`, `max_lifetime` and `refresh`,
+and live grants also `expires_at` and `deadline`.
 
 GitHub pair results include `repo_full_name` and verified `repo_id` alongside
 the normalized target. Every `POST /gw/v1/requests` creates its own immutable

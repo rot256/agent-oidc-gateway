@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog/logpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -32,12 +33,20 @@ const (
 )
 
 // AccessEntry is one entry under the top-level `access:` map (§5.7).
-// In YAML it is "none", a principal list, or a mapping with approvers and a raw cap.
+// In YAML it is "none", a principal list, or a mapping with approvers, a
+// raw cap and lifetimes.
 type AccessEntry struct {
 	None           bool
 	Principals     []string
 	MaxRedemptions *int32
+	// Lifetimes overrides the gateway-wide default and maximum grant
+	// lifetime for the pairs this entry's rules cover.
+	Lifetimes LifetimeBounds
 }
+
+// ruleLifetimesPath names an access entry's lifetimes in decoding errors,
+// which do not know the entry's group.
+const ruleLifetimesPath = "access.<group>.lifetimes"
 
 // AccessEntryReason classifies why a YAML `access:` entry failed decoding.
 type AccessEntryReason string
@@ -216,7 +225,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.MappingNode:
 		var entry AccessEntry
-		var haveApprovers bool
+		var haveApprovers, haveLifetimes bool
 		for i := 0; i < len(value.Content); i += 2 {
 			field, node := value.Content[i].Value, value.Content[i+1]
 			switch field {
@@ -242,6 +251,16 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 					return &AccessEntryError{Reason: AccessEntryInvalidMaxRedemptions}
 				}
 				entry.MaxRedemptions = &limit
+			case "lifetimes":
+				if haveLifetimes {
+					err := &LifetimesError{Reason: LifetimesDuplicateField, Path: "access.<group>", Field: field}
+					return cfgval.Check(err.Error(), err)
+				}
+				lifetimes, err := decodeRuleLifetimes(node, ruleLifetimesPath)
+				if err != nil {
+					return cfgval.Check(err.Error(), err)
+				}
+				entry.Lifetimes, haveLifetimes = lifetimes, true
 			default:
 				return &AccessEntryError{Reason: AccessEntryUnknownField, Field: field}
 			}
@@ -593,6 +612,15 @@ func (c *Config) validateACL() error {
 		}
 		if entry.MaxRedemptions != nil && (!groupHasRaw[groupName] || isBuiltin || groupHasBuiltin[groupName] || *entry.MaxRedemptions <= 0) {
 			return &ACLError{Reason: ACLInvalidMaxRedemptions, Group: groupName}
+		}
+		if entry.Lifetimes != (LifetimeBounds{}) {
+			path := "access." + groupName + ".lifetimes"
+			if isBuiltin {
+				return &LifetimesError{Reason: LifetimesOnBuiltinPermission, Path: path}
+			}
+			if err := entry.Lifetimes.validate(path); err != nil {
+				return err
+			}
 		}
 		if entry.None {
 			if isBuiltin || groupHasBuiltin[groupName] {

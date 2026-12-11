@@ -90,7 +90,7 @@ listen: {addr: %q, cert: %q, key: %q}
 # gateway-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent: {https_origin: %q}
-lifetimes: {access: 1h}
+lifetimes: {idle: 1h}
 github:
   token: ghp_enrollment_fixture
   ssh_key: enrollment-fixture

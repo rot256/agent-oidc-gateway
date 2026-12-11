@@ -94,7 +94,7 @@ func (c *memoryCore) addStandingLocked(s *sessionState, st config.Standing, bind
 		id: gid, sessionID: s.id, pairs: []grants.Pair{st.Pair}, standing: &record,
 		branchPrefix: s.principal.BranchPrefix(), agentName: s.principal.Name(),
 		approvedBy: "policy:standing", lifetime: "default",
-		accessDuration: c.cfg.Lifetimes.Access.Std(), refreshable: true, approvedAt: now,
+		accessDuration: c.cfg.Lifetimes.StandingIdle(), refreshable: true, approvedAt: now,
 		cloudflareResource: cloudflareResource,
 		ctx:                gCtx, cancel: gCancel,
 	}

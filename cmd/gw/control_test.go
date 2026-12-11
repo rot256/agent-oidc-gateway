@@ -432,7 +432,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			ClientID: "gateway-cli",
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{
@@ -939,7 +939,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 		"client": "cli-client",
 		"principal_id": "agent:clean",
 		"future_pr11_field": {"nested": [1, 2, 3]},
-		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
+		"lifetimes": {"idle": "1h", "max": "1h"},
 		"permissions": [
 			{
 				"permission": "github:contents:read",
@@ -2341,7 +2341,7 @@ func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
 		"name": "agent",
 		"client": "cli-client",
 		"principal_id": "agent:zwj",
-		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
+		"lifetimes": {"idle": "1h", "max": "1h"},
 		"repo_policies": [
 			{"repo": "example/auto-repo", "allowed_bases": ["a\u200db", "main\u00a0"]}
 		],
@@ -2520,7 +2520,7 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 		Name:        "capsjson-00000000",
 		Client:      "cli-client",
 		PrincipalID: "agent:capsjson",
-		Lifetimes:   gwclient.LifetimesCapability{Default: "1h", Maximum: "1h", Options: []string{"1h"}},
+		Lifetimes:   gwclient.LifetimesCapability{Idle: "1h", Max: "1h"},
 		Permissions: []gwclient.PermissionCapability{{
 			Permission:   "github:read",
 			TargetFormat: "owner/repo",

@@ -19,12 +19,11 @@ gw add github:actions:write=OWNER/REPO   # needs approval
 gw wait
 ```
 
-Short-lived or non-refreshing grants, raw-secret budgets, AWS source IP:
+Raw-secret budgets, AWS source IP:
 
 ```sh
-gw add github:contents:read=OWNER/REPO --lifetime 30m --refresh=false   # no approval
-gw add token:raw=<secret> --max-redemptions 1                           # refused (invalid_pairs)
-gw add aws:assume=<template> --source-ip <ip>                           # standing
+gw add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
+gw add aws:assume=<template> --source-ip <ip>   # standing
 ```
 
 Inspect, cancel, release:
@@ -49,7 +48,16 @@ gw rm --all                   # release every grant (do this when done)
   nothing. They stay usable after `gw rm`; the gateway checks them on each use.
 - Pairs matching an `instant` rule, standing pairs given `--lifetime` or
   `--refresh`, and pairs already held are granted at once, even in the same
-  `gw add` as pending pairs; exit 0 when nothing is left pending. Pair lines
+  `gw add` as pending pairs; exit 0 when nothing is left pending.
+- Grants last as the operator configured; you pick nothing. A grant ends
+  after its idle timeout without use (each use restarts it) and at its
+  maximum lifetime after approval however it is used. `gw caps` shows
+  `lifetimes: idle=<d> max=<m>` (`fixed max=<m>` without an idle timeout) and,
+  under `rule_lifetimes:`, rules with their own (when several cover a pair,
+  the smallest maximum applies with that rule's idle timeout). Pair lines
+  show `max_lifetime=` and, on a live grant, `deadline=`; when it passes,
+  `gw add` the pair again. `--lifetime` and `--refresh` (Commands below) are
+  for unusual cases only. Pair lines
   show the outcome (`new`, `extension`, `held`) and `disposition=`
   `granted_now`, `held` or `sent_for_approval`.
 - Approval, decline, expiry or `gw clear` ends the pending request. The next
@@ -100,7 +108,7 @@ request).
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
 | `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
-| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
+| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, grant idle timeout and maximum lifetime (`lifetimes`, `rule_lifetimes`), permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
 | `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
 | `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
@@ -175,6 +183,7 @@ command rather than guess one. Examples:
 | `conflicting_scope` | A Hetzner `dangerous` pair does not overlap its `write` scope. Use the same project and label. |
 | `no_batch_approver` | No single approver can approve every pair. Split the request or `gw clear` first. |
 | `invalid_lifetime` | Use `default`, `never` or a positive duration up to `365d`. |
+| `lifetime_exceeds_maximum` | `--lifetime` (or `never`) is longer than the pair's maximum lifetime, which the message names. Run the printed `alternative: run: gw add ...`: it drops `--lifetime` and gets the configured terms. |
 | `invalid_max_redemptions` | Only `token:raw` takes it; 1 to 2147483647. |
 | `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). `gw aws` and `gw run` answer it themselves for standing access. |
 | `invalid_source_ip` | Source IP not allowed for this template, or given for a non-AWS pair. |

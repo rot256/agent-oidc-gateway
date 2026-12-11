@@ -169,9 +169,18 @@ func appendGrantTerms(parts []string, grant gwclient.RequestPairResult) []string
 	if grant.Lifetime != "" {
 		parts = append(parts, "lifetime="+gwclient.SanitizeDisplayText(grant.Lifetime))
 	}
+	if grant.AccessDuration != "" && grant.AccessDuration != grant.Lifetime {
+		parts = append(parts, "duration="+gwclient.SanitizeDisplayText(grant.AccessDuration))
+	}
 	parts = append(parts, fmt.Sprintf("refresh=%t", grant.Refresh))
+	if grant.MaxLifetime != "" {
+		parts = append(parts, "max_lifetime="+gwclient.SanitizeDisplayText(grant.MaxLifetime))
+	}
 	if grant.ExpiresAt != nil && !grant.ExpiresAt.IsZero() {
 		parts = append(parts, "expires_at="+grant.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if grant.Deadline != nil && !grant.Deadline.IsZero() && (grant.ExpiresAt == nil || !grant.Deadline.Equal(*grant.ExpiresAt)) {
+		parts = append(parts, "deadline="+grant.Deadline.UTC().Format(time.RFC3339))
 	}
 	if grant.MaxRedemptions > 0 {
 		parts = append(parts, fmt.Sprintf("max_redemptions=%d", grant.MaxRedemptions))
@@ -285,11 +294,17 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		fmt.Fprintln(w, "sign_commit_refused: true")
 	}
 
-	fmt.Fprintf(w, "lifetimes: default=%s maximum=%s options=%s\n",
-		gwclient.SanitizeDisplayText(caps.Lifetimes.Default),
-		gwclient.SanitizeDisplayText(caps.Lifetimes.Maximum),
-		gwclient.SanitizeDisplayText(strings.Join(caps.Lifetimes.Options, ",")),
-	)
+	fmt.Fprintf(w, "lifetimes: %s\n", lifetimeTerms(caps.Lifetimes.Idle, caps.Lifetimes.Max))
+	if len(caps.Lifetimes.Rules) > 0 {
+		fmt.Fprintf(w, "rule_lifetimes: %d\n", len(caps.Lifetimes.Rules))
+		for _, r := range caps.Lifetimes.Rules {
+			line := gwclient.SanitizeDisplayText(r.Permission)
+			if r.Target != "" {
+				line += " " + gwclient.EscapeDisplayName(r.Target)
+			}
+			fmt.Fprintf(w, "  %s %s\n", line, lifetimeTerms(r.Idle, r.Max))
+		}
+	}
 	if caps.GitHubScope != "" {
 		fmt.Fprintf(w, "github_scope: %s\n", gwclient.SanitizeDisplayText(caps.GitHubScope))
 	}
@@ -454,4 +469,13 @@ func printRuleSummaries(w io.Writer, label string, rules []gwclient.RuleSummary)
 		}
 		fmt.Fprintf(w, "  %s\n", line)
 	}
+}
+
+// lifetimeTerms formats an idle timeout and maximum lifetime from gw caps:
+// "idle=<d> max=<d>", or "fixed max=<d>" when grants have no idle timeout.
+func lifetimeTerms(idle, max string) string {
+	if idle == "" {
+		return "fixed max=" + gwclient.SanitizeDisplayText(max)
+	}
+	return "idle=" + gwclient.SanitizeDisplayText(idle) + " max=" + gwclient.SanitizeDisplayText(max)
 }

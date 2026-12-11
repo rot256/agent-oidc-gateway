@@ -251,7 +251,7 @@ access:
   "gateway:revoke": ["user:approver-1"]
   all-github: ["user:approver-1"]
 lifetimes:
-  access: 12h
+  idle: 12h
 github:
   token: ghp_test
   ssh_key: |
@@ -550,7 +550,7 @@ access:
   "gateway:revoke": ["user:approver-1"]
   all-github: ["user:approver-1"]
 lifetimes:
-  access: 12h
+  idle: 12h
 github:
   token: ghp_test
   ssh_key: |

@@ -19,7 +19,7 @@ import (
 func TestRefusedPushNamesAllowedAlternative(t *testing.T) {
 	cfg := &config.Config{
 		Instance:  "git-refused-alternative-test",
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		CredentialGroups: map[string][]string{
 			"own": {
 				"github:contents:read *",

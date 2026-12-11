@@ -101,7 +101,7 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 			config.BuiltinPermRevoke: {Principals: []string{"user:ops"}},
 			"ssh-ops":                {Principals: []string{"none"}},
 		},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		LoadedAt:  time.Now().UTC(),
 	}
 	cfgNoGit := enrolled.Config(t, baseCfg, time.Now())

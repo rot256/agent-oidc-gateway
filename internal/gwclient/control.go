@@ -124,12 +124,14 @@ type RequestPairResult struct {
 	RawDeliverable       bool       `json:"raw_deliverable,omitempty"`
 	Lifetime             string     `json:"lifetime"`
 	AccessDuration       string     `json:"access_duration,omitempty"`
+	MaxLifetime          string     `json:"max_lifetime,omitempty"`
 	Refresh              bool       `json:"refresh"`
 	Scope                *[]string  `json:"scope,omitzero"`
 	Disposition          string     `json:"disposition,omitempty"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+	Deadline             *time.Time `json:"deadline,omitzero"`
 	MaxRedemptions       int        `json:"max_redemptions,omitzero"`
 	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
 }
@@ -270,11 +272,23 @@ type CommitIdentityCapability struct {
 	Email string `json:"email"`
 }
 
-// LifetimesCapability describes grant lifetime options on the gateway.
+// LifetimesCapability describes the gateway's grant lifetimes: the
+// gateway-wide idle timeout (empty for grants fixed to the maximum) and
+// maximum lifetime, and the rules that set their own. When several rules
+// cover a pair, the smallest maximum applies with its rule's idle timeout.
 type LifetimesCapability struct {
-	Default string   `json:"default"`
-	Maximum string   `json:"maximum"`
-	Options []string `json:"options"`
+	Idle  string             `json:"idle,omitempty"`
+	Max   string             `json:"max"`
+	Rules []RuleLifetimeTerm `json:"rules,omitempty"`
+}
+
+// RuleLifetimeTerm is the idle timeout and maximum lifetime of grants
+// under one credential rule that sets its own lifetimes.
+type RuleLifetimeTerm struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
+	Idle       string `json:"idle,omitempty"`
+	Max        string `json:"max"`
 }
 
 // AgentCapability describes operator-advertised agent connection settings.
@@ -803,6 +817,7 @@ func sanitizePairResult(p RequestPairResult) RequestPairResult {
 	p.SourceIPs = sanitizeStringSlice(p.SourceIPs)
 	p.Lifetime = SanitizeDisplayText(p.Lifetime)
 	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
+	p.MaxLifetime = SanitizeDisplayText(p.MaxLifetime)
 	p.Disposition = SanitizeDisplayText(p.Disposition)
 	p.Outcome = SanitizeDisplayText(p.Outcome)
 	p.GrantID = SanitizeDisplayText(p.GrantID)
@@ -829,9 +844,18 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 	caps.Standing = sanitizeRuleSummaries(caps.Standing)
 	caps.Instant = sanitizeRuleSummaries(caps.Instant)
 
-	caps.Lifetimes.Default = SanitizeDisplayText(caps.Lifetimes.Default)
-	caps.Lifetimes.Maximum = SanitizeDisplayText(caps.Lifetimes.Maximum)
-	caps.Lifetimes.Options = sanitizeStringSlice(caps.Lifetimes.Options)
+	caps.Lifetimes.Idle = SanitizeDisplayText(caps.Lifetimes.Idle)
+	caps.Lifetimes.Max = SanitizeDisplayText(caps.Lifetimes.Max)
+	if caps.Lifetimes.Rules != nil {
+		rules := make([]RuleLifetimeTerm, len(caps.Lifetimes.Rules))
+		for i, r := range caps.Lifetimes.Rules {
+			rules[i] = RuleLifetimeTerm{
+				Permission: SanitizeDisplayText(r.Permission), Target: r.Target,
+				Idle: SanitizeDisplayText(r.Idle), Max: SanitizeDisplayText(r.Max),
+			}
+		}
+		caps.Lifetimes.Rules = rules
+	}
 
 	if caps.CommitIdentity != nil {
 		ci := *caps.CommitIdentity

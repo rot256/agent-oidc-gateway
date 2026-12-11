@@ -1143,16 +1143,20 @@ func TestEveryEmittedAuditEventIsAllowlistedOrExcluded(t *testing.T) {
 		"bearer_id":        {},
 		"client":           {},
 		"code":             {},
+		"deadline":         {},
 		"direction":        {},
 		"exit_status":      {},
 		"expires_at":       {},
 		"expires_on":       {},
 		"grant":            {},
 		"instance":         {},
+		"lifetime":         {},
 		"location":         {},
+		"max_lifetime":     {},
 		"operation":        {},
 		"principal_id":     {},
 		"reason":           {},
+		"refresh":          {},
 		"result":           {},
 		"session":          {},
 		"sessions_revoked": {},
@@ -1663,7 +1667,7 @@ access:
   "gateway:revoke": ["user:approver-1"]
   all-github: "none"
 lifetimes:
-  access: 1h
+  idle: 1h
 github:
   token: ghp_test_token_value
   ssh_key: |

@@ -44,8 +44,8 @@ func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest, s *sessionState, no
 	specs := slices.Clone(pr.pairSpecs)
 	scopePairs := c.scopePairsLocked(s, specs, nil, now)
 	for i := range specs {
-		if specs[i].spec.lifetimeLabel == "default" {
-			specs[i].spec.accessDur = c.cfg.Lifetimes.Access.Std()
+		if specs[i].spec.lifetimeLabel != "never" {
+			specs[i].spec.resolve(c.cfg.GrantLifetime(specs[i].approvalPair()))
 		}
 		specs[i].awsSourceIPs, specs[i].rawDeliverable = derivedPairTerms(c.cfg, specs[i].pair)
 		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
@@ -150,6 +150,9 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 			fmt.Fprintf(digest, "%q %q %d %q %t fixed:%q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, strings.Join(ps.awsSourceIPs, ","))
 		default:
 			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
+		}
+		if spec.maxDur > 0 {
+			fmt.Fprintf(digest, "max_lifetime %d\n", spec.maxDur)
 		}
 		if ps.rawDeliverable {
 			fmt.Fprintf(digest, "raw_deliverable max_redemptions:%d\n", ps.maxRedemptions)
@@ -359,7 +362,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
-			Pair:               ps.pair, AccessDuration: ps.spec.accessDur,
+			Pair:               ps.pair, AccessDuration: ps.spec.accessDur, MaxLifetime: ps.spec.maxDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 			AWSIPLocked:          len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
 			AWSSourceIPs:         slices.Clone(ps.awsSourceIPs),
@@ -593,6 +596,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			maxRedemptions:     item.maxRedemptions, rawRemaining: item.maxRedemptions,
 			lifetime:       item.spec.lifetimeLabel,
 			accessDuration: item.spec.accessDur,
+			maxLifetime:    item.spec.maxDur,
 			approvedAt:     now,
 			refreshable:    item.spec.refresh,
 			ctx:            gCtx,
@@ -607,12 +611,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 
 		earliestExp = earliestDeadline(earliestExp, expiresAt)
-		c.queueInfoLocked("grant_approved",
+		c.queueInfoLocked("grant_approved", append([]any{
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
 			"client", s.client,
-		)
+		}, g.termLogArgs()...)...)
 	}
 
 	s.lastUsedAt.record(now)

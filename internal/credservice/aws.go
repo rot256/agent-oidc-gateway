@@ -149,14 +149,8 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		}
 		deadline := earliestDeadline(identity.principal().NotAfter(), s.deadline)
 		for _, g := range members {
-			grantEnd := g.expiry()
-			if g.refreshable && !grantEnd.IsZero() {
-				// Extend idle grants only once delivery is committed.
-				if next := now.Add(g.accessDuration); next.After(grantEnd) {
-					grantEnd = next
-				}
-			}
-			deadline = earliestDeadline(deadline, grantEnd)
+			// Extend idle grants only once delivery is committed.
+			deadline = earliestDeadline(deadline, g.expiryOnUse(now))
 		}
 		if result != nil {
 			if policyEnd.After(deadline) || !now.Before(result.Expiration) {

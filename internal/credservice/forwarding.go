@@ -96,13 +96,7 @@ func (c *memoryCore) useCloudflareLocked(b *derivedBearer, now time.Time) (*clou
 		b.cfUse = lease
 		lease.users++
 	}
-	grantEnd := g.expiry()
-	if g.refreshable && !grantEnd.IsZero() {
-		if next := now.Add(g.accessDuration); next.After(grantEnd) {
-			grantEnd = next
-		}
-	}
-	return lease, earliestDeadline(end, earliestDeadline(grantEnd, b.slot.deadline))
+	return lease, earliestDeadline(end, earliestDeadline(g.expiryOnUse(now), b.slot.deadline))
 }
 
 // InjectionHeaders returns the sorted, deduplicated injection header templates

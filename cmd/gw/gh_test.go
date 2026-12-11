@@ -2390,7 +2390,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		},
 		Agent:     config.AgentConfig{HTTPSOrigin: origin},
 		IDP:       config.IDPConfig{Issuer: "https://idp.example.com", ClientID: "gw"},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(2 * time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(2 * time.Hour))}},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:      secret.New(testGHGatewayToken),
 			APIBaseURL: upstream.apiURL,

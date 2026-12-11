@@ -522,7 +522,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	implicit := request("implicit-lifetime", "")
 	explicit := request("explicit-lifetime", "12h")
 	threeDays := request("three-days", "3d")
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 10m", 1))); err != nil {
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "idle: 12h", "idle: 10m", 1))); err != nil {
 		t.Fatal(err)
 	}
 	client := newStatusHTTPClient(t, f.caPEM)
@@ -555,7 +555,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 			t.Fatalf("grant expiry did not match approval view: %+v, %v", res, err)
 		}
 	}
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 5m", 1))); err != nil {
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "idle: 12h", "idle: 5m", 1))); err != nil {
 		t.Fatal(err)
 	}
 	view, err := svc.ApprovePageView(ctx, pending.RequestID)
@@ -569,7 +569,7 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
 		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
 		*plain = strings.NewReplacer(
-			"access: 12h", "access: 10m",
+			"idle: 12h", "idle: 10m",
 			"api: none", `api: ["user:approver-1"]`,
 		).Replace(*plain)
 	})
@@ -634,7 +634,7 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 	const termsChanged = "Approval terms changed while you were reviewing. Check the updated items below before approving."
 	submit(missing, http.StatusConflict, termsChanged)
 	stale := open("10m")
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "idle: 10m", "idle: 12h", 1))); err != nil {
 		t.Fatal(err)
 	}
 	submit(stale, http.StatusConflict, termsChanged)
@@ -801,7 +801,7 @@ func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
 	}
 	next := strings.NewReplacer(
 		"\n  pending: none\n", "\n",
-		"access: 12h", "access: 10m",
+		"idle: 12h", "idle: 10m",
 		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {allowed_bases: [main]}}",
 	).Replace(f.plaintext)
 	if err := svc.Reload(f.encrypted(t, next)); err != nil {

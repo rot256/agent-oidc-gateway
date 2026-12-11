@@ -125,7 +125,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			"github-read":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: secret.New(ownerSignPrivPEM),
@@ -563,7 +563,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 			"sign-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		// Signing.Key intentionally empty.
 		LoadedAt: time.Now().UTC(),

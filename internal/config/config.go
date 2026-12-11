@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -25,7 +26,7 @@ import (
 
 // ErrInvalidDerivedTTL indicates lifetimes.derived_ttl is malformed,
 // non-positive, or greater than DefaultDerivedTTL (2h).
-var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived_ttl (bearer idle timeout) must be positive and at most 2h")
+var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived_ttl (how long a derived bearer stays valid after gw issues or reuses it) must be positive and at most 2h")
 
 // Config is the decrypted gateway instance configuration (§12a).
 type Config struct {
@@ -122,16 +123,21 @@ func (c IDPConfig) EffectiveUsernameClaim() string {
 }
 
 // MaxGrantDuration bounds finite grant durations.
-const MaxGrantDuration = 365 * 24 * time.Hour
+const MaxGrantDuration = grantval.MaxLifetime
 
-// DefaultDerivedTTL is the default and maximum fixed bearer idle timeout
-// (maximum time a bearer stays valid without being reused).
+// DefaultDerivedTTL is the default and maximum derived_ttl: how long a
+// derived bearer stays valid after gw issues or reuses it. API calls made
+// with the bearer do not extend it.
 const DefaultDerivedTTL = 2 * time.Hour
 
-// LifetimesConfig defines grant lifetime and fixed bearer idle-timeout policy.
+// LifetimesConfig defines the gateway-wide grant idle timeout and maximum
+// lifetime (at least one is required), and derived_ttl, how long a derived
+// bearer stays valid after gw issues or reuses it (unrelated to grant
+// lifetimes). Access entries can override Idle and Max for the pairs their
+// rules cover.
 type LifetimesConfig struct {
-	Access     Duration  `yaml:"access"`
-	DerivedTTL *Duration `yaml:"derived_ttl,omitempty"`
+	LifetimeBounds `yaml:",inline"`
+	DerivedTTL     *Duration `yaml:"derived_ttl,omitempty"`
 }
 
 func (l LifetimesConfig) EffectiveDerivedTTL() time.Duration {
@@ -306,11 +312,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if c.Lifetimes.Access.Std() <= 0 {
-		return cfgval.Check("lifetimes.access must be positive", errors.New("config: lifetimes.access must be positive"))
+	if c.Lifetimes.Idle == nil && c.Lifetimes.Max == nil {
+		err := &LifetimesError{Reason: LifetimesMissingIdleOrMax, Path: "lifetimes"}
+		return cfgval.Check(err.Error(), err)
 	}
-	if c.Lifetimes.Access.Std() > MaxGrantDuration {
-		return errors.New("config: lifetimes.access must be at most 365d")
+	if err := c.Lifetimes.validate("lifetimes"); err != nil {
+		return cfgval.Check(err.Error(), err)
 	}
 
 	if ttl := c.Lifetimes.EffectiveDerivedTTL(); ttl <= 0 || ttl > DefaultDerivedTTL {

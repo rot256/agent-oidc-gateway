@@ -300,7 +300,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 				"repo_policies": [],
 				"boxes": [],
 				"secrets": [{"name":"s","destinations":["https://a.example"],"raw":true,"future_secret_flag":"v2"}],
-				"lifetimes": {"default":"1h","maximum":"365d","options":["default"]},
+				"lifetimes": {"idle":"1h","max":"365d"},
 				"live_grants": [{"permission":"token:raw","target":"s","lifetime":"1h","refresh":false,"remaining_redemptions":5}],
 				"future_gateway_capability": {"version": 99}
 			}`, p.ID(), p.Name(), p.Client(),
@@ -805,7 +805,7 @@ func startRealAPITestServerWith(t *testing.T, baseNow time.Time, configure func(
 			ClientID: "gateway-test",
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Identity: githubpolicy.GitIdentity{

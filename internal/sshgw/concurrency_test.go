@@ -403,7 +403,7 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			"box1": {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(access),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(access))},
 		},
 		Signing: sshpolicy.SigningConfig{Key: secret.New(signKeyPEM)},
 		GitHub: githubpolicy.GitHubConfig{

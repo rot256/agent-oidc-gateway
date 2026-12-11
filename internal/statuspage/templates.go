@@ -227,7 +227,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{if .ShowTerm}}
   <div class="aside-term">
     {{template "lifetime" .Term.Lifetime}}
-    {{if .Term.ExpiresAt}}<span class="term">Expires {{.Term.ExpiresAt}}</span>{{else if .Term.Lifetime.Note}}<span class="term">{{.Term.Lifetime.Note}}</span>{{end}}
+    {{if .Term.ExpiresAt}}<span class="term">Expires {{.Term.ExpiresAt}}{{if .Term.EndsBy}}, no later than {{.Term.EndsBy}}{{end}}</span>{{else if .Term.Lifetime.Note}}<span class="term">{{.Term.Lifetime.Note}}</span>{{end}}
   </div>
   {{end}}
   {{if and .Grant .Grant.CanRevoke}}{{template "revokeButton" .}}{{end}}
@@ -529,7 +529,7 @@ const sessionsPageHTML = `
       <span class="agent-summary-meta muted">
         <span>{{.Summary}}</span>
         {{- with .Permissions.SharedApprover}}<span class="sep" aria-hidden="true">·</span><span>{{template "approver" .}}</span>{{end -}}
-        {{- with .Permissions.SharedTerm}}<span class="sep" aria-hidden="true">·</span><span class="summary-term">{{template "lifetime" .Lifetime}}{{if .ExpiresAt}}<span>Expires {{.ExpiresAt}}</span>{{else if .Lifetime.Note}}<span>{{.Lifetime.Note}}</span>{{end}}</span>{{end -}}
+        {{- with .Permissions.SharedTerm}}<span class="sep" aria-hidden="true">·</span><span class="summary-term">{{template "lifetime" .Lifetime}}{{if .ExpiresAt}}<span>Expires {{.ExpiresAt}}{{if .EndsBy}}, no later than {{.EndsBy}}{{end}}</span>{{else if .Lifetime.Note}}<span>{{.Lifetime.Note}}</span>{{end}}</span>{{end -}}
         {{- if and (not .Permissions.SharedTerm) .ExpirySummary}}<span class="sep" aria-hidden="true">·</span><span>{{.ExpirySummary}}</span>{{end -}}
       </span>
     </summary>

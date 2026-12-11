@@ -379,7 +379,7 @@ agent:
   ssh_host: 127.0.0.1
   ssh_port: %d
   known_hosts_path: %q
-lifetimes: {access: 1h}
+lifetimes: {idle: 1h}
 ssh:
   addr: %q
   host_key: %q
@@ -771,7 +771,7 @@ agent:
   ssh_host: 127.0.0.1
   ssh_port: %d
   known_hosts_path: %q
-lifetimes: {access: 1h}
+lifetimes: {idle: 1h}
 ssh:
   addr: %q
   host_key: %q

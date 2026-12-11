@@ -1403,7 +1403,7 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 			t.Fatalf("%s: github held history = %+v, want lifetime=never refresh=false", phase, gh)
 		}
 		raw := view.Pairs[1]
-		if raw.Outcome != "held" || raw.Lifetime != "2h" || raw.AccessDuration != (2*time.Hour).String() || raw.Refresh || raw.MaxRedemptions != 5 {
+		if raw.Outcome != "held" || raw.Lifetime != "2h" || raw.AccessDuration != "2h" || raw.Refresh || raw.MaxRedemptions != 5 {
 			t.Fatalf("%s: raw held history = %+v, want lifetime=2h refresh=false max_redemptions=5", phase, raw)
 		}
 	}

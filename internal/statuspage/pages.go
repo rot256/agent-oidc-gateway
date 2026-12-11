@@ -146,22 +146,19 @@ type lifetimeView struct {
 	Note  string
 }
 
-func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeView {
+// grantLifetime describes a grant's lifetime: maxLifetime is its maximum
+// lifetime from approval (zero for none), which only a grant that extends
+// on use can reach.
+func grantLifetime(label string, duration time.Duration, refresh bool, maxLifetime time.Duration) lifetimeView {
 	if label == "never" {
 		return lifetimeView{"No Expiry", "danger", "Ends on revocation, restart, or loss of enrollment access."}
 	}
 	if duration <= 0 {
 		return lifetimeView{Label: "Lifetime Unavailable"}
 	}
-	switch {
-	case duration%(24*time.Hour) == 0:
-		label = fmt.Sprintf("%dd", duration/(24*time.Hour))
-	case duration%time.Hour == 0:
-		label = fmt.Sprintf("%dh", duration/time.Hour)
-	case duration%time.Minute == 0:
-		label = fmt.Sprintf("%dm", duration/time.Minute)
-	default:
-		label = duration.String()
+	label = shortDuration(duration)
+	if refresh && maxLifetime > 0 {
+		return lifetimeView{Label: label + " Idle", Note: "Extends on use, up to the maximum lifetime of " + shortDuration(maxLifetime) + " from approval."}
 	}
 	if refresh {
 		return lifetimeView{Label: label + " Idle", Note: "Extends on use."}
@@ -169,9 +166,26 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 	return lifetimeView{Label: label + " Fixed"}
 }
 
+// shortDuration formats d in its largest whole unit: 7d, 12h, 30m.
+func shortDuration(d time.Duration) string {
+	switch {
+	case d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%dm", d/time.Minute)
+	default:
+		return d.String()
+	}
+}
+
 type grantTerm struct {
 	Lifetime  lifetimeView
 	ExpiresAt string
+	// EndsBy is when a grant that extends on use ends at the latest (its
+	// maximum lifetime after approval), when later than ExpiresAt.
+	EndsBy string
 }
 
 type grantAction struct {
@@ -489,7 +503,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		if row.Raw {
 			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
 		}
-		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)}
+		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh, pv.MaxLifetime)}
 		row.Extension = pv.Extension
 		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
 		data.AllVerified = data.AllVerified && !row.Unverified
@@ -1121,9 +1135,12 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		inputs := make([]permissionInput, 0, len(identity.Grants))
 		itemIdx := 0
 		for _, grant := range identity.Grants {
-			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
+			term := grantTerm{Lifetime: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable, grant.MaxLifetime)}
 			if !grant.ExpiresAt.IsZero() {
 				term.ExpiresAt = displayDate(grant.ExpiresAt)
+			}
+			if grant.Refreshable && grant.Deadline.After(grant.ExpiresAt) {
+				term.EndsBy = displayDate(grant.Deadline)
 			}
 			baseAction := grantAction{
 				AuthorityID:  identity.ID,

@@ -211,8 +211,15 @@ access:
   search: ["user:alice", "user:bob"]
   # Standing access to Hetzner staging ("none").
   hcloud-staging: none
-  # Approvers for Hetzner production read-write access.
-  hcloud-prod: ["user:alice", "idp:gateway-ops"]
+  # Approvers for Hetzner production read-write access. Its grants end after
+  # 1h without use and 8h after approval at the latest, however they are
+  # used; these replace the gateway-wide lifetimes below for the pairs this
+  # group's rules cover. With only max, grants are fixed to it.
+  hcloud-prod:
+    approvers: ["user:alice", "idp:gateway-ops"]
+    lifetimes:
+      idle: 1h
+      max: 8h
   # Approvers for Hetzner production read-only access.
   hcloud-prod-ro: ["user:alice", "user:bob"]
   # Approvers for Cloudflare DNS edits on example.com.
@@ -223,13 +230,24 @@ access:
   # is approved instantly; gw logs still needs that grant.
   logs: ["user:alice"]
 
-# Default grant lifetime.
+# Gateway-wide grant lifetimes (set idle, max or both). An access entry can
+# set its own idle and max under "lifetimes:" (as hcloud-prod does above);
+# when several entries cover a pair, the smallest max applies with that
+# entry's idle, and an idle above the max is the max. Durations take Go
+# units or days (7d), at most 365d.
 lifetimes:
-  # Required positive default duration of an approved grant.
-  access: 12h
-  # Optional idle timeout for derived bearers (default and maximum 2h): a bearer
-  # stays valid until it goes this long without being reused, capped by its
-  # grant, the enrollment and the client certificate.
+  # Idle timeout: a grant ends after this long without use; each use
+  # restarts it. Without idle anywhere, grants are fixed to max.
+  idle: 12h
+  # Optional maximum lifetime: every grant ends this long after approval at
+  # the latest, however it is used. gw add refuses longer lifetimes and
+  # never. Unset, only the 365d limit applies.
+  # max: 7d
+  # Not a grant lifetime: how long a derived bearer (the stand-in token gw
+  # run, gw cf and gw hcloud hand to the tool) stays valid after gw issues or
+  # reuses it. API calls made with the bearer do not extend it. Capped by
+  # its grant, the enrollment and the client certificate. Default and
+  # maximum 2h.
   # derived_ttl: 2h
 
 # GitHub credentials, commit identity, and repository PR policy.

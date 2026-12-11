@@ -504,7 +504,7 @@ func TestPRMergeGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{
 				Instance:  "test-gw",
-				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 				CredentialGroups: map[string][]string{
 					"all-github": {"github:* *", "github:contents:write *@*"},
 				},
@@ -940,7 +940,7 @@ func TestBranchWithHash_PRCreateEditAndMerge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{
 				Instance:  "test-gw",
-				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 				CredentialGroups: map[string][]string{
 					"all-github": {"github:* *", "github:contents:write *@*"},
 				},
@@ -1081,7 +1081,7 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 		t.Helper()
 		cfg := &config.Config{
 			Instance:  "test-gw",
-			Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 			CredentialGroups: map[string][]string{
 				"all-github": {"github:* *", "github:contents:write *@*"},
 			},
@@ -1489,7 +1489,7 @@ func TestBranchNamesPreservedByteForByte(t *testing.T) {
 		t.Helper()
 		cfg := &config.Config{
 			Instance:  "test-gw",
-			Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+			Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 			CredentialGroups: map[string][]string{
 				"all-github": {"github:* *", "github:contents:write *@*"},
 			},
@@ -1662,7 +1662,7 @@ func TestGitHubResponsesRejectInvalidUTF8AndUnpairedSurrogates(t *testing.T) {
 		t.Run("pr_create_default_branch_"+tc.name, func(t *testing.T) {
 			cfg := &config.Config{
 				Instance:  "test-gw",
-				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 				CredentialGroups: map[string][]string{
 					"all-github": {"github:* *", "github:contents:write *@*"},
 				},
@@ -1720,7 +1720,7 @@ func TestGitHubResponsesRejectInvalidUTF8AndUnpairedSurrogates(t *testing.T) {
 		t.Run("pr_merge_baseRefName_"+tc.name, func(t *testing.T) {
 			cfg := &config.Config{
 				Instance:  "test-gw",
-				Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+				Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 				CredentialGroups: map[string][]string{
 					"all-github": {"github:* *", "github:contents:write *@*"},
 				},

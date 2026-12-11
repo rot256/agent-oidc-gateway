@@ -32,7 +32,7 @@ func TestGitHubNeedCarriesPolicyAdvice(t *testing.T) {
 			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
 			"issues":                 {Principals: []string{"user:" + liveApprover}},
 		},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(12 * time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))}},
 		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt:  time.Now().UTC(),
 	}
@@ -82,7 +82,7 @@ func TestMergeBaseNeedNamesNoAlternative(t *testing.T) {
 			"prs": {Principals: []string{"user:" + liveApprover}},
 			"own": {Principals: []string{"user:" + liveApprover}},
 		},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 	}
 	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {

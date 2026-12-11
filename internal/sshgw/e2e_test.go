@@ -296,7 +296,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			"github-read":              {Principals: []string{"user:other-reviewer"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {

@@ -177,6 +177,12 @@ type pairGrantSpec struct {
 	accessDur     time.Duration // zero for never
 	lifetimeLabel string
 	refresh       bool
+	// maxDur is the maximum lifetime: the grant ends at most this long
+	// after approval, refreshed or not. Zero for none but the 365d limit.
+	maxDur time.Duration
+	// refreshSet is set when the agent chose refresh; otherwise it follows
+	// the pair's lifetimes (refreshing when an idle timeout applies).
+	refreshSet bool
 }
 
 func (s pairGrantSpec) expiry(now time.Time) time.Time {
@@ -230,11 +236,14 @@ type grantState struct {
 	pairs          []grants.Pair
 	lifetime       string
 	accessDuration time.Duration
-	approvedAt     time.Time
-	lastUsedAt     activityTime
-	refreshable    bool
-	autoApproved   bool
-	revoked        bool
+	// maxLifetime bounds the grant to approvedAt+maxLifetime however it
+	// refreshes; zero for no maximum.
+	maxLifetime  time.Duration
+	approvedAt   time.Time
+	lastUsedAt   activityTime
+	refreshable  bool
+	autoApproved bool
+	revoked      bool
 
 	// standing is set on a record of standing access (§5.1a), which is
 	// not a grant: it is never listed, released or counted as one.
@@ -1008,7 +1017,28 @@ func (g *grantState) expiry() time.Time {
 			base = last
 		}
 	}
-	return (pairGrantSpec{accessDur: g.accessDuration}).expiry(base)
+	return earliestDeadline((pairGrantSpec{accessDur: g.accessDuration}).expiry(base), g.hardDeadline())
+}
+
+// hardDeadline is when the grant ends at the latest, however it refreshes:
+// its maximum lifetime after approval. Zero when it has no maximum.
+func (g *grantState) hardDeadline() time.Time {
+	if g.maxLifetime == 0 || g.accessDuration == 0 {
+		return time.Time{}
+	}
+	return g.approvedAt.Add(g.maxLifetime)
+}
+
+// expiryOnUse is the grant's expiry once a use at now is committed: an idle
+// grant extends to now plus its lifetime, never past its hard deadline.
+func (g *grantState) expiryOnUse(now time.Time) time.Time {
+	end := g.expiry()
+	if g.refreshable && !end.IsZero() {
+		if next := now.Add(g.accessDuration); next.After(end) {
+			end = earliestDeadline(next, g.hardDeadline())
+		}
+	}
+	return end
 }
 
 func (g *grantState) use(s *sessionState, now time.Time) {
@@ -1297,9 +1327,20 @@ func (g *grantState) coversTerms(spec pairGrantSpec, now time.Time) bool {
 	case spec.accessDur == 0:
 		return false
 	default:
-		return (!spec.refresh || g.refreshable && g.accessDuration >= spec.accessDur) &&
+		return (!spec.refresh || g.refreshable && g.accessDuration >= spec.accessDur && g.reachesDeadlineOf(spec, now)) &&
 			!g.expiry().Before(spec.expiry(now))
 	}
+}
+
+// reachesDeadlineOf reports whether g can refresh at least as long as a
+// refreshing grant with spec approved at now: a hard deadline no earlier
+// than that grant's, or none.
+func (g *grantState) reachesDeadlineOf(spec pairGrantSpec, now time.Time) bool {
+	end := g.hardDeadline()
+	if end.IsZero() {
+		return true
+	}
+	return spec.maxDur > 0 && !end.Before(now.Add(spec.maxDur))
 }
 
 // usePairLocked records an admitted operation on each live grant that
@@ -1437,11 +1478,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		SignCommitRefused:   c.refusedLocked(p, sshpolicy.PermSignCommit, ""),
 		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
 			c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email),
-		Lifetimes: LifetimesCapability{
-			Default: c.cfg.Lifetimes.Access.Std().String(),
-			Maximum: "365d",
-			Options: []string{"default", "duration", "never"},
-		},
+		Lifetimes: lifetimesCapability(c.cfg),
 	}
 	res.Standing, res.Instant = c.cfg.StandingRules()
 	for i, project := range res.HetznerProjects {
@@ -1803,6 +1840,8 @@ func grantToView(g *grantState) GrantView {
 		ApprovedAt:     g.approvedAt,
 		LastUsedAt:     g.lastUsedAt.at(),
 		AccessDuration: g.accessDuration,
+		MaxLifetime:    g.maxLifetime,
+		Deadline:       g.hardDeadline(),
 		ExpiresAt:      g.expiry(),
 		Refreshable:    g.refreshable,
 		AutoApproved:   g.autoApproved,

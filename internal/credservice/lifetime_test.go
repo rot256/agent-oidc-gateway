@@ -31,7 +31,7 @@ func TestParseGrantSpec(t *testing.T) {
 		{"9999999999999999999d", 0, false},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			spec, err := parseGrantSpec(tc.input, nil, 12*time.Hour)
+			spec, err := parseGrantSpec(tc.input, nil, config.GrantLifetime{Idle: 12 * time.Hour})
 			if (err == nil) != tc.valid || spec.accessDur != tc.want {
 				t.Fatalf("parse = %+v, %v", spec, err)
 			}

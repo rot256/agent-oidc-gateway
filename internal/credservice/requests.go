@@ -83,12 +83,16 @@ type RequestPairResult struct {
 	RemainingRedemptions *int       `json:"remaining_redemptions,omitzero"`
 	Lifetime             string     `json:"lifetime"`
 	AccessDuration       string     `json:"access_duration,omitempty"`
+	MaxLifetime          string     `json:"max_lifetime,omitempty"`
 	Refresh              bool       `json:"refresh"`
 	Scope                *[]string  `json:"scope,omitzero"`
 	Disposition          string     `json:"disposition,omitempty"`
 	Outcome              string     `json:"outcome,omitempty"`
 	GrantID              string     `json:"grant_id,omitempty"`
 	ExpiresAt            *time.Time `json:"expires_at,omitzero"`
+	// Deadline is when a live grant ends at the latest, however it
+	// refreshes: approval plus its maximum lifetime.
+	Deadline *time.Time `json:"deadline,omitzero"`
 }
 
 func derivedPairTerms(cfg *config.Config, pair grants.Pair) (awsSourceIPs []string, rawDeliverable bool) {
@@ -119,7 +123,10 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 		Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 	}
 	if ps.spec.accessDur != 0 {
-		res.AccessDuration = ps.spec.accessDur.String()
+		res.AccessDuration = grantval.FormatLifetime(ps.spec.accessDur)
+	}
+	if ps.spec.maxDur != 0 {
+		res.MaxLifetime = grantval.FormatLifetime(ps.spec.maxDur)
 	}
 	if ps.scope != nil {
 		scope := make([]string, 0, len(ps.scope))
@@ -135,7 +142,7 @@ func (c *memoryCore) effectiveGrantSpecLocked(g *grantState, pair grants.Pair) p
 	awsSourceIPs, rawDeliverable := derivedPairTerms(c.cfg, pair)
 	return pairWithSpec{
 		pair:               pair,
-		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable},
+		spec:               pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable, maxDur: g.maxLifetime},
 		scope:              slices.Clone(g.hetznerScope),
 		branchPrefix:       g.branchPrefix,
 		awsSourceIP:        g.awsSourceIP(),
@@ -153,6 +160,7 @@ func (c *memoryCore) liveGrantResultLocked(s *sessionState, g *grantState, pair 
 	res.GrantID = g.id
 	res.RemainingRedemptions = g.remainingRawBudget()
 	res.ExpiresAt = deadlinePointer(earliestDeadline(g.expiry(), s.deadline))
+	res.Deadline = deadlinePointer(g.hardDeadline())
 	return res
 }
 
@@ -360,7 +368,23 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if refresh == nil {
 			refresh = req.Refresh
 		}
-		item.spec, err = parseGrantSpec(lifetime, refresh, cfg.Lifetimes.Access.Std())
+		lt := cfg.GrantLifetime(item.approvalPair())
+		item.spec, err = parseGrantSpec(lifetime, refresh, lt)
+		if errors.Is(err, errLifetimeExceedsMax) {
+			if issue := bad.add(i, pair.Permission, errcode.LifetimeExceedsMaximum,
+				"The requested lifetime exceeds this pair's maximum lifetime of "+grantval.FormatLifetime(lt.Max)+".",
+				"Add the pair without --lifetime to get "+defaultTermText(lt)+"."); issue != nil {
+				_, plainStanding := cfg.StandingAccess(item.approvalPair())
+				// The same pair as asked for: github:read stays the
+				// shorthand rather than its first expansion.
+				issue.Alternative = &GrantNeed{
+					Permission: req.Pairs[i].Permission, Target: pair.Target.String(),
+					MaxRedemptions: item.maxRedemptions,
+					Standing:       plainStanding && item.maxRedemptions == 0,
+				}
+			}
+			continue
+		}
 		if err != nil {
 			bad.add(i, pair.Permission, errcode.InvalidLifetime, "The lifetime is invalid.", "Use default, never, or a positive duration up to 365d.")
 			continue
@@ -707,10 +731,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if len(req.Pairs) > maxPairsPerRequest {
 		return nil, ErrTooManyPairs
 	}
-	if req.Lifetime != "" {
-		if _, err := parseGrantSpec(req.Lifetime, req.Refresh, cfg.Lifetimes.Access.Std()); err != nil {
-			return nil, errInvalidDefaultLifetime
-		}
+	if req.Lifetime != "" && !validLifetime(req.Lifetime) {
+		return nil, errInvalidDefaultLifetime
 	}
 	if req.SourceIP != "" {
 		if _, err := aws.ParseAgentSourceIP(req.SourceIP); err != nil {
@@ -1009,7 +1031,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			agentName:    s.principal.Name(),
 			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
-			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur,
+			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
 			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
 			approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
 		}
@@ -1030,7 +1052,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
+		c.queueInfoLocked("grant_auto_approved", append([]any{"session", s.id, "grant", gid, "client", s.client}, g.termLogArgs()...)...)
 	}
 	if len(manual) == 0 {
 		c.cleanupEvictedIDLocked(recID, now)

@@ -472,7 +472,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 			SSHPort:        config.AgentPort(sshPort),
 			KnownHostsPath: khFile,
 		},
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
 		SSH: sshpolicy.SSHConfig{
 			Addr:    sshLn.Addr().String(),
 			HostKey: secret.New(gwHostPEM),

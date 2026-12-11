@@ -182,7 +182,7 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 	derivedTTL := config.Duration(ttl)
 	cfg := enrolled.Config(t, &config.Config{
 		Instance:  "bearer-test",
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour), DerivedTTL: &derivedTTL},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}, DerivedTTL: &derivedTTL},
 		CredentialGroups: map[string][]string{
 			"forwarding": {"token:use fixture"},
 			"cloudflare": {"cloudflare:dns *", "cloudflare:workers account"},

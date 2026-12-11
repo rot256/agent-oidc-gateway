@@ -141,11 +141,24 @@ type Service interface {
 	Close() error
 }
 
-// LifetimesCapability describes the instance's grant lifetime and refresh policy.
+// LifetimesCapability describes the gateway's grant lifetimes: the
+// gateway-wide idle timeout and maximum lifetime, and the rules whose
+// access entries set their own. Idle is empty when grants are fixed to the
+// maximum lifetime. When several rules cover a pair, the smallest maximum
+// applies with its rule's idle timeout.
 type LifetimesCapability struct {
-	Default string   `json:"default"`
-	Maximum string   `json:"maximum"`
-	Options []string `json:"options"`
+	Idle  string             `json:"idle,omitempty"`
+	Max   string             `json:"max"`
+	Rules []RuleLifetimeTerm `json:"rules,omitempty"`
+}
+
+// RuleLifetimeTerm is the idle timeout and maximum lifetime of grants under
+// one credential rule whose access entry sets its own lifetimes.
+type RuleLifetimeTerm struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target,omitempty"`
+	Idle       string `json:"idle,omitempty"`
+	Max        string `json:"max"`
 }
 
 // AgentCapability holds the agent-facing connection facts the operator set in
@@ -338,11 +351,14 @@ func (e DefaultBranchEvidence) String() string {
 }
 
 type ApprovePairView struct {
-	CloudflareResource   string
-	RepoFullName         string
-	RepoID               int64
-	Pair                 grants.Pair
-	AccessDuration       time.Duration
+	CloudflareResource string
+	RepoFullName       string
+	RepoID             int64
+	Pair               grants.Pair
+	AccessDuration     time.Duration
+	// MaxLifetime is the grant's maximum lifetime from approval; zero for
+	// none.
+	MaxLifetime          time.Duration
 	Lifetime             string
 	Refresh              bool
 	AWSIPLocked          bool
@@ -578,9 +594,13 @@ type GrantView struct {
 	LastUsedAt     time.Time
 	ExpiresAt      time.Time
 	AccessDuration time.Duration
-	Refreshable    bool
-	AutoApproved   bool
-	SourceIP       string        `json:"source_ip,omitempty"`
-	Scope          []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
-	OwnedByActor   bool          `json:"-"` // Set only on status snapshots for a verified actor.
+	// MaxLifetime and Deadline are the grant's maximum lifetime and the
+	// time it ends at the latest, however it refreshes; zero for none.
+	MaxLifetime  time.Duration
+	Deadline     time.Time
+	Refreshable  bool
+	AutoApproved bool
+	SourceIP     string        `json:"source_ip,omitempty"`
+	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
+	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
 }

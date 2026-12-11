@@ -19,7 +19,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "git-test",
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {"github:* *"},
@@ -112,7 +112,7 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "git-nonagent-policy-test",
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {
@@ -273,7 +273,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "git-own-prefix-suffix-test",
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {"github:* *"},
@@ -344,7 +344,7 @@ func TestRevokingBranchGrantBeforeForwardCancelsPush(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "git-revoke-midpush-branch-test",
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {"github:* *", "github:contents:write " + concOwner + "/*@*"},

@@ -46,7 +46,7 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		GitHub:   githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
 		LoadedAt: time.Now().UTC(),

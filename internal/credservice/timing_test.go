@@ -136,7 +136,7 @@ func sessionGrants(t *testing.T, mgr *Manager, sessionID string) []GrantView {
 func TestTimingGrantLifetimeBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
-		access := cfg.Lifetimes.Access.Std()
+		access := cfg.Lifetimes.Idle.Std()
 		mgr := newTimingManager(t, cfg)
 		defer mgr.Close()
 		pair := timingPair(t)

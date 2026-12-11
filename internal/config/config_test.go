@@ -162,7 +162,7 @@ access:
   boxes: ["user:alice"]
   inference: ["user:alice"]
 lifetimes:
-  access: 12h
+  idle: 12h
 github:
   token: ghp_test_token_value
   ssh_key: |
@@ -232,8 +232,8 @@ func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
 	if cfg.Instance != "gw1" {
 		t.Errorf("instance = %q, want gw1", cfg.Instance)
 	}
-	if cfg.Lifetimes.Access.Std() != 12*time.Hour {
-		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Access.Std())
+	if cfg.Lifetimes.Idle.Std() != 12*time.Hour {
+		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Idle.Std())
 	}
 
 	if _, ok := os.LookupEnv("SOPS_AGE_KEY"); ok {
@@ -448,8 +448,8 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 				if !errors.Is(err, ErrInvalidDerivedTTL) {
 					t.Fatalf("derived TTL error = %v, want errors.Is(_, ErrInvalidDerivedTTL)", err)
 				}
-				if diag := cfgval.Diagnostic(err, "fallback").Error(); diag == "fallback" || !strings.Contains(diag, "idle timeout") {
-					t.Fatalf("derived TTL diagnostic = %q, want typed idle timeout diagnostic", diag)
+				if diag := cfgval.Diagnostic(err, "fallback").Error(); diag == "fallback" || !strings.Contains(diag, "derived bearer") {
+					t.Fatalf("derived TTL diagnostic = %q, want typed derived bearer diagnostic", diag)
 				}
 			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
 				t.Fatalf("derived TTL differs from %v: %v", test.want, err)

@@ -103,7 +103,7 @@ idp:
   issuer: https://idp.example.com
   client_id: test-ui
 lifetimes:
-  access: 12h
+  idle: 12h
 github:
   token: ghp_test
   ssh_key: |

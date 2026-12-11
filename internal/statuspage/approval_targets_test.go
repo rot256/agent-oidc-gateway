@@ -405,7 +405,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "test",
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 		AWS: aws.Config{
 			Region: "us-east-1",

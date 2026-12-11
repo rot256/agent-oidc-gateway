@@ -221,7 +221,7 @@ agent:
   ssh_host: 127.0.0.1
   ssh_port: %d
   known_hosts_path: %q
-lifetimes: {access: 15m}
+lifetimes: {idle: 15m}
 ssh:
   addr: %q
   host_key: %q

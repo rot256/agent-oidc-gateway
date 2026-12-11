@@ -239,7 +239,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 			"agent-client": {TokenHash: config.HashClientToken(bootstrapToken), MaxSessions: 4},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))},
 		},
 	}
 

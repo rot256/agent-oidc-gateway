@@ -384,6 +384,10 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			}
 			if !next.HasApprover(terms) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
+			}) || slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
+				// The maximum is never lowered into an explicit lifetime.
+				return ps.spec.lifetimeLabel != "default" &&
+					!next.GrantLifetime(ps.approvalPair()).Admits(ps.spec.accessDur)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, reasonConfigChanged, now)
 				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")

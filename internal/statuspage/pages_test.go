@@ -458,14 +458,14 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 
 func TestFiniteLifetimeUsesEffectiveDuration(t *testing.T) {
 	for _, label := range []string{"1h", "30m30m", "default"} {
-		if got := grantLifetime(label, time.Hour, false).Label; got != "1h Fixed" {
+		if got := grantLifetime(label, time.Hour, false, 0).Label; got != "1h Fixed" {
 			t.Errorf("label %q rendered as %q", label, got)
 		}
 	}
-	if got := grantLifetime("1h", time.Hour, true); got.Label != "1h Idle" || got.Class != "" || got.Note != "Extends on use." {
+	if got := grantLifetime("1h", time.Hour, true, 0); got.Label != "1h Idle" || got.Class != "" || got.Note != "Extends on use." {
 		t.Errorf("idle lifetime rendered as %+v, want neutral pill", got)
 	}
-	if got := grantLifetime("", 0, false).Label; got != "Lifetime Unavailable" {
+	if got := grantLifetime("", 0, false, 0).Label; got != "Lifetime Unavailable" {
 		t.Errorf("missing terms rendered as %q", got)
 	}
 }

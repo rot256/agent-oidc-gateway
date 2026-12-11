@@ -100,7 +100,7 @@ func testConfig() *config.Config {
 			"signing":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access: config.Duration(12 * time.Hour),
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
@@ -203,7 +203,7 @@ access:
   "gateway:revoke": ["user:approver-1"]
   all-github: ["user:approver-1"]
 lifetimes:
-  access: 12h
+  idle: 12h
 github:
   token: ghp_test
   ssh_key: |
@@ -455,7 +455,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 
 func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 	cfg := testConfig()
-	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
+	cfg.Lifetimes.Idle = new(config.Lifetime(48 * time.Hour))
 	noRefresh := false
 
 	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))

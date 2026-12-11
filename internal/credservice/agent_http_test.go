@@ -522,7 +522,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		go func() { waiters <- get(second.RequestID) }()
 		synctest.Wait()
 		next := *m.Config()
-		next.Lifetimes.Access = config.Duration(time.Hour)
+		next.Lifetimes.Idle = new(config.Lifetime(time.Hour))
 		if err := m.applyConfig(m.core, &next, nil); err != nil {
 			t.Fatal(err)
 		}
