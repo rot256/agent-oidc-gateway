@@ -1,9 +1,10 @@
 name: Real GitHub E2E
 
 # The final real-GitHub check before a change reaches main or a release,
-# never a debugging tool: it runs on pull requests into main, on manual
-# dispatch and on release tags (called from release.yml), not on pushes.
-# Pull requests from forks get no run (the job needs the canary secrets).
+# never a debugging tool: it runs on the pull request from dev into main
+# that lands a change, on manual dispatch and on release tags (called from
+# release.yml), not on pushes. Other pull requests into main (forks, which
+# get no canary secrets, other branches, Dependabot) get no run.
 # It uses the runner's own git and ssh, whatever ubuntu-latest ships, never
 # pins.
 on:
@@ -31,9 +32,10 @@ permissions:
 
 jobs:
   real-github:
-    # Only for heads in this repository: a fork's pull request gets no
-    # secrets and must not run the canary test.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # On pull requests, only for dev in this repository merging into main:
+    # a fork's pull request gets no secrets and must not run the canary
+    # test, and no other branch lands on main.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev' && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

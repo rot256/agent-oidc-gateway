@@ -18,15 +18,22 @@ type workflowDoc struct {
 	} `yaml:"jobs"`
 }
 
-// sameRepoOnly is the job condition that keeps pull requests from forks,
-// which get no secrets, from running a job.
-const sameRepoOnly = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+// devIntoMainOnly is the job condition that runs a pull request job only
+// for the pull request that lands a change: dev in this repository into
+// main. It keeps out forks (which get no secrets), other branches and
+// Dependabot.
+const devIntoMainOnly = "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev' && github.actor != 'dependabot[bot]')"
+
+// notDependabotPR is the job condition that keeps Dependabot's pull
+// requests (security updates, which always target main) from running CI.
+const notDependabotPR = "github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'"
 
 // TestWorkflowTriggers pins when the workflows run: changes land through a
 // pull request from dev into main, so CI runs on pull requests into main
-// and on pushes to main; the real-GitHub and newest-tools checks run only
-// on pull requests into main (same-repository heads), manual dispatch and
-// releases, never on pushes; and no workflow runs for land/* branches.
+// (not Dependabot's) and on pushes to main; the real-GitHub and
+// newest-tools checks run only on the pull request from dev into main,
+// manual dispatch and releases, never on pushes; Dependabot opens its
+// version updates into dev; and no workflow runs for land/* branches.
 func TestWorkflowTriggers(t *testing.T) {
 	read := func(name string) workflowDoc {
 		t.Helper()
@@ -72,6 +79,14 @@ func TestWorkflowTriggers(t *testing.T) {
 			t.Errorf("ci.yml %s branches %v, want [main]", event, got)
 		}
 	}
+	if len(ci.Jobs) == 0 {
+		t.Error("ci.yml has no jobs")
+	}
+	for job, j := range ci.Jobs {
+		if j.If != notDependabotPR {
+			t.Errorf("ci.yml job %s runs if %q, want %q", job, j.If, notDependabotPR)
+		}
+	}
 	for _, name := range []string{"real-github.yml", "oracle-latest.yml"} {
 		doc := read(name)
 		if got, want := triggers(doc), []string{"pull_request", "workflow_call", "workflow_dispatch"}; !slices.Equal(got, want) {
@@ -84,9 +99,31 @@ func TestWorkflowTriggers(t *testing.T) {
 			t.Errorf("%s has no jobs", name)
 		}
 		for job, j := range doc.Jobs {
-			if j.If != sameRepoOnly {
-				t.Errorf("%s job %s runs if %q, want %q", name, job, j.If, sameRepoOnly)
+			if j.If != devIntoMainOnly {
+				t.Errorf("%s job %s runs if %q, want %q", name, job, j.If, devIntoMainOnly)
 			}
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "dependabot.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dependabot struct {
+		Updates []struct {
+			Ecosystem    string `yaml:"package-ecosystem"`
+			TargetBranch string `yaml:"target-branch"`
+		} `yaml:"updates"`
+	}
+	if err := yaml.Unmarshal(raw, &dependabot); err != nil {
+		t.Fatalf("dependabot.yml: %v", err)
+	}
+	if len(dependabot.Updates) == 0 {
+		t.Error("dependabot.yml has no updates")
+	}
+	for _, u := range dependabot.Updates {
+		if u.TargetBranch != "dev" {
+			t.Errorf("dependabot.yml %s updates target %q, want dev", u.Ecosystem, u.TargetBranch)
 		}
 	}
 }

@@ -1,11 +1,16 @@
+# Updates land like any other change: through dev, then the pull request
+# from dev into main. Dependabot opens its pull requests into dev, so they
+# start none of the workflows that run on pull requests into main.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly

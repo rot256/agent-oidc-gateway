@@ -3,9 +3,9 @@ name: Oracle conformance (newest tools)
 # Runs the oracle conformance suites of ci.yml's pinned oracle-tools job
 # against the newest tools: the runner image's own where it has them, the
 # newest release otherwise, with no version or checksum pins. It runs on
-# pull requests into main (same-repository heads only), on manual dispatch
-# and, called from release.yml, on the tagged commit; not on pushes. Drift
-# the pins hide fails here.
+# the pull request from dev into main that lands a change, on manual
+# dispatch and, called from release.yml, on the tagged commit; not on
+# pushes. Drift the pins hide fails here.
 on:
   pull_request:
     branches: [main]
@@ -23,9 +23,10 @@ permissions:
 
 jobs:
   oracle-latest:
-    # Only for heads in this repository, like real-github.yml: release
-    # gating runs are not spent on forks.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # On pull requests, only for dev in this repository merging into main,
+    # like real-github.yml: these runs are not spent on forks, other
+    # branches or Dependabot.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev' && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
