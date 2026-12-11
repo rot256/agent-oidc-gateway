@@ -25,37 +25,11 @@ func IsInlinePEM(s string) bool {
 	return strings.Contains(s, "-----BEGIN") || strings.ContainsAny(s, "\r\n")
 }
 
-// ServerConfig returns a TLS configuration enforcing TLS 1.3 only with
-// X25519MLKEM768 as the sole allowed key exchange curve (§3, §10b).
-func ServerConfig(cert tls.Certificate) (*tls.Config, error) {
-	if len(cert.Certificate) == 0 || cert.PrivateKey == nil {
-		return nil, errors.New("tlsutil: certificate and private key are required")
-	}
-	if err := requireECDSAKey(cert); err != nil {
-		return nil, err
-	}
-	return &tls.Config{
-		MinVersion:       tls.VersionTLS13,
-		MaxVersion:       tls.VersionTLS13,
-		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
-		Certificates:     []tls.Certificate{cert},
-		ClientAuth:       tls.NoClientCert,
-	}, nil
-}
-
 func requireECDSAKey(cert tls.Certificate) error {
 	if _, ok := cert.PrivateKey.(*ecdsa.PrivateKey); !ok {
 		return fmt.Errorf("tlsutil: certificate private key must be ECDSA (got %T)", cert.PrivateKey)
 	}
 	return nil
-}
-
-func listenLimitedTLS(addr string, cfg *tls.Config, maxConns int) (net.Listener, error) {
-	rawLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	return wrapLimitedTLS(rawLn, cfg, maxConns), nil
 }
 
 func wrapLimitedTLS(rawLn net.Listener, cfg *tls.Config, maxConns int) net.Listener {
@@ -65,22 +39,6 @@ func wrapLimitedTLS(rawLn net.Listener, cfg *tls.Config, maxConns int) net.Liste
 	// Wrap the raw TCP listener before tls.NewListener so Accept returns
 	// *tls.Conn directly and net/http preserves r.TLS and mTLS verification.
 	return tls.NewListener(netutil.LimitListener(rawLn, maxConns), cfg)
-}
-
-// Listen opens a TCP listener wrapped with TLS 1.3 and X25519MLKEM768 only,
-// capped at DefaultMaxConnections simultaneous connections.
-func Listen(addr string, cert tls.Certificate) (net.Listener, error) {
-	return ListenLimit(addr, cert, DefaultMaxConnections)
-}
-
-// ListenLimit opens a TLS 1.3 + X25519MLKEM768 listener capped at maxConns
-// simultaneous connections (defaulting to DefaultMaxConnections when <= 0).
-func ListenLimit(addr string, cert tls.Certificate, maxConns int) (net.Listener, error) {
-	cfg, err := ServerConfig(cert)
-	if err != nil {
-		return nil, err
-	}
-	return listenLimitedTLS(addr, cfg, maxConns)
 }
 
 // LoadKeyPairFromFiles loads a TLS certificate and ECDSA private key from PEM files.

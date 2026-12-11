@@ -3,7 +3,6 @@ package tlsutil
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"io"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 )
 
 type syncLogBuffer struct {
@@ -40,13 +40,9 @@ func (b *syncLogBuffer) String() string {
 // populated.
 func TestWrapHandshakeListenerKeepsTLSNoiseOutOfHTTPServerAndRing(t *testing.T) {
 	certPEM, keyPEM := testLeafCertPEM(t, "handshake.internal")
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	innerLn, err := WrapWithReloaderLimit(tcptest.Listen(t), testReloader(t, certPEM, keyPEM), 32)
 	if err != nil {
-		t.Fatalf("X509KeyPair: %v", err)
-	}
-	innerLn, err := ListenLimit("127.0.0.1:0", cert, 32)
-	if err != nil {
-		t.Fatalf("ListenLimit: %v", err)
+		t.Fatalf("WrapWithReloaderLimit: %v", err)
 	}
 
 	var logBuf syncLogBuffer

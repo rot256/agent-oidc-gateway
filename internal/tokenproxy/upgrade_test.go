@@ -21,6 +21,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -82,6 +85,29 @@ func testSSHKeyPEM(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(pem.EncodeToMemory(blk))
+}
+
+// certReloader writes cert to a temporary directory and loads it the way the
+// gateway loads its served certificates.
+func certReloader(t *testing.T, cert tls.Certificate) *tlsutil.CertReloader {
+	t.Helper()
+	keyDER, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloader, err := tlsutil.NewCertReloader(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("NewCertReloader: %v", err)
+	}
+	return reloader
 }
 
 func issueGatewayTLS(t *testing.T, dnsName string) (leaf tls.Certificate, caPool *x509.CertPool) {
@@ -403,9 +429,9 @@ secrets:
 	defer proxy.CloseIdleConnections()
 
 	agentCert, agentCA := issueGatewayTLS(t, "gateway.internal")
-	agentLn, err := tlsutil.Listen("127.0.0.1:0", agentCert)
+	agentLn, err := tlsutil.WrapWithReloaderLimit(tcptest.Listen(t), certReloader(t, agentCert), 0)
 	if err != nil {
-		t.Fatalf("tlsutil.Listen: %v", err)
+		t.Fatalf("tlsutil.WrapWithReloaderLimit: %v", err)
 	}
 	muxGW := http.NewServeMux()
 	muxGW.Handle("/fwd/", proxy)

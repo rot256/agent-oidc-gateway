@@ -162,7 +162,26 @@ func TestFileTLSRejectsNonECDSAKey(t *testing.T) {
 	}
 }
 
-func TestListenLimitCapsConnectionsAndPreservesTLS(t *testing.T) {
+// testReloader writes a certificate pair to a temporary directory and loads
+// it the way the gateway loads its status page certificate.
+func testReloader(t *testing.T, certPEM, keyPEM []byte) *CertReloader {
+	t.Helper()
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloader, err := NewCertReloader(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("NewCertReloader: %v", err)
+	}
+	return reloader
+}
+
+func TestWrapLimitsCapConnectionsAndPreserveTLS(t *testing.T) {
 	certPEM, keyPEM := testLeafCertPEM(t, "gw.internal")
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
@@ -178,8 +197,10 @@ func TestListenLimitCapsConnectionsAndPreservesTLS(t *testing.T) {
 		listen func() (net.Listener, error)
 	}{
 		{
-			name:   "ListenLimit",
-			listen: func() (net.Listener, error) { return ListenLimit("127.0.0.1:0", cert, 2) },
+			name: "WrapWithReloaderLimit",
+			listen: func() (net.Listener, error) {
+				return WrapWithReloaderLimit(tcptest.Listen(t), testReloader(t, certPEM, keyPEM), 2)
+			},
 		},
 		{
 			name: "WrapAgent",
