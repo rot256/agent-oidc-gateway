@@ -226,22 +226,30 @@ func recordInheritedIgnoredSignals() {
 // from the kernel, once, as it would after exec.
 //
 // gw receives such a signal too and cannot tell it from one sent to its pid
-// alone, which only gw would get. It forwards to the child's pid the
-// signals that a second delivery cannot change for the AWS CLI, which does
-// not catch them: SIGHUP, SIGQUIT, SIGTERM, SIGUSR1 and SIGUSR2 (the first
-// delivery has already ended the child), SIGWINCH and SIGCONT (they do
-// nothing more the second time), and SIGTSTP (a stopped child stays
-// stopped). A program that caught one of these would run its handler twice
-// for a group-wide signal. gw absorbs SIGINT, which the AWS CLI catches to
-// stop a command, or ignores while a session plugin it started takes it: a
-// second SIGINT would interrupt its cleanup, so a SIGINT sent to gw's pid
-// alone does not reach it. On SIGTSTP gw stops itself, as the exec'd
-// process would be stopped, only once the child has stopped; a child that
-// ignores SIGTSTP keeps gw running. SIGSTOP and SIGKILL cannot be caught:
-// SIGSTOP sent to gw's pid alone stops only gw, and SIGKILL kills the child
-// through Pdeathsig, as it would have killed the exec'd process. A signal
-// ignored when gw started stays ignored: gw neither handles nor forwards it,
-// and the child inherits SIG_IGN.
+// alone, which only gw would get. It forwards to the child's pid SIGHUP,
+// SIGQUIT, SIGTERM, SIGUSR1 and SIGUSR2 (which end a process that does not
+// catch them), SIGWINCH and SIGCONT, and SIGTSTP. For a group-wide signal
+// the child therefore gets two deliveries: the kernel's and gw's copy, some
+// 50 to 180 microseconds later. Most of the AWS CLI does not catch these
+// signals, and the first delivery decides: it has ended or stopped the
+// child, or, for SIGWINCH and SIGCONT, a second does nothing more. Two
+// commands do catch some. aws logs start-live-tail sets a flag on SIGTERM,
+// which a second delivery sets again. aws amplifygen3 local run turns
+// SIGTERM and SIGHUP into an interrupt that stops its dev server; a second
+// interrupt during that stop moves it on to killing the server, and when
+// gw's copy lands at the wrong moment the stop waits out a timeout.
+// Measured, about 1.5% of group SIGTERM or SIGHUP stops of such a dev server
+// took 12 seconds instead of 0.3. Any other program that catches one of
+// these signals runs its handler twice for a group-wide signal. gw absorbs
+// SIGINT, which the AWS CLI catches to stop a command, or ignores while a
+// session plugin it started takes it: a second SIGINT would interrupt its
+// cleanup, so a SIGINT sent to gw's pid alone does not reach it. On SIGTSTP
+// gw stops itself, as the exec'd process would be stopped, only once the
+// child has stopped; a child that ignores SIGTSTP keeps gw running. SIGSTOP
+// and SIGKILL cannot be caught: SIGSTOP sent to gw's pid alone stops only
+// gw, and SIGKILL kills the child through Pdeathsig, as it would have killed
+// the exec'd process. A signal ignored when gw started stays ignored: gw
+// neither handles nor forwards it, and the child inherits SIG_IGN.
 func superviseChild(paths []string, status int, argv, environ []string) (code int, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,

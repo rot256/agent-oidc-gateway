@@ -22,6 +22,16 @@ command. None of this prints anything. Only an
 address the template does not allow, or a lookup that cannot be done, is
 reported.
 
+To recheck the address, gw runs aws as its child instead of in its place, and
+a few signals reach aws differently. Ctrl-C and Ctrl-\ on a terminal, and any
+signal sent to gw's process group, reach aws directly, as they would anyway.
+A SIGINT sent to gw's process ID alone does not reach aws. A SIGTERM or
+SIGHUP sent to gw's process group reaches aws twice, directly and forwarded
+by gw. Most aws commands end on the first; `aws amplifygen3 local run` takes
+the second as an interrupt of its dev server's shutdown, and about 1 in 70
+such stops takes 12 seconds instead of a fraction of one. To
+stop it, send SIGINT to the process group or SIGTERM to gw's process ID.
+
 AWS fetches gateway credentials lazily when a command needs them. By default,
 one credential covers your live AWS grants when they share the same template and
 source IP binding (using the latest deadline when overlapping grants cover the
