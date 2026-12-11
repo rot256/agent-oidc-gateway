@@ -63,6 +63,13 @@ func isGitHubNotFound(err error) bool {
 	return isGitHubStatus(err, http.StatusNotFound)
 }
 
+// isGitHubForbidden reports whether GitHub refused a REST request with 403
+// for a reason other than a rate limit.
+func isGitHubForbidden(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden && !apiErr.RateLimited
+}
+
 func isGitHubStatus(err error, status int) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == status

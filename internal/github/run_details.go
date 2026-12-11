@@ -64,7 +64,7 @@ jobs:
 			if page == 1 && isGitHubNotFound(err) {
 				break
 			}
-			if page == 1 && isGitHubStatus(err, http.StatusForbidden) {
+			if page == 1 && isGitHubForbidden(err) {
 				out.Annotations, out.AnnotationsForbidden = []api.CIAnnotation{}, true
 				break jobs
 			}

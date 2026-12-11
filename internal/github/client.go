@@ -67,6 +67,11 @@ var (
 type APIError struct {
 	StatusCode int
 	Message    string
+	// RateLimited: GitHub refused the request for a rate limit, which it
+	// may answer with 403 as well as 429. It is read from the response
+	// headers GitHub documents for rate limits (Retry-After, or
+	// X-RateLimit-Remaining of 0), never from the message.
+	RateLimited bool
 }
 
 func (e *APIError) Error() string {
@@ -524,7 +529,9 @@ func (s *Service) doAPI(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
-		return resp.StatusCode, parseGitHubAPIError(resp.StatusCode, rawBody)
+		apiErr := parseGitHubAPIError(resp.StatusCode, rawBody)
+		apiErr.RateLimited = isRateLimitResponse(resp.StatusCode, resp.Header)
+		return resp.StatusCode, apiErr
 	}
 
 	s.logInfo(auth.Client, "github_tool_call",
@@ -554,7 +561,23 @@ func (s *Service) doAPI(
 	return resp.StatusCode, nil
 }
 
-func parseGitHubAPIError(statusCode int, body []byte) error {
+// isRateLimitResponse reports whether a GitHub error response refused the
+// request for a rate limit. GitHub answers both primary and secondary rate
+// limits with 403 or 429; a primary limit sets X-RateLimit-Remaining to 0
+// and a secondary limit may send Retry-After
+// (https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api).
+func isRateLimitResponse(status int, header http.Header) bool {
+	switch status {
+	case http.StatusTooManyRequests:
+		return true
+	case http.StatusForbidden:
+		return strings.TrimSpace(header.Get("Retry-After")) != "" ||
+			strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0"
+	}
+	return false
+}
+
+func parseGitHubAPIError(statusCode int, body []byte) *APIError {
 	var parsed struct {
 		Message string `json:"message"`
 	}

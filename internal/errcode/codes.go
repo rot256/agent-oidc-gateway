@@ -95,6 +95,7 @@ var (
 	UnresolvedDestination     = define("unresolved_destination")
 	UpgradeRequired           = define("upgrade_required")
 	UpstreamError             = define("upstream_error")
+	UpstreamForbidden         = define("upstream_forbidden")
 	UpstreamGone              = define("upstream_gone")
 	UpstreamRejected          = define("upstream_rejected")
 	UpstreamUnavailable       = define("upstream_unavailable")

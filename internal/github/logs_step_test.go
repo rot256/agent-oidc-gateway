@@ -90,6 +90,10 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	activeZip1 := zipAttempt1
 	activeZip2 := zipAttempt2
 	artifactsCalls := 0
+	// annotationsRefusal makes GitHub refuse annotation reads with 403:
+	// "forbidden" as for a token without Checks read, "rate_limited" as
+	// for a primary rate limit (X-RateLimit-Remaining 0).
+	annotationsRefusal := ""
 
 	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		p := r.URL.Path
@@ -186,6 +190,13 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 			return jsonResponse(r, http.StatusOK, map[string]any{"artifacts": []any{}}), nil
 		case concRepoPath + "/check-runs/201/annotations", concRepoPath + "/check-runs/202/annotations",
 			concRepoPath + "/check-runs/301/annotations", concRepoPath + "/check-runs/302/annotations":
+			if annotationsRefusal != "" {
+				resp := jsonResponse(r, http.StatusForbidden, map[string]any{"message": "refused"})
+				if annotationsRefusal == "rate_limited" {
+					resp.Header.Set("X-RateLimit-Remaining", "0")
+				}
+				return resp, nil
+			}
 			return jsonResponse(r, http.StatusOK, []any{}), nil
 		case concRepoPath + "/actions/runs/100/attempts/1/logs":
 			return &http.Response{
@@ -301,6 +312,21 @@ func TestCIStepLogsAndJobRunView(t *testing.T) {
 	if code != http.StatusOK || artifactsCalls != 0 {
 		t.Fatalf("ExcludeArtifacts ci-run-view HTTP %d (artifactsCalls=%d): %s", code, artifactsCalls, body)
 	}
+
+	// A 403 on annotations means no Checks read access: the view notes it,
+	// like gh. A rate-limited 403 is not that; it fails as rate_limited.
+	annotationsRefusal = "forbidden"
+	code, body = callHTTP(api.CIRunView, api.CIRunViewInput{Repo: repo, RunID: 100, IncludeDetails: true, ExcludeArtifacts: true})
+	rv = api.CIRunViewResult{}
+	if err := json.Unmarshal(body, &rv); code != http.StatusOK || err != nil || rv.Details == nil || !rv.Details.AnnotationsForbidden {
+		t.Fatalf("annotations 403 ci-run-view HTTP %d (%v): %s", code, err, body)
+	}
+	annotationsRefusal = "rate_limited"
+	code, body = callHTTP(api.CIRunView, api.CIRunViewInput{Repo: repo, RunID: 100, IncludeDetails: true, ExcludeArtifacts: true})
+	if code != http.StatusTooManyRequests || !strings.Contains(string(body), "rate_limited") {
+		t.Fatalf("rate-limited annotations ci-run-view HTTP %d: %s", code, body)
+	}
+	annotationsRefusal = ""
 
 	// 4. In-progress job and run return 409 job_in_progress / run_in_progress.
 	jobStatus = "in_progress"

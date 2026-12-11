@@ -14,8 +14,10 @@ import (
 // enum (else "other"), and path elements that are list indices or names
 // the gateway's own fixed query contains (else "other"). GitHub's messages
 // are never kept.
-// It matches ErrUpstream with errors.Is, and errChecksForbidden when GitHub
-// refused only the check results the query selected.
+// It matches ErrUpstream with errors.Is, errChecksForbidden when GitHub
+// refused only the check results the query selected, and
+// errUpstreamForbidden when GitHub refused the query with FORBIDDEN errors
+// only, not all of them at the check results.
 type GraphQLError struct {
 	Errors []GraphQLErrorEntry
 }
@@ -32,6 +34,12 @@ type GraphQLErrorEntry struct {
 // Commit statuses read access, which a fine-grained personal access token
 // cannot have.
 var errChecksForbidden = errors.New("github: credential cannot read checks")
+
+// errUpstreamForbidden: GitHub refused the request as forbidden, with a
+// GraphQL FORBIDDEN error or a REST 403 that is not a rate limit. Retrying
+// does not change the answer: the gateway's credential lacks the
+// permission, or GitHub does not allow the action on the target.
+var errUpstreamForbidden = errors.New("github: request forbidden")
 
 // checksAlias is the response key checkSelection gives the head commit's
 // checks. No other selection uses it.
@@ -79,6 +87,8 @@ func (e *GraphQLError) Is(target error) bool {
 			}
 		}
 		return true
+	case errUpstreamForbidden:
+		return len(e.Errors) > 0 && e.allOfType("FORBIDDEN") && !e.Is(errChecksForbidden)
 	}
 	return false
 }
