@@ -159,6 +159,14 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 			t.Fatalf("issue create:\n%s", res.out)
 		}
 		mustGH(t, "issue", "comment", "7", "-R", githubRepo, "--body", "hello")
+		// As gh, gw gh sends an empty or blank comment body to GitHub,
+		// which refuses it.
+		for _, args := range [][]string{{"issue", "comment", "7", "--body", ""}, {"pr", "comment", "42", "--body", " \n "}} {
+			written := gh.writes.Load()
+			if res := runGW(t, nil, append(append([]string{"gh"}, args...), "-R", githubRepo)...); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") || gh.writes.Load() != written+1 {
+				t.Fatalf("blank comment %v: %+v, want exit 1 and GitHub's 422 after one write", args, res)
+			}
+		}
 		mustGH(t, "issue", "close", "7", "-R", githubRepo, "--reason", "not planned")
 		mustGH(t, "issue", "reopen", "7", "-R", githubRepo)
 		mustGH(t, "run", "rerun", "100", "-R", githubRepo)

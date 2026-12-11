@@ -2201,13 +2201,11 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 		return rCode
 	}
 
+	// Like gh, any body, even an empty or blank one, goes to GitHub, which
+	// judges it.
 	body, _, bCode := readGHBodyInput(ctx, pf, opts)
 	if bCode != exitOK {
 		return bCode
-	}
-	if strings.TrimSpace(body) == "" {
-		fmt.Fprintln(opts.stderr, "comment body cannot be blank")
-		return exitGHError
 	}
 
 	var res githubapi.CommentResult

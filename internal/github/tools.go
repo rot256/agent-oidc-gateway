@@ -307,6 +307,8 @@ func (s *Service) authorizeToolPair(ctx context.Context, identity credservice.Id
 }
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:issues:write).
+// The body goes to GitHub as given, as gh sends it: GitHub, not the gateway,
+// refuses an empty or blank one.
 func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.CommentResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
@@ -320,9 +322,6 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	}
 	if in.Number <= 0 {
 		return nil, fmt.Errorf("%w: issue number must be a positive integer", ErrInvalidInput)
-	}
-	if strings.TrimSpace(in.Body) == "" {
-		return nil, fmt.Errorf("%w: comment body is required", ErrInvalidInput)
 	}
 
 	pair := grants.Pair{
@@ -731,6 +730,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*api.PRMutationRe
 }
 
 // PRComment posts a comment on a pull request (requires github:pull-requests:write).
+// The body goes to GitHub as given, as with IssueComment.
 func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.CommentResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
@@ -744,9 +744,6 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*api.Commen
 	}
 	if in.Number <= 0 {
 		return nil, fmt.Errorf("%w: pull request number must be a positive integer", ErrInvalidInput)
-	}
-	if strings.TrimSpace(in.Body) == "" {
-		return nil, fmt.Errorf("%w: comment body is required", ErrInvalidInput)
 	}
 
 	auth, _, err := s.authorizePRWrite(ctx, in.Identity, "pr_comment", owner, repo, in.Number)

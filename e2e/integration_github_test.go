@@ -208,6 +208,16 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(issue())
 	case "POST " + githubIDPath + "/issues/7/comments", "POST " + githubIDPath + "/issues/42/comments":
 		gh.writes.Add(1)
+		var input struct {
+			Body string `json:"body"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		// GitHub validates a comment body's presence, counting whitespace
+		// as blank (not yet observed against real GitHub).
+		if strings.TrimSpace(input.Body) == "" {
+			writeGitHubBlankBody(w, "IssueComment")
+			return
+		}
 		write(map[string]any{"id": 9, "body": "hello", "html_url": "https://github.com/" + githubRepo + "/issues/7#issuecomment-9"})
 	case "POST " + githubIDPath + "/pulls/42/reviews", "POST " + githubIDPath + "/pulls/43/reviews":
 		gh.writes.Add(1)
@@ -867,4 +877,15 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	if result.err != nil || result.response.StatusCode != http.StatusForbidden || gh.writes.Load() != before {
 		t.Fatalf("withdrawn grant let PR mutation proceed: %+v", result)
 	}
+}
+
+// writeGitHubBlankBody answers a write whose required body is blank as
+// GitHub's REST API is assumed to: 422 Validation Failed naming the body.
+func writeGitHubBlankBody(w http.ResponseWriter, resource string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"message": "Validation Failed",
+		"errors":  []any{map[string]any{"resource": resource, "code": "missing_field", "field": "body"}},
+	})
 }

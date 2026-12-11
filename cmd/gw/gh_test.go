@@ -53,6 +53,33 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
+// githubBlankBody reports whether GitHub refuses body as blank where it
+// requires one (a comment, or a comment or request-changes review): empty or
+// only whitespace. This models GitHub's presence validation, which counts
+// whitespace as blank; it is not yet observed against real GitHub (the
+// real-GitHub e2e test's pr-writes step pins it for reviews).
+func githubBlankBody(body string) bool {
+	return strings.TrimSpace(body) == ""
+}
+
+// githubBlankCommentREST is the 422 body the fakes answer a blank REST
+// comment with.
+var githubBlankCommentREST = map[string]any{
+	"message": "Validation Failed",
+	"errors":  []any{map[string]any{"resource": "IssueComment", "code": "missing_field", "field": "body"}},
+}
+
+// githubBlankBodyGraphQL is the GraphQL response the fakes answer a blank
+// body in mutation with.
+func githubBlankBodyGraphQL(mutation string) map[string]any {
+	return map[string]any{
+		"data": map[string]any{mutation: nil},
+		"errors": []any{map[string]any{
+			"type": "UNPROCESSABLE", "message": "Body cannot be blank", "path": []any{mutation},
+		}},
+	}
+}
+
 func requireGHOracle(t *testing.T) string {
 	t.Helper()
 	oracle := os.Getenv("GW_GH_ORACLE")
@@ -1054,6 +1081,10 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		st.mu.Lock()
 		st.lastCommentBody = in.Body
 		st.mu.Unlock()
+		if githubBlankBody(in.Body) {
+			write(http.StatusUnprocessableEntity, githubBlankCommentREST)
+			return
+		}
 		numStr := filepath.Base(filepath.Dir(subPath))
 		urlStr := fmt.Sprintf("https://github.com/%s/issues/%s#issuecomment-99", testGHRepo, numStr)
 		if numStr == "42" {
@@ -1487,6 +1518,20 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			},
 		}}})
 		return
+	}
+
+	// GitHub refuses a blank comment body (addComment, as gh sends it).
+	if strings.Contains(q, "addComment") {
+		inMap, _ := req.Variables["input"].(map[string]any)
+		if body, _ := inMap["body"].(string); githubBlankBody(body) {
+			st.writes.Add(1)
+			st.mu.Lock()
+			st.lastCommentBody = body
+			st.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(githubBlankBodyGraphQL("addComment"))
+			return
+		}
 	}
 
 	// Record GraphQL mutations issued directly by the `gh 2.107.0` oracle (and `GatewayDraft`).
@@ -4350,6 +4395,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_create_comma_and_repeated_labels", issueMode: "populated", args: []string{"issue", "create", "-t", "Bug", "-b", "", "-l", "bug,docs", "-l", "Zeta"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_new_alias_empty_file", issueMode: "populated", args: []string{"issue", "new", "--title=EmptyFile", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_comment_inline", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", "Reproduced on Linux"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		// gh sends an empty or blank comment body and GitHub refuses it;
+		// gw gh sends it too (one refused write each). The messages differ:
+		// gh prints GitHub's GraphQL error, gw gh the gateway's 422.
+		{name: "issue_comment_empty_body_refused_by_github", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", ""}, wantCode: 1, wantWrites: 1},
+		{name: "pr_comment_whitespace_body_refused_by_github", prMode: "populated", args: []string{"pr", "comment", "42", "-b", "  "}, wantCode: 1, wantWrites: 1},
 		{name: "issue_close_not_planned", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "not planned"}, wantCode: 0, wantWrites: 1, wantCloseReason: "not_planned", compareErrs: true},
 		{name: "issue_close_not_planned_mixed_case_maps_completed", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "Not Planned"}, wantCode: 0, wantWrites: 1, wantCloseReason: "completed", compareErrs: true},
 		{name: "issue_close_not_planned_uppercase_maps_completed", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "NOT PLANNED"}, wantCode: 0, wantWrites: 1, wantCloseReason: "completed", compareErrs: true},
@@ -5555,6 +5605,53 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 			t.Fatalf("outdated %v: code=%d out=%q err=%q (want %q) calls=%d writes=%d",
 				tc.argv, code, out, errOut, tc.want, st.calls.Load(), st.writes.Load())
 		}
+	}
+}
+
+// TestGHCommentBlankBody pins that gw gh pr comment and issue comment send
+// an empty or whitespace-only body to GitHub, as gh 2.107.0 does (its
+// commentable.go has no blank check), and report GitHub's refusal as the
+// gateway's 422 upstream_rejected.
+func TestGHCommentBlankBody(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
+	st := h.upstream.state
+	wsDir := t.TempDir()
+	h.enrollWorkspace(t, wsDir, "agent")
+	h.grantPairs(t, wsDir, "github:pull-requests:write=Acme/widgets", "github:issues:write=Acme/widgets")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		body string
+	}{
+		{"pr_empty", []string{"pr", "comment", "42"}, ""},
+		{"pr_whitespace", []string{"pr", "comment", "42"}, "  "},
+		{"issue_empty", []string{"issue", "comment", "7"}, ""},
+		{"issue_newlines", []string{"issue", "comment", "7"}, "\n\t\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st.resetCounters()
+			st.mu.Lock()
+			st.lastCommentBody = "unset"
+			st.mu.Unlock()
+			var out, errOut bytes.Buffer
+			args := append(append([]string{"gh"}, tc.args...), "-R", "Acme/widgets", "--body", tc.body)
+			code := runWithOptions(t.Context(), args, cliOptions{
+				cwd:    wsDir,
+				getenv: h.getenvMap(nil),
+				stdout: &out,
+				stderr: &errOut,
+				nowFn:  h.Now,
+			})
+			st.mu.Lock()
+			sent := st.lastCommentBody
+			st.mu.Unlock()
+			if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "(422 upstream_rejected)") || st.writes.Load() != 1 || sent != tc.body {
+				t.Fatalf("%v --body %q: code=%d out=%q err=%q writes=%d sent=%q, want 1, GitHub's 422 and the body sent",
+					tc.args, tc.body, code, out.String(), errOut.String(), st.writes.Load(), sent)
+			}
+		})
 	}
 }
 
