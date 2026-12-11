@@ -59,6 +59,9 @@ var (
 	// short-lived signed URL) did not return the archive. A new request
 	// gets a new URL, so retrying can help.
 	errLogStorage = errors.New("github: log storage did not return the log archive")
+	// errLogsExpired: GitHub answered 410 Gone for a log download, as it
+	// does for logs past their retention period.
+	errLogsExpired = errors.New("github: logs are past their retention period")
 	// ErrNotConfigured indicates GitHub credentials are not available.
 	ErrNotConfigured = errors.New("github: not configured")
 
@@ -762,6 +765,9 @@ func (s *Service) fetchLogBytes(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
+		if resp.StatusCode == http.StatusGone {
+			return nil, errLogsExpired
+		}
 		return nil, newGitHubAPIError(resp, body)
 	}
 

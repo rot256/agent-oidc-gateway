@@ -233,6 +233,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let the gateway's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
+	case errors.Is(err, errLogsExpired):
+		return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has these logs: they are past their retention period.")
 	case errors.Is(err, errLogStorage):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub's log storage did not return the log archive. Try again.")
 	case errors.Is(err, errResultLimit):
@@ -254,7 +256,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusForbidden, errcode.PermissionDenied, denied.Message)
 	case errors.As(err, &upstream):
 		switch upstream.StatusCode {
-		case http.StatusNotFound:
+		case http.StatusNotFound, http.StatusGone:
+			// GitHub answers 410 for an item it deleted, such as an issue.
 			return problem(http.StatusNotFound, errcode.NotFound, "The GitHub target was not found.")
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
 			return problem(upstream.StatusCode, errcode.UpstreamRejected, "GitHub rejected the request. Check the target and supplied fields.")
@@ -263,9 +266,6 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 				return problem(http.StatusTooManyRequests, errcode.RateLimited, "GitHub is rate limiting requests. Try again later.")
 			}
 			return upstreamForbiddenProblem()
-		case http.StatusGone:
-			// GitHub answers 410 for logs past their retention period.
-			return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has this content, such as logs past their retention period.")
 		}
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.Is(err, ErrUpstream), errors.Is(err, ErrRedirectBlocked):

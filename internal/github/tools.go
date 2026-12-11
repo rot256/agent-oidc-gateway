@@ -337,7 +337,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, err
+		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, err)
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream
@@ -365,9 +365,29 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 		&created,
 	)
 	if err != nil {
-		return nil, err
+		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, err)
 	}
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
+}
+
+// issueCallError classifies a failed issue REST call. GitHub answers 410
+// Gone both for an issue it deleted and for any issue call in a
+// repository with issues disabled; the repository's has_issues tells
+// them apart. Any other error is returned as is.
+func (s *Service) issueCallError(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo string, err error) error {
+	if !isGitHubStatus(err, http.StatusGone) {
+		return err
+	}
+	var repository struct {
+		HasIssues *bool `json:"has_issues"`
+	}
+	if _, lookupErr := s.doJSON(ctx, auth, tool, owner, repo, http.MethodGet, repositoryPath(auth.RepoID), nil, nil, &repository); lookupErr != nil {
+		return lookupErr
+	}
+	if repository.HasIssues != nil && !*repository.HasIssues {
+		return errIssuesDisabled
+	}
+	return err
 }
 
 // IssueCreate opens a new issue (requires github:issues:write).
@@ -409,7 +429,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*api.Is
 	_, err = s.doJSON(ctx, auth, "issue_create", owner, repo, http.MethodPost,
 		append(repositoryPath(auth.RepoID), "issues"), nil, payload, &created)
 	if err != nil {
-		return nil, err
+		return nil, s.issueCallError(ctx, auth, "issue_create", owner, repo, err)
 	}
 	return &api.IssueMutationResult{
 		Number:      created.Number,
@@ -456,7 +476,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, err
+		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, err)
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream
@@ -495,7 +515,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodPatch,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, payload, &updated)
 	if err != nil {
-		return nil, err
+		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, err)
 	}
 	return &api.IssueMutationResult{
 		Number:      updated.Number,

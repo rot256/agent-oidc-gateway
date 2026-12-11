@@ -230,7 +230,7 @@ command rather than guess one. Examples:
 | `issues_disabled` | Issues are off for this repository. |
 | `workflow_ambiguous` | Several workflows match `--workflow`. Use the ID or file name. |
 | `run_in_progress`, `job_in_progress` | Logs come when the run or job finishes. Use `gw gh run watch`. |
-| `upstream_gone` | GitHub no longer has it, e.g. CI logs past their retention period. Retrying will not help. |
+| `upstream_gone` | GitHub no longer has the CI logs, e.g. they are past their retention period. Retrying will not help. |
 | `too_many_job_logs` | More than 25 jobs' logs are missing from the run's log archive. Select one job with `--job`. |
 | `result_too_large` | Result exceeds the gateway limit. Narrow it (`--limit`, `--json` fields). |
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |

@@ -59,6 +59,11 @@ func TestCILogDownloadRefusalsAreTyped(t *testing.T) {
 			wantStatus: http.StatusTooManyRequests, wantCode: "rate_limited",
 		},
 		{
+			name:       "API 410 logs past retention",
+			archive:    func(r *http.Request) *http.Response { return jsonResponse(r, http.StatusGone, refusal) },
+			wantStatus: http.StatusGone, wantCode: "upstream_gone",
+		},
+		{
 			name:       "API 403",
 			archive:    func(r *http.Request) *http.Response { return jsonResponse(r, http.StatusForbidden, refusal) },
 			wantStatus: http.StatusForbidden, wantCode: "upstream_forbidden",
