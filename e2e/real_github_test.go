@@ -561,6 +561,11 @@ jobs:
       - run: echo "gw-canary-probe-$((6*7))"
 `
 
+// logLeaksSecret reports whether the gateway log contains any of secrets.
+func logLeaksSecret(log string, secrets []string) bool {
+	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
+}
+
 // probeNeedsRefresh reports whether the probe tip committed at committed is
 // old enough that the test pushes a fresh commit to start a new run.
 func probeNeedsRefresh(committed, now time.Time) bool {
@@ -1414,6 +1419,27 @@ func TestRealGitHubE2E(t *testing.T) {
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
 
 	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
+	gatewaySecrets := []string{
+		envCfg.githubToken,
+		envCfg.githubSSHKeyPEM,
+		envCfg.signingKeyPEM,
+		enrolled.Token,
+		"BEGIN OPENSSH PRIVATE KEY",
+		"BEGIN PRIVATE KEY",
+	}
+	// On failure, show the gateway log (safe by construction) so CI runs
+	// are diagnosable, after the same leak check as the final step.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		proc.stop()
+		if logOutput := proc.logs.String(); logLeaksSecret(logOutput, gatewaySecrets) {
+			t.Error("gateway log withheld: it contains a secret")
+		} else {
+			t.Logf("gateway log:\n%s", logOutput)
+		}
+	})
 	f.wait(t)
 	waitForSSHListener(t, sshAddr)
 
@@ -1937,18 +1963,8 @@ func TestRealGitHubE2E(t *testing.T) {
 
 	// Step 16: Shut down gateway and assert no secrets leaked into logs.
 	proc.stop()
-	logOutput := proc.logs.String()
-	for _, secretVal := range []string{
-		envCfg.githubToken,
-		envCfg.githubSSHKeyPEM,
-		envCfg.signingKeyPEM,
-		enrolled.Token,
-		"BEGIN OPENSSH PRIVATE KEY",
-		"BEGIN PRIVATE KEY",
-	} {
-		if strings.Contains(logOutput, secretVal) {
-			t.Fatalf("step log-check: gateway log leaked a secret")
-		}
+	if logLeaksSecret(proc.logs.String(), gatewaySecrets) {
+		t.Fatalf("step log-check: gateway log leaked a secret")
 	}
 }
 
@@ -2187,5 +2203,15 @@ func TestTokenReadsChecks(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), token) {
 			t.Errorf("HTTP %d: error echoes the token", tc.status)
 		}
+	}
+}
+
+func TestLogLeaksSecret(t *testing.T) {
+	secrets := []string{"", "ghp_secret_unit_test_token_do_not_echo", "BEGIN PRIVATE KEY"}
+	if logLeaksSecret("level=INFO msg=github_tool_call status=200\n", secrets) {
+		t.Fatal("clean log reported as leaking (an empty secret must not match)")
+	}
+	if !logLeaksSecret("token ghp_secret_unit_test_token_do_not_echo\n", secrets) {
+		t.Fatal("leaking log not detected")
 	}
 }
