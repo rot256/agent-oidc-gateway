@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -420,5 +422,39 @@ func TestAgentOperationHoldsStandingRecords(t *testing.T) {
 	case <-auth.Done:
 		t.Fatal("the operation's standing record was replaced while in flight")
 	default:
+	}
+}
+
+// TestAddTimedReadUnderWriteOnlyStandingRule adds, with a lifetime, a read
+// that only an approval-free write rule covers (write implies read at use
+// time). The lifetime asks for a grant, which no rule with an approver can
+// give, so the single pair is refused as such, not as a batch no one can
+// approve.
+func TestAddTimedReadUnderWriteOnlyStandingRule(t *testing.T) {
+	cfg := standingConfig(t)
+	// No rule with an approver covers GitHub.
+	delete(cfg.CredentialGroups, "all-github")
+	delete(cfg.Access, "all-github")
+	mgr, _ := newStandingManager(t, cfg)
+	peer, _ := enrollTestPeer(t, mgr)
+	rec := control(mgr, t.Context(), peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:contents:read","target":"example/push-only","lifetime":"1h"}]}`)
+	var body struct {
+		Error struct {
+			Code  string      `json:"code"`
+			Pairs []PairIssue `json:"pairs"`
+		} `json:"error"`
+	}
+	if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Error.Pairs) != 1 {
+		t.Fatalf("timed read = %d %s", rec.Code, rec.Body)
+	}
+	issue := body.Error.Pairs[0]
+	if body.Error.Code != "permission_denied" || issue.Code != errcode.PermissionDenied || strings.Contains(issue.Message+issue.Suggestion, "batch") || strings.Contains(issue.Suggestion, "separately") {
+		t.Fatalf("timed read refused as %+v", body.Error)
+	}
+	for _, want := range []string{"--lifetime", "standing"} {
+		if !strings.Contains(issue.Message+" "+issue.Suggestion, want) {
+			t.Errorf("refusal %+v does not mention %q", issue, want)
+		}
 	}
 }

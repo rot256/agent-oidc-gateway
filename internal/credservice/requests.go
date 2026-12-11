@@ -368,6 +368,15 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		// A lifetime, refresh or redemption limit asks for a grant with
 		// those terms.
 		item.standing = standing && lifetime == "" && refresh == nil && item.maxRedemptions == 0
+		if standing && !item.standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+			// An approval-free rule covers the pair only at use time (a
+			// write rule covering the read); the terms ask for a grant,
+			// and no rule with an approver can give one.
+			bad.add(i, pair.Permission, errcode.PermissionDenied,
+				"Standing access covers this pair, but no rule with an approver covers it with --lifetime, --refresh or --max-redemptions.",
+				"Use it without gw add (it is standing), or ask the human for it.")
+			continue
+		}
 		if githubpolicy.IsPermission(pair.Permission) {
 			item.slug = input.Target
 			if j := strings.IndexAny(item.slug, "@# "); j >= 0 {
