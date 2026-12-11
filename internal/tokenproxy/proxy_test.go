@@ -996,7 +996,7 @@ func TestCloudflareRouteAnswersWithoutGrant(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Success == nil || *body.Success || len(body.Errors) != 1 || body.Errors[0].Code != 10000 {
 				t.Fatalf("body %q: %v", rec.Body, err)
 			}
-			for _, want := range []string{`"gw caps"`, `"gw add cloudflare:<scope>=<zone>"`, "GW_CLOUDFLARE_GRANT=<scope>@<zone>"} {
+			for _, want := range []string{`"gw caps"`, `"gw add cloudflare:<scope>=<zone>"`, `"gw add" prints "standing"`, "GW_CLOUDFLARE_GRANT=<scope>@<zone>"} {
 				if !strings.Contains(body.Errors[0].Message, want) {
 					t.Errorf("message %q lacks %q", body.Errors[0].Message, want)
 				}

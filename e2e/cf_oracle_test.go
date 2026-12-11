@@ -428,6 +428,8 @@ func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
 	f.approve(t, id)
 }
 
-// cfNoGrantMessage starts the gateway's answer to cf without a grant, as cf
+// cfNoGrantMessage is the gateway's answer to cf without a grant, as cf
 // prints it.
-const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "gw caps" to see the Cloudflare scopes, then "gw add cloudflare:<scope>=<zone>"`
+const cfNoGrantMessage = `[10000] No Cloudflare grant for this request. Run "gw caps" to see the Cloudflare scopes, ` +
+	`then "gw add cloudflare:<scope>=<zone>" or "gw add cloudflare:<scope>=account". ` +
+	`With several Cloudflare grants, or when "gw add" prints "standing" for the zone, set GW_CLOUDFLARE_GRANT=<scope>@<zone>.`

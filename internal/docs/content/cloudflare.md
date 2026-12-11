@@ -47,8 +47,8 @@ status 403) that `cf` prints:
 ```text
 [10000] No Cloudflare grant for this request. Run "gw caps" to see the
 Cloudflare scopes, then "gw add cloudflare:<scope>=<zone>" or
-"gw add cloudflare:<scope>=account". With several Cloudflare grants, choose
-one with GW_CLOUDFLARE_GRANT=<scope>@<zone>.
+"gw add cloudflare:<scope>=account". With several Cloudflare grants, or when
+"gw add" prints "standing" for the zone, set GW_CLOUDFLARE_GRANT=<scope>@<zone>.
 ```
 
 Without a gateway route for `cf` (not enrolled, `GW_CA_FILE` unset, or a
