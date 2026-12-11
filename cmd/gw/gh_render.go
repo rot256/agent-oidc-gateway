@@ -19,7 +19,9 @@ import (
 
 const zeroTimeISO = "0001-01-01T00:00:00Z"
 
-// Explicit allowlists of complete native `gh 2.107.0` `--json` fields (§5.1).
+// Explicit allowlists of the native `gh 2.107.0` `--json` fields the gateway
+// routes serve (§5.1). They are subsets of gh's fields; a request naming any
+// other valid field delegates to native gh.
 var (
 	issueViewJSONFields = []string{
 		"assignees",
