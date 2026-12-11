@@ -262,6 +262,35 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStderr: "gateway: invalid git command",
 		},
 		{
+			name: "lfs_authenticate",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-lfs-authenticate " + repoSlug + ".git download",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not",
+			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
+				if !strings.Contains(logText, `"reason":"lfs_unsupported"`) {
+					t.Errorf("audit log missing reason lfs_unsupported:\n%s", logText)
+				}
+			},
+		},
+		{
+			name: "lfs_transfer",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				h, buf := newHandler(t, newLiveAuth())
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-lfs-transfer " + repoSlug + ".git upload",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not",
+		},
+		{
 			name: "invalid_git_protocol",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				h, buf := newHandler(t, newLiveAuth())

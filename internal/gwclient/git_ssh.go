@@ -270,6 +270,12 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, optErr
 		}
 	} else {
+		// git-lfs runs its own SSH commands against the remote, with
+		// options of its own (connection multiplexing); name the real
+		// reason rather than the first option the gateway refuses.
+		if errors.Is(parseCmdErr, gitgw.ErrLFSUnsupported) {
+			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, parseCmdErr
+		}
 		if dest.badPort || dest.hasURIParams || postErr {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
 				errors.New("invalid SSH arguments for gateway Git transport")

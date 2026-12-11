@@ -138,6 +138,13 @@ Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
 and file-path rules are GitHub's (rulesets), not the gateway's.
 
+Git LFS is not supported: the gateway relays git objects only. git-lfs's SSH
+commands are refused (`Git LFS is not supported through the gateway: git
+fetch and push work, LFS objects do not`), so LFS downloads and uploads fail.
+To clone or fetch without LFS content, run
+`GIT_LFS_SKIP_SMUDGE=1 gw git clone ...`; LFS-tracked files stay pointer
+files. Pushing new LFS objects is not possible; ask the human.
+
 ## `gw gh`
 
 Only the commands below go through the gateway. Give `-R OWNER/REPO` (or run

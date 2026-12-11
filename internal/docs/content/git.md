@@ -76,6 +76,11 @@ Your existing signing setups work unchanged while fetching or pushing through
   the gateway and fails locally (use `--no-sign` or `tag.gpgSign=false`).
 - **Signed pushes**: signed pushes (`git push --signed`, `push.gpgSign`) are
   not supported.
+- **Git LFS**: not supported. The gateway relays git objects only and
+  refuses git-lfs's SSH commands (`git-lfs-authenticate`, `git-lfs-transfer`)
+  with "Git LFS is not supported", so LFS downloads and uploads fail. Set
+  `GIT_LFS_SKIP_SMUDGE=1` to clone or fetch without LFS content (LFS-tracked
+  files stay pointer files); pushing new LFS objects is not possible.
 - **`gw:gateway` file caveat**: a local key file literally named `gw:gateway`
   in the working directory is shadowed by the sentinel; reference it by path
   (for example `./gw:gateway`).

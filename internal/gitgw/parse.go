@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -38,6 +39,25 @@ func (c ParsedCommand) UpstreamExecCommand() string {
 }
 
 var (
+	// ErrUnsupportedCommand is returned for an exec command that is not a
+	// git upload-pack or receive-pack.
+	ErrUnsupportedCommand = errors.New("unsupported git command")
+	// ErrLFSUnsupported is returned for the SSH commands git-lfs runs
+	// (git-lfs-authenticate, git-lfs-transfer): the gateway relays git
+	// objects only, never Git LFS objects.
+	ErrLFSUnsupported = errors.New("git LFS is not supported by the gateway")
+)
+
+// lfsCommands are the SSH exec commands git-lfs runs against a Git remote.
+var lfsCommands = []string{"git-lfs-authenticate", "git-lfs-transfer"}
+
+// IsLFSCommand reports whether raw is an SSH exec command git-lfs runs.
+func IsLFSCommand(raw string) bool {
+	name, _, _ := strings.Cut(raw, " ")
+	return slices.Contains(lfsCommands, name)
+}
+
+var (
 	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
@@ -62,8 +82,10 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 		dir = DirectionPush
 		gitCmd = "git-receive-pack"
 		rest = raw[len("git-receive-pack '"):]
+	case IsLFSCommand(raw):
+		return ParsedCommand{}, ErrLFSUnsupported
 	default:
-		return ParsedCommand{}, errors.New("unsupported git command")
+		return ParsedCommand{}, ErrUnsupportedCommand
 	}
 
 	if !strings.HasSuffix(rest, "'") {

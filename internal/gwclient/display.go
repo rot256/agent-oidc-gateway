@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -150,6 +151,9 @@ func FormatClientError(err error) string {
 	var safeErr *safeClientError
 	if errors.As(err, &safeErr) {
 		return SanitizeDisplayText(safeErr.msg)
+	}
+	if errors.Is(err, gitgw.ErrLFSUnsupported) {
+		return "Git LFS is not supported through the gateway: git fetch and push work, LFS objects do not"
 	}
 	if msg, ok := gitSigningMessage(err); ok {
 		return SanitizeDisplayText(msg)

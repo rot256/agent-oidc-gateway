@@ -307,6 +307,15 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	defer req.Channel.Close()
 
 	parsed, err := ParseExecCommand(req.Command)
+	if errors.Is(err, ErrLFSUnsupported) {
+		h.logWarn(req.Client, "git_op",
+			"session", req.SessionID,
+			"result", "rejected",
+			"reason", auditlog.DenialCode("lfs_unsupported"),
+		)
+		failExec(req, "gateway: Git LFS is not supported; git fetch and push work, LFS objects do not\n")
+		return
+	}
 	if err != nil {
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,

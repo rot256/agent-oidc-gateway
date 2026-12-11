@@ -1,6 +1,7 @@
 package gitgw
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -101,6 +102,23 @@ func TestParseExecCommand(t *testing.T) {
 	for _, raw := range invalid {
 		if got, err := ParseExecCommand(raw); err == nil {
 			t.Errorf("ParseExecCommand(%q) succeeded (%+v), want error", raw, got)
+		}
+	}
+
+	// The commands git-lfs runs over SSH get their own typed refusal.
+	for _, raw := range []string{
+		"git-lfs-authenticate acme/widgets.git download",
+		"git-lfs-authenticate /acme/widgets.git upload",
+		"git-lfs-transfer acme/widgets.git download",
+		"git-lfs-transfer 'acme/widgets.git' upload",
+	} {
+		if _, err := ParseExecCommand(raw); !errors.Is(err, ErrLFSUnsupported) {
+			t.Errorf("ParseExecCommand(%q) = %v, want ErrLFSUnsupported", raw, err)
+		}
+	}
+	for _, raw := range []string{"sh -c id", "git-upload-archive 'acme/widgets.git'", "git-lfs-authenticatex acme/widgets.git download"} {
+		if _, err := ParseExecCommand(raw); !errors.Is(err, ErrUnsupportedCommand) {
+			t.Errorf("ParseExecCommand(%q) = %v, want ErrUnsupportedCommand", raw, err)
 		}
 	}
 }

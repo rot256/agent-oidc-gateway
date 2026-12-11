@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 )
 
 func TestIsReservedAliasToken(t *testing.T) {
@@ -276,5 +278,33 @@ func TestRunGitSSHShimRoutedInvalidGitBinFailsTyped(t *testing.T) {
 				t.Fatalf("SSH helper fell back to PATH git (stat err=%v)", statErr)
 			}
 		})
+	}
+}
+
+// TestRunGitSSHShimRefusesGitLFS issues the SSH commands git-lfs runs against
+// a remote that gw git routes to the gateway (one argument, with or without
+// git-lfs's connection multiplexing options) and expects the typed LFS
+// refusal, never a forward or an unrelated option error.
+func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
+	for _, args := range [][]string{
+		{"git@gw.invalid", "git-lfs-authenticate octo/widgets.git download"},
+		{"git@gw.invalid", "git-lfs-transfer octo/widgets.git upload"},
+		{"-oControlMaster=auto", "-oControlPath=/tmp/sock-lfs", "git@gw.invalid", "git-lfs-transfer octo/widgets.git download"},
+		{"-p", "22", "git@gw.invalid", "git-lfs-authenticate octo/widgets.git upload"},
+	} {
+		res, err := RunGitSSHShim(context.Background(), args, GitSSHShimOptions{
+			Cwd:     t.TempDir(),
+			Environ: []string{"PATH=/usr/bin:/bin", envGitRouted + "=1"},
+		})
+		if !errors.Is(err, gitgw.ErrLFSUnsupported) {
+			t.Fatalf("RunGitSSHShim(%q) err = %v, want ErrLFSUnsupported", args, err)
+		}
+		if res.Action != GitSSHActionDone || res.ExitCode != sshExitTransportError {
+			t.Fatalf("RunGitSSHShim(%q) = %+v, want done with exit %d", args, res, sshExitTransportError)
+		}
+		const want = "Git LFS is not supported through the gateway: git fetch and push work, LFS objects do not"
+		if got := FormatClientError(err); got != want {
+			t.Fatalf("FormatClientError = %q, want %q", got, want)
+		}
 	}
 }
