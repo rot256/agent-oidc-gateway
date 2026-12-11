@@ -666,7 +666,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		call(t, api.PRMerge, merge, http.StatusOK, nil)
 
 		var viewed api.PRViewResult
-		call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42, IncludeComments: true}, http.StatusOK, &viewed)
+		call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42, IncludeComments: true, IncludeChecks: true}, http.StatusOK, &viewed)
 		if viewed.Additions != 31 || viewed.Deletions != 4 || len(viewed.Assignees) != 2 || len(viewed.Reviews) != 1 || len(viewed.ReviewRequests) != 1 || len(viewed.ReviewComments) != 1 || viewed.ReviewComments[0].User == nil || viewed.ReviewComments[0].User.ID != 88 || len(viewed.CommentsSlice()) != 2 || viewed.CommentsSlice()[1].ID != "C2" || viewed.Milestone == nil || viewed.Milestone.DueOn != nil {
 			t.Fatalf("incomplete PR view: %+v", viewed)
 		}

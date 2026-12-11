@@ -2,7 +2,9 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,7 +14,8 @@ import (
 // type enum (or "other") and the path elements of the gateway's own fixed
 // query. A path element that is not a name the query itself contains, nor
 // a list index, is recorded as "other". GitHub's messages are never kept.
-// It matches ErrUpstream with errors.Is.
+// It matches ErrUpstream with errors.Is, and errChecksForbidden when GitHub
+// refused only the check results the query selected.
 type GraphQLError struct {
 	Errors []GraphQLErrorEntry
 }
@@ -22,6 +25,16 @@ type GraphQLErrorEntry struct {
 	Type string
 	Path []string
 }
+
+// errChecksForbidden: GitHub refused the gateway's credential the head
+// commit's check results (statusCheckRollup) and nothing else. GitHub serves
+// them only to tokens with Checks and Commit statuses read access, which a
+// fine-grained personal access token cannot have.
+var errChecksForbidden = errors.New("github: credential cannot read checks")
+
+// checksAlias is the response key checkSelection gives the head commit's
+// checks. No other selection uses it.
+const checksAlias = "checks"
 
 const graphQLOther = "other"
 
@@ -36,7 +49,21 @@ func (e *GraphQLError) Error() string {
 }
 
 func (e *GraphQLError) Is(target error) bool {
-	return target == ErrUpstream
+	switch target {
+	case ErrUpstream:
+		return true
+	case errChecksForbidden:
+		if len(e.Errors) == 0 {
+			return false
+		}
+		for _, entry := range e.Errors {
+			if entry.Type != "FORBIDDEN" || !slices.Contains(entry.Path, checksAlias) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func (e *GraphQLError) allOfType(t string) bool {

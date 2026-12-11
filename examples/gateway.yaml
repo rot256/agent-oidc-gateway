@@ -237,6 +237,9 @@ github:
   # GitHub personal access token used for the GitHub operations below.
   # Issue and pull request views also read Projects data. Give the token
   # permission to read the projects that should appear in those views.
+  # `gw gh pr checks` and `--json statusCheckRollup` need Checks and Commit
+  # statuses read access; fine-grained tokens cannot have Checks, so with
+  # one those two fail with checks_forbidden and other PR reads still work.
   token: ghp_REPLACE_ME_GITHUB_TOKEN
   # Optional GitHub REST API origin override (defaults to https://api.github.com).
   # With SSH enabled, a custom API origin requires github.ssh_upstream_addr

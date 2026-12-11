@@ -29,6 +29,10 @@ type ViewInput struct {
 	Repo            string `json:"repo"`
 	Number          int    `json:"number"`
 	IncludeComments bool   `json:"include_comments,omitzero"`
+	// IncludeChecks asks for a pull request's statusCheckRollup. Without
+	// it the result has none; GitHub serves checks only to credentials that
+	// may read them.
+	IncludeChecks bool `json:"include_checks,omitzero"`
 }
 
 type PRCreateInput struct {

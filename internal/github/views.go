@@ -320,6 +320,9 @@ type viewReviewRequest struct {
 func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
+	if in.IncludeChecks {
+		return nil, ErrInvalidInput
+	}
 	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, false)
 	if err != nil {
 		return nil, err
@@ -327,11 +330,12 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 	return out.issueResult(), nil
 }
 
-// PRView projects one pull request and its review data.
+// PRView projects one pull request and its review data, and the head
+// commit's checks when asked for them.
 func (s *Service) PRView(ctx context.Context, in IssueViewInput) (*api.PRViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
-	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments}, true)
+	out, err := s.readView(ctx, in.Identity, api.ViewInput{Repo: in.Repo, Number: in.Number, IncludeComments: in.IncludeComments, IncludeChecks: in.IncludeChecks}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +355,10 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	}
 	item, tool, fields := "issue", "issue_view", itemFields+" stateReason "+issueRelationshipFields
 	if pr {
-		item, tool, fields = "pullRequest", "pr_view", itemFields+" "+prFields+" "+checkSelection("")
+		item, tool, fields = "pullRequest", "pr_view", itemFields+" "+prFields
+		if in.IncludeChecks {
+			fields += " " + checkSelection("")
+		}
 		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
 	}
 	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + " " + connectionSelection("projectPage", projectSelection, "")
@@ -395,7 +402,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	}
 	collections := map[string]bool{
 		"assignees": true, "labels": true, "projectItems": true, "comments": in.IncludeComments,
-		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr,
+		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err

@@ -35,7 +35,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.PRView: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository and a positive pull request number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.PRViewResult, error) {
-				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
+				return s.PRView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
 			}),
 		api.Prefix + api.PRList: agentOperation(githubpolicy.PermPullRequestsRead, "Supply a repository, valid pull request filters and a limit of at most 100.",
 			func(i api.PRListInput) string { return i.Repo }, s.PRList),
@@ -77,7 +77,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 		api.Prefix + api.IssueView: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository and a positive issue number.",
 			func(i api.ViewInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.ViewInput) (*api.IssueViewResult, error) {
-				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments})
+				return s.IssueView(ctx, IssueViewInput{Identity: id, Repo: i.Repo, Number: i.Number, IncludeComments: i.IncludeComments, IncludeChecks: i.IncludeChecks})
 			}),
 		api.Prefix + api.IssueList: agentOperation(githubpolicy.PermIssuesRead, "Supply a repository, valid issue filters and a limit of at most 100.",
 			func(i api.IssueListInput) string { return i.Repo }, s.IssueList),
@@ -215,6 +215,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadGateway, errcode.LabelsRefused, "GitHub did not accept the requested issue labels.")
 	case errors.Is(err, errWorkflowAmbiguous):
 		return problem(http.StatusConflict, errcode.WorkflowAmbiguous, "More than one workflow matches. Use its ID or file name.")
+	case errors.Is(err, errChecksForbidden):
+		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let the gateway's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errResultLimit):
 		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds the gateway limit.")
 	case errors.Is(err, ErrNotConfigured):

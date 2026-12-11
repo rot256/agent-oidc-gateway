@@ -312,6 +312,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusBadGateway, "upstream_unavailable", "gateway could not verify target with upstream service; retry", true},
 	{http.StatusBadGateway, "request_interrupted", "gateway could not finish checking this request; retry", true},
 	{http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels", false},
+	{http.StatusBadGateway, "checks_forbidden", "GitHub does not let the gateway's credential read checks; it needs Checks and Commit statuses read access", false},
 	{http.StatusBadGateway, "result_too_large", "complete GitHub result exceeds the gateway limit", false},
 	{http.StatusServiceUnavailable, "shutting_down", "gateway is shutting down", false},
 	{http.StatusServiceUnavailable, "store_fenced", "gateway namespace store is fenced pending operator verification", false},

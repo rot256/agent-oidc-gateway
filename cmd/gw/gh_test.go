@@ -1299,6 +1299,17 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	headSHA := st.prHeadSHA
 	st.mu.Unlock()
 
+	// GitHub refuses statusCheckRollup to credentials without Checks read
+	// access (any fine-grained personal access token), with this error.
+	if checksMode == "forbidden" && strings.Contains(q, "statusCheckRollup") {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
+		}}})
+		return
+	}
+
 	cursor, _ := req.Variables["cursor"].(string)
 	if cursor == "" {
 		cursor, _ = req.Variables["endCursor"].(string)
@@ -3540,6 +3551,23 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "checks", "42")
 	if code != 0 || errOut != "" || !strings.Contains(out, "external/cla\tpass\t0\thttps://cla.example.com/42/new\tCLA signed\n") {
 		t.Fatalf("pr checks duplicate StatusContext dedup: code=%d out=%q err=%q", code, out, errOut)
+	}
+	// A gateway credential that cannot read checks leaves pull request views
+	// working; only reads that need the checks fail, with checks_forbidden.
+	st.mu.Lock()
+	st.checksMode = "forbidden"
+	st.mu.Unlock()
+	for _, args := range [][]string{{"pr", "view", "42"}, {"pr", "view", "42", "--json", "number,headRefOid"}} {
+		code, out, errOut = runCLI(t.Context(), "", nil, append([]string{"gh"}, args...)...)
+		if code != 0 || errOut != "" || out == "" {
+			t.Fatalf("%v with checks forbidden: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{{"pr", "checks", "42"}, {"pr", "view", "42", "--json", "number,statusCheckRollup"}} {
+		code, out, errOut = runCLI(t.Context(), "", nil, append([]string{"gh"}, args...)...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "checks_forbidden") {
+			t.Fatalf("%v with checks forbidden: code=%d out=%q err=%q", args, code, out, errOut)
+		}
 	}
 	st.mu.Lock()
 	st.checksMode = ""

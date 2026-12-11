@@ -23,6 +23,8 @@ type IssueViewInput struct {
 	Repo            string
 	Number          int
 	IncludeComments bool
+	// IncludeChecks reads the head commit's checks (pull requests only).
+	IncludeChecks bool
 }
 
 // CIRunsInput are the arguments for ci_runs (github:actions:read).

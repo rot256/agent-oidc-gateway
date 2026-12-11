@@ -7,6 +7,7 @@ var (
 	AWSTargetRequired         = define("aws_target_required")
 	BaseChanged               = define("base_changed")
 	BearerLimit               = define("bearer_limit")
+	ChecksForbidden           = define("checks_forbidden")
 	BearerNotFound            = define("bearer_not_found")
 	BodyTooLarge              = define("body_too_large")
 	CertificateExpired        = define("certificate_expired")

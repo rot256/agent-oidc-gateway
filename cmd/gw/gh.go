@@ -1833,6 +1833,7 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 		Repo:            repo,
 		Number:          num,
 		IncludeComments: includeComments,
+		IncludeChecks:   isPR && slices.Contains(jsonFields, "statusCheckRollup"),
 	}
 
 	if isPR {
@@ -1895,9 +1896,9 @@ func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	var res githubapi.PRViewResult
 	if code := callGHGateway(ctx, opts, githubapi.PRView, githubapi.ViewInput{
-		Repo:            repo,
-		Number:          num,
-		IncludeComments: false,
+		Repo:          repo,
+		Number:        num,
+		IncludeChecks: true,
 	}, &res); code != exitOK {
 		return code
 	}

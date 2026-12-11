@@ -424,7 +424,7 @@ func TestPRViewCheckPages(t *testing.T) {
 				}
 				return jsonResponse(r, http.StatusOK, data), nil
 			})
-			out, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7})
+			out, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, IncludeChecks: true})
 			if !errors.Is(err, tc.wantErr) || (out == nil) != (tc.wantErr != nil) {
 				t.Fatalf("PR view %+v, %v", out, err)
 			}
