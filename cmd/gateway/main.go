@@ -112,7 +112,13 @@ type runningGateway struct {
 }
 
 func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
-	if cfg == nil || strings.TrimSpace(cfg.SSH.Addr) == "" {
+	if cfg == nil {
+		return nil
+	}
+	if strings.TrimSpace(cfg.SSH.Addr) == "" {
+		if g.inheritedSSH != nil {
+			return fmt.Errorf("-ssh-fd without ssh.addr: %w", ErrUnusedListenerFD)
+		}
 		return nil
 	}
 
@@ -492,13 +498,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	statusRaw, err := bindTCP("status_page", opts.inherited.status, statusBS.Addr)
 	if err != nil {
 		_ = svc.Close()
-		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
+		return nil, inheritedListenerCheck("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
 	}
 	statusLn, err := tlsutil.WrapWithReloaderLimit(statusRaw, statusReloader, maxStatusConns)
 	if err != nil {
 		_ = statusRaw.Close()
 		_ = svc.Close()
-		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
+		return nil, inheritedListenerCheck("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
 	}
 	statusLn = tlsutil.WrapHandshakeListener(statusLn, tlsutil.DefaultHandshakeTimeout, func(err error) {
 		log.LogTLSHandshakeError("status", err)
@@ -533,7 +539,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, cfgval.Check("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
+			return nil, inheritedListenerCheck("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
 		}
 	} else {
 		var err error
@@ -549,7 +555,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, cfgval.Check("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
+			return nil, inheritedListenerCheck("listen agent endpoint failed", fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err))
 		}
 	}
 	agentLn = tlsutil.WrapHandshakeListener(agentLn, tlsutil.DefaultHandshakeTimeout, func(err error) {
@@ -609,7 +615,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = agentLn.Close()
 			_ = statusLn.Close()
 			_ = svc.Close()
-			return nil, cfgval.Check("start SSH listener failed", err)
+			return nil, inheritedListenerCheck("start SSH listener failed", err)
 		}
 	} else {
 		go func() {

@@ -5,11 +5,27 @@ import (
 	"fmt"
 	"net"
 	"os"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
-// ErrInheritedListener reports an inherited listener file descriptor that
-// cannot be used: it is not an open TCP listening socket.
-var ErrInheritedListener = errors.New("inherited listener is not a TCP listening socket")
+var (
+	// ErrInheritedListener reports an inherited listener file descriptor that
+	// cannot be used: it is not an open TCP socket in the listening state.
+	ErrInheritedListener = errors.New("inherited listener is not a TCP listening socket")
+	// ErrStdioListenerFD reports an inherited listener fd naming standard
+	// input, output or error.
+	ErrStdioListenerFD = errors.New("inherited listener fd is standard input, output or error")
+	// ErrDuplicateListenerFD reports one fd passed for two listeners. The
+	// gateway owns and closes each inherited descriptor, so sharing one would
+	// close a live listener underneath the other.
+	ErrDuplicateListenerFD = errors.New("inherited listener fd is given for two listeners")
+	// ErrUnusedListenerFD reports an inherited listener the configuration
+	// has no address for.
+	ErrUnusedListenerFD = errors.New("inherited listener fd is given, but the configuration does not set its address")
+)
 
 // InheritedAddrError reports an inherited listener bound to a different
 // address than the configuration names for it. The configuration stays the
@@ -39,7 +55,7 @@ type inheritedListeners struct {
 // means not inherited.
 func inheritListenerFDs(statusFD, agentFD, sshFD int) (inheritedListeners, error) {
 	var out inheritedListeners
-	for _, l := range []struct {
+	fds := []struct {
 		flag string
 		fd   int
 		dst  *net.Listener
@@ -47,7 +63,22 @@ func inheritListenerFDs(statusFD, agentFD, sshFD int) (inheritedListeners, error
 		{"status-page-fd", statusFD, &out.status},
 		{"listen-fd", agentFD, &out.agent},
 		{"ssh-fd", sshFD, &out.ssh},
-	} {
+	}
+	// Validate every fd number before taking ownership of any descriptor.
+	seen := make(map[int]string, len(fds))
+	for _, l := range fds {
+		if l.fd < 0 {
+			continue
+		}
+		if l.fd <= 2 {
+			return inheritedListeners{}, fmt.Errorf("-%s %d: %w", l.flag, l.fd, ErrStdioListenerFD)
+		}
+		if prev, ok := seen[l.fd]; ok {
+			return inheritedListeners{}, fmt.Errorf("-%s %d and -%s %d: %w", prev, l.fd, l.flag, l.fd, ErrDuplicateListenerFD)
+		}
+		seen[l.fd] = l.flag
+	}
+	for _, l := range fds {
 		if l.fd < 0 {
 			continue
 		}
@@ -72,11 +103,44 @@ func listenerFromFD(fd int, name string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInheritedListener, err)
 	}
-	if _, ok := ln.(*net.TCPListener); !ok {
+	tcp, ok := ln.(*net.TCPListener)
+	if !ok {
+		_ = ln.Close()
+		return nil, ErrInheritedListener
+	}
+	// FileListener accepts any TCP stream socket, including one that is
+	// unbound, bound but not listening, or connected. Only a socket in the
+	// listening state can serve.
+	listening, err := isListening(tcp)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("%w: %w", ErrInheritedListener, err)
+	}
+	if !listening {
 		_ = ln.Close()
 		return nil, ErrInheritedListener
 	}
 	return ln, nil
+}
+
+func isListening(ln *net.TCPListener) (bool, error) {
+	rc, err := ln.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var (
+		accepting int
+		sockErr   error
+	)
+	if err := rc.Control(func(fd uintptr) {
+		accepting, sockErr = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ACCEPTCONN)
+	}); err != nil {
+		return false, err
+	}
+	if sockErr != nil {
+		return false, sockErr
+	}
+	return accepting != 0, nil
 }
 
 func (l inheritedListeners) close() {
@@ -85,6 +149,21 @@ func (l inheritedListeners) close() {
 			_ = ln.Close()
 		}
 	}
+}
+
+// inheritedListenerCheck reports a listener startup failure to the operator.
+// A mismatched or unused inherited listener is named in full, since only the
+// operator's service manager or flags can fix it; any other failure keeps
+// the generic message.
+func inheritedListenerCheck(message string, err error) error {
+	var mismatch *InheritedAddrError
+	if errors.As(err, &mismatch) {
+		return cfgval.Check(mismatch.Error(), err)
+	}
+	if errors.Is(err, ErrUnusedListenerFD) {
+		return cfgval.Check(err.Error(), err)
+	}
+	return cfgval.Check(message, err)
 }
 
 // bindTCP returns the inherited listener when there is one, after checking it

@@ -196,7 +196,7 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 | `-ui-client-id` | | Override `status_page.ui_client_id` / `idp.client_id` at startup |
 | `-idp-issuer` | | Override `idp.issuer` at startup |
 | `-unlock` | | Comma-separated principals (`user:<name>,idp:<group>`) allowed to unlock while locked |
-| `-status-page-fd`, `-listen-fd`, `-ssh-fd` | | Serve `status_page.addr`, `listen.addr` or `ssh.addr` on an inherited TCP listening socket (file descriptor number) instead of binding it; the socket must be bound to the configured address |
+| `-status-page-fd`, `-listen-fd`, `-ssh-fd` | | Serve `status_page.addr`, `listen.addr` or `ssh.addr` on an inherited TCP listening socket (file descriptor number) instead of binding it; the socket must be listening on the configured address, each flag needs its own fd above 2, and `-ssh-fd` requires `ssh.addr` |
 
 ## 5. Run under systemd
 
