@@ -105,3 +105,25 @@ func TestGraphQLErrorAuditLogBounded(t *testing.T) {
 		t.Fatalf("error %q, want %q", err, want)
 	}
 }
+
+// A read of something that does not exist is an expected outcome, answered
+// with 404 like GitHub's REST API; it is not logged as a GraphQL error.
+func TestGraphQLNotFoundNotLogged(t *testing.T) {
+	mgr := newLiveManager(t)
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:read", "acme/widgets"})
+	var logBuf bytes.Buffer
+	svc := reviewProvider(mgr, auditlog.New(&logBuf, 50), func(r *http.Request) (*http.Response, error) {
+		data := map[string]any{"data": map[string]any{"repository": map[string]any{"item": nil}}, "errors": []any{
+			map[string]any{"type": "NOT_FOUND", "path": []any{"repository", "item"}},
+		}}
+		return jsonResponse(r, http.StatusOK, data), nil
+	})
+	_, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("PR view error %v, want a 404 APIError", err)
+	}
+	if entries := graphQLErrorLogEntries(logBuf.String()); len(entries) != 0 {
+		t.Fatalf("not found logged as a GraphQL error:\n%s", logBuf.String())
+	}
+}
