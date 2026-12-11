@@ -46,7 +46,12 @@ type integrationGitHub struct {
 	gate                  atomic.Pointer[githubLookupGate]
 	prClosed, issueClosed atomic.Bool
 	prDraft               atomic.Bool
-	archive               []byte
+	// noChecksRead models a token without Checks read access, which is
+	// every fine-grained personal access token (GitHub offers no such
+	// permission for them): GitHub answers check-run reads with 403 and
+	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
+	noChecksRead atomic.Bool
+	archive      []byte
 }
 
 func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
@@ -91,6 +96,13 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
+	if gh.noChecksRead.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/check-runs/") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": "Resource not accessible by personal access token",
+			"documentation_url": "https://docs.github.com/rest/checks/runs#list-check-run-annotations", "status": "403"})
+		return
+	}
 	base := map[string]any{"id": 123, "full_name": githubRepo, "default_branch": "main"}
 	issue := func() map[string]any {
 		state, reason := "open", ""
@@ -317,6 +329,14 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		gh.t.Errorf("GitHub GraphQL input: %v", err)
+	}
+	// GitHub names the refused field by the response path, which follows
+	// the query's aliases (the gateway selects checks: commits(last:1)).
+	if gh.noChecksRead.Load() && strings.Contains(input.Query, "statusCheckRollup") {
+		return map[string]any{"data": nil, "errors": []any{map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+			"path": []any{"repository", "pullRequest", "checks", "nodes", 0, "commit", "statusCheckRollup"},
+		}}}
 	}
 	if strings.Contains(input.Query, "GatewayCreateIssue") {
 		gh.writes.Add(1)

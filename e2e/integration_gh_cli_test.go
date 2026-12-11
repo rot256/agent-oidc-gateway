@@ -109,6 +109,26 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 	})
 
+	// A fine-grained token (the kind the real-GitHub canary uses) cannot
+	// read checks: gw gh refuses the reads that need them with
+	// checks_forbidden and, like gh, notes refused annotations.
+	t.Run("fine-grained token", func(t *testing.T) {
+		gh.noChecksRead.Store(true)
+		defer gh.noChecksRead.Store(false)
+		for _, args := range [][]string{
+			{"gh", "pr", "checks", "42", "-R", githubRepo},
+			{"gh", "pr", "view", "42", "-R", githubRepo, "--json", "statusCheckRollup"},
+		} {
+			if res := runGW(t, nil, args...); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
+				t.Fatalf("gw %v: %+v, want exit 1 and checks_forbidden", args, res)
+			}
+		}
+		res := mustGH(t, "run", "view", "100", "-R", githubRepo)
+		if !strings.Contains(res.out, "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions.") {
+			t.Fatalf("run view with a fine-grained token lacks the annotations note:\n%s", res.out)
+		}
+	})
+
 	t.Run("writes", func(t *testing.T) {
 		before := gh.writes.Load()
 		if res := mustGH(t, "pr", "create", "-R", githubRepo, "--head", githubHead, "--base", "main", "--title", "PR title", "--body", "", "--draft"); !strings.Contains(res.out, "/pull/") {
