@@ -149,6 +149,10 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 			}
 		}
 		mustGH(t, "pr", "review", "43", "-R", githubRepo, "--comment", "-b", "noted")
+		// gh and gw gh send a whitespace review body; GitHub refuses it.
+		if res := runGW(t, nil, "gh", "pr", "review", "42", "-R", githubRepo, "--comment", "-b", "  "); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
+			t.Fatalf("whitespace comment review: %+v, want exit 1 and GitHub's 422", res)
+		}
 		mustGH(t, "pr", "close", "42", "-R", githubRepo)
 		mustGH(t, "pr", "reopen", "42", "-R", githubRepo)
 		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code == 0 {

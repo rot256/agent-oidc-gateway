@@ -226,6 +226,13 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Body  string `json:"body"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&input)
+		// GitHub validates the body's presence for a comment or
+		// request-changes review, counting whitespace as blank (pinned by
+		// the real-GitHub e2e test's pr-writes step).
+		if input.Event != api.PRReviewEventApprove && strings.TrimSpace(input.Body) == "" {
+			writeGitHubBlankBody(w, "PullRequestReview")
+			return
+		}
 		// Pull request 43 is authored by the token's own account. GitHub
 		// refuses approving and requesting changes on one's own pull
 		// request (as the real-GitHub e2e test observes) and accepts a

@@ -69,6 +69,13 @@ var githubBlankCommentREST = map[string]any{
 	"errors":  []any{map[string]any{"resource": "IssueComment", "code": "missing_field", "field": "body"}},
 }
 
+// githubBlankReviewREST is the 422 body the fakes answer a comment or
+// request-changes review with a blank body with.
+var githubBlankReviewREST = map[string]any{
+	"message": "Unprocessable Entity",
+	"errors":  []string{"Body can't be blank"},
+}
+
 // githubBlankBodyGraphQL is the GraphQL response the fakes answer a blank
 // body in mutation with.
 func githubBlankBodyGraphQL(mutation string) map[string]any {
@@ -990,6 +997,10 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		st.lastReviewedPR = in
 		st.mu.Unlock()
 		ev, _ := in["event"].(string)
+		if body, _ := in["body"].(string); ev != "APPROVE" && githubBlankBody(body) {
+			write(http.StatusUnprocessableEntity, githubBlankReviewREST)
+			return
+		}
 		// Pull request 43 is the token account's own: GitHub refuses
 		// approving it and requesting changes, and accepts a comment.
 		if strings.EqualFold(subPath, "/pulls/43/reviews") && ev != "COMMENT" {
@@ -1520,18 +1531,28 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		return
 	}
 
-	// GitHub refuses a blank comment body (addComment, as gh sends it).
-	if strings.Contains(q, "addComment") {
-		inMap, _ := req.Variables["input"].(map[string]any)
-		if body, _ := inMap["body"].(string); githubBlankBody(body) {
-			st.writes.Add(1)
-			st.mu.Lock()
-			st.lastCommentBody = body
-			st.mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(githubBlankBodyGraphQL("addComment"))
-			return
+	// GitHub refuses a blank comment body (addComment, as gh sends it) and
+	// a blank comment or request-changes review body (addPullRequestReview).
+	for _, mut := range []string{"addComment", "addPullRequestReview"} {
+		if !strings.Contains(q, mut) {
+			continue
 		}
+		inMap, _ := req.Variables["input"].(map[string]any)
+		body, _ := inMap["body"].(string)
+		if event, _ := inMap["event"].(string); event == "APPROVE" || !githubBlankBody(body) {
+			break
+		}
+		st.writes.Add(1)
+		st.mu.Lock()
+		if mut == "addComment" {
+			st.lastCommentBody = body
+		} else {
+			st.lastReviewedPR = map[string]any{"event": inMap["event"], "body": body}
+		}
+		st.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(githubBlankBodyGraphQL(mut))
+		return
 	}
 
 	// Record GraphQL mutations issued directly by the `gh 2.107.0` oracle (and `GatewayDraft`).
@@ -4422,7 +4443,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_review_approve_short_body", prMode: "populated", args: []string{"pr", "review", "42", "-a", "-b", "LGTM"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_approve_hash_repo_flag", prMode: "populated", args: []string{"-R", "Acme/widgets", "pr", "review", "#42", "--approve=true"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_comment_body", prMode: "populated", args: []string{"pr", "review", "42", "--comment", "--body", "Looks good"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_review_comment_whitespace_body", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", "  "}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		// gh sends a whitespace body (it refuses only an empty one) and
+		// GitHub refuses it as blank; so does gw gh.
+		{name: "pr_review_comment_whitespace_body", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", "  "}, wantCode: 1, wantWrites: 1,
+			oracleErrHas: "GraphQL: Body cannot be blank (addPullRequestReview)\n", gwErrHas: "(422 upstream_rejected)"},
 		{name: "pr_review_comment_file", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-F", "body.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_request_changes_stdin", prMode: "populated", stdin: []byte("Please fix line 10\n"), args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_review_request_changes_body", prMode: "populated", args: []string{"pr", "review", "42", "--request-changes", "-b", "Needs tests"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -5783,15 +5807,15 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected request-changes payload: event=%q body=%q", gotEvent, gotBody)
 	}
 
-	// 5. A whitespace body goes to GitHub, as with gh. (gh refuses an
-	// empty one locally; gw gh hands that to native gh, see
-	// TestGHNativePassthrough.)
+	// 5. A whitespace body goes to GitHub, as with gh, and GitHub refuses
+	// it as blank: 422 upstream_rejected. (gh refuses an empty one
+	// locally; gw gh hands that to native gh, see TestGHNativePassthrough.)
 	st.resetCounters()
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "   ", "-R", "Acme/widgets")
 	st.mu.Lock()
 	gotBody, _ = st.lastReviewedPR["body"].(string)
 	st.mu.Unlock()
-	if code != 0 || out != "" || errOut != "" || st.writes.Load() != 1 || gotBody != "   " {
+	if code != 1 || out != "" || !strings.Contains(errOut, "(422 upstream_rejected)") || st.writes.Load() != 1 || gotBody != "   " {
 		t.Fatalf("whitespace comment review: code=%d out=%q err=%q writes=%d body=%q", code, out, errOut, st.writes.Load(), gotBody)
 	}
 

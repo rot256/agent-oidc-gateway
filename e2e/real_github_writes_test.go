@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -255,6 +256,21 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 		if res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
 			t.Fatalf("step %s: gw gh pr review %v on own pull request: exit %d, want 1 and 422 upstream_rejected\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
 		}
+	}
+	// A whitespace-only comment review: gh sends it (it refuses only an
+	// empty body) and so does gw gh. GitHub is expected to refuse it as
+	// blank, as the fakes model it (githubBlankBody in cmd/gw, the e2e
+	// fake GitHub); that expectation is not yet observed on real GitHub.
+	// On a mismatch the failure shows gw's exact output, the reviews
+	// GitHub lists and GitHub's own answer to the same REST request, so
+	// the fakes can be corrected without probing GitHub again.
+	if res := w.gwRun(t, w.wsDir, "gh", "pr", "review", n, "-R", w.repoSlug, "--comment", "-b", "  "); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(422 upstream_rejected)") {
+		var listed []restComment
+		_, listErr := w.rest(t.Context(), http.MethodGet, "/pulls/"+n+"/reviews", nil, http.StatusOK, &listed)
+		var answer json.RawMessage
+		status, restErr := w.rest(t.Context(), http.MethodPost, "/pulls/"+n+"/reviews", map[string]string{"event": "COMMENT", "body": "  "}, http.StatusUnprocessableEntity, &answer)
+		t.Fatalf("step %s: gw gh pr review --comment -b '  ': exit %d, want 1 and 422 upstream_rejected (GitHub refusing a blank review)\nstdout:\n%s\nstderr:\n%s\nreviews GitHub lists: %+v (%v)\nGitHub's answer to POST /pulls/%s/reviews {COMMENT, \"  \"}: HTTP %d %s (%v)",
+			step, res.code, res.out, res.err, listed, listErr, n, status, answer, restErr)
 	}
 	var reviews []restComment
 	w.mustREST(t, step, http.MethodGet, "/pulls/"+n+"/reviews", nil, http.StatusOK, &reviews)
