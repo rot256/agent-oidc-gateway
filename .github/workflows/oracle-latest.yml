@@ -1,0 +1,88 @@
+name: Oracle conformance (newest tools)
+
+# Runs the oracle conformance suites of ci.yml's pinned oracle-tools job
+# against the newest tools: the runner image's own where it has them, the
+# newest release otherwise, with no version or checksum pins. release.yml
+# calls it on the tagged commit; land/* pushes and manual dispatch run it
+# before main. Drift the pins hide fails here.
+on:
+  push:
+    branches: ['land/**']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  oracle-latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Provision the newest oracle tools
+        run: |
+          echo "TOOLS=${RUNNER_TEMP}/gw-oracle-latest/bin" >> "$GITHUB_ENV"
+          echo "GW_ORACLE_MANIFEST=${RUNNER_TEMP}/gw-oracle-latest.json" >> "$GITHUB_ENV"
+          export GW_ORACLE_MANIFEST="${RUNNER_TEMP}/gw-oracle-latest.json"
+          python3 scripts/provision-latest-oracle-tools.py \
+            --dest "${RUNNER_TEMP}/gw-oracle-latest" \
+            --manifest-out "${GW_ORACLE_MANIFEST}"
+
+      - name: Run AWS CLI and SDK conformance tests
+        run: |
+          GW_AWS_ORACLE="${TOOLS}/aws" \
+          GW_AWS_PYTHON_ORACLE="${RUNNER_TEMP}/gw-oracle-latest/python/bin/python" \
+          GW_REQUIRE_AWS_ORACLE=1 \
+          go test -race -v -run '^TestAWS' ./cmd/gw
+
+      - name: Run OpenSSH conformance tests
+        run: |
+          GW_SSH_ORACLE="${TOOLS}/ssh" GW_REQUIRE_SSH_ORACLE=1 \
+          go test -race -v -run '^TestSSH' ./cmd/gw
+
+      - name: Run hcloud and Terraform conformance tests
+        run: |
+          GW_HCLOUD_ORACLE="${TOOLS}/hcloud" \
+          GW_TERRAFORM_ORACLE="${TOOLS}/terraform" \
+          GW_TERRAFORM_HCLOUD_PROVIDER="${TOOLS}/terraform-provider-hcloud" \
+          GW_REQUIRE_HCLOUD_ORACLE=1 \
+          go test -race -v -tags=e2e -run '^TestHCloudOracle$' ./e2e
+
+      - name: Run combined AWS and Hetzner conformance tests
+        run: |
+          GW_AWS_ORACLE="${TOOLS}/aws" \
+          GW_HCLOUD_ORACLE="${TOOLS}/hcloud" \
+          GW_TERRAFORM_ORACLE="${TOOLS}/terraform" \
+          GW_TERRAFORM_AWS_PROVIDER="${TOOLS}/terraform-provider-aws" \
+          GW_TERRAFORM_HCLOUD_PROVIDER="${TOOLS}/terraform-provider-hcloud" \
+          GW_REQUIRE_RUN_ORACLE=1 \
+          go test -race -v -tags=e2e -run '^Test(IntegrationRun(Forwarding|Raw)|RunProviderOracle)$' ./e2e
+
+      - name: Run Git conformance tests
+        run: |
+          GW_GIT_ORACLE="${TOOLS}/git" GW_REQUIRE_GIT_ORACLE=1 \
+          GW_SSH_ORACLE="${TOOLS}/ssh" GW_REQUIRE_SSH_ORACLE=1 \
+          go test -race -v -run '^TestGit' ./cmd/gw
+
+      - name: Run gh conformance tests
+        run: |
+          GW_GH_ORACLE="${TOOLS}/gh" GW_REQUIRE_GH_ORACLE=1 \
+          go test -race -v -timeout 8m -run '^TestGH' ./cmd/gw
+
+      - name: Run cf conformance tests
+        run: |
+          export GW_CF_ORACLE="${TOOLS}/cf" GW_REQUIRE_CF_ORACLE=1
+          go test -race -v -tags=e2e -run '^TestCFOracle(UnusableGateway)?$' ./e2e
+          go test -race -v -run '^TestCFExamplesDryRun$' ./cmd/gw

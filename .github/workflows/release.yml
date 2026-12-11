@@ -19,8 +19,15 @@ jobs:
       GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
       GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
 
+  # The oracle conformance suites run against the newest tools on the
+  # tagged commit; nothing is released unless they pass either.
+  oracle-latest:
+    uses: ./.github/workflows/oracle-latest.yml
+    permissions:
+      contents: read
+
   create:
-    needs: [real-github]
+    needs: [real-github, oracle-latest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -43,7 +50,7 @@ jobs:
 
   # Release binaries target Linux amd64 and arm64 only; the gw client is Linux-only.
   build:
-    needs: [real-github, create]
+    needs: [real-github, oracle-latest, create]
     strategy:
       fail-fast: true
       matrix:
