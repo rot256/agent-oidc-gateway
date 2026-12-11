@@ -709,11 +709,10 @@ func (tb *stepLogTailBuffer) finish(maxExcerpt int) (string, bool) {
 // extractStepLogExcerpt formats the logs gh 2.107.0 prints for `gh run view
 // --log` (or --log-failed) as "<job>\t<step>\t<line>" lines, exactly as gh
 // prints them, with job and step names as gh reads them (ghtext.APIString),
-// keeping the
-// last maxExcerpt bytes. fetchJobLog downloads the log of a job the archive
-// has no file for; every log read counts against maxExpanded. Like gh, it
-// stops at a log it cannot print in full: the excerpt then ends with what gh
-// prints before failing, and stop names gh's error.
+// keeping the last maxExcerpt bytes. fetchJobLog downloads the log of a job
+// the archive has no file for; every log read counts against maxExpanded.
+// Like gh, it stops at a log it cannot print in full: the excerpt then ends
+// with what gh prints before failing, and stop names gh's error.
 func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int, fetchJobLog func(jobID int64) ([]byte, error)) (string, bool, *api.CILogStop, error) {
 	if err := boundedZipDirectory(rawZip); err != nil {
 		return "", false, nil, err
