@@ -3,6 +3,7 @@ package errcode
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -21,6 +22,14 @@ func TestRegistryNames(t *testing.T) {
 	}
 	if len(seen) == 0 {
 		t.Fatal("registry is empty")
+	}
+}
+
+// codes.go lists the codes sorted by wire name.
+func TestRegistrySorted(t *testing.T) {
+	names := All()
+	if !slices.IsSorted(names) {
+		t.Fatalf("codes are not defined in wire-name order: %v", names)
 	}
 }
 
