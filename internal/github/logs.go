@@ -2,7 +2,6 @@ package github
 
 import (
 	"archive/zip"
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -443,7 +443,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		compressedLeft -= int64(len(raw))
 		return raw, nil
 	}
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, fetchJobLog)
+	excerpt, truncated, stop, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, fetchJobLog)
 	if err != nil {
 		return nil, err
 	}
@@ -456,6 +456,7 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		JobID:     in.JobID,
 		Excerpt:   excerpt,
 		Truncated: truncated,
+		Stop:      stop,
 	}
 	if len(jobs) == 1 {
 		res.JobName = strings.ToValidUTF8(jobs[0].Name, "\uFFFD")
@@ -675,18 +676,20 @@ func (tb *stepLogTailBuffer) finish(maxExcerpt int) (string, bool) {
 // extractStepLogExcerpt formats the logs gh 2.107.0 prints for `gh run view
 // --log` (or --log-failed) as "<job>\t<step>\t<line>" lines, keeping the
 // last maxExcerpt bytes. fetchJobLog downloads the log of a job the archive
-// has no file for; every log read counts against maxExpanded.
-func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int, fetchJobLog func(jobID int64) ([]byte, error)) (string, bool, error) {
+// has no file for; every log read counts against maxExpanded. Like gh, it
+// stops at a log it cannot print in full: the excerpt then ends with what gh
+// prints before failing, and stop names gh's error.
+func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int, fetchJobLog func(jobID int64) ([]byte, error)) (string, bool, *api.CILogStop, error) {
 	if err := boundedZipDirectory(rawZip); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
 	if err != nil {
-		return "", false, fmt.Errorf("%w: invalid zip archive", ErrUpstream)
+		return "", false, nil, fmt.Errorf("%w: invalid zip archive", ErrUpstream)
 	}
 	segments, err := planLogSegments(zr, jobs, failedOnly)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 
 	var (
@@ -698,43 +701,52 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 		var b []byte
 		if seg.file != nil {
 			if seg.file.UncompressedSize64 > uint64(remaining) {
-				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 			}
 			rc, err := seg.file.Open()
 			if err != nil {
-				return "", false, fmt.Errorf("%w: open zip entry", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: open zip entry", ErrUpstream)
 			}
 			b, err = io.ReadAll(io.LimitReader(rc, remaining+1))
 			_ = rc.Close()
 			if int64(len(b)) > remaining {
-				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 			}
 			if err != nil {
-				return "", false, fmt.Errorf("%w: read zip entry", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: read zip entry", ErrUpstream)
 			}
 		} else {
 			b, err = fetchJobLog(seg.jobID)
 			if err != nil {
-				return "", false, err
+				return "", false, nil, err
 			}
 			if int64(len(b)) > remaining {
-				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 			}
 		}
 		used += int64(len(b))
 
-		clean := strings.ToValidUTF8(string(b), "\uFFFD")
+		// gh copyLogWithLinePrefix reads the log through go-gh's sanitizer
+		// and prints every line it gets, a last line without "\n" and the
+		// part of a line before a read error included, without one "\n"
+		// and then one "\r".
+		content, readErr := ghtext.ReaderBytes(b)
 		prefix := []byte(strings.ToValidUTF8(seg.jobName, "\uFFFD") + "\t" + strings.ToValidUTF8(seg.stepName, "\uFFFD") + "\t")
-		scanner := bufio.NewScanner(strings.NewReader(clean))
-		scanner.Buffer(make([]byte, 0, min(len(clean)+1024, 64*1024)), len(clean)+1024)
-		for scanner.Scan() {
-			tb.appendLine(prefix, scanner.Bytes())
+		for len(content) > 0 {
+			line, rest, _ := bytes.Cut(content, []byte("\n"))
+			tb.appendLine(prefix, bytes.TrimSuffix(line, []byte("\r")))
+			content = rest
 		}
-		if err := scanner.Err(); err != nil {
-			return "", false, fmt.Errorf("%w: scan zip entry", ErrUpstream)
+		if readErr != nil {
+			stop := &api.CILogStop{Reason: api.CILogStopInvalidUTF8}
+			if errors.Is(readErr, ghtext.ErrShortSource) {
+				stop.Reason = api.CILogStopShortSource
+			}
+			excerpt, truncated := tb.finish(maxExcerpt)
+			return excerpt, truncated, stop, nil
 		}
 	}
 
 	excerpt, truncated := tb.finish(maxExcerpt)
-	return excerpt, truncated, nil
+	return excerpt, truncated, nil, nil
 }

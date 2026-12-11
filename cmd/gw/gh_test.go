@@ -407,7 +407,13 @@ type ghFixtureState struct {
 	// and per-step files), "aged" (whole-job files only, as GitHub serves
 	// about an hour after the run ends), "mixed" (no step files for e2e),
 	// "missing_job" (no file at all for e2e) or "expired" (410 Gone, as
-	// GitHub answers once the logs are past retention).
+	// GitHub answers once the logs are past retention). The other modes
+	// serve logs gh cannot print in full: "unit_log_404" and
+	// "unit_log_500" (no file for unit, whose job log download fails),
+	// "invalid_utf8" and "invalid_utf8_long" (a step log with an invalid
+	// UTF-8 byte, followed by less or more than gh's 4096-byte transform
+	// buffer), and "control_names" (job and step names with control
+	// characters, and an archive named after them).
 	logArchive string
 }
 
@@ -421,6 +427,27 @@ type fixtureStepLog struct {
 	number int
 	name   string
 	log    string
+}
+
+// ghFixtureControlJobName and ghFixtureControlUnitName replace the names of
+// jobs 201 and 202 in logArchive mode "control_names". gh's API transport
+// turns the JSON escape of ESC and the raw C1 control into caret notation,
+// so gh no longer finds job 201's files in the archive; backspace and form
+// feed arrive as JSON's short escapes, which it leaves alone.
+const (
+	ghFixtureControlJobName  = "lint\x1b[1m\u009b"
+	ghFixtureControlUnitName = "unit\f\b"
+)
+
+// ghFixtureJobNames returns the names of jobs 201 and 202 and of 202's two
+// steps for a logArchive mode.
+func ghFixtureJobNames(logArchive string) (lint, unit, setUp, runTests string) {
+	if logArchive == "control_names" {
+		// A literal backslash before "u001b": gh's JSON sanitizer turns the
+		// escaped text into caret notation too.
+		return ghFixtureControlJobName, ghFixtureControlUnitName, `Set up \u001b job`, "Run\x1b tests\u0085"
+	}
+	return "lint", "unit", "Set up job", "Run tests"
 }
 
 // githubLogBOM starts every log file GitHub serves.
@@ -514,10 +541,27 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 	all := func(string) bool { return true }
 	none := func(string) bool { return false }
 	stepZip := buildRunLogArchive(t, run100Logs, all)
+	withUnitLog := func(log string) []fixtureJobLog {
+		logs := slices.Clone(run100Logs)
+		unit := logs[1]
+		unit.steps = slices.Clone(unit.steps)
+		unit.steps[1].log = log
+		logs[1] = unit
+		return logs
+	}
+	invalidUTF8 := "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:11.0000000Z \x1b[31mbad byte \xff here\r\n"
+	controlNames := slices.Clone(run100Logs)
+	controlNames[0].name = ghFixtureControlJobName
+	controlNames[1].name = ghFixtureControlUnitName
 	runLogZips := map[string][]byte{
-		"aged":        buildRunLogArchive(t, run100Logs, none),
-		"mixed":       buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
-		"missing_job": buildRunLogArchive(t, run100Logs, none, "e2e"),
+		"aged":              buildRunLogArchive(t, run100Logs, none),
+		"mixed":             buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
+		"missing_job":       buildRunLogArchive(t, run100Logs, none, "e2e"),
+		"unit_log_404":      buildRunLogArchive(t, run100Logs, none, "unit"),
+		"unit_log_500":      buildRunLogArchive(t, run100Logs, none, "unit"),
+		"invalid_utf8":      buildRunLogArchive(t, withUnitLog(invalidUTF8+"2024-02-01T00:01:12.0000000Z after\n"), all),
+		"invalid_utf8_long": buildRunLogArchive(t, withUnitLog(invalidUTF8+strings.Repeat("2024-02-01T00:01:12.0000000Z after\n", 200)), all),
+		"control_names":     buildRunLogArchive(t, controlNames, all),
 	}
 
 	return &ghFixtureState{
@@ -760,6 +804,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	headSHA := st.prHeadSHA
 	watchStart := st.watchStart
 	smallLog := st.smallLog
+	logArchive := st.logArchive
 	st.mu.Unlock()
 
 	baseRepo := map[string]any{
@@ -1250,9 +1295,10 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			job2Conc = "success"
 			job3Conc = "success"
 		}
+		lintName, unitName, setUpName, runTestsName := ghFixtureJobNames(logArchive)
 		jobs := []any{
 			map[string]any{
-				"id": 201, "run_id": 100, "run_attempt": attemptNum, "name": "lint",
+				"id": 201, "run_id": 100, "run_attempt": attemptNum, "name": lintName,
 				"status": "completed", "conclusion": "success",
 				// GitHub's documented job and step timestamp shape:
 				// milliseconds and a UTC offset (the same instants as the
@@ -1264,13 +1310,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 				},
 			},
 			map[string]any{
-				"id": 202, "run_id": 100, "run_attempt": attemptNum, "name": "unit",
+				"id": 202, "run_id": 100, "run_attempt": attemptNum, "name": unitName,
 				"status": job2Status, "conclusion": job2Conc,
 				"started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:15Z",
 				"html_url": "https://github.com/Acme/widgets/actions/runs/100/job/202",
 				"steps": []any{
-					map[string]any{"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:05Z"},
-					map[string]any{"number": 2, "name": "Run tests", "status": job2Status, "conclusion": job2Conc, "started_at": "2024-02-01T00:01:05Z", "completed_at": "2024-02-01T00:01:15Z"},
+					map[string]any{"number": 1, "name": setUpName, "status": "completed", "conclusion": "success", "started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:05Z"},
+					map[string]any{"number": 2, "name": runTestsName, "status": job2Status, "conclusion": job2Conc, "started_at": "2024-02-01T00:01:05Z", "completed_at": "2024-02-01T00:01:15Z"},
 				},
 			},
 			map[string]any{
@@ -1292,14 +1338,15 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		} else if runsMode == "success" {
 			job2Conc = "success"
 		}
+		_, unitName, setUpName, runTestsName := ghFixtureJobNames(logArchive)
 		write(http.StatusOK, map[string]any{
-			"id": 202, "run_id": 100, "run_attempt": 1, "name": "unit",
+			"id": 202, "run_id": 100, "run_attempt": 1, "name": unitName,
 			"status": job2Status, "conclusion": job2Conc,
 			"started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:15Z",
 			"html_url": "https://github.com/Acme/widgets/actions/runs/100/job/202",
 			"steps": []any{
-				map[string]any{"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:05Z"},
-				map[string]any{"number": 2, "name": "Run tests", "status": job2Status, "conclusion": job2Conc, "started_at": "2024-02-01T00:01:05Z", "completed_at": "2024-02-01T00:01:15Z"},
+				map[string]any{"number": 1, "name": setUpName, "status": "completed", "conclusion": "success", "started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:05Z"},
+				map[string]any{"number": 2, "name": runTestsName, "status": job2Status, "conclusion": job2Conc, "started_at": "2024-02-01T00:01:05Z", "completed_at": "2024-02-01T00:01:15Z"},
 			},
 		})
 
@@ -1445,7 +1492,15 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/runs/105/artifacts"):
 		write(http.StatusOK, map[string]any{"total_count": 0, "artifacts": []any{}})
 
-	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/jobs/202/logs") || strings.EqualFold(subPath, "/actions/jobs/203/logs")):
+	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_404":
+		write(http.StatusNotFound, map[string]any{"message": "Not Found",
+			"documentation_url": "https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run", "status": "404"})
+
+	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_500":
+		write(http.StatusInternalServerError, map[string]any{"message": "Server Error"})
+
+	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/jobs/202/logs") || strings.EqualFold(subPath, "/actions/jobs/203/logs") ||
+		strings.EqualFold(subPath, "/actions/jobs/201/logs") && logArchive == "control_names"):
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, smallLog)
 
@@ -4596,6 +4651,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_log_failed_mixed_archive", runsMode: "populated", logArchive: "mixed", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_missing_job_archive", runsMode: "populated", logArchive: "missing_job", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_failed_missing_job_archive", runsMode: "populated", logArchive: "missing_job", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
+		// gh prints a log up to an invalid UTF-8 byte, then fails.
+		{name: "run_view_log_invalid_utf8", runsMode: "populated", logArchive: "invalid_utf8", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_failed_invalid_utf8_long", runsMode: "populated", logArchive: "invalid_utf8_long", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
 		{name: "run_view_log_job_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1},
 		{name: "run_view_log_in_progress_job_err", runsMode: "job_in_progress", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},

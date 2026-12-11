@@ -377,7 +377,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 		},
 	} {
 		rawZip := buildOrderedStepZip(t, order)
-		got, truncated, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+		got, truncated, _, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 		if err != nil || truncated {
 			t.Fatalf("anchored match err=%v truncated=%v", err, truncated)
 		}
@@ -415,7 +415,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes, noJobLogFetch(t))
+	excerpt, truncated, _, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes, noJobLogFetch(t))
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("bounded memory extract: %v", err)

@@ -52,7 +52,7 @@ func TestStepLogAgedArchivePrintsWholeJobLogs(t *testing.T) {
 		{name: "2_docs.txt", content: "skipped job log\n"},
 	})
 
-	got, truncated, err := extractStepLogExcerpt(aged, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, truncated, _, err := extractStepLogExcerpt(aged, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	want := "lint\tUNKNOWN STEP\t" + logBOM + "2024-02-01T00:01:00Z lint setup\n" +
 		"lint\tUNKNOWN STEP\t2024-02-01T00:01:01Z lint clean\n" +
 		"build / linux\tUNKNOWN STEP\t2024-02-01T00:02:00Z build setup\n" +
@@ -62,7 +62,7 @@ func TestStepLogAgedArchivePrintsWholeJobLogs(t *testing.T) {
 	}
 
 	// --log-failed prints the whole log of each failed job.
-	got, _, err = extractStepLogExcerpt(aged, jobs, true, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, _, _, err = extractStepLogExcerpt(aged, jobs, true, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	want = "build / linux\tUNKNOWN STEP\t2024-02-01T00:02:00Z build setup\n" +
 		"build / linux\tUNKNOWN STEP\t2024-02-01T00:02:01Z FAIL\n"
 	if err != nil || got != want {
@@ -73,7 +73,7 @@ func TestStepLogAgedArchivePrintsWholeJobLogs(t *testing.T) {
 	legacy := buildOrderedStepZip(t, []zipEntrySpec{
 		{name: "-2147483648_build  linux.txt", content: "legacy line\n"},
 	})
-	got, _, err = extractStepLogExcerpt(legacy, jobs[1:2], false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, _, _, err = extractStepLogExcerpt(legacy, jobs[1:2], false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	if want := "build / linux\tUNKNOWN STEP\tlegacy line\n"; err != nil || got != want {
 		t.Fatalf("--job on a legacy archive = %q, %v; want %q", got, err, want)
 	}
@@ -95,14 +95,14 @@ func TestStepLogMixedArchive(t *testing.T) {
 		{name: "2_lint.txt", content: "whole lint log\n"},
 		{name: "lint/1_Lint.txt", content: "lint step\n"},
 	})
-	got, _, err := extractStepLogExcerpt(mixed, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, _, _, err := extractStepLogExcerpt(mixed, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	want := "unit\tSet up job\tunit setup\nunit\tRun tests\tunit FAIL\ne2e\tUNKNOWN STEP\twhole e2e log\nlint\tLint\tlint step\n"
 	if err != nil || got != want {
 		t.Fatalf("--log on a mixed archive = %q, %v; want %q", got, err, want)
 	}
 	// With --log-failed, the failed "Upload" step has no file and is left
 	// out, and the successful lint job is left out although a step failed.
-	got, _, err = extractStepLogExcerpt(mixed, jobs, true, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, _, _, err = extractStepLogExcerpt(mixed, jobs, true, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	want = "unit\tRun tests\tunit FAIL\ne2e\tUNKNOWN STEP\twhole e2e log\n"
 	if err != nil || got != want {
 		t.Fatalf("--log-failed on a mixed archive = %q, %v; want %q", got, err, want)
@@ -122,7 +122,7 @@ func TestStepLogJobFileNames(t *testing.T) {
 		// The 90th code unit is half of a surrogate pair.
 		{name: "1_" + strings.Repeat("a", 89) + "\uFFFD.txt", content: "long job\n"},
 	})
-	got, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
+	got, _, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 	want := "deploy: prod / eu\tShip\tshipped\n" + long + "\tUNKNOWN STEP\tlong job\n"
 	if err != nil || got != want {
 		t.Fatalf("sanitized names = %q, %v; want %q", got, err, want)
@@ -142,14 +142,14 @@ func TestStepLogMissingJobUsesJobLogAPI(t *testing.T) {
 		fetched = append(fetched, id)
 		return []byte("api line 1\napi line 2"), nil
 	}
-	got, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, fetch)
+	got, _, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, fetch)
 	want := "present\tUNKNOWN STEP\tpresent log\nabsent\tUNKNOWN STEP\tapi line 1\nabsent\tUNKNOWN STEP\tapi line 2\n"
 	if err != nil || got != want || len(fetched) != 1 || fetched[0] != 2 {
 		t.Fatalf("missing job = %q, %v (fetched %v); want %q from job 2", got, err, fetched, want)
 	}
 
 	fetchErr := errors.New("job log gone")
-	if _, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes,
+	if _, _, _, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes,
 		func(int64) ([]byte, error) { return nil, fetchErr }); !errors.Is(err, fetchErr) {
 		t.Fatalf("failed job log download = %v, want %v", err, fetchErr)
 	}
@@ -160,7 +160,7 @@ func TestStepLogMissingJobUsesJobLogAPI(t *testing.T) {
 			many[i] = ciJob(int64(100+i), fmt.Sprintf("job%d", i), "failure")
 		}
 		fetched = nil
-		_, _, err := extractStepLogExcerpt(archive, many, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, fetch)
+		_, _, _, err := extractStepLogExcerpt(archive, many, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, fetch)
 		if n == 25 && (err != nil || len(fetched) != 25) {
 			t.Fatalf("25 missing jobs = %v after %d downloads, want all downloaded", err, len(fetched))
 		}

@@ -2590,6 +2590,19 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 	return exitOK
 }
 
+// ghLogStopMessage is the error gh 2.107.0 `run view --log` fails with
+// after printing the logs before it.
+func ghLogStopMessage(stop *githubapi.CILogStop) string {
+	switch stop.Reason {
+	case githubapi.CILogStopInvalidUTF8:
+		return ghtext.ErrInvalidUTF8.Error()
+	case githubapi.CILogStopShortSource:
+		return ghtext.ErrShortSource.Error()
+	default:
+		return "gw gh: the gateway could not read the rest of the log"
+	}
+}
+
 func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
 	// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L142, L175-L200
 	if len(pf.positional) > 1 || pf.attempt > math.MaxInt32 {
@@ -2700,7 +2713,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		// gh 2.107.0 passes each log through go-gh's ASCII sanitizer
 		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): C0 and C1
 		// controls become caret notation, everything else is printed as is.
-		// The gateway has already replaced invalid UTF-8.
+		// The gateway has already stopped at invalid UTF-8, as gh does.
 		cleanedBytes, _ := ghtext.ContentOutSanitize([]byte(strings.ToValidUTF8(res.Excerpt, "\uFFFD")))
 		cleaned := string(cleanedBytes)
 		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
@@ -2711,6 +2724,10 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		}
 		if res.Truncated {
 			fmt.Fprintln(opts.stderr, "gw gh: log output truncated to 256 KiB gateway limit")
+		}
+		if res.Stop != nil {
+			fmt.Fprintln(opts.stderr, ghLogStopMessage(res.Stop))
+			return exitGHError
 		}
 		return exitOK
 	}

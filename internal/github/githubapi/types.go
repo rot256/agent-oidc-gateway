@@ -194,7 +194,26 @@ type CILogResult struct {
 	JobName   string `json:"job_name,omitempty"`
 	Excerpt   string `json:"excerpt"`
 	Truncated bool   `json:"truncated"`
+	// Stop, when set, is why gh stops part way through the log: it prints
+	// Excerpt, then fails with the error Stop names.
+	Stop *CILogStop `json:"stop,omitempty"`
 }
+
+// CILogStop is the error gh 2.107.0 `run view --log` fails with after
+// printing the logs before it.
+type CILogStop struct {
+	Reason string `json:"reason"`
+}
+
+// CILogStop reasons.
+const (
+	// CILogStopInvalidUTF8: a log has an invalid UTF-8 sequence near its
+	// end (gh: "invalid UTF-8 string").
+	CILogStopInvalidUTF8 = "invalid_utf8"
+	// CILogStopShortSource: a log has an invalid UTF-8 sequence followed
+	// by at least 4096 bytes (gh: "transform: short source buffer").
+	CILogStopShortSource = "short_source_buffer"
+)
 
 type CIRerunResult struct {
 	RunID          int64 `json:"run_id"`
