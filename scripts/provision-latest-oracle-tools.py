@@ -33,11 +33,23 @@ USER_AGENT = "gw-oracle-provision-latest/1"
 PROVIDERS = ("hashicorp/aws", "hetznercloud/hcloud")
 
 
+class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to HTTPS URLs."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise RuntimeError(f"refusing redirect to non-HTTPS URL: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(HTTPSOnlyRedirects)
+
+
 def fetch(url: str) -> bytes:
     if not url.startswith("https://"):
         raise RuntimeError(f"refusing non-HTTPS URL: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=300) as resp:
+    with OPENER.open(req, timeout=300) as resp:
         return resp.read()
 
 
