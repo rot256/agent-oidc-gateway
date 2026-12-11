@@ -59,7 +59,9 @@ func TestParseGrantSpecMaximum(t *testing.T) {
 		{"", nil, capped, 30 * time.Minute, true, nil},
 		{"default", nil, capped, 30 * time.Minute, true, nil},
 		{"", &no, capped, 30 * time.Minute, false, nil},
-		{"1h", nil, capped, time.Hour, true, nil},
+		// A lifetime at the maximum is fixed: refreshing could not
+		// extend it.
+		{"1h", nil, capped, time.Hour, false, nil},
 		{"59m", nil, capped, 59 * time.Minute, true, nil},
 		{"61m", nil, capped, 0, false, errLifetimeExceedsMax},
 		{"1d", nil, capped, 0, false, errLifetimeExceedsMax},
@@ -276,8 +278,9 @@ func TestHeldGrantWithEarlierDeadlineDoesNotCoverARefreshingRequest(t *testing.T
 		approveRequest(t, mgr, res.RequestID)
 		start := time.Now()
 		plain := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "token:use", Target: cappedDest}}}
-		// Right after approval the 1h grant meets a default (30m,
-		// refreshing) add: same hard deadline, later expiry.
+		// Right after approval the 1h grant (fixed: it is at the
+		// maximum) meets a default (30m, refreshing) add: it lasts as
+		// long as the new grant could.
 		again, err := mgr.RequestAccess(ctx, plain)
 		if err != nil || !again.AlreadyGranted {
 			t.Fatalf("add right after approval: %+v, %v", again, err)
@@ -424,7 +427,7 @@ func TestLifetimeRefusalKeepsGitHubReadShorthand(t *testing.T) {
 	issue := lifetimeIssue(t, err)
 	if issue.Code != errcode.LifetimeExceedsMaximum || issue.Alternative == nil ||
 		issue.Alternative.Permission != "github:read" || issue.Alternative.Target != "acme/widgets" ||
-		issue.Suggestion != "Add the pair without --lifetime to get the idle timeout of 1h." {
+		issue.Suggestion != "Add the pair without --lifetime to get a fixed lifetime of 1h." {
 		t.Fatalf("issue = %+v, alternative %+v", issue, issue.Alternative)
 	}
 }
@@ -440,5 +443,59 @@ func TestLifetimeRefusalNamesAFixedLifetime(t *testing.T) {
 	}})
 	if issue := lifetimeIssue(t, err); issue.Suggestion != "Add the pair without --lifetime to get a fixed lifetime of 1h." {
 		t.Fatalf("issue = %+v", issue)
+	}
+}
+
+// A rule with only a maximum below the gateway-wide idle timeout gives a
+// fixed grant: the idle timeout would reach the maximum, so refreshing
+// could never extend the grant. Every surface says so: the add outcome,
+// the agent's capabilities, the refusal advice and the audit log; and a
+// lifetime the agent asks for at the maximum is fixed as well.
+func TestMaximumBelowTheGatewayIdleGivesFixedGrants(t *testing.T) {
+	cfg := cappedConfig(false)
+	cfg.Access["capped"].Lifetimes = config.LifetimeBounds{Max: new(config.Lifetime(time.Hour))}
+	var out bytes.Buffer
+	mgr, err := newTestManager(t, cfg, auditlog.New(&out, 64), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	caps, err := mgr.Capabilities(ctx, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := caps.Lifetimes; l.Idle != "12h" || len(l.Rules) != 1 || l.Rules[0].Idle != "" || l.Rules[0].Max != "1h" {
+		t.Fatalf("lifetimes capability = %+v", l)
+	}
+	_, err = mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "token:use", Target: cappedDest, Lifetime: "2h"},
+	}})
+	if issue := lifetimeIssue(t, err); issue.Suggestion != "Add the pair without --lifetime to get a fixed lifetime of 1h." {
+		t.Fatalf("issue = %+v", issue)
+	}
+	yes := true
+	for _, in := range []PairInput{
+		{Permission: "token:use", Target: cappedDest},
+		{Permission: "token:use", Target: cappedDest, Lifetime: "1h", Refresh: &yes},
+	} {
+		other := newTestIdentity(t, mgr)
+		res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: other, Pairs: []PairInput{in}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := res.Outcomes[0]; o.AccessDuration != "1h" || o.Refresh || o.MaxLifetime != "1h" || res.Refresh {
+			t.Fatalf("lifetime %q refresh %v: outcome %+v, result refresh %t", in.Lifetime, in.Refresh, o, res.Refresh)
+		}
+		view, err := mgr.ApprovePageView(ctx, res.RequestID)
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].Refresh {
+			t.Fatalf("approval view: %+v, %v", view, err)
+		}
+		out.Reset()
+		approveRequest(t, mgr, res.RequestID)
+		if log := out.String(); !strings.Contains(log, `"msg":"grant_approved"`) || !strings.Contains(log, `"refresh":false`) {
+			t.Fatalf("audit log must record a fixed grant:\n%s", log)
+		}
 	}
 }

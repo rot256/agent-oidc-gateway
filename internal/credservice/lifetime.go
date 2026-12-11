@@ -24,11 +24,13 @@ var (
 // each use, or without one a fixed grant for lt.Max. An explicit lifetime
 // or never must be within lt.Max, which the spec carries as the grant's
 // ceiling; it is never lowered to fit: errLifetimeExceedsMax. Without
-// --refresh a grant refreshes on use when an idle timeout applies.
+// --refresh a grant refreshes on use when an idle timeout applies. A grant
+// whose lifetime reaches the maximum is fixed: refreshing could not extend
+// it.
 func parseGrantSpec(lifetime string, refresh *bool, lt config.GrantLifetime) (pairGrantSpec, error) {
 	spec := pairGrantSpec{lifetimeLabel: lifetime, maxDur: lt.Max, refreshSet: refresh != nil}
 	if refresh != nil {
-		spec.refresh = *refresh
+		spec.refresh, spec.askedRefresh = *refresh, *refresh
 	}
 	switch lifetime {
 	case "never":
@@ -61,15 +63,20 @@ func parseGrantSpec(lifetime string, refresh *bool, lt config.GrantLifetime) (pa
 
 // resolve sets the terms of s that come from the pair's effective
 // lifetimes lt: the maximum, a default lifetime's duration, and whether the
-// grant refreshes on use unless the agent said so.
+// grant refreshes on use unless the agent said so. A lifetime at the
+// maximum does not refresh: the maximum ends it from approval anyway.
 func (s *pairGrantSpec) resolve(lt config.GrantLifetime) {
 	s.maxDur = lt.Max
 	d, refresh := lt.Default()
 	if s.lifetimeLabel == "default" {
 		s.accessDur = d
 	}
-	if !s.refreshSet {
-		s.refresh = refresh
+	s.refresh = refresh
+	if s.refreshSet {
+		s.refresh = s.askedRefresh
+	}
+	if s.maxDur > 0 && s.accessDur >= s.maxDur {
+		s.refresh = false
 	}
 }
 

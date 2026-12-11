@@ -180,9 +180,12 @@ type pairGrantSpec struct {
 	// maxDur is the maximum lifetime: the grant ends at most this long
 	// after approval, refreshed or not. Zero for none but the 365d limit.
 	maxDur time.Duration
-	// refreshSet is set when the agent chose refresh; otherwise it follows
-	// the pair's lifetimes (refreshing when an idle timeout applies).
-	refreshSet bool
+	// refreshSet is set when the agent chose refresh, askedRefresh is its
+	// choice; otherwise refresh follows the pair's lifetimes (refreshing
+	// when an idle timeout applies). Requests are compared by these
+	// requested terms, not by the resolved ones, which change on reload.
+	refreshSet   bool
+	askedRefresh bool
 }
 
 func (s pairGrantSpec) expiry(now time.Time) time.Time {
@@ -1327,9 +1330,18 @@ func (g *grantState) coversTerms(spec pairGrantSpec, now time.Time) bool {
 	case spec.accessDur == 0:
 		return false
 	default:
-		return (!spec.refresh || g.refreshable && g.accessDuration >= spec.accessDur && g.reachesDeadlineOf(spec, now)) &&
+		return (!spec.refresh || g.refreshable && g.accessDuration >= spec.accessDur && g.reachesDeadlineOf(spec, now) ||
+			g.outlastsMaxOf(spec, now)) &&
 			!g.expiry().Before(spec.expiry(now))
 	}
+}
+
+// outlastsMaxOf reports whether g, refreshing or not, lasts at least as
+// long as a grant with spec approved at now can: until its maximum
+// lifetime. A fixed grant that ends at its maximum covers a refreshing
+// request with the same maximum.
+func (g *grantState) outlastsMaxOf(spec pairGrantSpec, now time.Time) bool {
+	return spec.maxDur > 0 && !g.expiry().Before(now.Add(spec.maxDur))
 }
 
 // reachesDeadlineOf reports whether g can refresh at least as long as a

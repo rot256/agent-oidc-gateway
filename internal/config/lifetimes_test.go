@@ -177,16 +177,24 @@ func TestGrantLifetimeCombination(t *testing.T) {
 			want:   GrantLifetime{Idle: 15 * m, Max: h},
 		},
 		{
-			name: "rule max below the gateway-wide idle lowers the idle", globalIdle: 12 * h,
+			// An idle timeout reaching the maximum could never end the
+			// grant before it: the grant is fixed.
+			name: "rule max below the gateway-wide idle gives a fixed grant", globalIdle: 12 * h,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(0, h))},
-			want:   GrantLifetime{Idle: h, Max: h},
+			want:   GrantLifetime{Max: h},
 		},
 		{
-			name: "rule idle above the gateway-wide max is the max", globalIdle: h, globalMax: dd,
+			name: "rule idle above the gateway-wide max gives a fixed grant", globalIdle: h, globalMax: dd,
 			groups: map[string][]string{"admin": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"admin": approvers(bounds(3*dd, 0))},
-			want:   GrantLifetime{Idle: dd, Max: dd},
+			want:   GrantLifetime{Max: dd},
+		},
+		{
+			name: "rule idle equal to its max gives a fixed grant", globalIdle: 12 * h,
+			groups: map[string][]string{"admin": {"aws:assume admin"}},
+			access: map[string]*AccessEntry{"admin": approvers(bounds(h, h))},
+			want:   GrantLifetime{Max: h},
 		},
 		{
 			name: "max only, no idle anywhere: a fixed grant", globalMax: 7 * dd,
@@ -201,10 +209,10 @@ func TestGrantLifetimeCombination(t *testing.T) {
 			want:   GrantLifetime{Idle: 30 * m, Max: h},
 		},
 		{
-			name: "an entry without a max never loosens one with a max", globalIdle: 12 * h,
+			name: "an entry without a max never loosens one with a max (fixed)", globalIdle: 12 * h,
 			groups: map[string][]string{"a": {"aws:assume admin"}, "b": {"aws:assume admin"}},
 			access: map[string]*AccessEntry{"a": approvers(LifetimeBounds{}), "b": approvers(bounds(0, 2*h))},
-			want:   GrantLifetime{Idle: 2 * h, Max: 2 * h},
+			want:   GrantLifetime{Max: 2 * h},
 		},
 		{
 			name: "equal maximums take the shorter idle", globalIdle: 12 * h,
@@ -293,9 +301,9 @@ func TestRuleLifetimes(t *testing.T) {
 	cfg.Lifetimes.Idle = new(Lifetime(12 * h))
 	got := cfg.RuleLifetimes()
 	want := []RuleLifetime{
-		{Permission: "aws:assume", Target: "admin", Idle: h, Max: h},
+		{Permission: "aws:assume", Target: "admin", Max: h},
 		{Permission: "aws:assume", Target: "admin", Idle: 10 * time.Minute, Max: 4 * h},
-		{Permission: "aws:assume", Target: "billing", Idle: h, Max: h},
+		{Permission: "aws:assume", Target: "billing", Max: h},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("RuleLifetimes = %+v, want %+v", got, want)

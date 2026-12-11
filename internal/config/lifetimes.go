@@ -145,8 +145,9 @@ func (b LifetimeBounds) validate(path string) error {
 
 // GrantLifetime is the effective idle timeout and maximum lifetime of a
 // grant for one pair. Idle is zero for a fixed grant (only Max applies);
-// Max is zero when no maximum applies but the 365d limit. Idle never
-// exceeds a nonzero Max.
+// Max is zero when no maximum applies but the 365d limit. Idle is below a
+// nonzero Max: an idle timeout as long as the maximum could never end a
+// grant before it, so such a grant is fixed.
 type GrantLifetime struct {
 	Idle time.Duration
 	Max  time.Duration
@@ -190,8 +191,8 @@ func (g GrantLifetime) looser(than GrantLifetime) bool {
 }
 
 // entryLifetime is the lifetime of grants made by entry: its own idle and
-// max where set, the gateway-wide ones otherwise, and an idle timeout
-// above the maximum lowered to it.
+// max where set, the gateway-wide ones otherwise. An idle timeout at or
+// above the maximum is dropped: the grant is fixed and ends at the maximum.
 func (c *Config) entryLifetime(entry *AccessEntry) GrantLifetime {
 	lt := GrantLifetime{Idle: c.Lifetimes.Idle.Std(), Max: c.Lifetimes.Max.Std()}
 	if entry != nil {
@@ -202,8 +203,8 @@ func (c *Config) entryLifetime(entry *AccessEntry) GrantLifetime {
 			lt.Max = entry.Lifetimes.Max.Std()
 		}
 	}
-	if lt.HasMax() && lt.Idle > lt.Max {
-		lt.Idle = lt.Max
+	if lt.HasMax() && lt.Idle >= lt.Max {
+		lt.Idle = 0
 	}
 	return lt
 }
