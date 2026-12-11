@@ -114,13 +114,14 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		for _, e := range envelope.Errors {
 			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names)})
 		}
-		types, paths := gqlErr.logValues()
+		types, paths, omitted := gqlErr.logValues()
 		s.logWarn(auth.Client, "github_graphql_error",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
 			"types", types,
 			"paths", paths,
+			"omitted", omitted,
 		)
 		if gqlErr.allOfType("NOT_FOUND") {
 			return &APIError{StatusCode: http.StatusNotFound}

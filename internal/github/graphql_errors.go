@@ -43,9 +43,18 @@ var (
 	reGraphQLName      = regexp.MustCompile(`[_A-Za-z][_0-9A-Za-z]*`)
 )
 
+// graphQLLogEntries bounds how many distinct errors logValues names. A list
+// read can carry an error for every item (pr list -L 100 with checks gives
+// 100 paths that differ only in the list index).
+const graphQLLogEntries = 10
+
 func (e *GraphQLError) Error() string {
-	types, paths := e.logValues()
-	return "github: GraphQL error (types " + types + ", paths " + paths + ")"
+	types, paths, omitted := e.logValues()
+	msg := "github: GraphQL error (types " + types + ", paths " + paths
+	if omitted > 0 {
+		msg += ", " + strconv.Itoa(omitted) + " more"
+	}
+	return msg + ")"
 }
 
 func (e *GraphQLError) Is(target error) bool {
@@ -88,15 +97,27 @@ func (e *GraphQLError) allOfType(t string) bool {
 }
 
 // logValues joins the error types and the dotted paths, each list separated
-// by commas, for the audit log.
-func (e *GraphQLError) logValues() (types, paths string) {
-	t := make([]string, 0, len(e.Errors))
-	p := make([]string, 0, len(e.Errors))
+// by commas, for the audit log. Repeated errors (same type and path) are
+// named once, and only the first graphQLLogEntries distinct errors are
+// named; omitted counts the distinct errors left out.
+func (e *GraphQLError) logValues() (types, paths string, omitted int) {
+	type key struct{ typ, path string }
+	var t, p []string
+	seen := make(map[key]bool)
 	for _, entry := range e.Errors {
-		t = append(t, entry.Type)
-		p = append(p, strings.Join(entry.Path, "."))
+		k := key{entry.Type, strings.Join(entry.Path, ".")}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if len(t) == graphQLLogEntries {
+			omitted++
+			continue
+		}
+		t = append(t, k.typ)
+		p = append(p, k.path)
 	}
-	return strings.Join(t, ","), strings.Join(p, ",")
+	return strings.Join(t, ","), strings.Join(p, ","), omitted
 }
 
 func graphQLErrorType(t string) string {

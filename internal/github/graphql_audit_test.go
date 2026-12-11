@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,5 +52,56 @@ func TestGraphQLErrorAuditLog(t *testing.T) {
 	}
 	if strings.Contains(logBuf.String(), injected) || strings.Contains(logBuf.String(), message) {
 		t.Fatalf("log carries GitHub error text:\n%s", logBuf.String())
+	}
+}
+
+// graphQLErrorLogEntries returns the github_graphql_error entries of log.
+func graphQLErrorLogEntries(log string) []map[string]any {
+	var entries []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(line), &e) == nil && e["msg"] == "github_graphql_error" {
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
+
+// A read whose response has an error per list item (pr list -L 100 with a
+// token that cannot read checks) names each distinct error once, and at most
+// ten of them; the rest are counted.
+func TestGraphQLErrorAuditLogBounded(t *testing.T) {
+	const named = 10
+	mgr := newLiveManager(t)
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:read", "acme/widgets"})
+	var logBuf bytes.Buffer
+	svc := reviewProvider(mgr, auditlog.New(&logBuf, 50), func(r *http.Request) (*http.Response, error) {
+		data := graphViewResponse(testGraphRequest(r), 1)
+		var errs []any
+		for i := range 100 {
+			entry := map[string]any{"type": "FORBIDDEN", "path": []any{"repository", "item", "reviewPage", "nodes", i}}
+			errs = append(errs, entry, entry)
+		}
+		data["errors"] = errs
+		return jsonResponse(r, http.StatusOK, data), nil
+	})
+	_, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7})
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("PR view error %v, want an upstream error", err)
+	}
+	entries := graphQLErrorLogEntries(logBuf.String())
+	if len(entries) != 1 {
+		t.Fatalf("%d github_graphql_error entries, want 1:\n%s", len(entries), logBuf.String())
+	}
+	var wantTypes, wantPaths []string
+	for i := range named {
+		wantTypes = append(wantTypes, "FORBIDDEN")
+		wantPaths = append(wantPaths, "repository.item.reviewPage.nodes."+strconv.Itoa(i))
+	}
+	if e := entries[0]; e["types"] != strings.Join(wantTypes, ",") || e["paths"] != strings.Join(wantPaths, ",") || e["omitted"] != float64(100-named) {
+		t.Fatalf("log entry %v, want %d distinct paths and %d omitted", e, named, 100-named)
+	}
+	if want := "github: GraphQL error (types " + strings.Join(wantTypes, ",") + ", paths " + strings.Join(wantPaths, ",") + ", 90 more)"; err.Error() != want {
+		t.Fatalf("error %q, want %q", err, want)
 	}
 }
