@@ -306,6 +306,8 @@ func projectTestGQL(val any, fields []gqlSelField, frags map[string][]gqlSelFiel
 const (
 	testGHRepo         = "Acme/widgets"
 	testGHRepoID       = int64(123)
+	testGHDocsRepo     = "Acme/docs"
+	testGHDocsRepoID   = int64(124)
 	testGHGatewayToken = "ghp_gateway_upstream_fixture_token_012345"
 	testGHOracleToken  = "ghp_oracle_direct_fixture_token_012345678"
 	testGHHeadSHA      = "0123456789abcdef0123456789abcdef01234567"
@@ -320,6 +322,7 @@ type ghFixtureState struct {
 	checksMode       string // "", "all_pass", "has_fail", "cancelled_only", "empty"
 	repoMode         string // "", "no_readme", "empty"
 	multiPage        bool
+	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
 	customBodyActive bool
 	customBody       string
 	prHeadRef        string
@@ -1268,6 +1271,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	checksMode := st.checksMode
 	repoMode := st.repoMode
 	multiPage := st.multiPage
+	issueLinks := st.issueLinks
 	customBodyActive := st.customBodyActive
 	customBody := st.customBody
 	headRef := st.prHeadRef
@@ -1864,6 +1868,17 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"commentPage":    commentConn,
 		"page":           commentConn,
 	}
+	if issueLinks {
+		link := func(repo string, n int) map[string]any {
+			return map[string]any{"number": n, "repository": map[string]any{"nameWithOwner": repo}}
+		}
+		issObj["issueType"] = map[string]any{"name": "Bug"}
+		issObj["parent"] = link("Acme/secret-project", 3)
+		issObj["subIssues"] = map[string]any{"nodes": []any{link("Acme/widgets", 8), nil, link("Acme/docs", 9), link("Acme/secret-project", 4)}}
+		issObj["subIssuesSummary"] = map[string]any{"total": 3, "completed": 1}
+		issObj["blockedBy"] = map[string]any{"nodes": []any{link("Other/private", 1)}}
+		issObj["blocking"] = map[string]any{"nodes": []any{link("Acme/docs", 10), link("Acme/widgets", 11)}}
+	}
 
 	selectedItem := issObj
 	if strings.Contains(q, "pullRequest(") {
@@ -2141,7 +2156,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main"},
+			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main", "github:issues:read acme/docs"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:admin"}},
@@ -2169,8 +2184,11 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		auditlog.New(io.Discard, 50),
 		credservice.WithClock(h.Now),
 		credservice.WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
-			if strings.EqualFold(slug, testGHRepo) {
+			switch {
+			case strings.EqualFold(slug, testGHRepo):
 				return testGHRepoID, nil
+			case strings.EqualFold(slug, testGHDocsRepo):
+				return testGHDocsRepoID, nil
 			}
 			return 0, githubpolicy.ErrRepoNotFound
 		}),

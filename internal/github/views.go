@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,9 +50,10 @@ type graphConnection[T any] struct {
 }
 
 // graphNodes is a connection read as a single page, for the issue
-// relationships gh shows without paging.
+// relationships gh shows without paging. GitHub returns null for a node the
+// token cannot see; such nodes are skipped.
 type graphNodes[T any] struct {
-	Nodes []T `json:"nodes"`
+	Nodes []*T `json:"nodes"`
 }
 
 type graphRepo[T any] struct {
@@ -300,7 +302,9 @@ type viewReviewRequest struct {
 	ID string `json:"id"`
 }
 
-// IssueView projects one issue without querying other numbered resources.
+// IssueView projects one issue. Its linked issues (parent, sub-issues,
+// blocked-by, blocking) are returned only where the identity may read
+// issues in the linked issue's repository; the others are left out.
 func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueViewResult, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
@@ -364,6 +368,11 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	if err := out.finishItem(in.Number, pr); err != nil {
 		return nil, err
 	}
+	if !pr {
+		if err := s.keepReadableLinks(ctx, identity, owner, repo, out); err != nil {
+			return nil, err
+		}
+	}
 	r.itemID = out.ID
 	var itemResult any = &out.PRViewResult
 	if !pr {
@@ -393,19 +402,74 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 func (out *viewQuery) issueResult() *api.IssueViewResult {
 	res := &api.IssueViewResult{ItemView: out.ItemView, StateReason: out.StateReason,
 		IssueType: out.IssueType, Parent: out.Parent}
-	if out.SubIssuePage != nil {
-		res.SubIssues = out.SubIssuePage.Nodes
-	}
+	res.SubIssues = linkedNodes(out.SubIssuePage)
 	if out.SubIssuesSummary != nil {
 		res.SubIssuesSummary = *out.SubIssuesSummary
 	}
-	if out.BlockedByPage != nil {
-		res.BlockedBy = out.BlockedByPage.Nodes
-	}
-	if out.BlockingPage != nil {
-		res.Blocking = out.BlockingPage.Nodes
-	}
+	res.BlockedBy = linkedNodes(out.BlockedByPage)
+	res.Blocking = linkedNodes(out.BlockingPage)
 	return res
+}
+
+// linkedNodes returns the non-null nodes of a relationship, nil when none.
+func linkedNodes(page *graphNodes[api.LinkedIssue]) []api.LinkedIssue {
+	if page == nil {
+		return nil
+	}
+	var out []api.LinkedIssue
+	for _, n := range page.Nodes {
+		if n != nil {
+			out = append(out, *n)
+		}
+	}
+	return out
+}
+
+// keepReadableLinks drops every linked issue whose repository the identity
+// may not read issues in. A link can name any repository the gateway's
+// token sees, so the viewed repository's grant says nothing about it: each
+// other repository is checked with the same authorization as a direct
+// `issue view` there. Null nodes are dropped too.
+func (s *Service) keepReadableLinks(ctx context.Context, identity credservice.Identity, owner, repo string, out *viewQuery) error {
+	viewed := strings.ToLower(owner + "/" + repo)
+	readable := map[string]bool{viewed: true}
+	var authErr error
+	allowed := func(n *api.LinkedIssue) bool {
+		if n == nil || authErr != nil {
+			return false
+		}
+		name := strings.ToLower(n.Repository.NameWithOwner)
+		if ok, seen := readable[name]; seen {
+			return ok
+		}
+		linkOwner, linkRepo, err := ValidateRepo(n.Repository.NameWithOwner)
+		if err != nil {
+			readable[name] = false
+			return false
+		}
+		pair := grants.Pair{Permission: githubpolicy.PermIssuesRead,
+			Target: grants.Target{Kind: grants.TargetRepo, Owner: linkOwner, Repo: linkRepo}}
+		_, err = s.auth.Authorize(ctx, identity, pair)
+		var missing *credservice.MissingGrantError
+		switch {
+		case err == nil:
+			readable[name] = true
+		case errors.As(err, &missing):
+			readable[name] = false
+		default:
+			authErr = err
+		}
+		return readable[name]
+	}
+	if !allowed(out.Parent) {
+		out.Parent = nil
+	}
+	for _, page := range []*graphNodes[api.LinkedIssue]{out.SubIssuePage, out.BlockedByPage, out.BlockingPage} {
+		if page != nil {
+			page.Nodes = slices.DeleteFunc(page.Nodes, func(n *api.LinkedIssue) bool { return !allowed(n) })
+		}
+	}
+	return authErr
 }
 
 func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool) error {

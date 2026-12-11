@@ -99,7 +99,7 @@ removed.
 - `gw gh pr review <number>`: `--approve`, `--comment`, or `--request-changes`, with optional/required `--body` or `--body-file` (`github:pull-requests:write`; upstream GitHub 422 rejections such as self-approval return `422 upstream_rejected`)
 - `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, optional `--match-head-commit <sha>` (`github:pull-requests:write` on the repo and `github:contents:write` covering the base branch)
 - `gw gh issue list` (alias `ls`): optional `--state` (`open`, `closed`, `all`), `--author`, `--assignee`, `--label`, `--milestone`, `--mention`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:issues:read`)
-- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`)
+- `gw gh issue view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:issues:read`); the parent, sub-issues, blocked-by and blocking lines list only linked issues in repositories the agent holds `github:issues:read` for
 - `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label` (`github:issues:write`)
 - `gw gh issue comment <number>`: `--body` or `--body-file` (`github:issues:write`)
 - `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issues:write`)
