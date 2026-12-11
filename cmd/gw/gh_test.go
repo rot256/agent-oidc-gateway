@@ -359,6 +359,55 @@ type ghFixtureState struct {
 	stepLogZip []byte
 }
 
+// fixtureJobLog is one job of a fixture run and the logs of its steps.
+type fixtureJobLog struct {
+	name  string
+	steps []fixtureStepLog
+}
+
+type fixtureStepLog struct {
+	number int
+	name   string
+	log    string
+}
+
+// githubLogBOM starts every log file GitHub serves.
+const githubLogBOM = "\uFEFF"
+
+// buildRunLogArchive builds a run log archive laid out as GitHub's: for the
+// job at index i a whole-job log "<i>_<job>.txt" (its steps' logs in order)
+// and "<job>/system.txt", and one "<job>/<n>_<step>.txt" per step.
+func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, job := range jobs {
+		var whole strings.Builder
+		whole.WriteString(githubLogBOM)
+		for _, step := range job.steps {
+			whole.WriteString(step.log)
+		}
+		add(fmt.Sprintf("%d_%s.txt", i, job.name), whole.String())
+		add(job.name+"/system.txt", githubLogBOM+"2024-02-01T00:00:59.0000000Z Requested labels: ubuntu-latest\n")
+		for _, step := range job.steps {
+			add(fmt.Sprintf("%s/%d_%s.txt", job.name, step.number, step.name), githubLogBOM+step.log)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func buildStepLogZip(t *testing.T, entries map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -390,12 +439,20 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 			strings.Repeat("log line before failure\n2024-02-01T00:01:02.0000000Z ", 3600) +
 			"##[error] assertion failed in TestWidget\n",
 	})
-	stepZip := buildStepLogZip(t, map[string]string{
-		"lint/1_Run linter.txt": "2024-02-01T00:01:05.1234567Z Running golangci-lint\n2024-02-01T00:01:09.0000000Z Lint clean\n",
-		"unit/1_Set up job.txt": "2024-02-01T00:01:01.0000000Z Runner initialized\n",
-		"unit/2_Run tests.txt":  "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:12.0000000Z --- FAIL: TestWidget (0.02s)\n2024-02-01T00:01:12.5000000Z     widget_test.go:19: unexpected nil\n",
-		"e2e/1_Run e2e.txt":     "2024-02-01T00:01:20.0000000Z Starting e2e suite\n2024-02-01T00:03:20.0000000Z Error: timed out waiting for server\n",
-	})
+	run100Logs := []fixtureJobLog{
+		{name: "lint", steps: []fixtureStepLog{
+			{1, "Run linter", "2024-02-01T00:01:05.1234567Z Running golangci-lint\n2024-02-01T00:01:09.0000000Z Lint clean\n"},
+		}},
+		{name: "unit", steps: []fixtureStepLog{
+			{1, "Set up job", "2024-02-01T00:01:01.0000000Z Runner initialized\n"},
+			{2, "Run tests", "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:12.0000000Z --- FAIL: TestWidget (0.02s)\n2024-02-01T00:01:12.5000000Z     widget_test.go:19: unexpected nil\r\n" +
+				"2024-02-01T00:01:12.6000000Z \x1b[31mgot \"C:\\\\tmp\\\\x\" \\n\u009b0m\x1b[0m\tcol\rover\n"},
+		}},
+		{name: "e2e", steps: []fixtureStepLog{
+			{1, "Run e2e", "2024-02-01T00:01:20.0000000Z Starting e2e suite\n2024-02-01T00:03:20.0000000Z Error: timed out waiting for server\n"},
+		}},
+	}
+	stepZip := buildRunLogArchive(t, run100Logs)
 
 	return &ghFixtureState{
 		prMode:     "populated",
@@ -3805,7 +3862,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 
 	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
 
-	// Single job untruncated with ANSI -> terminal-sanitized gh format, exit 0, empty stderr.
+	// Single job untruncated with ANSI -> gh's caret notation for control characters, exit 0, empty stderr.
 	h.upstream.state.mu.Lock()
 	origStepZip := h.upstream.state.stepLogZip
 	h.upstream.state.stepLogZip = buildStepLogZip(t, map[string]string{
@@ -3817,7 +3874,7 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 	h.upstream.state.mu.Unlock()
 
 	code, out, errOut = runLog("--job", "202", "--log", "-R", "Acme/widgets")
-	if code != 0 || errOut != "" || !strings.Contains(out, "unit\tSet up job\t") || !strings.Contains(out, "unit\tRun tests\t") || strings.Contains(out, "lint\t") || strings.Contains(out, "\x1b") || !strings.Contains(out, `\x1b[31mred\x1b[0m`) {
+	if code != 0 || errOut != "" || !strings.Contains(out, "unit\tSet up job\t") || !strings.Contains(out, "unit\tRun tests\t") || strings.Contains(out, "lint\t") || strings.Contains(out, "\x1b") || !strings.Contains(out, "detail ^[[31mred^[[0m\n") {
 		t.Fatalf("run view --job 202 --log: code=%d out=%q err=%q", code, out, errOut)
 	}
 

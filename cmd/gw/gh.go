@@ -2679,7 +2679,12 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			return reportGHError(opts.stderr, err)
 		}
 
-		cleaned := gwclient.SanitizeMultilineDisplayText(res.Excerpt)
+		// gh 2.107.0 passes each log through go-gh's ASCII sanitizer
+		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): C0 and C1
+		// controls become caret notation, everything else is printed as is.
+		// The gateway has already replaced invalid UTF-8.
+		cleanedBytes, _ := ghContentOutSanitize([]byte(strings.ToValidUTF8(res.Excerpt, "\uFFFD")))
+		cleaned := string(cleanedBytes)
 		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
 			cleaned += "\n"
 		}
