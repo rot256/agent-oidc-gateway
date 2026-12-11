@@ -21,6 +21,10 @@ import (
 // process and the typed fake GitHub: the agent-facing CLI path end to end
 // (gw gh -> gateway HTTP API -> GitHub REST/GraphQL), reads and writes. A
 // stub gh first on PATH makes any fallback to native gh fail the test.
+// staleHeadMergeErr is what gw gh pr merge --match-head-commit prints when
+// the pull request head is not the given commit.
+const staleHeadMergeErr = "gw gh: gateway error (409 head_changed): pull request head changed; review the current tip before merging\n"
+
 func TestIntegrationGWGHCLI(t *testing.T) {
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
@@ -155,8 +159,11 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 		mustGH(t, "pr", "close", "42", "-R", githubRepo)
 		mustGH(t, "pr", "reopen", "42", "-R", githubRepo)
-		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code == 0 {
-			t.Fatalf("merge with a stale head SHA succeeded: %+v", res)
+		// A stale --match-head-commit is refused by the gateway's own head
+		// check (typed head_changed) before any merge write.
+		written := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code != 1 || res.out != "" || res.err != staleHeadMergeErr || gh.writes.Load() != written {
+			t.Fatalf("merge with a stale head SHA: %+v (%d writes), want exit 1, %q and no write", res, gh.writes.Load()-written, staleHeadMergeErr)
 		}
 		mustGH(t, "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", githubSHA)
 		if res := mustGH(t, "issue", "create", "-R", githubRepo, "--title", "Issue title", "--body", "", "--label", "bug", "--label", "DOCS"); !strings.Contains(res.out, "/issues/") {

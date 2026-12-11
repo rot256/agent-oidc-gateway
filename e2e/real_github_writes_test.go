@@ -297,8 +297,8 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 		p := pull()
 		return p.Mergeable != nil && *p.Mergeable && p.Head.SHA == amended
 	})
-	if res := w.gwRun(t, w.wsDir, "gh", "pr", "merge", n, "-R", w.repoSlug, "--squash", "--match-head-commit", first); res.code == 0 {
-		t.Fatalf("step %s: merge with the stale head %s succeeded", step, first)
+	if res := w.gwRun(t, w.wsDir, "gh", "pr", "merge", n, "-R", w.repoSlug, "--squash", "--match-head-commit", first); res.code != 1 || res.out != "" || res.err != staleHeadMergeErr {
+		t.Fatalf("step %s: merge with the stale head %s: exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", step, first, res.code, staleHeadMergeErr, res.out, res.err)
 	}
 	if p := pull(); p.Merged {
 		t.Fatalf("step %s: stale-head merge merged the pull request", step)
