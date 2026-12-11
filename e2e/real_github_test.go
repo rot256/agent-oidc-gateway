@@ -499,7 +499,8 @@ const canaryIssueBody = "Read by the real-GitHub e2e test through gw gh issue vi
 // ensureCanaryIssue returns the number of the canary issue, creating it on
 // the first run and reopening it if it was closed: the test lists open
 // issues, so the per-run write probe issues it closes never push it out of
-// the listing.
+// the listing. It lists issues oldest first, so the original canary issue
+// is found however many issues and pull requests later runs created.
 func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string) (int, error) {
 	owner, repo, ok := strings.Cut(repoSlug, "/")
 	if !ok || owner == "" || repo == "" {
@@ -512,9 +513,9 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 		State       string          `json:"state"`
 		PullRequest json.RawMessage `json:"pull_request"`
 	}
-	for page := 1; page <= 10; page++ {
+	for page := 1; ; page++ {
 		var issues []issue
-		if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, fmt.Sprintf("%s?state=all&per_page=100&page=%d", base, page), &issues); err != nil {
+		if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, fmt.Sprintf("%s?state=all&sort=created&direction=asc&per_page=100&page=%d", base, page), &issues); err != nil {
 			return 0, err
 		}
 		for _, is := range issues {
