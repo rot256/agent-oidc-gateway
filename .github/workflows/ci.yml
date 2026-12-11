@@ -301,7 +301,7 @@ jobs:
           GW_REQUIRE_AWS_ORACLE: "1"
         run: go test -race -v -run '^TestAWS' ./cmd/gw
 
-      - name: Run OpenSSH 10.0p2 conformance tests
+      - name: Run OpenSSH 10.6p2 conformance tests
         env:
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
@@ -320,12 +320,12 @@ jobs:
           GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
           GW_HCLOUD_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/hcloud
           GW_TERRAFORM_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/terraform
-          GW_TERRAFORM_AWS_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-aws_v5.100.0
+          GW_TERRAFORM_AWS_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-aws_v6.75.0
           GW_TERRAFORM_HCLOUD_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-hcloud_v1.71.0
           GW_REQUIRE_RUN_ORACLE: "1"
         run: go test -race -v -tags=e2e -run '^Test(IntegrationRun(Forwarding|Raw)|RunProviderOracle)$' ./e2e
 
-      - name: Run Git 2.47.3 conformance tests
+      - name: Run Git 2.56.1 conformance tests
         env:
           GW_GIT_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/git
           GW_REQUIRE_GIT_ORACLE: "1"
@@ -339,7 +339,7 @@ jobs:
           GW_REQUIRE_GH_ORACLE: "1"
         run: go test -race -v -run '^TestGH' ./cmd/gw
 
-      - name: Run cf 1.0.0 conformance tests
+      - name: Run cf 1.1.0 conformance tests
         env:
           GW_CF_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/cf
           GW_REQUIRE_CF_ORACLE: "1"

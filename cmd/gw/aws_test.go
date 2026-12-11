@@ -623,7 +623,7 @@ func TestAWSOracle(t *testing.T) {
 	path := filepath.Dir(oracle) + ":/usr/bin:/bin"
 	env := awsFixtureEnv(root, path)
 	ver := runAWSFixture(t, oracle, root, env, []string{"--version"}, "")
-	if ver.code != 0 || !strings.HasPrefix(ver.stdout+ver.stderr, "aws-cli/2.27.41 ") {
+	if ver.code != 0 || !strings.HasPrefix(ver.stdout+ver.stderr, "aws-cli/2.43.7 ") {
 		t.Fatalf("unexpected AWS oracle: %+v", ver)
 	}
 	gw := buildAWSFixtureGW(t, root)
@@ -693,7 +693,7 @@ func TestAWSOracle(t *testing.T) {
 		{name: "nested help", args: []string{"sts", "get-caller-identity", "help"}, wantCode: -1},
 		{name: "generated skeleton", args: []string{"sts", "assume-role", "--generate-cli-skeleton"}},
 		{name: "local config", args: []string{"configure", "get", "region"}, wantCode: 1},
-		{name: "s3 help option error", args: []string{"s3", "ls", "--help"}, wantCode: 252},
+		{name: "s3 help flag", args: []string{"s3", "ls", "--help"}, wantCode: -1},
 		{name: "invalid query", args: []string{"sts", "get-caller-identity", "--query", "["}, wantCode: 252},
 		{name: "invalid JSON", args: []string{"sts", "get-caller-identity", "--cli-input-json", "{bad"}, wantCode: 252},
 		{name: "invalid S3 ACL", args: []string{"s3", "cp", "upload", "s3://fixture/data", "--acl", "invalid-acl"}, wantCode: 252},
@@ -1605,8 +1605,8 @@ import time
 import boto3
 import botocore
 
-assert boto3.__version__ == "1.38.46"
-assert botocore.__version__ == "1.38.46"
+assert boto3.__version__ == "1.44.23"
+assert botocore.__version__ == "1.44.23"
 creds = boto3.Session().get_credentials()
 assert creds.method == "custom-process"
 # Read the initial value directly: normal access refreshes immediately

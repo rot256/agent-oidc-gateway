@@ -43,7 +43,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-var gitOracleVersionRe = regexp.MustCompile(`^git version 2\.47\.3$`)
+var gitOracleVersionRe = regexp.MustCompile(`^git version 2\.56\.1$`)
 
 func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 	t.Helper()
@@ -55,7 +55,7 @@ func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 		code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "--version")
 		ver := strings.TrimSpace(string(out) + string(errOut))
 		if code != 0 || !gitOracleVersionRe.MatchString(ver) {
-			t.Fatalf("unexpected GW_GIT_ORACLE version: code=%d output=%q (want git version 2.47.3)", code, ver)
+			t.Fatalf("unexpected GW_GIT_ORACLE version: code=%d output=%q (want git version 2.56.1)", code, ver)
 		}
 		return oracle, path
 	}

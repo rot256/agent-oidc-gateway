@@ -4,13 +4,13 @@
   "tools": [
     {
       "name": "aws",
-      "version": "2.27.41",
+      "version": "2.43.7",
       "platform": "linux/amd64",
-      "url": "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.27.41.zip",
-      "sha256": "15daae6cc803984064e3d4be9cfd07c4ae8ea703633c0a0b67acc6e321f706a3",
+      "url": "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.43.7.zip",
+      "sha256": "392c068dbe744158b8d78b799d45ce2cab314718a59c52ca87f1a023351260c7",
       "archive_type": "awscli-zip",
       "version_args": ["--version"],
-      "version_regex": "^aws-cli/2\\.27\\.41 "
+      "version_regex": "^aws-cli/2\\.43\\.7 "
     },
     {
       "name": "hcloud",
@@ -25,14 +25,14 @@
     },
     {
       "name": "terraform",
-      "version": "1.12.2",
+      "version": "1.17.3",
       "platform": "linux/amd64",
-      "url": "https://releases.hashicorp.com/terraform/1.12.2/terraform_1.12.2_linux_amd64.zip",
-      "sha256": "1eaed12ca41fcfe094da3d76a7e9aa0639ad3409c43be0103ee9f5a1ff4b7437",
+      "url": "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip",
+      "sha256": "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510",
       "archive_type": "zip",
       "binary_path": "terraform",
       "version_args": ["version"],
-      "version_regex": "^Terraform v1\\.12\\.2$"
+      "version_regex": "^Terraform v1\\.17\\.3$"
     },
     {
       "name": "terraform-provider-hcloud_v1.71.0",
@@ -44,13 +44,13 @@
       "binary_path": "terraform-provider-hcloud_v1.71.0"
     },
     {
-      "name": "terraform-provider-aws_v5.100.0",
-      "version": "5.100.0",
+      "name": "terraform-provider-aws_v6.75.0",
+      "version": "6.75.0",
       "platform": "linux/amd64",
-      "url": "https://releases.hashicorp.com/terraform-provider-aws/5.100.0/terraform-provider-aws_5.100.0_linux_amd64.zip",
-      "sha256": "1589a2266af699cbd5d80737a0fe02e54ec9cf2ca54e7e00ac51c7359056f274",
+      "url": "https://releases.hashicorp.com/terraform-provider-aws/6.75.0/terraform-provider-aws_6.75.0_linux_amd64.zip",
+      "sha256": "6b59582cebdf72fbd59bb5d857c2e6c9e1621d3e6aac0ebd74ec86616de80c6a",
       "archive_type": "zip",
-      "binary_path": "terraform-provider-aws_v5.100.0_x5"
+      "binary_path": "terraform-provider-aws_v6.75.0_x5"
     },
     {
       "name": "gh",
@@ -65,44 +65,44 @@
     },
     {
       "name": "ssh",
-      "version": "10.0p2",
+      "version": "10.6p2",
       "platform": "linux/amd64",
-      "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.0p2.tar.gz",
-      "sha256": "021a2e709a0edf4250b1256bd5a9e500411a90dddabea830ed59cef90eb9d85c",
+      "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz",
+      "sha256": "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b",
       "archive_type": "openssh-src",
       "version_args": ["-V"],
-      "version_regex": "^OpenSSH_10\\.0p2\\b"
+      "version_regex": "^OpenSSH_10\\.6p2\\b"
     },
     {
       "name": "git",
-      "version": "2.47.3",
+      "version": "2.56.1",
       "platform": "linux/amd64",
-      "url": "https://www.kernel.org/pub/software/scm/git/git-2.47.3.tar.gz",
-      "sha256": "c073471530e92b716641ea2b381fcd0ece53eea9a76a9c5415f93f89e870dd5f",
+      "url": "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.gz",
+      "sha256": "fd0c0495427dc9ac445fdced8e36bb5eb6f233a14da5db3c6dfd8dcfa7f85761",
       "archive_type": "git-src",
       "version_args": ["--version"],
-      "version_regex": "^git version 2\\.47\\.3$"
+      "version_regex": "^git version 2\\.56\\.1$"
     },
     {
       "name": "node",
-      "version": "24.22.2",
+      "version": "26.15.0",
       "platform": "linux/amd64",
-      "url": "https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz",
-      "sha256": "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75",
+      "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
+      "sha256": "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
       "archive_type": "node-tar.xz",
       "version_args": ["--version"],
-      "version_regex": "^v24\\.22\\.2$"
+      "version_regex": "^v26\\.15\\.0$"
     },
     {
       "name": "cf",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "platform": "linux/amd64",
       "archive_type": "npm-lock",
       "lock_dir": "cf-oracle",
       "package": "cf",
       "entry": "bin/cf",
       "version_args": ["--version"],
-      "version_regex": "^1\\.0\\.0$"
+      "version_regex": "^1\\.1\\.0$"
     }
   ]
 }

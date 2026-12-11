@@ -213,13 +213,13 @@ func TestRunProviderOracle(t *testing.T) {
 		"HCLOUD_ENDPOINT=https://127.0.0.1:1", "HETZNER_ENDPOINT=https://127.0.0.1:1",
 		"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture")
 
-	if got := runCommand(t, work, base, awsCLI, "--version"); got.code != 0 || !strings.HasPrefix(got.out, "aws-cli/2.27.41 ") {
+	if got := runCommand(t, work, base, awsCLI, "--version"); got.code != 0 || !strings.HasPrefix(got.out, "aws-cli/2.43.7 ") {
 		t.Fatal("AWS CLI oracle version")
 	}
 	if got := runCommand(t, work, base, hcloud, "version"); got.code != 0 || got.out != "hcloud 1.72.1\n" {
 		t.Fatal("hcloud oracle version")
 	}
-	if got := runCommand(t, work, base, terraform, "version"); got.code != 0 || !strings.HasPrefix(got.out, "Terraform v1.12.2\n") {
+	if got := runCommand(t, work, base, terraform, "version"); got.code != 0 || !strings.HasPrefix(got.out, "Terraform v1.17.3\n") {
 		t.Fatal("Terraform oracle version")
 	}
 	chdir := "-chdir=" + project
@@ -320,7 +320,7 @@ func writeRunTerraformFixture(t *testing.T, work, awsProvider, hcloudProvider, s
 	}
 	mirror := filepath.Join(work, "provider-mirror")
 	providers := []struct{ address, version, path, executable string }{
-		{"registry.terraform.io/hashicorp/aws", "5.100.0", awsProvider, "terraform-provider-aws_v5.100.0_x5"},
+		{"registry.terraform.io/hashicorp/aws", "6.75.0", awsProvider, "terraform-provider-aws_v6.75.0_x5"},
 		{"registry.terraform.io/hetznercloud/hcloud", "1.71.0", hcloudProvider, "terraform-provider-hcloud_v1.71.0"},
 	}
 	for _, p := range providers {
@@ -340,9 +340,9 @@ func writeRunTerraformFixture(t *testing.T, work, awsProvider, hcloudProvider, s
 }
 `, mirror), 0o600)
 	writeHCloudOracleFile(t, filepath.Join(project, ".terraform.lock.hcl"), `provider "registry.terraform.io/hashicorp/aws" {
-  version = "5.100.0"
-  constraints = "5.100.0"
-  hashes = ["h1:7JKBcKQVdnFcf27NBzJzEsMZy+Te77p8Si/fV0G6Hq0="]
+  version = "6.75.0"
+  constraints = "6.75.0"
+  hashes = ["h1:VMiIS5GQdN5zDO8jOqxwZ3o0R6bI6ME6ZMVtLNgDcyw="]
 }
 provider "registry.terraform.io/hetznercloud/hcloud" {
   version = "1.71.0"
@@ -363,7 +363,7 @@ provider "registry.terraform.io/hetznercloud/hcloud" {
   }
 
   required_providers {
-    aws    = { source = "hashicorp/aws", version = "5.100.0" }
+    aws    = { source = "hashicorp/aws", version = "6.75.0" }
     hcloud = { source = "hetznercloud/hcloud", version = "1.71.0" }
   }
 }

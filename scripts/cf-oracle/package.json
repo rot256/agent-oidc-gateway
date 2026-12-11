@@ -3,6 +3,6 @@
   "private": true,
   "description": "Pinned Cloudflare cf CLI for the gw cf conformance test; installed with npm ci from package-lock.json.",
   "dependencies": {
-    "cf": "1.0.0"
+    "cf": "1.1.0"
   }
 }

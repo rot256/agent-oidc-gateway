@@ -484,7 +484,7 @@ func TestHCloudOracle(t *testing.T) {
 	if native := runCommand(t, work, base, hcloud, "version"); native != (commandResult{out: "hcloud 1.72.1\n"}) {
 		t.Fatalf("unexpected hcloud version: %+v", native)
 	}
-	if native := runCommand(t, work, base, terraform, "version"); native.code != 0 || !strings.HasPrefix(native.out, "Terraform v1.12.2\n") {
+	if native := runCommand(t, work, base, terraform, "version"); native.code != 0 || !strings.HasPrefix(native.out, "Terraform v1.17.3\n") {
 		t.Fatalf("unexpected Terraform version: %+v", native)
 	}
 

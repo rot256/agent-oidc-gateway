@@ -50,7 +50,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-var sshOracleVersionRe = regexp.MustCompile(`^OpenSSH_10\.0p2\b`)
+var sshOracleVersionRe = regexp.MustCompile(`^OpenSSH_10\.6p2\b`)
 
 func requireSSHOracle(t *testing.T) (oracleBin, oraclePATH string) {
 	t.Helper()
@@ -59,7 +59,7 @@ func requireSSHOracle(t *testing.T) (oracleBin, oraclePATH string) {
 		if os.Getenv("GW_REQUIRE_SSH_ORACLE") != "" {
 			t.Fatal("GW_SSH_ORACLE is required")
 		}
-		t.Skip("set GW_SSH_ORACLE to the provisioned OpenSSH 10.0p2 ssh binary")
+		t.Skip("set GW_SSH_ORACLE to the provisioned OpenSSH 10.6p2 ssh binary")
 	}
 	if !filepath.IsAbs(oracle) {
 		t.Fatalf("GW_SSH_ORACLE must be an absolute path (got %q)", oracle)
@@ -68,7 +68,7 @@ func requireSSHOracle(t *testing.T) (oracleBin, oraclePATH string) {
 	code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "-V")
 	ver := strings.TrimSpace(string(out) + string(errOut))
 	if code != 0 || !sshOracleVersionRe.MatchString(ver) {
-		t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.0p2)", code, ver)
+		t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.6p2)", code, ver)
 	}
 	return oracle, path
 }
@@ -723,7 +723,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 }
 
 // TestSSHOfflineOracle compares offline SSH queries across all four §8 Group 1
-// workspace states against the pinned OpenSSH 10.0p2 oracle.
+// workspace states against the pinned OpenSSH 10.6p2 oracle.
 func TestSSHOfflineOracle(t *testing.T) {
 	realSSH, oraclePATH := requireSSHOracle(t)
 
@@ -855,6 +855,8 @@ func TestSSHOfflineOracle(t *testing.T) {
 		{"-G", "-F", "none", "foo.invalid"},
 		{"-G", "-F", "none", "box+ops@127.0.0.1"},
 		{"-F", "none", "box+ops@127.0.0.1", "-G"},
+		{"-Z", "-F", "none", "box+ops@127.0.0.1"},
+		{"-F", "none", "box+ops@127.0.0.1", "-Z"},
 		{"--help"},
 	}
 
@@ -1428,7 +1430,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatalf("IPv6 mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
 		}
 
-		// Documented intentional difference: OpenSSH 10.0p2 rejects bracketed
+		// Documented intentional difference: OpenSSH 10.6p2 rejects bracketed
 		// IPv6 ssh:// URIs, while gw ssh accepts RFC 3986 bracketed IPv6 URIs.
 		oURICode, _, _ := runSubprocess(t, v6Work, v6Env, nil, realSSH,
 			"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",

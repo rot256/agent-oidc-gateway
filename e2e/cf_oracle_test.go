@@ -102,7 +102,7 @@ func TestCFOracle(t *testing.T) {
 
 	// Without a grant, commands that do not call the API work unchanged.
 	{
-		if got := run(nil, link, "--version"); got.code != 0 || got.out != "1.0.0\n" {
+		if got := run(nil, link, "--version"); got.code != 0 || got.out != "1.1.0\n" {
 			t.Fatalf("cf --version: %+v", got)
 		}
 		if got := run(nil, link, "--help"); got.code != 0 || !strings.Contains(got.out, "dns") {
@@ -351,7 +351,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	local := func(t *testing.T, reason string) {
 		t.Helper()
 		note := "gw cf: " + reason
-		if got := run(t, nil, link, "--version"); got.code != 0 || got.out != "1.0.0\n" || !strings.HasPrefix(got.err, note) ||
+		if got := run(t, nil, link, "--version"); got.code != 0 || got.out != "1.1.0\n" || !strings.HasPrefix(got.err, note) ||
 			!strings.HasSuffix(got.err, "; cf commands that call the Cloudflare API will fail\n") || strings.Count(got.err, "\n") != 1 {
 			t.Fatalf("cf --version: %+v", got)
 		}

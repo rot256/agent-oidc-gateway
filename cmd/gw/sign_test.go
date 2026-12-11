@@ -48,7 +48,7 @@ func requireSSHKeygenBinary(t *testing.T) string {
 		code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "-V")
 		ver := strings.TrimSpace(string(out) + string(errOut))
 		if code != 0 || !sshOracleVersionRe.MatchString(ver) {
-			t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.0p2)", code, ver)
+			t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.6p2)", code, ver)
 		}
 		keygen := filepath.Join(filepath.Dir(oracle), "ssh-keygen")
 		if st, err := os.Stat(keygen); err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
