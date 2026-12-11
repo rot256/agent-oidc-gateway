@@ -232,6 +232,7 @@ def install_git_src(archive: Path, dest_root: Path, bin_dir: Path) -> None:
             "NO_EXPAT=1",
             "NO_CURL=1",
             "NO_OPENSSL=1",
+            "NO_RUST=1",
             "RUNTIME_PREFIX=YesPlease",
         ]
         subprocess.run(
