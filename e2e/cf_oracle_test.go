@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -131,9 +132,7 @@ func TestCFOracle(t *testing.T) {
 	noGrant(nil, link, list...)
 	noGrant(nil, gw, append([]string{"cf"}, list...)...)
 
-	if got := run(nil, gw, "add", "cloudflare:dns=example.com"); got.code != 0 {
-		t.Fatalf("add: %+v", got)
-	}
+	f.approveAdd(t, run(nil, gw, "add", "cloudflare:dns=example.com"))
 
 	// A selection that names no live grant gets the same answer; a malformed
 	// one is refused before cf starts.
@@ -226,14 +225,56 @@ func TestCFOracle(t *testing.T) {
 	}
 
 	// Several live grants without a selection get the gateway's answer.
-	if got := run(nil, gw, "add", "cloudflare:workers=account"); got.code != 0 {
-		t.Fatalf("add: %+v", got)
-	}
+	f.approveAdd(t, run(nil, gw, "add", "cloudflare:workers=account"))
 	before := len(f.cf.SeenProtectedAuth())
 	got := run(nil, link, list...)
 	if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != before {
 		t.Fatalf("several grants without a selection: %+v", got)
 	}
+
+	// An approval-free Cloudflare rule is standing access: cf works with no
+	// gw add, through a gateway bearer.
+	t.Run("standing", func(t *testing.T) {
+		f := newConfiguredBearerFixture(t, time.Hour, func(cfg *config.Config) {
+			cfg.CredentialGroups["cloudflare-standing"] = []string{"cloudflare:dns example.com"}
+			cfg.Access["cloudflare-standing"] = &config.AccessEntry{None: true}
+		})
+		work, home := filepath.Join(t.TempDir(), "work"), t.TempDir()
+		if err := os.Mkdir(work, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env := append(runTestEnv(home, f.gateway), "PATH="+links+":"+native+":/usr/bin:/bin")
+		run := func(extra []string, name string, args ...string) commandResult {
+			t.Helper()
+			return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
+		}
+		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf-standing"); got.code != 0 {
+			t.Fatalf("init: %+v", got)
+		}
+		if got := run(nil, gw, "caps"); got.code != 0 || !strings.Contains(got.out, "cloudflare:dns example.com") {
+			t.Fatalf("gw caps does not list the standing rule: %+v", got)
+		}
+		list := []string{"dns", "records", "list", "--zone", f.cf.ZoneID("example.com")}
+		for _, extra := range [][]string{nil, {"GW_CLOUDFLARE_GRANT=dns@example.com"}} {
+			if got := run(extra, link, list...); got.code != 0 || !strings.Contains(got.out, `"rec1"`) {
+				t.Fatalf("cf with standing access %q: %+v", extra, got)
+			}
+			if _, vars := cfEnv(); !strings.HasPrefix(vars["CLOUDFLARE_API_TOKEN"], bearer.ForwardPrefix) {
+				t.Fatal("cf did not get a gateway bearer for standing access")
+			}
+		}
+		if got := run(nil, gw, "status"); got.code != 0 || !strings.Contains(got.out, "live_grants: 0\n") {
+			t.Fatalf("standing access shows as a grant: %+v", got)
+		}
+		if seen := f.cf.SeenProtectedAuth(); len(seen) != 2 {
+			t.Fatalf("expected two Cloudflare calls, got %d", len(seen))
+		}
+		// A selection standing access does not cover gets the gateway's answer.
+		got := run([]string{"GW_CLOUDFLARE_GRANT=dns@example.org"}, link, "dns", "records", "list", "--zone", f.cf.ZoneID("example.org"))
+		if got.code == 0 || !strings.Contains(got.err, cfNoGrantMessage) || len(f.cf.SeenProtectedAuth()) != 2 {
+			t.Fatalf("selection outside standing access: %+v", got)
+		}
+	})
 }
 
 // cfOracle returns the pinned cf binary, or skips the test without one.
@@ -300,9 +341,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 		t.Fatalf("init: %+v", got)
 	}
 	for _, pair := range []string{"cloudflare:dns=example.com", "cloudflare:workers=account"} {
-		if got := run(t, nil, gw, "add", pair); got.code != 0 {
-			t.Fatalf("add %s: %+v", pair, got)
-		}
+		f.approveAdd(t, run(t, nil, gw, "add", pair))
 	}
 	link := filepath.Join(links, "cf")
 
@@ -374,6 +413,19 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 	if len(f.cf.SeenProtectedAuth()) != 0 {
 		t.Fatal("cf reached Cloudflare without a usable gateway")
 	}
+}
+
+// approveAdd approves the request a gw add sent for approval (the
+// fixture's Cloudflare rules need an approver, so they are grants, not
+// standing access).
+func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
+	t.Helper()
+	_, rest, ok := strings.Cut(add.out, "request_id: ")
+	id, _, _ := strings.Cut(rest, "\n")
+	if add.code != 10 || !ok || id == "" {
+		t.Fatalf("gw add did not send a request for approval: %+v", add)
+	}
+	f.approve(t, id)
 }
 
 // cfNoGrantMessage starts the gateway's answer to cf without a grant, as cf

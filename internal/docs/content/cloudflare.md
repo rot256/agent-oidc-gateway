@@ -26,15 +26,20 @@ for the Cloudflare API base), for every cf command. It removes
 `CLOUDFLARE_API_HEADERS`, whose extra headers could replace the bearer's
 `Authorization` header. The process environment takes precedence over a
 project `.env` file. Before starting `cf`, every `gw cf` invocation asks the
-gateway for its capabilities and, with a selectable grant, for that grant's
-bearer; `cf` itself contacts the gateway only for commands that call the API
+gateway for its capabilities and, with a selectable grant or standing
+access, for its bearer; `cf` itself contacts the gateway only for commands that call the API
 (not for help, `--version`, `--dry-run`, `cf dev`, `cf build`, ...).
 
-When exactly one Cloudflare grant is live, `CLOUDFLARE_API_TOKEN` is that
-grant's gateway bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
-`GW_CLOUDFLARE_GRANT=<scope>@account` to choose among several. Without a
-selectable grant (none live, several without `GW_CLOUDFLARE_GRANT`, or a
-selection that names no live grant), it is the placeholder
+Standing access counts like a live grant: an approval-free
+`cloudflare:<scope>` rule (listed under `standing` in `gw caps`) needs no
+`gw add`. When exactly one Cloudflare grant is live, or one standing rule
+names a single scope and target and no grant is live, `CLOUDFLARE_API_TOKEN`
+is its gateway bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
+`GW_CLOUDFLARE_GRANT=<scope>@account` to choose among several, or a zone a
+standing rule for every zone (`*`) covers. Without a selectable grant (none
+live and no standing access, several without `GW_CLOUDFLARE_GRANT`, or a
+selection that neither a live grant nor standing access covers), it is the
+placeholder
 `gw-no-cloudflare-grant`, which is not a credential. The gateway answers it,
 and any unknown or expired bearer, with a Cloudflare API error (code 10000,
 status 403) that `cf` prints:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,10 +91,12 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	}, nil
 }
 
-// selectCloudflareGrant picks the grant to use: the explicit selection if it
-// is live, or the only live Cloudflare grant. ok is false when neither
-// exists.
-func selectCloudflareGrant(selected string, live []RequestPairResult, now time.Time) (grant cloudflareGrant, ok bool, err error) {
+// selectCloudflareGrant picks the grant to use: the explicit selection if a
+// live grant or a standing rule covers it, or else the only candidate among
+// the live Cloudflare grants and the standing rules that name one scope and
+// one target (standing is the capabilities listing's standing rules). ok is
+// false when there is no such grant.
+func selectCloudflareGrant(selected string, live []RequestPairResult, standing []RuleSummary, now time.Time) (grant cloudflareGrant, ok bool, err error) {
 	matches := make(map[cloudflareGrant]struct{})
 	for _, grant := range live {
 		scope, ok := strings.CutPrefix(grant.Permission, cloudflare.PermissionPrefix)
@@ -106,12 +109,35 @@ func selectCloudflareGrant(selected string, live []RequestPairResult, now time.T
 		}
 		matches[cloudflareGrant{scope: scope, target: pair.Target.String()}] = struct{}{}
 	}
+	var rules []cloudflare.Rule
+	for _, rule := range standing {
+		if !cloudflare.IsPermission(rule.Permission) {
+			continue
+		}
+		r, err := cloudflare.ParseRule(rule.Permission, rule.Target)
+		if err != nil {
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in gateway response")
+		}
+		rules = append(rules, r)
+		if r.Scope == "*" || r.Target == "*" {
+			// Names no single scope and target: usable only when selected.
+			continue
+		}
+		g, err := parseCloudflareGrant(r.Scope + "@" + r.Target)
+		if err != nil {
+			return cloudflareGrant{}, false, errors.New("invalid Cloudflare standing rule in gateway response")
+		}
+		matches[g] = struct{}{}
+	}
 	if selected != "" {
 		g, err := parseCloudflareGrant(selected)
 		if err != nil {
 			return cloudflareGrant{}, false, err
 		}
 		_, ok := matches[g]
+		ok = ok || slices.ContainsFunc(rules, func(r cloudflare.Rule) bool {
+			return r.Matches(cloudflare.PermissionPrefix+g.scope, g.target)
+		})
 		return g, ok, nil
 	}
 	if len(matches) != 1 {
@@ -143,8 +169,8 @@ func CloudflareNoRoute() CloudflareWiring {
 }
 
 // PrepareCloudflare returns the cf environment for every cf invocation: the
-// gateway's forwarding URL as the API base and, when a Cloudflare grant is
-// selectable, its forwarding bearer as the API token. Without one the token
+// gateway's forwarding URL as the API base and, when a Cloudflare grant or
+// standing access is selectable, its forwarding bearer as the API token. Without one the token
 // is CloudflareNoGrantToken. Without a gateway route for cf it fails with
 // ErrCloudflareOffline or ErrCloudflareNotConfigured, and when the gateway
 // cannot be reached or used with a *CloudflareGatewayError. A malformed
@@ -196,7 +222,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		return CloudflareWiring{}, err
 	}
 	w := CloudflareWiring{baseURL: baseURL, token: secret.New(CloudflareNoGrantToken), caFile: caFile}
-	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, s.now())
+	grant, ok, err := selectCloudflareGrant(selected, caps.LiveGrants, caps.Standing, s.now())
 	if err != nil {
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}
