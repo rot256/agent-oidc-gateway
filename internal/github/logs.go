@@ -597,6 +597,24 @@ func planLogSegments(zr *zip.Reader, jobs []api.CIJob, failedOnly bool) ([]logSe
 	return segments, nil
 }
 
+// jobLogStop reports how a failed job log download ends the output, as gh's
+// apiLogFetcher does: GitHub's 404 is "log not found", any other failure to
+// get the log from GitHub is the gateway error for it. Failures that are not
+// GitHub's (the grant ended, the operation was cancelled) fail the request
+// with nothing printed.
+func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
+	var apiErr *APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+		return &api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: jobID}, true
+	case errors.As(err, &apiErr), errors.Is(err, ErrUpstream), errors.Is(err, errLogStorage), errors.Is(err, ErrRedirectBlocked):
+		p := githubProblem(err, "", "", "")
+		return &api.CILogStop{Reason: api.CILogStopGatewayError, JobID: jobID, Status: p.Status, Code: p.Code.String()}, true
+	default:
+		return nil, false
+	}
+}
+
 // stepLogTailBuffer retains only a bounded tail window of formatted
 // `<job>\t<step>\t<line>\n` bytes (at most ~2 * maxExcerpt bytes in memory)
 // while tracking total bytes written so peak memory never scales with line
@@ -718,7 +736,14 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 		} else {
 			b, err = fetchJobLog(seg.jobID)
 			if err != nil {
-				return "", false, nil, err
+				// gh downloads such a log only when it gets to it, after
+				// printing the logs before it.
+				stop, ok := jobLogStop(seg.jobID, err)
+				if !ok {
+					return "", false, nil, err
+				}
+				excerpt, truncated := tb.finish(maxExcerpt)
+				return excerpt, truncated, stop, nil
 			}
 			if int64(len(b)) > remaining {
 				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)

@@ -203,6 +203,12 @@ type CILogResult struct {
 // printing the logs before it.
 type CILogStop struct {
 	Reason string `json:"reason"`
+	// JobID is the job whose log download failed, for CILogStopLogNotFound
+	// and CILogStopGatewayError.
+	JobID int64 `json:"job_id,omitzero"`
+	// Status and Code are the gateway error for CILogStopGatewayError.
+	Status int    `json:"status,omitzero"`
+	Code   string `json:"code,omitempty"`
 }
 
 // CILogStop reasons.
@@ -213,6 +219,12 @@ const (
 	// CILogStopShortSource: a log has an invalid UTF-8 sequence followed
 	// by at least 4096 bytes (gh: "transform: short source buffer").
 	CILogStopShortSource = "short_source_buffer"
+	// CILogStopLogNotFound: GitHub answered 404 for the log of a job the
+	// run's log archive has no file for (gh: "log not found: <job ID>").
+	CILogStopLogNotFound = "log_not_found"
+	// CILogStopGatewayError: the log download of such a job failed
+	// otherwise; Status and Code are the gateway error for the failure.
+	CILogStopGatewayError = "gateway_error"
 )
 
 type CIRerunResult struct {

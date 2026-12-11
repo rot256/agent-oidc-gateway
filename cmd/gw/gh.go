@@ -2598,6 +2598,9 @@ func ghLogStopMessage(stop *githubapi.CILogStop) string {
 		return ghtext.ErrInvalidUTF8.Error()
 	case githubapi.CILogStopShortSource:
 		return ghtext.ErrShortSource.Error()
+	case githubapi.CILogStopLogNotFound:
+		// cli/cli v2.107.0 pkg/cmd/run/view/logs.go apiLogFetcher.GetLog
+		return fmt.Sprintf("log not found: %d", stop.JobID)
 	default:
 		return "gw gh: the gateway could not read the rest of the log"
 	}
@@ -2726,6 +2729,9 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 			fmt.Fprintln(opts.stderr, "gw gh: log output truncated to 256 KiB gateway limit")
 		}
 		if res.Stop != nil {
+			if res.Stop.Reason == githubapi.CILogStopGatewayError {
+				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code})
+			}
 			fmt.Fprintln(opts.stderr, ghLogStopMessage(res.Stop))
 			return exitGHError
 		}

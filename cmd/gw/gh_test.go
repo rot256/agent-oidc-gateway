@@ -4654,6 +4654,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// gh prints a log up to an invalid UTF-8 byte, then fails.
 		{name: "run_view_log_invalid_utf8", runsMode: "populated", logArchive: "invalid_utf8", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_invalid_utf8_long", runsMode: "populated", logArchive: "invalid_utf8_long", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
+		// gh prints the logs before one it cannot read, then fails.
+		{name: "run_view_log_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_failed_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_log_500", runsMode: "populated", logArchive: "unit_log_500", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
 		{name: "run_view_log_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
 		{name: "run_view_log_job_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1},
 		{name: "run_view_log_in_progress_job_err", runsMode: "job_in_progress", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},
