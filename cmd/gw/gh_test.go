@@ -2700,56 +2700,62 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 		{"gh", "pr", "merge", "42", "--squash", "--match-head-commit", "badsha"},
 	}
 
-	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0 rejects:
-	// these delegate unchanged to native gh with zero gateway hits across all
-	// four workspace states (including unenrolled, offline-renewal, and expired-leaf).
+	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0 rejects
+	// before its credential check, or that need GitHub: these delegate unchanged
+	// to native gh with zero gateway hits across all four workspace states
+	// (including unenrolled, offline-renewal, and expired-leaf).
 	nativeDelegatedRejects := [][]string{
 		{"gh", "pr", "view", "42", "--json"},
-		{"gh", "pr", "view", "42", "--json", "bogusField"},
 		{"gh", "pr", "list", "--json"},
+		{"gh", "pr", "list", "--state", "bogus"},
+		{"gh", "pr", "list", "--state", "bogus", "--state", "open"},
+		{"gh", "pr", "diff", "42", "--color", "bogus"},
+		{"gh", "issue", "view", "7", "--json", "stateReason"},
+		{"gh", "issue", "list", "--state", "merged"},
+		{"gh", "issue", "close", "7", "--reason", "invalid", "--reason", "completed"},
+		{"gh", "run", "view", "100", "--attempt", "bogus"},
+		{"gh", "run", "watch", "100", "--interval", "bogus"},
+		{"gh", "run", "watch", "105", "--interval", "9223372037"},
+		{"gh", "repo", "view", "Acme/widgets", "extra"},
+		{"gh", "pr", "merge", "42", "--match-head-commit", testGHHeadSHA},
+		{"gh", "run", "list", "--status", "bogus"},
+		// Literal gw verb names passed after -- as operands to gh issue view fail in native gh (not gw's parser).
+		{"gh", "-R", "Acme/widgets", "issue", "view", "--", "doctor"},
+		{"gh", "-R", "Acme/widgets", "issue", "view", "--", "--help"},
+		{"gh", "pr", "view", "--help", "-R"},
+		{"gh", "issue", "create", "-t", "T", "-b", "B", "-l", `a"b`},
+	}
+	// Flag combinations gh 2.107.0 rejects only after requiring credentials:
+	// gw gh refuses them itself (checkGHUsage), without native gh, with
+	// zero gateway hits across all four workspace states.
+	localUsageRejects := [][]string{
+		{"gh", "pr", "view", "42", "--json", "bogusField"},
 		{"gh", "pr", "list", "--json", "bogusField"},
 		{"gh", "pr", "list", "--limit", "0"},
 		{"gh", "pr", "list", "--limit", "-1"},
-		{"gh", "pr", "list", "--state", "bogus"},
-		{"gh", "pr", "list", "--state", "bogus", "--state", "open"},
 		{"gh", "pr", "checks", "-R", "Acme/widgets"},
 		{"gh", "pr", "diff", "-R", "Acme/widgets"},
-		{"gh", "pr", "diff", "42", "--color", "bogus"},
 		{"gh", "pr", "diff", "42", "--color", "always", "--color", "ALWAYS"},
 		{"gh", "pr", "ready", "-R", "Acme/widgets"},
-		{"gh", "issue", "view", "7", "--json", "stateReason"},
 		{"gh", "issue", "list", "--json", "bogusField"},
 		{"gh", "issue", "list", "--limit", "0"},
 		{"gh", "issue", "list", "--limit", "-1"},
-		{"gh", "issue", "list", "--state", "merged"},
-		{"gh", "issue", "close", "7", "--reason", "invalid", "--reason", "completed"},
 		{"gh", "run", "list", "--json", "bogusField"},
 		{"gh", "run", "view"},
 		{"gh", "run", "view", "100", "--json", "bogusField"},
 		{"gh", "run", "view", "100", "--log", "--log-failed"},
-		{"gh", "run", "view", "100", "--attempt", "bogus"},
 		{"gh", "run", "watch"},
-		{"gh", "run", "watch", "100", "--interval", "bogus"},
-		{"gh", "run", "watch", "105", "--interval", "9223372037"},
-		{"gh", "repo", "view", "Acme/widgets", "extra"},
 		{"gh", "repo", "view", "Acme/widgets", "--json", "bogusField"},
 		{"gh", "issue", "create", "--title", "Only title"},
 		{"gh", "pr", "create", "--title", "Only title"},
 		{"gh", "pr", "edit", "42"},
 		{"gh", "pr", "comment", "42"},
 		{"gh", "issue", "comment", "7"},
-		{"gh", "pr", "merge", "42", "--match-head-commit", testGHHeadSHA},
 		{"gh", "run", "list", "--limit", "0"},
 		{"gh", "run", "list", "--limit", "-1"},
-		{"gh", "run", "list", "--status", "bogus"},
-		// Literal gw verb names passed after -- as operands to gh issue view fail in native gh (not gw's parser).
-		{"gh", "-R", "Acme/widgets", "issue", "view", "--", "doctor"},
-		{"gh", "-R", "Acme/widgets", "issue", "view", "--", "--help"},
-		{"gh", "pr", "view", "--help", "-R"},
 		{"gh", "pr", "view", "42", "--json", "title,"},
 		{"gh", "pr", "view", "42", "--json", " title"},
 		{"gh", "pr", "view", "42", "--json", "bogus", "--json", "title"},
-		{"gh", "issue", "create", "-t", "T", "-b", "B", "-l", `a"b`},
 	}
 
 	fakeRejectBinDir := filepath.Join(root, "fake-reject-bin")
@@ -2809,6 +2815,15 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 	}
 
 	for _, ws := range workspaces {
+		t.Run(ws.name+"_local_usage_rejects", func(t *testing.T) {
+			delegatedEnv := withFakeRejectGH(ws.env)
+			for _, argv := range localUsageRejects {
+				code, out, errOut := runSubprocess(t, ws.dir, delegatedEnv, nil, gwBin, argv...)
+				if code != 1 || len(out) != 0 || len(errOut) == 0 || bytes.HasPrefix(errOut, []byte("native-gh-reject:")) {
+					t.Fatalf("local usage reject %v in %s: code=%d out=%q err=%q", argv, ws.name, code, out, errOut)
+				}
+			}
+		})
 		t.Run(ws.name+"_native_delegated_rejects", func(t *testing.T) {
 			delegatedEnv := withFakeRejectGH(ws.env)
 			for _, argv := range nativeDelegatedRejects {
@@ -2955,9 +2970,6 @@ exit 23
 		t.Fatalf("git config gh-resolved gheRepoDir: %v (%s)", err, out)
 	}
 
-	if err := os.WriteFile(filepath.Join(wsDir, "empty-review.md"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	pipedBody := []byte("piped-body-18bytes")
 
 	passthroughCases := []struct {
@@ -2975,22 +2987,6 @@ exit 23
 			name:  "api_with_stdin",
 			args:  []string{"api", "repos/Acme/widgets/dispatches", "--method", "POST", "--input", "-"},
 			stdin: []byte("{\"event_type\":\"build\"}\nsecond line\x00binary"),
-		},
-		// gh refuses an empty comment or request-changes review body with a
-		// flag error (message and usage, or full help under an agent)
-		// before any request; native gh prints it.
-		{
-			name: "pr_review_comment_empty_body",
-			args: []string{"pr", "review", "42", "-R", "Acme/widgets", "--comment", "-b", ""},
-		},
-		{
-			name: "pr_review_request_changes_empty_body_file",
-			args: []string{"pr", "review", "42", "--request-changes", "--body-file", "empty-review.md"},
-		},
-		{
-			name:  "pr_review_comment_empty_stdin",
-			args:  []string{"pr", "review", "42", "-c", "-F", "-"},
-			stdin: []byte{},
 		},
 		{
 			name: "pr_view_web_flag",
@@ -3936,11 +3932,11 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	st.issueMode = "populated"
 	st.multiPage = true
 	st.mu.Unlock()
-	// `--comments --json number` must NOT request comment pagination (only 1 upstream GraphQL query).
+	// gh 2.107.0 refuses `--comments --json` before any request.
 	st.resetCounters()
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42", "--comments", "--json", "number")
-	if code != 0 || out != "{\"number\":42}\n" || errOut != "" || st.calls.Load() != 1 {
-		t.Fatalf("pr view --comments --json number: code=%d out=%q err=%q calls=%d (want 1)", code, out, errOut, st.calls.Load())
+	if code != 1 || out != "" || errOut != "specify only one of --comments or --json\n" || st.calls.Load() != 0 {
+		t.Fatalf("pr view --comments --json number: code=%d out=%q err=%q calls=%d (want 0)", code, out, errOut, st.calls.Load())
 	}
 	st.mu.Lock()
 	st.multiPage = false
@@ -4306,28 +4302,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		}, extra...)
 	}
 
-	// Native gh for the cases gw gh hands to it (nativeGH): the oracle
-	// binary itself, reached through PATH as gw finds any native gh.
-	nativeOracleDir := filepath.Join(root, "native-oracle")
-	if err := os.Mkdir(nativeOracleDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(ghOracle, filepath.Join(nativeOracleDir, "gh")); err != nil {
-		t.Fatal(err)
-	}
-	nativeOracleEnv := []string{
-		"PATH=" + nativeOracleDir + ":/usr/bin:/bin",
-		"TMPDIR=" + oracleTmp,
-		"GH_CONFIG_DIR=" + filepath.Join(homeGW, "ghcfg"),
-		"GH_TOKEN=" + testGHOracleToken,
-		"HTTPS_PROXY=" + h.upstream.proxyURL,
-		"HTTP_PROXY=" + h.upstream.proxyURL,
-		"SSL_CERT_FILE=" + h.upstream.caFile,
-	}
-
 	type pairedCase struct {
 		name            string
-		nativeGH        bool // gw gh hands the command to native gh (here the oracle) before contacting the gateway
 		prMode          string
 		issueMode       string
 		runsMode        string
@@ -4349,6 +4325,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		wantRunsBranch  string
 		wantLocalErr    bool // assert zero gateway requests on local parse/validation/repo errors
 		compareErrs     bool // true when stderr string itself is identical (not just non-empty on exit 1)
+		// ghFlagErr: gw gh prints the message of gh's flag error, which gh
+		// follows with a blank line and usage (or full help under an
+		// agent); see checkGHUsage.
+		ghFlagErr bool
 		// When the messages differ by design (gh prints GitHub's GraphQL
 		// error, gw gh the gateway's refusal), each side's stderr must
 		// contain these.
@@ -4486,10 +4466,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// gh refuses an empty comment or request-changes body with a flag
 		// error (message, blank line, usage; full help under an agent);
 		// gw gh hands these to native gh, so stderr matches byte for byte.
-		{name: "pr_review_comment_empty_body_fails", nativeGH: true, prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
-		{name: "pr_review_request_changes_empty_file_fails", nativeGH: true, prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
-		{name: "pr_review_request_changes_empty_stdin_fails", nativeGH: true, prMode: "populated", stdin: []byte{}, args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
-		{name: "pr_review_comment_empty_body_agent_full_help", nativeGH: true, prMode: "populated", extraEnv: []string{"CLAUDECODE=1"}, args: []string{"pr", "review", "42", "--comment", "--body="}, wantCode: 1, wantWrites: 0, wantLocalErr: true, compareErrs: true},
+		{name: "pr_review_comment_empty_body_fails", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
+		{name: "pr_review_request_changes_empty_file_fails", prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
+		{name: "pr_review_request_changes_empty_stdin_fails", prMode: "populated", stdin: []byte{}, args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
+		{name: "pr_review_comment_empty_body_agent_full_help", prMode: "populated", extraEnv: []string{"CLAUDECODE=1"}, args: []string{"pr", "review", "42", "--comment", "--body="}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
 		{name: "pr_merge_squash", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "--match-head-commit", testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_squash_auto_head", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_merge", prMode: "populated", args: []string{"pr", "merge", "42", "-m", "--match-head-commit=" + testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4763,11 +4743,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.gitSetup)
 			configureState()
 			gwHitsBefore := h.gatewayHits.Load()
-			caseGWEnv := gwEnv(tc.extraEnv...)
-			if tc.nativeGH {
-				caseGWEnv = gwEnv(slices.Concat(nativeOracleEnv, tc.extraEnv)...)
-			}
-			gwRes := runCapturedSubprocess(t, twinPath, caseGWEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
+			gwRes := runCapturedSubprocess(t, twinPath, gwEnv(tc.extraEnv...), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
 			gwRes.writes = st.writes.Load()
 			gwHitsDelta := h.gatewayHits.Load() - gwHitsBefore
 			st.mu.Lock()
@@ -4797,6 +4773,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			if tc.compareErrs && !bytes.Equal(gwRes.stderr, oracleRes.stderr) {
 				t.Fatalf("stderr mismatch:\n  gw:     %q\n  oracle: %q", gwRes.stderr, oracleRes.stderr)
+			}
+			if tc.ghFlagErr {
+				requireGHFlagErrMessage(t, gwRes.stderr, oracleRes.stderr)
 			}
 			if !tc.compareErrs && (len(gwRes.stderr) == 0) != (len(oracleRes.stderr) == 0) {
 				t.Fatalf("stderr presence mismatch: gw=%q oracle=%q", gwRes.stderr, oracleRes.stderr)
@@ -5403,6 +5382,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				args       []string
 				debugTrace bool
 				wantFail   bool
+				// ghFlagErr: gw gh refuses locally with the message of
+				// gh's flag error (see checkGHUsage); gh follows it with
+				// a blank line and usage.
+				ghFlagErr bool
 			}{
 				{name: "run_list_branch_invalid_ref", args: []string{"run", "list", "--branch", "foo..bar"}},
 				{name: "pr_list_head_invalid_ref", args: []string{"pr", "list", "--head", "foo..bar"}},
@@ -5433,9 +5416,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "sel_reject_repo_view_extra_segment", args: []string{"repo", "view", "https://github.com/Acme/widgets/tree/main"}, wantFail: true},
 				{name: "sel_reject_gh_repo_env_upper_https_issue_close", extraEnv: []string{"GH_REPO=HTTPS://github.com/Acme/widgets"}, args: []string{"issue", "close", "7"}, wantFail: true},
 
-				// pflag and gh 2.107.0 flag/arg rejections (including repeated flags and enum/case variants) delegate to native gh with 0 gateway hits, 0 writes, and byte-identical stderr + Usage.
-				{name: "err_issue_create_title_only_in_pipe", args: []string{"issue", "create", "--title", "NoBody"}, wantFail: true},
-				{name: "err_pr_create_title_only_in_pipe", args: []string{"pr", "create", "--title", "NoBody"}, wantFail: true},
+				// pflag and gh 2.107.0 flag/arg rejections (including repeated flags and enum/case variants): 0 gateway hits, 0 writes. Those gh raises before its credential check delegate to native gh (byte-identical stderr + Usage); the rest gw gh refuses itself (ghFlagErr).
+				{name: "err_issue_create_title_only_in_pipe", args: []string{"issue", "create", "--title", "NoBody"}, wantFail: true, ghFlagErr: true},
+				{name: "err_pr_create_title_only_in_pipe", args: []string{"pr", "create", "--title", "NoBody"}, wantFail: true, ghFlagErr: true},
 				{name: "err_pr_view_json_no_fields", args: []string{"pr", "view", "42", "--json"}, wantFail: true},
 				{name: "err_repo_view_json_no_fields", args: []string{"repo", "view", "--json"}, wantFail: true},
 				{name: "err_pr_view_json_unknown_field", args: []string{"pr", "view", "42", "--json", "notAField"}, wantFail: true},
@@ -5446,24 +5429,24 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "err_run_list_json_leading_space", args: []string{"run", "list", "--json", " status"}, wantFail: true},
 				{name: "err_pr_view_json_malformed_csv", args: []string{"pr", "view", "42", "--json", `a"b`}, wantFail: true},
 				{name: "err_issue_create_label_malformed_csv", args: []string{"issue", "create", "-t", "T", "-b", "B", "-l", `a"b`}, wantFail: true},
-				{name: "err_run_list_limit_zero", args: []string{"run", "list", "--limit", "0"}, wantFail: true},
+				{name: "err_run_list_limit_zero", args: []string{"run", "list", "--limit", "0"}, wantFail: true, ghFlagErr: true},
 				{name: "err_run_list_limit_bad_octal_08", args: []string{"run", "list", "-L", "08"}, wantFail: true},
 				{name: "err_run_list_invalid_status", args: []string{"run", "list", "--status", "bogus"}, wantFail: true},
-				{name: "err_pr_list_limit_zero", args: []string{"pr", "list", "--limit", "0"}, wantFail: true},
+				{name: "err_pr_list_limit_zero", args: []string{"pr", "list", "--limit", "0"}, wantFail: true, ghFlagErr: true},
 				{name: "err_pr_list_invalid_state", args: []string{"pr", "list", "--state", "bogus"}, wantFail: true},
-				{name: "err_issue_list_limit_zero", args: []string{"issue", "list", "--limit", "0"}, wantFail: true},
+				{name: "err_issue_list_limit_zero", args: []string{"issue", "list", "--limit", "0"}, wantFail: true, ghFlagErr: true},
 				{name: "err_issue_list_invalid_state", args: []string{"issue", "list", "--state", "merged"}, wantFail: true},
 				{name: "err_pr_diff_invalid_color", args: []string{"pr", "diff", "42", "--color", "bogus"}, wantFail: true},
-				{name: "err_run_view_both_logs", args: []string{"run", "view", "100", "--log", "--log-failed"}, wantFail: true},
-				{name: "err_run_view_no_args_pipe", args: []string{"run", "view"}, wantFail: true},
-				{name: "err_run_watch_no_args_pipe", args: []string{"run", "watch"}, wantFail: true},
+				{name: "err_run_view_both_logs", args: []string{"run", "view", "100", "--log", "--log-failed"}, wantFail: true, ghFlagErr: true},
+				{name: "err_run_view_no_args_pipe", args: []string{"run", "view"}, wantFail: true, ghFlagErr: true},
+				{name: "err_run_watch_no_args_pipe", args: []string{"run", "watch"}, wantFail: true, ghFlagErr: true},
 				{name: "err_issue_close_invalid_reason", args: []string{"issue", "close", "7", "--reason", "wontfix"}, wantFail: true},
-				{name: "err_pr_edit_no_changes", args: []string{"pr", "edit", "42"}, wantFail: true},
-				{name: "err_pr_edit_both_body_and_file", args: []string{"pr", "edit", "42", "-b", "x", "-F", "body.md"}, wantFail: true},
-				{name: "err_pr_comment_no_body", args: []string{"pr", "comment", "42"}, wantFail: true},
-				{name: "err_issue_comment_no_body", args: []string{"issue", "comment", "7"}, wantFail: true},
+				{name: "err_pr_edit_no_changes", args: []string{"pr", "edit", "42"}, wantFail: true, ghFlagErr: true},
+				{name: "err_pr_edit_both_body_and_file", args: []string{"pr", "edit", "42", "-b", "x", "-F", "body.md"}, wantFail: true, ghFlagErr: true},
+				{name: "err_pr_comment_no_body", args: []string{"pr", "comment", "42"}, wantFail: true, ghFlagErr: true},
+				{name: "err_issue_comment_no_body", args: []string{"issue", "comment", "7"}, wantFail: true, ghFlagErr: true},
 				{name: "err_pr_merge_no_method", args: []string{"pr", "merge", "42", "--match-head-commit", testGHHeadSHA}, wantFail: true},
-				{name: "err_pr_merge_two_methods", args: []string{"pr", "merge", "42", "-m", "-s", "--match-head-commit", testGHHeadSHA}, wantFail: true},
+				{name: "err_pr_merge_two_methods", args: []string{"pr", "merge", "42", "-m", "-s", "--match-head-commit", testGHHeadSHA}, wantFail: true, ghFlagErr: true},
 				{name: "err_help_with_dangling_repo_flag", args: []string{"pr", "view", "--help", "-R"}, wantFail: true},
 				{name: "err_invalid_bool_help_flag", args: []string{"--help=invalid", "pr", "view", "42"}, wantFail: true},
 
@@ -5529,6 +5512,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 							!strings.Contains(string(oRes.stderr), "* Request to https://api.github.com/graphql") {
 							t.Fatalf("%s missing debug HTTP trace:\n  gw err=%q\n  oracle err=%q", tc.name, gRes.stderr, oRes.stderr)
 						}
+					} else if tc.ghFlagErr {
+						requireGHFlagErrMessage(t, gRes.stderr, oRes.stderr)
 					} else if !bytes.Equal(gRes.stderr, oRes.stderr) {
 						t.Fatalf("%s stderr mismatch:\n  gw=%q\n  oracle=%q", tc.name, gRes.stderr, oRes.stderr)
 					}
@@ -5542,6 +5527,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				extraEnv []string
 				args     []string
 				wantCode int
+				// ghFlagErr: gh cannot prompt, and gw gh refuses locally
+				// with the message of gh's flag error (see checkGHUsage).
+				ghFlagErr bool
 			}{
 				{name: "clicolor_zero_pty", extraEnv: []string{"TERM=xterm-256color", "CLICOLOR=0"}, args: []string{"pr", "list"}, wantCode: 0},
 				{name: "pager_cat_pty", extraEnv: []string{"TERM=xterm-256color", "PAGER=cat"}, args: []string{"pr", "list"}, wantCode: 0},
@@ -5556,8 +5544,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "no_color_run_view_json_pty", extraEnv: []string{"TERM=xterm-256color", "NO_COLOR=1"}, args: []string{"run", "view", "100", "--json", "name,databaseId"}, wantCode: 0},
 				{name: "no_color_repo_view_json_pty", extraEnv: []string{"TERM=xterm-256color", "NO_COLOR=1"}, args: []string{"repo", "view", "Acme/widgets", "--json", "name,description"}, wantCode: 0},
 				{name: "term_dumb_pr_list_pty", extraEnv: []string{"TERM=dumb"}, args: []string{"pr", "list"}, wantCode: 0},
-				{name: "prompt_disabled_pty_issue_create", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"issue", "create", "--title", "Only"}, wantCode: 1},
-				{name: "prompt_disabled_pty_run_view", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"run", "view"}, wantCode: 1},
+				{name: "prompt_disabled_pty_issue_create", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"issue", "create", "--title", "Only"}, wantCode: 1, ghFlagErr: true},
+				{name: "prompt_disabled_pty_run_view", extraEnv: []string{"TERM=xterm-256color", "GH_PROMPT_DISABLED=1"}, args: []string{"run", "view"}, wantCode: 1, ghFlagErr: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
@@ -5577,6 +5565,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					gCode, gOut, gErr := runOnPTY(twinPath, gwWithOracleEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 					if h.gatewayHits.Load() != hitsBefore {
 						t.Fatalf("%s unexpectedly contacted gateway", tc.name)
+					}
+					if tc.ghFlagErr && oCode == tc.wantCode && gCode == oCode && len(gOut) == 0 {
+						requireGHFlagErrMessage(t, gErr, oErr)
+						return
 					}
 					if oCode != tc.wantCode || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
 						t.Fatalf("%s PTY mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
@@ -5627,15 +5619,17 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					return code, outBuf.Bytes(), errBuf.Bytes()
 				}
 
-				// 1. Without GH_FORCE_TTY: neither prompts; gw delegates to native gh (0 gateway hits)
-				// and both exit 1 with empty stdout and byte-identical stderr (including Cobra Usage).
+				// 1. Without GH_FORCE_TTY: neither prompts; gw gh refuses locally (0 gateway hits)
+				// with gh's message, which gh follows with Cobra Usage; both exit 1 with empty stdout.
 				oCode, oOut, oErr := runTTYStdinPipeStdout(oracleEnv(), ghOracle, "run", "view")
 				hitsBefore1 := h.gatewayHits.Load()
 				gCode, gOut, gErr := runTTYStdinPipeStdout(gwWithOracleEnv(), gwBin, "gh", "run", "view")
 				if h.gatewayHits.Load() != hitsBefore1 {
 					t.Fatalf("tty-stdin/pipe-stdout run view unexpectedly contacted gateway")
 				}
-				if oCode != 1 || gCode != 1 || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
+				if oCode == 1 && gCode == 1 && len(gOut) == 0 && len(oOut) == 0 {
+					requireGHFlagErrMessage(t, gErr, oErr)
+				} else {
 					t.Fatalf("tty-stdin/pipe-stdout without force mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
 						gCode, gOut, gErr, oCode, oOut, oErr)
 				}

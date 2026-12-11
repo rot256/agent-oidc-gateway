@@ -135,6 +135,22 @@ Invocations delegated unchanged to native `gh`:
 - List, branch, and workflow filters outside the gateway's validation rules (`--limit > 100`, invalid git branch names such as `foo..bar`, non-positive numeric milestones such as `-m 0`, GitHub search qualifiers/Boolean operators/parentheses/quotes, `@me` filters, and non-branch filter strings over 256 bytes), and valid `gh` `--json` fields not served by the gateway (such as `projectCards` or `usesCustomOpenGraphImage`)
 - Browser and formatting flags (`--web`, `--jq`, `--template`), `pr list`/`issue list --app`, `pr checks --watch`/`--fail-fast`/`--interval`/`--required`, `pr diff --patch`, `run rerun --job`/`--debug`, and other flags not listed above
 
+`gh` 2.107.0 checks most flag combinations only after it has required its
+own login, so native `gh` without one answers them with "gh auth login"
+(exit status 4) instead of the usage error. On the commands listed above,
+`gw gh` refuses these combinations itself, before handing anything to native
+`gh` or contacting the gateway, whatever the selector form: it prints `gh`'s
+message (without the usage or help text `gh` adds after it) and exits with
+status 1. They include an empty `--body` or `--body-file` on a comment or
+request-changes `pr review`, more than one review type or merge method,
+`--body` together with `--body-file`, `-R` without a pull request argument
+where `gh` requires one, `--comments` together with `--json`, a `--limit`
+below 1, an unknown `--json` field (with `gh`'s list of fields), and, when
+`gh` cannot prompt (stdin or stdout is not a terminal, or
+`GH_PROMPT_DISABLED` is set), a missing review type, body, title, run ID or
+edit. Errors `gh` reports while parsing flags or arguments come before its
+login check and still come from native `gh`.
+
 Allowlisted `--json` fields on gateway routes:
 
 - `issue view --json` and `issue list --json`: `assignees`, `author`, `body`, `closed`, `closedAt`, `comments`, `createdAt`, `id`, `labels`, `milestone`, `number`, `projectItems`, `reactionGroups`, `state`, `title`, `updatedAt`, `url`

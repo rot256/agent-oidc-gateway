@@ -85,8 +85,11 @@ target github.com. A non-github.com GH_HOST exits with status 3 on every
 command (unless overridden by an explicit github.com selector on a command
 listed above); on the commands listed above, non-github.com -R/GH_REPO
 selectors, item or repo URLs, and non-github.com-only git remotes also exit
-with status 3. Any other gh command or flag combination runs native gh
-unchanged (without parsing subcommand-specific -R flags).`
+with status 3. Flag combinations on the commands listed above that gh
+refuses only after checking its own login (such as an empty --body on a
+comment review) exit with gh's message and status 1, without native gh. Any
+other gh command or flag combination runs native gh unchanged (without
+parsing subcommand-specific -R flags).`
 
 type ghTargetProbe struct {
 	probed   bool
@@ -937,6 +940,12 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return reportUnsupportedGHHost(opts.stderr, hostErr)
 	}
 
+	// Before any hand-off to native gh: see checkGHUsage.
+	ioState := detectGHIO(opts)
+	if code, handled := checkGHUsage(ctx, group, canonSub, pf, opts, ioState); handled {
+		return code
+	}
+
 	if pf.changed("json") {
 		fields, ok := parseAllowedJSONFields(pf.jsonFields, ghJSONAllowlist(group, canonSub))
 		if !ok {
@@ -945,7 +954,6 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		pf.resolvedJSON = fields
 	}
 
-	ioState := detectGHIO(opts)
 	if hasGHTerminalOverrideEnv(opts, ioState) {
 		return execNativeGH(args, opts)
 	}
@@ -2246,26 +2254,14 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		actions++
 		event = githubapi.PRReviewEventRequestChanges
 	}
+	// No review type: gh prompts for one (checkGHUsage refused the
+	// combinations gh rejects without prompting).
 	if actions != 1 {
 		return ghFallbackNative
 	}
 
 	hasBodyFlag := pf.changed("body")
 	hasFileFlag := pf.changed("body-file")
-	if hasBodyFlag && hasFileFlag {
-		return ghFallbackNative
-	}
-	if event != githubapi.PRReviewEventApprove && !hasBodyFlag && !hasFileFlag {
-		return ghFallbackNative
-	}
-	// gh refuses an empty body for a comment or request-changes review
-	// (a whitespace body goes to GitHub) with a flag error before any
-	// request: the message, then the command's usage, or its full help
-	// when gh detects an agent. Native gh prints exactly that, as for
-	// gh's other flag errors.
-	if event != githubapi.PRReviewEventApprove && hasBodyFlag && pf.body == "" {
-		return ghFallbackNative
-	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
@@ -2279,10 +2275,14 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if bCode != exitOK {
 			return bCode
 		}
-		// An empty --body-file: native gh reads the same empty file (or
-		// stdin, already at its end) and refuses it the same way.
-		if body == "" && event != githubapi.PRReviewEventApprove {
-			return ghFallbackNative
+		// An empty body from standard input (checkGHUsage refused the
+		// rest): gh refuses it for a comment or request-changes review; a
+		// whitespace body goes to GitHub.
+		if body == "" {
+			if msg := ghBlankReviewMessage(pf); msg != "" {
+				fmt.Fprintln(opts.stderr, msg)
+				return exitGHError
+			}
 		}
 	}
 
