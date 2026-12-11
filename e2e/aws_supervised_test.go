@@ -29,7 +29,10 @@ import (
 
 // fakeAWS stands in for the AWS CLI on PATH. Kinds that take a pid file
 // write it only once aws, and every process it started, reacts to signals
-// as it will for the rest of its run.
+// as it will for the rest of its run. The shell writes the file with one
+// echo, a builtin (readers wait for its final newline), and never waits for
+// a child after it: bash defers a SIGINT that arrives while it waits for a
+// child and drops it when the child exits normally.
 const fakeAWS = `#!/bin/sh
 case "$1" in
   where) echo "$0 self=$$ parent=$PPID" ;;
@@ -41,11 +44,11 @@ case "$1" in
   dumpable) self=$(awk '/^PPid/ {print $2}' /proc/self/status); parent=$(awk '/^PPid/ {print $2}' /proc/$self/status)
     echo "$(id -u) $(stat -c %u /proc/$self/status) $(stat -c %u /proc/$parent/status)" ;;
   wait) echo $$ > "$2"; exec sleep 30 ;;
-  tree) sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait ;;
+  tree) sleep 120 & echo "$$ $!" > "$2"; wait ;;
   ssm) trap "" INT
-    env --default-signal=INT sh -c 'echo "$1 $$" > "$2.tmp"; mv "$2.tmp" "$2"; exec sleep 120' sh "$$" "$2" &
+    env --default-signal=INT sh -c 'echo "$1 $$" > "$2"; exec sleep 120' sh "$$" "$2" &
     wait; echo "ssm ended"; exit 5 ;;
-  igntstp) trap "" TSTP; echo $$ > "$2.tmp"; mv "$2.tmp" "$2"; sleep 1; exit 7 ;;
+  igntstp) trap "" TSTP; echo $$ > "$2"; sleep 1; exit 7 ;;
   *) exit "$1" ;;
 esac
 `
@@ -182,54 +185,82 @@ func (s *supervisedAWS) signalGroup(t *testing.T, supervised bool, path, kind, p
 
 // The fake aws's ssm kind writes its pid file only once its plugin takes
 // SIGINT, so a SIGINT sent to the group as soon as the file appears ends
-// the plugin, and aws with it, however late the plugin gets to run. An env
-// on PATH that takes a second before running the real one holds the plugin
-// in the state it starts in: SIGINT ignored, as aws ignores it.
+// the plugin, and aws with it, however late the plugin gets to run, under
+// any POSIX sh. An env on PATH that takes a second before running the real
+// one holds the plugin in the state it starts in: SIGINT ignored, as aws
+// ignores it. An mv on PATH that lingers after renaming, with SIGINT
+// ignored, holds a shell that waits for it, as bash does for a real mv the
+// signal reaches after its rename: bash then drops the SIGINT.
 func TestFakeAWSPluginTakesInterruptOnceReady(t *testing.T) {
 	realEnv, err := exec.LookPath("env")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	slow := filepath.Join(dir, "slow")
-	if err := os.Mkdir(slow, 0o700); err != nil {
+	realMv, err := exec.LookPath("mv")
+	if err != nil {
 		t.Fatal(err)
 	}
-	for file, script := range map[string]string{
-		filepath.Join(dir, "aws"):  fakeAWS,
-		filepath.Join(slow, "env"): "#!/bin/sh\nsleep 1\nexec " + realEnv + ` "$@"` + "\n",
-	} {
-		if err := os.WriteFile(file, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pidFile := filepath.Join(dir, "pid")
-	var stdout bytes.Buffer
-	cmd := exec.Command(filepath.Join(dir, "aws"), "ssm", pidFile)
-	cmd.Env = []string{"PATH=" + slow + ":/usr/bin:/bin"}
-	cmd.Stdout = &stdout
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
 		t.Fatal(err)
 	}
-	pids := waitForPIDs(t, pidFile)
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
-		t.Fatal(err)
+	shells := map[string]string{"sh": "/bin/sh", "bash": bash}
+	if dash, err := exec.LookPath("dash"); err == nil {
+		shells["dash"] = dash
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
-		t.Fatal("SIGINT to the group as the pid file appeared did not end the plugin")
-	}
-	if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 5 || stdout.String() != "ssm ended\n" {
-		t.Fatalf("aws ssm: %v, stdout %q", ws, stdout.String())
-	}
-	if len(pids) != 2 || pids[0] != cmd.Process.Pid {
-		t.Fatalf("pid file %v, want aws (%d) and its plugin", pids, cmd.Process.Pid)
+	for name, shell := range shells {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			slow := filepath.Join(dir, "slow")
+			if err := os.Mkdir(slow, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for file, script := range map[string]string{
+				filepath.Join(dir, "aws"):  fakeAWS,
+				filepath.Join(slow, "env"): "#!/bin/sh\nsleep 1\nexec " + realEnv + ` "$@"` + "\n",
+				filepath.Join(slow, "mv"):  "#!/bin/sh\ntrap '' INT\n" + realMv + ` "$@"` + "\nsleep 2\n",
+			} {
+				if err := os.WriteFile(file, []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The plugin's sh is the shell under test too.
+			if err := os.Symlink(shell, filepath.Join(slow, "sh")); err != nil {
+				t.Fatal(err)
+			}
+			pidFile := filepath.Join(dir, "pid")
+			var stdout bytes.Buffer
+			cmd := exec.Command(shell, filepath.Join(dir, "aws"), "ssm", pidFile)
+			cmd.Env = []string{"PATH=" + slow + ":/usr/bin:/bin"}
+			cmd.Stdout = &stdout
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			// However the test ends, nothing of the fake outlives it.
+			t.Cleanup(func() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				<-done
+			})
+			pids := waitForPIDs(t, pidFile)
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				done <- err
+			case <-time.After(10 * time.Second):
+				t.Fatal("SIGINT to the group as the pid file appeared did not end the plugin")
+			}
+			if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 5 || stdout.String() != "ssm ended\n" {
+				t.Fatalf("aws ssm: %v, stdout %q", ws, stdout.String())
+			}
+			if len(pids) != 2 || pids[0] != cmd.Process.Pid {
+				t.Fatalf("pid file %v, want aws (%d) and its plugin", pids, cmd.Process.Pid)
+			}
+		})
 	}
 }
 
