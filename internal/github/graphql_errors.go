@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -27,7 +26,8 @@ type GraphQLErrorEntry struct {
 }
 
 // errChecksForbidden: GitHub refused the gateway's credential the head
-// commit's check results (statusCheckRollup) and nothing else. GitHub serves
+// commit's check results (the statusCheckRollup field of checkSelection)
+// and nothing else. GitHub serves
 // them only to tokens with Checks and Commit statuses read access, which a
 // fine-grained personal access token cannot have.
 var errChecksForbidden = errors.New("github: credential cannot read checks")
@@ -57,13 +57,25 @@ func (e *GraphQLError) Is(target error) bool {
 			return false
 		}
 		for _, entry := range e.Errors {
-			if entry.Type != "FORBIDDEN" || !slices.Contains(entry.Path, checksAlias) {
+			if entry.Type != "FORBIDDEN" || !isChecksRollupPath(entry.Path) {
 				return false
 			}
 		}
 		return true
 	}
 	return false
+}
+
+// isChecksRollupPath reports whether path ends at the statusCheckRollup
+// field of checkSelection: checks.nodes.<index>.commit.statusCheckRollup.
+func isChecksRollupPath(path []string) bool {
+	n := len(path)
+	if n < 5 {
+		return false
+	}
+	_, err := strconv.Atoi(path[n-3])
+	return path[n-5] == checksAlias && path[n-4] == "nodes" && err == nil &&
+		path[n-2] == "commit" && path[n-1] == "statusCheckRollup"
 }
 
 func (e *GraphQLError) allOfType(t string) bool {

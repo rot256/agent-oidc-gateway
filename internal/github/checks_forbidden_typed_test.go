@@ -34,8 +34,8 @@ func TestChecksForbiddenIsTyped(t *testing.T) {
 	}
 }
 
-// Other GraphQL errors, and FORBIDDEN outside the checks selection, stay
-// upstream errors.
+// Other GraphQL errors, and FORBIDDEN anywhere but at the checks
+// selection's statusCheckRollup field, stay upstream errors.
 func TestGraphQLErrorClassification(t *testing.T) {
 	checks := GraphQLErrorEntry{Type: "FORBIDDEN", Path: []string{"repository", "item", "checks", "nodes", "0", "commit", "statusCheckRollup"}}
 	for _, tc := range []struct {
@@ -48,6 +48,14 @@ func TestGraphQLErrorClassification(t *testing.T) {
 		{"forbidden elsewhere", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "projectPage"}}}}, false},
 		{"checks and elsewhere", &GraphQLError{Errors: []GraphQLErrorEntry{checks, {Type: "FORBIDDEN", Path: []string{"repository"}}}}, false},
 		{"other type at checks", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "INTERNAL", Path: checks.Path}}}, false},
+		{"list checks", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "pullRequests", "nodes", "3", "checks", "nodes", "0", "commit", "statusCheckRollup"}}}}, true},
+		{"checks page", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"node", "checks", "nodes", "0", "commit", "statusCheckRollup"}}}}, true},
+		{"checks alias only", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "checks"}}}}, false},
+		{"checks commit", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "checks", "nodes", "0", "commit"}}}}, false},
+		{"below the rollup", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "checks", "nodes", "0", "commit", "statusCheckRollup", "page"}}}}, false},
+		{"rollup outside checks", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "commits", "nodes", "0", "commit", "statusCheckRollup"}}}}, false},
+		{"checks above other field", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"checks", "nodes", "0", "commit", "statusCheckRollup", "x", "projectPage"}}}}, false},
+		{"other index", &GraphQLError{Errors: []GraphQLErrorEntry{{Type: "FORBIDDEN", Path: []string{"repository", "item", "checks", "nodes", "other", "commit", "statusCheckRollup"}}}}, false},
 		{"no errors", &GraphQLError{}, false},
 	} {
 		if got := errors.Is(tc.err, errChecksForbidden); got != tc.checks {
