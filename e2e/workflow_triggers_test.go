@@ -22,11 +22,11 @@ type workflowDoc struct {
 // for the pull request that lands a change: dev in this repository into
 // main. It keeps out forks (which get no secrets), other branches and
 // Dependabot.
-const devIntoMainOnly = "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev' && github.actor != 'dependabot[bot]')"
+const devIntoMainOnly = "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev')"
 
 // notDependabotPR is the job condition that keeps Dependabot's pull
 // requests (security updates, which always target main) from running CI.
-const notDependabotPR = "github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'"
+const notDependabotPR = "github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'"
 
 // TestWorkflowTriggers pins when the workflows run: changes land through a
 // pull request from dev into main, so CI runs on pull requests into main
