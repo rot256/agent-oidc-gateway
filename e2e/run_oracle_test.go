@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
 
@@ -213,15 +214,9 @@ func TestRunProviderOracle(t *testing.T) {
 		"HCLOUD_ENDPOINT=https://127.0.0.1:1", "HETZNER_ENDPOINT=https://127.0.0.1:1",
 		"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture")
 
-	if got := runCommand(t, work, base, awsCLI, "--version"); got.code != 0 || !strings.HasPrefix(got.out, "aws-cli/2.43.7 ") {
-		t.Fatal("AWS CLI oracle version")
-	}
-	if got := runCommand(t, work, base, hcloud, "version"); got.code != 0 || got.out != "hcloud 1.72.1\n" {
-		t.Fatal("hcloud oracle version")
-	}
-	if got := runCommand(t, work, base, terraform, "version"); got.code != 0 || !strings.HasPrefix(got.out, "Terraform v1.17.3\n") {
-		t.Fatal("Terraform oracle version")
-	}
+	requireOracleVersion(t, "aws", runCommand(t, work, base, awsCLI, "--version"))
+	requireOracleVersion(t, "hcloud", runCommand(t, work, base, hcloud, "version"))
+	requireOracleVersion(t, "terraform", runCommand(t, work, base, terraform, "version"))
 	chdir := "-chdir=" + project
 	init := runCommand(t, work, native, terraform, chdir, "init", "-lockfile=readonly")
 	if init.code != 0 {
@@ -319,19 +314,30 @@ func writeRunTerraformFixture(t *testing.T, work, awsProvider, hcloudProvider, s
 		t.Fatal(err)
 	}
 	mirror := filepath.Join(work, "provider-mirror")
-	providers := []struct{ address, version, path, executable string }{
-		{"registry.terraform.io/hashicorp/aws", "6.75.0", awsProvider, "terraform-provider-aws_v6.75.0_x5"},
-		{"registry.terraform.io/hetznercloud/hcloud", "1.71.0", hcloudProvider, "terraform-provider-hcloud_v1.71.0"},
+	type mirrored struct {
+		pin  oracletools.Tool
+		path string
+		h1   string
 	}
-	for _, p := range providers {
-		platform := filepath.Join(mirror, p.address, p.version, "linux_amd64")
+	providers := []mirrored{
+		{pin: oracletools.MustProvider(t, "registry.terraform.io/hashicorp/aws"), path: awsProvider},
+		{pin: oracletools.MustProvider(t, "registry.terraform.io/hetznercloud/hcloud"), path: hcloudProvider},
+	}
+	for i, p := range providers {
+		platform := filepath.Join(mirror, p.pin.Provider, p.pin.Version, "linux_amd64")
 		if err := os.MkdirAll(platform, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(p.path, filepath.Join(platform, p.executable)); err != nil {
+		if err := os.Symlink(p.path, filepath.Join(platform, p.pin.BinaryPath)); err != nil {
 			t.Fatal(err)
 		}
+		h1, err := oracletools.TerraformH1(p.pin.BinaryPath, p.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		providers[i].h1 = h1
 	}
+	awsPin, hcloudPin := providers[0], providers[1]
 	rc := filepath.Join(work, "terraform.rc")
 	writeHCloudOracleFile(t, rc, fmt.Sprintf(`provider_installation {
   filesystem_mirror {
@@ -339,17 +345,17 @@ func writeRunTerraformFixture(t *testing.T, work, awsProvider, hcloudProvider, s
   }
 }
 `, mirror), 0o600)
-	writeHCloudOracleFile(t, filepath.Join(project, ".terraform.lock.hcl"), `provider "registry.terraform.io/hashicorp/aws" {
-  version = "6.75.0"
-  constraints = "6.75.0"
-  hashes = ["h1:VMiIS5GQdN5zDO8jOqxwZ3o0R6bI6ME6ZMVtLNgDcyw="]
+	writeHCloudOracleFile(t, filepath.Join(project, ".terraform.lock.hcl"), fmt.Sprintf(`provider "registry.terraform.io/hashicorp/aws" {
+  version = %[1]q
+  constraints = %[1]q
+  hashes = [%[2]q]
 }
 provider "registry.terraform.io/hetznercloud/hcloud" {
-  version = "1.71.0"
-  constraints = "1.71.0"
-  hashes = ["h1:ccAIPssRmFfdrXDTaMNc3zOAkuYaytbST+0iyY0IVJg="]
+  version = %[3]q
+  constraints = %[3]q
+  hashes = [%[4]q]
 }
-`, 0o600)
+`, awsPin.pin.Version, awsPin.h1, hcloudPin.pin.Version, hcloudPin.h1), 0o600)
 	writeHCloudOracleFile(t, filepath.Join(project, "main.tf"), fmt.Sprintf(`terraform {
   backend "s3" {
     bucket                      = "fixture-state"
@@ -363,8 +369,8 @@ provider "registry.terraform.io/hetznercloud/hcloud" {
   }
 
   required_providers {
-    aws    = { source = "hashicorp/aws", version = "6.75.0" }
-    hcloud = { source = "hetznercloud/hcloud", version = "1.71.0" }
+    aws    = { source = "hashicorp/aws", version = %q }
+    hcloud = { source = "hetznercloud/hcloud", version = %q }
   }
 }
 
@@ -393,6 +399,17 @@ data "hcloud_storage_boxes" "all" {
 output "resources" {
   value = [data.aws_caller_identity.who.account_id, length(data.hcloud_servers.all.servers), length(data.hcloud_storage_boxes.all.storage_boxes)]
 }
-`, stsURL, stsURL), 0o600)
+`, stsURL, awsPin.pin.Version, hcloudPin.pin.Version, stsURL), 0o600)
 	return project, rc
+}
+
+// requireOracleVersion fails t unless res is a successful version command
+// whose first line matches the oracle manifest's pattern for tool.
+func requireOracleVersion(t *testing.T, tool string, res commandResult) {
+	t.Helper()
+	pin, versionRe := oracletools.MustTool(t, tool)
+	first, _, _ := strings.Cut(res.out, "\n")
+	if res.code != 0 || !versionRe.MatchString(first) {
+		t.Fatalf("unexpected %s oracle version (want %s): %+v", tool, pin.Version, res)
+	}
 }

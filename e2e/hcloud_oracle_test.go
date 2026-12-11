@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -183,15 +184,20 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 func testHCloudTerraform(t *testing.T, work, gw, terraform, provider string, native, wrapped []string, f *hcloudOracleGateway) {
 	t.Helper()
 	const providerAddr = "registry.terraform.io/hetznercloud/hcloud"
+	pin := oracletools.MustProvider(t, providerAddr)
+	h1, err := oracletools.TerraformH1(pin.BinaryPath, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mirror := filepath.Join(work, "provider-mirror")
-	platform := filepath.Join(mirror, providerAddr, "1.71.0", "linux_amd64")
+	platform := filepath.Join(mirror, providerAddr, pin.Version, "linux_amd64")
 	project := filepath.Join(work, "terraform project")
 	for _, dir := range []string{platform, project} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(provider, filepath.Join(platform, "terraform-provider-hcloud_v1.71.0")); err != nil {
+	if err := os.Symlink(provider, filepath.Join(platform, pin.BinaryPath)); err != nil {
 		t.Fatal(err)
 	}
 	terraformRC := filepath.Join(work, "terraform.rc")
@@ -202,18 +208,18 @@ func testHCloudTerraform(t *testing.T, work, gw, terraform, provider string, nat
   }
 }
 `, mirror, providerAddr), 0o600)
-	writeHCloudOracleFile(t, filepath.Join(project, ".terraform.lock.hcl"), `provider "registry.terraform.io/hetznercloud/hcloud" {
-  version = "1.71.0"
-  constraints = "1.71.0"
-  hashes = ["h1:ccAIPssRmFfdrXDTaMNc3zOAkuYaytbST+0iyY0IVJg="]
+	writeHCloudOracleFile(t, filepath.Join(project, ".terraform.lock.hcl"), fmt.Sprintf(`provider "registry.terraform.io/hetznercloud/hcloud" {
+  version = %[1]q
+  constraints = %[1]q
+  hashes = [%[2]q]
 }
-`, 0o600)
+`, pin.Version, h1), 0o600)
 	configPath := filepath.Join(project, "main.tf")
-	const planConfig = `terraform {
+	planConfig := fmt.Sprintf(`terraform {
   required_providers {
     hcloud = {
       source  = "hetznercloud/hcloud"
-      version = "1.71.0"
+      version = %q
     }
   }
 }
@@ -227,7 +233,7 @@ data "hcloud_storage_boxes" "all" {
 output "resources" {
   value = [length(data.hcloud_servers.all.servers), length(data.hcloud_storage_boxes.all.storage_boxes)]
 }
-`
+`, pin.Version)
 	writeHCloudOracleFile(t, configPath, planConfig, 0o600)
 	const cloudPath = "GET /hcloud/fixture/v1/servers"
 	const storagePath = "GET /hetzner/fixture/v1/storage_boxes"
@@ -252,8 +258,8 @@ output "resources" {
 	wrapped = append(slices.Clone(wrapped), tfEnv...)
 	chdir := "-chdir=" + project
 	init := runCommand(t, work, native, terraform, chdir, "init", "-no-color", "-lockfile=readonly")
-	if init.code != 0 || !strings.Contains(init.out, "Installed hetznercloud/hcloud v1.71.0") {
-		t.Fatalf("pinned provider init failed (%d): %s\n%s", init.code, init.out, init.err)
+	if init.code != 0 || !strings.Contains(init.out, "Installed hetznercloud/hcloud v"+pin.Version) {
+		t.Fatalf("oracle provider init failed (%d): %s\n%s", init.code, init.out, init.err)
 	}
 	gwTerraform := []string{"run", terraform}
 	for _, tc := range []struct {
@@ -481,12 +487,8 @@ func TestHCloudOracle(t *testing.T) {
 			t.Fatalf("code %d, stdout %q, stderr %q", result.code, result.out, result.err)
 		}
 	}
-	if native := runCommand(t, work, base, hcloud, "version"); native != (commandResult{out: "hcloud 1.72.1\n"}) {
-		t.Fatalf("unexpected hcloud version: %+v", native)
-	}
-	if native := runCommand(t, work, base, terraform, "version"); native.code != 0 || !strings.HasPrefix(native.out, "Terraform v1.17.3\n") {
-		t.Fatalf("unexpected Terraform version: %+v", native)
-	}
+	requireOracleVersion(t, "hcloud", runCommand(t, work, base, hcloud, "version"))
+	requireOracleVersion(t, "terraform", runCommand(t, work, base, terraform, "version"))
 
 	f := newHCloudOracleGateway(t)
 	gateway, cloud, storage, mints := &f.data, &f.cloud, &f.storage, &f.mints

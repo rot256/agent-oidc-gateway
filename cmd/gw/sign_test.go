@@ -34,6 +34,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -45,14 +46,15 @@ func requireSSHKeygenBinary(t *testing.T) string {
 			t.Fatalf("GW_SSH_ORACLE must be an absolute path (got %q)", oracle)
 		}
 		path := filepath.Dir(oracle) + ":/usr/bin:/bin"
+		tool, versionRe := oracletools.MustTool(t, "ssh")
 		code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "-V")
 		ver := strings.TrimSpace(string(out) + string(errOut))
-		if code != 0 || !sshOracleVersionRe.MatchString(ver) {
-			t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.6p2)", code, ver)
+		if code != 0 || !versionRe.MatchString(ver) {
+			t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_%s)", code, ver, tool.Version)
 		}
 		keygen := filepath.Join(filepath.Dir(oracle), "ssh-keygen")
 		if st, err := os.Stat(keygen); err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
-			t.Fatalf("pinned ssh-keygen sibling %q is missing or not executable: %v", keygen, err)
+			t.Fatalf("oracle ssh-keygen sibling %q is missing or not executable: %v", keygen, err)
 		}
 		return keygen
 	}

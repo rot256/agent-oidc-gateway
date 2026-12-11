@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,11 +45,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
-
-var sshOracleVersionRe = regexp.MustCompile(`^OpenSSH_10\.6p2\b`)
 
 func requireSSHOracle(t *testing.T) (oracleBin, oraclePATH string) {
 	t.Helper()
@@ -59,16 +57,17 @@ func requireSSHOracle(t *testing.T) (oracleBin, oraclePATH string) {
 		if os.Getenv("GW_REQUIRE_SSH_ORACLE") != "" {
 			t.Fatal("GW_SSH_ORACLE is required")
 		}
-		t.Skip("set GW_SSH_ORACLE to the provisioned OpenSSH 10.6p2 ssh binary")
+		t.Skip("set GW_SSH_ORACLE to the provisioned OpenSSH ssh binary")
 	}
 	if !filepath.IsAbs(oracle) {
 		t.Fatalf("GW_SSH_ORACLE must be an absolute path (got %q)", oracle)
 	}
 	path := filepath.Dir(oracle) + ":/usr/bin:/bin"
+	tool, versionRe := oracletools.MustTool(t, "ssh")
 	code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "-V")
 	ver := strings.TrimSpace(string(out) + string(errOut))
-	if code != 0 || !sshOracleVersionRe.MatchString(ver) {
-		t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_10.6p2)", code, ver)
+	if code != 0 || !versionRe.MatchString(ver) {
+		t.Fatalf("unexpected GW_SSH_ORACLE version: code=%d output=%q (want OpenSSH_%s)", code, ver, tool.Version)
 	}
 	return oracle, path
 }

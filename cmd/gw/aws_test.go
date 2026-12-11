@@ -40,6 +40,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"golang.org/x/sys/unix"
 )
 
@@ -622,8 +623,9 @@ func TestAWSOracle(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Dir(oracle) + ":/usr/bin:/bin"
 	env := awsFixtureEnv(root, path)
+	_, versionRe := oracletools.MustTool(t, "aws")
 	ver := runAWSFixture(t, oracle, root, env, []string{"--version"}, "")
-	if ver.code != 0 || !strings.HasPrefix(ver.stdout+ver.stderr, "aws-cli/2.43.7 ") {
+	if verLine, _, _ := strings.Cut(ver.stdout+ver.stderr, "\n"); ver.code != 0 || !versionRe.MatchString(verLine) {
 		t.Fatalf("unexpected AWS oracle: %+v", ver)
 	}
 	gw := buildAWSFixtureGW(t, root)
@@ -1599,14 +1601,14 @@ exec aws eks get-token
 			t.Fatal("GW_AWS_PYTHON_ORACLE must be absolute")
 		}
 		gateway.reset()
-		result := runAWSFixture(t, gw, work, env, []string{"run", python, "-c", `
+		result := runAWSFixture(t, gw, work, env, []string{"run", python, "-c", fmt.Sprintf(`
 from datetime import datetime
 import time
 import boto3
 import botocore
 
-assert boto3.__version__ == "1.44.23"
-assert botocore.__version__ == "1.44.23"
+assert boto3.__version__ == %q
+assert botocore.__version__ == %q
 creds = boto3.Session().get_credentials()
 assert creds.method == "custom-process"
 # Read the initial value directly: normal access refreshes immediately
@@ -1617,7 +1619,7 @@ time.sleep(max(0, (expiry - datetime.now(expiry.tzinfo)).total_seconds()) + 0.02
 second = creds.get_frozen_credentials()
 assert first.access_key.endswith("FIXTURE")
 assert second.access_key == first.access_key + "REFRESH"
-`}, "")
+`, oracletools.MustPythonPackage(t, "boto3"), oracletools.MustPythonPackage(t, "botocore"))}, "")
 		if result != (awsCLIResult{}) {
 			t.Fatalf("boto3 credentials: %+v", result)
 		}

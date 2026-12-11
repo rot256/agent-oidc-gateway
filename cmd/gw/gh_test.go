@@ -49,10 +49,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
-
-var ghOracleVersionRe = regexp.MustCompile(`^gh version 2\.107\.0 \(`)
 
 func requireGHOracle(t *testing.T) string {
 	t.Helper()
@@ -61,15 +60,16 @@ func requireGHOracle(t *testing.T) string {
 		if os.Getenv("GW_REQUIRE_GH_ORACLE") != "" {
 			t.Fatal("GW_GH_ORACLE is required")
 		}
-		t.Skip("set GW_GH_ORACLE to the provisioned gh 2.107.0 binary")
+		t.Skip("set GW_GH_ORACLE to the provisioned gh binary")
 	}
 	if !filepath.IsAbs(oracle) {
 		t.Fatalf("GW_GH_ORACLE must be an absolute path (got %q)", oracle)
 	}
+	tool, versionRe := oracletools.MustTool(t, "gh")
 	code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}, nil, oracle, "--version")
 	firstLine, _, _ := strings.Cut(string(out), "\n")
-	if code != 0 || !ghOracleVersionRe.MatchString(firstLine) {
-		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version 2.107.0)", code, out, errOut)
+	if code != 0 || !versionRe.MatchString(firstLine) {
+		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version %s)", code, out, errOut, tool.Version)
 	}
 	return oracle
 }

@@ -36,6 +36,7 @@
     },
     {
       "name": "terraform-provider-hcloud_v1.71.0",
+      "provider": "registry.terraform.io/hetznercloud/hcloud",
       "version": "1.71.0",
       "platform": "linux/amd64",
       "url": "https://releases.hashicorp.com/terraform-provider-hcloud/1.71.0/terraform-provider-hcloud_1.71.0_linux_amd64.zip",
@@ -45,6 +46,7 @@
     },
     {
       "name": "terraform-provider-aws_v6.75.0",
+      "provider": "registry.terraform.io/hashicorp/aws",
       "version": "6.75.0",
       "platform": "linux/amd64",
       "url": "https://releases.hashicorp.com/terraform-provider-aws/6.75.0/terraform-provider-aws_6.75.0_linux_amd64.zip",

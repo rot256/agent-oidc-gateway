@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,12 +37,11 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
-
-var gitOracleVersionRe = regexp.MustCompile(`^git version 2\.56\.1$`)
 
 func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 	t.Helper()
@@ -52,10 +50,11 @@ func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 			t.Fatalf("GW_GIT_ORACLE must be an absolute path (got %q)", oracle)
 		}
 		path := filepath.Dir(oracle) + ":/usr/bin:/bin"
+		tool, versionRe := oracletools.MustTool(t, "git")
 		code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=" + path, "LC_ALL=C"}, nil, oracle, "--version")
 		ver := strings.TrimSpace(string(out) + string(errOut))
-		if code != 0 || !gitOracleVersionRe.MatchString(ver) {
-			t.Fatalf("unexpected GW_GIT_ORACLE version: code=%d output=%q (want git version 2.56.1)", code, ver)
+		if code != 0 || !versionRe.MatchString(ver) {
+			t.Fatalf("unexpected GW_GIT_ORACLE version: code=%d output=%q (want git version %s)", code, ver, tool.Version)
 		}
 		return oracle, path
 	}
