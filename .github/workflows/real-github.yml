@@ -1,26 +1,35 @@
 name: Real GitHub E2E
 
-# Runs only on manual dispatch or land/* pushes so regular PRs do not touch
-# GitHub or incur runner cost.
+# Runs only on manual dispatch, land/* pushes and release tags (called from
+# release.yml) so regular PRs do not touch GitHub or incur runner cost. It uses
+# the runner's own git and ssh, whatever ubuntu-latest ships, never pins.
 on:
   push:
     branches: ['land/**']
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      GW_E2E_GITHUB_SSH_KEY:
+        required: true
+      GW_E2E_SIGNING_KEY:
+        required: true
+      GW_E2E_GITHUB_TOKEN:
+        required: true
 
 permissions:
   contents: read
 
-# Serialize runs because the test fast-forwards a single canary heartbeat branch.
-concurrency:
-  group: real-github-e2e
-  cancel-in-progress: false
-
 jobs:
   real-github:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
+    # Serialize runs (land pushes and releases alike) because the test
+    # fast-forwards one canary heartbeat branch and shares probe objects.
+    concurrency:
+      group: real-github-e2e
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +40,11 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+
+      - name: Show tool versions
+        run: |
+          git --version
+          ssh -V
 
       - name: Run real-GitHub gateway e2e test
         env:
@@ -43,7 +57,7 @@ jobs:
           set -euo pipefail
           events="$(mktemp)"
           trap 'rm -f "$events"' EXIT
-          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 5m ./e2e | tee "$events"
+          go test -race -count=1 -json -tags=e2e -run '^TestRealGitHubE2E$' -timeout 15m ./e2e | tee "$events"
           python3 - "$events" <<'PY'
           import json, sys
           passed = False

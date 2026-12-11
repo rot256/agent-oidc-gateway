@@ -8,7 +8,19 @@ permissions:
   contents: read
 
 jobs:
+  # The real-GitHub test runs on the tagged commit; nothing is created,
+  # built or published unless it passes.
+  real-github:
+    uses: ./.github/workflows/real-github.yml
+    permissions:
+      contents: read
+    secrets:
+      GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
+      GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
+      GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+
   create:
+    needs: [real-github]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -31,7 +43,7 @@ jobs:
 
   # Release binaries target Linux amd64 and arm64 only; the gw client is Linux-only.
   build:
-    needs: create
+    needs: [real-github, create]
     strategy:
       fail-fast: true
       matrix:
