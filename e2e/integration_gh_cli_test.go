@@ -140,10 +140,15 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 		mustGH(t, "pr", "review", "42", "-R", githubRepo, "--approve")
 		mustGH(t, "pr", "review", "42", "-R", githubRepo, "--request-changes", "-b", "please fix")
-		// GitHub refuses approving one's own pull request: a typed refusal.
-		if res := runGW(t, nil, "gh", "pr", "review", "43", "-R", githubRepo, "--approve"); res.code != 1 || !strings.Contains(res.err, "422 upstream_rejected") {
-			t.Fatalf("self-approval: %+v", res)
+		// Pull request 43 is the token account's own: GitHub refuses
+		// approving it and requesting changes (a typed refusal) and
+		// accepts a comment review.
+		for _, args := range [][]string{{"--approve"}, {"--request-changes", "-b", "please fix"}} {
+			if res := runGW(t, nil, append([]string{"gh", "pr", "review", "43", "-R", githubRepo}, args...)...); res.code != 1 || !strings.Contains(res.err, "422 upstream_rejected") {
+				t.Fatalf("own pull request review %v: %+v", args, res)
+			}
 		}
+		mustGH(t, "pr", "review", "43", "-R", githubRepo, "--comment", "-b", "noted")
 		mustGH(t, "pr", "close", "42", "-R", githubRepo)
 		mustGH(t, "pr", "reopen", "42", "-R", githubRepo)
 		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash", "--match-head-commit", strings.Repeat("f", 40)); res.code == 0 {

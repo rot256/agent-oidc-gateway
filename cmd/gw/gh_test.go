@@ -963,10 +963,16 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		st.lastReviewedPR = in
 		st.mu.Unlock()
 		ev, _ := in["event"].(string)
-		if strings.EqualFold(subPath, "/pulls/43/reviews") && ev == "APPROVE" {
+		// Pull request 43 is the token account's own: GitHub refuses
+		// approving it and requesting changes, and accepts a comment.
+		if strings.EqualFold(subPath, "/pulls/43/reviews") && ev != "COMMENT" {
+			msg := "Can not approve your own pull request"
+			if ev == "REQUEST_CHANGES" {
+				msg = "Can not request changes on your own pull request"
+			}
 			write(http.StatusUnprocessableEntity, map[string]any{
 				"message": "Unprocessable Entity",
-				"errors":  []string{"Can not approve your own pull request"},
+				"errors":  []string{msg},
 			})
 			return
 		}
@@ -5638,10 +5644,17 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("whitespace comment review: code=%d out=%q err=%q writes=%d body=%q", code, out, errOut, st.writes.Load(), gotBody)
 	}
 
-	// 6. Upstream 422 rejection surfaces 422 upstream_rejected (no prose branching).
-	code, out, errOut = runCLI("", "gh", "pr", "review", "43", "--approve", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, "422 upstream_rejected") {
-		t.Fatalf("upstream 422 refusal: code=%d out=%q err=%q", code, out, errOut)
+	// 6. GitHub's 422 refusals of approving or requesting changes on one's
+	// own pull request surface as 422 upstream_rejected (no prose
+	// branching); a comment review on it is accepted.
+	for _, args := range [][]string{{"--approve"}, {"--request-changes", "-b", "Please fix"}} {
+		code, out, errOut = runCLI("", append([]string{"gh", "pr", "review", "43", "-R", "Acme/widgets"}, args...)...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "422 upstream_rejected") {
+			t.Fatalf("upstream 422 refusal %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
+	if code, out, errOut = runCLI("", "gh", "pr", "review", "43", "--comment", "-b", "Noted", "-R", "Acme/widgets"); code != 0 || out != "" || errOut != "" {
+		t.Fatalf("comment review on own pull request: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

@@ -209,13 +209,27 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST " + githubIDPath + "/issues/7/comments", "POST " + githubIDPath + "/issues/42/comments":
 		gh.writes.Add(1)
 		write(map[string]any{"id": 9, "body": "hello", "html_url": "https://github.com/" + githubRepo + "/issues/7#issuecomment-9"})
-	case "POST " + githubIDPath + "/pulls/42/reviews":
+	case "POST " + githubIDPath + "/pulls/42/reviews", "POST " + githubIDPath + "/pulls/43/reviews":
 		gh.writes.Add(1)
 		var input struct {
 			Event string `json:"event"`
 			Body  string `json:"body"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&input)
+		// Pull request 43 is authored by the token's own account. GitHub
+		// refuses approving and requesting changes on one's own pull
+		// request (as the real-GitHub e2e test observes) and accepts a
+		// comment review.
+		if own := strings.HasSuffix(r.URL.Path, "/43/reviews"); own && input.Event != api.PRReviewEventComment {
+			msg := "Can not approve your own pull request"
+			if input.Event == api.PRReviewEventRequestChanges {
+				msg = "Can not request changes on your own pull request"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Unprocessable Entity", "errors": []string{msg}})
+			return
+		}
 		state := "COMMENTED"
 		switch input.Event {
 		case api.PRReviewEventApprove:
@@ -224,14 +238,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			state = "CHANGES_REQUESTED"
 		}
 		write(map[string]any{"id": 501, "state": state, "html_url": "https://github.com/" + githubRepo + "/pull/42#pullrequestreview-501"})
-	case "POST " + githubIDPath + "/pulls/43/reviews":
-		gh.writes.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"message": "Unprocessable Entity",
-			"errors":  []string{"Can not approve your own pull request"},
-		})
 	case "GET " + githubIDPath + "/pulls/42/comments":
 		write([]map[string]any{{"id": 9, "node_id": "RC9", "pull_request_review_id": 21, "body": "Inline review comment", "path": "main.go", "line": 8, "created_at": githubDate, "updated_at": githubDate, "html_url": "https://github.com/" + githubRepo + "/pull/42#discussion_r9", "user": map[string]any{"id": 88, "login": "reviewer", "node_id": "U88"}}})
 	case "POST /graphql":
