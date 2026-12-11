@@ -499,3 +499,52 @@ func TestMaximumBelowTheGatewayIdleGivesFixedGrants(t *testing.T) {
 		}
 	}
 }
+
+// Re-adding the same plain pair while it is pending is not a conflict, even
+// when a reload in between changes whether an idle timeout applies (and so
+// whether the default refreshes on use).
+func TestReaddAfterReloadChangingRefreshIsNotAConflict(t *testing.T) {
+	idle := config.LifetimeBounds{Idle: new(config.Lifetime(30 * time.Minute)), Max: new(config.Lifetime(time.Hour))}
+	fixed := config.LifetimeBounds{Max: new(config.Lifetime(time.Hour))}
+	for _, tc := range []struct {
+		name          string
+		before, after config.LifetimeBounds
+	}{
+		{"idle to fixed", idle, fixed},
+		{"fixed to idle", fixed, idle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := cappedConfig(false)
+			cfg.Access["capped"].Lifetimes = tc.before
+			mgr := newTimingManager(t, cfg)
+			defer mgr.Close()
+			ctx := t.Context()
+			peer, identity := enrollTestPeer(t, mgr)
+			plain := RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "token:use", Target: cappedDest}}}
+			first, err := mgr.RequestAccess(ctx, plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			c := timingCore(t, mgr)
+			next := *c.cfg
+			next.Access = maps.Clone(c.cfg.Access)
+			entry := *next.Access["capped"]
+			entry.Lifetimes = tc.after
+			next.Access["capped"] = &entry
+			if err := mgr.applyConfig(c, &next, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			// The same agent, admitted again under the new config.
+			plain.Identity = admitTestPeer(t, mgr, peer)
+			again, err := mgr.RequestAccess(ctx, plain)
+			if err != nil {
+				t.Fatalf("identical plain add after reload: %v", err)
+			}
+			if again.PendingID == "" || again.PendingID != first.PendingID {
+				t.Fatalf("re-add is pending as %q, want the pending %q", again.PendingID, first.PendingID)
+			}
+		})
+	}
+}

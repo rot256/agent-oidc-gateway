@@ -470,6 +470,9 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 	return bindings
 }
 
+// samePairTerms reports whether a and b have the same terms. Both must be
+// resolved against the same config: a pending pair's stored terms are
+// re-resolved first (see mergePendingSpecs).
 func samePairTerms(a, b pairWithSpec) bool {
 	sameLifetime := (a.spec.lifetimeLabel == "default" && b.spec.lifetimeLabel == "default") ||
 		(a.spec.lifetimeLabel != "default" && b.spec.lifetimeLabel != "default" && a.spec.accessDur == b.spec.accessDur)
@@ -631,6 +634,12 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	var added []requestPair
 	for _, item := range incoming {
 		if old, dup := existingByPair[item.pair]; dup {
+			// The pending terms were resolved under the config at their
+			// add; a reload since may change the defaults, so compare both
+			// under the current one.
+			if old.spec.lifetimeLabel != "never" {
+				old.spec.resolve(cfg.GrantLifetime(old.approvalPair()))
+			}
 			if !samePairTerms(old, item.pairWithSpec) || (old.cloudflareResource != "" && item.cloudflareResource != "" && old.cloudflareResource != item.cloudflareResource) {
 				bad.add(item.index, item.pair.Permission, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
 			}
