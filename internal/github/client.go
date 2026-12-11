@@ -67,6 +67,15 @@ var (
 	// errLogStorageNotFound is errLogStorageMissing for a 404, which gh
 	// reports for a job log as it does GitHub's own 404.
 	errLogStorageNotFound = fmt.Errorf("%w: not found", errLogStorageMissing)
+	// errLogTooLarge: a log download, or the logs it expands to, exceed the
+	// gateway's own size limits (WithLogLimits). The limit is the gateway's,
+	// not a failure of GitHub's.
+	errLogTooLarge = errors.New("github: logs exceed the gateway's size limit")
+	// errLogDownloadInterrupted: a log download stopped because the
+	// operation ended (the agent went away or the operation deadline
+	// passed), not because of GitHub. It fails the request as the upstream
+	// error it is wrapped in.
+	errLogDownloadInterrupted = fmt.Errorf("%w: log download interrupted", ErrUpstream)
 	// errLogsExpired: GitHub answered 410 Gone for a log download, as it
 	// does for logs past their retention period.
 	errLogsExpired = errors.New("github: logs are past their retention period")
@@ -660,6 +669,9 @@ func (s *Service) fetchLogBytes(
 			)
 			return nil, credservice.ErrAccessDenied
 		}
+		if reqCtx.Err() != nil {
+			return nil, errLogDownloadInterrupted
+		}
 		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
@@ -737,6 +749,9 @@ func (s *Service) fetchLogBytes(
 			if errors.Is(err, ErrRedirectBlocked) {
 				return nil, ErrRedirectBlocked
 			}
+			if redirCtx.Err() != nil {
+				return nil, errLogDownloadInterrupted
+			}
 			return nil, ErrUpstream
 		}
 		defer redirResp.Body.Close()
@@ -763,7 +778,7 @@ func (s *Service) fetchLogBytes(
 			}
 			return nil, errLogStorage
 		}
-		data, err := readBounded(redirResp.Body, maxCompressed, "ci log exceeds compressed size limit")
+		data, err := readLogBody(redirCtx, redirResp.Body, maxCompressed)
 		if isAuthEnded(auth) {
 			return nil, credservice.ErrAccessDenied
 		}
@@ -791,20 +806,26 @@ func (s *Service) fetchLogBytes(
 		"tool", tool,
 		"status", resp.StatusCode,
 	)
-	data, err := readBounded(resp.Body, maxCompressed, "ci log exceeds compressed size limit")
+	data, err := readLogBody(reqCtx, resp.Body, maxCompressed)
 	if isAuthEnded(auth) {
 		return nil, credservice.ErrAccessDenied
 	}
 	return data, err
 }
 
-func readBounded(r io.Reader, limit int64, limitMsg string) ([]byte, error) {
+// readLogBody reads a log download of at most limit bytes. A read that
+// fails because ctx ended is errLogDownloadInterrupted, any other read
+// failure GitHub's; a longer body is the gateway's limit.
+func readLogBody(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, errLogDownloadInterrupted
+		}
 		return nil, fmt.Errorf("%w: read log body", ErrUpstream)
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: %s", ErrUpstream, limitMsg)
+		return nil, fmt.Errorf("%w: compressed size", errLogTooLarge)
 	}
 	return data, nil
 }

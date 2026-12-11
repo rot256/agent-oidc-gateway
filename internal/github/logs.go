@@ -253,7 +253,7 @@ func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded 
 
 	if !bytes.HasPrefix(raw, []byte("PK\x03\x04")) && !bytes.HasPrefix(raw, []byte("PK\x05\x06")) {
 		if int64(len(raw)) > maxExpanded {
-			return "", 0, false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+			return "", 0, false, fmt.Errorf("%w: expanded size", errLogTooLarge)
 		}
 		out, truncated := appendWithBanner(excerpt, string(raw))
 		return out, int64(len(raw)), truncated, nil
@@ -275,7 +275,7 @@ func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded 
 		}
 		remaining := maxExpanded - used
 		if f.UncompressedSize64 > uint64(remaining) {
-			return "", 0, false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+			return "", 0, false, fmt.Errorf("%w: expanded size", errLogTooLarge)
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -284,7 +284,7 @@ func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded 
 		b, err := io.ReadAll(io.LimitReader(rc, remaining+1))
 		_ = rc.Close()
 		if int64(len(b)) > remaining {
-			return "", 0, false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+			return "", 0, false, fmt.Errorf("%w: expanded size", errLogTooLarge)
 		}
 		if err != nil {
 			return "", 0, false, fmt.Errorf("%w: read zip entry", ErrUpstream)
@@ -611,12 +611,15 @@ func planLogSegments(zr *zip.Reader, jobs []api.CIJob, failedOnly bool) ([]logSe
 // jobLogStop reports how a failed job log download ends the output, as gh's
 // apiLogFetcher does: a 404, from GitHub's API or from the log storage it
 // redirects to, is "log not found"; any other failure to get the log from
-// GitHub is the gateway error for it. Failures that are not
-// GitHub's (the grant ended, the operation was cancelled) fail the request
-// with nothing printed.
+// GitHub is the gateway error for it. Failures that are not GitHub's (the
+// grant ended, the operation was cancelled or ran out of time, the log
+// exceeds the gateway's size limit) fail the request with nothing printed.
 func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
 	var apiErr *APIError
 	switch {
+	case errors.Is(err, errLogDownloadInterrupted):
+		// Checked first: it is wrapped in ErrUpstream.
+		return nil, false
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound, errors.Is(err, errLogStorageNotFound):
 		return &api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: jobID}, true
 	case errors.As(err, &apiErr), errors.Is(err, ErrUpstream), errors.Is(err, errLogStorage), errors.Is(err, errLogStorageMissing), errors.Is(err, errLogsExpired), errors.Is(err, ErrRedirectBlocked):
@@ -733,7 +736,7 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 		var b []byte
 		if seg.file != nil {
 			if seg.file.UncompressedSize64 > uint64(remaining) {
-				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
 			}
 			rc, err := seg.file.Open()
 			if err != nil {
@@ -742,7 +745,7 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			b, err = io.ReadAll(io.LimitReader(rc, remaining+1))
 			_ = rc.Close()
 			if int64(len(b)) > remaining {
-				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
 			}
 			if err != nil {
 				return "", false, nil, fmt.Errorf("%w: read zip entry", ErrUpstream)
@@ -760,7 +763,7 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 				return excerpt, truncated, stop, nil
 			}
 			if int64(len(b)) > remaining {
-				return "", false, nil, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
 			}
 		}
 		used += int64(len(b))

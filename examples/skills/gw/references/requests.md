@@ -232,7 +232,7 @@ command rather than guess one. Examples:
 | `run_in_progress`, `job_in_progress` | Logs come when the run or job finishes. Use `gw gh run watch`. |
 | `upstream_gone` | GitHub no longer has the CI logs, e.g. they are past their retention period. Retrying will not help. |
 | `too_many_job_logs` | More than 25 jobs' logs are missing from the run's log archive. Select one job with `--job`. |
-| `result_too_large` | Result exceeds the gateway limit. Narrow it (`--limit`, `--json` fields). |
+| `result_too_large` | Result exceeds the gateway limit. Narrow it (`--limit`, `--json` fields, `--job` for run logs). |
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
 | `github_not_configured`, `ssh_not_configured` | Not available on this gateway. |
 | `topic_not_found` | Unknown `gw docs` topic. |

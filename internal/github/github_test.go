@@ -201,7 +201,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		JobID:    100,
-	}); err == nil || !strings.Contains(err.Error(), "expanded size limit") {
+	}); !errors.Is(err, errLogTooLarge) {
 		t.Fatalf("expected expanded size limit error, got: %v", err)
 	}
 
@@ -215,7 +215,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		JobID:    100,
-	}); err == nil || !strings.Contains(err.Error(), "compressed size limit") {
+	}); !errors.Is(err, errLogTooLarge) {
 		t.Fatalf("expected compressed size limit error, got: %v", err)
 	}
 
