@@ -25,10 +25,16 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    # Serialize runs (land pushes and releases alike) because the test
-    # fast-forwards one canary heartbeat branch and shares probe objects.
+    # Branch runs (land pushes, manual dispatch) share one group because the
+    # test fast-forwards one canary heartbeat branch and shares probe
+    # objects. GitHub keeps only the newest pending run of a group and
+    # cancels older pending ones, which suits land pushes but must never
+    # cancel a release gate, so a release (called on its tag) gets its own
+    # group. A release that overlaps a branch run can still collide on the
+    # canary; that fails the run loudly (never a false pass) and the
+    # release is re-run.
     concurrency:
-      group: real-github-e2e
+      group: real-github-e2e-${{ startsWith(github.ref, 'refs/tags/') && github.ref || 'branches' }}
       cancel-in-progress: false
     steps:
       - name: Checkout
