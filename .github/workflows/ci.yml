@@ -246,10 +246,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run integrated enrollment lifecycle
+      # Every e2e test that needs no IdP containers, oracle tools or real
+      # GitHub runs here; the other jobs and workflows run the rest.
+      # e2e/ci_selector_test.go checks that every e2e test runs somewhere.
+      - name: Run integration e2e tests
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -run '^TestIntegration(Bearers|AddWaitClearRmWorkflow|Logs)?$' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -skip '^Test(E2E|TLSProxy|HCloudOracle$|RunProviderOracle$|CFOracle|RealGitHubE2E$|IntegrationRun(Forwarding|Raw)$)' -timeout 10m ./e2e
 
       - name: Upload failure logs
         if: failure()
