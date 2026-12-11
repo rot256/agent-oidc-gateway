@@ -63,6 +63,7 @@ package e2e_test
 // matching internal/gitgw.DefaultGitHubHostKeys.
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -78,6 +79,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -731,6 +733,88 @@ func tokenReadsChecks(ctx context.Context, client *http.Client, apiBaseURL, toke
 		return false, fmt.Errorf("check runs of %s: %w", sha, err)
 	}
 	return true, nil
+}
+
+// probeStepLogFile matches a per-step log file of the probe job in a run's
+// log archive.
+var probeStepLogFile = regexp.MustCompile(`^` + regexp.QuoteMeta(realGitHubProbeJobName) + `/\d+_.*\.txt$`)
+
+// probeRunHasStepLogs reports whether GitHub's log archive of run runID
+// still has per-step files for the probe job. GitHub drops them about an
+// hour after the run ends, leaving only the whole-job log, so gh (and gw)
+// print the probe's lines under its step's name for a fresh run and under
+// "UNKNOWN STEP" for an older one.
+func probeRunHasStepLogs(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string, runID int64) (bool, error) {
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" {
+		return false, fmt.Errorf("invalid repo slug %q", repoSlug)
+	}
+	get := func(target string, auth bool) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		if auth {
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		}
+		req.Header.Set("User-Agent", "agent-oidc-gateway-e2e")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, errors.New("GitHub API transport error")
+		}
+		return resp, nil
+	}
+	resp, err := get(strings.TrimRight(apiBaseURL, "/")+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/logs", true)
+	if err != nil {
+		return false, err
+	}
+	_ = resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusFound || loc == "" {
+		return false, fmt.Errorf("log archive of run %d: HTTP %d, want a redirect", runID, resp.StatusCode)
+	}
+	// The archive lives on another host; like gh, send it no credentials.
+	resp, err = get(loc, false)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("log archive of run %d: HTTP %d (%v)", runID, resp.StatusCode, err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return false, fmt.Errorf("log archive of run %d: %w", runID, err)
+	}
+	return slices.ContainsFunc(zr.File, func(f *zip.File) bool { return probeStepLogFile.MatchString(f.Name) }), nil
+}
+
+// checkProbeRunLog checks `gw gh run view <probe run> --log` output as gh
+// 2.107.0 prints it: every line is "probe\t<step>\t<log line>", and the
+// lines name the job's steps when the archive has per-step files
+// (stepLogs) and "UNKNOWN STEP" when it has only the whole-job log.
+func checkProbeRunLog(out string, stepLogs bool, stepNames []string) error {
+	if out == "" || !strings.HasSuffix(out, "\n") {
+		return errors.New("no complete log lines")
+	}
+	marker := false
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 || fields[0] != realGitHubProbeJobName {
+			return fmt.Errorf("line %q is not %q, a step and a log line", line, realGitHubProbeJobName)
+		}
+		if stepLogs != (fields[1] != "UNKNOWN STEP") || stepLogs && !slices.Contains(stepNames, fields[1]) {
+			return fmt.Errorf("line %q names step %q; archive has per-step files: %v, steps %q", line, fields[1], stepLogs, stepNames)
+		}
+		marker = marker || strings.HasSuffix(fields[2], " "+realGitHubProbeLogMarker)
+	}
+	if !marker {
+		return fmt.Errorf("no line ends in %q", realGitHubProbeLogMarker)
+	}
+	return nil
 }
 
 // waitForProbeRun waits up to maxWait for the probe run of sha to complete.
@@ -1856,6 +1940,9 @@ func TestRealGitHubE2E(t *testing.T) {
 				DatabaseID int64  `json:"databaseId"`
 				Name       string `json:"name"`
 				Conclusion string `json:"conclusion"`
+				Steps      []struct {
+					Name string `json:"name"`
+				} `json:"steps"`
 			} `json:"jobs"`
 		}
 		mustGWJSON(t, "run-view", wsDir, &runMeta, "gh", "run", "view", runID, "-R", repoSlug, "--json", "databaseId,headSha,workflowName,conclusion,jobs")
@@ -1885,9 +1972,29 @@ func TestRealGitHubE2E(t *testing.T) {
 		if hasNote := strings.Contains(runView.out, "\nANNOTATIONS\n"+ghAnnotationsForbiddenNote+"\n"); hasNote == readable {
 			t.Fatalf("step run-view: token reads checks: %v, but gw gh run view %s notes refused annotations: %v:\n%s", readable, runID, hasNote, runView.out)
 		}
+		// The probe run is often older than the hour GitHub keeps per-step
+		// log files for; gw must print what gh prints either way. The
+		// archive is inspected before and after, in case the run ages past
+		// that hour in between.
+		stepLogsBefore, err := probeRunHasStepLogs(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, run.ID)
+		if err != nil {
+			t.Fatalf("step run-log: %v", err)
+		}
 		runLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log")
-		if !strings.Contains(runLog.out, realGitHubProbeLogMarker) {
-			t.Fatalf("step run-log: gw gh run view %s --log lacks %q:\n%s", runID, realGitHubProbeLogMarker, runLog.out)
+		stepLogsAfter, err := probeRunHasStepLogs(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, run.ID)
+		if err != nil {
+			t.Fatalf("step run-log: %v", err)
+		}
+		var stepNames []string
+		for _, step := range runMeta.Jobs[0].Steps {
+			stepNames = append(stepNames, step.Name)
+		}
+		if err := checkProbeRunLog(runLog.out, stepLogsBefore, stepNames); err != nil && (stepLogsBefore == stepLogsAfter || checkProbeRunLog(runLog.out, stepLogsAfter, stepNames) != nil) {
+			t.Fatalf("step run-log: gw gh run view %s --log (archive has per-step files: %v, then %v): %v:\n%s", runID, stepLogsBefore, stepLogsAfter, err, runLog.out)
+		}
+		// The run succeeded, so gh prints nothing for its failed steps.
+		if failedLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log-failed"); failedLog.out != "" {
+			t.Fatalf("step run-log: gw gh run view %s --log-failed printed logs of a successful run:\n%s", runID, failedLog.out)
 		}
 
 		// A token that cannot read checks makes gw refuse the reads that
@@ -2281,6 +2388,84 @@ func TestProbeRunNeedsRefresh(t *testing.T) {
 	} {
 		if got := probeRunNeedsRefresh(tc.run, tc.found, tc.committed, now); got != tc.want {
 			t.Errorf("probeRunNeedsRefresh(%+v, %v, %s ago) = %v, want %v", tc.run, tc.found, now.Sub(tc.committed), got, tc.want)
+		}
+	}
+}
+
+// GitHub keeps a run's per-step log files for about an hour after the run
+// ends; afterwards the archive has only "<n>_<job>.txt" and
+// "<job>/system.txt". The real-GitHub test reads either kind of probe run.
+func TestProbeRunLogAges(t *testing.T) {
+	const token = "probe-token"
+	archive := func(names ...string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, name := range names {
+			if _, err := zw.Create(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	fresh := archive("0_probe.txt", "probe/system.txt", "probe/1_Set up job.txt", "probe/2_Run echo.txt")
+	aged := archive("0_probe.txt", "probe/system.txt")
+	var served []byte
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/actions/runs/7/logs":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, srv.URL+"/blob/7.zip", http.StatusFound)
+		case "/blob/7.zip":
+			if r.Header.Get("Authorization") != "" {
+				t.Error("archive download carried Authorization")
+			}
+			_, _ = w.Write(served)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	client := newGitHubAPIClient()
+	client.Transport = srv.Client().Transport
+	for _, tc := range []struct {
+		archive []byte
+		want    bool
+	}{{fresh, true}, {aged, false}} {
+		served = tc.archive
+		got, err := probeRunHasStepLogs(t.Context(), client, srv.URL, token, "o/r", 7)
+		if err != nil || got != tc.want {
+			t.Fatalf("probeRunHasStepLogs = %v, %v; want %v", got, err, tc.want)
+		}
+	}
+
+	steps := []string{"Set up job", `Run echo "gw-canary-probe-$((6*7))"`, "Complete job"}
+	freshOut := "probe\tSet up job\t\uFEFF2026-12-11T12:00:00.0000000Z Current runner version: '2.330.0'\n" +
+		"probe\tRun echo \"gw-canary-probe-$((6*7))\"\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n"
+	agedOut := "probe\tUNKNOWN STEP\t\uFEFF2026-12-11T12:00:00.0000000Z Current runner version: '2.330.0'\n" +
+		"probe\tUNKNOWN STEP\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n"
+	for _, tc := range []struct {
+		name     string
+		out      string
+		stepLogs bool
+		ok       bool
+	}{
+		{"fresh", freshOut, true, true},
+		{"aged", agedOut, false, true},
+		{"aged output for a fresh archive", agedOut, true, false},
+		{"fresh output for an aged archive", freshOut, false, false},
+		{"empty", "", false, false},
+		{"no marker", "probe\tUNKNOWN STEP\tsomething else\n", false, false},
+		{"unknown step name", "probe\tOther\t2026-12-11T12:00:02.0000000Z gw-canary-probe-42\n", true, false},
+	} {
+		if err := checkProbeRunLog(tc.out, tc.stepLogs, steps); (err == nil) != tc.ok {
+			t.Errorf("%s: checkProbeRunLog = %v, want ok %v", tc.name, err, tc.ok)
 		}
 	}
 }
