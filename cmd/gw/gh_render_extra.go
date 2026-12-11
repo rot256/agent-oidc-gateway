@@ -1832,7 +1832,12 @@ func renderRunViewSummary(res *githubapi.CIRunViewResult, repo string, requested
 		b.WriteByte('\n')
 	}
 
-	if res.Details != nil && len(res.Details.Annotations) > 0 {
+	if res.Details != nil && res.Details.AnnotationsForbidden {
+		b.WriteByte('\n')
+		b.WriteString(cs.bold("ANNOTATIONS"))
+		b.WriteByte('\n')
+		b.WriteString(ghAnnotationsForbiddenNote + "\n")
+	} else if res.Details != nil && len(res.Details.Annotations) > 0 {
 		b.WriteByte('\n')
 		b.WriteString(cs.bold("ANNOTATIONS"))
 		b.WriteByte('\n')
@@ -1897,7 +1902,13 @@ func renderRunWatchFrame(res *githubapi.CIRunViewResult, repo string, now time.T
 	b.WriteByte('\n')
 	b.WriteString(renderGHJobs(cs, res.Jobs, true))
 	b.WriteByte('\n')
-	if res.Details != nil && len(res.Details.Annotations) > 0 {
+	if res.Details != nil && res.Details.AnnotationsForbidden {
+		// gh's watch frame prints the note without a final newline.
+		b.WriteByte('\n')
+		b.WriteString(cs.bold("ANNOTATIONS"))
+		b.WriteByte('\n')
+		b.WriteString(ghAnnotationsForbiddenNote)
+	} else if res.Details != nil && len(res.Details.Annotations) > 0 {
 		b.WriteByte('\n')
 		b.WriteString(cs.bold("ANNOTATIONS"))
 		b.WriteByte('\n')
@@ -1906,6 +1917,10 @@ func renderRunWatchFrame(res *githubapi.CIRunViewResult, repo string, now time.T
 	}
 	return b.String()
 }
+
+// ghAnnotationsForbiddenNote is what gh 2.107.0 prints under ANNOTATIONS
+// when GitHub answers the annotation request with 403.
+const ghAnnotationsForbiddenNote = "requesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
 
 func derefStr(p *string) string {
 	if p == nil {

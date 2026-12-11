@@ -52,6 +52,10 @@ func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.
 			}
 		}
 	}
+	// Like gh 2.107.0, a job without annotations (404) has none, and a 403
+	// (no Checks read access) ends the annotation reads with a note instead
+	// of failing the view.
+jobs:
 	for _, job := range jobs {
 		path := append(repositoryPath(r.auth.RepoID), "check-runs", strconv.FormatInt(job.ID, 10), "annotations")
 		for page := 1; ; page++ {
@@ -59,6 +63,10 @@ func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.
 			more, err := r.runDetailPage(path, page, &budget, &entries)
 			if page == 1 && isGitHubNotFound(err) {
 				break
+			}
+			if page == 1 && isGitHubStatus(err, http.StatusForbidden) {
+				out.Annotations, out.AnnotationsForbidden = []api.CIAnnotation{}, true
+				break jobs
 			}
 			if err != nil {
 				return nil, err

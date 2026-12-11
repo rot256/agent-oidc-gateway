@@ -154,6 +154,11 @@ type CIRunDetails struct {
 	PullRequest int            `json:"pull_request,omitzero"`
 	Artifacts   []CIArtifact   `json:"artifacts"`
 	Annotations []CIAnnotation `json:"annotations"`
+	// AnnotationsForbidden: GitHub refused the gateway's credential the
+	// check-run annotations (they need Checks read access, which a
+	// fine-grained personal access token cannot have). Annotations is then
+	// empty, and gw prints gh's note for this case.
+	AnnotationsForbidden bool `json:"annotations_forbidden,omitzero"`
 }
 
 type CIArtifact struct {

@@ -60,8 +60,12 @@ func matchesRunRepo(repo *ghRunRepo, id int64, slug string) bool {
 }
 
 func isGitHubNotFound(err error) bool {
+	return isGitHubStatus(err, http.StatusNotFound)
+}
+
+func isGitHubStatus(err error, status int) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status
 }
 
 // GitHub's numeric repository routes keep every page on the same repository,

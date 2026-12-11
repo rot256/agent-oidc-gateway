@@ -329,7 +329,7 @@ type ghFixtureState struct {
 	prMode           string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub", "list_empty", "bot_reviewers"
 	issueMode        string // "populated", "empty", "closed", "scrub", "list_empty"
 	runsMode         string // "populated", "empty", "success", "in_progress", "job_in_progress", "workflow_fail", "watch_fail"
-	checksMode       string // "", "all_pass", "has_fail", "cancelled_only", "empty"
+	checksMode       string // "", "all_pass", "has_fail", "cancelled_only", "empty", "forbidden"
 	repoMode         string // "", "no_readme", "empty"
 	multiPage        bool
 	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
@@ -626,6 +626,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	prMode := st.prMode
 	issMode := st.issueMode
 	runsMode := st.runsMode
+	checksForbidden := st.checksMode == "forbidden"
 	repoMode := st.repoMode
 	headRef := st.prHeadRef
 	headSHA := st.prHeadSHA
@@ -1151,6 +1152,11 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 				map[string]any{"id": 501, "name": "coverage-report", "size_in_bytes": 4096, "expired": false},
 			},
 		})
+
+	case r.Method == http.MethodGet && checksForbidden && strings.HasPrefix(strings.ToLower(subPath), "/check-runs/"):
+		// GitHub's answer to a token without Checks read access.
+		write(http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token",
+			"documentation_url": "https://docs.github.com/rest/checks/runs#list-check-run-annotations", "status": "403"})
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/check-runs/201/annotations") ||
 		strings.EqualFold(subPath, "/check-runs/203/annotations") ||
@@ -3850,6 +3856,18 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "archive-build\tBuild\t") || !strings.Contains(out, "assertion failed in TestWidget") || errOut != "gw gh: log output truncated to 256 KiB gateway limit\n" {
 		t.Fatalf("run view --log-failed truncated: code=%d out_len=%d err=%q", code, len(out), errOut)
 	}
+
+	// GitHub refuses annotations to a credential without Checks read
+	// access; like gh, the run view notes it under ANNOTATIONS.
+	h.upstream.state.mu.Lock()
+	h.upstream.state.checksMode = "forbidden"
+	h.upstream.state.mu.Unlock()
+	for _, args := range [][]string{{"100", "-R", "Acme/widgets"}, {"--job", "202", "-R", "Acme/widgets"}} {
+		code, out, errOut = runLog(args...)
+		if code != 0 || errOut != "" || !strings.Contains(out, "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission.\n") || strings.Contains(out, "widget_test.go") {
+			t.Fatalf("run view %v with annotations forbidden: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
 }
 
 type procCapture struct {
@@ -4250,6 +4268,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_exit_status_success", runsMode: "success", args: []string{"run", "view", "100", "--exit-status"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_attempt_2", runsMode: "populated", args: []string{"run", "view", "100", "--attempt", "2"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_single_job_202", runsMode: "populated", args: []string{"run", "view", "--job", "202"}, wantCode: 0, compareErrs: true},
+		// A token without Checks read access (any fine-grained token):
+		// gh notes the refused annotations instead of failing.
+		{name: "run_view_annotations_forbidden", runsMode: "populated", checksMode: "forbidden", args: []string{"run", "view", "100"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_job_annotations_forbidden", runsMode: "populated", checksMode: "forbidden", args: []string{"run", "view", "--job", "202"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_both_run_and_job_warning_pipe", runsMode: "populated", args: []string{"run", "view", "100", "--job", "202"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_workflow_file_failure", runsMode: "workflow_fail", args: []string{"run", "view", "100"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_all_steps", runsMode: "populated", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
