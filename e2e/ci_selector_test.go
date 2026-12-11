@@ -2,7 +2,7 @@ package e2e_test
 
 import (
 	"go/ast"
-	"go/build/constraint"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -65,41 +65,59 @@ func workflowE2ESelectors(t *testing.T) []workflowE2ESelector {
 	return out
 }
 
-// e2eTagged reports whether f builds only with the e2e tag. Untagged files
-// run in the verify job's plain `go test ./...`.
-func e2eTagged(f *ast.File) bool {
-	for _, cg := range f.Comments {
-		if cg.Pos() >= f.Package {
-			break
-		}
-		for _, c := range cg.List {
-			expr, err := constraint.Parse(c.Text)
-			if err != nil {
-				continue
-			}
-			return expr.Eval(func(tag string) bool { return tag == "e2e" }) && !expr.Eval(func(string) bool { return false })
-		}
+// ciBuildContext is the build context of the workflows' go test commands:
+// GitHub's Ubuntu runners, linux/amd64.
+func ciBuildContext(tags ...string) build.Context {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH = "linux", "amd64"
+	ctx.BuildTags = tags
+	return ctx
+}
+
+// e2eTagged reports whether the file name in dir builds in CI only with the
+// e2e tag. It applies the go toolchain's own rules (go/build), so compound
+// constraints such as "e2e && linux" or "e2e || integration", legacy
+// "+build" lines and GOOS/GOARCH file name suffixes count as they do for go
+// test. Files that build without the tag run in the verify job's plain
+// `go test ./...`; files that never build run nowhere and are not counted.
+func e2eTagged(dir, name string) (bool, error) {
+	with, without := ciBuildContext("e2e"), ciBuildContext()
+	tagged, err := with.MatchFile(dir, name)
+	if err != nil || !tagged {
+		return false, err
 	}
-	return false
+	untagged, err := without.MatchFile(dir, name)
+	return !untagged, err
 }
 
 // e2eTestNames returns every top-level Test function in this directory's
 // e2e-tagged files.
 func e2eTestNames(t *testing.T) []string {
 	t.Helper()
-	paths, err := filepath.Glob("*_test.go")
+	return e2eTestNamesIn(t, ".")
+}
+
+// e2eTestNamesIn returns every top-level Test function in dir's e2e-tagged
+// test files.
+func e2eTestNamesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
 	var names []string
 	for _, p := range paths {
-		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution|parser.ParseComments)
+		tagged, err := e2eTagged(dir, filepath.Base(p))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !e2eTagged(f) {
+		if !tagged {
 			continue
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
 		}
 		for _, d := range f.Decls {
 			fn, ok := d.(*ast.FuncDecl)
@@ -135,5 +153,37 @@ func TestCISelectorCheckSeesUnselectedTest(t *testing.T) {
 	}
 	if skipping.selects("TestBC") || !skipping.selects("TestC") {
 		t.Fatal("-skip selector matched wrongly")
+	}
+}
+
+// TestE2ETestNamesCompoundConstraints checks which test files count as
+// e2e-tagged: those go test builds with -tags e2e and not without it,
+// whatever the shape of their build constraint.
+func TestE2ETestNamesCompoundConstraints(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []struct{ name, header, test string }{
+		{"plain_test.go", "//go:build e2e\n", "TestPlain"},
+		{"and_linux_test.go", "//go:build e2e && linux\n", "TestAndLinux"},
+		{"not_windows_os_test.go", "//go:build e2e && !windows\n", "TestAndNotWindows"},
+		{"or_test.go", "//go:build e2e || integration\n", "TestOr"},
+		{"paren_test.go", "//go:build (e2e && amd64) || (e2e && arm64)\n", "TestParen"},
+		{"legacy_test.go", "// +build e2e\n", "TestLegacy"},
+		{"suffix_linux_test.go", "//go:build e2e\n", "TestSuffixLinux"},
+		{"untagged_test.go", "", "TestUntagged"},
+		{"not_e2e_test.go", "//go:build !e2e\n", "TestNotE2E"},
+		{"linux_only_test.go", "//go:build linux\n", "TestLinuxOnly"},
+		{"e2e_or_linux_test.go", "//go:build e2e || linux\n", "TestE2EOrLinux"},
+		{"windows_only_test.go", "//go:build e2e && windows\n", "TestWindowsOnly"},
+		{"suffix_darwin_test.go", "//go:build e2e\n", "TestSuffixDarwin"},
+		{"never_test.go", "//go:build e2e && ignore\n", "TestNever"},
+	} {
+		src := f.header + "\npackage e2e_test\n\nimport \"testing\"\n\nfunc " + f.test + "(t *testing.T) {}\n"
+		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"TestAndLinux", "TestAndNotWindows", "TestLegacy", "TestOr", "TestParen", "TestPlain", "TestSuffixLinux"}
+	if got := e2eTestNamesIn(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("e2e-tagged tests = %v, want %v", got, want)
 	}
 }
