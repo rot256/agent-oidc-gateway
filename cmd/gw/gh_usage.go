@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +21,7 @@ import (
 // or contacting the gateway, with gh's message and exit status 1.
 //
 // gh follows the message of a flag error (cmdutil.FlagError) with a blank
-// line and the command's usage, or its full help when it detects an AI
+// line and the command's usage, or its full help when it detects an
 // agent from the environment (internal/agents). gw gh prints only the
 // message: the trailer depends on gh's agent detection and help text, which
 // gw gh does not mirror. An unknown --json field (cmdutil.JSONFlagError) has
@@ -91,10 +93,23 @@ func peekGHBody(pf *ghCommandFlags, opts cliOptions) ghBodyPeek {
 	if err != nil || !info.Mode().IsRegular() {
 		return ghBodyUnknown
 	}
-	if info.Size() == 0 {
-		return ghBodyEmpty
+	// Read rather than trust the size: some files (for example under /proc)
+	// report size 0 but have content, and gh reads the file.
+	f, err := os.Open(path)
+	if err != nil {
+		return ghBodyUnknown
 	}
-	return ghBodyNonEmpty
+	defer f.Close()
+	var one [1]byte
+	n, err := f.Read(one[:])
+	switch {
+	case n > 0:
+		return ghBodyNonEmpty
+	case errors.Is(err, io.EOF):
+		return ghBodyEmpty
+	default:
+		return ghBodyUnknown
+	}
 }
 
 // bodyFileReadable reports whether gh would read --body-file without an

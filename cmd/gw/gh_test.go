@@ -4465,7 +4465,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_review_approve_empty_file", prMode: "populated", args: []string{"pr", "review", "42", "-a", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		// gh refuses an empty comment or request-changes body with a flag
 		// error (message, blank line, usage; full help under an agent);
-		// gw gh hands these to native gh, so stderr matches byte for byte.
+		// gw gh refuses these itself with gh's message line.
 		{name: "pr_review_comment_empty_body_fails", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
 		{name: "pr_review_request_changes_empty_file_fails", prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
 		{name: "pr_review_request_changes_empty_stdin_fails", prMode: "populated", stdin: []byte{}, args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 1, wantWrites: 0, wantLocalErr: true, ghFlagErr: true},
