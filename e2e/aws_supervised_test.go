@@ -27,7 +27,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fakeAWS stands in for the AWS CLI on PATH.
+// fakeAWS stands in for the AWS CLI on PATH. Kinds that take a pid file
+// write it only once aws, and every process it started, reacts to signals
+// as it will for the rest of its run.
 const fakeAWS = `#!/bin/sh
 case "$1" in
   where) echo "$0 self=$$ parent=$PPID" ;;
@@ -40,7 +42,9 @@ case "$1" in
     echo "$(id -u) $(stat -c %u /proc/$self/status) $(stat -c %u /proc/$parent/status)" ;;
   wait) echo $$ > "$2"; exec sleep 30 ;;
   tree) sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait ;;
-  ssm) trap "" INT; env --default-signal=INT sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait; echo "ssm ended"; exit 5 ;;
+  ssm) trap "" INT
+    env --default-signal=INT sh -c 'echo "$1 $$" > "$2.tmp"; mv "$2.tmp" "$2"; exec sleep 120' sh "$$" "$2" &
+    wait; echo "ssm ended"; exit 5 ;;
   igntstp) trap "" TSTP; echo $$ > "$2.tmp"; mv "$2.tmp" "$2"; sleep 1; exit 7 ;;
   *) exit "$1" ;;
 esac
@@ -174,6 +178,59 @@ func (s *supervisedAWS) signalGroup(t *testing.T, supervised bool, path, kind, p
 		}
 	}
 	return out
+}
+
+// The fake aws's ssm kind writes its pid file only once its plugin takes
+// SIGINT, so a SIGINT sent to the group as soon as the file appears ends
+// the plugin, and aws with it, however late the plugin gets to run. An env
+// on PATH that takes a second before running the real one holds the plugin
+// in the state it starts in: SIGINT ignored, as aws ignores it.
+func TestFakeAWSPluginTakesInterruptOnceReady(t *testing.T) {
+	realEnv, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	slow := filepath.Join(dir, "slow")
+	if err := os.Mkdir(slow, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for file, script := range map[string]string{
+		filepath.Join(dir, "aws"):  fakeAWS,
+		filepath.Join(slow, "env"): "#!/bin/sh\nsleep 1\nexec " + realEnv + ` "$@"` + "\n",
+	} {
+		if err := os.WriteFile(file, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pidFile := filepath.Join(dir, "pid")
+	var stdout bytes.Buffer
+	cmd := exec.Command(filepath.Join(dir, "aws"), "ssm", pidFile)
+	cmd.Env = []string{"PATH=" + slow + ":/usr/bin:/bin"}
+	cmd.Stdout = &stdout
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pids := waitForPIDs(t, pidFile)
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+		t.Fatal("SIGINT to the group as the pid file appeared did not end the plugin")
+	}
+	if ws := waitStatus(cmd); !ws.Exited() || ws.ExitStatus() != 5 || stdout.String() != "ssm ended\n" {
+		t.Fatalf("aws ssm: %v, stdout %q", ws, stdout.String())
+	}
+	if len(pids) != 2 || pids[0] != cmd.Process.Pid {
+		t.Fatalf("pid file %v, want aws (%d) and its plugin", pids, cmd.Process.Pid)
+	}
 }
 
 func waitDone(t *testing.T, cmd *exec.Cmd, what string) {
