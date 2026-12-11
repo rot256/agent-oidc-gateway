@@ -2273,9 +2273,17 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		if bCode != exitOK {
 			return bCode
 		}
-		if event != githubapi.PRReviewEventApprove && strings.TrimSpace(body) == "" {
-			fmt.Fprintln(opts.stderr, "review body cannot be blank")
-			return exitGHError
+		// gh refuses only an empty body, before any request; a
+		// whitespace body goes to GitHub.
+		if body == "" {
+			switch event {
+			case githubapi.PRReviewEventComment:
+				fmt.Fprintln(opts.stderr, "body cannot be blank for comment review")
+				return exitGHError
+			case githubapi.PRReviewEventRequestChanges:
+				fmt.Fprintln(opts.stderr, "body cannot be blank for request-changes review")
+				return exitGHError
+			}
 		}
 	}
 
@@ -2289,18 +2297,23 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		return code
 	}
 
+	// cli/cli v2.107.0 pkg/cmd/pr/review/review.go reviewRun: the
+	// confirmation is printed only when stdout and stderr are terminals.
 	ioState := detectGHIO(opts)
+	if !ioState.stdoutTTY || !ioState.stderrTTY {
+		return exitOK
+	}
 	cleanRepo := gwclient.SanitizeDisplayText(repo)
-	var verb string
+	var line string
 	switch event {
 	case githubapi.PRReviewEventApprove:
-		verb = "Approved"
+		line = fmt.Sprintf("%s Approved pull request %s#%d\n", ioState.cs.successIcon(), cleanRepo, num)
 	case githubapi.PRReviewEventRequestChanges:
-		verb = "Requested changes to"
+		line = fmt.Sprintf("%s Requested changes to pull request %s#%d\n", ioState.cs.red("+"), cleanRepo, num)
 	default:
-		verb = "Reviewed"
+		line = fmt.Sprintf("%s Reviewed pull request %s#%d\n", ioState.cs.gray("-"), cleanRepo, num)
 	}
-	if _, err := fmt.Fprintf(opts.stderr, "%s %s pull request %s#%d\n", ioState.cs.successIcon(), verb, cleanRepo, num); err != nil {
+	if _, err := io.WriteString(opts.stderr, line); err != nil {
 		return exitGHError
 	}
 	return exitOK

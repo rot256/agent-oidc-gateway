@@ -1487,7 +1487,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	for _, mut := range []string{
 		"createPullRequest", "updatePullRequest", "closePullRequest", "reopenPullRequest",
 		"mergePullRequest", "markPullRequestReadyForReview", "convertPullRequestToDraft",
-		"addComment", "createIssue", "closeIssue", "reopenIssue",
+		"addPullRequestReview", "addComment", "createIssue", "closeIssue", "reopenIssue",
 	} {
 		if strings.Contains(q, mut) {
 			st.writes.Add(1)
@@ -1506,6 +1506,13 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 				st.mu.Lock()
 				st.prMode = "draft"
 				prMode = "draft"
+				st.mu.Unlock()
+			case "addPullRequestReview":
+				// Recorded like the REST review (event and body), so the
+				// oracle suite compares what gh and gw gh submit.
+				inMap, _ := req.Variables["input"].(map[string]any)
+				st.mu.Lock()
+				st.lastReviewedPR = map[string]any{"event": inMap["event"], "body": inMap["body"]}
 				st.mu.Unlock()
 			case "mergePullRequest":
 				inMap, _ := req.Variables["input"].(map[string]any)
@@ -4040,6 +4047,21 @@ func runCapturedSubprocess(t *testing.T, dir string, env []string, stdin []byte,
 // workspace at the SAME visible filesystem path, comparing exit codes, waitpid
 // signal state, stdout bytes, stderr bytes, stdin consumption, mutation counts,
 // every `--json` field, multi-page comments, and PTY vs pipe behavior.
+// ghSpinnerFrames matches gh's progress spinner on a terminal: hide the
+// cursor, frames, show the cursor and clear the line.
+var ghSpinnerFrames = regexp.MustCompile(`\x1b\[\?25l(?s:.*?)\x1b\[\?25h\r\x1b\[K`)
+
+// reviewSummary is the event and body of a recorded review. An absent body
+// (REST omits an empty one) and an empty one (GraphQL sends it) are the same
+// review on GitHub.
+func reviewSummary(in map[string]any) string {
+	if in == nil {
+		return ""
+	}
+	body, _ := in["body"].(string)
+	return fmt.Sprint(in["event"], "|", body)
+}
+
 func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	ghOracle := requireGHOracle(t)
 
@@ -4300,6 +4322,19 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_reopen_closed", prMode: "closed", args: []string{"pr", "reopen", "42"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_reopen_already_open_idempotent", prMode: "populated", args: []string{"pr", "reopen", "42"}, wantCode: 0, wantWrites: 0, compareErrs: true},
 		{name: "pr_reopen_already_merged_fails", prMode: "merged", args: []string{"pr", "reopen", "42"}, wantCode: 1, wantWrites: 0, compareErrs: true},
+		// Pull request reviews: every variant gw gh handles (one of
+		// --approve/--comment/--request-changes, a number selector, -b or -F).
+		{name: "pr_review_approve", prMode: "populated", args: []string{"pr", "review", "42", "--approve"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_approve_short_body", prMode: "populated", args: []string{"pr", "review", "42", "-a", "-b", "LGTM"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_approve_hash_repo_flag", prMode: "populated", args: []string{"-R", "Acme/widgets", "pr", "review", "#42", "--approve=true"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_comment_body", prMode: "populated", args: []string{"pr", "review", "42", "--comment", "--body", "Looks good"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_comment_whitespace_body", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", "  "}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_comment_file", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-F", "body.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_request_changes_stdin", prMode: "populated", stdin: []byte("Please fix line 10\n"), args: []string{"pr", "review", "42", "-r", "-F", "-"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_request_changes_body", prMode: "populated", args: []string{"pr", "review", "42", "--request-changes", "-b", "Needs tests"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_approve_empty_file", prMode: "populated", args: []string{"pr", "review", "42", "-a", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_review_comment_empty_body_fails", prMode: "populated", args: []string{"pr", "review", "42", "-c", "-b", ""}, wantCode: 1, wantWrites: 0, wantLocalErr: true},
+		{name: "pr_review_request_changes_empty_file_fails", prMode: "populated", args: []string{"pr", "review", "42", "-r", "-F", "empty.md"}, wantCode: 1, wantWrites: 0, wantLocalErr: true},
 		{name: "pr_merge_squash", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "--match-head-commit", testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_squash_auto_head", prMode: "populated", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_merge", prMode: "populated", args: []string{"pr", "merge", "42", "-m", "--match-head-commit=" + testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4550,6 +4585,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			oracleCloseReason := st.lastCloseReason
 			oracleMergeMethod := st.lastMergeMethod
 			oracleRunsStatus := st.lastRunsStatus
+			oracleReview := reviewSummary(st.lastReviewedPR)
+			st.lastReviewedPR = nil
 			st.mu.Unlock()
 
 			// 2. Reset `twinPath` at the exact same visible directory path and run `gw gh`.
@@ -4563,6 +4600,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			gwCloseReason := st.lastCloseReason
 			gwMergeMethod := st.lastMergeMethod
 			gwRunsStatus, gwRunsQuery := st.lastRunsStatus, st.lastRunsQuery
+			gwReview := reviewSummary(st.lastReviewedPR)
+			st.lastReviewedPR = nil
 			st.mu.Unlock()
 
 			if oracleRes.signaled || gwRes.signaled {
@@ -4596,6 +4635,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			if gwCloseReason != oracleCloseReason || (tc.wantCloseReason != "" && gwCloseReason != tc.wantCloseReason) {
 				t.Fatalf("issue close reason mismatch: gw=%q oracle=%q want=%q", gwCloseReason, oracleCloseReason, tc.wantCloseReason)
+			}
+			if gwReview != oracleReview {
+				t.Fatalf("PR review event|body mismatch: gw=%q oracle=%q", gwReview, oracleReview)
 			}
 			if gwMergeMethod != oracleMergeMethod {
 				t.Fatalf("PR merge method mismatch: gw=%q oracle=%q", gwMergeMethod, oracleMergeMethod)
@@ -4669,7 +4711,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	t.Run("paired_pty_tty_oracle", func(t *testing.T) {
 		// runOnPTY runs bin on a fresh PTY whose terminal answers gh's
 		// background query with background.
-		runOnPTYWith := func(background, dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
+		// runOnPTYOpts runs bin on a fresh PTY; with stderrOnPTY its stderr
+		// goes to the PTY too, so both streams are terminals.
+		runOnPTYOpts := func(background string, stderrOnPTY bool, dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
 			t.Helper()
 			ptm, pts, err := openTestPTY()
 			if err != nil {
@@ -4692,6 +4736,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			cmd.Stdout = pts
 			var errBuf bytes.Buffer
 			cmd.Stderr = &errBuf
+			if stderrOnPTY {
+				cmd.Stderr = pts
+			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 			if err := cmd.Start(); err != nil {
 				_ = pts.Close()
@@ -4710,6 +4757,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			return code, out, errBuf.Bytes()
 		}
+		runOnPTYWith := func(background, dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
+			t.Helper()
+			return runOnPTYOpts(background, false, dir, env, bin, args...)
+		}
 		runOnPTY := func(dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
 			t.Helper()
 			return runOnPTYWith(testTermDarkBackground, dir, env, bin, args...)
@@ -4723,6 +4774,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			checksMode string
 			repoMode   string
 			light      bool // the terminal reports a light background
+			stderrTTY  bool // stderr is the PTY too
 			extraEnv   []string
 			args       []string
 			wantCode   int
@@ -4751,6 +4803,14 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "pr_diff_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42"}, wantCode: 0},
 			{name: "pr_diff_name_only_quoted_paths_tty", prMode: "quoted_paths", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42", "--name-only"}, wantCode: 0},
 			{name: "pr_diff_escape_allowed_uncolored_tty", prMode: "escape_diff", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42", "--allow-escape-sequences", "--color", "never"}, wantCode: 0},
+			{name: "pr_review_approve_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "--approve"}, wantCode: 0},
+			{name: "pr_review_comment_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "--comment", "-b", "Looks good"}, wantCode: 0},
+			{name: "pr_review_comment_tty_8color", prMode: "populated", extraEnv: []string{"TERM=xterm"}, args: []string{"pr", "review", "42", "--comment", "-b", "Looks good"}, wantCode: 0},
+			{name: "pr_review_request_changes_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "-r", "-b", "Needs tests"}, wantCode: 0},
+			{name: "pr_review_approve_both_tty", prMode: "populated", stderrTTY: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "--approve"}, wantCode: 0},
+			{name: "pr_review_comment_both_tty", prMode: "populated", stderrTTY: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "--comment", "-b", "Looks good"}, wantCode: 0},
+			{name: "pr_review_comment_both_tty_8color", prMode: "populated", stderrTTY: true, extraEnv: []string{"TERM=xterm"}, args: []string{"pr", "review", "42", "-c", "-b", "Looks good"}, wantCode: 0},
+			{name: "pr_review_request_changes_both_tty", prMode: "populated", stderrTTY: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "review", "42", "-r", "-b", "Needs tests"}, wantCode: 0},
 			{name: "pr_ready_tty_color", prMode: "draft", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "ready", "42"}, wantCode: 0},
 			{name: "pr_ready_undo_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "ready", "42", "--undo"}, wantCode: 0},
 			{name: "run_view_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100"}, wantCode: 0},
@@ -4794,12 +4854,17 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				}
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
-				oCode, oOut, oErr := runOnPTYWith(background, twinPath, oracleEnv(tc.extraEnv...), ghOracle, tc.args...)
+				oCode, oOut, oErr := runOnPTYOpts(background, tc.stderrTTY, twinPath, oracleEnv(tc.extraEnv...), ghOracle, tc.args...)
 
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
-				gCode, gOut, gErr := runOnPTYWith(background, twinPath, gwEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
+				gCode, gOut, gErr := runOnPTYOpts(background, tc.stderrTTY, twinPath, gwEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 
+				if tc.stderrTTY {
+					// gh draws a progress spinner on a terminal stderr
+					// while it waits for GitHub; gw gh draws none.
+					oOut = ghSpinnerFrames.ReplaceAll(oOut, nil)
+				}
 				if oCode != tc.wantCode || gCode != oCode {
 					t.Fatalf("TTY exit code mismatch: gw=%d oracle=%d want=%d\ngw err: %q\noracle err: %q", gCode, oCode, tc.wantCode, gErr, oErr)
 				}
@@ -5529,7 +5594,8 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 	// 3. Approve without body.
 	st.resetCounters()
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--approve", "-R", "Acme/widgets")
-	if code != 0 || out != "" || !strings.Contains(errOut, "Approved pull request Acme/widgets#42") || st.writes.Load() != 1 {
+	// Like gh, no confirmation when stdout and stderr are not terminals.
+	if code != 0 || out != "" || errOut != "" || st.writes.Load() != 1 {
 		t.Fatalf("pr review --approve: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
 	}
 	st.mu.Lock()
@@ -5542,11 +5608,11 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 
 	// 4. Comment with -b and request-changes with -F -.
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "Looks good", "-R", "Acme/widgets")
-	if code != 0 || out != "" || !strings.Contains(errOut, "Reviewed pull request Acme/widgets#42") {
+	if code != 0 || out != "" || errOut != "" {
 		t.Fatalf("pr review --comment: code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, out, errOut = runCLI("Please fix line 10", "gh", "pr", "review", "42", "--request-changes", "-F", "-", "-R", "Acme/widgets")
-	if code != 0 || out != "" || !strings.Contains(errOut, "Requested changes to pull request Acme/widgets#42") {
+	if code != 0 || out != "" || errOut != "" {
 		t.Fatalf("pr review --request-changes: code=%d out=%q err=%q", code, out, errOut)
 	}
 	st.mu.Lock()
@@ -5557,11 +5623,19 @@ func TestGHPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected request-changes payload: event=%q body=%q", gotEvent, gotBody)
 	}
 
-	// 5. Blank body for --comment fails locally with 0 upstream writes.
+	// 5. An empty body for --comment fails locally with 0 upstream writes,
+	// with gh's message; a whitespace body goes to GitHub, as with gh.
 	st.resetCounters()
+	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "", "-R", "Acme/widgets")
+	if code != 1 || out != "" || errOut != "body cannot be blank for comment review\n" || st.writes.Load() != 0 {
+		t.Fatalf("empty comment review: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
+	}
 	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "   ", "-R", "Acme/widgets")
-	if code != 1 || out != "" || !strings.Contains(errOut, "review body cannot be blank") || st.writes.Load() != 0 {
-		t.Fatalf("blank comment review: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
+	st.mu.Lock()
+	gotBody, _ = st.lastReviewedPR["body"].(string)
+	st.mu.Unlock()
+	if code != 0 || out != "" || errOut != "" || st.writes.Load() != 1 || gotBody != "   " {
+		t.Fatalf("whitespace comment review: code=%d out=%q err=%q writes=%d body=%q", code, out, errOut, st.writes.Load(), gotBody)
 	}
 
 	// 6. Upstream 422 rejection surfaces 422 upstream_rejected (no prose branching).

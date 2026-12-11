@@ -77,11 +77,10 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 	// Grant github:pull-requests:write on acme/widgets.
 	grantLive(t, mgr, id, [2]string{"github:pull-requests:write", repo})
 
-	// 2. Invalid event and blank body for COMMENT / REQUEST_CHANGES -> 400 invalid_input.
+	// 2. Invalid event and empty body for COMMENT / REQUEST_CHANGES -> 400 invalid_input.
 	for _, body := range []string{
 		`{"repo":"acme/widgets","number":7,"event":"DISMISS"}`,
 		`{"repo":"acme/widgets","number":7,"event":"COMMENT"}`,
-		`{"repo":"acme/widgets","number":7,"event":"COMMENT","body":"   "}`,
 		`{"repo":"acme/widgets","number":7,"event":"REQUEST_CHANGES","body":""}`,
 		`{"repo":"acme/widgets","number":0,"event":"APPROVE"}`,
 	} {
@@ -120,6 +119,8 @@ func TestPRReviewActionsAndSelfApprovalTypedError(t *testing.T) {
 	}{
 		{api.PRReviewEventComment, "Looks reasonable", "COMMENTED"},
 		{api.PRReviewEventRequestChanges, "Please add a test", "CHANGES_REQUESTED"},
+		// gh sends a whitespace body to GitHub, so the gateway does too.
+		{api.PRReviewEventComment, "   ", "COMMENTED"},
 	} {
 		payload, _ := json.Marshal(api.PRReviewInput{Repo: repo, Number: 7, Event: tc.event, Body: tc.body})
 		w = reviewCall(t, h, peer, api.PRReview, string(payload))

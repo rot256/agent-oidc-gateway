@@ -49,7 +49,8 @@ func (s *Service) PRReview(ctx context.Context, in PRReviewInput) (*PRReviewResu
 	case api.PRReviewEventApprove:
 		// Body is optional for approvals.
 	case api.PRReviewEventComment, api.PRReviewEventRequestChanges:
-		if strings.TrimSpace(in.Body) == "" {
+		// As gh: only an empty body is refused; GitHub judges the rest.
+		if in.Body == "" {
 			return nil, fmt.Errorf("%w: review body is required for %s", ErrInvalidInput, in.Event)
 		}
 	default:

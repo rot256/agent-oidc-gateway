@@ -189,6 +189,7 @@ func (c ghColorScheme) failureIcon() string { return c.red("X") }
 type ghIO struct {
 	stdinTTY  bool
 	stdoutTTY bool
+	stderrTTY bool
 	canPrompt bool
 	altScreen bool
 	width     int
@@ -217,6 +218,13 @@ func detectGHIO(opts cliOptions) ghIO {
 		}
 	}
 
+	stderrTTY := false
+	if f, ok := opts.stderr.(fdProvider); ok {
+		if _, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS); err == nil {
+			stderrTTY = true
+		}
+	}
+
 	stdinTTY := false
 	if f, ok := opts.stdin.(fdProvider); ok {
 		if _, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS); err == nil {
@@ -232,6 +240,7 @@ func detectGHIO(opts cliOptions) ghIO {
 	return ghIO{
 		stdinTTY:  stdinTTY,
 		stdoutTTY: stdoutTTY,
+		stderrTTY: stderrTTY,
 		canPrompt: stdinTTY && stdoutTTY && !opts.envPresent("GH_PROMPT_DISABLED"),
 		altScreen: stdoutTTY && !isDumb,
 		width:     width,
