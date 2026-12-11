@@ -275,12 +275,16 @@ func (f *bearerFixture) grantWithOptions(t *testing.T, pair map[string]string) s
 	if len(result.Pairs) != 1 || result.RequestID == "" {
 		t.Fatal("request was neither granted nor pending")
 	}
-	return f.approve(t, result.RequestID)
+	grants := f.approve(t, result.RequestID)
+	if len(grants) != 1 {
+		t.Fatalf("approve %s: %d grants, want one", result.RequestID, len(grants))
+	}
+	return grants[0]
 }
 
-// approve approves the pending request with one pair as the fixture's
-// approver and returns its grant.
-func (f *bearerFixture) approve(t *testing.T, requestID string) string {
+// approve approves the pending request as the fixture's approver and
+// returns its grants.
+func (f *bearerFixture) approve(t *testing.T, requestID string) []string {
 	t.Helper()
 	view, err := f.service.ApprovePageView(t.Context(), requestID)
 	if err != nil {
@@ -288,10 +292,10 @@ func (f *bearerFixture) approve(t *testing.T, requestID string) string {
 	}
 	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
 	approved, err := f.service.ApproveRequest(ctx, requestID, "approver", nil)
-	if err != nil || len(approved.GrantIDs) != 1 {
+	if err != nil || len(approved.GrantIDs) == 0 {
 		t.Fatalf("approve %s: %+v, %v", requestID, approved, err)
 	}
-	return approved.GrantIDs[0]
+	return approved.GrantIDs
 }
 
 func (f *bearerFixture) issue(t *testing.T, audience, grant string) issuedBearer {

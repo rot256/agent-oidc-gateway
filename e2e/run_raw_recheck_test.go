@@ -37,8 +37,10 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 		cfg.Secrets["deploy-key"] = secretpolicy.SecretConfig{Raw: true, Value: secretpkg.New("recheck-secret")}
 		cfg.CredentialGroups["raw"] = []string{"token:raw deploy-key"}
 		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(2))}
+		// A person approves AWS: an approval-free rule would be standing
+		// access, which outlives the expiring grant.
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
-		cfg.Access["aws"] = &config.AccessEntry{None: true}
+		cfg.Access["aws"] = &config.AccessEntry{Principals: []string{"user:approver"}}
 		cfg.AWS = aws.Config{
 			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: secretpkg.New("gateway-issuer-secret"),
 			Templates: map[string]aws.Template{"fixture": {
@@ -86,7 +88,7 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 	}
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-recheck")
 	must(nil, "add", "token:raw=deploy-key", "--max-redemptions", "2")
-	must(nil, "add", "aws:assume=fixture", "--lifetime", "3s", "--refresh=false")
+	f.approveAdd(t, run(nil, "add", "aws:assume=fixture", "--lifetime", "3s", "--refresh=false"))
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(must(nil, "caps", "--json")), &caps); err != nil {
 		t.Fatal(err)

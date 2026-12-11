@@ -65,7 +65,7 @@ func TestRunProviderOracle(t *testing.T) {
 	})
 	f := newHCloudOracleGateway(t, func(cfg *config.Config) {
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
-		cfg.Access["aws"] = &config.AccessEntry{None: true}
+		cfg.Access["aws"] = &config.AccessEntry{Principals: []string{"user:approver"}}
 		cfg.AWS = aws.Config{
 			Region: "us-east-1", STSEndpointURL: vendor.URL, AccessKeyID: "gateway-issuer", SecretAccessKey: secret.New("gateway-issuer-secret"),
 			Templates: map[string]aws.Template{"fixture": {
@@ -173,7 +173,7 @@ func TestRunProviderOracle(t *testing.T) {
 		t.Fatal("offline commands or missing grants reached a provider")
 	}
 
-	control(base, "add", "aws:assume=fixture", "hcloud:read=fixture", "hetzner:storage:read=fixture")
+	f.approveAdd(t, runCommand(t, work, base, gw, "add", "aws:assume=fixture", "hcloud:read=fixture", "hetzner:storage:read=fixture"))
 
 	for _, tc := range []struct {
 		tool, version, selector string

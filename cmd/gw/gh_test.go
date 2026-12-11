@@ -3864,9 +3864,14 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		"github:pull-requests:write=Acme/widgets",
 		"github:issues:write=Acme/widgets",
 		"github:actions:write=Acme/widgets",
-	}, root, enrollEnv, &reqOut, &reqErr, h.Now); code != 0 {
+	}, root, enrollEnv, &reqOut, &reqErr, h.Now); code != exitPending {
 		t.Fatalf("grant all: code=%d err=%s", code, reqErr.String())
 	}
+	// The harness's GitHub rules need an approver (grants, not standing
+	// access).
+	_, rest, _ := strings.Cut(reqOut.String(), "request_id: ")
+	requestID, _, _ := strings.Cut(rest, "\n")
+	approvePending(t, h.mgr, requestID, "admin")
 
 	twinPath := filepath.Join(root, "twin-workspace")
 	homeOracle := filepath.Join(root, "home-oracle")

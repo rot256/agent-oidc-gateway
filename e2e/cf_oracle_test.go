@@ -416,8 +416,8 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 }
 
 // approveAdd approves the request a gw add sent for approval (the
-// fixture's Cloudflare rules need an approver, so they are grants, not
-// standing access).
+// fixture's rules need an approver, so they give grants, not standing
+// access).
 func (f *bearerFixture) approveAdd(t *testing.T, add commandResult) {
 	t.Helper()
 	_, rest, ok := strings.Cut(add.out, "request_id: ")

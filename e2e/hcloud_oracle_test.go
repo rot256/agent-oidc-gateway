@@ -122,7 +122,9 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		}},
 		CredentialGroups: map[string][]string{"hetzner": {"hcloud:read *", "hetzner:storage:read *"}},
 		Access: map[string]*config.AccessEntry{
-			"hetzner":                {None: true},
+			// An approver, not standing access: the tests cover hcloud
+			// before and after a grant.
+			"hetzner":                {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 	}, now)
@@ -548,7 +550,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			}
 		}
 	}
-	checkOK(gwRun(controlEnv, "add", "hcloud:read=fixture", "hetzner:storage:read=fixture"))
+	f.approveAdd(t, gwRun(controlEnv, "add", "hcloud:read=fixture", "hetzner:storage:read=fixture"))
 	options := gwclient.SessionOptions{Cwd: work, Getenv: func(key string) string {
 		for i := len(wrapped) - 1; i >= 0; i-- {
 			name, value, _ := strings.Cut(wrapped[i], "=")
@@ -707,7 +709,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatal("exact local hcloud commands contacted the gateway")
 	}
 
-	checkOK(gwRun(controlEnv, "add", "hcloud:read=other"))
+	f.approveAdd(t, gwRun(controlEnv, "add", "hcloud:read=other"))
 	if got := gwRun(wrapped, "hcloud", "server", "list"); got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") {
 		t.Fatalf("direct wrapper did not report ambiguous project: %d %q", got.code, got.err)
 	}
