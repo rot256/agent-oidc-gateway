@@ -687,6 +687,26 @@ func findProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, r
 	return newest, newest.ID > 0, nil
 }
 
+// tokenReadsChecks reports whether token may read the check runs of sha,
+// asking GitHub's REST API directly: 200 yes, 403 no.
+func tokenReadsChecks(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, sha string) (bool, error) {
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" {
+		return false, fmt.Errorf("invalid repo slug %q", repoSlug)
+	}
+	var out struct {
+		TotalCount int `json:"total_count"`
+	}
+	status, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/commits/"+url.PathEscape(sha)+"/check-runs", &out)
+	switch {
+	case status == http.StatusForbidden:
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("check runs of %s: %w", sha, err)
+	}
+	return true, nil
+}
+
 // waitForProbeRun waits up to maxWait for the probe run of sha to complete.
 // It fails with errProbeRunMissing when GitHub lists none by then and with
 // errProbeRunIncomplete when the run is still going.
@@ -1732,11 +1752,11 @@ func TestRealGitHubE2E(t *testing.T) {
 
 	// Step 12: Read the probe branch's workflow run, its log and the pull
 	// request's checks. GitHub's API, read directly, says which run to
-	// expect; skipped only when GitHub started no run for the probe push.
+	// expect and whether the gateway's token may read checks.
 	t.Run("actions", func(t *testing.T) {
 		run, err := waitForProbeRun(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, realGitHubProbeBranch, probeTip, 4*time.Minute, 5*time.Second)
 		if errors.Is(err, errProbeRunMissing) {
-			t.Skipf("GitHub started no %q run for %s at %s: Actions is disabled on %s or ignored the deploy-key push (%v)",
+			t.Fatalf("step run: GitHub started no %q run for %s at %s: enable Actions on %s (%v)",
 				realGitHubProbeWorkflowName, realGitHubProbeBranch, probeTip, repoSlug, err)
 		}
 		if err != nil {
@@ -1795,9 +1815,28 @@ func TestRealGitHubE2E(t *testing.T) {
 			t.Fatalf("step run-log: gw gh run view %s --log lacks %q:\n%s", runID, realGitHubProbeLogMarker, runLog.out)
 		}
 
-		prChecks := mustGW(t, "pr-checks", wsDir, nil, "gh", "pr", "checks", prNum, "-R", repoSlug)
-		if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
-			t.Fatalf("step pr-checks: gw gh pr checks %s lacks a passing %q check:\n%s", prNum, realGitHubProbeJobName, prChecks.out)
+		// GitHub serves check runs only to tokens with Checks read access,
+		// which a fine-grained token (as rule 33 configures the canary)
+		// cannot have; then gw must refuse with checks_forbidden.
+		readable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, probeTip)
+		if err != nil {
+			t.Fatalf("step pr-checks: %v", err)
+		}
+		if readable {
+			prChecks := mustGW(t, "pr-checks", wsDir, nil, "gh", "pr", "checks", prNum, "-R", repoSlug)
+			if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
+				t.Fatalf("step pr-checks: gw gh pr checks %s lacks a passing %q check:\n%s", prNum, realGitHubProbeJobName, prChecks.out)
+			}
+			return
+		}
+		for _, args := range [][]string{
+			{"gh", "pr", "checks", prNum, "-R", repoSlug},
+			{"gh", "pr", "view", prNum, "-R", repoSlug, "--json", "statusCheckRollup"},
+		} {
+			res := runGW(t, wsDir, nil, args...)
+			if res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
+				t.Fatalf("step pr-checks: gw %v with a token that cannot read checks: exit %d, want 1 and checks_forbidden\nstdout:\n%s\nstderr:\n%s", args, res.code, res.out, res.err)
+			}
 		}
 	})
 
@@ -2113,5 +2152,40 @@ func TestWaitForProbeRun(t *testing.T) {
 	runsAt = func(int) []map[string]any { return []map[string]any{run(7, realGitHubProbeWorkflowName, "queued", "")} }
 	if _, err := wait(10 * time.Millisecond); !errors.Is(err, errProbeRunIncomplete) {
 		t.Fatalf("queued probe run: err = %v, want errProbeRunIncomplete", err)
+	}
+}
+
+func TestTokenReadsChecks(t *testing.T) {
+	const (
+		token = "ghp_secret_unit_test_token_do_not_echo"
+		repo  = "gw-test-user/gw-canary"
+		sha   = "0123456789abcdef0123456789abcdef01234567"
+	)
+	for _, tc := range []struct {
+		status   int
+		readable bool
+		wantErr  bool
+	}{
+		{status: http.StatusOK, readable: true},
+		{status: http.StatusForbidden, readable: false},
+		{status: http.StatusNotFound, wantErr: true},
+		{status: http.StatusInternalServerError, wantErr: true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/commits/"+sha+"/check-runs" {
+				http.Error(w, "unexpected request", http.StatusTeapot)
+				return
+			}
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, `{"total_count":1,"message":"Resource not accessible by personal access token"}`)
+		}))
+		readable, err := tokenReadsChecks(t.Context(), srv.Client(), srv.URL, token, repo, sha)
+		srv.Close()
+		if readable != tc.readable || (err != nil) != tc.wantErr {
+			t.Errorf("HTTP %d: readable=%v err=%v, want readable=%v error=%v", tc.status, readable, err, tc.readable, tc.wantErr)
+		}
+		if err != nil && strings.Contains(err.Error(), token) {
+			t.Errorf("HTTP %d: error echoes the token", tc.status)
+		}
 	}
 }
