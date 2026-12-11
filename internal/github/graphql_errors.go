@@ -107,13 +107,15 @@ func queryNames(query string) map[string]bool {
 func graphQLErrorPath(raw []json.RawMessage, names map[string]bool) []string {
 	path := make([]string, 0, len(raw))
 	for _, element := range raw {
-		var name string
-		var index int
+		// Pointers tell a JSON null, which leaves them nil, from a name or
+		// an index; null is logged as other.
+		var name *string
+		var index *int
 		switch {
-		case json.Unmarshal(element, &name) == nil && names[name]:
-			path = append(path, name)
-		case json.Unmarshal(element, &index) == nil && index >= 0:
-			path = append(path, strconv.Itoa(index))
+		case json.Unmarshal(element, &name) == nil && name != nil && names[*name]:
+			path = append(path, *name)
+		case json.Unmarshal(element, &index) == nil && index != nil && *index >= 0:
+			path = append(path, strconv.Itoa(*index))
 		default:
 			path = append(path, graphQLOther)
 		}
