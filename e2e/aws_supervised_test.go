@@ -338,7 +338,8 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	if err := os.Mkdir(coreDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("/bin/sh", "-c", `ulimit -c unlimited && exec "$0" aws segv`, gw)
+	const raiseCoreLimit = `ulimit -c "$(ulimit -H -c)" && exec "$0" "$@"`
+	cmd := exec.Command("/bin/sh", "-c", raiseCoreLimit, gw, "aws", "segv")
 	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "GW_DIR="+filepath.Join(work, ".gw"))
 	_ = cmd.Run()
 	if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGSEGV || ws.CoreDump() {
