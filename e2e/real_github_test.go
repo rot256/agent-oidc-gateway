@@ -267,7 +267,7 @@ clients:
 		p.githubToken, p.githubSSHKey,
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
 		p.issuerURL,
-		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, p.branchPrefix, p.repoSlug, canaryTagPrefix, p.repoSlug, p.repoSlug, p.repoSlug,
+		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, canaryWriteBranchPrefix, p.repoSlug, canaryTagPrefix, p.repoSlug, p.repoSlug, p.repoSlug,
 		config.HashClientToken(p.clientToken),
 	) + enrolled.YAML(p.ca)
 }
@@ -1403,6 +1403,17 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		}
 		if _, standing := cfg.StandingAccess(terms(pair)); !standing {
 			t.Fatalf("%s is not standing access in the canary config", s)
+		}
+	}
+	// Only the per-run write branches and probe tags are deleted; the
+	// long-lived canary branches keep write without delete.
+	for _, branch := range []string{expectedCanaryHeartbeatBranch, realGitHubProbeBranch, canaryMergeBaseBranch, canarySubmoduleBranch, expectedCanaryBranchPrefix + "other"} {
+		pair, err := grants.ParsePair("github:contents:write", defaultRealGitHubRepo+"@"+branch+" delete", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, standing := cfg.StandingAccess(terms(pair)); standing {
+			t.Fatalf("%s with delete is standing access in the canary config", branch)
 		}
 	}
 }
