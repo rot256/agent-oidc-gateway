@@ -96,7 +96,8 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 	envelope := struct {
 		Data   any `json:"data"`
 		Errors []struct {
-			Type string `json:"type"`
+			Type string            `json:"type"`
+			Path []json.RawMessage `json:"path"`
 		} `json:"errors"`
 	}{Data: out}
 	payload := struct {
@@ -108,12 +109,23 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		return err
 	}
 	if len(envelope.Errors) > 0 {
+		names := queryNames(query)
+		gqlErr := &GraphQLError{Errors: make([]GraphQLErrorEntry, 0, len(envelope.Errors))}
 		for _, e := range envelope.Errors {
-			if e.Type != "NOT_FOUND" {
-				return ErrUpstream
-			}
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names)})
 		}
-		return &APIError{StatusCode: http.StatusNotFound}
+		types, paths := gqlErr.logValues()
+		s.logWarn(auth.Client, "github_graphql_error",
+			"session", auth.SessionID,
+			"grant", auth.GrantID,
+			"tool", tool,
+			"types", types,
+			"paths", paths,
+		)
+		if gqlErr.allOfType("NOT_FOUND") {
+			return &APIError{StatusCode: http.StatusNotFound}
+		}
+		return gqlErr
 	}
 	if envelope.Data == nil {
 		return ErrUpstream

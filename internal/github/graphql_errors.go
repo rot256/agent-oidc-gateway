@@ -1,0 +1,95 @@
+package github
+
+import (
+	"encoding/json"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// GraphQLError is a GraphQL response from GitHub that carried errors. It
+// records only values that are safe to log by construction: GitHub's error
+// type enum (or "other") and the path elements of the gateway's own fixed
+// query. A path element that is not a name the query itself contains, nor
+// a list index, is recorded as "other". GitHub's messages are never kept.
+// It matches ErrUpstream with errors.Is.
+type GraphQLError struct {
+	Errors []GraphQLErrorEntry
+}
+
+// GraphQLErrorEntry is one error of a GraphQL response.
+type GraphQLErrorEntry struct {
+	Type string
+	Path []string
+}
+
+const graphQLOther = "other"
+
+var (
+	reGraphQLErrorType = regexp.MustCompile(`^[A-Z][A-Z_]{0,63}$`)
+	reGraphQLName      = regexp.MustCompile(`[_A-Za-z][_0-9A-Za-z]*`)
+)
+
+func (e *GraphQLError) Error() string {
+	types, paths := e.logValues()
+	return "github: GraphQL error (types " + types + ", paths " + paths + ")"
+}
+
+func (e *GraphQLError) Is(target error) bool {
+	return target == ErrUpstream
+}
+
+func (e *GraphQLError) allOfType(t string) bool {
+	for _, entry := range e.Errors {
+		if entry.Type != t {
+			return false
+		}
+	}
+	return true
+}
+
+// logValues joins the error types and the dotted paths, each list separated
+// by commas, for the audit log.
+func (e *GraphQLError) logValues() (types, paths string) {
+	t := make([]string, 0, len(e.Errors))
+	p := make([]string, 0, len(e.Errors))
+	for _, entry := range e.Errors {
+		t = append(t, entry.Type)
+		p = append(p, strings.Join(entry.Path, "."))
+	}
+	return strings.Join(t, ","), strings.Join(p, ",")
+}
+
+func graphQLErrorType(t string) string {
+	if reGraphQLErrorType.MatchString(t) {
+		return t
+	}
+	return graphQLOther
+}
+
+// queryNames returns every GraphQL name in the gateway's own query text:
+// field names, aliases, types and keywords.
+func queryNames(query string) map[string]bool {
+	names := make(map[string]bool)
+	for _, name := range reGraphQLName.FindAllString(query, -1) {
+		names[name] = true
+	}
+	return names
+}
+
+func graphQLErrorPath(raw []json.RawMessage, names map[string]bool) []string {
+	path := make([]string, 0, len(raw))
+	for _, element := range raw {
+		var name string
+		var index int
+		switch {
+		case json.Unmarshal(element, &name) == nil && names[name]:
+			path = append(path, name)
+		case json.Unmarshal(element, &index) == nil && index >= 0:
+			path = append(path, strconv.Itoa(index))
+		default:
+			path = append(path, graphQLOther)
+		}
+	}
+	return path
+}
