@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 )
 
 func testLeafCertPEM(t *testing.T, dnsName string) (certPEM, keyPEM []byte) {
@@ -180,9 +182,9 @@ func TestListenLimitCapsConnectionsAndPreservesTLS(t *testing.T) {
 			listen: func() (net.Listener, error) { return ListenLimit("127.0.0.1:0", cert, 2) },
 		},
 		{
-			name: "ListenAgent",
+			name: "WrapAgent",
 			listen: func() (net.Listener, error) {
-				return ListenAgent("127.0.0.1:0", cert, AgentTLSOptions{MaxConnections: 2})
+				return WrapAgent(tcptest.Listen(t), cert, AgentTLSOptions{MaxConnections: 2})
 			},
 		},
 	} {

@@ -213,25 +213,10 @@ func ServerConfigWithReloader(reloader *CertReloader) (*tls.Config, error) {
 	}, nil
 }
 
-// ListenWithReloader opens a TLS 1.3 + X25519MLKEM768 listener using reloader,
-// capped at DefaultMaxConnections simultaneous connections.
-func ListenWithReloader(addr string, reloader *CertReloader) (net.Listener, error) {
-	return ListenWithReloaderLimit(addr, reloader, DefaultMaxConnections)
-}
-
-// ListenWithReloaderLimit opens a TLS 1.3 + X25519MLKEM768 listener using
-// reloader, capped at maxConns simultaneous connections (defaulting to
-// DefaultMaxConnections when <= 0).
-func ListenWithReloaderLimit(addr string, reloader *CertReloader, maxConns int) (net.Listener, error) {
-	cfg, err := ServerConfigWithReloader(reloader)
-	if err != nil {
-		return nil, err
-	}
-	return listenLimitedTLS(addr, cfg, maxConns)
-}
-
-// WrapWithReloaderLimit is ListenWithReloaderLimit for an already bound TCP
-// listener, such as one inherited from the process that started the gateway.
+// WrapWithReloaderLimit serves TLS 1.3 + X25519MLKEM768 using reloader on an
+// already bound TCP listener (bound by the gateway or inherited from the
+// process that started it), capped at maxConns simultaneous connections
+// (defaulting to DefaultMaxConnections when <= 0).
 func WrapWithReloaderLimit(rawLn net.Listener, reloader *CertReloader, maxConns int) (net.Listener, error) {
 	cfg, err := ServerConfigWithReloader(reloader)
 	if err != nil {

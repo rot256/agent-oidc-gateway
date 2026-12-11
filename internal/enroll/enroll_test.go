@@ -35,6 +35,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -121,7 +122,7 @@ func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
 		t.Fatal(err)
 	}
 
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvPair, tlsutil.AgentTLSOptions{
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvPair, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      clk.Now,
 	})
@@ -2108,7 +2109,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	srvPool := x509.NewCertPool()
 	srvPool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}))
 
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvCert, tlsutil.AgentTLSOptions{
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvCert, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      clk.Now,
 	})

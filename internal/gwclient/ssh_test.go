@@ -42,6 +42,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -731,7 +732,7 @@ func startMiniGatewayForSSH(t *testing.T, now time.Time, sshHost string, sshPort
 
 	token := "gwc_ssh_test_bootstrap_token_0123456789abcdef_A"
 	svc := enroll.NewService(enroll.WithClock(func() time.Time { return now }))
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{
@@ -1942,7 +1943,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 	// Bind an ephemeral port for HTTPS first using a stub CA pool, then point to mgr.AgentTLSOptions().
 	var mgrMu sync.RWMutex
 	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
+	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{

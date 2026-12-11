@@ -46,6 +46,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -460,7 +461,7 @@ func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort in
 
 	token := "gwc_cmd_ssh_test_token_0123456789abcdef_______A"
 	svc := enroll.NewService(enroll.WithClock(func() time.Time { return now }))
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
 		Time:      func() time.Time { return now },
 	})
@@ -1754,7 +1755,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
 	var mgrMu sync.RWMutex
 	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: func() *x509.CertPool {
 			mgrMu.RLock()
 			m := mgr

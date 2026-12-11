@@ -33,6 +33,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -232,7 +233,7 @@ func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", cert, svc.AgentTLSOptions())
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), cert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

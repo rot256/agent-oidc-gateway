@@ -122,25 +122,8 @@ func effectiveAgentMaxConnections(n int) int {
 	return DefaultMaxAgentConnections
 }
 
-// ListenAgent opens an agent mTLS TCP listener using a static server cert.
-func ListenAgent(addr string, cert tls.Certificate, opts AgentTLSOptions) (net.Listener, error) {
-	cfg, err := AgentServerConfig(cert, opts)
-	if err != nil {
-		return nil, err
-	}
-	return listenLimitedTLS(addr, cfg, effectiveAgentMaxConnections(opts.MaxConnections))
-}
-
-// ListenAgentWithReloader opens an agent mTLS TCP listener using a reloader.
-func ListenAgentWithReloader(addr string, reloader *CertReloader, opts AgentTLSOptions) (net.Listener, error) {
-	cfg, err := AgentServerConfigWithReloader(reloader, opts)
-	if err != nil {
-		return nil, err
-	}
-	return listenLimitedTLS(addr, cfg, effectiveAgentMaxConnections(opts.MaxConnections))
-}
-
-// WrapAgent is ListenAgent for an already bound TCP listener.
+// WrapAgent serves agent mTLS with a static server cert on an already bound
+// TCP listener.
 func WrapAgent(rawLn net.Listener, cert tls.Certificate, opts AgentTLSOptions) (net.Listener, error) {
 	cfg, err := AgentServerConfig(cert, opts)
 	if err != nil {
@@ -149,8 +132,8 @@ func WrapAgent(rawLn net.Listener, cert tls.Certificate, opts AgentTLSOptions) (
 	return wrapLimitedTLS(rawLn, cfg, effectiveAgentMaxConnections(opts.MaxConnections)), nil
 }
 
-// WrapAgentWithReloader is ListenAgentWithReloader for an already bound TCP
-// listener.
+// WrapAgentWithReloader serves agent mTLS with a reloaded server cert on an
+// already bound TCP listener.
 func WrapAgentWithReloader(rawLn net.Listener, reloader *CertReloader, opts AgentTLSOptions) (net.Listener, error) {
 	cfg, err := AgentServerConfigWithReloader(reloader, opts)
 	if err != nil {

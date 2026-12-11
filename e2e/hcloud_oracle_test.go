@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -145,7 +146,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		h.CloseIdleConnections()
 	})
 	pki := newE2EPKI(t, t.TempDir())
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", pki.leafCert, svc.AgentTLSOptions())
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), pki.leafCert, svc.AgentTLSOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

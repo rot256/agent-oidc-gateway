@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 )
 
 func TestCanonicalizeOriginAndRedaction(t *testing.T) {
@@ -621,7 +622,7 @@ func TestSystemRootsIgnoredSubprocess(t *testing.T) {
 		cliPair, _ := testSignedServerCert(t, sysCA, sysKey, cliKey, func(c *x509.Certificate) {
 			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		})
-		ln, err := ListenAgent("127.0.0.1:0", srvPair, AgentTLSOptions{
+		ln, err := WrapAgent(tcptest.Listen(t), srvPair, AgentTLSOptions{
 			ClientCAs: func() *x509.CertPool { return nil }, // locked
 		})
 		if err != nil {
@@ -895,7 +896,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	})
 	gwPins, _ := ParsePinnedServerCerts(gwPEM)
 
-	gwLn, err := ListenAgent("127.0.0.1:0", gwPair, AgentTLSOptions{ClientCAs: clientCA.CertPool})
+	gwLn, err := WrapAgent(tcptest.Listen(t), gwPair, AgentTLSOptions{ClientCAs: clientCA.CertPool})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -144,7 +145,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	nowFn := func() time.Time { return curNow }
 	token := "gwc_cli_e2e_super_secret_token_999____________A"
 	svc := enroll.NewService(enroll.WithClock(nowFn))
-	ln, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{

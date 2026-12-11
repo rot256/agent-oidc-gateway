@@ -34,6 +34,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -169,7 +170,7 @@ func startSignTestGateway(t *testing.T, root string) *signTestGateway {
 		now:       now,
 		log:       auditlog.New(io.Discard, 100),
 	}
-	httpsLn, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: func() *x509.CertPool {
 			sg.mgrMu.RLock()
 			m := sg.mgr

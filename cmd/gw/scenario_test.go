@@ -35,6 +35,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -449,7 +450,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	srvTLSCert, pinFile := sshTestServerCert(t, root, now)
 	var mgrMu sync.RWMutex
 	var mgr *credservice.Manager
-	httpsLn, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+	httpsLn, err := tlsutil.WrapAgent(tcptest.Listen(t), srvTLSCert, tlsutil.AgentTLSOptions{
 		ClientCAs: func() *x509.CertPool {
 			mgrMu.RLock()
 			m := mgr
