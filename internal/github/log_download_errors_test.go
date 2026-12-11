@@ -16,7 +16,9 @@ import (
 // 403 that carries GitHub's rate limit headers is rate_limited, not
 // upstream_forbidden. A failure of the storage GitHub redirects the
 // download to (an expired signed URL answers 403) is not GitHub refusing
-// the gateway's credential: it is a retryable upstream_unavailable.
+// the gateway's credential: it is a retryable upstream_unavailable, except
+// that a storage 404 or 410 says the log is not there, which a retry does
+// not change: upstream_gone.
 func TestCILogDownloadRefusalsAreTyped(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
@@ -78,7 +80,13 @@ func TestCILogDownloadRefusalsAreTyped(t *testing.T) {
 			name:       "storage 404",
 			archive:    toStorage,
 			storage:    func(r *http.Request) *http.Response { return jsonResponse(r, http.StatusNotFound, refusal) },
-			wantStatus: http.StatusBadGateway, wantCode: "upstream_unavailable",
+			wantStatus: http.StatusGone, wantCode: "upstream_gone",
+		},
+		{
+			name:       "storage 410",
+			archive:    toStorage,
+			storage:    func(r *http.Request) *http.Response { return jsonResponse(r, http.StatusGone, refusal) },
+			wantStatus: http.StatusGone, wantCode: "upstream_gone",
 		},
 		{
 			name:       "storage 503",

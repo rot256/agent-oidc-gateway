@@ -56,9 +56,14 @@ var (
 	// ErrUpstream indicates a transport or protocol error talking to GitHub.
 	ErrUpstream = errors.New("github: upstream error")
 	// errLogStorage: the storage GitHub redirects a log download to (a
-	// short-lived signed URL) did not return the archive. A new request
-	// gets a new URL, so retrying can help.
+	// short-lived signed URL) did not return the archive, for a reason a
+	// new request can fix: the URL expired (403) or the storage failed.
+	// A new request gets a new URL, so retrying can help.
 	errLogStorage = errors.New("github: log storage did not return the log archive")
+	// errLogStorageMissing: the log storage answered 404 or 410 for the
+	// signed URL: it does not have the log, which a new URL to the same
+	// blob does not change.
+	errLogStorageMissing = errors.New("github: log storage does not have the log")
 	// errLogsExpired: GitHub answered 410 Gone for a log download, as it
 	// does for logs past their retention period.
 	errLogsExpired = errors.New("github: logs are past their retention period")
@@ -747,6 +752,9 @@ func (s *Service) fetchLogBytes(
 				"status", redirResp.StatusCode,
 				"code", "log_storage_error",
 			)
+			if redirResp.StatusCode == http.StatusNotFound || redirResp.StatusCode == http.StatusGone {
+				return nil, errLogStorageMissing
+			}
 			return nil, errLogStorage
 		}
 		data, err := readBounded(redirResp.Body, maxCompressed, "ci log exceeds compressed size limit")
