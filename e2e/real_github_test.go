@@ -559,9 +559,18 @@ const (
 	// realGitHubProbeLogMarker is what the probe job prints; the workflow
 	// computes it, so only the job's output contains it, not the script.
 	realGitHubProbeLogMarker = "gw-canary-probe-42"
-	// probeMaxAge keeps the probe run well inside GitHub's log retention
-	// (90 days by default for private repositories).
-	probeMaxAge = 30 * 24 * time.Hour
+	// probeMaxAge keeps the probe run inside the window in which GitHub
+	// re-runs a workflow run (30 days after the initial run; the run is
+	// created after its commit, so the commit's age bounds the run's), with
+	// margin for a test run that starts just before the limit, and well
+	// inside GitHub's log retention (90 days by default for private
+	// repositories).
+	probeMaxAge = 25 * 24 * time.Hour
+	// probeMaxAttempt is the run attempt from which the probe tip is
+	// refreshed instead of re-run again. GitHub re-runs a workflow run at
+	// most 50 times; every test run adds one attempt, and the margin
+	// leaves room for manual re-runs and test runs in flight.
+	probeMaxAttempt = 40
 	// probeRunListGrace is how long after a push GitHub may take to list
 	// the push's workflow run.
 	probeRunListGrace = 10 * time.Minute
@@ -590,8 +599,10 @@ func logLeaksSecret(log string, secrets []string) bool {
 }
 
 // probeRunNeedsRefresh reports whether a new commit is needed for a passing
-// probe run to read: the probe tip committed at committed has a run that
-// ended without success, or GitHub lists no run for it although the tip is
+// probe run to read and re-run: the probe tip committed at committed has a
+// run that ended without success or has reached probeMaxAttempt attempts
+// (GitHub would soon refuse to re-run it), or GitHub lists no run for it
+// although the tip is
 // older than probeRunListGrace (it was pushed while Actions was off, so no
 // run will start). A tip younger than that may still get its run listed; it
 // is left alone, so each test run pushes at most one refresh commit and a
@@ -599,6 +610,9 @@ func logLeaksSecret(log string, secrets []string) bool {
 func probeRunNeedsRefresh(run probeRun, found bool, committed, now time.Time) bool {
 	if !found {
 		return now.Sub(committed) > probeRunListGrace
+	}
+	if run.RunAttempt >= probeMaxAttempt {
+		return true
 	}
 	return run.Status == "completed" && run.Conclusion != "success"
 }
@@ -696,6 +710,8 @@ type probeRun struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	HTMLURL    string `json:"html_url"`
+	// RunAttempt is the run's latest attempt, 1 before any re-run.
+	RunAttempt int `json:"run_attempt"`
 }
 
 var (
@@ -1807,9 +1823,10 @@ func TestRealGitHubE2E(t *testing.T) {
 	// Step 10: Find or create the long-lived probe branch (a probe file and a
 	// push-triggered workflow on top of the default branch) and the open probe
 	// pull request from it. Later runs reuse both; a probe tip older than
-	// probeMaxAge, whose run did not succeed, or that has no run listed
-	// past probeRunListGrace, gets an empty commit so a passing run and its
-	// logs are there to read.
+	// probeMaxAge, whose run did not succeed or has probeMaxAttempt
+	// attempts, or that has no run listed past probeRunListGrace, gets an
+	// empty commit so a passing run and its logs are there to read and
+	// GitHub still re-runs it (step run-rerun).
 	probeTip := ""
 	lsProbe := mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
 	if strings.TrimSpace(lsProbe.out) == "" {
@@ -2293,6 +2310,11 @@ func TestRealGitHubProbeWorkflow(t *testing.T) {
 	if probeNeedsRefresh(now.Add(-probeMaxAge), now) || !probeNeedsRefresh(now.Add(-probeMaxAge-time.Second), now) {
 		t.Fatal("probeNeedsRefresh does not refresh exactly past probeMaxAge")
 	}
+	// GitHub refuses to re-run a workflow run more than 30 days after the
+	// initial run; the probe is refreshed with days to spare.
+	if rerunWindow := 30 * 24 * time.Hour; probeMaxAge > rerunWindow-3*24*time.Hour || !probeNeedsRefresh(now.Add(-rerunWindow+24*time.Hour), now) {
+		t.Fatalf("probeMaxAge %s leaves less than 3 days before GitHub's 30-day re-run limit", probeMaxAge)
+	}
 }
 
 func TestNativeGHStub(t *testing.T) {
@@ -2470,6 +2492,14 @@ func TestProbeRunNeedsRefresh(t *testing.T) {
 		{run: probeRun{Status: "completed", Conclusion: "success"}, found: true, committed: stale, want: false},
 		{run: probeRun{Status: "completed", Conclusion: "failure"}, found: true, committed: fresh, want: true},
 		{run: probeRun{Status: "completed", Conclusion: "cancelled"}, found: true, committed: stale, want: true},
+		// GitHub re-runs a run at most 50 times: a passing run is
+		// refreshed from probeMaxAttempt attempts on, not re-run up to
+		// the limit.
+		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: 1}, found: true, committed: stale, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: probeMaxAttempt - 1}, found: true, committed: stale, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: probeMaxAttempt}, found: true, committed: fresh, want: true},
+		{run: probeRun{Status: "completed", Conclusion: "success", RunAttempt: 50}, found: true, committed: stale, want: true},
+		{run: probeRun{Status: "in_progress", RunAttempt: 50}, found: true, committed: stale, want: true},
 	} {
 		if got := probeRunNeedsRefresh(tc.run, tc.found, tc.committed, now); got != tc.want {
 			t.Errorf("probeRunNeedsRefresh(%+v, %v, %s ago) = %v, want %v", tc.run, tc.found, now.Sub(tc.committed), got, tc.want)

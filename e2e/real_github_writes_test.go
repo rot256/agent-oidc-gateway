@@ -390,6 +390,7 @@ func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 		RunAttempt int    `json:"run_attempt"`
 		Status     string `json:"status"`
 		Conclusion string `json:"conclusion"`
+		CreatedAt  string `json:"created_at"`
 	}
 	get := func() restRun {
 		var r restRun
@@ -397,7 +398,15 @@ func (w realGitHubWrites) rerunAndWatch(t *testing.T) {
 		return r
 	}
 	before := get()
-	w.gw(t, step, w.wsDir, "gh", "run", "rerun", id, "-R", w.repoSlug)
+	// Step probe-branch refreshes the probe tip before GitHub's re-run
+	// limits (50 re-runs, 30 days after the initial run) apply. If GitHub
+	// refuses anyway, report the run's attempt and age with gw's exact
+	// output, enough to model the refusal in the fakes
+	// (internal/testfixture/githubactions) without asking GitHub again.
+	if res := w.gwRun(t, w.wsDir, "gh", "run", "rerun", id, "-R", w.repoSlug); res.code != 0 {
+		t.Fatalf("step %s: gw gh run rerun %s: exit %d; GitHub lists the run as attempt %d %s/%s created %s\nstdout:\n%s\nstderr:\n%s",
+			step, id, res.code, before.RunAttempt, before.Status, before.Conclusion, before.CreatedAt, res.out, res.err)
+	}
 	eventually(t, step, "rerun did not start a new attempt", func() bool { return get().RunAttempt > before.RunAttempt })
 	watched := w.gw(t, step, w.wsDir, "gh", "run", "watch", id, "-R", w.repoSlug, "--exit-status", "-i", "5")
 	after := get()
