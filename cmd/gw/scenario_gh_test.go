@@ -1,5 +1,3 @@
-//go:build gw_gh
-
 package main
 
 import (
@@ -7,8 +5,9 @@ import (
 	"testing"
 )
 
-// runScenarioPRLifecycle runs `gw gh pr create`, `gw gh pr view`, and
-// `gw gh pr merge` with `--match-head-commit` once #107 (`gw gh`) has landed.
+// runScenarioPRLifecycle runs the gw binary's `gh pr create`, `gh pr view`
+// and `gh pr merge --match-head-commit` against the in-process gateway and
+// its fake GitHub API: a stale head SHA is refused and the exact one merges.
 func runScenarioPRLifecycle(t *testing.T, sc scenarioContext) {
 	t.Helper()
 
@@ -29,6 +28,13 @@ func runScenarioPRLifecycle(t *testing.T, sc scenarioContext) {
 	if code != 0 || !strings.Contains(string(out), "Add signed feature") {
 		t.Fatalf("gw gh pr view failed: code=%d out=%q err=%q", code, out, errOut)
 	}
+	code, out, errOut = runSubprocess(t, sc.cloneDir, sc.env, nil, sc.gwBin, "gh",
+		"pr", "view", "1", "--json", "headRefName,headRefOid,state",
+	)
+	want := `{"headRefName":"` + sc.branchName + `","headRefOid":"` + sc.headSHA + `","state":"OPEN"}`
+	if code != 0 || strings.TrimSpace(string(out)) != want {
+		t.Fatalf("gw gh pr view --json: code=%d out=%q want %q err=%q", code, out, want, errOut)
+	}
 
 	// Merge with wrong head SHA must fail.
 	wrongSHA := strings.Repeat("0", 40)
@@ -45,5 +51,11 @@ func runScenarioPRLifecycle(t *testing.T, sc scenarioContext) {
 	)
 	if code != 0 {
 		t.Fatalf("gw gh pr merge failed: code=%d err=%q", code, errOut)
+	}
+	code, out, errOut = runSubprocess(t, sc.cloneDir, sc.env, nil, sc.gwBin, "gh",
+		"pr", "view", "1", "--json", "state",
+	)
+	if code != 0 || strings.TrimSpace(string(out)) != `{"state":"MERGED"}` {
+		t.Fatalf("gw gh pr view after merge: code=%d out=%q err=%q", code, out, errOut)
 	}
 }

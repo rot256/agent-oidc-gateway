@@ -326,12 +326,8 @@ func (f *scenarioFakeGitHubAPI) handleGraphQL(r *http.Request) map[string]any {
 
 type scenarioContext struct {
 	gwBin      string
-	gitBin     string
-	wsDir      string
 	cloneDir   string
 	env        []string
-	origin     string
-	pinFile    string
 	branchName string
 	headSHA    string
 }
@@ -777,12 +773,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 	runScenarioPRLifecycle(t, scenarioContext{
 		gwBin:      gwBin,
-		gitBin:     gitBin,
-		wsDir:      wsDir,
 		cloneDir:   cloneDir,
 		env:        env,
-		origin:     origin,
-		pinFile:    pinFile,
 		branchName: ownBranch,
 		headSHA:    featOID,
 	})
