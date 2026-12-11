@@ -564,6 +564,10 @@ jobs:
       - run: echo "gw-canary-probe-$((6*7))"
 `
 
+// ghAnnotationsForbiddenNote is what gh 2.107.0 prints under ANNOTATIONS
+// when GitHub refuses the token a run's check-run annotations.
+const ghAnnotationsForbiddenNote = "requesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
+
 // logLeaksSecret reports whether the gateway log contains any of secrets.
 func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
@@ -1859,6 +1863,13 @@ func TestRealGitHubE2E(t *testing.T) {
 			runMeta.Conclusion != "success" || len(runMeta.Jobs) != 1 || runMeta.Jobs[0].Name != realGitHubProbeJobName || runMeta.Jobs[0].Conclusion != "success" {
 			t.Fatalf("step run-view: --json = %+v, want run %d with one successful %q job", runMeta, run.ID, realGitHubProbeJobName)
 		}
+		// GitHub serves check runs and their annotations only to tokens
+		// with Checks read access, which a fine-grained token (as rule 33
+		// configures the canary) cannot have.
+		readable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, probeTip)
+		if err != nil {
+			t.Fatalf("step run-view: %v", err)
+		}
 		runView := mustGW(t, "run-view", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug)
 		for _, want := range []string{
 			"\nJOBS\n",
@@ -1869,18 +1880,18 @@ func TestRealGitHubE2E(t *testing.T) {
 				t.Fatalf("step run-view: gw gh run view %s lacks %q:\n%s", runID, want, runView.out)
 			}
 		}
+		// Like gh 2.107.0, a refused annotations read is a note under
+		// ANNOTATIONS, not an error.
+		if hasNote := strings.Contains(runView.out, "\nANNOTATIONS\n"+ghAnnotationsForbiddenNote+"\n"); hasNote == readable {
+			t.Fatalf("step run-view: token reads checks: %v, but gw gh run view %s notes refused annotations: %v:\n%s", readable, runID, hasNote, runView.out)
+		}
 		runLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log")
 		if !strings.Contains(runLog.out, realGitHubProbeLogMarker) {
 			t.Fatalf("step run-log: gw gh run view %s --log lacks %q:\n%s", runID, realGitHubProbeLogMarker, runLog.out)
 		}
 
-		// GitHub serves check runs only to tokens with Checks read access,
-		// which a fine-grained token (as rule 33 configures the canary)
-		// cannot have; then gw must refuse with checks_forbidden.
-		readable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, probeTip)
-		if err != nil {
-			t.Fatalf("step pr-checks: %v", err)
-		}
+		// A token that cannot read checks makes gw refuse the reads that
+		// need them with checks_forbidden.
 		if readable {
 			prChecks := mustGW(t, "pr-checks", wsDir, nil, "gh", "pr", "checks", prNum, "-R", repoSlug)
 			if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
