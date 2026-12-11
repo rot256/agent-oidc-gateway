@@ -45,9 +45,17 @@ package e2e_test
 //	GW_E2E_GITHUB_SSH_KEY="$(cat /path/to/deploy_key)" \
 //	GW_E2E_SIGNING_KEY="$(cat /path/to/signing_key)" \
 //	GW_E2E_GITHUB_TOKEN="github_pat_..." \
-//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 5m ./e2e
+//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 15m ./e2e
 //
 // To target a different owner/repo locally, also set GW_E2E_GITHUB_REPO="owner/repo".
+//
+// Besides the heartbeat push, the test reads the agent-facing gw gh surface
+// (repo, issue, pr and run commands, text and --json) through the gateway. It
+// keeps long-lived probe objects in the canary repository, found or created
+// on each run so later runs reuse them: the issue titled canaryIssueTitle, the
+// branch realGitHubProbeBranch (a probe file and a push-triggered workflow),
+// and one open pull request from that branch. A stub gh first on PATH makes
+// any fallback to native gh fail the test.
 //
 // GitHub SSH host keys are pinned from GitHub's published ssh_keys list at
 // https://api.github.com/meta (and documented at
@@ -77,6 +85,7 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -236,6 +245,7 @@ credential_groups:
     - "github:contents:write %s@%s*"
     - "github:pull-requests:write %s"
     - "github:issues:read %s"
+    - "github:actions:read %s"
     - "sign:commit"
 access:
   "gateway:sessions": ["idp:ops"]
@@ -253,7 +263,7 @@ clients:
 		p.githubToken, p.githubSSHKey,
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
 		p.issuerURL,
-		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, p.repoSlug,
+		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, p.repoSlug, p.repoSlug,
 		config.HashClientToken(p.clientToken),
 	) + enrolled.YAML(p.ca)
 }
@@ -476,6 +486,9 @@ func fetchGitHubRepoPreflight(ctx context.Context, client *http.Client, apiBaseU
 // for `gw gh issue view`; it is created once and reused by later runs.
 const canaryIssueTitle = "gw-canary issue view probe"
 
+// canaryIssueBody is the canary issue's body, as the first run created it.
+const canaryIssueBody = "Read by the real-GitHub e2e test through gw gh issue view."
+
 // ensureCanaryIssue returns the number of the canary issue, creating it on
 // the first run.
 func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string) (int, error) {
@@ -505,7 +518,7 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 	}
 	var created issue
 	if _, err := githubAPIJSON(ctx, client, http.MethodPost, apiBaseURL, token, base,
-		map[string]string{"title": canaryIssueTitle, "body": "Read by the real-GitHub e2e test through gw gh issue view."},
+		map[string]string{"title": canaryIssueTitle, "body": canaryIssueBody},
 		http.StatusCreated, &created); err != nil {
 		return 0, err
 	}
@@ -513,6 +526,190 @@ func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, tok
 		return 0, fmt.Errorf("GitHub created issue %+v, want %q", created, canaryIssueTitle)
 	}
 	return created.Number, nil
+}
+
+// Probe objects the test keeps in the canary repository and reuses across
+// runs: a branch under the canary agent's prefix holding a probe file and a
+// push-triggered workflow, and one open pull request from it.
+const (
+	realGitHubProbeBranch       = expectedCanaryBranchPrefix + "probe"
+	realGitHubProbeFile         = "gw-canary-probe.md"
+	realGitHubProbeFileBody     = "gw-canary probe file, read through gw gh pr diff\n"
+	realGitHubProbeWorkflowPath = ".github/workflows/gw-canary-probe.yml"
+	realGitHubProbeWorkflowName = "gw canary probe"
+	realGitHubProbeJobName      = "probe"
+	realGitHubProbePRTitle      = "gw-canary pr probe"
+	realGitHubProbePRBody       = "Read by the real-GitHub e2e test through gw gh pr list, view, diff and checks. Keep it open."
+	// realGitHubProbeLogMarker is what the probe job prints; the workflow
+	// computes it, so only the job's output contains it, not the script.
+	realGitHubProbeLogMarker = "gw-canary-probe-42"
+	// probeMaxAge keeps the probe run well inside GitHub's log retention
+	// (90 days by default for private repositories).
+	probeMaxAge = 30 * 24 * time.Hour
+)
+
+const realGitHubProbeWorkflow = `name: ` + realGitHubProbeWorkflowName + `
+on:
+  push:
+    branches: ["` + realGitHubProbeBranch + `"]
+permissions: {}
+jobs:
+  ` + realGitHubProbeJobName + `:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "gw-canary-probe-$((6*7))"
+`
+
+// probeNeedsRefresh reports whether the probe tip committed at committed is
+// old enough that the test pushes a fresh commit to start a new run.
+func probeNeedsRefresh(committed, now time.Time) bool {
+	return now.Sub(committed) > probeMaxAge
+}
+
+// nativeGHStubExit is the exit status of the native gh stub the test puts
+// first on PATH.
+const nativeGHStubExit = 97
+
+// writeNativeGHStub writes a gh into dir that prints its arguments on one
+// stderr line ("native gh stub: <args>") and exits nativeGHStubExit.
+func writeNativeGHStub(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("step setup: mkdir %s: %v", dir, err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nprintf 'native gh stub:' >&2\nfor a in \"$@\"; do printf ' %%s' \"$a\" >&2; done\nprintf '\\n' >&2\nexit %d\n", nativeGHStubExit)
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatalf("step setup: write native gh stub: %v", err)
+	}
+}
+
+// ghListedItem holds the gh --json fields the test reads from issue and
+// pull request lists and views.
+type ghListedItem struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	URL         string `json:"url"`
+	Body        string `json:"body"`
+	HeadRefName string `json:"headRefName"`
+	BaseRefName string `json:"baseRefName"`
+}
+
+func findListedItem(items []ghListedItem, number int) (ghListedItem, bool) {
+	i := slices.IndexFunc(items, func(it ghListedItem) bool { return it.Number == number })
+	if i < 0 {
+		return ghListedItem{}, false
+	}
+	return items[i], true
+}
+
+// ghListedRun holds the gh run list --json fields the test reads.
+type ghListedRun struct {
+	DatabaseID   int64  `json:"databaseId"`
+	HeadBranch   string `json:"headBranch"`
+	HeadSha      string `json:"headSha"`
+	WorkflowName string `json:"workflowName"`
+	Event        string `json:"event"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	URL          string `json:"url"`
+}
+
+// tsvRow returns the first row of gh's non-terminal (tab-separated) table
+// output whose column col equals value.
+func tsvRow(out string, col int, value string) ([]string, bool) {
+	for line := range strings.SplitSeq(out, "\n") {
+		row := strings.Split(line, "\t")
+		if col < len(row) && row[col] == value {
+			return row, true
+		}
+	}
+	return nil, false
+}
+
+// parsePRURLNumber returns the number of the pull request whose URL in
+// repoSlug gh pr create printed as its last line.
+func parsePRURLNumber(out, repoSlug string) (int, error) {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	last := lines[len(lines)-1]
+	prefix := "https://github.com/" + repoSlug + "/pull/"
+	if len(last) <= len(prefix) || !strings.EqualFold(last[:len(prefix)], prefix) {
+		return 0, fmt.Errorf("gh pr create printed %q, want a pull request URL in %s", last, repoSlug)
+	}
+	n, err := strconv.Atoi(last[len(prefix):])
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("gh pr create printed %q, want a pull request URL in %s", last, repoSlug)
+	}
+	return n, nil
+}
+
+// probeRun is a workflow run as GitHub's REST API lists it.
+type probeRun struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	HeadBranch string `json:"head_branch"`
+	HeadSHA    string `json:"head_sha"`
+	Event      string `json:"event"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	HTMLURL    string `json:"html_url"`
+}
+
+var (
+	// errProbeRunMissing: GitHub lists no probe workflow run for the commit.
+	errProbeRunMissing = errors.New("no probe workflow run")
+	// errProbeRunIncomplete: the probe run did not complete in time.
+	errProbeRunIncomplete = errors.New("probe workflow run did not complete")
+)
+
+// findProbeRun returns the newest push run of the probe workflow for sha on
+// branch, read directly from GitHub's REST API.
+func findProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, branch, sha string) (probeRun, bool, error) {
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" {
+		return probeRun{}, false, fmt.Errorf("invalid repo slug %q", repoSlug)
+	}
+	q := url.Values{"branch": {branch}, "head_sha": {sha}, "event": {"push"}, "per_page": {"50"}}
+	var resp struct {
+		WorkflowRuns []probeRun `json:"workflow_runs"`
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/actions/runs?" + q.Encode()
+	if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, path, &resp); err != nil {
+		return probeRun{}, false, err
+	}
+	var newest probeRun
+	for _, r := range resp.WorkflowRuns {
+		if r.Name == realGitHubProbeWorkflowName && r.HeadSHA == sha && r.HeadBranch == branch && r.ID > newest.ID {
+			newest = r
+		}
+	}
+	return newest, newest.ID > 0, nil
+}
+
+// waitForProbeRun waits up to maxWait for the probe run of sha to complete.
+// It fails with errProbeRunMissing when GitHub lists none by then and with
+// errProbeRunIncomplete when the run is still going.
+func waitForProbeRun(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, branch, sha string, maxWait, interval time.Duration) (probeRun, error) {
+	deadline := time.Now().Add(maxWait)
+	for {
+		run, found, err := findProbeRun(ctx, client, apiBaseURL, token, repoSlug, branch, sha)
+		switch {
+		case err != nil:
+			return probeRun{}, err
+		case found && run.Status == "completed":
+			return run, nil
+		case time.Now().After(deadline) && found:
+			return probeRun{}, fmt.Errorf("%w: run %d is %s after %s", errProbeRunIncomplete, run.ID, run.Status, maxWait)
+		case time.Now().After(deadline):
+			return probeRun{}, fmt.Errorf("%w for %s at %s after %s", errProbeRunMissing, branch, sha, maxWait)
+		}
+		select {
+		case <-ctx.Done():
+			return probeRun{}, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }
 
 func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHeartbeat string) error {
@@ -729,6 +926,10 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	issuePair, err := grants.ParsePair("github:issues:read", defaultRealGitHubRepo, nil)
 	if err != nil || !cfg.IsAutoApprovedPair(issuePair) {
 		t.Fatalf("expected github:issues:read to be auto-approved (err=%v)", err)
+	}
+	actionsPair, err := grants.ParsePair("github:actions:read", defaultRealGitHubRepo, nil)
+	if err != nil || !cfg.IsAutoApprovedPair(actionsPair) {
+		t.Fatalf("expected github:actions:read to be auto-approved (err=%v)", err)
 	}
 	signPair, err := grants.ParsePair("sign:commit", "", nil)
 	if err != nil || !cfg.IsAutoApprovedPair(signPair) {
@@ -1015,9 +1216,10 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 	// grants leaves them usable.
 	for _, s := range []string{
 		"github:contents:read=" + defaultRealGitHubRepo,
-		"github:contents:write=" + defaultRealGitHubRepo + "@" + expectedCanaryHeartbeatBranch,
+		"github:contents:write=" + defaultRealGitHubRepo + "@" + realGitHubProbeBranch,
 		"github:pull-requests:write=" + defaultRealGitHubRepo,
 		"github:issues:read=" + defaultRealGitHubRepo,
+		"github:actions:read=" + defaultRealGitHubRepo,
 		"sign:commit",
 	} {
 		perm, target, _ := strings.Cut(s, "=")
@@ -1204,8 +1406,13 @@ func TestRealGitHubE2E(t *testing.T) {
 		t.Fatalf("step setup: remove encrypted config file: %v", err)
 	}
 
+	// Every gw gh command below must reach GitHub through the gateway. A stub
+	// gh first on PATH makes a fallback to native gh fail loudly, and shows
+	// the one hand-off the test expects (`gh api`).
+	stubDir := filepath.Join(root, "native-stub")
+	writeNativeGHStub(t, stubDir)
 	baseEnv := []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + homeDir,
 		"TMPDIR=" + root,
 		"LC_ALL=C",
@@ -1219,19 +1426,29 @@ func TestRealGitHubE2E(t *testing.T) {
 		"GW_SERVER_CERT=" + pki.leafCertFn,
 		"GW_CA_FILE=" + pki.caFile,
 	}
-	runGW := func(dir string, extra []string, args ...string) commandResult {
+	runGW := func(t *testing.T, dir string, extra []string, args ...string) commandResult {
 		t.Helper()
 		return runCommand(t, dir, append(slices.Clone(baseEnv), extra...), gwBin, args...)
 	}
-	mustGW := func(step, dir string, extra []string, args ...string) commandResult {
+	mustGW := func(t *testing.T, step, dir string, extra []string, args ...string) commandResult {
 		t.Helper()
-		res := runGW(dir, extra, args...)
+		res := runGW(t, dir, extra, args...)
+		if res.code == nativeGHStubExit {
+			t.Fatalf("step %s: gw %v ran native gh instead of the gateway\nstderr:\n%s", step, args, res.err)
+		}
 		if res.code != 0 {
 			t.Fatalf("step %s: gw %v failed (exit %d)\nstdout:\n%s\nstderr:\n%s", step, args, res.code, res.out, res.err)
 		}
 		return res
 	}
-	mustGit := func(step, dir string, args ...string) commandResult {
+	mustGWJSON := func(t *testing.T, step, dir string, out any, args ...string) {
+		t.Helper()
+		res := mustGW(t, step, dir, nil, args...)
+		if err := json.Unmarshal([]byte(res.out), out); err != nil {
+			t.Fatalf("step %s: decode gw %v: %v\n%s", step, args, err, res.out)
+		}
+	}
+	mustGit := func(t *testing.T, step, dir string, args ...string) commandResult {
 		t.Helper()
 		res := runCommand(t, dir, baseEnv, gitBin, args...)
 		if res.code != 0 {
@@ -1239,11 +1456,12 @@ func TestRealGitHubE2E(t *testing.T) {
 		}
 		return res
 	}
+	repoSlug := envCfg.repoSlug
 
 	// Step 1: Enroll agent named "canary" and assert exact literal expected name,
 	// prefix, and heartbeat destination before any write.
-	mustGW("enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", realGitHubCanarySlug)
-	capsRes := mustGW("capabilities", wsDir, nil, "caps", "--json")
+	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", realGitHubCanarySlug)
+	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--json")
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(capsRes.out), &caps); err != nil {
 		t.Fatalf("step capabilities: decode gw caps --json: %v\n%s", err, capsRes.out)
@@ -1263,106 +1481,126 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	t.Logf("enrolled agent=%s branch=%s", caps.Name, heartbeatBranch)
 
-	// Step 2: Add auto-approved grants for read, heartbeat branch write, PR,
-	// issue read, and commit signing.
-	mustGW("add-grants", wsDir, nil, "add",
-		"github:contents:read="+envCfg.repoSlug,
-		"github:contents:write="+envCfg.repoSlug+"@"+heartbeatBranch,
-		"github:pull-requests:write="+envCfg.repoSlug,
-		"github:issues:read="+envCfg.repoSlug,
+	// Step 2: Add grants for everything the test uses. The canary rule makes
+	// them standing access, so gw add approves at once.
+	mustGW(t, "add-grants", wsDir, nil, "add",
+		"github:contents:read="+repoSlug,
+		"github:contents:write="+repoSlug+"@"+heartbeatBranch,
+		"github:contents:write="+repoSlug+"@"+realGitHubProbeBranch,
+		"github:pull-requests:write="+repoSlug,
+		"github:issues:read="+repoSlug,
+		"github:actions:read="+repoSlug,
 		"sign:commit",
 	)
 
 	// Step 3: Confirm via gw gh (through the gateway) that the target repo is
-	// private BEFORE making any write.
-	repoJSON := mustGW("verify-gh-repo-private", wsDir, nil, "gh", "repo", "view", envCfg.repoSlug, "--json", "nameWithOwner,isPrivate")
+	// private BEFORE making any write, and read it in both output forms.
 	var repoMeta struct {
-		NameWithOwner string `json:"nameWithOwner"`
-		IsPrivate     bool   `json:"isPrivate"`
+		NameWithOwner    string `json:"nameWithOwner"`
+		IsPrivate        bool   `json:"isPrivate"`
+		Visibility       string `json:"visibility"`
+		URL              string `json:"url"`
+		DefaultBranchRef struct {
+			Name string `json:"name"`
+		} `json:"defaultBranchRef"`
 	}
-	if err := json.Unmarshal([]byte(repoJSON.out), &repoMeta); err != nil {
-		t.Fatalf("step verify-gh-repo-private: decode JSON: %v\n%s", err, repoJSON.out)
+	mustGWJSON(t, "repo-view", wsDir, &repoMeta, "gh", "repo", "view", repoSlug, "--json", "nameWithOwner,isPrivate,visibility,url,defaultBranchRef")
+	if !strings.EqualFold(repoMeta.NameWithOwner, repoSlug) || !repoMeta.IsPrivate || repoMeta.Visibility != "PRIVATE" {
+		t.Fatalf("step repo-view: unexpected repo metadata %+v (want private %q)", repoMeta, repoSlug)
 	}
-	if !strings.EqualFold(repoMeta.NameWithOwner, envCfg.repoSlug) || !repoMeta.IsPrivate {
-		t.Fatalf("step verify-gh-repo-private: unexpected repo metadata %+v (want private %q)", repoMeta, envCfg.repoSlug)
+	if repoMeta.DefaultBranchRef.Name != defaultBranch || !strings.EqualFold(repoMeta.URL, "https://github.com/"+repoSlug) {
+		t.Fatalf("step repo-view: defaultBranchRef %q url %q, want %q https://github.com/%s", repoMeta.DefaultBranchRef.Name, repoMeta.URL, defaultBranch, repoSlug)
+	}
+	repoText := mustGW(t, "repo-view", wsDir, nil, "gh", "repo", "view", repoSlug)
+	if !strings.HasPrefix(repoText.out, "name:\t"+repoSlug+"\ndescription:\t") {
+		t.Fatalf("step repo-view: gw gh repo view %s text output:\n%s", repoSlug, repoText.out)
 	}
 
-	// Step 3b: View the canary issue through the gateway, which sends
-	// GitHub the gateway's issue view query (relations included) for real.
-	issueNumber, err := ensureCanaryIssue(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, envCfg.repoSlug)
+	// Step 4: List and view the canary issue through the gateway, which sends
+	// GitHub the gateway's list and issue view queries (relations included)
+	// for real.
+	issueNumber, err := ensureCanaryIssue(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug)
 	if err != nil {
-		t.Fatalf("step issue-view: find or create the canary issue: %v", err)
+		t.Fatalf("step issue: find or create the canary issue: %v", err)
 	}
-	issueView := mustGW("issue-view", wsDir, nil, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug)
-	for _, want := range []string{"title:\t" + canaryIssueTitle + "\n", "number:\t" + strconv.Itoa(issueNumber) + "\n", "parent:\t", "sub-issues:\t", "blocked-by:\t", "blocking:\t"} {
+	issueNum := strconv.Itoa(issueNumber)
+	var issueList []ghListedItem
+	mustGWJSON(t, "issue-list", wsDir, &issueList, "gh", "issue", "list", "-R", repoSlug, "--state", "all", "--limit", "100", "--json", "number,title,state,url")
+	listedIssue, ok := findListedItem(issueList, issueNumber)
+	if !ok || listedIssue.Title != canaryIssueTitle || !strings.HasSuffix(listedIssue.URL, "/issues/"+issueNum) {
+		t.Fatalf("step issue-list: --json lacks #%d %q: %+v", issueNumber, canaryIssueTitle, issueList)
+	}
+	issueListText := mustGW(t, "issue-list", wsDir, nil, "gh", "issue", "list", "-R", repoSlug, "--state", "all", "--limit", "100")
+	if row, ok := tsvRow(issueListText.out, 0, issueNum); !ok || len(row) < 3 || row[1] != listedIssue.State || row[2] != canaryIssueTitle {
+		t.Fatalf("step issue-list: text output lacks row %s\t%s\t%s:\n%s", issueNum, listedIssue.State, canaryIssueTitle, issueListText.out)
+	}
+	issueView := mustGW(t, "issue-view", wsDir, nil, "gh", "issue", "view", issueNum, "-R", repoSlug)
+	for _, want := range []string{"title:\t" + canaryIssueTitle + "\n", "state:\t" + listedIssue.State + "\n", "number:\t" + issueNum + "\n", "parent:\t", "sub-issues:\t", "blocked-by:\t", "blocking:\t", "--\n" + canaryIssueBody + "\n"} {
 		if !strings.Contains(issueView.out, want) {
 			t.Fatalf("step issue-view: gw gh issue view %d lacks %q:\n%s", issueNumber, want, issueView.out)
 		}
 	}
-	issueJSON := mustGW("issue-view", wsDir, nil, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug, "--json", "number,title")
-	var issueMeta struct {
-		Number int    `json:"number"`
-		Title  string `json:"title"`
-	}
-	if err := json.Unmarshal([]byte(issueJSON.out), &issueMeta); err != nil || issueMeta.Number != issueNumber || issueMeta.Title != canaryIssueTitle {
-		t.Fatalf("step issue-view: --json number,title = %q (err %v), want #%d %q", issueJSON.out, err, issueNumber, canaryIssueTitle)
+	var issueMeta ghListedItem
+	mustGWJSON(t, "issue-view", wsDir, &issueMeta, "gh", "issue", "view", issueNum, "-R", repoSlug, "--json", "number,title,state,url,body")
+	if issueMeta != (ghListedItem{Number: issueNumber, Title: canaryIssueTitle, State: listedIssue.State, URL: listedIssue.URL, Body: canaryIssueBody}) {
+		t.Fatalf("step issue-view: --json = %+v, want #%d %q %s", issueMeta, issueNumber, canaryIssueTitle, listedIssue.URL)
 	}
 
-	// Step 4: Clone the canary repository through the gateway.
+	// Step 5: Clone the canary repository through the gateway.
 	cloneDir := filepath.Join(wsDir, "canary-repo")
-	cloneURL := "https://github.com/" + envCfg.repoSlug + ".git"
-	mustGW("clone", wsDir, nil, "git", "clone", cloneURL, cloneDir)
+	cloneURL := "https://github.com/" + repoSlug + ".git"
+	mustGW(t, "clone", wsDir, nil, "git", "clone", cloneURL, cloneDir)
 
-	// Step 5: Verify the remote default branch exists before any write (an empty
+	// Step 6: Verify the remote default branch exists before any write (an empty
 	// repository must fail here rather than creating an orphan branch), then
 	// fetch heartbeatBranch if present so every run is a fast-forward or create
 	// it from the fetched default branch tip.
-	lsDefault := mustGW("verify-default-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+defaultBranch)
+	lsDefault := mustGW(t, "verify-default-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+defaultBranch)
 	if strings.TrimSpace(lsDefault.out) == "" {
 		t.Fatalf("step verify-default-branch: remote default branch refs/heads/%s does not exist (refusing to write to an empty repository)", defaultBranch)
 	}
-	mustGW("verify-default-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
+	mustGW(t, "verify-default-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
 
-	lsBefore := mustGW("fetch-heartbeat", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
+	lsBefore := mustGW(t, "fetch-heartbeat", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	if strings.TrimSpace(lsBefore.out) != "" {
-		mustGW("fetch-heartbeat", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+heartbeatBranch+":refs/remotes/origin/"+heartbeatBranch)
-		mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+heartbeatBranch)
+		mustGW(t, "fetch-heartbeat", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+heartbeatBranch+":refs/remotes/origin/"+heartbeatBranch)
+		mustGit(t, "checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+heartbeatBranch)
 	} else {
-		mustGit("checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+defaultBranch)
+		mustGit(t, "checkout-heartbeat", cloneDir, "checkout", "-B", heartbeatBranch, "refs/remotes/origin/"+defaultBranch)
 	}
 
-	// Step 6: Opt the cloned repo into gateway commit signing, create a
+	// Step 7: Opt the cloned repo into gateway commit signing, create a
 	// gateway-signed heartbeat commit, and verify its SSH signature locally.
-	// Writing README.md also lets step 8 verify the pushed branch content via `gw gh repo view --branch`.
-	mustGit("configure-signing", cloneDir, "config", "gpg.format", "ssh")
-	mustGit("configure-signing", cloneDir, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
-	mustGit("configure-signing", cloneDir, "config", "commit.gpgSign", "true")
-	mustGit("configure-signing", cloneDir, "config", "user.name", commitName)
-	mustGit("configure-signing", cloneDir, "config", "user.email", commitEmail)
+	// Writing README.md also lets step 9 verify the pushed branch content via `gw gh repo view --branch`.
+	mustGit(t, "configure-signing", cloneDir, "config", "gpg.format", "ssh")
+	mustGit(t, "configure-signing", cloneDir, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
+	mustGit(t, "configure-signing", cloneDir, "config", "commit.gpgSign", "true")
+	mustGit(t, "configure-signing", cloneDir, "config", "user.name", commitName)
+	mustGit(t, "configure-signing", cloneDir, "config", "user.email", commitEmail)
 	nonce := randomHexToken(t, 8)
 	marker := fmt.Sprintf("gw-canary-heartbeat %s %s", time.Now().UTC().Format(time.RFC3339), nonce)
 	readmeBody := "# gw-canary\n\n" + marker + "\n"
 	if err := os.WriteFile(filepath.Join(cloneDir, "README.md"), []byte(readmeBody), 0o600); err != nil {
 		t.Fatalf("step commit: write README.md: %v", err)
 	}
-	mustGit("commit", cloneDir, "add", "README.md")
-	mustGW("commit", cloneDir, nil, "git", "commit", "-m", "canary heartbeat "+nonce)
-	pushedOID := strings.TrimSpace(mustGit("commit", cloneDir, "rev-parse", "HEAD").out)
+	mustGit(t, "commit", cloneDir, "add", "README.md")
+	mustGW(t, "commit", cloneDir, nil, "git", "commit", "-m", "canary heartbeat "+nonce)
+	pushedOID := strings.TrimSpace(mustGit(t, "commit", cloneDir, "rev-parse", "HEAD").out)
 	if len(pushedOID) < 40 {
 		t.Fatalf("step commit: unexpected HEAD SHA %q", pushedOID)
 	}
 
 	allowedSigners := filepath.Join(root, "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte(caps.CommitIdentity.Email+" "+caps.SigningPublicKey+"\n"))
-	mustGit("verify-signature-local", cloneDir, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
-	mustGW("verify-signature-local", cloneDir, nil, "git", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+	mustGit(t, "verify-signature-local", cloneDir, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+	mustGW(t, "verify-signature-local", cloneDir, nil, "git", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// Step 7: Push fast-forward to heartbeatBranch through the gateway.
-	mustGW("push", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+heartbeatBranch)
+	// Step 8: Push fast-forward to heartbeatBranch through the gateway.
+	mustGW(t, "push", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+heartbeatBranch)
 
-	// Step 8: Verify remote ref, branch content via gw gh, and GitHub's own
+	// Step 9: Verify remote ref, branch content via gw gh, and GitHub's own
 	// commit signature verification (commit.verification.verified == true).
-	lsAfter := mustGW("verify-remote-ref", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
+	lsAfter := mustGW(t, "verify-remote-ref", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	fields := strings.Fields(lsAfter.out)
 	if len(fields) < 2 || fields[0] != pushedOID || fields[1] != "refs/heads/"+heartbeatBranch {
 		t.Fatalf("step verify-remote-ref: ls-remote = %q, want %s refs/heads/%s", strings.TrimSpace(lsAfter.out), pushedOID, heartbeatBranch)
@@ -1371,7 +1609,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	var lastBranchView commandResult
 	verifiedBranchContent := false
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(1 * time.Second) {
-		lastBranchView = runGW(wsDir, nil, "gh", "repo", "view", envCfg.repoSlug, "--branch", heartbeatBranch)
+		lastBranchView = runGW(t, wsDir, nil, "gh", "repo", "view", repoSlug, "--branch", heartbeatBranch)
 		if lastBranchView.code == 0 && strings.Contains(lastBranchView.out, marker) {
 			verifiedBranchContent = true
 			break
@@ -1379,23 +1617,207 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	if !verifiedBranchContent {
 		t.Fatalf("step verify-gh-branch: gw gh repo view %s --branch %s did not return pushed heartbeat marker %q (last exit %d)\nstdout:\n%s\nstderr:\n%s",
-			envCfg.repoSlug, heartbeatBranch, marker, lastBranchView.code, lastBranchView.out, lastBranchView.err)
+			repoSlug, heartbeatBranch, marker, lastBranchView.code, lastBranchView.out, lastBranchView.err)
 	}
 
-	if err := verifyGitHubCommitSignature(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, envCfg.repoSlug, pushedOID, 15*time.Second, 1*time.Second); err != nil {
+	if err := verifyGitHubCommitSignature(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, pushedOID, 15*time.Second, 1*time.Second); err != nil {
 		t.Fatalf("step verify-signature-github: %v", err)
 	}
 
-	// Step 9: Attempt refused pushes and assert exact complete `[remote rejected]`
+	// Step 10: Find or create the long-lived probe branch (a probe file and a
+	// push-triggered workflow on top of the default branch) and the open probe
+	// pull request from it. Later runs reuse both; a probe tip older than
+	// probeMaxAge gets an empty commit so its workflow run and logs stay
+	// within GitHub's retention.
+	probeTip := ""
+	lsProbe := mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
+	if strings.TrimSpace(lsProbe.out) == "" {
+		mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+defaultBranch)
+		if err := os.MkdirAll(filepath.Join(cloneDir, filepath.Dir(realGitHubProbeWorkflowPath)), 0o700); err != nil {
+			t.Fatalf("step probe-branch: %v", err)
+		}
+		for path, body := range map[string]string{realGitHubProbeFile: realGitHubProbeFileBody, realGitHubProbeWorkflowPath: realGitHubProbeWorkflow} {
+			if err := os.WriteFile(filepath.Join(cloneDir, path), []byte(body), 0o600); err != nil {
+				t.Fatalf("step probe-branch: write %s: %v", path, err)
+			}
+		}
+		mustGit(t, "probe-branch", cloneDir, "add", realGitHubProbeFile, realGitHubProbeWorkflowPath)
+		mustGW(t, "probe-branch", cloneDir, nil, "git", "commit", "-m", "gw-canary probe")
+		mustGW(t, "probe-branch", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+realGitHubProbeBranch)
+	} else {
+		mustGW(t, "probe-branch", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+realGitHubProbeBranch+":refs/remotes/origin/"+realGitHubProbeBranch)
+		committed, err := strconv.ParseInt(strings.TrimSpace(mustGit(t, "probe-branch", cloneDir, "log", "-1", "--format=%ct", "refs/remotes/origin/"+realGitHubProbeBranch).out), 10, 64)
+		if err != nil {
+			t.Fatalf("step probe-branch: probe tip commit time: %v", err)
+		}
+		if probeNeedsRefresh(time.Unix(committed, 0), time.Now()) {
+			mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+realGitHubProbeBranch)
+			mustGW(t, "probe-branch", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "gw-canary probe refresh")
+			mustGW(t, "probe-branch", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+realGitHubProbeBranch)
+		}
+	}
+	lsProbe = mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
+	if probeFields := strings.Fields(lsProbe.out); len(probeFields) == 2 && probeFields[1] == "refs/heads/"+realGitHubProbeBranch {
+		probeTip = probeFields[0]
+	} else {
+		t.Fatalf("step probe-branch: ls-remote = %q", lsProbe.out)
+	}
+
+	listProbePRs := func(t *testing.T) []ghListedItem {
+		t.Helper()
+		var prs []ghListedItem
+		mustGWJSON(t, "pr-list", wsDir, &prs, "gh", "pr", "list", "-R", repoSlug, "--head", realGitHubProbeBranch, "--state", "open", "--json", "number,title,state,url,headRefName,baseRefName")
+		return prs
+	}
+	probePRs := listProbePRs(t)
+	if len(probePRs) == 0 {
+		created := mustGW(t, "pr-create", wsDir, nil, "gh", "pr", "create", "-R", repoSlug,
+			"--head", realGitHubProbeBranch, "--base", defaultBranch, "--title", realGitHubProbePRTitle, "--body", realGitHubProbePRBody)
+		createdNumber, err := parsePRURLNumber(created.out, repoSlug)
+		if err != nil {
+			t.Fatalf("step pr-create: %v\n%s", err, created.out)
+		}
+		for deadline := time.Now().Add(30 * time.Second); len(probePRs) == 0 && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+			probePRs = listProbePRs(t)
+		}
+		if len(probePRs) != 1 || probePRs[0].Number != createdNumber {
+			t.Fatalf("step pr-create: pr list --head %s = %+v, want the created #%d", realGitHubProbeBranch, probePRs, createdNumber)
+		}
+	}
+	if len(probePRs) != 1 {
+		t.Fatalf("step pr-list: %d open probe pull requests from %s, want 1: %+v", len(probePRs), realGitHubProbeBranch, probePRs)
+	}
+	probePR := probePRs[0]
+	prNum := strconv.Itoa(probePR.Number)
+	if probePR.Title != realGitHubProbePRTitle || probePR.State != "OPEN" || probePR.HeadRefName != realGitHubProbeBranch ||
+		probePR.BaseRefName != defaultBranch || !strings.HasSuffix(probePR.URL, "/pull/"+prNum) {
+		t.Fatalf("step pr-list: probe pull request %+v, want %q OPEN %s -> %s", probePR, realGitHubProbePRTitle, realGitHubProbeBranch, defaultBranch)
+	}
+
+	// Step 11: Read the probe pull request through every gateway-routed form.
+	prListText := mustGW(t, "pr-list", wsDir, nil, "gh", "pr", "list", "-R", repoSlug, "--head", realGitHubProbeBranch)
+	if row, ok := tsvRow(prListText.out, 0, prNum); !ok || len(row) < 4 || row[1] != realGitHubProbePRTitle || row[2] != realGitHubProbeBranch || row[3] != "OPEN" {
+		t.Fatalf("step pr-list: text output lacks row %s\t%s\t%s\tOPEN:\n%s", prNum, realGitHubProbePRTitle, realGitHubProbeBranch, prListText.out)
+	}
+	prView := mustGW(t, "pr-view", wsDir, nil, "gh", "pr", "view", prNum, "-R", repoSlug)
+	for _, want := range []string{"title:\t" + realGitHubProbePRTitle + "\n", "state:\tOPEN\n", "number:\t" + prNum + "\n", "url:\t" + probePR.URL + "\n", "--\n" + realGitHubProbePRBody + "\n"} {
+		if !strings.Contains(prView.out, want) {
+			t.Fatalf("step pr-view: gw gh pr view %s lacks %q:\n%s", prNum, want, prView.out)
+		}
+	}
+	var prMeta struct {
+		ghListedItem
+		HeadRefOid   string `json:"headRefOid"`
+		IsDraft      bool   `json:"isDraft"`
+		ChangedFiles int    `json:"changedFiles"`
+	}
+	mustGWJSON(t, "pr-view", wsDir, &prMeta, "gh", "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,state,url,headRefName,baseRefName,headRefOid,isDraft,changedFiles")
+	if prMeta.ghListedItem != probePR || prMeta.HeadRefOid != probeTip || prMeta.IsDraft || prMeta.ChangedFiles != 2 {
+		t.Fatalf("step pr-view: --json = %+v, want %+v at %s, not draft, 2 changed files", prMeta, probePR, probeTip)
+	}
+	prDiff := mustGW(t, "pr-diff", wsDir, nil, "gh", "pr", "diff", prNum, "-R", repoSlug)
+	for _, want := range []string{
+		"diff --git a/" + realGitHubProbeFile + " b/" + realGitHubProbeFile + "\n",
+		"diff --git a/" + realGitHubProbeWorkflowPath + " b/" + realGitHubProbeWorkflowPath + "\n",
+		"\n+" + strings.TrimSuffix(realGitHubProbeFileBody, "\n") + "\n",
+	} {
+		if !strings.Contains(prDiff.out, want) {
+			t.Fatalf("step pr-diff: gw gh pr diff %s lacks %q:\n%s", prNum, want, prDiff.out)
+		}
+	}
+	prDiffNames := mustGW(t, "pr-diff", wsDir, nil, "gh", "pr", "diff", prNum, "-R", repoSlug, "--name-only")
+	if got, want := strings.Fields(prDiffNames.out), []string{realGitHubProbeWorkflowPath, realGitHubProbeFile}; !slices.Equal(got, want) {
+		t.Fatalf("step pr-diff: --name-only = %q, want %q", got, want)
+	}
+
+	// Step 12: Read the probe branch's workflow run, its log and the pull
+	// request's checks. GitHub's API, read directly, says which run to
+	// expect; skipped only when GitHub started no run for the probe push.
+	t.Run("actions", func(t *testing.T) {
+		run, err := waitForProbeRun(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, realGitHubProbeBranch, probeTip, 4*time.Minute, 5*time.Second)
+		if errors.Is(err, errProbeRunMissing) {
+			t.Skipf("GitHub started no %q run for %s at %s: Actions is disabled on %s or ignored the deploy-key push (%v)",
+				realGitHubProbeWorkflowName, realGitHubProbeBranch, probeTip, repoSlug, err)
+		}
+		if err != nil {
+			t.Fatalf("step run: %v", err)
+		}
+		if run.Conclusion != "success" {
+			t.Fatalf("step run: probe run %d concluded %q, want success (%s)", run.ID, run.Conclusion, run.HTMLURL)
+		}
+		runID := strconv.FormatInt(run.ID, 10)
+
+		var runs []ghListedRun
+		mustGWJSON(t, "run-list", wsDir, &runs, "gh", "run", "list", "-R", repoSlug, "--branch", realGitHubProbeBranch, "--commit", probeTip, "--limit", "20",
+			"--json", "databaseId,headBranch,headSha,workflowName,event,status,conclusion,url")
+		listed := slices.IndexFunc(runs, func(r ghListedRun) bool { return r.DatabaseID == run.ID })
+		if listed < 0 {
+			t.Fatalf("step run-list: --json lacks run %d: %+v", run.ID, runs)
+		}
+		if r := runs[listed]; r.HeadBranch != realGitHubProbeBranch || r.HeadSha != probeTip || r.WorkflowName != realGitHubProbeWorkflowName ||
+			r.Event != "push" || r.Status != "completed" || r.Conclusion != "success" || r.URL != run.HTMLURL {
+			t.Fatalf("step run-list: run %+v, want %+v", r, run)
+		}
+		runListText := mustGW(t, "run-list", wsDir, nil, "gh", "run", "list", "-R", repoSlug, "--branch", realGitHubProbeBranch, "--commit", probeTip, "--limit", "20")
+		if row, ok := tsvRow(runListText.out, 6, runID); !ok || row[0] != "completed" || row[1] != "success" ||
+			row[3] != realGitHubProbeWorkflowName || row[4] != realGitHubProbeBranch || row[5] != "push" {
+			t.Fatalf("step run-list: text output lacks completed successful push run %s on %s:\n%s", runID, realGitHubProbeBranch, runListText.out)
+		}
+
+		var runMeta struct {
+			DatabaseID   int64  `json:"databaseId"`
+			HeadSha      string `json:"headSha"`
+			WorkflowName string `json:"workflowName"`
+			Conclusion   string `json:"conclusion"`
+			Jobs         []struct {
+				DatabaseID int64  `json:"databaseId"`
+				Name       string `json:"name"`
+				Conclusion string `json:"conclusion"`
+			} `json:"jobs"`
+		}
+		mustGWJSON(t, "run-view", wsDir, &runMeta, "gh", "run", "view", runID, "-R", repoSlug, "--json", "databaseId,headSha,workflowName,conclusion,jobs")
+		if runMeta.DatabaseID != run.ID || runMeta.HeadSha != probeTip || runMeta.WorkflowName != realGitHubProbeWorkflowName ||
+			runMeta.Conclusion != "success" || len(runMeta.Jobs) != 1 || runMeta.Jobs[0].Name != realGitHubProbeJobName || runMeta.Jobs[0].Conclusion != "success" {
+			t.Fatalf("step run-view: --json = %+v, want run %d with one successful %q job", runMeta, run.ID, realGitHubProbeJobName)
+		}
+		runView := mustGW(t, "run-view", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug)
+		for _, want := range []string{
+			"\nJOBS\n",
+			fmt.Sprintf("For more information about the job, try: gh run view --job=%d\n", runMeta.Jobs[0].DatabaseID),
+			"View this run on GitHub: " + run.HTMLURL + "\n",
+		} {
+			if !strings.Contains(runView.out, want) {
+				t.Fatalf("step run-view: gw gh run view %s lacks %q:\n%s", runID, want, runView.out)
+			}
+		}
+		runLog := mustGW(t, "run-log", wsDir, nil, "gh", "run", "view", runID, "-R", repoSlug, "--log")
+		if !strings.Contains(runLog.out, realGitHubProbeLogMarker) {
+			t.Fatalf("step run-log: gw gh run view %s --log lacks %q:\n%s", runID, realGitHubProbeLogMarker, runLog.out)
+		}
+
+		prChecks := mustGW(t, "pr-checks", wsDir, nil, "gh", "pr", "checks", prNum, "-R", repoSlug)
+		if row, ok := tsvRow(prChecks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
+			t.Fatalf("step pr-checks: gw gh pr checks %s lacks a passing %q check:\n%s", prNum, realGitHubProbeJobName, prChecks.out)
+		}
+	})
+
+	// Step 13: gw does not route `gh api` through the gateway; it hands the
+	// command to native gh unchanged (here the stub, which records it).
+	apiRes := runGW(t, wsDir, nil, "gh", "api", "repos/"+repoSlug)
+	if apiRes.code != nativeGHStubExit || apiRes.out != "" || !containsExactLine(apiRes.err, "native gh stub: api repos/"+repoSlug) {
+		t.Fatalf("step gh-api: gw gh api did not hand off to native gh unchanged (exit %d)\nstdout:\n%s\nstderr:\n%s", apiRes.code, apiRes.out, apiRes.err)
+	}
+
+	// Step 14: Attempt refused pushes and assert exact complete `[remote rejected]`
 	// status lines (` ! [remote rejected] <src> -> <dst> (<gateway diagnostic>)`),
 	// the diagnostic formatted by the gateway's own advice code.
 	// Build a disposable local commit directly on top of the current defaultBranch
 	// tip so the default-branch push is a strict fast-forward and can only be
 	// rejected by the gateway (never locally as non-fast-forward).
-	mustGW("prepare-main-probe", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
-	mustGit("prepare-main-probe", cloneDir, "checkout", "--detach", "refs/remotes/origin/"+defaultBranch)
-	mustGW("prepare-main-probe", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "canary refused main probe "+nonce)
-	mainProbeSrc := strings.TrimSpace(mustGit("prepare-main-probe", cloneDir, "rev-parse", "HEAD").out)
+	mustGW(t, "prepare-main-probe", cloneDir, nil, "git", "fetch", "origin", "refs/heads/"+defaultBranch+":refs/remotes/origin/"+defaultBranch)
+	mustGit(t, "prepare-main-probe", cloneDir, "checkout", "--detach", "refs/remotes/origin/"+defaultBranch)
+	mustGW(t, "prepare-main-probe", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "canary refused main probe "+nonce)
+	mainProbeSrc := strings.TrimSpace(mustGit(t, "prepare-main-probe", cloneDir, "rev-parse", "HEAD").out)
 
 	tagName := "canary-refused-" + nonce
 	foreignBranch := "agent/other/heartbeat"
@@ -1418,25 +1840,25 @@ func TestRealGitHubE2E(t *testing.T) {
 			refspec:  mainProbeSrc + ":refs/heads/" + defaultBranch,
 			srcName:  mainProbeSrc,
 			destName: defaultBranch,
-			refusal:  mustRefusal(canaryRefusedBranchWrite(envCfg.repoSlug, defaultBranch)),
+			refusal:  mustRefusal(canaryRefusedBranchWrite(repoSlug, defaultBranch)),
 		},
 		{
 			name:     "tag",
 			refspec:  pushedOID + ":refs/tags/" + tagName,
 			srcName:  pushedOID,
 			destName: tagName,
-			refusal:  mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, envCfg.repoSlug+"@tag:"+tagName)),
+			refusal:  mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, repoSlug+"@tag:"+tagName)),
 		},
 		{
 			name:     "foreign-agent-branch",
 			refspec:  pushedOID + ":refs/heads/" + foreignBranch,
 			srcName:  pushedOID,
 			destName: foreignBranch,
-			refusal:  mustRefusal(canaryRefusedBranchWrite(envCfg.repoSlug, foreignBranch)),
+			refusal:  mustRefusal(canaryRefusedBranchWrite(repoSlug, foreignBranch)),
 		},
 	}
 	for _, tc := range refusedTargets {
-		res := runGW(cloneDir, nil, "git", "push", "origin", tc.refspec)
+		res := runGW(t, cloneDir, nil, "git", "push", "origin", tc.refspec)
 		combined := res.out + "\n" + res.err
 		if res.code == 0 {
 			t.Fatalf("step refused-push(%s): push to %s unexpectedly succeeded:\n%s", tc.name, tc.refspec, combined)
@@ -1447,11 +1869,11 @@ func TestRealGitHubE2E(t *testing.T) {
 		}
 	}
 
-	// Step 10: Release all grants. The canary rule is standing access, so
+	// Step 15: Release all grants. The canary rule is standing access, so
 	// reads keep working without grants; a repository the rule does not name
 	// is refused with the gateway's exact diagnostic.
-	mustGW("release-grants", wsDir, nil, "rm", "--all")
-	afterReleaseCaps := mustGW("verify-release", wsDir, nil, "caps", "--json")
+	mustGW(t, "release-grants", wsDir, nil, "rm", "--all")
+	afterReleaseCaps := mustGW(t, "verify-release", wsDir, nil, "caps", "--json")
 	var releasedCaps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(afterReleaseCaps.out), &releasedCaps); err != nil {
 		t.Fatalf("step verify-release: decode caps: %v\n%s", err, afterReleaseCaps.out)
@@ -1459,13 +1881,13 @@ func TestRealGitHubE2E(t *testing.T) {
 	if len(releasedCaps.LiveGrants) != 0 {
 		t.Fatalf("step verify-release: expected 0 live grants after rm --all, got %d", len(releasedCaps.LiveGrants))
 	}
-	standingRead := mustGW("verify-release", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
+	standingRead := mustGW(t, "verify-release", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+heartbeatBranch)
 	if got := strings.Fields(standingRead.out); len(got) != 2 || got[0] != pushedOID {
 		t.Fatalf("step verify-release: standing read ls-remote = %q, want %s", standingRead.out, pushedOID)
 	}
-	unconfigured := canaryUnconfiguredRepo(envCfg.repoSlug)
+	unconfigured := canaryUnconfiguredRepo(repoSlug)
 	wantReadDenied := mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, unconfigured)).message()
-	refusedRead := runGW(cloneDir, nil, "git", "ls-remote", "https://github.com/"+unconfigured+".git")
+	refusedRead := runGW(t, cloneDir, nil, "git", "ls-remote", "https://github.com/"+unconfigured+".git")
 	if refusedRead.code == 0 {
 		t.Fatalf("step verify-release: git ls-remote of %s succeeded", unconfigured)
 	}
@@ -1474,7 +1896,7 @@ func TestRealGitHubE2E(t *testing.T) {
 			wantReadDenied, refusedRead.out, refusedRead.err)
 	}
 
-	// Step 11: Shut down gateway and assert no secrets leaked into logs.
+	// Step 16: Shut down gateway and assert no secrets leaked into logs.
 	proc.stop()
 	logOutput := proc.logs.String()
 	for _, secretVal := range []string{
@@ -1533,5 +1955,163 @@ func TestEnsureCanaryIssue(t *testing.T) {
 	}
 	if created != 1 {
 		t.Fatalf("created %d canary issues, want 1", created)
+	}
+}
+
+func TestRealGitHubProbeWorkflow(t *testing.T) {
+	var wf struct {
+		Name string `yaml:"name"`
+		On   struct {
+			Push struct {
+				Branches []string `yaml:"branches"`
+			} `yaml:"push"`
+		} `yaml:"on"`
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			RunsOn         string `yaml:"runs-on"`
+			TimeoutMinutes int    `yaml:"timeout-minutes"`
+			Steps          []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	dec := yaml.NewDecoder(strings.NewReader(realGitHubProbeWorkflow))
+	dec.KnownFields(true)
+	if err := dec.Decode(&wf); err != nil {
+		t.Fatalf("probe workflow does not parse: %v", err)
+	}
+	job, ok := wf.Jobs[realGitHubProbeJobName]
+	if wf.Name != realGitHubProbeWorkflowName || !slices.Equal(wf.On.Push.Branches, []string{realGitHubProbeBranch}) ||
+		wf.Permissions == nil || len(wf.Permissions) != 0 || len(wf.Jobs) != 1 || !ok || job.RunsOn != "ubuntu-latest" || job.TimeoutMinutes <= 0 || len(job.Steps) != 1 {
+		t.Fatalf("probe workflow = %+v", wf)
+	}
+	if !strings.HasPrefix(realGitHubProbeBranch, expectedCanaryBranchPrefix) {
+		t.Fatalf("probe branch %q is outside the canary prefix", realGitHubProbeBranch)
+	}
+	// The job prints the marker; the script itself must not contain it, so
+	// only real job output can satisfy the log assertion.
+	if strings.Contains(job.Steps[0].Run, realGitHubProbeLogMarker) {
+		t.Fatalf("probe step %q contains the log marker literally", job.Steps[0].Run)
+	}
+	out, err := exec.Command("sh", "-c", job.Steps[0].Run).Output()
+	if err != nil || string(out) != realGitHubProbeLogMarker+"\n" {
+		t.Fatalf("probe step prints %q (%v), want %q", out, err, realGitHubProbeLogMarker)
+	}
+
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	if probeNeedsRefresh(now.Add(-probeMaxAge), now) || !probeNeedsRefresh(now.Add(-probeMaxAge-time.Second), now) {
+		t.Fatal("probeNeedsRefresh does not refresh exactly past probeMaxAge")
+	}
+}
+
+func TestNativeGHStub(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "stub")
+	writeNativeGHStub(t, dir)
+	res := runCommand(t, t.TempDir(), []string{"PATH=" + os.Getenv("PATH")}, filepath.Join(dir, "gh"), "api", "repos/o/r", "a b")
+	if res.code != nativeGHStubExit || res.out != "" || !containsExactLine(res.err, "native gh stub: api repos/o/r a b") {
+		t.Fatalf("stub = %+v", res)
+	}
+}
+
+func TestGHOutputHelpers(t *testing.T) {
+	out := "7\tOPEN\tgw-canary issue view probe\t\t2026-12-11T00:00:00Z\n12\tCLOSED\tother\t\t2026-12-10T00:00:00Z\n"
+	if row, ok := tsvRow(out, 0, "12"); !ok || row[1] != "CLOSED" {
+		t.Fatalf("tsvRow(12) = %q, %v", row, ok)
+	}
+	if _, ok := tsvRow(out, 0, "1"); ok {
+		t.Fatal("tsvRow matched a prefix of a column")
+	}
+	if _, ok := tsvRow(out, 9, "x"); ok {
+		t.Fatal("tsvRow matched a column past the row")
+	}
+
+	for _, tc := range []struct {
+		out  string
+		want int
+	}{
+		{"https://github.com/gw-test-user/gw-canary/pull/5\n", 5},
+		{"Creating pull request for agent/canary/probe into main\n\nhttps://github.com/GW-Test-User/gw-canary/pull/17\n", 17},
+		{"https://github.com/gw-test-user/gw-canary/issues/5\n", 0},
+		{"https://github.com/gw-test-user/gw-canary-other/pull/5\n", 0},
+		{"https://github.com/gw-test-user/gw-canary/pull/\n", 0},
+		{"https://github.com/gw-test-user/gw-canary/pull/0\n", 0},
+		{"", 0},
+	} {
+		n, err := parsePRURLNumber(tc.out, defaultRealGitHubRepo)
+		if tc.want == 0 && err == nil || tc.want != 0 && (err != nil || n != tc.want) {
+			t.Fatalf("parsePRURLNumber(%q) = %d, %v; want %d", tc.out, n, err, tc.want)
+		}
+	}
+
+	items := []ghListedItem{{Number: 3, Title: "a"}, {Number: 9, Title: "b"}}
+	if it, ok := findListedItem(items, 9); !ok || it.Title != "b" {
+		t.Fatalf("findListedItem(9) = %+v, %v", it, ok)
+	}
+	if _, ok := findListedItem(items, 4); ok {
+		t.Fatal("findListedItem found a missing number")
+	}
+}
+
+func TestWaitForProbeRun(t *testing.T) {
+	const (
+		token  = "ghp_secret_unit_test_token_do_not_echo"
+		repo   = "gw-test-user/gw-canary"
+		sha    = "0123456789abcdef0123456789abcdef01234567"
+		branch = realGitHubProbeBranch
+	)
+	var (
+		mu    sync.Mutex
+		polls int
+		// runsAt returns the runs GitHub lists on the given poll.
+		runsAt func(poll int) []map[string]any
+	)
+	run := func(id int, name, status, conclusion string) map[string]any {
+		return map[string]any{"id": id, "name": name, "head_branch": branch, "head_sha": sha, "event": "push",
+			"status": status, "conclusion": conclusion, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id)}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/actions/runs" ||
+			q.Get("branch") != branch || q.Get("head_sha") != sha || q.Get("event") != "push" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		polls++
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": runsAt(polls)})
+	}))
+	defer srv.Close()
+	wait := func(maxWait time.Duration) (probeRun, error) {
+		mu.Lock()
+		polls = 0
+		mu.Unlock()
+		return waitForProbeRun(t.Context(), srv.Client(), srv.URL, token, repo, branch, sha, maxWait, time.Millisecond)
+	}
+
+	// The run appears, runs, and completes; other workflows and older
+	// attempts of the probe are ignored.
+	runsAt = func(poll int) []map[string]any {
+		switch {
+		case poll == 1:
+			return nil
+		case poll < 4:
+			return []map[string]any{run(5, "other", "completed", "failure"), run(7, realGitHubProbeWorkflowName, "in_progress", "")}
+		default:
+			return []map[string]any{run(5, "other", "completed", "failure"), run(6, realGitHubProbeWorkflowName, "completed", "failure"), run(7, realGitHubProbeWorkflowName, "completed", "success")}
+		}
+	}
+	got, err := wait(time.Minute)
+	if err != nil || got.ID != 7 || got.Conclusion != "success" || got.HTMLURL != "https://github.com/"+repo+"/actions/runs/7" {
+		t.Fatalf("waitForProbeRun = %+v, %v; want completed run 7", got, err)
+	}
+
+	runsAt = func(int) []map[string]any { return []map[string]any{run(5, "other", "completed", "success")} }
+	if _, err := wait(10 * time.Millisecond); !errors.Is(err, errProbeRunMissing) {
+		t.Fatalf("no probe run: err = %v, want errProbeRunMissing", err)
+	}
+	runsAt = func(int) []map[string]any { return []map[string]any{run(7, realGitHubProbeWorkflowName, "queued", "")} }
+	if _, err := wait(10 * time.Millisecond); !errors.Is(err, errProbeRunIncomplete) {
+		t.Fatalf("queued probe run: err = %v, want errProbeRunIncomplete", err)
 	}
 }
