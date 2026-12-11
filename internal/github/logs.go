@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -430,7 +432,18 @@ func (s *Service) ciStepLog(ctx context.Context, in CILogInput) (*api.CILogResul
 		return nil, err
 	}
 
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes)
+	// Jobs the archive has no file for are read from the job log API, as
+	// gh does, within what is left of the compressed budget.
+	compressedLeft := s.maxCompressedLogBytes - int64(len(rawZip))
+	fetchJobLog := func(jobID int64) ([]byte, error) {
+		raw, err := s.fetchLogBytes(ctx, r.auth, reauth, tool, slices.Concat(action, []string{"jobs", strconv.FormatInt(jobID, 10), "logs"}), compressedLeft)
+		if err != nil {
+			return nil, err
+		}
+		compressedLeft -= int64(len(raw))
+		return raw, nil
+	}
+	excerpt, truncated, err := extractStepLogExcerpt(rawZip, jobs, in.FailedOnly, s.maxExpandedLogBytes, s.maxStepLogExcerptBytes, fetchJobLog)
 	if err != nil {
 		return nil, err
 	}
@@ -462,13 +475,125 @@ func isFailedStepConclusion(c *string) bool {
 	}
 }
 
-func normalizeStepZipEntryPath(name string) string {
-	return strings.TrimPrefix(strings.TrimPrefix(name, "./"), "/")
+// maxAPIJobLogs is gh's limit on jobs whose logs it fetches one by one
+// because the run's log archive has no file for them (cli/cli v2.107.0
+// pkg/cmd/run/view/logs.go maxAPILogFetchers).
+const maxAPIJobLogs = 25
+
+// unknownStepName labels lines of a whole-job log, as gh does.
+const unknownStepName = "UNKNOWN STEP"
+
+// errTooManyJobLogs is gh's errTooManyAPILogFetchers: more than
+// maxAPIJobLogs jobs would need their own log download.
+var errTooManyJobLogs = errors.New("too many API requests needed to fetch logs")
+
+// jobLogFileName is the name GitHub's log archive gives a job, as gh 2.107.0
+// derives it (getJobNameForLogFilename): without "/" and ":", truncated to
+// 90 UTF-16 code units and trimmed.
+func jobLogFileName(name string) string {
+	name = strings.ReplaceAll(name, "/", "")
+	name = strings.ReplaceAll(name, ":", "")
+	return truncateAsUTF16(name, 90)
 }
 
+// truncateAsUTF16 truncates like the C# server that names the archive
+// entries: by UTF-16 code units, possibly splitting a surrogate pair.
+func truncateAsUTF16(s string, maxUnits int) string {
+	units := utf16.Encode([]rune(s))
+	if len(units) > maxUnits {
+		s = string(utf16.Decode(units[:maxUnits]))
+	}
+	return strings.TrimSpace(s)
+}
+
+// jobLogFilenameRegexp matches a whole-job log, "<ordinal>_<job>.txt", at
+// the top of the archive. Every archive has one per job; archives of runs
+// that ended more than about an hour ago have nothing else.
+func jobLogFilenameRegexp(jobName string) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`^\d+_%s\.txt$`, regexp.QuoteMeta(jobLogFileName(jobName))))
+}
+
+// legacyJobLogFilenameRegexp matches the older service's whole-job log name,
+// "-<id>_<job>.txt".
+func legacyJobLogFilenameRegexp(jobName string) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`^-\d+_%s\.txt$`, regexp.QuoteMeta(jobLogFileName(jobName))))
+}
+
+// stepLogFilenameRegexp matches one step's log, "<job>/<number>_<step>.txt".
+// GitHub keeps these only for about an hour after the run ends.
 func stepLogFilenameRegexp(jobName string, stepNumber int) *regexp.Regexp {
-	sanitized := strings.ReplaceAll(jobName, "/", "")
-	return regexp.MustCompile(fmt.Sprintf(`^%s/%d_[^/]*\.txt$`, regexp.QuoteMeta(sanitized), stepNumber))
+	return regexp.MustCompile(fmt.Sprintf(`^%s\/%d_.*\.txt$`, regexp.QuoteMeta(jobLogFileName(jobName)), stepNumber))
+}
+
+func matchZipFile(zr *zip.Reader, re *regexp.Regexp) *zip.File {
+	for _, f := range zr.File {
+		if re.MatchString(f.Name) {
+			return f
+		}
+	}
+	return nil
+}
+
+// logSegment is one piece of `gh run view --log` output: a step's log, a
+// whole job's log from the archive, or (file == nil) a whole job's log
+// downloaded on its own.
+type logSegment struct {
+	jobName, stepName string
+	jobID             int64
+	file              *zip.File
+}
+
+// planLogSegments chooses the logs to print exactly as gh 2.107.0's
+// getZipLogMap and populateLogSegments do. Skipped jobs, and with failedOnly
+// jobs that did not fail, print nothing. A job with any step log in the
+// archive prints its step logs (failed steps only with failedOnly); a job
+// without prints its whole log under the step name "UNKNOWN STEP", from the
+// archive or, when the archive has no file for it, from the job log API.
+func planLogSegments(zr *zip.Reader, jobs []api.CIJob, failedOnly bool) ([]logSegment, error) {
+	var segments []logSegment
+	apiJobs := 0
+	for _, job := range jobs {
+		if job.Conclusion != nil && *job.Conclusion == "skipped" {
+			continue
+		}
+		if failedOnly && !isFailedStepConclusion(job.Conclusion) {
+			continue
+		}
+		stepFiles := make(map[int]*zip.File)
+		for _, step := range job.Steps {
+			if f := matchZipFile(zr, stepLogFilenameRegexp(job.Name, step.Number)); f != nil {
+				stepFiles[step.Number] = f
+			}
+		}
+		if len(stepFiles) > 0 {
+			steps := slices.Clone(job.Steps)
+			slices.SortStableFunc(steps, func(a, b api.CIStep) int {
+				return cmp.Compare(a.Number, b.Number)
+			})
+			for _, step := range steps {
+				if failedOnly && !isFailedStepConclusion(step.Conclusion) {
+					continue
+				}
+				if f := stepFiles[step.Number]; f != nil {
+					segments = append(segments, logSegment{jobName: job.Name, stepName: step.Name, jobID: job.ID, file: f})
+				}
+			}
+			continue
+		}
+		segment := logSegment{jobName: job.Name, stepName: unknownStepName, jobID: job.ID}
+		segment.file = matchZipFile(zr, jobLogFilenameRegexp(job.Name))
+		if segment.file == nil {
+			segment.file = matchZipFile(zr, legacyJobLogFilenameRegexp(job.Name))
+		}
+		if segment.file == nil {
+			apiJobs++
+		}
+		segments = append(segments, segment)
+		if apiJobs > maxAPIJobLogs {
+			return nil, errTooManyJobLogs
+		}
+	}
+	return segments, nil
 }
 
 // stepLogTailBuffer retains only a bounded tail window of formatted
@@ -547,7 +672,11 @@ func (tb *stepLogTailBuffer) finish(maxExcerpt int) (string, bool) {
 	return s, false
 }
 
-func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int) (string, bool, error) {
+// extractStepLogExcerpt formats the logs gh 2.107.0 prints for `gh run view
+// --log` (or --log-failed) as "<job>\t<step>\t<line>" lines, keeping the
+// last maxExcerpt bytes. fetchJobLog downloads the log of a job the archive
+// has no file for; every log read counts against maxExpanded.
+func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, maxExpanded int64, maxExcerpt int, fetchJobLog func(jobID int64) ([]byte, error)) (string, bool, error) {
 	if err := boundedZipDirectory(rawZip); err != nil {
 		return "", false, err
 	}
@@ -555,42 +684,27 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 	if err != nil {
 		return "", false, fmt.Errorf("%w: invalid zip archive", ErrUpstream)
 	}
+	segments, err := planLogSegments(zr, jobs, failedOnly)
+	if err != nil {
+		return "", false, err
+	}
 
 	var (
 		used int64
 		tb   = newStepLogTailBuffer(maxExcerpt)
 	)
-
-	for _, job := range jobs {
-		steps := slices.Clone(job.Steps)
-		slices.SortStableFunc(steps, func(a, b api.CIStep) int {
-			return cmp.Compare(a.Number, b.Number)
-		})
-		for _, step := range steps {
-			if failedOnly && !isFailedStepConclusion(step.Conclusion) {
-				continue
-			}
-			re := stepLogFilenameRegexp(job.Name, step.Number)
-			var matched *zip.File
-			for _, f := range zr.File {
-				if !f.FileInfo().IsDir() && re.MatchString(normalizeStepZipEntryPath(f.Name)) {
-					matched = f
-					break
-				}
-			}
-			if matched == nil {
-				continue
-			}
-
-			remaining := maxExpanded - used
-			if matched.UncompressedSize64 > uint64(remaining) {
+	for _, seg := range segments {
+		remaining := maxExpanded - used
+		var b []byte
+		if seg.file != nil {
+			if seg.file.UncompressedSize64 > uint64(remaining) {
 				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 			}
-			rc, err := matched.Open()
+			rc, err := seg.file.Open()
 			if err != nil {
 				return "", false, fmt.Errorf("%w: open zip entry", ErrUpstream)
 			}
-			b, err := io.ReadAll(io.LimitReader(rc, remaining+1))
+			b, err = io.ReadAll(io.LimitReader(rc, remaining+1))
 			_ = rc.Close()
 			if int64(len(b)) > remaining {
 				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
@@ -598,18 +712,26 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			if err != nil {
 				return "", false, fmt.Errorf("%w: read zip entry", ErrUpstream)
 			}
-			used += int64(len(b))
+		} else {
+			b, err = fetchJobLog(seg.jobID)
+			if err != nil {
+				return "", false, err
+			}
+			if int64(len(b)) > remaining {
+				return "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
+			}
+		}
+		used += int64(len(b))
 
-			cleanStep := strings.ToValidUTF8(string(b), "\uFFFD")
-			prefix := []byte(strings.ToValidUTF8(job.Name, "\uFFFD") + "\t" + strings.ToValidUTF8(step.Name, "\uFFFD") + "\t")
-			scanner := bufio.NewScanner(strings.NewReader(cleanStep))
-			scanner.Buffer(make([]byte, 0, min(len(cleanStep)+1024, 64*1024)), len(cleanStep)+1024)
-			for scanner.Scan() {
-				tb.appendLine(prefix, scanner.Bytes())
-			}
-			if err := scanner.Err(); err != nil {
-				return "", false, fmt.Errorf("%w: scan zip entry", ErrUpstream)
-			}
+		clean := strings.ToValidUTF8(string(b), "\uFFFD")
+		prefix := []byte(strings.ToValidUTF8(seg.jobName, "\uFFFD") + "\t" + strings.ToValidUTF8(seg.stepName, "\uFFFD") + "\t")
+		scanner := bufio.NewScanner(strings.NewReader(clean))
+		scanner.Buffer(make([]byte, 0, min(len(clean)+1024, 64*1024)), len(clean)+1024)
+		for scanner.Scan() {
+			tb.appendLine(prefix, scanner.Bytes())
+		}
+		if err := scanner.Err(); err != nil {
+			return "", false, fmt.Errorf("%w: scan zip entry", ErrUpstream)
 		}
 	}
 

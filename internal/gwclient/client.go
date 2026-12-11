@@ -303,6 +303,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "issues_disabled", "issues are disabled for this repository", false},
 	{http.StatusConflict, "run_in_progress", "workflow run is still in progress; logs will be available when it is complete", true},
 	{http.StatusConflict, "job_in_progress", "workflow job is still in progress; logs will be available when it is complete", true},
+	{http.StatusGone, "upstream_gone", "GitHub no longer has this content, such as logs past their retention period", false},
+	{http.StatusUnprocessableEntity, "too_many_job_logs", "more than 25 jobs need their logs downloaded one by one; select one job with --job", true},
 	{http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds size limit", false},
 	{http.StatusRequestEntityTooLarge, "value_too_large", "secret exceeds 64 KiB limit", false},
 	{http.StatusTooManyRequests, "tokenize_limit", "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true},

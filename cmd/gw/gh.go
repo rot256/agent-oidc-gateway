@@ -2654,6 +2654,11 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		if err != nil {
 			var apiErr *gwclient.RemoteAPIError
 			if errors.As(err, &apiErr) {
+				if apiErr.Code == "too_many_job_logs" {
+					// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L349-L354
+					fmt.Fprintln(opts.stderr, "too many API requests needed to fetch logs; try narrowing down to a specific job with the `--job` option")
+					return exitGHError
+				}
 				if apiErr.Code == "job_in_progress" && jobID > 0 {
 					fmt.Fprintf(opts.stderr, "job %d is still in progress; logs will be available when it is complete\n", jobID)
 					return exitGHError

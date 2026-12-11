@@ -195,6 +195,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadRequest, errcode.InvalidInput, invalid)
 	case errors.As(err, &inProg):
 		return problem(http.StatusConflict, inProg.code, inProg.Error())
+	case errors.Is(err, errTooManyJobLogs):
+		return problem(http.StatusUnprocessableEntity, errcode.TooManyJobLogs, "More than 25 jobs need their logs downloaded one by one. Select one job with --job.")
 	case errors.Is(err, errPRClosed):
 		return problem(http.StatusConflict, errcode.PRClosed, "The pull request is closed.")
 	case errors.Is(err, errPRRevision):
@@ -242,6 +244,9 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 			return problem(upstream.StatusCode, errcode.UpstreamRejected, "GitHub rejected the request. Check the target and supplied fields.")
 		case http.StatusTooManyRequests:
 			return problem(http.StatusTooManyRequests, errcode.RateLimited, "GitHub is rate limiting requests. Try again later.")
+		case http.StatusGone:
+			// GitHub answers 410 for logs past their retention period.
+			return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has this content, such as logs past their retention period.")
 		}
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.Is(err, ErrUpstream), errors.Is(err, ErrRedirectBlocked):

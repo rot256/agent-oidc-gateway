@@ -347,11 +347,11 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 		},
 		{
 			{name: "build/1_Compile.txt", content: "from build\n"},
-			{name: "./pre-build/1_Generate.txt", content: "from pre-build\n"},
+			{name: "pre-build/1_Generate.txt", content: "from pre-build\n"},
 		},
 	} {
 		rawZip := buildOrderedStepZip(t, order)
-		got, truncated, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes)
+		got, truncated, err := extractStepLogExcerpt(rawZip, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, noJobLogFetch(t))
 		if err != nil || truncated {
 			t.Fatalf("anchored match err=%v truncated=%v", err, truncated)
 		}
@@ -377,7 +377,8 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	rawContent := rawBuf.String()
 
 	rawZip := buildOrderedStepZip(t, []zipEntrySpec{
-		{name: longJob + "/1_" + longStep + ".txt", content: rawContent},
+		// GitHub truncates the job name in entry names to 90 characters.
+		{name: longJob[:90] + "/1_" + longStep + ".txt", content: rawContent},
 	})
 	memJobs := []api.CIJob{{
 		ID: 10, Name: longJob, Status: "completed", Conclusion: &fail,
@@ -388,7 +389,7 @@ func TestStepLogFilenameAnchoringAndBoundedMemory(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	excerpt, truncated, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes)
+	excerpt, truncated, err := extractStepLogExcerpt(rawZip, memJobs, false, DefaultMaxExpandedLogBytes, capBytes, noJobLogFetch(t))
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("bounded memory extract: %v", err)

@@ -357,6 +357,14 @@ type ghFixtureState struct {
 	smallLog   string
 	zipBytes   []byte
 	stepLogZip []byte
+	runLogZips map[string][]byte // by logArchive mode other than "" and "expired"
+
+	// logArchive is the age of run 100's log archive: "" (fresh: whole-job
+	// and per-step files), "aged" (whole-job files only, as GitHub serves
+	// about an hour after the run ends), "mixed" (no step files for e2e),
+	// "missing_job" (no file at all for e2e) or "expired" (410 Gone, as
+	// GitHub answers once the logs are past retention).
+	logArchive string
 }
 
 // fixtureJobLog is one job of a fixture run and the logs of its steps.
@@ -376,8 +384,10 @@ const githubLogBOM = "\uFEFF"
 
 // buildRunLogArchive builds a run log archive laid out as GitHub's: for the
 // job at index i a whole-job log "<i>_<job>.txt" (its steps' logs in order)
-// and "<job>/system.txt", and one "<job>/<n>_<step>.txt" per step.
-func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog) []byte {
+// and "<job>/system.txt", and, for jobs withSteps reports, one
+// "<job>/<n>_<step>.txt" per step. GitHub drops the per-step files about an
+// hour after the run ends; jobs listed in omit have no file at all.
+func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog, withSteps func(job string) bool, omit ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -391,6 +401,9 @@ func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog) []byte {
 		}
 	}
 	for i, job := range jobs {
+		if slices.Contains(omit, job.name) {
+			continue
+		}
 		var whole strings.Builder
 		whole.WriteString(githubLogBOM)
 		for _, step := range job.steps {
@@ -398,8 +411,10 @@ func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog) []byte {
 		}
 		add(fmt.Sprintf("%d_%s.txt", i, job.name), whole.String())
 		add(job.name+"/system.txt", githubLogBOM+"2024-02-01T00:00:59.0000000Z Requested labels: ubuntu-latest\n")
-		for _, step := range job.steps {
-			add(fmt.Sprintf("%s/%d_%s.txt", job.name, step.number, step.name), githubLogBOM+step.log)
+		if withSteps(job.name) {
+			for _, step := range job.steps {
+				add(fmt.Sprintf("%s/%d_%s.txt", job.name, step.number, step.name), githubLogBOM+step.log)
+			}
 		}
 	}
 	if err := zw.Close(); err != nil {
@@ -452,7 +467,14 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 			{1, "Run e2e", "2024-02-01T00:01:20.0000000Z Starting e2e suite\n2024-02-01T00:03:20.0000000Z Error: timed out waiting for server\n"},
 		}},
 	}
-	stepZip := buildRunLogArchive(t, run100Logs)
+	all := func(string) bool { return true }
+	none := func(string) bool { return false }
+	stepZip := buildRunLogArchive(t, run100Logs, all)
+	runLogZips := map[string][]byte{
+		"aged":        buildRunLogArchive(t, run100Logs, none),
+		"mixed":       buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
+		"missing_job": buildRunLogArchive(t, run100Logs, none, "e2e"),
+	}
 
 	return &ghFixtureState{
 		prMode:     "populated",
@@ -464,6 +486,7 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		smallLog:   "--- FAIL: TestUnit (0.02s)\n    widget_test.go:19: unexpected nil\n",
 		zipBytes:   bigZip,
 		stepLogZip: stepZip,
+		runLogZips: runLogZips,
 	}
 }
 
@@ -653,6 +676,9 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	if r.URL.Path == "/step-archive.zip" {
 		st.mu.Lock()
 		zb := st.stepLogZip
+		if st.logArchive != "" {
+			zb = st.runLogZips[st.logArchive]
+		}
 		st.mu.Unlock()
 		w.Header().Set("Content-Type", "application/zip")
 		_, _ = w.Write(zb)
@@ -1240,6 +1266,15 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/runs/100/logs") ||
 		strings.EqualFold(subPath, "/actions/runs/100/attempts/1/logs") ||
 		strings.EqualFold(subPath, "/actions/runs/100/attempts/2/logs")):
+		st.mu.Lock()
+		expired := st.logArchive == "expired"
+		st.mu.Unlock()
+		if expired {
+			// GitHub's answer for a run whose logs are past retention.
+			write(http.StatusGone, map[string]any{"message": "Server Error",
+				"documentation_url": "https://docs.github.com/rest/actions/workflow-runs#download-workflow-run-logs", "status": "410"})
+			return
+		}
 		http.Redirect(w, r, "/step-archive.zip", http.StatusFound)
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/runs/102") ||
@@ -3906,6 +3941,18 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 
 	h.upstream.state.mu.Lock()
 	h.upstream.state.runsMode = "populated"
+	h.upstream.state.logArchive = "expired"
+	h.upstream.state.mu.Unlock()
+
+	// GitHub answers 410 Gone for logs past their retention period;
+	// retrying cannot help, so gw does not say to retry.
+	code, out, errOut = runLog("100", "--log", "-R", "Acme/widgets")
+	if code != 1 || out != "" || !strings.Contains(errOut, "(410 upstream_gone)") || strings.Contains(errOut, "retry") {
+		t.Fatalf("expired run log: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	h.upstream.state.mu.Lock()
+	h.upstream.state.logArchive = ""
 	h.upstream.state.mu.Unlock()
 
 	// Truncated run log (run 102 -> archive exceeds 256 KiB excerpt cap) -> exit 0 + one-line stderr notice!
@@ -4119,6 +4166,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		runsMode        string
 		checksMode      string
 		repoMode        string
+		logArchive      string
 		multiPage       bool
 		cleanTree       bool
 		remoteName      string
@@ -4349,6 +4397,20 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_log_single_job", runsMode: "populated", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_attempt_2", runsMode: "populated", args: []string{"run", "view", "100", "--attempt", "2", "--log-failed"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_in_progress_run_err", runsMode: "in_progress", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		// GitHub drops per-step log files about an hour after a run ends;
+		// gh then prints each job's whole log under UNKNOWN STEP.
+		{name: "run_view_log_aged_archive", runsMode: "populated", logArchive: "aged", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_failed_aged_archive", runsMode: "populated", logArchive: "aged", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_job_aged_archive", runsMode: "populated", logArchive: "aged", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_failed_job_aged_archive", runsMode: "populated", logArchive: "aged", args: []string{"run", "view", "--job", "202", "--log-failed"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_success_aged_archive", runsMode: "success", logArchive: "aged", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_failed_success_aged_archive", runsMode: "success", logArchive: "aged", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_mixed_archive", runsMode: "populated", logArchive: "mixed", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_failed_mixed_archive", runsMode: "populated", logArchive: "mixed", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_missing_job_archive", runsMode: "populated", logArchive: "missing_job", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_failed_missing_job_archive", runsMode: "populated", logArchive: "missing_job", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 0, compareErrs: true},
+		{name: "run_view_log_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
+		{name: "run_view_log_job_expired_err", runsMode: "populated", logArchive: "expired", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1},
 		{name: "run_view_log_in_progress_job_err", runsMode: "job_in_progress", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_json_all_16", runsMode: "populated", args: []string{"run", "view", "100", "--json", allRunViewJSON}, wantCode: 0, compareErrs: true},
 		{name: "run_view_json_metadata_only", runsMode: "populated", args: []string{"run", "view", "100", "--json", "databaseId,status,conclusion,url"}, wantCode: 0, compareErrs: true},
@@ -4464,6 +4526,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				}
 				st.checksMode = tc.checksMode
 				st.repoMode = tc.repoMode
+				st.logArchive = tc.logArchive
+				// gh caches a run's log archive in ~/.cache/gh by run ID and
+				// start time; gw keeps no cache, so every case starts cold.
+				if err := os.RemoveAll(filepath.Join(homeOracle, ".cache", "gh")); err != nil {
+					t.Fatal(err)
+				}
 				st.multiPage = tc.multiPage
 				st.watchStart = time.Now()
 				st.mu.Unlock()
