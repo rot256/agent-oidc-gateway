@@ -363,7 +363,10 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	// cannot tell one sent to its pid from one sent to its group, which
 	// aws gets from the kernel, and the AWS CLI catches it.)
 	for _, supervised := range []bool{false, true} {
-		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP} {
+		for _, sig := range []syscall.Signal{
+			syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGABRT,
+			syscall.SIGALRM, syscall.SIGXCPU, syscall.SIGXFSZ,
+		} {
 			pidFile := filepath.Join(root, fmt.Sprintf("pid-%s-%d", mode(supervised), sig))
 			var stderr bytes.Buffer
 			cmd := s.command(supervised, short, "aws", "wait", pidFile)
@@ -397,6 +400,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	}{
 		{"tree", syscall.SIGTERM},
 		{"tree", syscall.SIGKILL},
+		{"tree", syscall.SIGABRT},
 		// aws ignores SIGINT while a session plugin it started takes it.
 		{"ssm", syscall.SIGINT},
 	} {
