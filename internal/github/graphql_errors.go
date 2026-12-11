@@ -8,11 +8,12 @@ import (
 	"strings"
 )
 
-// GraphQLError is a GraphQL response from GitHub that carried errors. It
-// records only values that are safe to log by construction: GitHub's error
-// type enum (or "other") and the path elements of the gateway's own fixed
-// query. A path element that is not a name the query itself contains, nor
-// a list index, is recorded as "other". GitHub's messages are never kept.
+// GraphQLError is a GraphQL response from GitHub that carried errors. Its
+// values are upstream values bounded in shape, which the audit log records
+// as given under rule 46: an error type that has the shape of GitHub's
+// enum (else "other"), and path elements that are list indices or names
+// the gateway's own fixed query contains (else "other"). GitHub's messages
+// are never kept.
 // It matches ErrUpstream with errors.Is, and errChecksForbidden when GitHub
 // refused only the check results the query selected.
 type GraphQLError struct {
