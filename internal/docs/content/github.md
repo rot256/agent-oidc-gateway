@@ -105,7 +105,7 @@ removed.
 - `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>` (`github:issues:write`)
 - `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1–100), `--status`, `--user`, `--workflow`, `--json` (`github:actions:read`)
 - `gw gh run view [<run_id>]`: optional `--job <job_id>`, `--attempt`, `--verbose`, `--exit-status`, `--log` or `--log-failed`, `--json` (`github:actions:read`)
-- `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`)
+- `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`); GitHub refuses re-runs of a run created more than 30 days ago or re-run 50 times, and gw reports that refusal as `403 upstream_forbidden`
 - `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
 - `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
 

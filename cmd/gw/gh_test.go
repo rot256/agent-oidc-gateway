@@ -49,6 +49,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -357,6 +358,9 @@ const (
 		"+const CSI = \"\u009b32m\"\n"
 )
 
+// ghRun100CreatedAt is when the fixture's workflow run 100 was created.
+var ghRun100CreatedAt = time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+
 type ghFixtureState struct {
 	mu sync.Mutex
 
@@ -384,6 +388,12 @@ type ghFixtureState struct {
 	lastRunsQuery    string
 	lastRunsStatus   string
 	lastHost         string
+
+	// rerunMode places run 100 where GitHub refuses a re-run: "expired"
+	// (created more than 30 days before the re-run) or "attempt_limit"
+	// (re-run the maximum number of times). "" re-runs it an hour after
+	// it was created, which GitHub accepts.
+	rerunMode string
 
 	calls  atomic.Int64
 	writes atomic.Int64
@@ -743,6 +753,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	prMode := st.prMode
 	issMode := st.issueMode
 	runsMode := st.runsMode
+	rerunMode := st.rerunMode
 	checksForbidden := st.checksMode == "forbidden"
 	repoMode := st.repoMode
 	headRef := st.prHeadRef
@@ -1164,6 +1175,9 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		strings.EqualFold(subPath, "/actions/runs/100/attempts/2")):
 		attemptNum := 1
 		jobsURL := fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/100/jobs", testGHRepo)
+		if rerunMode == "attempt_limit" && strings.EqualFold(subPath, "/actions/runs/100") {
+			attemptNum = githubactions.MaxReruns + 1
+		}
 		if strings.HasSuffix(subPath, "/attempts/2") {
 			attemptNum = 2
 			jobsURL = fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/100/attempts/2/jobs", testGHRepo)
@@ -1187,7 +1201,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			"html_url":         "https://github.com/Acme/widgets/actions/runs/100",
 			"jobs_url":         jobsURL,
 			"artifacts_url":    fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/100/artifacts", testGHRepo),
-			"created_at":       "2024-02-01T00:00:00Z",
+			"created_at":       ghRun100CreatedAt.Format(time.RFC3339),
 			"run_started_at":   "2024-02-01T00:01:00Z",
 			"updated_at":       "2024-02-01T00:03:35Z",
 			"repository":       baseRepo, "head_repository": baseRepo,
@@ -1196,6 +1210,23 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 
 	case r.Method == http.MethodPost && (strings.EqualFold(subPath, "/actions/runs/100/rerun") ||
 		strings.EqualFold(subPath, "/actions/runs/100/rerun-failed-jobs")):
+		// GitHub's re-run rules, keyed on run 100's created_at,
+		// run_attempt and status as GET /actions/runs/100 reports them.
+		run := githubactions.Run{CreatedAt: ghRun100CreatedAt, Attempt: 1, Status: "completed"}
+		now := ghRun100CreatedAt.Add(time.Hour)
+		switch rerunMode {
+		case "expired":
+			now = ghRun100CreatedAt.Add(githubactions.RerunWindow + time.Hour)
+		case "attempt_limit":
+			run.Attempt = githubactions.MaxReruns + 1
+		}
+		if runsMode == "in_progress" {
+			run.Status = "in_progress"
+		}
+		if status, body, refused := githubactions.RerunRefusal(run, now); refused {
+			write(status, body)
+			return
+		}
 		st.writes.Add(1)
 		write(http.StatusCreated, map[string]any{})
 
@@ -4300,6 +4331,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		prMode          string
 		issueMode       string
 		runsMode        string
+		rerunMode       string
 		checksMode      string
 		repoMode        string
 		logArchive      string
@@ -4496,6 +4528,13 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_list_json_empty", runsMode: "empty", args: []string{"run", "list", "--json", allRunJSON}, wantCode: 0, compareErrs: true},
 		{name: "run_rerun", runsMode: "populated", args: []string{"run", "rerun", "100"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "run_rerun_failed", runsMode: "populated", args: []string{"run", "rerun", "100", "--failed"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		// GitHub refuses (403) re-runs of a run created more than 30 days
+		// ago, of a run re-run the maximum number of times, and of a run
+		// still in progress; gh and gw both fail with exit 1.
+		{name: "run_rerun_expired", runsMode: "populated", rerunMode: "expired", args: []string{"run", "rerun", "100"}, wantCode: 1},
+		{name: "run_rerun_failed_expired", runsMode: "populated", rerunMode: "expired", args: []string{"run", "rerun", "100", "--failed"}, wantCode: 1},
+		{name: "run_rerun_attempt_limit", runsMode: "populated", rerunMode: "attempt_limit", args: []string{"run", "rerun", "100"}, wantCode: 1},
+		{name: "run_rerun_in_progress", runsMode: "in_progress", args: []string{"run", "rerun", "100"}, wantCode: 1},
 
 		// New coverage commands: pr list, pr checks, pr diff, pr ready, issue list, run view (incl. --log*), run watch, repo view.
 		{name: "pr_list_open_pipe", prMode: "populated", args: []string{"pr", "list"}, wantCode: 0, compareErrs: true},
@@ -4693,6 +4732,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.runsMode = tc.runsMode
 				}
 				st.checksMode = tc.checksMode
+				st.rerunMode = tc.rerunMode
 				st.repoMode = tc.repoMode
 				st.logArchive = tc.logArchive
 				// gh caches a run's log archive in ~/.cache/gh by run ID and

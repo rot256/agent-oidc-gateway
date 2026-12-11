@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
 )
 
 const (
@@ -51,6 +52,9 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
+	// rerunExpired re-runs run 100 more than 30 days after it was
+	// created, which GitHub refuses (see githubactions.RerunRefusal).
+	rerunExpired atomic.Bool
 	archive      []byte
 }
 
@@ -315,6 +319,21 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		}
 	case "POST " + githubIDPath + "/actions/runs/100/rerun", "POST " + githubIDPath + "/actions/runs/100/rerun-failed-jobs":
+		// Run 100 as GET /actions/runs/100 reports it.
+		created, err := time.Parse(time.RFC3339, githubDate)
+		if err != nil {
+			gh.t.Errorf("fixture date: %v", err)
+		}
+		now := created.Add(time.Hour)
+		if gh.rerunExpired.Load() {
+			now = created.Add(githubactions.RerunWindow + time.Hour)
+		}
+		if status, body, refused := githubactions.RerunRefusal(githubactions.Run{CreatedAt: created, Attempt: 2, Status: "completed"}, now); refused {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(body)
+			return
+		}
 		gh.writes.Add(1)
 		if strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs") {
 			gh.failedReruns.Add(1)

@@ -174,6 +174,15 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		mustGH(t, "issue", "close", "7", "-R", githubRepo, "--reason", "not planned")
 		mustGH(t, "issue", "reopen", "7", "-R", githubRepo)
 		mustGH(t, "run", "rerun", "100", "-R", githubRepo)
+		// GitHub refuses re-running a run created more than 30 days ago
+		// (403): gw reports the typed refusal, not a retryable error.
+		gh.rerunExpired.Store(true)
+		refusedFrom := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "run", "rerun", "100", "-R", githubRepo); res.code != 1 || res.out != "" ||
+			!strings.Contains(res.err, "(403 upstream_forbidden)") || strings.Contains(res.err, "; retry\n") || gh.writes.Load() != refusedFrom {
+			t.Fatalf("rerun of an expired run: %+v, want exit 1 and 403 upstream_forbidden without a write", res)
+		}
+		gh.rerunExpired.Store(false)
 		if gh.writes.Load() == before {
 			t.Fatal("gw gh writes reached no GitHub mutation")
 		}
