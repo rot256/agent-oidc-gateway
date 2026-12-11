@@ -311,7 +311,7 @@ func buildCombinedCABundle(t *testing.T, dir string, extraCAPEM []byte) string {
 // startRealGitHubGateway launches the gateway without raw log-file export on
 // failure (never honoring E2E_LOG_DIR) so secret-bearing runs never write
 // gateway logs to disk.
-func startRealGitHubGateway(t *testing.T, binPath, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
+func startRealGitHubGateway(t *testing.T, binPath string, f lifecycle, combinedCAFile, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
 		"-config", cfgPath,
@@ -320,7 +320,8 @@ func startRealGitHubGateway(t *testing.T, binPath, combinedCAFile, cfgPath strin
 		"-age-key-file", ageKeyFile,
 	}
 	logs := &syncBuffer{}
-	cmd := exec.Command(binPath, args...)
+	fdArgs, files := f.listeners.inherit(t)
+	cmd := exec.Command(binPath, append(fdArgs, args...)...)
 	cmd.Env = append(os.Environ(),
 		"SSL_CERT_FILE="+combinedCAFile,
 		"GORACE=halt_on_error=1 exitcode=66",
@@ -328,9 +329,14 @@ func startRealGitHubGateway(t *testing.T, binPath, combinedCAFile, cfgPath strin
 		"SOPS_AGE_KEY_FILE=",
 		"E2E_LOG_DIR=",
 	)
+	cmd.ExtraFiles = files
 	cmd.Stdout = logs
 	cmd.Stderr = logs
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	for _, file := range files {
+		_ = file.Close()
+	}
+	if err != nil {
 		t.Fatalf("step setup: start gateway: %v", err)
 	}
 	done := make(chan error, 1)
@@ -974,7 +980,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	f := newLifecycle(t, pki)
 	issuer := integrationIssuer(t, pki)
 
-	sshPort := reserveTCPPort(t)
+	sshPort := f.sshPort(t)
 	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	gwHost := makeSSHKeyPair(t)
 	gwCA := makeSSHKeyPair(t)
@@ -1016,9 +1022,9 @@ func TestRealGitHubE2E(t *testing.T) {
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
 
-	proc := startRealGitHubGateway(t, gatewayBin, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
+	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
 	f.wait(t)
-	waitForTCPAddr(t, sshAddr)
+	waitForSSHListener(t, sshAddr)
 
 	// Gateway has decrypted its config into memory; remove decryption material
 	// and encrypted config from disk immediately so failure paths retain nothing.

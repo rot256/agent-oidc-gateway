@@ -488,7 +488,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	enrolled.WritePrivateFile(t, path, cipher)
 	var ui *http.Client
 	start := func() *gatewayProc {
-		p := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "")
+		p := startGatewayProcess(t, bin, f, path, []string{testSymRecipient}, "")
 		f.wait(t)
 		ui = unlockGatewayUI(t, f, lifecyclePassphrase)
 		return p

@@ -47,7 +47,7 @@ func TestE2EAgentNames(t *testing.T) {
 
 	startProc := func() *gatewayProc {
 		t.Helper()
-		proc := startGatewayProcess(t, bin, pki, cfgPath, []string{recipient}, keyPath)
+		proc := startGatewayProcess(t, bin, f, cfgPath, []string{recipient}, keyPath)
 		f.wait(t)
 		return proc
 	}

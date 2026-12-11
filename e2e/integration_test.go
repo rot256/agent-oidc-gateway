@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -46,15 +47,28 @@ type lifecycle struct {
 	pki                   *e2ePKI
 	uiOrigin, agentOrigin string
 	stsOrigin             string
+	listeners             *gatewayListeners
 }
 
 func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
 	t.Helper()
+	l := &gatewayListeners{status: holdTCPListener(t), agent: holdTCPListener(t)}
 	return lifecycle{
 		pki:         pki,
-		uiOrigin:    fmt.Sprintf("https://localhost:%d", reserveTCPPort(t)),
-		agentOrigin: fmt.Sprintf("https://127.0.0.1:%d", reserveTCPPort(t)),
+		uiOrigin:    fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
+		agentOrigin: "https://" + l.agent.Addr().String(),
+		listeners:   l,
 	}
+}
+
+// sshPort holds a listener for the gateway's ssh.addr (127.0.0.1) and
+// returns its port; gateways started for f inherit it.
+func (f lifecycle) sshPort(t *testing.T) int {
+	t.Helper()
+	if f.listeners.ssh == nil {
+		f.listeners.ssh = holdTCPListener(t)
+	}
+	return f.listeners.ssh.Addr().(*net.TCPAddr).Port
 }
 
 func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {
@@ -253,7 +267,7 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 	write(plain(ca, token, ""))
-	proc := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "")
+	proc := startGatewayProcess(t, bin, f, path, []string{symRecipient}, "")
 	f.wait(t)
 	bootstrap := f.agent(t, nil)
 	check := enrollproto.CheckRequest{Origin: f.agentOrigin}
@@ -433,7 +447,7 @@ func TestIntegration(t *testing.T) {
 	}
 	proc.stop()
 	verifyNamespaceRecovery(t, bin, ca.NameStateDir)
-	restarted := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "")
+	restarted := startGatewayProcess(t, bin, f, path, []string{symRecipient}, "")
 	defer restarted.stop()
 	f.wait(t)
 	ui = pki.httpClient(t, "localhost")
@@ -454,6 +468,9 @@ func TestIntegration(t *testing.T) {
 	})
 	t.Run("SSH git sign and box", func(t *testing.T) {
 		runIntegrationSSHGitSignBox(t, bin, pki, issuer)
+	})
+	t.Run("gateway ports held before start", func(t *testing.T) {
+		runIntegrationGatewayPortsHeld(t, bin, pki, issuer)
 	})
 }
 

@@ -47,7 +47,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "gateway.yaml")
 		enrolled.WritePrivateFile(t, path, encryptSOPSConfig(t, []byte(plain), []string{testSymRecipient}, map[string]string{testSymRecipient: lifecyclePassphrase}))
-		proc := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "")
+		proc := startGatewayProcess(t, bin, f, path, []string{testSymRecipient}, "")
 		f.wait(t)
 		bootstrap := f.agent(t, nil)
 		check := enrollproto.CheckRequest{Origin: f.agentOrigin}
@@ -88,7 +88,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		path := filepath.Join(dir, "gateway.yaml")
 		recipient := identity.Recipient().String()
 		enrolled.WritePrivateFile(t, path, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-		startGatewayProcess(t, bin, pki, path, []string{recipient}, keyPath)
+		startGatewayProcess(t, bin, f, path, []string{recipient}, keyPath)
 
 		f.wait(t)
 		ctx, cancel := newHeadlessBrowser(t, pki)

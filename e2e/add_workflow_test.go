@@ -54,7 +54,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	}
 	cfgPath := filepath.Join(root, "gateway.yaml")
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
-	startGatewayProcess(t, gatewayBin, pki, cfgPath, []string{recipient}, keyPath)
+	startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
 
 	ui := pki.httpClient(t, "localhost")

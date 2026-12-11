@@ -136,18 +136,31 @@ func runGatewaySSHExec(addr string, hostPub ssh.PublicKey, cred *agentSSHCred, u
 	return outBuf.String(), errBuf.String(), err
 }
 
-func waitForTCPAddr(t *testing.T, addr string) {
+// waitForSSHListener waits until an SSH server sends its version banner on
+// addr. A TCP connect alone is not enough: the test holds the listening socket
+// the gateway inherits, so connects succeed before the gateway serves.
+func waitForSSHListener(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
+		if sshBannerReady(addr) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("TCP listener %s did not become ready in time", addr)
+	t.Fatalf("SSH listener %s did not become ready in time", addr)
+}
+
+func sshBannerReady(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	banner := make([]byte, len("SSH-"))
+	_, err = io.ReadFull(c, banner)
+	return err == nil && string(banner) == "SSH-"
 }
 
 type fakeBoxServer struct {
@@ -337,7 +350,7 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 	)
 
 	f := newLifecycle(t, pki)
-	sshPort := reserveTCPPort(t)
+	sshPort := f.sshPort(t)
 	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 
 	gwHost := makeSSHKeyPair(t)
@@ -445,13 +458,13 @@ clients:
 			"-allowed-key-types", "age",
 			"-allowed-recipients", testSymRecipient,
 		}
-		return runGatewayProcess(t, bin, pki, args, strings.ReplaceAll(t.Name(), "/", "_")+"_"+logSuffix)
+		return runGatewayProcess(t, bin, f, args, strings.ReplaceAll(t.Name(), "/", "_")+"_"+logSuffix)
 	}
 
 	proc1 := startProc("run1")
 	f.wait(t)
 	ui1 := unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForTCPAddr(t, sshAddr)
+	waitForSSHListener(t, sshAddr)
 
 	bootstrap := f.agent(t, nil)
 	issued, cert := f.enroll(t, bootstrap, token)
@@ -675,7 +688,7 @@ clients:
 	defer proc2.stop()
 	f.wait(t)
 	ui1 = unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForTCPAddr(t, sshAddr)
+	waitForSSHListener(t, sshAddr)
 
 	// Old SSH cert2 from before restart must be refused at handshake.
 	for _, user := range []string{"git", "sign", "box+" + boxAccount} {
@@ -737,7 +750,7 @@ func TestIntegrationGWGitLazySigning(t *testing.T) {
 	gwCA := makeSSHKeyPair(t)
 	signKey := makeSSHKeyPair(t)
 
-	sshPort := reserveTCPPort(t)
+	sshPort := f.sshPort(t)
 	sshAddr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 	token := enrolled.Token
 	ghToken := "ghp_e2e_lazy_sign_fixture"
@@ -809,7 +822,7 @@ clients:
 	secrets := []string{token, lifecyclePassphrase, ghToken, gwHost.privPEM, gwCA.privPEM, signKey.privPEM}
 	startProc := func(suffix string) *gatewayProc {
 		t.Helper()
-		return runGatewayProcess(t, gatewayBin, pki, []string{
+		return runGatewayProcess(t, gatewayBin, f, []string{
 			"-config", cfgPath,
 			"-allowed-key-types", "age",
 			"-allowed-recipients", testSymRecipient,
@@ -870,7 +883,7 @@ clients:
 	proc1 := startProc("run1")
 	f.wait(t)
 	unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForTCPAddr(t, sshAddr)
+	waitForSSHListener(t, sshAddr)
 
 	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+token), gwBin, "init", "--name", "lazy")
 	if initRes.code != 0 {
@@ -953,7 +966,7 @@ clients:
 	// 4. Unlock gateway, request sign:commit, and verify signing respects config
 	//    and never injects user.name/user.email.
 	ui := unlockGatewayUI(t, f, lifecyclePassphrase)
-	waitForTCPAddr(t, sshAddr)
+	waitForSSHListener(t, sshAddr)
 
 	// An operator approves the grant: sign:commit is not standing access here.
 	reqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:commit")

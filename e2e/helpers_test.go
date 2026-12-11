@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -229,15 +230,51 @@ func TestTLSProxyPreservesForwardedOrigin(t *testing.T) {
 	}
 }
 
-func reserveTCPPort(t *testing.T) int {
+// gatewayListeners are TCP sockets the test binds once and holds for its whole
+// lifetime. Every gateway process the test starts inherits them (-listen-fd,
+// -status-page-fd, -ssh-fd) instead of binding the configured addresses
+// itself, so no other process can take a port between the test choosing it
+// and the gateway serving on it, including across gateway restarts.
+type gatewayListeners struct {
+	status, agent, ssh *net.TCPListener
+}
+
+func holdTCPListener(t *testing.T) *net.TCPListener {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// inherit returns the gateway flags and the files to pass as cmd.ExtraFiles
+// (descriptor 3 onwards). The caller closes the files once the process started.
+func (l *gatewayListeners) inherit(t *testing.T) ([]string, []*os.File) {
+	t.Helper()
+	if l == nil {
+		return nil, nil
+	}
+	var (
+		args  []string
+		files []*os.File
+	)
+	for _, h := range []struct {
+		flag string
+		ln   *net.TCPListener
+	}{{"-status-page-fd", l.status}, {"-listen-fd", l.agent}, {"-ssh-fd", l.ssh}} {
+		if h.ln == nil {
+			continue
+		}
+		f, err := h.ln.File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, h.flag, strconv.Itoa(3+len(files)))
+		files = append(files, f)
+	}
+	return args, files
 }
 
 func buildGatewayBinary(t *testing.T, buildFlags ...string) string {
@@ -373,7 +410,7 @@ type gatewayProc struct {
 	stop   func()
 }
 
-func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
+func startGatewayProcess(t *testing.T, binPath string, f lifecycle, cfgPath string, allowedRecips []string, ageKeyFile string) *gatewayProc {
 	t.Helper()
 	args := []string{
 		"-config", cfgPath,
@@ -383,17 +420,23 @@ func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath stri
 	if ageKeyFile != "" {
 		args = append(args, "-age-key-file", ageKeyFile)
 	}
-	return runGatewayProcess(t, binPath, pki, args, strings.ReplaceAll(t.Name(), "/", "_"))
+	return runGatewayProcess(t, binPath, f, args, strings.ReplaceAll(t.Name(), "/", "_"))
 }
 
-func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args []string, logName string) *gatewayProc {
+func runGatewayProcess(t *testing.T, binPath string, f lifecycle, args []string, logName string) *gatewayProc {
 	t.Helper()
 	logs := &syncBuffer{}
-	cmd := exec.Command(binPath, args...)
-	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+pki.caFile, "GORACE=halt_on_error=1 exitcode=66", "SOPS_AGE_KEY=", "SOPS_AGE_KEY_FILE=")
+	fdArgs, files := f.listeners.inherit(t)
+	cmd := exec.Command(binPath, append(fdArgs, args...)...)
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+f.pki.caFile, "GORACE=halt_on_error=1 exitcode=66", "SOPS_AGE_KEY=", "SOPS_AGE_KEY_FILE=")
+	cmd.ExtraFiles = files
 	cmd.Stdout = logs
 	cmd.Stderr = logs
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	for _, file := range files {
+		_ = file.Close()
+	}
+	if err != nil {
 		t.Fatalf("start gateway: %v", err)
 	}
 	done := make(chan error, 1)
