@@ -408,8 +408,9 @@ type ghFixtureState struct {
 	// about an hour after the run ends), "mixed" (no step files for e2e),
 	// "missing_job" (no file at all for e2e) or "expired" (410 Gone, as
 	// GitHub answers once the logs are past retention). The other modes
-	// serve logs gh cannot print in full: "unit_log_404" and
-	// "unit_log_500" (no file for unit, whose job log download fails),
+	// serve logs gh cannot print in full: "unit_log_404", "unit_log_500"
+	// and "unit_log_storage_404" (no file for unit, whose job log download
+	// fails at the API or, after the redirect, at the log storage),
 	// "invalid_utf8" and "invalid_utf8_long" (a step log with an invalid
 	// UTF-8 byte, followed by less or more than gh's 4096-byte transform
 	// buffer), "invalid_utf8_4095", "invalid_utf8_4096" and
@@ -565,17 +566,18 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 	controlNames[1].name = ghFixtureControlUnitName
 	controlNames[2].name = ghFixtureControlE2EName
 	runLogZips := map[string][]byte{
-		"aged":              buildRunLogArchive(t, run100Logs, none),
-		"mixed":             buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
-		"missing_job":       buildRunLogArchive(t, run100Logs, none, "e2e"),
-		"unit_log_404":      buildRunLogArchive(t, run100Logs, none, "unit"),
-		"unit_log_500":      buildRunLogArchive(t, run100Logs, none, "unit"),
-		"invalid_utf8":      buildRunLogArchive(t, withUnitLog(invalidUTF8+"2024-02-01T00:01:12.0000000Z after\n"), all),
-		"invalid_utf8_long": buildRunLogArchive(t, withUnitLog(invalidUTF8+strings.Repeat("2024-02-01T00:01:12.0000000Z after\n", 200)), all),
-		"invalid_utf8_4095": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4095)), all),
-		"invalid_utf8_4096": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4096)), all),
-		"invalid_utf8_4097": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4097)), all),
-		"control_names":     buildRunLogArchive(t, controlNames, all),
+		"aged":                 buildRunLogArchive(t, run100Logs, none),
+		"mixed":                buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
+		"missing_job":          buildRunLogArchive(t, run100Logs, none, "e2e"),
+		"unit_log_404":         buildRunLogArchive(t, run100Logs, none, "unit"),
+		"unit_log_500":         buildRunLogArchive(t, run100Logs, none, "unit"),
+		"unit_log_storage_404": buildRunLogArchive(t, run100Logs, none, "unit"),
+		"invalid_utf8":         buildRunLogArchive(t, withUnitLog(invalidUTF8+"2024-02-01T00:01:12.0000000Z after\n"), all),
+		"invalid_utf8_long":    buildRunLogArchive(t, withUnitLog(invalidUTF8+strings.Repeat("2024-02-01T00:01:12.0000000Z after\n", 200)), all),
+		"invalid_utf8_4095":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4095)), all),
+		"invalid_utf8_4096":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4096)), all),
+		"invalid_utf8_4097":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4097)), all),
+		"control_names":        buildRunLogArchive(t, controlNames, all),
 	}
 
 	return &ghFixtureState{
@@ -773,6 +775,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		st.mu.Unlock()
 		w.Header().Set("Content-Type", "application/zip")
 		_, _ = w.Write(zb)
+		return
+	}
+	if r.URL.Path == "/missing-job-log" {
+		// The log storage's answer for a blob it does not have.
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.</Message></Error>`)
 		return
 	}
 	if r.URL.Path == "/step-archive.zip" {
@@ -1513,6 +1522,9 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_404":
 		write(http.StatusNotFound, map[string]any{"message": "Not Found",
 			"documentation_url": "https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run", "status": "404"})
+
+	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_storage_404":
+		http.Redirect(w, r, "/missing-job-log", http.StatusFound)
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_500":
 		write(http.StatusInternalServerError, map[string]any{"message": "Server Error"})
@@ -4681,6 +4693,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// gh prints the logs before one it cannot read, then fails.
 		{name: "run_view_log_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_log_storage_404", runsMode: "populated", logArchive: "unit_log_storage_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_failed_job_log_storage_404", runsMode: "populated", logArchive: "unit_log_storage_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_job_log_500", runsMode: "populated", logArchive: "unit_log_500", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
 		// Job and step names as gh's API transport reads them.
 		{name: "run_view_log_control_names", runsMode: "populated", logArchive: "control_names", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},

@@ -64,6 +64,9 @@ var (
 	// signed URL: it does not have the log, which a new URL to the same
 	// blob does not change.
 	errLogStorageMissing = errors.New("github: log storage does not have the log")
+	// errLogStorageNotFound is errLogStorageMissing for a 404, which gh
+	// reports for a job log as it does GitHub's own 404.
+	errLogStorageNotFound = fmt.Errorf("%w: not found", errLogStorageMissing)
 	// errLogsExpired: GitHub answered 410 Gone for a log download, as it
 	// does for logs past their retention period.
 	errLogsExpired = errors.New("github: logs are past their retention period")
@@ -752,7 +755,10 @@ func (s *Service) fetchLogBytes(
 				"status", redirResp.StatusCode,
 				"code", "log_storage_error",
 			)
-			if redirResp.StatusCode == http.StatusNotFound || redirResp.StatusCode == http.StatusGone {
+			switch redirResp.StatusCode {
+			case http.StatusNotFound:
+				return nil, errLogStorageNotFound
+			case http.StatusGone:
 				return nil, errLogStorageMissing
 			}
 			return nil, errLogStorage

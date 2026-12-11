@@ -67,6 +67,10 @@ func TestStepLogStopsAtFailedJobLog(t *testing.T) {
 		want api.CILogStop
 	}{
 		{"not found", &APIError{StatusCode: http.StatusNotFound}, api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: 2}},
+		// gh follows the redirect to the log storage: its 404 is GitHub's.
+		{"not found in storage", errLogStorageNotFound, api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: 2}},
+		{"gone from storage", errLogStorageMissing,
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone.String()}},
 		{"server error", &APIError{StatusCode: http.StatusInternalServerError},
 			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable.String()}},
 		{"rate limited", &APIError{StatusCode: http.StatusForbidden, RateLimited: true},

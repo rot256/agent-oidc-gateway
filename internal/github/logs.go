@@ -609,14 +609,15 @@ func planLogSegments(zr *zip.Reader, jobs []api.CIJob, failedOnly bool) ([]logSe
 }
 
 // jobLogStop reports how a failed job log download ends the output, as gh's
-// apiLogFetcher does: GitHub's 404 is "log not found", any other failure to
-// get the log from GitHub is the gateway error for it. Failures that are not
+// apiLogFetcher does: a 404, from GitHub's API or from the log storage it
+// redirects to, is "log not found"; any other failure to get the log from
+// GitHub is the gateway error for it. Failures that are not
 // GitHub's (the grant ended, the operation was cancelled) fail the request
 // with nothing printed.
 func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
 	var apiErr *APIError
 	switch {
-	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound, errors.Is(err, errLogStorageNotFound):
 		return &api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: jobID}, true
 	case errors.As(err, &apiErr), errors.Is(err, ErrUpstream), errors.Is(err, errLogStorage), errors.Is(err, errLogStorageMissing), errors.Is(err, errLogsExpired), errors.Is(err, ErrRedirectBlocked):
 		p := githubProblem(err, "", "", "")
