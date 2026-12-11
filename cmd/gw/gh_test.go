@@ -3868,6 +3868,19 @@ func TestGHRunViewLogsEndToEndGroup6(t *testing.T) {
 			t.Fatalf("run view %v with annotations forbidden: code=%d out=%q err=%q", args, code, out, errOut)
 		}
 	}
+	// gh 2.107.0's run watch frames end with the same note and no final
+	// newline, so in a pipe the next frame follows it directly.
+	const forbiddenNote = "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission."
+	// Run 105 completes 350ms after watchStart: the watch sees it running.
+	h.upstream.state.mu.Lock()
+	h.upstream.state.watchStart = time.Now()
+	h.upstream.state.mu.Unlock()
+	var watchOut, watchErr bytes.Buffer
+	code = run(t.Context(), []string{"gh", "run", "watch", "105", "-i", "1", "-R", "Acme/widgets"}, wsDir, h.getenvMap(nil), &watchOut, &watchErr, h.Now)
+	out, errOut = watchOut.String(), watchErr.String()
+	if code != 0 || errOut != "" || !strings.Contains(out, forbiddenNote+"\u2713 agent/agent/fix CI Build") || !strings.HasSuffix(out, forbiddenNote) {
+		t.Fatalf("run watch with annotations forbidden: code=%d out=%q err=%q", code, out, errOut)
+	}
 }
 
 type procCapture struct {
@@ -4286,6 +4299,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_watch_already_completed_pipe", runsMode: "populated", args: []string{"run", "watch", "100"}, wantCode: 0, compareErrs: true},
 		{name: "run_watch_already_completed_exit_status_fail", runsMode: "populated", args: []string{"run", "watch", "100", "--exit-status"}, wantCode: 1, compareErrs: true},
 		{name: "run_watch_polls_to_completion_pipe", runsMode: "populated", args: []string{"run", "watch", "105", "-i", "1"}, wantCode: 0, compareErrs: true},
+		// gh notes refused annotations in each watch frame too.
+		{name: "run_watch_annotations_forbidden_pipe", runsMode: "populated", checksMode: "forbidden", args: []string{"run", "watch", "105", "-i", "1"}, wantCode: 0, compareErrs: true},
 		{name: "run_watch_polls_to_failure_exit_status", runsMode: "watch_fail", args: []string{"run", "watch", "105", "-i", "1", "--exit-status"}, wantCode: 1, compareErrs: true},
 
 		{name: "repo_view_inferred_pipe", repoMode: "populated", args: []string{"repo", "view"}, wantCode: 0, compareErrs: true},
@@ -4618,6 +4633,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "run_rerun_failed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "rerun", "100", "--failed"}, wantCode: 0},
 			{name: "run_watch_completed_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "watch", "100"}, wantCode: 0},
 			{name: "run_watch_live_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "watch", "105", "-i", "1"}, wantCode: 0},
+			{name: "run_watch_live_annotations_forbidden_tty_color", runsMode: "populated", checksMode: "forbidden", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "watch", "105", "-i", "1"}, wantCode: 0},
 		}
 
 		for _, tc := range ttyCases {
@@ -4733,6 +4749,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.prMode = "populated"
 				st.issueMode = "populated"
 				st.runsMode = "populated"
+				st.checksMode = ""
 				st.repoMode = tc.repoMode
 				st.multiPage = false
 				st.mu.Unlock()
