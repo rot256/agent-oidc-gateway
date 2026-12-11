@@ -71,6 +71,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -233,6 +234,7 @@ credential_groups:
     - "github:contents:read %s"
     - "github:contents:write %s@%s*"
     - "github:pull-requests:write %s"
+    - "github:issues:read %s"
     - "sign:commit"
 access:
   "gateway:sessions": ["idp:ops"]
@@ -250,7 +252,7 @@ clients:
 		p.githubToken, p.githubSSHKey,
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
 		p.issuerURL,
-		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug,
+		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, p.repoSlug,
 		config.HashClientToken(p.clientToken),
 	) + enrolled.YAML(p.ca)
 }
@@ -414,7 +416,19 @@ func newGitHubAPIClient() *http.Client {
 }
 
 func githubAPIGetJSON(ctx context.Context, client *http.Client, apiBaseURL, token, path string, out any) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBaseURL, "/")+path, nil)
+	return githubAPIJSON(ctx, client, http.MethodGet, apiBaseURL, token, path, nil, http.StatusOK, out)
+}
+
+func githubAPIJSON(ctx context.Context, client *http.Client, method, apiBaseURL, token, path string, in any, wantStatus int, out any) (int, error) {
+	var body io.Reader
+	if in != nil {
+		payload, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(apiBaseURL, "/")+path, body)
 	if err != nil {
 		return 0, err
 	}
@@ -428,14 +442,14 @@ func githubAPIGetJSON(ctx context.Context, client *http.Client, apiBaseURL, toke
 		return 0, errors.New("GitHub API transport error")
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return resp.StatusCode, fmt.Errorf("read GitHub API response (HTTP %d): %w", resp.StatusCode, err)
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != wantStatus {
 		return resp.StatusCode, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.Unmarshal(body, out); err != nil {
+	if err := json.Unmarshal(respBody, out); err != nil {
 		return resp.StatusCode, fmt.Errorf("decode GitHub API JSON: %w", err)
 	}
 	return resp.StatusCode, nil
@@ -455,6 +469,49 @@ func fetchGitHubRepoPreflight(ctx context.Context, client *http.Client, apiBaseU
 		return githubRepoPreflight{}, fmt.Errorf("GitHub returned repo %q, want %q", out.FullName, repoSlug)
 	}
 	return out, nil
+}
+
+// canaryIssueTitle names the one issue the canary keeps in its repository
+// for `gw gh issue view`; it is created once and reused by later runs.
+const canaryIssueTitle = "gw-canary issue view probe"
+
+// ensureCanaryIssue returns the number of the canary issue, creating it on
+// the first run.
+func ensureCanaryIssue(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug string) (int, error) {
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" {
+		return 0, fmt.Errorf("invalid repo slug %q", repoSlug)
+	}
+	base := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/issues"
+	type issue struct {
+		Number      int             `json:"number"`
+		Title       string          `json:"title"`
+		PullRequest json.RawMessage `json:"pull_request"`
+	}
+	for page := 1; page <= 10; page++ {
+		var issues []issue
+		if _, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, fmt.Sprintf("%s?state=all&per_page=100&page=%d", base, page), &issues); err != nil {
+			return 0, err
+		}
+		for _, is := range issues {
+			if is.PullRequest == nil && is.Title == canaryIssueTitle {
+				return is.Number, nil
+			}
+		}
+		if len(issues) < 100 {
+			break
+		}
+	}
+	var created issue
+	if _, err := githubAPIJSON(ctx, client, http.MethodPost, apiBaseURL, token, base,
+		map[string]string{"title": canaryIssueTitle, "body": "Read by the real-GitHub e2e test through gw gh issue view."},
+		http.StatusCreated, &created); err != nil {
+		return 0, err
+	}
+	if created.Number <= 0 || created.Title != canaryIssueTitle {
+		return 0, fmt.Errorf("GitHub created issue %+v, want %q", created, canaryIssueTitle)
+	}
+	return created.Number, nil
 }
 
 func validatePreflightRepo(pre githubRepoPreflight, expectedPrefix, expectedHeartbeat string) error {
@@ -625,6 +682,10 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	prPair, err := grants.ParsePair("github:pull-requests:write", defaultRealGitHubRepo, nil)
 	if err != nil || !cfg.IsAutoApprovedPair(prPair) {
 		t.Fatalf("expected github:pull-requests:write to be auto-approved (err=%v)", err)
+	}
+	issuePair, err := grants.ParsePair("github:issues:read", defaultRealGitHubRepo, nil)
+	if err != nil || !cfg.IsAutoApprovedPair(issuePair) {
+		t.Fatalf("expected github:issues:read to be auto-approved (err=%v)", err)
 	}
 	signPair, err := grants.ParsePair("sign:commit", "", nil)
 	if err != nil || !cfg.IsAutoApprovedPair(signPair) {
@@ -1094,11 +1155,13 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	t.Logf("enrolled agent=%s branch=%s", caps.Name, heartbeatBranch)
 
-	// Step 2: Add auto-approved grants for read, heartbeat branch write, PR, and commit signing.
+	// Step 2: Add auto-approved grants for read, heartbeat branch write, PR,
+	// issue read, and commit signing.
 	mustGW("add-grants", wsDir, nil, "add",
 		"github:contents:read="+envCfg.repoSlug,
 		"github:contents:write="+envCfg.repoSlug+"@"+heartbeatBranch,
 		"github:pull-requests:write="+envCfg.repoSlug,
+		"github:issues:read="+envCfg.repoSlug,
 		"sign:commit",
 	)
 
@@ -1114,6 +1177,27 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	if !strings.EqualFold(repoMeta.NameWithOwner, envCfg.repoSlug) || !repoMeta.IsPrivate {
 		t.Fatalf("step verify-gh-repo-private: unexpected repo metadata %+v (want private %q)", repoMeta, envCfg.repoSlug)
+	}
+
+	// Step 3b: View the canary issue through the gateway, which sends
+	// GitHub the gateway's issue view query (relations included) for real.
+	issueNumber, err := ensureCanaryIssue(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, envCfg.repoSlug)
+	if err != nil {
+		t.Fatalf("step issue-view: find or create the canary issue: %v", err)
+	}
+	issueView := mustGW("issue-view", wsDir, nil, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug)
+	for _, want := range []string{"title:\t" + canaryIssueTitle + "\n", "number:\t" + strconv.Itoa(issueNumber) + "\n", "parent:\t", "sub-issues:\t", "blocked-by:\t", "blocking:\t"} {
+		if !strings.Contains(issueView.out, want) {
+			t.Fatalf("step issue-view: gw gh issue view %d lacks %q:\n%s", issueNumber, want, issueView.out)
+		}
+	}
+	issueJSON := mustGW("issue-view", wsDir, nil, "gh", "issue", "view", strconv.Itoa(issueNumber), "-R", envCfg.repoSlug, "--json", "number,title")
+	var issueMeta struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(issueJSON.out), &issueMeta); err != nil || issueMeta.Number != issueNumber || issueMeta.Title != canaryIssueTitle {
+		t.Fatalf("step issue-view: --json number,title = %q (err %v), want #%d %q", issueJSON.out, err, issueNumber, canaryIssueTitle)
 	}
 
 	// Step 4: Clone the canary repository through the gateway.
@@ -1282,5 +1366,50 @@ func TestRealGitHubE2E(t *testing.T) {
 		if strings.Contains(logOutput, secretVal) {
 			t.Fatalf("step log-check: gateway log leaked a secret")
 		}
+	}
+}
+
+func TestEnsureCanaryIssue(t *testing.T) {
+	const (
+		token = "ghp_secret_unit_test_token_do_not_echo"
+		repo  = "gw-test-user/gw-canary"
+	)
+	var (
+		mu      sync.Mutex
+		issues  = []map[string]any{{"number": 3, "title": canaryIssueTitle, "pull_request": map[string]any{}}, {"number": 2, "title": "other"}}
+		created int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Path != "/repos/"+repo+"/issues" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			var in struct{ Title string }
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			created++
+			issue := map[string]any{"number": 9, "title": in.Title}
+			issues = append(issues, issue)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(issue)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(issues)
+	}))
+	defer srv.Close()
+
+	// A pull request with the title does not count; the issue is created
+	// once and found by later runs.
+	for range 2 {
+		n, err := ensureCanaryIssue(t.Context(), srv.Client(), srv.URL, token, repo)
+		if err != nil || n != 9 {
+			t.Fatalf("ensureCanaryIssue = %d, %v; want 9", n, err)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("created %d canary issues, want 1", created)
 	}
 }
