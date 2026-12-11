@@ -566,6 +566,12 @@ func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
 }
 
+// probeRunNeedsRefresh reports whether the probe tip's run ended without
+// success, so a new commit is needed for a passing run to read.
+func probeRunNeedsRefresh(run probeRun, found bool) bool {
+	return found && run.Status == "completed" && run.Conclusion != "success"
+}
+
 // probeNeedsRefresh reports whether the probe tip committed at committed is
 // old enough that the test pushes a fresh commit to start a new run.
 func probeNeedsRefresh(committed, now time.Time) bool {
@@ -1673,8 +1679,8 @@ func TestRealGitHubE2E(t *testing.T) {
 	// Step 10: Find or create the long-lived probe branch (a probe file and a
 	// push-triggered workflow on top of the default branch) and the open probe
 	// pull request from it. Later runs reuse both; a probe tip older than
-	// probeMaxAge gets an empty commit so its workflow run and logs stay
-	// within GitHub's retention.
+	// probeMaxAge, or whose run did not succeed, gets an empty commit so a
+	// passing run and its logs are there to read.
 	probeTip := ""
 	lsProbe := mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
 	if strings.TrimSpace(lsProbe.out) == "" {
@@ -1696,7 +1702,16 @@ func TestRealGitHubE2E(t *testing.T) {
 		if err != nil {
 			t.Fatalf("step probe-branch: probe tip commit time: %v", err)
 		}
-		if probeNeedsRefresh(time.Unix(committed, 0), time.Now()) {
+		refresh := probeNeedsRefresh(time.Unix(committed, 0), time.Now())
+		if !refresh {
+			tip := strings.TrimSpace(mustGit(t, "probe-branch", cloneDir, "rev-parse", "refs/remotes/origin/"+realGitHubProbeBranch).out)
+			run, found, err := findProbeRun(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, envCfg.githubToken, repoSlug, realGitHubProbeBranch, tip)
+			if err != nil {
+				t.Fatalf("step probe-branch: probe run of %s: %v", tip, err)
+			}
+			refresh = probeRunNeedsRefresh(run, found)
+		}
+		if refresh {
 			mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+realGitHubProbeBranch)
 			mustGW(t, "probe-branch", cloneDir, nil, "git", "commit", "--allow-empty", "-m", "gw-canary probe refresh")
 			mustGW(t, "probe-branch", cloneDir, nil, "git", "push", "origin", "HEAD:refs/heads/"+realGitHubProbeBranch)
@@ -1757,7 +1772,13 @@ func TestRealGitHubE2E(t *testing.T) {
 		IsDraft      bool   `json:"isDraft"`
 		ChangedFiles int    `json:"changedFiles"`
 	}
-	mustGWJSON(t, "pr-view", wsDir, &prMeta, "gh", "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,state,url,headRefName,baseRefName,headRefOid,isDraft,changedFiles")
+	// GitHub updates a pull request's head shortly after a push.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(2 * time.Second) {
+		mustGWJSON(t, "pr-view", wsDir, &prMeta, "gh", "pr", "view", prNum, "-R", repoSlug, "--json", "number,title,state,url,headRefName,baseRefName,headRefOid,isDraft,changedFiles")
+		if prMeta.HeadRefOid == probeTip || time.Now().After(deadline) {
+			break
+		}
+	}
 	if prMeta.ghListedItem != probePR || prMeta.HeadRefOid != probeTip || prMeta.IsDraft || prMeta.ChangedFiles != 2 {
 		t.Fatalf("step pr-view: --json = %+v, want %+v at %s, not draft, 2 changed files", prMeta, probePR, probeTip)
 	}
@@ -2213,5 +2234,23 @@ func TestLogLeaksSecret(t *testing.T) {
 	}
 	if !logLeaksSecret("token ghp_secret_unit_test_token_do_not_echo\n", secrets) {
 		t.Fatal("leaking log not detected")
+	}
+}
+
+func TestProbeRunNeedsRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		run   probeRun
+		found bool
+		want  bool
+	}{
+		{found: false, want: false},
+		{run: probeRun{Status: "in_progress"}, found: true, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "success"}, found: true, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "failure"}, found: true, want: true},
+		{run: probeRun{Status: "completed", Conclusion: "cancelled"}, found: true, want: true},
+	} {
+		if got := probeRunNeedsRefresh(tc.run, tc.found); got != tc.want {
+			t.Errorf("probeRunNeedsRefresh(%+v, %v) = %v, want %v", tc.run, tc.found, got, tc.want)
+		}
 	}
 }
