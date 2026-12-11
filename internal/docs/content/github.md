@@ -91,7 +91,7 @@ removed.
 - `gw gh pr list` (alias `ls`): optional `--state` (`open`, `closed`, `merged`, `all`), `--head`, `--base`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain keywords), `--limit` (1–100), `--json` (`github:pull-requests:read`)
 - `gw gh pr view <number>`: non-TTY text output (optional `--comments`), or `--json` when color output is disabled (`github:pull-requests:read`)
 - `gw gh pr checks <number>`: exits `0` when checks pass or skip, `8` when any check is pending without failures, and `1` when any check fails or no checks are reported (`github:pull-requests:read`)
-- `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`) (`github:pull-requests:read`)
+- `gw gh pr diff <number>`: optional `--name-only`, `--color` (`always`, `never`, `auto`), `--allow-escape-sequences` (`github:pull-requests:read`). Piped uncolored output that carries terminal escape sequences is refused unless `--allow-escape-sequences` is passed, as with `gh`
 - `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file` (`github:pull-requests:write`)
 - `gw gh pr ready <number>`: optional `--undo` (`github:pull-requests:write`)
 - `gw gh pr close <number>`, `gw gh pr reopen <number>` (`github:pull-requests:write`)

@@ -311,6 +311,16 @@ const (
 	testGHGatewayToken = "ghp_gateway_upstream_fixture_token_012345"
 	testGHOracleToken  = "ghp_oracle_direct_fixture_token_012345678"
 	testGHHeadSHA      = "0123456789abcdef0123456789abcdef01234567"
+	// testGHEscapeDiff is a pull request diff carrying an ESC sequence and a
+	// C1 control (prMode "escape_diff").
+	testGHEscapeDiff = "diff --git a/colors.go b/colors.go\n" +
+		"index 0000001..0000002 100644\n" +
+		"--- a/colors.go\n" +
+		"+++ b/colors.go\n" +
+		"@@ -1 +1,3 @@\n" +
+		" package colors\n" +
+		"+const Red = \"\x1b[31mred\x1b[0m\"\n" +
+		"+const CSI = \"\u009b32m\"\n"
 )
 
 type ghFixtureState struct {
@@ -753,6 +763,14 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		strings.EqualFold(subPath, "/pulls/44")):
 		if strings.Contains(r.Header.Get("Accept"), "diff") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			if prMode == "escape_diff" {
+				_, _ = io.WriteString(w, testGHEscapeDiff)
+				return
+			}
+			if prMode == "escape_invalid_utf8_diff" {
+				_, _ = io.WriteString(w, testGHEscapeDiff+"+const Bad = \"\xff\" // \x1b[1m\n+const After = 1\n")
+				return
+			}
 			if prMode == "quoted_paths" {
 				_, _ = io.WriteString(w,
 					`diff --git "a/cmd/widget/caf\303\251.go" "b/cmd/widget/caf\303\251.go"`+"\n"+
@@ -4170,6 +4188,14 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_diff_color_never_pipe", prMode: "populated", args: []string{"pr", "diff", "42", "--color=never"}, wantCode: 0, compareErrs: true},
 		{name: "pr_diff_name_only", prMode: "populated", args: []string{"pr", "diff", "42", "--name-only"}, wantCode: 0, compareErrs: true},
 		{name: "pr_diff_name_only_quoted_paths", prMode: "quoted_paths", args: []string{"pr", "diff", "42", "--name-only"}, wantCode: 0, compareErrs: true},
+		{name: "pr_diff_escape_refused_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_escape_allowed_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42", "--allow-escape-sequences"}, wantCode: 0, compareErrs: true},
+		{name: "pr_diff_escape_allowed_false_refused_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42", "--allow-escape-sequences=false"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_escape_allowed_name_only_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42", "--allow-escape-sequences", "--name-only"}, wantCode: 0, compareErrs: true},
+		{name: "pr_diff_escape_allowed_color_always_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42", "--allow-escape-sequences", "--color", "always"}, wantCode: 0, compareErrs: true},
+		{name: "pr_diff_escape_color_always_pipe", prMode: "escape_diff", args: []string{"pr", "diff", "42", "--color", "always"}, wantCode: 0, compareErrs: true},
+		{name: "pr_diff_escape_invalid_utf8_color_always_pipe", prMode: "escape_invalid_utf8_diff", args: []string{"pr", "diff", "42", "--color", "always"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_escape_invalid_utf8_allowed_pipe", prMode: "escape_invalid_utf8_diff", args: []string{"pr", "diff", "42", "--allow-escape-sequences"}, wantCode: 0, compareErrs: true},
 
 		{name: "pr_ready_draft_to_ready", prMode: "draft", args: []string{"pr", "ready", "42"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_ready_already_ready", prMode: "populated", args: []string{"pr", "ready", "42"}, wantCode: 0, wantWrites: 0, compareErrs: true},
@@ -4528,6 +4554,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "pr_checks_fail_tty", checksMode: "has_fail", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "checks", "42"}, wantCode: 1},
 			{name: "pr_diff_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42"}, wantCode: 0},
 			{name: "pr_diff_name_only_quoted_paths_tty", prMode: "quoted_paths", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42", "--name-only"}, wantCode: 0},
+			{name: "pr_diff_escape_allowed_uncolored_tty", prMode: "escape_diff", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "diff", "42", "--allow-escape-sequences", "--color", "never"}, wantCode: 0},
 			{name: "pr_ready_tty_color", prMode: "draft", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "ready", "42"}, wantCode: 0},
 			{name: "pr_ready_undo_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "ready", "42", "--undo"}, wantCode: 0},
 			{name: "run_view_tty_color", runsMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "view", "100"}, wantCode: 0},

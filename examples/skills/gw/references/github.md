@@ -152,7 +152,7 @@ Always pass `--title` and `--body` (or `--body-file`) where listed.
 | `gw gh pr list` (alias `ls`) | `--state open\|closed\|merged\|all`, `--base`, `--head`, `--author`, `--assignee`, `--label`, `--draft`, `--search` (plain words), `--limit` (1-100), `--json` | pull-requests:read |
 | `gw gh pr view <number>` | `--comments`, `--json` | pull-requests:read |
 | `gw gh pr checks <number>` | | pull-requests:read |
-| `gw gh pr diff <number>` | `--name-only`, `--color always\|never\|auto` | pull-requests:read |
+| `gw gh pr diff <number>` | `--name-only`, `--color always\|never\|auto`, `--allow-escape-sequences` | pull-requests:read |
 | `gw gh pr edit <number>` | `--title`, `--body`, `--body-file` | pull-requests:write |
 | `gw gh pr ready <number>` | `--undo` | pull-requests:write |
 | `gw gh pr close <number>` | | pull-requests:write |

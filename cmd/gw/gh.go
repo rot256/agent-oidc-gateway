@@ -60,7 +60,7 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   pr list (alias: ls)      [--state <s>] [--head <h>] [--base <b>] [--author <a>] [--assignee <a>] [--label <l>...] [--draft] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   pr view <number>         [--comments] [--json <fields>] [-R <owner/repo>]
   pr checks <number>       [-R <owner/repo>]
-  pr diff <number>         [--name-only] [--color <always|never|auto>] [-R <owner/repo>]
+  pr diff <number>         [--name-only] [--color <always|never|auto>] [--allow-escape-sequences] [-R <owner/repo>]
   pr edit <number>         [--title <t>] [--body <b> | --body-file <f|->] [-R <owner/repo>]
   pr ready <number>        [--undo] [-R <owner/repo>]
   pr close <number>        [-R <owner/repo>]
@@ -260,6 +260,7 @@ type ghCommandFlags struct {
 	comments       bool
 	color          string
 	nameOnly       bool
+	allowEscapes   bool
 	undo           bool
 	approve        bool
 	reviewComment  bool
@@ -519,6 +520,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  gw gh pr diff <number> [flags]")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --allow-escape-sequences   Allow printing terminal escape sequences")
 		fmt.Fprintln(w, "      --color string             Use color in diff output: {always|never|auto} (default \"auto\")")
 		fmt.Fprintln(w, "      --name-only                Display only names of changed files")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
@@ -1075,9 +1077,10 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 	case "pr checks", "pr close", "pr reopen", "issue reopen":
 		// cli/cli v2.107.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no gateway-routed local flags)
 	case "pr diff":
-		// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L117-L119
+		// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L116-L122
 		ghStringEnumFlag(fs, &pf.color, "color", "", "auto", []string{"always", "never", "auto"})
 		fs.BoolVar(&pf.nameOnly, "name-only", false, "")
+		fs.BoolVar(&pf.allowEscapes, "allow-escape-sequences", false, "")
 	case "pr edit":
 		// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L246-L248
 		fs.StringVarP(&pf.title, "title", "t", "", "")
@@ -1961,13 +1964,18 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	// uncolored terminal output go through the sanitizing ContentOut,
 	// colored output is always sanitized, and piped uncolored output is
 	// written verbatim unless it carries escape sequences, which are refused.
-	// On a terminal gw keeps its stricter escaping (sanitizeDiffForTTY), so no
+	// --allow-escape-sequences turns the ContentOut sanitization off, so
+	// --name-only and uncolored output are written verbatim on a terminal
+	// and piped alike; colored output stays sanitized. Without it, gw keeps
+	// its stricter escaping on a terminal (sanitizeDiffForTTY), so no
 	// control, format or invisible rune reaches the terminal.
 	ioState := detectGHIO(opts)
 	useColor := pf.color == "always" || (pf.color == "auto" && ioState.cs.enabled)
 	var out []byte
 	var outErr error
 	switch {
+	case pf.nameOnly && pf.allowEscapes:
+		out = extractGHDiffChangedFileNames(raw)
 	case pf.nameOnly:
 		out, outErr = ghContentOutSanitize(extractGHDiffChangedFileNames(raw))
 		if ioState.stdoutTTY {
@@ -1976,7 +1984,14 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	case useColor && ioState.stdoutTTY:
 		out = colorizeGHDiff(sanitizeDiffForTTY(raw))
 	case useColor:
-		out = colorizeGHDiff(raw)
+		var readErr error
+		out, readErr = ghSanitizedReaderBytes(raw)
+		out = colorizeGHDiff(out)
+		if readErr != nil {
+			outErr = fmt.Errorf("error reading pull request diff: %w", readErr)
+		}
+	case pf.allowEscapes:
+		out = raw
 	case ioState.stdoutTTY:
 		out = sanitizeDiffForTTY(raw)
 	case ghDiffContainsEscapeSequence(raw):

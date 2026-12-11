@@ -1585,6 +1585,38 @@ func ghContentOutSanitize(raw []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// errGHInvalidUTF8 is go-gh v2.17.1 pkg/asciisanitizer's error for an
+// invalid UTF-8 sequence at the end of its input.
+var errGHInvalidUTF8 = errors.New("invalid UTF-8 string")
+
+// ghSanitizedReaderBytes reproduces reading raw through gh 2.107.0
+// pkg/cmd/pr/diff/diff.go sanitizedReader (a golang.org/x/text/transform
+// Reader around the same sanitizer as ContentOut): the sanitized bytes before
+// the first invalid UTF-8 sequence, then the read error there. The sanitizer
+// waits for more input at an invalid sequence, so the reader fails with
+// "invalid UTF-8 string" at EOF, or with a short source buffer once the
+// remainder no longer fits its buffer.
+func ghSanitizedReaderBytes(raw []byte) ([]byte, error) {
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		r, size := utf8.DecodeRune(raw[i:])
+		if r == utf8.RuneError && size < 2 {
+			if len(raw)-i >= ghTransformBufSize {
+				return out.Bytes(), errGHTransformShortSrc
+			}
+			return out.Bytes(), errGHInvalidUTF8
+		}
+		if repl, ok := ghASCIISanitizerCaret(r); ok {
+			out.WriteString(repl)
+		} else {
+			out.Write(raw[i : i+size])
+		}
+		i += size
+	}
+	return out.Bytes(), nil
+}
+
 // ghASCIISanitizerCaret ports go-gh v2.17.1 pkg/asciisanitizer
 // mapControlToCaret (the map values are Go raw strings, so 28 and 156 map
 // to a caret followed by two backslashes).
