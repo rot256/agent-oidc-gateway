@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -67,12 +68,16 @@ func runAWSTool(ctx context.Context, path string, argv, environ []string, opts g
 // status and any terminating signal are the child's. started is false when
 // no candidate could run, with code the status exec would have reported.
 func superviseAWS(ctx context.Context, paths []string, status int, argv, environ []string, opts gwclient.SessionOptions, recorded string) (code int, started bool) {
-	// SIGQUIT (^\) after aws ended cancels the recheck, as SIGINT and
-	// SIGTERM do, instead of ending gw with a Go trace.
-	if !isInheritedIgnored(syscall.SIGQUIT) {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, syscall.SIGQUIT)
-		defer stop()
+	// SIGINT, SIGTERM and SIGQUIT end gw only by ending aws; one that aws
+	// survives must not stop a recheck after aws fails later. Only those
+	// that arrive after aws ended cancel the recheck (^\ included, instead
+	// of ending gw with a Go trace). A gw already cancelled before aws
+	// started does not start a lookup.
+	cancelled := ctx.Err() != nil
+	ending := make(chan os.Signal, 1)
+	if stops := slices.DeleteFunc([]os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}, isInheritedIgnored); len(stops) != 0 {
+		signal.Notify(ending, stops...)
+		defer signal.Stop(ending)
 	}
 	code, sig, started := superviseChild(paths, status, argv, environ)
 	if !started {
@@ -85,13 +90,26 @@ func superviseAWS(ctx context.Context, paths []string, status int, argv, environ
 	// errors in general (v1) and 1 when an S3 transfer (s3 cp, sync, mv, rm)
 	// failed; AWS refusing credentials bound to an address the agent no
 	// longer has is one of each. Usage errors (2, 252), configuration
-	// errors (253) and interrupts (130) are not. A cancelled gw (SIGINT,
-	// SIGTERM, SIGQUIT) does not start a lookup.
-	if (code == 1 || code == 254 || code == 255) && ctx.Err() == nil {
-		recheckCtx, cancel := context.WithTimeout(ctx, awsRecheckTimeout)
-		gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)
-		cancel()
+	// errors (253) and interrupts (130) are not.
+	if (code != 1 && code != 254 && code != 255) || cancelled {
+		return code, true
 	}
+	// Drop a signal that arrived while aws ran: aws outlived it, so gw is
+	// not ending.
+	select {
+	case <-ending:
+	default:
+	}
+	recheckCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), awsRecheckTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-ending:
+			cancel()
+		case <-recheckCtx.Done():
+		}
+	}()
+	gwclient.RecheckAWSSourceIP(recheckCtx, opts, recorded)
 	return code, true
 }
 

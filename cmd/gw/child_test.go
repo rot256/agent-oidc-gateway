@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"golang.org/x/sys/unix"
 )
 
 // A supervised AWS command reports the child's exit status and terminating
@@ -105,6 +108,59 @@ func TestSuperviseAWSRechecksOnlyAWSRefusals(t *testing.T) {
 		code, started := superviseAWS(tc.ctx, []string{script}, 127, []string{"aws", tc.status}, os.Environ(), opts, "93.184.216.34")
 		if !started || strconv.Itoa(code) != tc.status || (lookups == 1) != tc.lookup {
 			t.Fatalf("exit %s (cancelled %t): code=%d started=%t lookups=%d", tc.status, tc.ctx.Err() != nil, code, started, lookups)
+		}
+	}
+}
+
+// A SIGINT, SIGTERM or SIGQUIT that aws survives does not end gw, so it
+// does not stop the recheck when aws later fails; one that arrives after
+// aws ended cancels the recheck. ctx is cancelled by SIGINT and SIGTERM, as
+// gw's main context is.
+func TestSuperviseAWSRecheckAfterSurvivedSignal(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "aws")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntrap : INT TERM QUIT\nkill -\"$1\" $PPID\nsleep 0.2\nexit 254\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT} {
+		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+		var lookups int
+		opts := gwclient.SessionOptions{
+			Getenv: func(string) string { return "" },
+			DetectSourceIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
+				lookups++
+				return "", errors.New("no lookup in tests")
+			},
+		}
+		code, started := superviseAWS(ctx, []string{script}, 127, []string{"aws", unix.SignalName(sig)[3:]}, os.Environ(), opts, "93.184.216.34")
+		stop()
+		if !started || code != 254 || lookups != 1 {
+			t.Fatalf("%v aws survived: code=%d started=%t lookups=%d, want a recheck", sig, code, started, lookups)
+		}
+	}
+
+	exit := filepath.Join(t.TempDir(), "aws")
+	if err := os.WriteFile(exit, []byte("#!/bin/sh\nexit 254\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT} {
+		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+		var cancelled bool
+		opts := gwclient.SessionOptions{
+			Getenv: func(string) string { return "" },
+			DetectSourceIP: func(ctx context.Context, _ gwclient.GetenvFunc) (string, error) {
+				_ = syscall.Kill(os.Getpid(), sig)
+				select {
+				case <-ctx.Done():
+					cancelled = true
+				case <-time.After(5 * time.Second):
+				}
+				return "", ctx.Err()
+			},
+		}
+		code, started := superviseAWS(ctx, []string{exit}, 127, []string{"aws"}, os.Environ(), opts, "93.184.216.34")
+		stop()
+		if !started || code != 254 || !cancelled {
+			t.Fatalf("%v during the recheck: code=%d started=%t cancelled=%t", sig, code, started, cancelled)
 		}
 	}
 }
