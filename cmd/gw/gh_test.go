@@ -1091,10 +1091,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			map[string]any{
 				"id": 201, "run_id": 100, "run_attempt": attemptNum, "name": "lint",
 				"status": "completed", "conclusion": "success",
-				"started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:10Z",
+				// GitHub's documented job and step timestamp shape:
+				// milliseconds and a UTC offset (the same instants as the
+				// other fixtures' UTC times).
+				"started_at": "2024-01-31T16:01:00.000-08:00", "completed_at": "2024-02-01T00:01:10.500Z",
 				"html_url": "https://github.com/Acme/widgets/actions/runs/100/job/201",
 				"steps": []any{
-					map[string]any{"number": 1, "name": "Run linter", "status": "completed", "conclusion": "success", "started_at": "2024-02-01T00:01:00Z", "completed_at": "2024-02-01T00:01:10Z"},
+					map[string]any{"number": 1, "name": "Run linter", "status": "completed", "conclusion": "success", "started_at": "2024-01-31T16:01:00.000-08:00", "completed_at": "2024-02-01T00:01:10.000Z"},
 				},
 			},
 			map[string]any{

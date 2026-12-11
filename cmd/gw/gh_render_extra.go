@@ -1022,12 +1022,20 @@ type ghJSONRunJob struct {
 func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte, error) {
 	r := res.Run
 	m := make(map[string]any, len(fields))
+	var timeErr error
+	restTime := func(p *string) string {
+		v, err := ghRESTTime(p)
+		if err != nil && timeErr == nil {
+			timeErr = err
+		}
+		return v
+	}
 	for _, f := range fields {
 		switch f {
 		case "conclusion":
 			m[f] = r.Conclusion
 		case "createdAt":
-			m[f] = r.CreatedAt
+			m[f] = restTime(&r.CreatedAt)
 		case "databaseId":
 			m[f] = r.ID
 		case "displayTitle":
@@ -1044,20 +1052,20 @@ func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte,
 				steps := make([]ghJSONRunStep, len(j.Steps))
 				for k, s := range j.Steps {
 					steps[k] = ghJSONRunStep{
-						CompletedAt: derefTimeISO(s.CompletedAt),
+						CompletedAt: restTime(s.CompletedAt),
 						Name:        s.Name,
 						Status:      s.Status,
 						Conclusion:  derefStr(s.Conclusion),
 						Number:      s.Number,
-						StartedAt:   derefTimeISO(s.StartedAt),
+						StartedAt:   restTime(s.StartedAt),
 					}
 				}
 				jobs[i] = ghJSONRunJob{
-					CompletedAt: derefTimeISO(j.CompletedAt),
+					CompletedAt: restTime(j.CompletedAt),
 					Conclusion:  derefStr(j.Conclusion),
 					DatabaseID:  j.ID,
 					Name:        j.Name,
-					StartedAt:   derefTimeISO(j.StartedAt),
+					StartedAt:   restTime(j.StartedAt),
 					Status:      j.Status,
 					Steps:       steps,
 					URL:         j.HTMLURL,
@@ -1069,11 +1077,11 @@ func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte,
 		case "number":
 			m[f] = r.Number
 		case "startedAt":
-			m[f] = derefTimeISO(r.StartedAt)
+			m[f] = restTime(r.StartedAt)
 		case "status":
 			m[f] = r.Status
 		case "updatedAt":
-			m[f] = r.UpdatedAt
+			m[f] = restTime(&r.UpdatedAt)
 		case "url":
 			m[f] = r.HTMLURL
 		case "workflowDatabaseId":
@@ -1081,6 +1089,9 @@ func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte,
 		case "workflowName":
 			m[f] = r.WorkflowName
 		}
+	}
+	if timeErr != nil {
+		return nil, timeErr
 	}
 	return marshalCompactJSONLine(m)
 }

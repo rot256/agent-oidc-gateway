@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -623,6 +624,26 @@ func derefTimeISO(p *string) string {
 	return *p
 }
 
+// ghRESTTime renders a GitHub REST timestamp as gh 2.107.0's run and job
+// exports do: pkg/cmd/run/shared decodes created_at, started_at and the
+// like into time.Time and marshals them again, so a timestamp such as
+// 2020-01-20T09:42:40.000-08:00 prints as 2020-01-20T09:42:40-08:00. A
+// missing timestamp is the zero time.
+func ghRESTTime(p *string) (string, error) {
+	if p == nil || *p == "" {
+		return zeroTimeISO, nil
+	}
+	var t time.Time
+	if err := t.UnmarshalJSON(strconv.AppendQuote(nil, *p)); err != nil {
+		return "", err
+	}
+	b, err := t.MarshalJSON()
+	if err != nil {
+		return "", err
+	}
+	return string(b[1 : len(b)-1]), nil
+}
+
 func exportGHAuthor(a *githubapi.Actor) map[string]any {
 	if a != nil && a.ID != nil && *a.ID != "" {
 		return map[string]any{
@@ -921,11 +942,12 @@ func renderRunListJSON(runs []githubapi.CIRunItem, fields []string) ([]byte, err
 	for i, r := range runs {
 		m := make(map[string]any, len(fields))
 		for _, f := range fields {
+			var err error
 			switch f {
 			case "conclusion":
 				m[f] = r.Conclusion
 			case "createdAt":
-				m[f] = r.CreatedAt
+				m[f], err = ghRESTTime(&r.CreatedAt)
 			case "databaseId":
 				m[f] = r.ID
 			case "displayTitle":
@@ -941,17 +963,20 @@ func renderRunListJSON(runs []githubapi.CIRunItem, fields []string) ([]byte, err
 			case "number":
 				m[f] = r.Number
 			case "startedAt":
-				m[f] = derefTimeISO(r.StartedAt)
+				m[f], err = ghRESTTime(r.StartedAt)
 			case "status":
 				m[f] = r.Status
 			case "updatedAt":
-				m[f] = r.UpdatedAt
+				m[f], err = ghRESTTime(&r.UpdatedAt)
 			case "url":
 				m[f] = r.HTMLURL
 			case "workflowDatabaseId":
 				m[f] = r.WorkflowID
 			case "workflowName":
 				m[f] = r.WorkflowName
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 		out[i] = m
