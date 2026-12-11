@@ -186,3 +186,28 @@ func TestGraphQLErrorLogValuesSizeBound(t *testing.T) {
 		t.Fatalf("paths %q do not start with the first error", paths)
 	}
 }
+
+// Not found is only an expected outcome when it is GitHub's only error:
+// mixed with another error, the read fails as an upstream error and is
+// logged.
+func TestGraphQLNotFoundMixedLogged(t *testing.T) {
+	mgr := newLiveManager(t)
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:read", "acme/widgets"})
+	var logBuf bytes.Buffer
+	svc := reviewProvider(mgr, auditlog.New(&logBuf, 50), func(r *http.Request) (*http.Response, error) {
+		data := map[string]any{"data": map[string]any{"repository": map[string]any{"item": nil}}, "errors": []any{
+			map[string]any{"type": "NOT_FOUND", "path": []any{"repository", "item"}},
+			map[string]any{"type": "FORBIDDEN", "path": []any{"repository"}},
+		}}
+		return jsonResponse(r, http.StatusOK, data), nil
+	})
+	_, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7})
+	var apiErr *APIError
+	if !errors.Is(err, ErrUpstream) || errors.As(err, &apiErr) {
+		t.Fatalf("PR view error %v, want an upstream error, not an APIError", err)
+	}
+	entries := graphQLErrorLogEntries(logBuf.String())
+	if len(entries) != 1 || entries[0]["types"] != "NOT_FOUND,FORBIDDEN" || entries[0]["paths"] != "repository.item,repository" {
+		t.Fatalf("log entries %v, want one naming both errors:\n%s", entries, logBuf.String())
+	}
+}
