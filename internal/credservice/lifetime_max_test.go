@@ -548,3 +548,61 @@ func TestReaddAfterReloadChangingRefreshIsNotAConflict(t *testing.T) {
 		})
 	}
 }
+
+// A pending pair is resolved again under the config current at approval,
+// from what the agent asked for. A re-add that asks for refresh explicitly
+// is not the pending pair that left it to the default, even while the
+// default refreshes too: a reload to fixed grants would approve the pending
+// pair without the refresh the re-add asked for. It conflicts, in the same
+// batch as across adds; the same explicit terms stay the same pair across
+// such a reload.
+func TestReaddDifferingInExplicitRefreshConflicts(t *testing.T) {
+	idle := config.LifetimeBounds{Idle: new(config.Lifetime(30 * time.Minute)), Max: new(config.Lifetime(time.Hour))}
+	fixed := config.LifetimeBounds{Max: new(config.Lifetime(time.Hour))}
+	yes := true
+	asDefault := PairInput{Permission: "token:use", Target: cappedDest, Lifetime: "30m"}
+	explicit := PairInput{Permission: "token:use", Target: cappedDest, Lifetime: "30m", Refresh: &yes}
+
+	cfg := cappedConfig(false)
+	cfg.Access["capped"].Lifetimes = idle
+	mgr := newTimingManager(t, cfg)
+	defer mgr.Close()
+	ctx := t.Context()
+
+	batch := RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{asDefault, explicit}}
+	_, err := mgr.RequestAccess(ctx, batch)
+	var bad *batchError
+	if !errors.As(err, &bad) || len(bad.issues) != 2 || bad.issues[0].Code != errcode.ConflictingPair {
+		t.Fatalf("one batch with and without --refresh: %v, want two conflicting_pair issues", err)
+	}
+
+	identity := newTestIdentity(t, mgr)
+	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{asDefault}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{explicit}})
+	if issue := lifetimeIssue(t, err); issue.Code != errcode.ConflictingPair {
+		t.Fatalf("re-add with --refresh: %+v", issue)
+	}
+
+	// The same explicit terms, added again after a reload to fixed grants,
+	// are still the pending pair.
+	other, otherIdentity := enrollTestPeer(t, mgr)
+	pending, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: otherIdentity, Pairs: []PairInput{explicit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := timingCore(t, mgr)
+	next := *c.cfg
+	next.Access = maps.Clone(c.cfg.Access)
+	entry := *next.Access["capped"]
+	entry.Lifetimes = fixed
+	next.Access["capped"] = &entry
+	if err := mgr.applyConfig(c, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	again, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: admitTestPeer(t, mgr, other), Pairs: []PairInput{explicit}})
+	if err != nil || again.PendingID != pending.PendingID {
+		t.Fatalf("identical explicit re-add after reload: %+v, %v; want pending %q", again, err, pending.PendingID)
+	}
+}

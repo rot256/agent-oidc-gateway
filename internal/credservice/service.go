@@ -183,8 +183,8 @@ type pairGrantSpec struct {
 	// refreshSet is set when the agent chose refresh, askedRefresh is its
 	// choice; otherwise refresh follows the pair's lifetimes (refreshing
 	// when an idle timeout applies). A re-add is compared with a pending
-	// pair after both are resolved again under the current config, so a
-	// reload alone never makes identical requests conflict.
+	// pair by what each asked for (samePairTerms), so a reload alone never
+	// makes identical requests conflict.
 	refreshSet   bool
 	askedRefresh bool
 }
