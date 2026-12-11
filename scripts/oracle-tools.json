@@ -54,14 +54,14 @@
     },
     {
       "name": "gh",
-      "version": "2.46.0",
+      "version": "2.107.0",
       "platform": "linux/amd64",
-      "url": "https://github.com/cli/cli/releases/download/v2.46.0/gh_2.46.0_linux_amd64.tar.gz",
-      "sha256": "c671d450d7c0e95c84fbc6996591fc851d396848acd53e589ee388031cee9330",
+      "url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
+      "sha256": "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
       "archive_type": "tar.gz",
-      "binary_path": "gh_2.46.0_linux_amd64/bin/gh",
+      "binary_path": "gh_2.107.0_linux_amd64/bin/gh",
       "version_args": ["--version"],
-      "version_regex": "^gh version 2\\.46\\.0 \\("
+      "version_regex": "^gh version 2\\.107\\.0 \\("
     },
     {
       "name": "ssh",

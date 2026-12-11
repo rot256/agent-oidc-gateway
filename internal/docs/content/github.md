@@ -54,13 +54,13 @@ is allowed. Merging also requires `github:contents:write` covering that base
 branch.
 
 Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
-opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s
+opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.107.0`'s
 flag definitions and decides from `argv`, environment (`GH_HOST`, `GH_REPO`,
 `NO_COLOR`, `GH_PROMPT_DISABLED`), terminal state, and git remotes whether the
 gateway can handle the invocation identically to `gh`.
 
 `gw gh` supports `github.com` only (normalizing hostnames the same way as
-`gh 2.46.0`: case-insensitive, stripping a leading `www.`, and mapping SSH
+`gh 2.107.0`: case-insensitive, stripping a leading `www.`, and mapping SSH
 remotes on `ssh.github.com` to `github.com`):
 
 - Setting `GH_HOST` to any other host fails with exit status `3` across every
@@ -123,7 +123,7 @@ exit status `0`.
 
 Invocations delegated unchanged to native `gh`:
 
-- Malformed or non-exact `github.com` repository selectors outside `gh 2.46.0`'s accepted syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments)
+- Malformed or non-exact `github.com` repository selectors outside `gh 2.107.0`'s accepted syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments)
 - Selector forms requiring viewer or branch discovery (URLs, branch names on `pr`, bare `<repo>` without `OWNER/` on `repo view`, or 0-arg current-branch PR commands) and cross-owner `--head <owner>:<branch>` on `pr create`
 - Output- and diagnostic-affecting environment variables in the active output mode: `GH_FORCE_TTY`, `CLICOLOR_FORCE`, `GH_DEBUG`, and `DEBUG` always delegate to native `gh` (even when stdout is piped); TTY-only paging, color, and styling variables (`PAGER`, `GH_PAGER`, `NO_COLOR`, `CLICOLOR`, `COLORTERM`, `GLAMOUR_STYLE`, `GH_SPINNER_DISABLED`, `GH_ACCESSIBLE_PROMPTS`, `ACCESSIBLE_PROMPTS`, and `TERM=dumb` or 24-bit/truecolor `TERM`) delegate to native `gh` only when stdout is a terminal and are ignored when stdout is piped; and interactive TTY invocations (when stdin and stdout are terminals, including when `GH_PROMPT_DISABLED` suppresses the prompt) that omit required non-interactive arguments or flags (`run view`, `run rerun`, `run watch`, `pr create`, `pr edit`, `pr comment`, `pr merge`, `issue create`, `issue comment`) delegate to native `gh`
 - Terminal rendering modes that use `gh`'s Markdown or colorized JSON formatters: TTY `pr view`, `issue view`, and `repo view` without `--json`, and `--json` when terminal color is enabled (piped `--json` without override variables uses the gateway)

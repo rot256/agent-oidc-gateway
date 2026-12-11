@@ -72,7 +72,7 @@ const (
 	listRepoFields     = `databaseId:fullDatabaseId nameWithOwner`
 	listIdentityFields = "id number state repository { " + listRepoFields + " }"
 	prListIdentity     = listIdentityFields + " headRefName baseRefName isDraft"
-	fileSelection      = `files { nodes { path additions deletions } }`
+	fileSelection      = `files { nodes { path additions deletions changeType } }`
 	latestSelection    = `latestReviews { nodes { ` + reviewFields + ` } }`
 	commitSelection    = `commits { nodes { commit { oid messageHeadline messageBody committedDate authoredDate
 		authors(first:100) { nodes { name email user { id login } } totalCount pageInfo { hasNextPage } } } } }`
@@ -230,7 +230,7 @@ func listSelection(requested []string, pr bool) (listFields, error) {
 		for _, field := range []string{"headRefName", "baseRefName", "isDraft"} {
 			selections[field] = ""
 		}
-		selections["headRepository"] = "headRepository { id name }"
+		selections["headRepository"] = "headRepository { id name nameWithOwner }"
 		selections["headRepositoryOwner"] = "headRepositoryOwner { __typename id login ... on User { name } }"
 		selections["mergeCommit"] = "mergeCommit { oid }"
 		selections["potentialMergeCommit"] = "potentialMergeCommit { oid }"

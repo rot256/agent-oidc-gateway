@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -106,12 +107,14 @@ var (
 	}
 )
 
-// Terminal & color scheme matching `gh 2.46.0` (`go-gh/v2/pkg/term` + `mgutz/ansi`).
+// Terminal & color scheme matching `gh 2.107.0` (`go-gh/v2/pkg/term` + `mgutz/ansi`).
 
 type ghColorScheme struct {
-	enabled   bool
-	is256     bool
-	trueColor bool
+	enabled bool
+	is256   bool
+	// theme reports the terminal background ("dark" or "light"); nil when
+	// color is disabled, which gh treats as theme "none".
+	theme *ghThemeProbe
 }
 
 func (c ghColorScheme) wrap(code, reset, s string) string {
@@ -134,26 +137,26 @@ func (c ghColorScheme) gray(s string) string {
 		return s
 	}
 	if c.is256 {
-		return "\x1b[38;5;242m" + s + "\x1b[m"
+		return "\x1b[38;5;242m" + s + "\x1b[0m"
 	}
 	return "\x1b[0;90m" + s + "\x1b[0m"
 }
 
-func (c ghColorScheme) lightGrayUnderline(s string) string {
-	return c.wrap("\x1b[0;2;4;37m", "\x1b[0m", s)
-}
-
-func (c ghColorScheme) hexToRGB(hex, s string) string {
-	if !c.enabled || !c.trueColor || len(hex) != 6 {
+// tableHeader ports cli/cli v2.107.0 pkg/iostreams/color.go
+// ColorScheme.TableHeader: "white+du" on a dark background, "black+hu" on a
+// light one, and "default+u" without a theme.
+func (c ghColorScheme) tableHeader(s string) string {
+	if !c.enabled || s == "" {
 		return s
 	}
-	r, err1 := strconv.ParseInt(hex[0:2], 16, 64)
-	g, err2 := strconv.ParseInt(hex[2:4], 16, 64)
-	b, err3 := strconv.ParseInt(hex[4:6], 16, 64)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return s
+	switch c.theme.resolve() {
+	case ghThemeDark:
+		return "\x1b[0;2;4;37m" + s + "\x1b[0m"
+	case ghThemeLight:
+		return "\x1b[0;4;90m" + s + "\x1b[0m"
+	default:
+		return "\x1b[0;4;39m" + s + "\x1b[0m"
 	}
-	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[0m", r, g, b, s)
 }
 
 func (c ghColorScheme) colorFromString(name string) func(string) string {
@@ -235,11 +238,12 @@ func detectGHIO(opts cliOptions) ghIO {
 		cs: ghColorScheme{
 			enabled: colorEnabled,
 			is256:   is256,
+			theme:   opts.ghTheme,
 		},
 	}
 }
 
-// ghPipeAndTTYOverrideEnvVars lists environment variables read by `gh 2.46.0`
+// ghPipeAndTTYOverrideEnvVars lists environment variables read by `gh 2.107.0`
 // that change output formatting or stderr diagnostics even when stdout is piped.
 var ghPipeAndTTYOverrideEnvVars = []string{
 	"CLICOLOR_FORCE",
@@ -250,14 +254,19 @@ var ghPipeAndTTYOverrideEnvVars = []string{
 
 // ghTTYOnlyOverrideEnvVars lists environment variables read by `gh` that affect
 // paging, color, or styling only when stdout is a terminal, and are ignored by
-// `gh 2.46.0` when stdout is piped (so headless agent harnesses exporting
+// `gh 2.107.0` when stdout is piped (so headless agent harnesses exporting
 // `PAGER=cat`, `NO_COLOR=1`, `COLORTERM`, etc. still route piped calls through
 // the gateway).
 var ghTTYOnlyOverrideEnvVars = []string{
 	"ACCESSIBLE_PROMPTS",
 	"CLICOLOR",
+	"COLORFGBG",
 	"COLORTERM",
+	"GH_ACCESSIBLE_COLORS",
+	"GH_ACCESSIBLE_PROMPTER",
 	"GH_ACCESSIBLE_PROMPTS",
+	"GH_COLOR_LABELS",
+	"GH_EXPERIMENTAL_PROMPTER",
 	"GH_PAGER",
 	"GH_SPINNER_DISABLED",
 	"GLAMOUR_STYLE",
@@ -414,7 +423,7 @@ func newGHTable(ioState ghIO, headers ...string) *ghTable {
 			padFn = ghPadRight
 		}
 		for _, h := range headers {
-			t.addFieldRaw(strings.ToUpper(h), ghTruncate, padFn, t.cs.lightGrayUnderline)
+			t.addFieldRaw(strings.ToUpper(h), ghTruncate, padFn, t.cs.tableHeader)
 		}
 		t.endRow()
 	}
@@ -708,13 +717,10 @@ func renderIssueListOutput(issues []githubapi.IssueViewResult, totalCount int, r
 		title := gwclient.SanitizeDisplayText(iss.Title)
 		labelParts := make([]string, len(iss.Labels))
 		for i, l := range iss.Labels {
-			cleanName := gwclient.SanitizeDisplayText(l.Name)
-			cleanColor := gwclient.SanitizeDisplayText(l.Color)
-			if ioState.stdoutTTY {
-				labelParts[i] = ioState.cs.hexToRGB(cleanColor, cleanName)
-			} else {
-				labelParts[i] = cleanName
-			}
+			// cli/cli v2.107.0 ColorScheme.Label colors labels only with
+			// color_labels enabled (GH_COLOR_LABELS or gh config), and gw
+			// hands GH_COLOR_LABELS to native gh.
+			labelParts[i] = gwclient.SanitizeDisplayText(l.Name)
 		}
 		labelStr := strings.Join(labelParts, ", ")
 
@@ -810,10 +816,12 @@ type ghJSONPRCommit struct {
 	OID             string               `json:"oid"`
 }
 
+// ghJSONPRFile is cli/cli v2.107.0 api/queries_pr.go PullRequestFile.
 type ghJSONPRFile struct {
-	Path      string `json:"path"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
+	Path       string `json:"path"`
+	Additions  int    `json:"additions"`
+	Deletions  int    `json:"deletions"`
+	ChangeType string `json:"changeType"`
 }
 
 func exportPRCommits(in []githubapi.PRCommit) []ghJSONPRCommit {
@@ -849,9 +857,10 @@ func exportPRFiles(in []githubapi.PRFile) []ghJSONPRFile {
 	out := make([]ghJSONPRFile, len(in))
 	for i, f := range in {
 		out[i] = ghJSONPRFile{
-			Path:      f.Path,
-			Additions: f.Additions,
-			Deletions: f.Deletions,
+			Path:       f.Path,
+			Additions:  f.Additions,
+			Deletions:  f.Deletions,
+			ChangeType: f.ChangeType,
 		}
 	}
 	return out
@@ -891,8 +900,9 @@ func exportPRViewMap(pr *githubapi.PRViewResult, fields []string) map[string]any
 				m[f] = nil
 			} else {
 				m[f] = ghJSONRepository{
-					ID:   pr.HeadRepository.ID,
-					Name: pr.HeadRepository.Name,
+					ID:            pr.HeadRepository.ID,
+					Name:          pr.HeadRepository.Name,
+					NameWithOwner: pr.HeadRepository.NameWithOwner,
 				}
 			}
 		case "headRepositoryOwner":
@@ -987,11 +997,15 @@ func renderIssueListJSON(issues []githubapi.IssueViewResult, fields []string) ([
 	return marshalCompactJSONLine(out)
 }
 
+// ghJSONRunStep mirrors the step map of cli/cli v2.107.0
+// pkg/cmd/run/shared/shared.go Run.ExportData (keys in encoding order).
 type ghJSONRunStep struct {
-	Conclusion string `json:"conclusion"`
-	Name       string `json:"name"`
-	Number     int    `json:"number"`
-	Status     string `json:"status"`
+	CompletedAt string `json:"completedAt"`
+	Conclusion  string `json:"conclusion"`
+	Name        string `json:"name"`
+	Number      int    `json:"number"`
+	StartedAt   string `json:"startedAt"`
+	Status      string `json:"status"`
 }
 
 type ghJSONRunJob struct {
@@ -1030,10 +1044,12 @@ func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte,
 				steps := make([]ghJSONRunStep, len(j.Steps))
 				for k, s := range j.Steps {
 					steps[k] = ghJSONRunStep{
-						Name:       s.Name,
-						Status:     s.Status,
-						Conclusion: derefStr(s.Conclusion),
-						Number:     s.Number,
+						CompletedAt: derefTimeISO(s.CompletedAt),
+						Name:        s.Name,
+						Status:      s.Status,
+						Conclusion:  derefStr(s.Conclusion),
+						Number:      s.Number,
+						StartedAt:   derefTimeISO(s.StartedAt),
 					}
 				}
 				jobs[i] = ghJSONRunJob{
@@ -1126,7 +1142,7 @@ func renderRepoViewJSON(repo *githubapi.RepoViewResult, fields []string) ([]byte
 	return marshalCompactJSONLine(m)
 }
 
-// `pr checks` aggregation & rendering matching `gh 2.46.0`.
+// `pr checks` aggregation & rendering matching `gh 2.107.0`.
 
 type ghAggregatedCheck struct {
 	name        string
@@ -1208,7 +1224,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 		}
 	}
 
-	// Match `gh 2.46.0` `eliminateDuplicates`: CheckRuns sort ahead of
+	// Match `gh 2.107.0` `eliminateDuplicates`: CheckRuns sort ahead of
 	// StatusContexts by StartedAt descending, while duplicate StatusContexts
 	// tie-break by CreatedAt descending so the latest status wins.
 	sort.Slice(raw, func(i, j int) bool {
@@ -1275,7 +1291,7 @@ func aggregateGHPRChecks(contexts []githubapi.CheckContext) ([]ghAggregatedCheck
 		checks = append(checks, item)
 	}
 
-	// Match `gh 2.46.0` `output.go:388` sort order verbatim.
+	// Match `gh 2.107.0` `output.go:388` sort order verbatim.
 	sort.Slice(checks, func(i, j int) bool {
 		b0, n0, l0 := checks[i].bucket, checks[i].name, checks[i].link
 		b1, n1, l1 := checks[j].bucket, checks[j].name, checks[j].link
@@ -1375,7 +1391,7 @@ func renderPRChecksOutput(checks []ghAggregatedCheck, counts ghCheckCounts, ioSt
 	return b.String()
 }
 
-// `pr diff` sanitization and ANSI coloring matching `gh 2.46.0`.
+// `pr diff` sanitization and ANSI coloring matching `gh 2.107.0`.
 
 func sanitizeDiffForTTY(raw []byte) []byte {
 	var out bytes.Buffer
@@ -1412,6 +1428,29 @@ func sanitizeDiffForTTY(raw []byte) []byte {
 	return out.Bytes()
 }
 
+// escapeGHDiffTTYLines applies gw's terminal escaping (sanitizeDiffForTTY)
+// to lines that still carry control, format or invisible runes, leaving
+// other lines as gh prints them.
+func escapeGHDiffTTYLines(b []byte) []byte {
+	lines := bytes.SplitAfter(b, []byte{'\n'})
+	var out bytes.Buffer
+	out.Grow(len(b))
+	for _, line := range lines {
+		body := bytes.TrimSuffix(line, []byte{'\n'})
+		if !utf8.Valid(body) || bytes.ContainsFunc(body, ghUnsafeTTYRune) {
+			out.Write(sanitizeDiffForTTY(body))
+			out.Write(line[len(body):])
+			continue
+		}
+		out.Write(line)
+	}
+	return out.Bytes()
+}
+
+func ghUnsafeTTYRune(r rune) bool {
+	return r != '\t' && (!unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r))
+}
+
 var ghDiffHeaderPrefixes = []string{"+++", "---", "diff", "index"}
 
 func colorizeGHDiff(raw []byte) []byte {
@@ -1430,9 +1469,7 @@ func colorizeGHDiff(raw []byte) []byte {
 			break
 		}
 		// Escape any untrusted control/format/invisible runes before wrapping trusted SGR codes.
-		if bytes.ContainsFunc(line, func(r rune) bool {
-			return r != '\t' && (!unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r))
-		}) {
+		if bytes.ContainsFunc(line, ghUnsafeTTYRune) {
 			line = sanitizeDiffForTTY(line)
 		}
 
@@ -1448,7 +1485,7 @@ func colorizeGHDiff(raw []byte) []byte {
 			}
 			switch {
 			case isHdr:
-				color = []byte("\x1b[1;38m")
+				color = []byte("\x1b[1;37m")
 			case len(line) > 0 && line[0] == '+':
 				color = []byte("\x1b[32m")
 			case len(line) > 0 && line[0] == '-':
@@ -1474,26 +1511,107 @@ func colorizeGHDiff(raw []byte) []byte {
 }
 
 // ghDiffChangedFilesRE and extractGHDiffChangedFileNames are ported verbatim
-// from cli/cli v2.46.0 pkg/cmd/pr/diff/diff.go#L271-L287 (changedFilesNames),
-// extracting unquoted `b/<path>` headers from unified diff text and skipping
-// Git-quoted `"a/..." "b/..."` headers identically to `gh 2.46.0`.
-var ghDiffChangedFilesRE = regexp.MustCompile(`(?:^|\n)diff\s--git.*\sb/(.*)`)
+// from cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go (changedFilesNames and
+// diffHeaderRegexp): the optional opening quote of a Git-quoted
+// `"a/..." "b/..."` header is kept in front of the path after `b/`.
+var ghDiffChangedFilesRE = regexp.MustCompile(`(?:^|\n)diff\s--git.*\s("?)b/(.*)`)
 
 func extractGHDiffChangedFileNames(diff []byte) []byte {
 	matches := ghDiffChangedFilesRE.FindAllStringSubmatch(string(diff), -1)
 	var out bytes.Buffer
 	for _, val := range matches {
-		name := strings.TrimSpace(val[1])
+		name := strings.TrimSpace(val[1] + val[2])
 		out.WriteString(name)
 		out.WriteByte('\n')
 	}
 	return out.Bytes()
 }
 
-// `repo view` text rendering matching `gh 2.46.0`.
+// ghDiffContainsEscapeSequence ports cli/cli v2.107.0
+// pkg/iostreams/content.go ContainsEscapeSequence: an ESC byte or a
+// UTF-8-encoded C1 control character (U+0080 to U+009F).
+func ghDiffContainsEscapeSequence(b []byte) bool {
+	if bytes.IndexByte(b, 0x1B) >= 0 {
+		return true
+	}
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		if r >= 0x80 && r <= 0x9F {
+			return true
+		}
+		b = b[size:]
+	}
+	return false
+}
+
+// errGHDiffEscapeSequence is the refusal cli/cli v2.107.0
+// pkg/cmd/pr/diff/diff.go returns when piped, uncolored output would carry
+// terminal escape sequences.
+var errGHDiffEscapeSequence = errors.New("the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway")
+
+// ghTransformBufSize is golang.org/x/text/transform's internal buffer size.
+const ghTransformBufSize = 4096
+
+// errGHTransformShortSrc mirrors transform.ErrShortSrc, which gh's
+// sanitizing content writer reports when an invalid UTF-8 remainder no
+// longer fits its buffer.
+var errGHTransformShortSrc = errors.New("transform: short source buffer")
+
+// ghContentOutSanitize reproduces what gh 2.107.0 writes through its
+// sanitizing IOStreams.ContentOut (a golang.org/x/text/transform.Writer
+// around go-gh v2.17.1 pkg/asciisanitizer.Sanitizer that is never closed):
+// C0 and C1 control characters other than \t, \n, \v and \r become caret
+// notation. An invalid UTF-8 sequence stops the transform; the writer keeps
+// the remainder buffered and never flushes it, or fails once the remainder
+// no longer fits its buffer.
+func ghContentOutSanitize(raw []byte) ([]byte, error) {
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		r, size := utf8.DecodeRune(raw[i:])
+		if r == utf8.RuneError && size < 2 {
+			if len(raw)-i >= ghTransformBufSize {
+				return out.Bytes(), errGHTransformShortSrc
+			}
+			return out.Bytes(), nil
+		}
+		if repl, ok := ghASCIISanitizerCaret(r); ok {
+			out.WriteString(repl)
+		} else {
+			out.Write(raw[i : i+size])
+		}
+		i += size
+	}
+	return out.Bytes(), nil
+}
+
+// ghASCIISanitizerCaret ports go-gh v2.17.1 pkg/asciisanitizer
+// mapControlToCaret (the map values are Go raw strings, so 28 and 156 map
+// to a caret followed by two backslashes).
+func ghASCIISanitizerCaret(r rune) (string, bool) {
+	switch {
+	case r == 9 || r == 10 || r == 11 || r == 13:
+		return "", false
+	case r >= 0 && r <= 31:
+		return ghCaretNotation(r), true
+	case r >= 128 && r <= 159:
+		return ghCaretNotation(r - 128), true
+	default:
+		return "", false
+	}
+}
+
+func ghCaretNotation(c rune) string {
+	if c == 28 {
+		return `^\\`
+	}
+	return "^" + string(rune('@'+c))
+}
+
+// `repo view` text rendering matching `gh 2.107.0`.
 
 func renderRepoViewOutput(selectedRepo string, res *githubapi.RepoViewResult, branch string, ioState ghIO) string {
-	// Match cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L148 (`fullName := ghrepo.FullName(toView)`),
+	// Match cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L151 (`fullName := ghrepo.FullName(toView)`),
 	// preserving the resolved repository selector spelling rather than GraphQL `nameWithOwner`.
 	fullName := gwclient.SanitizeDisplayText(selectedRepo)
 	if fullName == "" {
@@ -1509,11 +1627,8 @@ func renderRepoViewOutput(selectedRepo string, res *githubapi.RepoViewResult, br
 		fmt.Fprintf(&b, "description:\t%s\n", desc)
 		if res.Readme != nil {
 			b.WriteString("--\n")
-			// Match cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L152-L160
-			// (`fmt.Fprintf(stdout, readme.Content)`) verbatim so piped output
-			// is byte-identical to `gh 2.46.0` even when README text contains `%`.
-			var noArgs []any
-			fmt.Fprintf(&b, gwclient.SanitizeMultilineDisplayText(*res.Readme), noArgs...)
+			// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L159 (`fmt.Fprint(stdout, readme.Content)`).
+			b.WriteString(gwclient.SanitizeMultilineDisplayText(*res.Readme))
 			b.WriteByte('\n')
 		}
 		return b.String()
@@ -1537,7 +1652,7 @@ func renderRepoViewOutput(selectedRepo string, res *githubapi.RepoViewResult, br
 	return fmt.Sprintf("%s\n%s\n\n%s\n\n%s\n", ioState.cs.bold(fullName), ttyDesc, readmeContent, viewLine)
 }
 
-// `run view` & `run watch` text rendering matching `gh 2.46.0`.
+// `run view` & `run watch` text rendering matching `gh 2.107.0`.
 
 func isGHRunFailureState(conclusion string) bool {
 	switch conclusion {
@@ -1704,7 +1819,7 @@ func renderRunViewSummary(res *githubapi.CIRunViewResult, repo string, requested
 		} else {
 			b.WriteString("For more information about a job, try: gh run view --job=<job-id>\n")
 		}
-		b.WriteString(cs.gray(fmt.Sprintf("View this run on GitHub: %s\n", runURL)))
+		b.WriteString(cs.gray("View this run on GitHub: "+runURL) + "\n")
 		return b.String(), isGHRunFailureState(res.Run.Conclusion)
 	}
 
@@ -1719,7 +1834,7 @@ func renderRunViewSummary(res *githubapi.CIRunViewResult, repo string, requested
 	} else {
 		fmt.Fprintf(&b, "To see the full job log, try: gh run view --log --job=%d\n", sel.ID)
 	}
-	b.WriteString(cs.gray(fmt.Sprintf("View this run on GitHub: %s\n", runURL)))
+	b.WriteString(cs.gray("View this run on GitHub: "+runURL) + "\n")
 	return b.String(), isGHRunFailureState(selConc)
 }
 

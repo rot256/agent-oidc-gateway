@@ -333,7 +333,7 @@ jobs:
           GW_REQUIRE_SSH_ORACLE: "1"
         run: go test -race -v -run '^TestGit' ./cmd/gw
 
-      - name: Run gh 2.46.0 conformance tests
+      - name: Run gh 2.107.0 conformance tests
         env:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"

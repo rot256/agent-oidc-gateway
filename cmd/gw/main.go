@@ -40,6 +40,9 @@ type cliOptions struct {
 	nowFn         func() time.Time
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
 	invokedAs     string
+	// ghTheme is set by gw gh for gateway-routed commands on a color
+	// terminal; see ghThemeProbe.
+	ghTheme *ghThemeProbe
 }
 
 func (o cliOptions) envPresent(key string) bool {

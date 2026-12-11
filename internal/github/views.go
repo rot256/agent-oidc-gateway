@@ -26,7 +26,7 @@ const (
 		author { ` + actorFields + ` } milestone { number title description dueOn } ` + reactionFields
 	itemFields = itemBaseFields + " body"
 	prFields   = `additions deletions changedFiles isDraft merged mergedAt mergedBy { ` + actorFields + ` }
-		baseRefName baseRefOid headRefName headRefOid headRepository { id name }
+		baseRefName baseRefOid headRefName headRefOid headRepository { id name nameWithOwner }
 		headRepositoryOwner { __typename id login ... on User { name } }
 		isCrossRepository maintainerCanModify mergeable mergeStateStatus reviewDecision
 		mergeCommit { oid } potentialMergeCommit { oid }
@@ -46,6 +46,12 @@ type graphConnection[T any] struct {
 		Next   *bool   `json:"hasNextPage"`
 		Cursor *string `json:"endCursor"`
 	} `json:"pageInfo"`
+}
+
+// graphNodes is a connection read as a single page, for the issue
+// relationships gh shows without paging.
+type graphNodes[T any] struct {
+	Nodes []T `json:"nodes"`
 }
 
 type graphRepo[T any] struct {
@@ -68,6 +74,12 @@ type viewQuery struct {
 	Reactions           json.RawMessage                          `json:"reactionGroups"`
 	Checks              headChecks                               `json:"checks"`
 	StateReason         *string                                  `json:"stateReason"`
+	IssueType           *api.IssueType                           `json:"issueType"`
+	Parent              *api.LinkedIssue                         `json:"parent"`
+	SubIssuePage        *graphNodes[api.LinkedIssue]             `json:"subIssues"`
+	SubIssuesSummary    *api.SubIssuesSummary                    `json:"subIssuesSummary"`
+	BlockedByPage       *graphNodes[api.LinkedIssue]             `json:"blockedBy"`
+	BlockingPage        *graphNodes[api.LinkedIssue]             `json:"blocking"`
 	AssigneePage        graphConnection[api.Actor]               `json:"assigneePage"`
 	LabelPage           graphConnection[api.Label]               `json:"labelPage"`
 	ProjectPage         graphConnection[api.ProjectItem]         `json:"projectPage"`
@@ -107,14 +119,22 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 	return nil
 }
 
+// issueRelationshipFields selects what cli/cli v2.107.0 api/query_builder.go
+// requests for `issue view` (issueType, parent, subIssues, subIssuesSummary,
+// blockedBy, blocking), limited to the fields gh prints.
+const issueRelationshipFields = `issueType { name } parent { number repository { nameWithOwner } }
+	subIssues(first:100) { nodes { number repository { nameWithOwner } } } subIssuesSummary { total completed }
+	blockedBy(first:50) { nodes { number repository { nameWithOwner } } }
+	blocking(first:50) { nodes { number repository { nameWithOwner } } }`
+
 const (
-	assigneeSelection = `assignees { nodes { id login name } }`
+	assigneeSelection = `assignees { nodes { id login name databaseId } }`
 	labelSelection    = `labels { nodes { id name description color } }`
 	projectSelection  = `projectItems { nodes { id project { id title }
 		status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name } } } }`
 	commentSelection = `comments { nodes { ` + commentFields + ` } }`
 	reviewSelection  = `reviews { nodes { ` + reviewFields + ` } }`
-	requestSelection = `reviewRequests { nodes { id requestedReviewer { __typename ... on User { login }
+	requestSelection = `reviewRequests { nodes { id requestedReviewer { __typename ... on User { login name }
 		... on Team { name slug organization { login } } ... on Mannequin { login } ... on Bot { login } ... on EnterpriseTeam { name slug } } } }`
 )
 
@@ -288,7 +308,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*api.IssueV
 	if err != nil {
 		return nil, err
 	}
-	return &api.IssueViewResult{ItemView: out.ItemView, StateReason: out.StateReason}, nil
+	return out.issueResult(), nil
 }
 
 // PRView projects one pull request and its review data.
@@ -313,7 +333,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	if in.Number <= 0 || in.Number > 2147483647 {
 		return nil, ErrInvalidInput
 	}
-	item, tool, fields := "issue", "issue_view", itemFields+" stateReason"
+	item, tool, fields := "issue", "issue_view", itemFields+" stateReason "+issueRelationshipFields
 	if pr {
 		item, tool, fields = "pullRequest", "pr_view", itemFields+" "+prFields+" "+checkSelection("")
 		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
@@ -347,7 +367,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	r.itemID = out.ID
 	var itemResult any = &out.PRViewResult
 	if !pr {
-		itemResult = &api.IssueViewResult{ItemView: out.ItemView, StateReason: out.StateReason}
+		itemResult = out.issueResult()
 	}
 	if err := r.countBytes(itemResult); err != nil {
 		return nil, err
@@ -368,6 +388,24 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, credservice.ErrAccessDenied
 	}
 	return out, nil
+}
+
+func (out *viewQuery) issueResult() *api.IssueViewResult {
+	res := &api.IssueViewResult{ItemView: out.ItemView, StateReason: out.StateReason,
+		IssueType: out.IssueType, Parent: out.Parent}
+	if out.SubIssuePage != nil {
+		res.SubIssues = out.SubIssuePage.Nodes
+	}
+	if out.SubIssuesSummary != nil {
+		res.SubIssuesSummary = *out.SubIssuesSummary
+	}
+	if out.BlockedByPage != nil {
+		res.BlockedBy = out.BlockedByPage.Nodes
+	}
+	if out.BlockingPage != nil {
+		res.Blocking = out.BlockingPage.Nodes
+	}
+	return res
 }
 
 func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool) error {

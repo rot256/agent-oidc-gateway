@@ -18,7 +18,7 @@ import (
 
 const zeroTimeISO = "0001-01-01T00:00:00Z"
 
-// Explicit allowlists of complete native `gh 2.46.0` `--json` fields (§5.1).
+// Explicit allowlists of complete native `gh 2.107.0` `--json` fields (§5.1).
 var (
 	issueViewJSONFields = []string{
 		"assignees",
@@ -123,10 +123,7 @@ func renderPRViewText(pr *githubapi.PRViewResult) string {
 	if pr.State == "OPEN" && pr.IsDraft {
 		state = "DRAFT"
 	}
-	author := ""
-	if pr.Author != nil {
-		author = gwclient.SanitizeDisplayText(pr.Author.Login)
-	}
+	author := gwclient.SanitizeDisplayText(ghAuthorDisplayName(pr.Author))
 	milestone := ""
 	if pr.Milestone != nil {
 		milestone = gwclient.SanitizeDisplayText(pr.Milestone.Title)
@@ -146,8 +143,7 @@ func renderPRViewText(pr *githubapi.PRViewResult) string {
 	fmt.Fprintf(&b, "labels:\t%s\n", formatSortedLabels(pr.Labels))
 	fmt.Fprintf(&b, "assignees:\t%s\n", formatAssignees(pr.Assignees))
 	fmt.Fprintf(&b, "reviewers:\t%s\n", formatPRReviewers(pr))
-	// gh 2.46.0 text view only rendered retired classic projectCards; Projects v2 are exposed via --json projectItems.
-	fmt.Fprintf(&b, "projects:\t\n")
+	fmt.Fprintf(&b, "projects:\t%s\n", formatProjectItems(pr.ProjectItems))
 	fmt.Fprintf(&b, "milestone:\t%s\n", milestone)
 	fmt.Fprintf(&b, "number:\t%d\n", pr.Number)
 	fmt.Fprintf(&b, "url:\t%s\n", gwclient.SanitizeDisplayText(pr.URL))
@@ -160,10 +156,7 @@ func renderPRViewText(pr *githubapi.PRViewResult) string {
 
 func renderIssueViewText(iss *githubapi.IssueViewResult) string {
 	var b strings.Builder
-	author := ""
-	if iss.Author != nil {
-		author = gwclient.SanitizeDisplayText(iss.Author.Login)
-	}
+	author := gwclient.SanitizeDisplayText(ghAuthorDisplayName(iss.Author))
 	milestone := ""
 	if iss.Milestone != nil {
 		milestone = gwclient.SanitizeDisplayText(iss.Milestone.Title)
@@ -175,12 +168,44 @@ func renderIssueViewText(iss *githubapi.IssueViewResult) string {
 	fmt.Fprintf(&b, "labels:\t%s\n", formatSortedLabels(iss.Labels))
 	fmt.Fprintf(&b, "comments:\t%d\n", iss.CommentsCount)
 	fmt.Fprintf(&b, "assignees:\t%s\n", formatAssignees(iss.Assignees))
-	// gh 2.46.0 text view only rendered retired classic projectCards; Projects v2 are exposed via --json projectItems.
-	fmt.Fprintf(&b, "projects:\t\n")
+	fmt.Fprintf(&b, "projects:\t%s\n", formatProjectItems(iss.ProjectItems))
 	fmt.Fprintf(&b, "milestone:\t%s\n", milestone)
+	// cli/cli v2.107.0 pkg/cmd/issue/view/view.go printRawIssuePreview.
+	issueType := ""
+	if iss.IssueType != nil {
+		issueType = gwclient.SanitizeDisplayText(iss.IssueType.Name)
+	}
+	fmt.Fprintf(&b, "issue-type:\t%s\n", issueType)
+	parent := ""
+	if iss.Parent != nil {
+		parent = formatLinkedIssueRef(*iss.Parent)
+	}
+	fmt.Fprintf(&b, "parent:\t%s\n", parent)
+	fmt.Fprintf(&b, "sub-issues:\t%s\n", formatLinkedIssueRefs(iss.SubIssues))
+	subIssuesCompleted := ""
+	if iss.SubIssuesSummary.Total > 0 {
+		subIssuesCompleted = fmt.Sprintf("%d/%d", iss.SubIssuesSummary.Completed, iss.SubIssuesSummary.Total)
+	}
+	fmt.Fprintf(&b, "sub-issues-completed:\t%s\n", subIssuesCompleted)
+	fmt.Fprintf(&b, "blocked-by:\t%s\n", formatLinkedIssueRefs(iss.BlockedBy))
+	fmt.Fprintf(&b, "blocking:\t%s\n", formatLinkedIssueRefs(iss.Blocking))
 	fmt.Fprintf(&b, "number:\t%d\n", iss.Number)
 	fmt.Fprintf(&b, "--\n%s\n", gwclient.SanitizeMultilineDisplayText(iss.Body))
 	return b.String()
+}
+
+// formatLinkedIssueRef ports cli/cli v2.107.0 pkg/cmd/issue/view/view.go
+// formatLinkedIssueRef (owner/repo#N).
+func formatLinkedIssueRef(issue githubapi.LinkedIssue) string {
+	return gwclient.SanitizeDisplayText(fmt.Sprintf("%s#%d", issue.Repository.NameWithOwner, issue.Number))
+}
+
+func formatLinkedIssueRefs(issues []githubapi.LinkedIssue) string {
+	parts := make([]string, len(issues))
+	for i, issue := range issues {
+		parts[i] = formatLinkedIssueRef(issue)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func formatSortedLabels(labels []githubapi.Label) string {
@@ -203,7 +228,84 @@ func formatAssignees(assignees []githubapi.Actor) string {
 	}
 	names := make([]string, len(assignees))
 	for i, a := range assignees {
-		names[i] = gwclient.SanitizeDisplayText(a.Login)
+		names[i] = gwclient.SanitizeDisplayText(ghUserDisplayName(a))
+	}
+	return strings.Join(names, ", ")
+}
+
+// Copilot logins and display name from cli/cli v2.107.0 api/queries_repo.go
+// (CopilotAssigneeLogin, CopilotReviewerLogin, CopilotActorName).
+const (
+	ghCopilotAssigneeLogin = "copilot-swe-agent"
+	ghCopilotReviewerLogin = "copilot-pull-request-reviewer"
+	ghCopilotActorName     = "Copilot"
+)
+
+// ghActorDisplayName ports cli/cli v2.107.0 api/queries_repo.go
+// actorDisplayName: Copilot logins render as "Copilot (AI)", bots as their
+// login, and anyone else with a name as "login (Name)".
+func ghActorDisplayName(typeName, login, name string) string {
+	if login == ghCopilotReviewerLogin || login == ghCopilotAssigneeLogin || login == ghCopilotActorName {
+		return ghCopilotActorName + " (AI)"
+	}
+	if typeName == "Bot" {
+		return login
+	}
+	if name != "" {
+		return login + " (" + name + ")"
+	}
+	return login
+}
+
+func ghActorName(a *githubapi.Actor) string {
+	if a == nil || a.Name == nil {
+		return ""
+	}
+	return *a.Name
+}
+
+// ghAuthorDisplayName ports cli/cli v2.107.0 api/queries_issue.go
+// Author.DisplayName (gh selects the author's name only on User).
+func ghAuthorDisplayName(a *githubapi.Actor) string {
+	if a == nil {
+		return ""
+	}
+	return ghActorDisplayName("", a.Login, ghActorName(a))
+}
+
+// ghUserDisplayName ports cli/cli v2.107.0 api/queries_repo.go
+// GitHubUser.DisplayName, used for assignees.
+func ghUserDisplayName(a githubapi.Actor) string {
+	return ghActorDisplayName("", a.Login, ghActorName(&a))
+}
+
+// ghCommentAuthorDisplayName ports cli/cli v2.107.0 api/queries_issue.go
+// CommentAuthor.DisplayName: gh selects only the login of comment and
+// review authors.
+func ghCommentAuthorDisplayName(a *githubapi.Actor) string {
+	if a == nil {
+		return ""
+	}
+	return ghActorDisplayName("", a.Login, "")
+}
+
+// formatProjectItems ports the Projects v2 part of cli/cli v2.107.0
+// pkg/cmd/pr/view/view.go prProjectList and pkg/cmd/issue/view/view.go
+// issueProjectList (classic project cards no longer exist on github.com).
+func formatProjectItems(items []githubapi.ProjectItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		col := ""
+		if item.Status != nil {
+			col = item.Status.Name
+		}
+		if col == "" {
+			col = "No Status"
+		}
+		names = append(names, gwclient.SanitizeDisplayText(item.Project.Title+" ("+col+")"))
 	}
 	return strings.Join(names, ", ")
 }
@@ -224,18 +326,14 @@ func formatPRReviewers(pr *githubapi.PRViewResult) string {
 		if login == prAuthor {
 			continue
 		}
-		display := gwclient.SanitizeDisplayText(login)
+		display := gwclient.SanitizeDisplayText(ghCommentAuthorDisplayName(r.Author))
 		if display == "" {
 			display = "ghost"
 		}
 		states[display] = r.State
 	}
 	for _, rr := range pr.ReviewRequests {
-		name := requestedReviewerDisplayName(rr.RequestedReviewer)
-		if name == "" {
-			continue
-		}
-		states[gwclient.SanitizeDisplayText(name)] = "REQUESTED"
+		states[gwclient.SanitizeDisplayText(requestedReviewerDisplayName(rr.RequestedReviewer))] = "REQUESTED"
 	}
 	if len(states) == 0 {
 		return ""
@@ -269,26 +367,31 @@ func formatPRReviewers(pr *githubapi.PRViewResult) string {
 	return strings.Join(append(completed, requested...), ", ")
 }
 
+// requestedReviewerDisplayName ports cli/cli v2.107.0
+// api/queries_pr_review.go RequestedReviewer.DisplayName. gh selects only
+// User{login,name}, Bot{login} and Team{organization{login},name,slug}, so
+// any other reviewer type renders as an empty name.
 func requestedReviewerDisplayName(rev *githubapi.Reviewer) string {
 	if rev == nil {
 		return ""
 	}
 	switch rev.Type {
-	case "User", "Bot", "Mannequin":
-		return rev.Login
-	case "Team", "EnterpriseTeam":
-		if rev.Organization != nil && rev.Organization.Login != "" && rev.Slug != "" {
-			return rev.Organization.Login + "/" + rev.Slug
+	case "Team":
+		org := ""
+		if rev.Organization != nil {
+			org = rev.Organization.Login
 		}
-		if rev.Slug != "" {
-			return rev.Slug
-		}
+		return org + "/" + rev.Slug
+	case "User":
+		name := ""
 		if rev.Name != nil {
-			return *rev.Name
+			name = *rev.Name
 		}
-		return ""
+		return ghActorDisplayName(rev.Type, rev.Login, name)
+	case "Bot":
+		return ghActorDisplayName(rev.Type, rev.Login, "")
 	default:
-		return ""
+		return ghActorDisplayName(rev.Type, "", "")
 	}
 }
 
@@ -307,10 +410,7 @@ func renderCommentsText(comments []githubapi.ConversationComment, reviews []gith
 		if c.IsMinimized {
 			continue
 		}
-		author := ""
-		if c.Author != nil {
-			author = gwclient.SanitizeDisplayText(c.Author.Login)
-		}
+		author := gwclient.SanitizeDisplayText(ghCommentAuthorDisplayName(c.Author))
 		assoc := strings.ToLower(gwclient.SanitizeDisplayText(c.AuthorAssociation))
 		if assoc == "" {
 			assoc = "none"
@@ -332,10 +432,7 @@ func renderCommentsText(comments []githubapi.ConversationComment, reviews []gith
 		if r.State == "COMMENTED" && r.Body == "" {
 			continue
 		}
-		author := ""
-		if r.Author != nil {
-			author = gwclient.SanitizeDisplayText(r.Author.Login)
-		}
+		author := gwclient.SanitizeDisplayText(ghCommentAuthorDisplayName(r.Author))
 		assoc := strings.ToLower(gwclient.SanitizeDisplayText(r.AuthorAssociation))
 		if assoc == "" {
 			assoc = "none"
@@ -419,12 +516,14 @@ func renderRunListText(runs []githubapi.CIRunItem, now time.Time) string {
 	return b.String()
 }
 
-// JSON export structs matching `gh 2.46.0` exact wire shapes and field ordering.
+// JSON export structs matching `gh 2.107.0` exact wire shapes and field ordering.
 
+// ghJSONAssignee is cli/cli v2.107.0 api/queries_repo.go GitHubUser.
 type ghJSONAssignee struct {
-	ID    string `json:"id"`
-	Login string `json:"login"`
-	Name  string `json:"name"`
+	ID         string `json:"id"`
+	Login      string `json:"login"`
+	Name       string `json:"name"`
+	DatabaseID int64  `json:"databaseId"`
 }
 
 type ghJSONCommentAuthor struct {
@@ -445,9 +544,12 @@ type ghJSONMilestone struct {
 	DueOn       *string `json:"dueOn"`
 }
 
+// ghJSONRepository is cli/cli v2.107.0 api/queries_pr.go PRRepository as
+// exported for headRepository (databaseId and viewerPermission omitted).
 type ghJSONRepository struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	NameWithOwner string `json:"nameWithOwner"`
 }
 
 type ghJSONRepoOwner struct {
@@ -550,6 +652,9 @@ func exportAssignees(in []githubapi.Actor) []ghJSONAssignee {
 			ID:    derefStr(a.ID),
 			Login: a.Login,
 			Name:  derefStr(a.Name),
+		}
+		if a.DatabaseID != nil {
+			out[i].DatabaseID = *a.DatabaseID
 		}
 	}
 	return out

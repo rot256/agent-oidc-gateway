@@ -36,12 +36,14 @@ const (
 
 var maxGHWatchPolls = defaultMaxGHWatchPolls
 
+// validGHRunStatuses is cli/cli v2.107.0 pkg/cmd/run/shared/shared.go AllStatuses.
 var validGHRunStatuses = []string{
 	"queued",
 	"completed",
 	"in_progress",
 	"requested",
 	"waiting",
+	"pending",
 	"action_required",
 	"cancelled",
 	"failure",
@@ -93,7 +95,7 @@ type ghTargetProbe struct {
 	err      error
 }
 
-// ghNilBoolValue and ghNilBoolFlag are ported verbatim from cli/cli v2.46.0
+// ghNilBoolValue and ghNilBoolFlag are ported verbatim from cli/cli v2.107.0
 // pkg/cmdutil/flags.go#L19-L25, L96-L125 (`NilBoolFlag` / `boolValue`).
 type ghNilBoolValue struct {
 	b **bool
@@ -122,7 +124,7 @@ func ghNilBoolFlag(fs *pflag.FlagSet, p **bool, name, shorthand string) {
 	f.NoOptDefVal = "true"
 }
 
-// ghEnumValue and ghStringEnumFlag are ported verbatim from cli/cli v2.46.0
+// ghEnumValue and ghStringEnumFlag are ported verbatim from cli/cli v2.107.0
 // pkg/cmdutil/flags.go#L27-L36, L68-L70, L127-L147, L175-L182 (`StringEnumFlag` / `enumValue`),
 // validating each flag occurrence case-insensitively during `pflag.Parse` while
 // preserving the caller's raw value string without lowercasing.
@@ -175,8 +177,8 @@ func ghShortHasNoOptDefVal(name string, fs *pflag.FlagSet) bool {
 	return flag.NoOptDefVal != ""
 }
 
-// stripGHFlags is ported verbatim from github.com/spf13/cobra v1.6.1
-// command.go#L618-L654 (`stripFlags`), matching how `gh 2.46.0` discovers
+// stripGHFlags is ported verbatim from github.com/spf13/cobra v1.10.2
+// command.go#L674-L709 (`stripFlags`), matching how `gh 2.107.0` discovers
 // `<group>` and `<subcommand>` across interspersed flags.
 func stripGHFlags(args []string, flags *pflag.FlagSet) []string {
 	if len(args) == 0 {
@@ -206,15 +208,31 @@ Loop:
 	return commands
 }
 
-// ghArgsMinusFirstX is ported verbatim from github.com/spf13/cobra v1.6.1
-// command.go#L658-L668 (`argsMinusFirstX`).
-func ghArgsMinusFirstX(args []string, x string) []string {
-	for i, y := range args {
-		if x == y {
-			ret := make([]string, 0, len(args)-1)
-			ret = append(ret, args[:i]...)
-			ret = append(ret, args[i+1:]...)
-			return ret
+// ghArgsMinusFirstX is ported verbatim from github.com/spf13/cobra v1.10.2
+// command.go#L712-L748 (`argsMinusFirstX`): only the first non-flag x is
+// removed, and the value of a flag that takes one is never mistaken for x.
+func ghArgsMinusFirstX(args []string, x string, flags *pflag.FlagSet) []string {
+	if len(args) == 0 {
+		return args
+	}
+Loop:
+	for pos := 0; pos < len(args); pos++ {
+		s := args[pos]
+		switch {
+		case s == "--":
+			break Loop
+		case strings.HasPrefix(s, "--") && !strings.Contains(s, "=") && !ghFlagHasNoOptDefVal(s[2:], flags):
+			fallthrough
+		case strings.HasPrefix(s, "-") && !strings.Contains(s, "=") && len(s) == 2 && !ghShortHasNoOptDefVal(s[1:], flags):
+			pos++
+			continue
+		case !strings.HasPrefix(s, "-"):
+			if s == x {
+				ret := make([]string, 0, len(args)-1)
+				ret = append(ret, args[:pos]...)
+				ret = append(ret, args[pos+1:]...)
+				return ret
+			}
 		}
 	}
 	return args
@@ -786,7 +804,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	nonGHHost := gwclient.NonGitHubHostFromEnv(opts.getenv)
 
-	// Root command flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91, L99
+	// Root command flags from cli/cli v2.107.0 pkg/cmd/root/root.go#L104, L112
 	// (no `-h` shorthand registered; pflag handles `-h` via pflag.ErrHelp).
 	rootFS := newSilentGHFlagSet("gh")
 	var rootHelp, rootVersion bool
@@ -811,7 +829,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	firstWord := rootCmds[0]
-	afterFirst := ghArgsMinusFirstX(args, firstWord)
+	afterFirst := ghArgsMinusFirstX(args, firstWord, rootFS)
 
 	// `gw gh help [group [subcommand]]`
 	if firstWord == "help" {
@@ -860,8 +878,8 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
-	// Group persistent flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91 and
-	// pkg/cmdutil/repo_override.go#L23 (`pr`, `issue`, `run` enable `-R, --repo`; `repo` does not).
+	// Group persistent flags from cli/cli v2.107.0 pkg/cmd/root/root.go#L104 and
+	// pkg/cmdutil/repo_override.go#L37 (`pr`, `issue`, `run` enable `-R, --repo`; `repo` does not).
 	groupFS := newSilentGHFlagSet(group)
 	var groupHelp bool
 	var groupRepo string
@@ -888,7 +906,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
-	subArgs := ghArgsMinusFirstX(afterFirst, rawSub)
+	subArgs := ghArgsMinusFirstX(afterFirst, rawSub, groupFS)
 	pf := newGHSubcommandFlagSet(group, canonSub)
 	if err := pf.fs.Parse(subArgs); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -941,6 +959,23 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		(fullCmd == "pr view" || fullCmd == "issue view" || fullCmd == "repo view") {
 		return execNativeGH(args, opts)
 	}
+
+	// gh 2.107.0 asks a color terminal for its theme at startup; gw asks
+	// once it commits to the gateway (callGHGatewayErr) or first writes.
+	nativeOpts, routedOpts := opts, opts
+	if ioState.cs.enabled {
+		if f, ok := opts.stdout.(fdProvider); ok {
+			term := ""
+			if opts.getenv != nil {
+				term = opts.getenv("TERM")
+			}
+			probe := newGHThemeProbe(int(f.Fd()), term)
+			routedOpts.ghTheme = probe
+			routedOpts.stdout = ghThemeTriggerWriter{w: opts.stdout, probe: probe}
+			routedOpts.stderr = ghThemeTriggerWriter{w: opts.stderr, probe: probe}
+		}
+	}
+	opts = routedOpts
 
 	var code int
 	switch fullCmd {
@@ -995,18 +1030,18 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	if code == ghFallbackNative {
-		return execNativeGH(args, opts)
+		return execNativeGH(args, nativeOpts)
 	}
 	return code
 }
 
 // newGHSubcommandFlagSet registers gateway-routed flags using the exact names,
-// shorthands, types, defaults, and enum validators from cli/cli v2.46.0.
+// shorthands, types, defaults, and enum validators from cli/cli v2.107.0.
 func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 	fs := newSilentGHFlagSet(group + " " + canonSub)
 	pf := &ghCommandFlags{fs: fs}
 
-	// Persistent flags: pkg/cmd/root/root.go#L91 and pkg/cmdutil/repo_override.go#L23.
+	// Persistent flags: pkg/cmd/root/root.go#L104 and pkg/cmdutil/repo_override.go#L37.
 	fs.BoolVar(&pf.help, "help", false, "")
 	if group != "repo" {
 		fs.StringVarP(&pf.repo, "repo", "R", "", "")
@@ -1014,7 +1049,7 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 
 	switch group + " " + canonSub {
 	case "pr create":
-		// cli/cli v2.46.0 pkg/cmd/pr/create/create.go#L209-L214
+		// cli/cli v2.107.0 pkg/cmd/pr/create/create.go#L392-L397
 		fs.BoolVarP(&pf.draft, "draft", "d", false, "")
 		fs.StringVarP(&pf.title, "title", "t", "", "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
@@ -1022,7 +1057,7 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringVarP(&pf.base, "base", "B", "", "")
 		fs.StringVarP(&pf.head, "head", "H", "", "")
 	case "pr list":
-		// cli/cli v2.46.0 pkg/cmd/pr/list/list.go#L102-L112 & pkg/cmdutil/json_flags.go#L28
+		// cli/cli v2.107.0 pkg/cmd/pr/list/list.go#L116-L126 & pkg/cmdutil/json_flags.go#L45
 		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
 		ghStringEnumFlag(fs, &pf.state, "state", "s", "open", []string{"open", "closed", "merged", "all"})
 		fs.StringVarP(&pf.base, "base", "B", "", "")
@@ -1034,42 +1069,42 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		ghNilBoolFlag(fs, &pf.draftNil, "draft", "d")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "pr view", "issue view":
-		// cli/cli v2.46.0 pkg/cmd/pr/view/view.go#L74-L75 & pkg/cmd/issue/view/view.go#L73-L74
+		// cli/cli v2.107.0 pkg/cmd/pr/view/view.go#L97-L98 & pkg/cmd/issue/view/view.go#L93-L94
 		fs.BoolVarP(&pf.comments, "comments", "c", false, "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "pr checks", "pr close", "pr reopen", "issue reopen":
-		// cli/cli v2.46.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no gateway-routed local flags)
+		// cli/cli v2.107.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no gateway-routed local flags)
 	case "pr diff":
-		// cli/cli v2.46.0 pkg/cmd/pr/diff/diff.go#L91-L93
+		// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L117-L119
 		ghStringEnumFlag(fs, &pf.color, "color", "", "auto", []string{"always", "never", "auto"})
 		fs.BoolVar(&pf.nameOnly, "name-only", false, "")
 	case "pr edit":
-		// cli/cli v2.46.0 pkg/cmd/pr/edit/edit.go#L139-L141
+		// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L246-L248
 		fs.StringVarP(&pf.title, "title", "t", "", "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 	case "pr ready":
-		// cli/cli v2.46.0 pkg/cmd/pr/ready/ready.go#L62
+		// cli/cli v2.107.0 pkg/cmd/pr/ready/ready.go#L62
 		fs.BoolVar(&pf.undo, "undo", false, "")
 	case "pr comment", "issue comment":
-		// cli/cli v2.46.0 pkg/cmd/pr/comment/comment.go#L73-L74 & pkg/cmd/issue/comment/comment.go#L67-L68
+		// cli/cli v2.107.0 pkg/cmd/pr/comment/comment.go#L107-L108 & pkg/cmd/issue/comment/comment.go#L128-L129
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 	case "pr review":
-		// cli/cli v2.46.0 pkg/cmd/pr/review/review.go#L88-L92
+		// cli/cli v2.107.0 pkg/cmd/pr/review/review.go#L117-L121
 		fs.BoolVarP(&pf.approve, "approve", "a", false, "")
 		fs.BoolVarP(&pf.reviewComment, "comment", "c", false, "")
 		fs.BoolVarP(&pf.requestChanges, "request-changes", "r", false, "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 	case "pr merge":
-		// cli/cli v2.46.0 pkg/cmd/pr/merge/merge.go#L179-L184
+		// cli/cli v2.107.0 pkg/cmd/pr/merge/merge.go#L179-L184
 		fs.BoolVarP(&pf.merge, "merge", "m", false, "")
 		fs.BoolVarP(&pf.rebase, "rebase", "r", false, "")
 		fs.BoolVarP(&pf.squash, "squash", "s", false, "")
 		fs.StringVar(&pf.matchHead, "match-head-commit", "", "")
 	case "issue list":
-		// cli/cli v2.46.0 pkg/cmd/issue/list/list.go#L100-L109 & pkg/cmdutil/json_flags.go#L28
+		// cli/cli v2.107.0 pkg/cmd/issue/list/list.go#L110-L120 & pkg/cmdutil/json_flags.go#L45
 		fs.StringVarP(&pf.assignee, "assignee", "a", "", "")
 		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
 		ghStringEnumFlag(fs, &pf.state, "state", "s", "open", []string{"open", "closed", "all"})
@@ -1080,16 +1115,16 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringVarP(&pf.search, "search", "S", "", "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "issue create":
-		// cli/cli v2.46.0 pkg/cmd/issue/create/create.go#L112-L117
+		// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L180-L186
 		fs.StringVarP(&pf.title, "title", "t", "", "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
 	case "issue close":
-		// cli/cli v2.46.0 pkg/cmd/issue/close/close.go#L57
+		// cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L85
 		ghStringEnumFlag(fs, &pf.reason, "reason", "r", "", []string{"completed", "not planned"})
 	case "run list":
-		// cli/cli v2.46.0 pkg/cmd/run/list/list.go#L75-L83 & pkg/cmdutil/json_flags.go#L28
+		// cli/cli v2.107.0 pkg/cmd/run/list/list.go#L88-L97 & pkg/cmdutil/json_flags.go#L45
 		fs.IntVarP(&pf.limit, "limit", "L", 20, "")
 		fs.StringVarP(&pf.workflow, "workflow", "w", "", "")
 		fs.StringVarP(&pf.branch, "branch", "b", "", "")
@@ -1100,7 +1135,7 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		ghStringEnumFlag(fs, &pf.status, "status", "s", "", validGHRunStatuses)
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "run view":
-		// cli/cli v2.46.0 pkg/cmd/run/view/view.go#L161-L169 & pkg/cmdutil/json_flags.go#L28
+		// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L207-L215 & pkg/cmdutil/json_flags.go#L45
 		fs.BoolVarP(&pf.verbose, "verbose", "v", false, "")
 		fs.BoolVar(&pf.exitStatus, "exit-status", false, "")
 		fs.StringVarP(&pf.job, "job", "j", "", "")
@@ -1109,14 +1144,14 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.Uint64VarP(&pf.attempt, "attempt", "a", 0, "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "run rerun":
-		// cli/cli v2.46.0 pkg/cmd/run/rerun/rerun.go#L82
+		// cli/cli v2.107.0 pkg/cmd/run/rerun/rerun.go#L90
 		fs.BoolVar(&pf.failed, "failed", false, "")
 	case "run watch":
-		// cli/cli v2.46.0 pkg/cmd/run/watch/watch.go#L80-L81
+		// cli/cli v2.107.0 pkg/cmd/run/watch/watch.go#L101-L103
 		fs.BoolVar(&pf.exitStatus, "exit-status", false, "")
 		fs.IntVarP(&pf.interval, "interval", "i", 3, "")
 	case "repo view":
-		// cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L68-L69 & pkg/cmdutil/json_flags.go#L28
+		// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L70-L71 & pkg/cmdutil/json_flags.go#L45
 		fs.StringVarP(&pf.branch, "branch", "b", "", "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	}
@@ -1318,7 +1353,7 @@ func withoutGHRepoEnv(getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
 	}
 }
 
-// Item URL paths gh 2.46.0 accepts as selectors (pkg/cmd/pr/shared/finder.go
+// Item URL paths gh 2.107.0 accepts as selectors (pkg/cmd/pr/shared/finder.go
 // pullURLRE and pkg/cmd/issue/shared/lookup.go issueURLRE). Any other URL is
 // treated by gh as a branch name or rejected, so it does not select a host.
 var (
@@ -1462,17 +1497,26 @@ func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOption
 	return repo, exitOK
 }
 
-func callGHGatewayErr(ctx context.Context, opts cliOptions, operation string, input any, dst any) error {
-	payload, err := gwclient.EncodeGitHubRequest(input)
-	if err != nil {
-		return err
-	}
-	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
+// openGHGatewaySession opens the gateway session for a gateway-routed gh
+// command. gh 2.107.0 builds its color scheme, and so asks a color terminal
+// for its theme, at startup (internal/ghcmd/cmd.go printAuthWarnings) before
+// any API request; gw commits to the gateway here, so it asks now.
+func openGHGatewaySession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
+	opts.ghTheme.resolve()
+	return gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
 		Cwd:    opts.cwd,
 		Mode:   gwclient.CallModeWrapper,
 		Getenv: opts.getenv,
 		Now:    opts.nowFn,
 	})
+}
+
+func callGHGatewayErr(ctx context.Context, opts cliOptions, operation string, input any, dst any) error {
+	payload, err := gwclient.EncodeGitHubRequest(input)
+	if err != nil {
+		return err
+	}
+	sess, err := openGHGatewaySession(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -1512,7 +1556,7 @@ func writeCheckedGHOutput(stdout, stderr io.Writer, prefix string, data []byte, 
 }
 
 func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/create/create.go#L135, L175-L191
+	// cli/cli v2.107.0 pkg/cmd/pr/create/create.go#L283, L323-L352
 	if len(pf.positional) > 0 {
 		return ghFallbackNative
 	}
@@ -1615,7 +1659,7 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 }
 
 func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/list/list.go#L82-L97, L142
+	// cli/cli v2.107.0 pkg/cmd/pr/list/list.go#L96-L111, L160
 	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
 		return ghFallbackNative
 	}
@@ -1672,7 +1716,7 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	}
 
 	ioState := detectGHIO(opts)
-	// cli/cli v2.46.0 pkg/cmd/pr/shared/params.go FilterOptions.IsDefault()
+	// cli/cli v2.107.0 pkg/cmd/pr/shared/params.go FilterOptions.IsDefault()
 	// intentionally omits Draft when choosing the TTY header and empty message.
 	hasFilters := state != "open" || len(pf.labels) > 0 ||
 		pf.assignee != "" || pf.author != "" ||
@@ -1692,7 +1736,7 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 }
 
 func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/issue/list/list.go#L81-L94, L134
+	// cli/cli v2.107.0 pkg/cmd/issue/list/list.go#L91-L104, L145
 	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
 		return ghFallbackNative
 	}
@@ -1876,7 +1920,7 @@ func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 }
 
 func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/diff/diff.go#L65-L83: `StringEnumFlag` validates
+	// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go#L91-L109: `StringEnumFlag` validates
 	// case-insensitively during pflag.Parse, and RunE then checks an exact
 	// lowercase switch (`"always"`, `"auto"`, `"never"`).
 	switch pf.color {
@@ -1913,30 +1957,45 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		return exitOK
 	}
 
+	// cli/cli v2.107.0 pkg/cmd/pr/diff/diff.go diffRun: --name-only and
+	// uncolored terminal output go through the sanitizing ContentOut,
+	// colored output is always sanitized, and piped uncolored output is
+	// written verbatim unless it carries escape sequences, which are refused.
+	// On a terminal gw keeps its stricter escaping (sanitizeDiffForTTY), so no
+	// control, format or invisible rune reaches the terminal.
 	ioState := detectGHIO(opts)
-	out := raw
-	if ioState.stdoutTTY {
-		out = sanitizeDiffForTTY(out)
-	}
-	if pf.nameOnly {
-		names := extractGHDiffChangedFileNames(out)
-		if len(names) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr diff", names, "") {
-			return exitGHError
-		}
-		return exitOK
-	}
 	useColor := pf.color == "always" || (pf.color == "auto" && ioState.cs.enabled)
-	if useColor {
-		out = colorizeGHDiff(out)
+	var out []byte
+	var outErr error
+	switch {
+	case pf.nameOnly:
+		out, outErr = ghContentOutSanitize(extractGHDiffChangedFileNames(raw))
+		if ioState.stdoutTTY {
+			out = escapeGHDiffTTYLines(out)
+		}
+	case useColor && ioState.stdoutTTY:
+		out = colorizeGHDiff(sanitizeDiffForTTY(raw))
+	case useColor:
+		out = colorizeGHDiff(raw)
+	case ioState.stdoutTTY:
+		out = sanitizeDiffForTTY(raw)
+	case ghDiffContainsEscapeSequence(raw):
+		outErr = errGHDiffEscapeSequence
+	default:
+		out = raw
 	}
-	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr diff", out, "") {
+	if len(out) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr diff", out, "") {
+		return exitGHError
+	}
+	if outErr != nil {
+		fmt.Fprintln(opts.stderr, outErr)
 		return exitGHError
 	}
 	return exitOK
 }
 
 func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/edit/edit.go#L72-L128
+	// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L145-L242
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
 		return ghFallbackNative
@@ -2102,7 +2161,7 @@ func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, 
 }
 
 func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/shared/commentable.go#L51-L80
+	// cli/cli v2.107.0 pkg/cmd/pr/shared/commentable.go#L71-L153
 	operation := githubapi.IssueComment
 	prefix := "gw gh issue comment"
 	if isPR {
@@ -2153,7 +2212,7 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 }
 
 func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/review/review.go#L60-L120
+	// cli/cli v2.107.0 pkg/cmd/pr/review/review.go#L83-L178
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
 		return ghFallbackNative
@@ -2232,7 +2291,7 @@ func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 }
 
 func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/pr/merge/merge.go#L95-L120
+	// cli/cli v2.107.0 pkg/cmd/pr/merge/merge.go#L95-L120
 	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
 		return ghFallbackNative
@@ -2289,12 +2348,7 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 		return exitGHError
 	}
-	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:    opts.cwd,
-		Mode:   gwclient.CallModeWrapper,
-		Getenv: opts.getenv,
-		Now:    opts.nowFn,
-	})
+	sess, err := openGHGatewaySession(ctx, opts)
 	if err != nil {
 		return reportGHError(opts.stderr, err)
 	}
@@ -2326,7 +2380,7 @@ func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 }
 
 func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/issue/create/create.go#L65, L72-L103
+	// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L106, L121-L171
 	if len(pf.positional) > 0 {
 		return ghFallbackNative
 	}
@@ -2386,7 +2440,7 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 		return ghFallbackNative
 	}
 
-	// Match cli/cli v2.46.0 pkg/cmd/issue/close/close.go#L126-L134 verbatim:
+	// Match cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L179-L189 verbatim:
 	// `StringEnumFlag` accepts `completed` and `not planned` case-insensitively
 	// while preserving the raw string, and `apiClose` maps only exact lowercase
 	// `"not planned"` to `NOT_PLANNED` and all other non-empty values (including
@@ -2440,7 +2494,7 @@ func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOption
 }
 
 func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/run/list/list.go#L52-L67, L105 (forwards `opts.Status`
+	// cli/cli v2.107.0 pkg/cmd/run/list/list.go#L55-L80, L119 (forwards `opts.Status`
 	// verbatim without lowercasing).
 	if len(pf.positional) > 0 || pf.limit <= 0 || pf.limit > 100 {
 		return ghFallbackNative
@@ -2508,7 +2562,7 @@ func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 }
 
 func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/run/view/view.go#L105, L129-L154
+	// cli/cli v2.107.0 pkg/cmd/run/view/view.go#L142, L175-L200
 	if len(pf.positional) > 1 || pf.attempt > math.MaxInt32 {
 		return ghFallbackNative
 	}
@@ -2644,7 +2698,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 }
 
 func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/run/rerun/rerun.go#L56-L74
+	// cli/cli v2.107.0 pkg/cmd/run/rerun/rerun.go#L60-L82
 	if len(pf.positional) != 1 {
 		return ghFallbackNative
 	}
@@ -2686,7 +2740,7 @@ func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 }
 
 func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/run/watch/watch.go#L61-L81, L146
+	// cli/cli v2.107.0 pkg/cmd/run/watch/watch.go#L82-L103, L176
 	if len(pf.positional) != 1 {
 		return ghFallbackNative
 	}
@@ -2719,12 +2773,7 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 		return exitGHError
 	}
 
-	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
-		Cwd:    opts.cwd,
-		Mode:   gwclient.CallModeWrapper,
-		Getenv: opts.getenv,
-		Now:    opts.nowFn,
-	})
+	sess, err := openGHGatewaySession(ctx, opts)
 	if err != nil {
 		return reportGHError(opts.stderr, err)
 	}
@@ -2831,7 +2880,7 @@ func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 }
 
 func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
-	// cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L55, L80-L160
+	// cli/cli v2.107.0 pkg/cmd/repo/view/view.go#L57, L82-L162
 	if len(pf.positional) > 1 {
 		return ghFallbackNative
 	}

@@ -100,9 +100,10 @@ type PRListItem struct {
 }
 
 type PRFile struct {
-	Path      string `json:"path"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
+	Path       string `json:"path"`
+	Additions  int    `json:"additions"`
+	Deletions  int    `json:"deletions"`
+	ChangeType string `json:"changeType,omitzero"`
 }
 
 type PRCommit struct {
@@ -181,10 +182,12 @@ type CIJob struct {
 }
 
 type CIStep struct {
-	Number     int     `json:"number"`
-	Name       string  `json:"name"`
-	Status     string  `json:"status"`
-	Conclusion *string `json:"conclusion"`
+	Number      int     `json:"number"`
+	Name        string  `json:"name"`
+	Status      string  `json:"status"`
+	Conclusion  *string `json:"conclusion"`
+	StartedAt   *string `json:"started_at,omitzero"`
+	CompletedAt *string `json:"completed_at,omitzero"`
 }
 
 type RepoViewInput struct {

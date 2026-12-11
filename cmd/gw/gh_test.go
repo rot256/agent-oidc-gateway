@@ -52,7 +52,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-var ghOracleVersionRe = regexp.MustCompile(`^gh version 2\.46\.0 \(`)
+var ghOracleVersionRe = regexp.MustCompile(`^gh version 2\.107\.0 \(`)
 
 func requireGHOracle(t *testing.T) string {
 	t.Helper()
@@ -61,7 +61,7 @@ func requireGHOracle(t *testing.T) string {
 		if os.Getenv("GW_REQUIRE_GH_ORACLE") != "" {
 			t.Fatal("GW_GH_ORACLE is required")
 		}
-		t.Skip("set GW_GH_ORACLE to the provisioned gh 2.46.0 binary")
+		t.Skip("set GW_GH_ORACLE to the provisioned gh 2.107.0 binary")
 	}
 	if !filepath.IsAbs(oracle) {
 		t.Fatalf("GW_GH_ORACLE must be an absolute path (got %q)", oracle)
@@ -69,13 +69,13 @@ func requireGHOracle(t *testing.T) string {
 	code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}, nil, oracle, "--version")
 	firstLine, _, _ := strings.Cut(string(out), "\n")
 	if code != 0 || !ghOracleVersionRe.MatchString(firstLine) {
-		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version 2.46.0)", code, out, errOut)
+		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version 2.107.0)", code, out, errOut)
 	}
 	return oracle
 }
 
 // gqlSelField and parseTestGQLSelection project a complete GraphQL fixture map
-// down to the exact fields and aliases requested by either `gh 2.46.0`
+// down to the exact fields and aliases requested by either `gh 2.107.0`
 // (`shurcooL/githubv4`, which rejects unrequested fields) or `internal/github`.
 type gqlSelField struct {
 	alias string
@@ -285,9 +285,12 @@ func projectTestGQL(val any, fields []gqlSelField, frags map[string][]gqlSelFiel
 				out[a] = projectTestGQL(fn(a, m.args), m.sub, frags)
 				continue
 			}
-			raw, ok := v[a]
+			// Resolve the field by its schema name so an alias such as
+			// `databaseId: fullDatabaseId` gets the aliased field's value and
+			// type; alias-only fixture keys remain as a fallback.
+			raw, ok := v[m.name]
 			if !ok {
-				raw, ok = v[m.name]
+				raw, ok = v[a]
 			}
 			if !ok {
 				continue
@@ -515,7 +518,7 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 	apiSrv := httptest.NewTLSServer(handler)
 	t.Cleanup(apiSrv.Close)
 
-	// CONNECT HTTPS proxy listener for the `gh 2.46.0` oracle subprocess so
+	// CONNECT HTTPS proxy listener for the `gh 2.107.0` oracle subprocess so
 	// `gh` talks TLS to `api.github.com` locally without touching the network.
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1343,7 +1346,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		return
 	}
 
-	// Record GraphQL mutations issued directly by the `gh 2.46.0` oracle (and `GatewayDraft`).
+	// Record GraphQL mutations issued directly by the `gh 2.107.0` oracle (and `GatewayDraft`).
 	for _, mut := range []string{
 		"createPullRequest", "updatePullRequest", "closePullRequest", "reopenPullRequest",
 		"mergePullRequest", "markPullRequestReadyForReview", "convertPullRequestToDraft",
@@ -1636,8 +1639,8 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	}
 
 	assigneesConn := page(2, "",
-		map[string]any{"__typename": "User", "id": "U_zoe", "login": "zoe", "name": "Zoe"},
-		map[string]any{"__typename": "User", "id": "U_bob", "login": "bob", "name": nil},
+		map[string]any{"__typename": "User", "id": "U_zoe", "login": "zoe", "name": "Zoe", "databaseId": 1001},
+		map[string]any{"__typename": "User", "id": "U_bob", "login": "bob", "name": nil, "databaseId": 1002},
 	)
 	labelsConn := page(3, "", labelCatalog["Zeta"], labelCatalog["bug"], labelCatalog["Alpha"])
 	projectsConn := page(2, "",
@@ -1651,18 +1654,18 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	}
 	reviewsConn := page(7, "",
 		// Author self-review (excluded from reviewers summary, included in --comments)
-		map[string]any{"id": "R_0", "databaseId": "20", "author": map[string]any{"__typename": "User", "login": "alice"}, "authorAssociation": "OWNER", "state": "COMMENTED", "body": "Self note", "submittedAt": "2024-02-01T01:00:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_0", "databaseId": 20, "fullDatabaseId": "20", "author": map[string]any{"__typename": "User", "login": "alice"}, "authorAssociation": "OWNER", "state": "COMMENTED", "body": "Self note", "submittedAt": "2024-02-01T01:00:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
 		// Approved reviewer
-		map[string]any{"id": "R_1", "databaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": r1Body, "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_1", "databaseId": 21, "fullDatabaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": r1Body, "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
 		// Empty COMMENTED review (omitted from --comments)
-		map[string]any{"id": "R_2", "databaseId": "22", "author": map[string]any{"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER", "state": "COMMENTED", "body": "", "submittedAt": "2024-02-01T02:05:00Z", "commit": nil, "reactionGroups": []any{}},
+		map[string]any{"id": "R_2", "databaseId": 22, "fullDatabaseId": "22", "author": map[string]any{"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER", "state": "COMMENTED", "body": "", "submittedAt": "2024-02-01T02:05:00Z", "commit": nil, "reactionGroups": []any{}},
 		// Changes requested with empty body (included in --comments!)
-		map[string]any{"id": "R_3", "databaseId": "23", "author": map[string]any{"__typename": "User", "login": "heidi"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2024-02-01T02:10:00Z", "commit": nil, "reactionGroups": []any{}},
+		map[string]any{"id": "R_3", "databaseId": 23, "fullDatabaseId": "23", "author": map[string]any{"__typename": "User", "login": "heidi"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2024-02-01T02:10:00Z", "commit": nil, "reactionGroups": []any{}},
 		// Ghost dismissed review
-		map[string]any{"id": "R_4", "databaseId": "24", "author": nil, "authorAssociation": "NONE", "state": "DISMISSED", "body": "Old feedback", "submittedAt": "2024-02-01T01:30:00Z", "commit": nil, "reactionGroups": []any{}},
+		map[string]any{"id": "R_4", "databaseId": 24, "fullDatabaseId": "24", "author": nil, "authorAssociation": "NONE", "state": "DISMISSED", "body": "Old feedback", "submittedAt": "2024-02-01T01:30:00Z", "commit": nil, "reactionGroups": []any{}},
 		// Reviewer whose earlier APPROVED review is superseded by a newer PENDING review (last-review-wins -> suppressed in text, submittedAt: null in --json!)
-		map[string]any{"id": "R_5", "databaseId": "25", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": "Earlier approval", "submittedAt": "2024-02-01T01:45:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
-		map[string]any{"id": "R_6", "databaseId": "26", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "PENDING", "body": "", "submittedAt": nil, "commit": nil, "reactionGroups": []any{}},
+		map[string]any{"id": "R_5", "databaseId": 25, "fullDatabaseId": "25", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": "Earlier approval", "submittedAt": "2024-02-01T01:45:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_6", "databaseId": 26, "fullDatabaseId": "26", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "PENDING", "body": "", "submittedAt": nil, "commit": nil, "reactionGroups": []any{}},
 	)
 	requestsConn := page(2, "",
 		map[string]any{"id": "REQ_1", "requestedReviewer": map[string]any{"__typename": "User", "login": "erin"}},
@@ -1689,18 +1692,18 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"name":           "widgets",
 		"nameWithOwner":  testGHRepo,
 		"owner":          map[string]any{"id": "ORG_1", "login": "Acme"},
-		"databaseId":     strconv.FormatInt(testGHRepoID, 10),
+		"databaseId":     testGHRepoID,
 		"fullDatabaseId": strconv.FormatInt(testGHRepoID, 10),
 	}
 	headRepoVal := any(repoIdentObj)
 	latestReviewsConn := page(2, "",
-		map[string]any{"id": "R_1", "databaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": r1Body, "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
-		map[string]any{"id": "R_3", "databaseId": "23", "author": map[string]any{"__typename": "User", "login": "heidi"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2024-02-01T02:10:00Z", "commit": nil, "reactionGroups": []any{}},
+		map[string]any{"id": "R_1", "databaseId": 21, "fullDatabaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": r1Body, "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_3", "databaseId": 23, "fullDatabaseId": "23", "author": map[string]any{"__typename": "User", "login": "heidi"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2024-02-01T02:10:00Z", "commit": nil, "reactionGroups": []any{}},
 	)
 	filesNodes := []any{
-		map[string]any{"path": "cmd/widget/main.go", "additions": 10, "deletions": 1},
-		map[string]any{"path": "widget.go", "additions": 15, "deletions": 2},
-		map[string]any{"path": "widget_test.go", "additions": 6, "deletions": 1},
+		map[string]any{"path": "cmd/widget/main.go", "additions": 10, "deletions": 1, "changeType": "MODIFIED"},
+		map[string]any{"path": "widget.go", "additions": 15, "deletions": 2, "changeType": "MODIFIED"},
+		map[string]any{"path": "widget_test.go", "additions": 6, "deletions": 1, "changeType": "ADDED"},
 	}
 	if prMode == "quoted_paths" {
 		filesNodes = []any{
@@ -1953,7 +1956,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	}
 
 	repoObj := map[string]any{
-		"id": "REPO_123", "databaseId": strconv.FormatInt(testGHRepoID, 10),
+		"id": "REPO_123", "databaseId": testGHRepoID,
 		"fullDatabaseId": strconv.FormatInt(testGHRepoID, 10),
 		"name":           "widgets", "nameWithOwner": testGHRepo,
 		"owner":            map[string]any{"id": "ORG_1", "login": "Acme"},
@@ -1980,6 +1983,9 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		"issues":             issListConn,
 		"issueOrPullRequest": issObj,
 		"item":               selectedItem,
+		// gh 2.107.0 resolves label names through RepositoryLabelList
+		// (labels(first: 100, orderBy: {field: NAME, direction: ASC})).
+		"labels": page(4, "", labelCatalog["Alpha"], labelCatalog["bug"], labelCatalog["docs"], labelCatalog["Zeta"]),
 		"__resolve_label": func(alias, _ string) any {
 			return labelCatalog[labelAliases[alias]]
 		},
@@ -2433,7 +2439,7 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 		{"gh", "pr", "merge", "42", "--squash", "--match-head-commit", "badsha"},
 	}
 
-	// CLI syntax, flag, or argument combinations that pflag or gh 2.46.0 rejects:
+	// CLI syntax, flag, or argument combinations that pflag or gh 2.107.0 rejects:
 	// these delegate unchanged to native gh with zero gateway hits across all
 	// four workspace states (including unenrolled, offline-renewal, and expired-leaf).
 	nativeDelegatedRejects := [][]string{
@@ -3647,10 +3653,15 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("bot_reviewers pr view: code=%d err=%q", code, errOut)
 	}
-	for _, wantRev := range []string{"copilot-swe-agent (Requested)", "manny (Requested)", "ent-core (Requested)"} {
+	// gh 2.107.0 shows Copilot as "Copilot (AI)" and selects no login for
+	// Mannequin or EnterpriseTeam reviewers, which share an empty name.
+	for _, wantRev := range []string{"Copilot (AI) (Requested)", ",  (Requested),", "erin (Requested)"} {
 		if !strings.Contains(out, wantRev) {
 			t.Fatalf("pr view missing requested reviewer %q in:\n%s", wantRev, out)
 		}
+	}
+	if strings.Contains(out, "manny") || strings.Contains(out, "ent-core") {
+		t.Fatalf("pr view showed a login gh does not select:\n%s", out)
 	}
 	if strings.Contains(out, "ivan") {
 		t.Fatalf("pr view did not suppress reviewer superseded by PENDING review:\n%s", out)
@@ -3820,7 +3831,7 @@ func runCapturedSubprocess(t *testing.T, dir string, env []string, stdin []byte,
 }
 
 // TestGHOracleDifferentialGroup5And6 runs paired CLI-fidelity golden comparisons
-// between the pinned `gh 2.46.0` oracle binary and `gw gh` in a resettable twin
+// between the pinned `gh 2.107.0` oracle binary and `gw gh` in a resettable twin
 // workspace at the SAME visible filesystem path, comparing exit codes, waitpid
 // signal state, stdout bytes, stderr bytes, stdin consumption, mutation counts,
 // every `--json` field, multi-page comments, and PTY vs pipe behavior.
@@ -3982,6 +3993,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_view_populated_origin", prMode: "populated", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_hash_number_and_renamed_remote", prMode: "populated", remoteName: "upstream", remoteURL: "git@github.com:Acme/widgets.git", args: []string{"pr", "view", "#42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_draft", prMode: "draft", args: []string{"-R", "Acme/widgets", "pr", "view", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_bot_reviewers", prMode: "bot_reviewers", args: []string{"-R", "Acme/widgets", "pr", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_merged", prMode: "merged", args: []string{"pr", "-R", "Acme/widgets", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_empty", prMode: "empty", args: []string{"pr", "view", "42", "-R", "Acme/widgets"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_comments_multipage", prMode: "populated", multiPage: true, args: []string{"pr", "view", "42", "--comments"}, wantCode: 0, compareErrs: true},
@@ -3991,7 +4003,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_view_json_all_39_empty_nulls", prMode: "empty", args: []string{"pr", "view", "42", "--json", allPRJSON}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_repeatable_flags", prMode: "populated", args: []string{"pr", "view", "42", "--json", "title", "--json", "number,state,reviews"}, wantCode: 0, compareErrs: true},
 
-		// Repository resolution parity against gh 2.46.0 (www.github.com, ssh.github.com:443, orphan gh-resolved, non-GitHub gh-resolved, fork named gh-resolved, worktree config, pushurl).
+		// Repository resolution parity against gh 2.107.0 (www.github.com, ssh.github.com:443, orphan gh-resolved, non-GitHub gh-resolved, fork named gh-resolved, worktree config, pushurl).
 		{
 			name: "sel_www_github_com", prMode: "populated",
 			args: []string{"pr", "view", "42", "-R", "www.github.com/Acme/widgets"}, wantCode: 0, compareErrs: true,
@@ -4087,7 +4099,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_merge_merge", prMode: "populated", args: []string{"pr", "merge", "42", "-m", "--match-head-commit=" + testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_merge_rebase", prMode: "populated", args: []string{"pr", "merge", "42", "-r", "--match-head-commit", testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 
-		// Issue mutations (including gh 2.46.0 exact --reason case & repeated-flag semantics).
+		// Issue mutations (including gh 2.107.0 exact --reason case & repeated-flag semantics).
 		{name: "issue_create_comma_and_repeated_labels", issueMode: "populated", args: []string{"issue", "create", "-t", "Bug", "-b", "", "-l", "bug,docs", "-l", "Zeta"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_new_alias_empty_file", issueMode: "populated", args: []string{"issue", "new", "--title=EmptyFile", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_comment_inline", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", "Reproduced on Linux"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4289,7 +4301,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.resetCounters()
 			}
 
-			// 1. Run pinned `gh 2.46.0` oracle at `twinPath`.
+			// 1. Run pinned `gh 2.107.0` oracle at `twinPath`.
 			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.gitSetup)
 			configureState()
 			oracleRes := runCapturedSubprocess(t, twinPath, oracleEnv(tc.extraEnv...), tc.stdin, ghOracle, tc.args...)
@@ -4382,7 +4394,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		}
 		defer ptm.Close()
 
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		// The test terminal never answers the theme query gh 2.107.0 (and gw)
+		// send to a color terminal, which waits termenv's 5s OSC timeout.
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, gwBin, "gh", "run", "view", "100")
 		cmd.Dir = twinPath
@@ -4613,7 +4627,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			})
 		}
 
-		// Paired `gh -> gw` symlink help oracle comparisons against native gh 2.46.0
+		// Paired `gh -> gw` symlink help oracle comparisons against native gh 2.107.0
 		// across both pipe and PTY execution.
 		ghLinkDir := filepath.Join(root, "gh-link-bin")
 		if err := os.Mkdir(ghLinkDir, 0o755); err != nil {
@@ -4887,6 +4901,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "repo_view_branch_invalid_ref", args: []string{"repo", "view", "Acme/widgets", "--branch", "foo..bar"}},
 				{name: "issue_list_milestone_zero", args: []string{"issue", "list", "-m", "0"}},
 				{name: "issue_list_milestone_negative", args: []string{"issue", "list", "-m", "-1"}},
+				// gh 2.107.0 accepts stateReason for issue view --json; gw leaves it to native gh.
+				{name: "issue_view_json_stateReason_native", args: []string{"issue", "view", "7", "--json", "stateReason"}},
 				{name: "legacy_debug_1", extraEnv: []string{"DEBUG=1"}, args: []string{"pr", "list"}, debugTrace: true},
 				{name: "gh_debug_1", extraEnv: []string{"GH_DEBUG=1"}, args: []string{"pr", "list"}, debugTrace: true},
 				{name: "gh_force_tty_zero", extraEnv: []string{"GH_FORCE_TTY=0", "TERM=xterm"}, args: []string{"pr", "list"}},
@@ -4908,14 +4924,13 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "sel_reject_repo_view_extra_segment", args: []string{"repo", "view", "https://github.com/Acme/widgets/tree/main"}, wantFail: true},
 				{name: "sel_reject_gh_repo_env_upper_https_issue_close", extraEnv: []string{"GH_REPO=HTTPS://github.com/Acme/widgets"}, args: []string{"issue", "close", "7"}, wantFail: true},
 
-				// pflag and gh 2.46.0 flag/arg rejections (including repeated flags and enum/case variants) delegate to native gh with 0 gateway hits, 0 writes, and byte-identical stderr + Usage.
+				// pflag and gh 2.107.0 flag/arg rejections (including repeated flags and enum/case variants) delegate to native gh with 0 gateway hits, 0 writes, and byte-identical stderr + Usage.
 				{name: "err_issue_create_title_only_in_pipe", args: []string{"issue", "create", "--title", "NoBody"}, wantFail: true},
 				{name: "err_pr_create_title_only_in_pipe", args: []string{"pr", "create", "--title", "NoBody"}, wantFail: true},
 				{name: "err_pr_view_json_no_fields", args: []string{"pr", "view", "42", "--json"}, wantFail: true},
 				{name: "err_repo_view_json_no_fields", args: []string{"repo", "view", "--json"}, wantFail: true},
 				{name: "err_pr_view_json_unknown_field", args: []string{"pr", "view", "42", "--json", "notAField"}, wantFail: true},
 				{name: "err_pr_view_json_repeatable_first_invalid", args: []string{"pr", "view", "42", "--json", "bogus", "--json", "title"}, wantFail: true},
-				{name: "err_issue_view_json_stateReason_rejected", args: []string{"issue", "view", "7", "--json", "stateReason"}, wantFail: true},
 				{name: "err_run_list_json_unknown_field", args: []string{"run", "list", "--json", "notAField"}, wantFail: true},
 				{name: "err_run_list_json_trailing_comma", args: []string{"run", "list", "--json", "status,"}, wantFail: true},
 				{name: "err_run_list_json_leading_comma", args: []string{"run", "list", "--json", ",status"}, wantFail: true},

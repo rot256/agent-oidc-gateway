@@ -39,6 +39,32 @@ func (v ItemView) CommentsSlice() []ConversationComment {
 type IssueViewResult struct {
 	ItemView
 	StateReason *string `json:"stateReason"`
+	// Issue relationships shown by `gh issue view`: GitHub returns the first
+	// 100 sub-issues and 50 blocked-by and blocking issues, as gh requests.
+	// They are omitted when empty, so the wire format stays the same for
+	// issues without relationships and older peers ignore them otherwise.
+	IssueType        *IssueType       `json:"issueType,omitzero"`
+	Parent           *LinkedIssue     `json:"parent,omitzero"`
+	SubIssues        []LinkedIssue    `json:"subIssues,omitzero"`
+	SubIssuesSummary SubIssuesSummary `json:"subIssuesSummary,omitzero"`
+	BlockedBy        []LinkedIssue    `json:"blockedBy,omitzero"`
+	Blocking         []LinkedIssue    `json:"blocking,omitzero"`
+}
+
+type IssueType struct {
+	Name string `json:"name"`
+}
+
+type LinkedIssue struct {
+	Number     int `json:"number"`
+	Repository struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"repository"`
+}
+
+type SubIssuesSummary struct {
+	Total     int `json:"total"`
+	Completed int `json:"completed"`
 }
 
 type PRViewResult struct {
@@ -75,6 +101,9 @@ type Actor struct {
 	ID    *string `json:"id,omitzero"`
 	Login string  `json:"login"`
 	Name  *string `json:"name,omitzero"`
+	// DatabaseID is selected for assignees only, which gh exports with
+	// their numeric user ID.
+	DatabaseID *int64 `json:"databaseId,omitzero"`
 }
 
 type Label struct {
@@ -92,8 +121,9 @@ type Milestone struct {
 }
 
 type Repository struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	NameWithOwner string `json:"nameWithOwner,omitzero"`
 }
 
 type ProjectItem struct {

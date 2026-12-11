@@ -154,8 +154,8 @@ func validateOwnerRepo(owner, repo string) (string, error) {
 }
 
 // NormalizeGitHubHost normalizes a GitHub host name for comparison, mirroring
-// gh 2.46.0's ghrepo/ghinstance normalization: lowercase and strip a single
-// leading "www." prefix. Trailing dots are preserved (matching gh 2.46.0,
+// gh 2.107.0's ghrepo/ghinstance normalization: lowercase and strip a single
+// leading "www." prefix. Trailing dots are preserved (matching gh 2.107.0,
 // which treats "github.com." as a separate host).
 func NormalizeGitHubHost(host string) string {
 	return strings.TrimPrefix(strings.ToLower(host), "www.")
@@ -167,7 +167,7 @@ func IsGitHubHost(host string) bool {
 }
 
 // isGitHubSSHHost reports whether host refers to github.com over SSH,
-// mirroring gh 2.46.0's SSH translator which maps ssh.github.com (used for
+// mirroring gh 2.107.0's SSH translator which maps ssh.github.com (used for
 // SSH over port 443) to github.com.
 func isGitHubSSHHost(host string) bool {
 	return IsGitHubHost(host) || strings.EqualFold(host, "ssh.github.com")
@@ -184,7 +184,7 @@ func NonGitHubHostFromEnv(getenv GetenvFunc) string {
 }
 
 // ParseGitHubRepoSpec parses a `-R/--repo`, `GH_REPO`, or positional `repo view`
-// repository selector using `gh 2.46.0`'s exact selector grammar
+// repository selector using `gh 2.107.0`'s exact selector grammar
 // (`[HOST/]OWNER/REPO` or a `gh`-recognized URL), accepting exact `github.com`
 // targets only and preserving the supplied `OWNER/REPO` casing.
 func ParseGitHubRepoSpec(raw string) (string, error) {
@@ -203,8 +203,8 @@ func ResolveGitHubRepoSpec(raw string, getenv GetenvFunc) (string, error) {
 // ghIsURL, ghIsSupportedProtocol, ghIsPossibleProtocol, ghParseURL, and
 // ghRepoInfoFromURL are ported verbatim from cli/go-gh/v2 v2.6.0
 // internal/git/url.go and pkg/repository/repository.go (paired with
-// cli/cli v2.46.0 internal/ghrepo/repo.go) so explicit `-R`, `GH_REPO`, and
-// positional `repo view` selectors match `gh 2.46.0`'s case-sensitive scheme,
+// cli/cli v2.107.0 internal/ghrepo/repo.go) so explicit `-R`, `GH_REPO`, and
+// positional `repo view` selectors match `gh 2.107.0`'s case-sensitive scheme,
 // SCP `git@`, path-segment, and `.git`-trimming rules.
 func ghIsURL(u string) bool {
 	return strings.HasPrefix(u, "git@") || ghIsSupportedProtocol(u)
@@ -495,7 +495,7 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 	}
 
 	// Enumerate only remotes that have a valid raw github.com fetch URL (`urls[0]`),
-	// matching `gh 2.46.0` (`git remote -v` + `context.TranslateRemotes`):
+	// matching `gh 2.107.0` (`git remote -v` + `context.TranslateRemotes`):
 	// orphan `gh-resolved` keys without a URL and non-GitHub remotes (along with
 	// any `gh-resolved` markers attached to them) are ignored.
 	var ghRemoteNames []string
