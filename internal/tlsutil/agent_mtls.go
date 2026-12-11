@@ -139,3 +139,22 @@ func ListenAgentWithReloader(addr string, reloader *CertReloader, opts AgentTLSO
 	}
 	return listenLimitedTLS(addr, cfg, effectiveAgentMaxConnections(opts.MaxConnections))
 }
+
+// WrapAgent is ListenAgent for an already bound TCP listener.
+func WrapAgent(rawLn net.Listener, cert tls.Certificate, opts AgentTLSOptions) (net.Listener, error) {
+	cfg, err := AgentServerConfig(cert, opts)
+	if err != nil {
+		return nil, err
+	}
+	return wrapLimitedTLS(rawLn, cfg, effectiveAgentMaxConnections(opts.MaxConnections)), nil
+}
+
+// WrapAgentWithReloader is ListenAgentWithReloader for an already bound TCP
+// listener.
+func WrapAgentWithReloader(rawLn net.Listener, reloader *CertReloader, opts AgentTLSOptions) (net.Listener, error) {
+	cfg, err := AgentServerConfigWithReloader(reloader, opts)
+	if err != nil {
+		return nil, err
+	}
+	return wrapLimitedTLS(rawLn, cfg, effectiveAgentMaxConnections(opts.MaxConnections)), nil
+}

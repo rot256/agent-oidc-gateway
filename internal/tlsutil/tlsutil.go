@@ -51,16 +51,20 @@ func requireECDSAKey(cert tls.Certificate) error {
 }
 
 func listenLimitedTLS(addr string, cfg *tls.Config, maxConns int) (net.Listener, error) {
-	if maxConns <= 0 {
-		maxConns = DefaultMaxConnections
-	}
 	rawLn, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
+	return wrapLimitedTLS(rawLn, cfg, maxConns), nil
+}
+
+func wrapLimitedTLS(rawLn net.Listener, cfg *tls.Config, maxConns int) net.Listener {
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnections
+	}
 	// Wrap the raw TCP listener before tls.NewListener so Accept returns
 	// *tls.Conn directly and net/http preserves r.TLS and mTLS verification.
-	return tls.NewListener(netutil.LimitListener(rawLn, maxConns), cfg), nil
+	return tls.NewListener(netutil.LimitListener(rawLn, maxConns), cfg)
 }
 
 // Listen opens a TCP listener wrapped with TLS 1.3 and X25519MLKEM768 only,
@@ -224,6 +228,16 @@ func ListenWithReloaderLimit(addr string, reloader *CertReloader, maxConns int) 
 		return nil, err
 	}
 	return listenLimitedTLS(addr, cfg, maxConns)
+}
+
+// WrapWithReloaderLimit is ListenWithReloaderLimit for an already bound TCP
+// listener, such as one inherited from the process that started the gateway.
+func WrapWithReloaderLimit(rawLn net.Listener, reloader *CertReloader, maxConns int) (net.Listener, error) {
+	cfg, err := ServerConfigWithReloader(reloader)
+	if err != nil {
+		return nil, err
+	}
+	return wrapLimitedTLS(rawLn, cfg, maxConns), nil
 }
 
 // LoadCertFileWithKeyPEM loads a certificate PEM from certPath and pairs it

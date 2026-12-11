@@ -83,6 +83,7 @@ type gatewayOptions struct {
 	maxStatusConns           int
 	maxAgentConns            int
 	maxSSHConns              int
+	inherited                inheritedListeners
 	log                      *auditlog.Logger
 	oidcHTTPClient           *http.Client
 	managerOpts              []credservice.ManagerOption
@@ -103,6 +104,7 @@ type runningGateway struct {
 	sshServer      *sshgw.Server
 	gitHandler     *gitgw.Handler
 	maxSSHConns    int
+	inheritedSSH   net.Listener
 	doneCh         chan struct{}
 	stopOnce       sync.Once
 	reloadCh       chan struct{}
@@ -136,7 +138,7 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		closeGitHandler(gitHandler)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
-	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
+	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
 	if err != nil {
 		_ = sshSrv.Close()
 		closeGitHandler(gitHandler)
@@ -257,6 +259,9 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
+		statusFD       = flag.Int("status-page-fd", -1, "optional inherited TCP listener fd for status_page.addr")
+		agentFD        = flag.Int("listen-fd", -1, "optional inherited TCP listener fd for listen.addr")
+		sshFD          = flag.Int("ssh-fd", -1, "optional inherited TCP listener fd for ssh.addr")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -282,6 +287,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	inherited, err := inheritListenerFDs(*statusFD, *agentFD, *sshFD)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
+		os.Exit(1)
+	}
+
 	log := auditlog.New(os.Stderr, 200)
 
 	gw, err := startGateway(gatewayOptions{
@@ -299,6 +310,7 @@ func main() {
 		uiClientIDOverride:       *uiClientIDFlag,
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
+		inherited:                inherited,
 		log:                      log,
 	})
 	if err != nil {
@@ -477,8 +489,14 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if maxStatusConns <= 0 {
 		maxStatusConns = defaultMaxStatusConnections
 	}
-	statusLn, err := tlsutil.ListenWithReloaderLimit(statusBS.Addr, statusReloader, maxStatusConns)
+	statusRaw, err := bindTCP("status_page", opts.inherited.status, statusBS.Addr)
 	if err != nil {
+		_ = svc.Close()
+		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
+	}
+	statusLn, err := tlsutil.WrapWithReloaderLimit(statusRaw, statusReloader, maxStatusConns)
+	if err != nil {
+		_ = statusRaw.Close()
 		_ = svc.Close()
 		return nil, cfgval.Check("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
 	}
@@ -509,7 +527,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, cfgval.Check("load agent listener inline TLS key pair failed", fmt.Errorf("load agent listener inline TLS key pair: %w", err))
 		}
-		agentLn, err = tlsutil.ListenAgent(statusBS.ListenAddr, cert, agentTLSOpts)
+		agentLn, err = listenAgent(opts.inherited.agent, statusBS.ListenAddr, func(raw net.Listener) (net.Listener, error) {
+			return tlsutil.WrapAgent(raw, cert, agentTLSOpts)
+		})
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -523,7 +543,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, cfgval.Check("load agent listener TLS certificate failed", fmt.Errorf("load agent listener TLS certificate: %w", err))
 		}
-		agentLn, err = tlsutil.ListenAgentWithReloader(statusBS.ListenAddr, agentReloader, agentTLSOpts)
+		agentLn, err = listenAgent(opts.inherited.agent, statusBS.ListenAddr, func(raw net.Listener) (net.Listener, error) {
+			return tlsutil.WrapAgentWithReloader(raw, agentReloader, agentTLSOpts)
+		})
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -573,6 +595,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
 		maxSSHConns:    opts.maxSSHConns,
+		inheritedSSH:   opts.inherited.ssh,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
@@ -632,6 +655,21 @@ func recoverHTTPMiddleware(log *auditlog.Logger, server string, next http.Handle
 		}()
 		next.ServeHTTP(tw, r)
 	})
+}
+
+// listenAgent binds (or takes the inherited) agent listener and wraps it in
+// the agent mTLS configuration.
+func listenAgent(inherited net.Listener, addr string, wrap func(net.Listener) (net.Listener, error)) (net.Listener, error) {
+	raw, err := bindTCP("listen", inherited, addr)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := wrap(raw)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return ln, nil
 }
 
 func addrString(ln net.Listener) string {
