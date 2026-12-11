@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// GraphQLError is a GraphQL response from GitHub that carried errors. Its
-// values are upstream values bounded in shape, which the audit log records
-// as given under rule 46: an error type that has the shape of GitHub's
+// GraphQLError is a GraphQL response from GitHub that carried errors. It
+// keeps only values whose shape the gateway has checked, so the audit log
+// can record them as given: an error type that has the shape of GitHub's
 // enum (else "other"), and path elements that are list indices or names
 // the gateway's own fixed query contains (else "other"). GitHub's messages
 // are never kept.
@@ -28,9 +28,9 @@ type GraphQLErrorEntry struct {
 
 // errChecksForbidden: GitHub refused the gateway's credential the head
 // commit's check results (the statusCheckRollup field of checkSelection)
-// and nothing else. GitHub serves
-// them only to tokens with Checks and Commit statuses read access, which a
-// fine-grained personal access token cannot have.
+// and nothing else. GitHub serves them only to tokens with Checks and
+// Commit statuses read access, which a fine-grained personal access token
+// cannot have.
 var errChecksForbidden = errors.New("github: credential cannot read checks")
 
 // checksAlias is the response key checkSelection gives the head commit's
