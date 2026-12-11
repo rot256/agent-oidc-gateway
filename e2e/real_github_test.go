@@ -546,6 +546,9 @@ const (
 	// probeMaxAge keeps the probe run well inside GitHub's log retention
 	// (90 days by default for private repositories).
 	probeMaxAge = 30 * 24 * time.Hour
+	// probeRunListGrace is how long after a push GitHub may take to list
+	// the push's workflow run.
+	probeRunListGrace = 10 * time.Minute
 )
 
 const realGitHubProbeWorkflow = `name: ` + realGitHubProbeWorkflowName + `
@@ -566,10 +569,18 @@ func logLeaksSecret(log string, secrets []string) bool {
 	return slices.ContainsFunc(secrets, func(s string) bool { return s != "" && strings.Contains(log, s) })
 }
 
-// probeRunNeedsRefresh reports whether the probe tip's run ended without
-// success, so a new commit is needed for a passing run to read.
-func probeRunNeedsRefresh(run probeRun, found bool) bool {
-	return found && run.Status == "completed" && run.Conclusion != "success"
+// probeRunNeedsRefresh reports whether a new commit is needed for a passing
+// probe run to read: the probe tip committed at committed has a run that
+// ended without success, or GitHub lists no run for it although the tip is
+// older than probeRunListGrace (it was pushed while Actions was off, so no
+// run will start). A tip younger than that may still get its run listed; it
+// is left alone, so each test run pushes at most one refresh commit and a
+// refresh is not pushed again before its own run had time to appear.
+func probeRunNeedsRefresh(run probeRun, found bool, committed, now time.Time) bool {
+	if !found {
+		return now.Sub(committed) > probeRunListGrace
+	}
+	return run.Status == "completed" && run.Conclusion != "success"
 }
 
 // probeNeedsRefresh reports whether the probe tip committed at committed is
@@ -1679,8 +1690,9 @@ func TestRealGitHubE2E(t *testing.T) {
 	// Step 10: Find or create the long-lived probe branch (a probe file and a
 	// push-triggered workflow on top of the default branch) and the open probe
 	// pull request from it. Later runs reuse both; a probe tip older than
-	// probeMaxAge, or whose run did not succeed, gets an empty commit so a
-	// passing run and its logs are there to read.
+	// probeMaxAge, whose run did not succeed, or that has no run listed
+	// past probeRunListGrace, gets an empty commit so a passing run and its
+	// logs are there to read.
 	probeTip := ""
 	lsProbe := mustGW(t, "probe-branch", cloneDir, nil, "git", "ls-remote", "--heads", "origin", "refs/heads/"+realGitHubProbeBranch)
 	if strings.TrimSpace(lsProbe.out) == "" {
@@ -1709,7 +1721,7 @@ func TestRealGitHubE2E(t *testing.T) {
 			if err != nil {
 				t.Fatalf("step probe-branch: probe run of %s: %v", tip, err)
 			}
-			refresh = probeRunNeedsRefresh(run, found)
+			refresh = probeRunNeedsRefresh(run, found, time.Unix(committed, 0), time.Now())
 		}
 		if refresh {
 			mustGit(t, "probe-branch", cloneDir, "checkout", "-B", realGitHubProbeBranch, "refs/remotes/origin/"+realGitHubProbeBranch)
@@ -2238,19 +2250,26 @@ func TestLogLeaksSecret(t *testing.T) {
 }
 
 func TestProbeRunNeedsRefresh(t *testing.T) {
+	now := time.Now()
+	fresh, stale := now.Add(-time.Minute), now.Add(-time.Hour)
 	for _, tc := range []struct {
-		run   probeRun
-		found bool
-		want  bool
+		run       probeRun
+		found     bool
+		committed time.Time
+		want      bool
 	}{
-		{found: false, want: false},
-		{run: probeRun{Status: "in_progress"}, found: true, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "success"}, found: true, want: false},
-		{run: probeRun{Status: "completed", Conclusion: "failure"}, found: true, want: true},
-		{run: probeRun{Status: "completed", Conclusion: "cancelled"}, found: true, want: true},
+		// No run listed: a just-pushed tip may still get one; a tip
+		// pushed while Actions was off never will, so it is refreshed.
+		{found: false, committed: fresh, want: false},
+		{found: false, committed: stale, want: true},
+		{found: false, committed: now.Add(-probeRunListGrace), want: false},
+		{run: probeRun{Status: "in_progress"}, found: true, committed: stale, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "success"}, found: true, committed: stale, want: false},
+		{run: probeRun{Status: "completed", Conclusion: "failure"}, found: true, committed: fresh, want: true},
+		{run: probeRun{Status: "completed", Conclusion: "cancelled"}, found: true, committed: stale, want: true},
 	} {
-		if got := probeRunNeedsRefresh(tc.run, tc.found); got != tc.want {
-			t.Errorf("probeRunNeedsRefresh(%+v, %v) = %v, want %v", tc.run, tc.found, got, tc.want)
+		if got := probeRunNeedsRefresh(tc.run, tc.found, tc.committed, now); got != tc.want {
+			t.Errorf("probeRunNeedsRefresh(%+v, %v, %s ago) = %v, want %v", tc.run, tc.found, now.Sub(tc.committed), got, tc.want)
 		}
 	}
 }
