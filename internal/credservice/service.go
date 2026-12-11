@@ -182,8 +182,9 @@ type pairGrantSpec struct {
 	maxDur time.Duration
 	// refreshSet is set when the agent chose refresh, askedRefresh is its
 	// choice; otherwise refresh follows the pair's lifetimes (refreshing
-	// when an idle timeout applies). Requests are compared by these
-	// requested terms, not by the resolved ones, which change on reload.
+	// when an idle timeout applies). A re-add is compared with a pending
+	// pair after both are resolved again under the current config, so a
+	// reload alone never makes identical requests conflict.
 	refreshSet   bool
 	askedRefresh bool
 }
