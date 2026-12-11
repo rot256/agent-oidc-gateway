@@ -88,9 +88,10 @@ Quote targets with `[...]` in the shell.
   `HETZNER_*`; plain `hcloud` keeps your own contexts. Help and version run
   offline.
 - `GW_CA_FILE` must be set (gateway CA PEM path, or `system`).
-- The bearer is reused across runs and expires after the gateway's idle
-  timeout (default 2 hours) or when the grant ends; re-running extends it. It
-  only works from the same egress IP.
+- The bearer is reused across runs and is valid for the gateway's
+  `derived_ttl` (default 2 hours) from the last run, or until the grant ends;
+  API calls do not extend it, re-running does. It only works from the same
+  egress IP.
 - Locked, fenced or shutting-down gateways answer 503 with a JSON `locked`,
   `store_fenced` or `shutting_down` code (see [requests](requests.md)). A DNS
   call Hetzner failed without a code of its own carries `upstream_error`.

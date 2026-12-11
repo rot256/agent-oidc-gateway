@@ -80,9 +80,11 @@ for `cf tunnels` and `cf access`). None of these requests carries the bearer.
 `gw cf` sets `CF_SEND_TELEMETRY=false` unless you set
 `CF_SEND_TELEMETRY` yourself; cf has no setting for the update check.
 
-A bearer expires after the gateway's `derived_ttl` idle timeout without reuse,
-or sooner if the grant, enrollment or client certificate ends. Each `gw cf`
-run reuses the live bearer and extends that timeout, or mints a new one.
+A bearer is valid for the gateway's `derived_ttl` (default two hours) from
+when gw last issued or reused it, or less if the grant, enrollment or client
+certificate ends first; API calls made with it do not extend it. Each
+`gw cf` run reuses the live bearer, which restarts that period, or mints a
+new one.
 
 ## Other programs
 

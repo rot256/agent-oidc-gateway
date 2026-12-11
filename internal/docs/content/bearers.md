@@ -64,8 +64,10 @@ consuming HTTP client to trust the gateway service TLS CA:
 - Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Uploads and responses stream concurrently on HTTP/1.x and HTTP/2. If the response finishes first, the unfinished upload stops. On HTTP/1.x, a response sent before the upload ends closes the connection after the response. With `Expect: 100-continue` on HTTP/1.x, Go cannot send early final headers while reading the upload, so the proxy stops the upload before sending the response. If the origin sends early headers but still needs the rest of the upload, omit `Expect` or use HTTP/2. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
 
-`derived_ttl` (default and maximum 2 hours) is an idle timeout, not a maximum
-bearer lifetime: a bearer initially expires at the earliest of
+`derived_ttl` (default and maximum 2 hours) is how long a bearer stays valid
+after gw issues or reuses it; it is separate from grant lifetimes, and API
+calls made with the bearer do not extend it. A bearer initially expires at
+the earliest of
 `now + derived_ttl`, the issuing client certificate's expiry, the enrollment
 deadline, and its backing grant deadline (the bound grant, or the latest live
 grant for the project on a project-wide Hetzner bearer).

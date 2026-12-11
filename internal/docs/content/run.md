@@ -48,7 +48,7 @@ Cloud and Storage endpoints when a project grant is available.
 
 Use `gw run` to pass a bearer directly to the program. `gw` does not cache
 bearers on disk; on each launch the gateway reuses the caller's live bearer
-(extending its idle timeout) or mints one if none is live.
+(restarting its `derived_ttl` validity) or mints one if none is live.
 
 ## Forwarding references
 
