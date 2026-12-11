@@ -36,6 +36,8 @@ case "$1" in
   term) kill -TERM $$ ;;
   quit) kill -QUIT $$ ;;
   segv) kill -SEGV $$ ;;
+  dumpable) self=$(awk '/^PPid/ {print $2}' /proc/self/status); parent=$(awk '/^PPid/ {print $2}' /proc/$self/status)
+    echo "$(id -u) $(stat -c %u /proc/$self/status) $(stat -c %u /proc/$parent/status)" ;;
   wait) echo $$ > "$2"; exec sleep 30 ;;
   tree) sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait ;;
   ssm) trap "" INT; env --default-signal=INT sleep 120 & echo "$$ $!" > "$2.tmp"; mv "$2.tmp" "$2"; wait; echo "ssm ended"; exit 5 ;;
@@ -345,6 +347,45 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	if ws := waitStatus(cmd); !ws.Signaled() || ws.Signal() != syscall.SIGSEGV || ws.CoreDump() {
 		t.Fatalf("supervised aws segv: status %v (signaled %t, core dumped %t)", ws.Signal(), ws.Signaled(), ws.CoreDump())
 	}
+	// aws dumped its core, where core dumps can be enabled and the kernel
+	// writes them to the working directory.
+	var coreLimit unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_CORE, &coreLimit); err != nil {
+		t.Fatal(err)
+	}
+	if pattern, err := os.ReadFile("/proc/sys/kernel/core_pattern"); err == nil && coreLimit.Max != 0 && !bytes.ContainsAny(pattern, "|/") {
+		if cores, err := os.ReadDir(coreDir); err != nil || len(cores) == 0 {
+			t.Fatalf("supervised aws segv dumped no core (%v)", err)
+		}
+	}
+	// gw crashing while aws runs (GOTRACEBACK=crash dumps core on a fatal
+	// signal) dumps no core either.
+	pidFile := filepath.Join(root, "pid-crash")
+	cmd = exec.Command("/bin/sh", "-c", raiseCoreLimit, gw, "aws", "wait", pidFile)
+	cmd.Dir, cmd.Env = coreDir, append(s.env(true, short), "GW_DIR="+filepath.Join(work, ".gw"), "GOTRACEBACK=crash")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPID(t, pidFile)
+	_ = cmd.Process.Signal(syscall.SIGSEGV)
+	// The Go runtime takes about ten seconds to crash while a thread waits
+	// for a child.
+	crashed := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(crashed)
+	}()
+	select {
+	case <-crashed:
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		<-crashed
+		t.Fatal("gw did not crash")
+	}
+	if ws := waitStatus(cmd); !ws.Signaled() || ws.CoreDump() {
+		t.Fatalf("gw crash: status %v (signaled %t, core dumped %t)", ws.Signal(), ws.Signaled(), ws.CoreDump())
+	}
 	cores, err := os.ReadDir(coreDir)
 	if err != nil {
 		t.Fatal(err)
@@ -357,6 +398,16 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 		if bytes.Contains(raw, keyLine) {
 			t.Fatalf("core file %s holds the client key", core.Name())
 		}
+	}
+	// /proc/<pid>/status of a process that is not dumpable belongs to root
+	// (or the overflow uid in a user namespace that does not map it): aws
+	// is dumpable, as in place, and gw is not.
+	out, err := s.command(true, short, "aws", "dumpable").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Fields(string(out)); len(ids) != 3 || ids[1] != ids[0] || ids[2] == ids[0] {
+		t.Fatalf("supervised: uid, aws's /proc owner, gw's /proc owner = %q; want aws dumpable, gw not", out)
 	}
 
 	// A signal sent to gw's pid alone, without a controlling terminal,
@@ -542,7 +593,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 	}
 
 	// Killing gw kills aws, as killing the exec'd process would.
-	pidFile := filepath.Join(root, "pid-kill")
+	pidFile = filepath.Join(root, "pid-kill")
 	cmd = s.command(true, short, "aws", "wait", pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

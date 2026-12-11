@@ -251,6 +251,11 @@ func recordInheritedIgnoredSignals() {
 // would have killed the exec'd process. A signal ignored when gw started
 // stays ignored: gw neither handles nor forwards it, and the child inherits
 // SIG_IGN.
+//
+// gw's memory holds the client private key, so supervision first makes gw
+// undumpable: no signal or crash (GOTRACEBACK=crash included) dumps gw's
+// core. The child, once it has exec'd its program, is dumpable again and
+// dumps its own core as it would in place.
 func superviseChild(paths []string, status int, argv, environ []string) (code int, sig syscall.Signal, started bool) {
 	forward := slices.DeleteFunc([]os.Signal{
 		syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1,
@@ -264,6 +269,8 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 	for _, ignored := range inheritedIgnoredSignals {
 		signal.Ignore(ignored)
 	}
+
+	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 
 	// Pdeathsig follows the thread that started the child.
 	runtime.LockOSThread()
