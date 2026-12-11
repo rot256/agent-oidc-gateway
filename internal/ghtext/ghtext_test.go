@@ -50,7 +50,10 @@ func TestAPIString(t *testing.T) {
 		{"t\tn\nv\vr\r", "t\tn\nv\vr\r"},
 		// GitHub sends backspace and form feed as \b and \f.
 		{"b\bf\f", "b\bf\f"},
-		{"\x00\x1c\x7f", "^@^\\\\\x7f"},
+		// The replacement for 28 and 156 is written into the JSON text,
+		// where its two backslashes decode to one.
+		{"\x00\x1c\x7f", "^@^\\\x7f"},
+		{"a\u009cb", `a^\b`},
 		// Escape text after a literal backslash: lower-case u, hex in
 		// either case, only the escapes the sanitizer maps.
 		{`x\u001by`, `x\^[y`},
@@ -58,6 +61,8 @@ func TestAPIString(t *testing.T) {
 		{`x\U001by`, `x\U001by`},
 		{`x\u0009y`, `x\u0009y`},
 		{`x\u0085y`, `x\^Ey`},
+		{`x\u001cy`, `x\^\y`},
+		{`x\u009Cy`, `x\^\y`},
 		{`x\\u001by`, `x\\^[y`},
 		{`x\u001`, `x\u001`},
 		{`x\u00zz`, `x\u00zz`},

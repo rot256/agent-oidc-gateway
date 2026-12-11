@@ -95,7 +95,9 @@ func caretNotation(c rune) string {
 // REST JSON response. go-gh v2.17.1's API transport runs JSON responses
 // through the sanitizer in JSON mode: the escapes \u0000 to \u001f and
 // \u0080 to \u009f (other than \t, \n, \v and \r) and raw C1 controls
-// become caret notation. GitHub escapes backspace and form feed as \b and
+// become caret notation, written into the JSON text before it is decoded,
+// so the two backslashes of the replacement for 28 and 156 decode to one
+// (jsonCaret). GitHub escapes backspace and form feed as \b and
 // \f, which the sanitizer leaves alone, and the other C0 controls as \u00XX.
 // A literal backslash followed by text that reads as such an escape is
 // encoded as an escaped backslash and that text, which the sanitizer
@@ -117,7 +119,7 @@ func APIString(s string) string {
 		case r == '\b' || r == '\f':
 			b.WriteRune(r)
 		default:
-			if repl, ok := Caret(r); ok {
+			if repl, ok := jsonCaret(r); ok {
 				b.WriteString(repl)
 			} else {
 				b.WriteString(s[i-size : i])
@@ -129,7 +131,7 @@ func APIString(s string) string {
 
 // escapeTextCaret reports whether rest starts with the text of a JSON
 // \u00XX escape (lower-case "u", hex digits in either case) that go-gh's
-// mapJSONControlToCaret replaces, and with what.
+// mapJSONControlToCaret replaces, and with what gh reads (jsonCaret).
 func escapeTextCaret(rest string) (string, bool) {
 	if len(rest) < len("u00XX") || !strings.HasPrefix(rest, "u00") {
 		return "", false
@@ -138,5 +140,16 @@ func escapeTextCaret(rest string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return Caret(rune(v))
+	return jsonCaret(rune(v))
+}
+
+// jsonCaret is what gh reads for a control character go-gh's sanitizer
+// replaced inside JSON text: Caret, decoded as a JSON string. Only the
+// replacement for 28 and 156 contains JSON syntax: its two backslashes are
+// one escaped backslash, so gh reads a caret and one backslash.
+func jsonCaret(r rune) (string, bool) {
+	if r == 28 || r == 156 {
+		return `^\`, true
+	}
+	return Caret(r)
 }

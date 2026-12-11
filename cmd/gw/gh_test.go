@@ -429,23 +429,27 @@ type fixtureStepLog struct {
 	log    string
 }
 
-// ghFixtureControlJobName and ghFixtureControlUnitName replace the names of
-// jobs 201 and 202 in logArchive mode "control_names". gh's API transport
-// turns the JSON escape of ESC and the raw C1 control into caret notation,
-// so gh no longer finds job 201's files in the archive; backspace and form
-// feed arrive as JSON's short escapes, which it leaves alone.
+// ghFixtureControlJobName, ghFixtureControlUnitName and
+// ghFixtureControlE2EName replace the names of jobs 201, 202 and 203 in
+// logArchive mode "control_names". gh's API transport turns the JSON escape
+// of ESC and the raw C1 control into caret notation, so gh no longer finds
+// job 201's files in the archive; backspace and form feed arrive as JSON's
+// short escapes, which it leaves alone. The caret notation of U+001C (and
+// U+009C) is a caret and two backslashes, written into the JSON text, so gh
+// reads a caret and one backslash for job 203's name.
 const (
 	ghFixtureControlJobName  = "lint\x1b[1m\u009b"
 	ghFixtureControlUnitName = "unit\f\b"
+	ghFixtureControlE2EName  = "e2e\x1c"
 )
 
 // ghFixtureJobNames returns the names of jobs 201 and 202 and of 202's two
 // steps for a logArchive mode.
 func ghFixtureJobNames(logArchive string) (lint, unit, setUp, runTests string) {
 	if logArchive == "control_names" {
-		// A literal backslash before "u001b": gh's JSON sanitizer turns the
-		// escaped text into caret notation too.
-		return ghFixtureControlJobName, ghFixtureControlUnitName, `Set up \u001b job`, "Run\x1b tests\u0085"
+		// A literal backslash before "u001b" and "u001c": gh's JSON
+		// sanitizer turns the escaped text into caret notation too.
+		return ghFixtureControlJobName, ghFixtureControlUnitName, `Set up \u001b \u001c job`, "Run\x1b tests\u0085\u009c"
 	}
 	return "lint", "unit", "Set up job", "Run tests"
 }
@@ -553,6 +557,7 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 	controlNames := slices.Clone(run100Logs)
 	controlNames[0].name = ghFixtureControlJobName
 	controlNames[1].name = ghFixtureControlUnitName
+	controlNames[2].name = ghFixtureControlE2EName
 	runLogZips := map[string][]byte{
 		"aged":              buildRunLogArchive(t, run100Logs, none),
 		"mixed":             buildRunLogArchive(t, run100Logs, func(job string) bool { return job != "e2e" }),
@@ -1296,6 +1301,10 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			job3Conc = "success"
 		}
 		lintName, unitName, setUpName, runTestsName := ghFixtureJobNames(logArchive)
+		e2eName := "e2e"
+		if logArchive == "control_names" {
+			e2eName = ghFixtureControlE2EName
+		}
 		jobs := []any{
 			map[string]any{
 				"id": 201, "run_id": 100, "run_attempt": attemptNum, "name": lintName,
@@ -1320,7 +1329,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 				},
 			},
 			map[string]any{
-				"id": 203, "run_id": 100, "run_attempt": attemptNum, "name": "e2e",
+				"id": 203, "run_id": 100, "run_attempt": attemptNum, "name": e2eName,
 				"status": job3Status, "conclusion": job3Conc,
 				"started_at": "2024-02-01T00:01:15Z", "completed_at": "2024-02-01T00:03:35Z",
 				"html_url": "https://github.com/Acme/widgets/actions/runs/100/job/203",
