@@ -231,6 +231,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let the gateway's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
+	case errors.Is(err, errLogStorage):
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub's log storage did not return the log archive. Try again.")
 	case errors.Is(err, errResultLimit):
 		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds the gateway limit.")
 	case errors.Is(err, ErrNotConfigured):

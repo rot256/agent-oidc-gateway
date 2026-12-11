@@ -55,6 +55,10 @@ var (
 	ErrRedirectBlocked = errors.New("github: unexpected redirect")
 	// ErrUpstream indicates a transport or protocol error talking to GitHub.
 	ErrUpstream = errors.New("github: upstream error")
+	// errLogStorage: the storage GitHub redirects a log download to (a
+	// short-lived signed URL) did not return the archive. A new request
+	// gets a new URL, so retrying can help.
+	errLogStorage = errors.New("github: log storage did not return the log archive")
 	// ErrNotConfigured indicates GitHub credentials are not available.
 	ErrNotConfigured = errors.New("github: not configured")
 
@@ -529,9 +533,7 @@ func (s *Service) doAPI(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
-		apiErr := parseGitHubAPIError(resp.StatusCode, rawBody)
-		apiErr.RateLimited = isRateLimitResponse(resp.StatusCode, resp.Header)
-		return resp.StatusCode, apiErr
+		return resp.StatusCode, newGitHubAPIError(resp, rawBody)
 	}
 
 	s.logInfo(auth.Client, "github_tool_call",
@@ -575,6 +577,14 @@ func isRateLimitResponse(status int, header http.Header) bool {
 			strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0"
 	}
 	return false
+}
+
+// newGitHubAPIError is the error for a GitHub REST error response whose
+// body (bounded) is body.
+func newGitHubAPIError(resp *http.Response, body []byte) *APIError {
+	apiErr := parseGitHubAPIError(resp.StatusCode, body)
+	apiErr.RateLimited = isRateLimitResponse(resp.StatusCode, resp.Header)
+	return apiErr
 }
 
 func parseGitHubAPIError(statusCode int, body []byte) *APIError {
@@ -724,7 +734,17 @@ func (s *Service) fetchLogBytes(
 		}
 
 		if redirResp.StatusCode != http.StatusOK {
-			return nil, &APIError{StatusCode: redirResp.StatusCode, Message: "failed to fetch log archive"}
+			// The redirect target is GitHub's log storage, not the API:
+			// its refusal (an expired signed URL answers 403) says nothing
+			// about the gateway's credential.
+			s.logWarn(auth.Client, "github_tool_call",
+				"session", auth.SessionID,
+				"grant", auth.GrantID,
+				"tool", tool,
+				"status", redirResp.StatusCode,
+				"code", "log_storage_error",
+			)
+			return nil, errLogStorage
 		}
 		data, err := readBounded(redirResp.Body, maxCompressed, "ci log exceeds compressed size limit")
 		if isAuthEnded(auth) {
@@ -742,7 +762,7 @@ func (s *Service) fetchLogBytes(
 			"tool", tool,
 			"status", resp.StatusCode,
 		)
-		return nil, parseGitHubAPIError(resp.StatusCode, body)
+		return nil, newGitHubAPIError(resp, body)
 	}
 
 	s.logInfo(auth.Client, "github_tool_call",
