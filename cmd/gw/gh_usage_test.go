@@ -177,19 +177,78 @@ func requireGHFlagErrMessage(t *testing.T, gwErr, ghErr []byte) {
 	}
 }
 
-// TestGHJSONFieldListsMatchOracle pins gw gh's copy of gh's --json field
-// lists to what the gh 2.107.0 oracle lists for each command.
+// ghRoutedCommands lists every gateway-routed gh command once, by its
+// canonical name.
+func ghRoutedCommands() [][2]string {
+	var cmds [][2]string
+	for group, subs := range ghRoutedSubcommands {
+		for _, canon := range subs {
+			if !slices.Contains(cmds, [2]string{group, canon}) {
+				cmds = append(cmds, [2]string{group, canon})
+			}
+		}
+	}
+	slices.SortFunc(cmds, func(a, b [2]string) int { return strings.Compare(a[0]+" "+a[1], b[0]+" "+b[1]) })
+	return cmds
+}
+
+// TestGHJSONFieldListsConsistent checks gw gh's --json tables against each
+// other for every gateway-routed command: a command takes --json exactly
+// when it has gh's field list and the list of fields gw gh serves, and gw
+// gh serves only fields gh knows. TestGHJSONFieldListsMatchOracle checks
+// the lists against gh itself.
+func TestGHJSONFieldListsConsistent(t *testing.T) {
+	for _, cmd := range ghRoutedCommands() {
+		takesJSON := newGHSubcommandFlagSet(cmd[0], cmd[1]).fs.Lookup("json") != nil
+		known, served := ghKnownJSONFields(cmd[0], cmd[1]), ghJSONAllowlist(cmd[0], cmd[1])
+		if takesJSON != (known != nil) || takesJSON != (served != nil) {
+			t.Errorf("gh %s %s: takes --json %v, has gh's field list %v, has a served field list %v",
+				cmd[0], cmd[1], takesJSON, known != nil, served != nil)
+		}
+		if !slices.IsSorted(known) {
+			t.Errorf("gh %s %s: gh's field list is not sorted as gh lists it", cmd[0], cmd[1])
+		}
+		for _, f := range served {
+			if !slices.Contains(known, f) {
+				t.Errorf("gh %s %s: gw gh serves --json field %q, which gh 2.107.0 does not know", cmd[0], cmd[1], f)
+			}
+		}
+	}
+}
+
+// TestGHJSONFieldListsMatchOracle derives, for every gateway-routed
+// command, whether gh 2.107.0 takes --json and its field list from the
+// oracle, and pins gw gh's copy to it. gh lists the fields when --json has
+// no value, while parsing flags (before its credential check); a command
+// without --json fails with "unknown flag". gw gh sends a command whose
+// --json it does not take (such as pr checks) to native gh.
 func TestGHJSONFieldListsMatchOracle(t *testing.T) {
 	ghOracle := requireGHOracle(t)
 	home := t.TempDir()
 	env := []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"), "LC_ALL=C"}
-	for _, cmd := range [][2]string{{"pr", "view"}, {"pr", "list"}, {"issue", "view"}, {"issue", "list"}, {"run", "list"}, {"run", "view"}, {"repo", "view"}} {
-		// gh lists the fields when --json has no value, while parsing
-		// flags (before its credential check).
+	const listing = "Specify one or more comma-separated fields for `--json`:\n"
+	for _, cmd := range ghRoutedCommands() {
 		code, _, errOut := runSubprocess(t, home, env, nil, ghOracle, cmd[0], cmd[1], "--json")
-		want := "Specify one or more comma-separated fields for `--json`:\n  " + strings.Join(ghKnownJSONFields(cmd[0], cmd[1]), "\n  ") + "\n"
-		if code != exitGHError || string(errOut) != want {
-			t.Fatalf("gh %s %s --json: code=%d stderr=%q, want %q", cmd[0], cmd[1], code, errOut, want)
+		var oracle []string
+		switch {
+		case code == exitGHError && strings.HasPrefix(string(errOut), listing) && strings.HasSuffix(string(errOut), "\n"):
+			for line := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(string(errOut), listing), "\n"), "\n") {
+				field, ok := strings.CutPrefix(line, "  ")
+				if !ok || field == "" {
+					t.Fatalf("gh %s %s --json: unexpected listing line %q", cmd[0], cmd[1], line)
+				}
+				oracle = append(oracle, field)
+			}
+		case code == exitGHError && strings.HasPrefix(string(errOut), "unknown flag: --json\n"):
+		default:
+			t.Fatalf("gh %s %s --json: code=%d stderr=%q", cmd[0], cmd[1], code, errOut)
+		}
+		known := ghKnownJSONFields(cmd[0], cmd[1])
+		if known != nil && !slices.Equal(known, oracle) {
+			t.Errorf("gh %s %s --json fields:\n  gw gh: %q\n  gh:    %q", cmd[0], cmd[1], known, oracle)
+		}
+		if known == nil && newGHSubcommandFlagSet(cmd[0], cmd[1]).fs.Lookup("json") != nil {
+			t.Errorf("gh %s %s: gw gh takes --json without gh's field list (gh's: %q)", cmd[0], cmd[1], oracle)
 		}
 	}
 }
