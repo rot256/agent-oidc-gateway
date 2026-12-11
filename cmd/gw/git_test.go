@@ -1822,3 +1822,43 @@ func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
 		}
 	}
 }
+
+// TestGitSSHHelperPrintsRefusalReason runs the gw --gw-ssh helper git starts
+// for gw git with SSH invocations it refuses and expects the specific reason
+// on stderr, not "gateway operation failed".
+func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
+	const accepts = "it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-o", "ControlMaster=auto", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"},
+			"SSH option -o ControlMaster is not supported for GitHub remotes under gw git: " + accepts},
+		{[]string{"-A", "git@gw.invalid", "git-receive-pack 'octo/widgets.git'"},
+			"SSH flag -A is not supported for GitHub remotes under gw git: " + accepts},
+		{[]string{"-G", "git@gw.invalid"},
+			"SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"},
+		{[]string{"bob@gw.invalid", "git-upload-pack 'octo/widgets.git'"},
+			"GitHub remotes under gw git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"},
+		{[]string{"-p", "2222", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"},
+			"GitHub remotes under gw git use port 22; remove the port from the remote URL"},
+		{[]string{"git@gw.invalid", "git-upload-archive 'octo/widgets.git'"},
+			"only git fetch and push (git-upload-pack, git-receive-pack) go through the gateway; other SSH commands are not supported"},
+		{[]string{"git@gw.invalid", "git-upload-pack 'octo/widgets/extra.git'"},
+			"the remote path must be a GitHub repository OWNER/REPO.git"},
+	} {
+		env := map[string]string{"PATH": "/usr/bin:/bin", "GW_INTERNAL_GIT_ROUTED": "1"}
+		var stdout, stderr bytes.Buffer
+		code := runGitSSHHelper(context.Background(), tc.args, cliOptions{
+			cwd:    t.TempDir(),
+			getenv: func(k string) string { return env[k] },
+			stdin:  strings.NewReader(""),
+			stdout: &stdout,
+			stderr: &stderr,
+			nowFn:  time.Now,
+		})
+		if want := "gw git: " + tc.want + "\n"; code != exitSSHError || stdout.Len() != 0 || stderr.String() != want {
+			t.Errorf("gw --gw-ssh %q: exit %d, stdout %q, stderr %q; want exit %d and stderr %q", tc.args, code, stdout.String(), stderr.String(), exitSSHError, want)
+		}
+	}
+}

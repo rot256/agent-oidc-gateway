@@ -161,7 +161,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	if preQuery || preErr || idx >= len(sshArgs) {
 		if slices.ContainsFunc(sshArgs, isReservedAliasToken) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("unsupported SSH query against gateway alias host")
+				gitTransportRefused(GitRefusedQuery)
 		}
 		return foreignResult()
 	}
@@ -181,7 +181,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	if !isReservedAlias && !isGitHubHost {
 		if isReservedAliasToken(destRaw) {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("malformed gateway alias destination")
+				gitTransportRefused(GitRefusedMalformedAlias)
 		}
 		return foreignResult()
 	}
@@ -190,7 +190,7 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 	if postQuery {
 		if isReservedAlias {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("unsupported SSH query against gateway alias host")
+				gitTransportRefused(GitRefusedQuery)
 		}
 		return foreignResult()
 	}
@@ -224,17 +224,17 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 			if effectivePort == 0 {
 				p, err := parseSSHPort(opt.arg)
 				if err != nil {
-					return errors.New("invalid SSH port")
+					return gitTransportRefused(GitRefusedInvalidPort)
 				}
 				effectivePort = p
 			}
 		case 'o':
 			if !isSendEnvGitProtocol(opt.arg) {
-				return errors.New("unsupported SSH -o option for gateway Git transport")
+				return &GitTransportError{Refusal: GitRefusedOption, Option: sshOptionName(opt.arg)}
 			}
 			sendGitProtocol = true
 		default:
-			return fmt.Errorf("unsupported SSH flag -%c for gateway Git transport", opt.flag)
+			return &GitTransportError{Refusal: GitRefusedFlag, Flag: opt.flag}
 		}
 		return nil
 	}
@@ -278,22 +278,22 @@ func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions
 		}
 		if dest.badPort || dest.hasURIParams || postErr {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("invalid SSH arguments for gateway Git transport")
+				gitTransportRefused(GitRefusedArguments)
 		}
 		if user != "git" {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("gateway Git transport requires user git")
+				gitTransportRefused(GitRefusedUser)
 		}
 		if effectivePort != 0 && effectivePort != 22 {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				errors.New("gateway Git transport does not accept a custom port on the alias host")
+				gitTransportRefused(GitRefusedPort)
 		}
 		if optErr != nil {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, optErr
 		}
 		if parseCmdErr != nil {
 			return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError},
-				fmt.Errorf("unsupported gateway Git command: %w", parseCmdErr)
+				gitCommandRefused(parseCmdErr)
 		}
 	}
 

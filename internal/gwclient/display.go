@@ -155,6 +155,10 @@ func FormatClientError(err error) string {
 	if errors.Is(err, gitgw.ErrLFSUnsupported) {
 		return "Git LFS is not supported through the gateway: git fetch and push work, LFS objects do not"
 	}
+	var gitTransportErr *GitTransportError
+	if errors.As(err, &gitTransportErr) {
+		return gitTransportErr.message()
+	}
 	if msg, ok := gitSigningMessage(err); ok {
 		return SanitizeDisplayText(msg)
 	}

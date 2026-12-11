@@ -308,3 +308,76 @@ func TestRunGitSSHShimRefusesGitLFS(t *testing.T) {
 		}
 	}
 }
+
+// gitShimRefusals are SSH invocations the gw git shim refuses for GitHub
+// remotes, one per refusal kind, with the refusal and the message the agent
+// sees.
+var gitShimRefusals = []struct {
+	name    string
+	args    []string
+	refusal GitTransportRefusal
+	want    string
+}{
+	{"query", []string{"-G", "git@gw.invalid"}, GitRefusedQuery,
+		"SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"},
+	{"query after destination", []string{"git@gw.invalid", "-G", "git-upload-pack 'octo/widgets.git'"}, GitRefusedQuery,
+		"SSH queries such as ssh -G are not supported for GitHub remotes under gw git; run git fetch, pull or push instead"},
+	{"malformed alias", []string{"ssh://git@gw.invalid:abc/octo/widgets.git", "git-upload-pack 'octo/widgets.git'"}, GitRefusedMalformedAlias,
+		"the gateway remote address is malformed; use a GitHub remote such as https://github.com/OWNER/REPO.git"},
+	{"port not a number", []string{"-p", "abc", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedInvalidPort,
+		"the SSH port is not a number; GitHub remotes under gw git use port 22"},
+	{"option", []string{"-o", "ControlMaster=auto", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
+		"SSH option -o ControlMaster is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"option on github.com", []string{"-oStrictHostKeyChecking no", "git@github.com", "git-receive-pack 'octo/widgets.git'"}, GitRefusedOption,
+		"SSH option -o StrictHostKeyChecking is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"option name not plain", []string{"-o", "Proxy\x1b[31mCommand=x", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedOption,
+		"an SSH -o option is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"flag", []string{"-A", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedFlag,
+		"SSH flag -A is not supported for GitHub remotes under gw git: it accepts only the SSH options git itself passes (-4, -6, -T, -p 22, -o SendEnv=GIT_PROTOCOL)"},
+	{"arguments", []string{"git@gw.invalid", "-p"}, GitRefusedArguments,
+		"invalid SSH arguments for a GitHub remote under gw git; use a remote such as git@github.com:OWNER/REPO.git"},
+	{"user", []string{"bob@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedUser,
+		"GitHub remotes under gw git use the SSH user git; use a remote such as git@github.com:OWNER/REPO.git"},
+	{"port", []string{"-p", "2222", "git@gw.invalid", "git-upload-pack 'octo/widgets.git'"}, GitRefusedPort,
+		"GitHub remotes under gw git use port 22; remove the port from the remote URL"},
+	{"command", []string{"git@gw.invalid", "git-upload-archive 'octo/widgets.git'"}, GitRefusedCommand,
+		"only git fetch and push (git-upload-pack, git-receive-pack) go through the gateway; other SSH commands are not supported"},
+	{"repository", []string{"git@gw.invalid", "git-upload-pack 'octo/widgets/extra.git'"}, GitRefusedRepository,
+		"the remote path must be a GitHub repository OWNER/REPO.git"},
+}
+
+// TestRunGitSSHShimRefusalMessages expects each shim refusal to reach the
+// agent as its specific reason, never as "gateway operation failed".
+func TestRunGitSSHShimRefusalMessages(t *testing.T) {
+	for _, tc := range gitShimRefusals {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := RunGitSSHShim(context.Background(), tc.args, GitSSHShimOptions{
+				Cwd:     t.TempDir(),
+				Environ: []string{"PATH=/usr/bin:/bin", envGitRouted + "=1"},
+			})
+			if res.Action != GitSSHActionDone || res.ExitCode != sshExitTransportError {
+				t.Fatalf("RunGitSSHShim(%q) = %+v, want done with exit %d", tc.args, res, sshExitTransportError)
+			}
+			if got := FormatClientError(err); got != tc.want {
+				t.Fatalf("FormatClientError(RunGitSSHShim(%q)) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunGitSSHShimRefusalTyped expects each shim refusal as a
+// GitTransportError of its kind, matching ErrGitTransportRefused.
+func TestRunGitSSHShimRefusalTyped(t *testing.T) {
+	for _, tc := range gitShimRefusals {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RunGitSSHShim(context.Background(), tc.args, GitSSHShimOptions{
+				Cwd:     t.TempDir(),
+				Environ: []string{"PATH=/usr/bin:/bin", envGitRouted + "=1"},
+			})
+			var refused *GitTransportError
+			if !errors.Is(err, ErrGitTransportRefused) || !errors.As(err, &refused) || refused.Refusal != tc.refusal {
+				t.Fatalf("RunGitSSHShim(%q) err = %#v, want GitTransportError refusal %d", tc.args, err, tc.refusal)
+			}
+		})
+	}
+}

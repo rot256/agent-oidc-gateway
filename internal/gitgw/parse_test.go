@@ -121,6 +121,20 @@ func TestParseExecCommand(t *testing.T) {
 			t.Errorf("ParseExecCommand(%q) = %v, want ErrUnsupportedCommand", raw, err)
 		}
 	}
+	// An upload-pack or receive-pack command with a repository argument
+	// that is not a GitHub owner/repo path is typed as such.
+	for _, raw := range []string{
+		"git-upload-pack 'acme/widgets.git",
+		"git-upload-pack ''",
+		"git-receive-pack 'acme'",
+		"git-receive-pack 'acme/widgets/x.git'",
+		"git-upload-pack '-acme/widgets.git'",
+		"git-upload-pack 'acme/..'",
+	} {
+		if _, err := ParseExecCommand(raw); !errors.Is(err, ErrInvalidRepositoryPath) || errors.Is(err, ErrUnsupportedCommand) {
+			t.Errorf("ParseExecCommand(%q) = %v, want ErrInvalidRepositoryPath", raw, err)
+		}
+	}
 }
 
 func TestValidateBranchRef(t *testing.T) {

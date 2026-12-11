@@ -46,6 +46,10 @@ var (
 	// (git-lfs-authenticate, git-lfs-transfer): the gateway relays git
 	// objects only, never Git LFS objects.
 	ErrLFSUnsupported = errors.New("git LFS is not supported by the gateway")
+	// ErrInvalidRepositoryPath is returned for a git upload-pack or
+	// receive-pack command whose repository argument is not a GitHub
+	// owner/repo path.
+	ErrInvalidRepositoryPath = errors.New("invalid repository path")
 )
 
 // lfsCommands are the SSH exec commands git-lfs runs against a Git remote.
@@ -89,11 +93,11 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 	}
 
 	if !strings.HasSuffix(rest, "'") {
-		return ParsedCommand{}, errors.New("malformed git command arguments")
+		return ParsedCommand{}, fmt.Errorf("%w: malformed git command arguments", ErrInvalidRepositoryPath)
 	}
 	inner := rest[:len(rest)-1]
 	if inner == "" || strings.Contains(inner, "'") {
-		return ParsedCommand{}, errors.New("malformed repository argument")
+		return ParsedCommand{}, fmt.Errorf("%w: malformed repository argument", ErrInvalidRepositoryPath)
 	}
 
 	// Allow a single leading slash emitted by ssh://git@host:port/owner/repo.git.
@@ -103,18 +107,18 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 
 	owner, repo, ok := strings.Cut(slug, "/")
 	if !ok || strings.Contains(repo, "/") {
-		return ParsedCommand{}, errors.New("repository must be owner/repo")
+		return ParsedCommand{}, fmt.Errorf("%w: repository must be owner/repo", ErrInvalidRepositoryPath)
 	}
 	if !reOwner.MatchString(owner) {
-		return ParsedCommand{}, errors.New("invalid repository owner")
+		return ParsedCommand{}, fmt.Errorf("%w: invalid repository owner", ErrInvalidRepositoryPath)
 	}
 	if !reRepo.MatchString(repo) || repo == "." || repo == ".." {
-		return ParsedCommand{}, errors.New("invalid repository name")
+		return ParsedCommand{}, fmt.Errorf("%w: invalid repository name", ErrInvalidRepositoryPath)
 	}
 
 	target, err := githubpolicy.ParseRepoTarget(owner + "/" + repo)
 	if err != nil || target.Kind != grants.TargetRepo {
-		return ParsedCommand{}, errors.New("invalid repository target")
+		return ParsedCommand{}, fmt.Errorf("%w: invalid repository target", ErrInvalidRepositoryPath)
 	}
 
 	return ParsedCommand{
