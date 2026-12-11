@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -83,5 +84,51 @@ func TestGHArgsMinusFirstXSkipsFlagValues(t *testing.T) {
 	got := ghArgsMinusFirstX([]string{"-R", "list", "list", "--draft"}, "list", fs)
 	if strings.Join(got, " ") != "-R list --draft" {
 		t.Fatalf("ghArgsMinusFirstX = %q", got)
+	}
+}
+
+// Background colors a test terminal reports for the OSC 11 query, in the
+// rgb:RRRR/GGGG/BBBB form xterm uses.
+const (
+	testTermDarkBackground  = "rgb:1e1e/1e1e/1e1e"
+	testTermLightBackground = "rgb:ffff/ffff/ffff"
+)
+
+// serveTestTerminal reads everything written to the PTY master until the
+// child side closes, answering the background color query (OSC 11) with
+// background and each cursor position request (CSI 6n) with row 1, column 1,
+// in order, as a terminal emulator does. The queries stay in the returned
+// output, so a comparison also checks gw sends the same bytes as gh.
+func serveTestTerminal(ptm *os.File, background string) []byte {
+	const (
+		oscQuery = "\x1b]11;?\x1b\\"
+		cprQuery = "\x1b[6n"
+	)
+	var out []byte
+	scanned := 0
+	buf := make([]byte, 4096)
+	for {
+		n, err := ptm.Read(buf)
+		out = append(out, buf[:n]...)
+		for {
+			rest := string(out[scanned:])
+			osc, cpr := strings.Index(rest, oscQuery), strings.Index(rest, cprQuery)
+			switch {
+			case osc >= 0 && (cpr < 0 || osc < cpr):
+				_, _ = ptm.WriteString("\x1b]11;" + background + "\x1b\\")
+				scanned += osc + len(oscQuery)
+				continue
+			case cpr >= 0:
+				_, _ = ptm.WriteString("\x1b[1;1R")
+				scanned += cpr + len(cprQuery)
+				continue
+			}
+			// Keep a possible partial query at the end for the next read.
+			scanned = max(scanned, len(out)-len(oscQuery)+1)
+			break
+		}
+		if err != nil {
+			return out
+		}
 	}
 }

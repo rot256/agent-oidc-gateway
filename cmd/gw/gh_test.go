@@ -4412,8 +4412,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		}
 		defer ptm.Close()
 
-		// The test terminal never answers the theme query gh 2.107.0 (and gw)
-		// send to a color terminal, which waits termenv's 5s OSC timeout.
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, gwBin, "gh", "run", "view", "100")
@@ -4435,7 +4433,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			t.Fatalf("start PTY gw gh: %v", err)
 		}
 		_ = pts.Close()
-		ptyOut, _ := io.ReadAll(ptm)
+		ptyOut := serveTestTerminal(ptm, testTermDarkBackground)
 		if err := cmd.Wait(); err != nil {
 			t.Fatalf("PTY gw gh run view failed: %v (stderr=%q)", err, stderrPipe.String())
 		}
@@ -4447,7 +4445,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	// Paired PTY TTY oracle comparisons across all TTY-aware commands (both full
 	// ANSI color `TERM=xterm-256color` and `NO_COLOR=1`).
 	t.Run("paired_pty_tty_oracle", func(t *testing.T) {
-		runOnPTY := func(dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
+		// runOnPTY runs bin on a fresh PTY whose terminal answers gh's
+		// background query with background.
+		runOnPTYWith := func(background, dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
 			t.Helper()
 			ptm, pts, err := openTestPTY()
 			if err != nil {
@@ -4476,7 +4476,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				t.Fatalf("start PTY %s %v: %v", bin, args, err)
 			}
 			_ = pts.Close()
-			out, _ := io.ReadAll(ptm)
+			out := serveTestTerminal(ptm, background)
 			wErr := cmd.Wait()
 			code := 0
 			if wErr != nil {
@@ -4488,6 +4488,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 			return code, out, errBuf.Bytes()
 		}
+		runOnPTY := func(dir string, env []string, bin string, args ...string) (int, []byte, []byte) {
+			t.Helper()
+			return runOnPTYWith(testTermDarkBackground, dir, env, bin, args...)
+		}
 
 		ttyCases := []struct {
 			name       string
@@ -4496,11 +4500,16 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			runsMode   string
 			checksMode string
 			repoMode   string
+			light      bool // the terminal reports a light background
 			extraEnv   []string
 			args       []string
 			wantCode   int
 		}{
 			{name: "pr_list_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list"}, wantCode: 0},
+			{name: "pr_list_tty_color_light", prMode: "populated", light: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list"}, wantCode: 0},
+			{name: "issue_list_tty_color_light", issueMode: "populated", light: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"issue", "list"}, wantCode: 0},
+			{name: "run_list_tty_color_light", runsMode: "populated", light: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"run", "list"}, wantCode: 0},
+			{name: "pr_checks_fail_tty_light", checksMode: "has_fail", light: true, extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "checks", "42"}, wantCode: 1},
 			{name: "pr_list_limit1_of_3_tty_color", prMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "-L", "1"}, wantCode: 0},
 			{name: "pr_list_filtered_limit1_of_3_tty_color", prMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--state", "OPEN", "-L", "1"}, wantCode: 0},
 			{name: "pr_list_draft_tty_color", prMode: "draft", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--draft"}, wantCode: 0},
@@ -4555,13 +4564,17 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.resetCounters()
 				}
 
+				background := testTermDarkBackground
+				if tc.light {
+					background = testTermLightBackground
+				}
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
-				oCode, oOut, oErr := runOnPTY(twinPath, oracleEnv(tc.extraEnv...), ghOracle, tc.args...)
+				oCode, oOut, oErr := runOnPTYWith(background, twinPath, oracleEnv(tc.extraEnv...), ghOracle, tc.args...)
 
 				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, nil)
 				configure()
-				gCode, gOut, gErr := runOnPTY(twinPath, gwEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
+				gCode, gOut, gErr := runOnPTYWith(background, twinPath, gwEnv(tc.extraEnv...), gwBin, append([]string{"gh"}, tc.args...)...)
 
 				if oCode != tc.wantCode || gCode != oCode {
 					t.Fatalf("TTY exit code mismatch: gw=%d oracle=%d want=%d\ngw err: %q\noracle err: %q", gCode, oCode, tc.wantCode, gErr, oErr)
@@ -4571,6 +4584,17 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				}
 				if !bytes.Equal(gErr, oErr) {
 					t.Fatalf("TTY stderr mismatch:\n  gw:     %q\n  oracle: %q", gErr, oErr)
+				}
+				// Table headers take their style from the reported
+				// background: gh's "black+hu" on light, "white+du" on dark.
+				header := "\x1b[0;2;4;37m"
+				if tc.light {
+					header = "\x1b[0;4;90m"
+				}
+				if bytes.Contains(oOut, []byte("\x1b[0;4;")) || bytes.Contains(oOut, []byte("\x1b[0;2;4;")) {
+					if !bytes.Contains(gOut, []byte(header)) {
+						t.Fatalf("TTY table header lacks the %s background style %q:\n%q", background, header, gOut)
+					}
 				}
 			})
 		}

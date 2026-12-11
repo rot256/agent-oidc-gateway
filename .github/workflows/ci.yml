@@ -337,7 +337,7 @@ jobs:
         env:
           GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
           GW_REQUIRE_GH_ORACLE: "1"
-        run: go test -race -v -run '^TestGH' ./cmd/gw
+        run: go test -race -v -timeout 8m -run '^TestGH' ./cmd/gw
 
       - name: Run cf 1.1.0 conformance tests
         env:
