@@ -21,9 +21,13 @@ func TestContentOutSanitize(t *testing.T) {
 	if err != nil || string(got) != "ok\nbad" {
 		t.Fatalf("invalid UTF-8: got %q, %v", got, err)
 	}
-	long := append([]byte("x\xff"), []byte(strings.Repeat("y", transformBufSize))...)
+	// The never-closed writer fails once the remainder fills its buffer.
+	long := append([]byte("x\xff"), []byte(strings.Repeat("y", transformBufSize-1))...)
 	if got, err = ContentOutSanitize(long); !errors.Is(err, ErrShortSource) || string(got) != "x" {
 		t.Fatalf("long invalid remainder: got %q, %v", got, err)
+	}
+	if got, err = ContentOutSanitize(long[:len(long)-1]); err != nil || string(got) != "x" {
+		t.Fatalf("short invalid remainder: got %q, %v", got, err)
 	}
 }
 
@@ -32,13 +36,21 @@ func TestReaderBytes(t *testing.T) {
 	if !errors.Is(err, ErrInvalidUTF8) || string(got) != "ok\nbad" {
 		t.Fatalf("invalid UTF-8: got %q, %v", got, err)
 	}
-	// A remainder of exactly the transform buffer no longer fits it.
-	long := append([]byte("x\xff"), []byte(strings.Repeat("y", transformBufSize-1))...)
-	if got, err = ReaderBytes(long); !errors.Is(err, ErrShortSource) || string(got) != "x" {
-		t.Fatalf("long invalid remainder: got %q, %v", got, err)
-	}
-	if got, err = ReaderBytes(long[:len(long)-1]); !errors.Is(err, ErrInvalidUTF8) || string(got) != "x" {
-		t.Fatalf("short invalid remainder: got %q, %v", got, err)
+	// The reader sees the end of its source with the last bytes, so a
+	// remainder (from the invalid byte on) of exactly the transform buffer
+	// is still invalid UTF-8; one byte more no longer fits the buffer.
+	for _, tc := range []struct {
+		rest int
+		want error
+	}{
+		{transformBufSize - 1, ErrInvalidUTF8},
+		{transformBufSize, ErrInvalidUTF8},
+		{transformBufSize + 1, ErrShortSource},
+	} {
+		raw := append([]byte("x\xff"), []byte(strings.Repeat("y", tc.rest-1))...)
+		if got, err = ReaderBytes(raw); !errors.Is(err, tc.want) || string(got) != "x" {
+			t.Fatalf("remainder %d: got %q, %v; want %v", tc.rest, got, err, tc.want)
+		}
 	}
 }
 

@@ -26,7 +26,11 @@ func TestStepLogStopsAtInvalidUTF8(t *testing.T) {
 		want        string
 	}{
 		{"short remainder", "after\n", api.CILogStopInvalidUTF8},
-		{"remainder fills the transform buffer", strings.Repeat("a", 4095), api.CILogStopShortSource},
+		// The remainder counts from the invalid byte on. A zip entry
+		// reports its end with its last bytes, so gh's 4096-byte transform
+		// buffer still holds a remainder of exactly 4096 bytes.
+		{"remainder fills the transform buffer", strings.Repeat("a", 4095), api.CILogStopInvalidUTF8},
+		{"remainder exceeds the transform buffer", strings.Repeat("a", 4096), api.CILogStopShortSource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			archive := buildOrderedStepZip(t, []zipEntrySpec{

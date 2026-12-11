@@ -31,31 +31,49 @@ var ErrInvalidUTF8 = errors.New("invalid UTF-8 string")
 // the remainder buffered and never flushes it, or fails once the remainder
 // no longer fits its buffer.
 func ContentOutSanitize(raw []byte) ([]byte, error) {
-	out, err := ReaderBytes(raw)
-	if errors.Is(err, ErrInvalidUTF8) {
-		return out, nil
+	out, rest := sanitizeValid(raw)
+	if rest >= transformBufSize {
+		return out, ErrShortSource
 	}
-	return out, err
+	return out, nil
 }
 
 // ReaderBytes reproduces reading raw through a golang.org/x/text/transform
 // Reader around go-gh's sanitizer, as gh 2.107.0 does for a pull request
 // diff (pkg/cmd/pr/diff/diff.go sanitizedReader) and a run log
 // (pkg/cmd/run/view/view.go copyLogWithLinePrefix): the sanitized bytes
-// before the first invalid UTF-8 sequence, then the read error there. The
-// sanitizer waits for more input at an invalid sequence, so the reader fails
-// with ErrInvalidUTF8 at EOF, or with ErrShortSource once the remainder no
-// longer fits its buffer.
+// before the first invalid UTF-8 sequence, then the read error there.
+//
+// At an invalid sequence the sanitizer asks for more input until the
+// reader has seen the end of its source, then fails with ErrInvalidUTF8.
+// The reader holds at most transformBufSize source bytes: if they fill up
+// from the invalid sequence on before it has seen the end, it fails with
+// ErrShortSource. gh's sources (a deflated zip entry, an HTTP body of known
+// length) report the end with their last bytes, so a remainder of exactly
+// transformBufSize bytes from the invalid sequence on is still
+// ErrInvalidUTF8; only a longer one is ErrShortSource.
 func ReaderBytes(raw []byte) ([]byte, error) {
+	out, rest := sanitizeValid(raw)
+	switch {
+	case rest == 0:
+		return out, nil
+	case rest > transformBufSize:
+		return out, ErrShortSource
+	default:
+		return out, ErrInvalidUTF8
+	}
+}
+
+// sanitizeValid returns raw up to its first invalid UTF-8 sequence with
+// control characters in caret notation (Caret), and the number of bytes
+// from that sequence to the end of raw (0 when raw is valid).
+func sanitizeValid(raw []byte) ([]byte, int) {
 	var out bytes.Buffer
 	out.Grow(len(raw))
 	for i := 0; i < len(raw); {
 		r, size := utf8.DecodeRune(raw[i:])
 		if r == utf8.RuneError && size < 2 {
-			if len(raw)-i >= transformBufSize {
-				return out.Bytes(), ErrShortSource
-			}
-			return out.Bytes(), ErrInvalidUTF8
+			return out.Bytes(), len(raw) - i
 		}
 		if repl, ok := Caret(r); ok {
 			out.WriteString(repl)
@@ -64,7 +82,7 @@ func ReaderBytes(raw []byte) ([]byte, error) {
 		}
 		i += size
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), 0
 }
 
 // Caret ports go-gh v2.17.1 pkg/asciisanitizer mapControlToCaret: the caret

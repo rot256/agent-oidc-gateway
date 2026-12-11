@@ -412,7 +412,9 @@ type ghFixtureState struct {
 	// "unit_log_500" (no file for unit, whose job log download fails),
 	// "invalid_utf8" and "invalid_utf8_long" (a step log with an invalid
 	// UTF-8 byte, followed by less or more than gh's 4096-byte transform
-	// buffer), and "control_names" (job and step names with control
+	// buffer), "invalid_utf8_4095", "invalid_utf8_4096" and
+	// "invalid_utf8_4097" (a step log ending that many bytes from its
+	// invalid UTF-8 byte on), and "control_names" (job and step names with control
 	// characters, and an archive named after them).
 	logArchive string
 }
@@ -554,6 +556,10 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		return logs
 	}
 	invalidUTF8 := "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:11.0000000Z \x1b[31mbad byte \xff here\r\n"
+	// A step log whose invalid UTF-8 byte is rest bytes from its end.
+	invalidUTF8Rest := func(rest int) string {
+		return "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:11.0000000Z bad \xff" + strings.Repeat("y", rest-2) + "\n"
+	}
 	controlNames := slices.Clone(run100Logs)
 	controlNames[0].name = ghFixtureControlJobName
 	controlNames[1].name = ghFixtureControlUnitName
@@ -566,6 +572,9 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		"unit_log_500":      buildRunLogArchive(t, run100Logs, none, "unit"),
 		"invalid_utf8":      buildRunLogArchive(t, withUnitLog(invalidUTF8+"2024-02-01T00:01:12.0000000Z after\n"), all),
 		"invalid_utf8_long": buildRunLogArchive(t, withUnitLog(invalidUTF8+strings.Repeat("2024-02-01T00:01:12.0000000Z after\n", 200)), all),
+		"invalid_utf8_4095": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4095)), all),
+		"invalid_utf8_4096": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4096)), all),
+		"invalid_utf8_4097": buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4097)), all),
 		"control_names":     buildRunLogArchive(t, controlNames, all),
 	}
 
@@ -4663,6 +4672,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		// gh prints a log up to an invalid UTF-8 byte, then fails.
 		{name: "run_view_log_invalid_utf8", runsMode: "populated", logArchive: "invalid_utf8", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_invalid_utf8_long", runsMode: "populated", logArchive: "invalid_utf8_long", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
+		// gh's 4096-byte transform buffer: a remainder of exactly 4096
+		// bytes from the invalid byte on still fits it.
+		{name: "run_view_log_invalid_utf8_4095", runsMode: "populated", logArchive: "invalid_utf8_4095", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_invalid_utf8_4096", runsMode: "populated", logArchive: "invalid_utf8_4096", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_invalid_utf8_4096", runsMode: "populated", logArchive: "invalid_utf8_4096", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_invalid_utf8_4097", runsMode: "populated", logArchive: "invalid_utf8_4097", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		// gh prints the logs before one it cannot read, then fails.
 		{name: "run_view_log_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
