@@ -127,3 +127,62 @@ func TestGraphQLNotFoundNotLogged(t *testing.T) {
 		t.Fatalf("not found logged as a GraphQL error:\n%s", logBuf.String())
 	}
 }
+
+// GitHub's error paths can be arbitrarily deep; the log names at most
+// sixteen elements of a path and counts the rest.
+func TestGraphQLErrorAuditLogDeepPath(t *testing.T) {
+	const depth = 200000
+	mgr := newLiveManager(t)
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pull-requests:read", "acme/widgets"})
+	var logBuf bytes.Buffer
+	svc := reviewProvider(mgr, auditlog.New(&logBuf, 50), func(r *http.Request) (*http.Response, error) {
+		data := graphViewResponse(testGraphRequest(r), 1)
+		path := make([]any, depth)
+		for i := range path {
+			path[i] = "repository"
+		}
+		data["errors"] = []any{map[string]any{"type": "FORBIDDEN", "path": path}}
+		return jsonResponse(r, http.StatusOK, data), nil
+	})
+	_, err := svc.PRView(t.Context(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7})
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("PR view error %v, want an upstream error", err)
+	}
+	entries := graphQLErrorLogEntries(logBuf.String())
+	const named = 16
+	want := strings.Repeat("repository.", named) + "+" + strconv.Itoa(depth-named)
+	if len(entries) != 1 || entries[0]["types"] != "FORBIDDEN" || entries[0]["paths"] != want || entries[0]["omitted"] != float64(0) {
+		t.Fatalf("log entries %v, want one naming path %q", entries, want)
+	}
+	if logBuf.Len() > 4096 {
+		t.Fatalf("log of one deep-path error is %d bytes", logBuf.Len())
+	}
+}
+
+// Types and paths together stay within 2 KiB; the errors that do not fit
+// are counted.
+func TestGraphQLErrorLogValuesSizeBound(t *testing.T) {
+	const (
+		entries  = 10
+		depth    = 16
+		maxBytes = 2048
+	)
+	name := strings.Repeat("n", 60)
+	var gqlErr GraphQLError
+	for i := range entries {
+		path := make([]string, depth)
+		for j := range path {
+			path[j] = name
+		}
+		path[0] = strconv.Itoa(i)
+		gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: "FORBIDDEN", Path: path})
+	}
+	types, paths, omitted := gqlErr.logValues()
+	if len(types)+len(paths) > maxBytes || omitted == 0 || omitted+strings.Count(types, ",")+1 != entries {
+		t.Fatalf("logValues: %d bytes of types and paths, %d named, %d omitted; want at most %d bytes and the rest counted",
+			len(types)+len(paths), strings.Count(types, ",")+1, omitted, maxBytes)
+	}
+	if !strings.HasPrefix(paths, "0."+name) {
+		t.Fatalf("paths %q do not start with the first error", paths)
+	}
+}

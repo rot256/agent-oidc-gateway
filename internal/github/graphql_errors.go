@@ -44,10 +44,17 @@ var (
 	reGraphQLName      = regexp.MustCompile(`[_A-Za-z][_0-9A-Za-z]*`)
 )
 
-// graphQLLogEntries bounds how many distinct errors logValues names. A list
-// read can carry an error for every item (pr list -L 100 with checks gives
-// 100 paths that differ only in the list index).
-const graphQLLogEntries = 10
+// Bounds on what logValues names. A list read can carry an error for every
+// item (pr list -L 100 with checks gives 100 paths that differ only in the
+// list index), and GitHub's paths can be arbitrarily deep: at most
+// graphQLLogEntries distinct errors are named, each path with at most
+// graphQLLogPathDepth elements, and no more than graphQLLogBytes of types
+// and paths in all.
+const (
+	graphQLLogEntries   = 10
+	graphQLLogPathDepth = 16
+	graphQLLogBytes     = 2048
+)
 
 func (e *GraphQLError) Error() string {
 	types, paths, omitted := e.logValues()
@@ -99,11 +106,14 @@ func (e *GraphQLError) allOfType(t string) bool {
 
 // logValues joins the error types and the dotted paths, each list separated
 // by commas, for the audit log. Repeated errors (same type and path) are
-// named once, and only the first graphQLLogEntries distinct errors are
-// named; omitted counts the distinct errors left out.
+// named once. A path deeper than graphQLLogPathDepth is cut there and ends
+// in ".+<n>", n the number of elements cut. Distinct errors are named in
+// order until graphQLLogEntries are named or the next would take types and
+// paths past graphQLLogBytes; omitted counts the distinct errors left out.
 func (e *GraphQLError) logValues() (types, paths string, omitted int) {
 	type key struct{ typ, path string }
 	var t, p []string
+	size := 0
 	seen := make(map[key]bool)
 	for _, entry := range e.Errors {
 		k := key{entry.Type, strings.Join(entry.Path, ".")}
@@ -111,14 +121,24 @@ func (e *GraphQLError) logValues() (types, paths string, omitted int) {
 			continue
 		}
 		seen[k] = true
-		if len(t) == graphQLLogEntries {
+		path := graphQLLogPath(entry.Path)
+		// Each named error also adds a comma to both lists.
+		if omitted > 0 || len(t) == graphQLLogEntries || size+len(k.typ)+len(path)+2 > graphQLLogBytes {
 			omitted++
 			continue
 		}
+		size += len(k.typ) + len(path) + 2
 		t = append(t, k.typ)
-		p = append(p, k.path)
+		p = append(p, path)
 	}
 	return strings.Join(t, ","), strings.Join(p, ","), omitted
+}
+
+func graphQLLogPath(path []string) string {
+	if len(path) <= graphQLLogPathDepth {
+		return strings.Join(path, ".")
+	}
+	return strings.Join(path[:graphQLLogPathDepth], ".") + ".+" + strconv.Itoa(len(path)-graphQLLogPathDepth)
 }
 
 func graphQLErrorType(t string) string {
