@@ -78,7 +78,8 @@ func TestAgentGWVersion(t *testing.T) {
 	}{
 		{"gw/v0.1.0", true},
 		{"gw/v0.2.3", true},
-		{"gw/0.2.4-rc.1", true},
+		{"gw/v0.2.4", true},
+		{"gw/0.3.0-rc.1", true},
 		{"gw/" + gwcompat.Minimum, false},
 		{"gw/1.0.0+build", false},
 		{"", false},

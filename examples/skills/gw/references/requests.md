@@ -235,7 +235,7 @@ command rather than guess one. Examples:
 
 A `gw` older than the gateway accepts gets no code: the gateway answers HTTP
 426, and the command fails with exit 1 and a line such as "gw add: gw v0.2.3 is
-too old. Upgrade gw to v0.2.4 or later." (your version and the minimum). Ask
+too old. Upgrade gw to v0.3.0 or later." (your version and the minimum). Ask
 the human to upgrade `gw`.
 
 ### During `gw init`

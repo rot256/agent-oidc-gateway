@@ -12,11 +12,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 )
 
-// v0.2.4 is the earliest gw release that supports the gateway's enrolled agent
+// v0.3.0 is the earliest gw release that supports the gateway's enrolled agent
 // name format (bare slugs and -<n> sequence suffixes) and standing access:
 // older gw expects approval-free pairs to become grants, so its commit
-// signing and gw hcloud preflights keep asking for a grant that never comes.
-const Minimum = "v0.2.4"
+// signing, gw hcloud and gw aws preflights keep asking for a grant that never
+// comes, and it cannot report the source IP standing AWS access binds
+// credentials to.
+const Minimum = "v0.3.0"
 
 const MinimumHeader = "X-Min-Gw-Version"
 
