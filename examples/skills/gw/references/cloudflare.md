@@ -67,7 +67,9 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 - Not enrolled, `GW_CA_FILE` unset, no Cloudflare on the gateway, or the
   gateway unreachable, locked or at its live bearer limit: `gw cf` says so on
   stderr and still runs `cf`; its API calls fail.
-  `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2.
+  `GW_CLOUDFLARE_GRANT` without the `<scope>@<target>` form exits 2, as does
+  one the gateway refuses under a standing rule for every zone (no such zone,
+  or a scope that does not fit the target; the reason is printed).
 - Account commands need the account ID; if `cf` cannot look it up, set
   `CLOUDFLARE_ACCOUNT_ID`. Without a grant, that lookup prints only
   `A request to the Cloudflare API (/accounts) failed.`; check `gw caps`.

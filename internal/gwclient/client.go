@@ -143,7 +143,10 @@ type RemoteAPIError struct {
 	Need         []GrantNeed
 	// policyMessage is the gateway's explanation of a permission_denied
 	// refusal: what to do instead, or to ask the human.
-	policyMessage        string
+	policyMessage string
+	// targetMessage is the gateway's explanation of an invalid_target
+	// refusal: why the named target does not fit the permission.
+	targetMessage        string
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
 }
@@ -157,6 +160,15 @@ func (e *RemoteAPIError) isPendingRequestGone() bool {
 
 func (e *RemoteAPIError) isLocked() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == codeLocked
+}
+
+// invalidTarget reports whether the gateway refused the target as not
+// fitting the permission (HTTP 400 "invalid_target"), with its explanation.
+func (e *RemoteAPIError) invalidTarget() (string, bool) {
+	if e == nil || e.Status != http.StatusBadRequest || e.Code != codeInvalidTarget {
+		return "", false
+	}
+	return e.targetMessage, true
 }
 
 func (e *RemoteAPIError) isShuttingDown() bool {
@@ -322,6 +334,7 @@ const (
 	codeAWSTargetRequired  = "aws_target_required"
 	codeAWSPolicyTooLarge  = "aws_policy_too_large"
 	codeSourceIPRequired   = "source_ip_required"
+	codeInvalidTarget      = "invalid_target"
 )
 
 // RemoteErrorCodes returns every gateway error code gw recognizes, in table
@@ -334,7 +347,7 @@ func RemoteErrorCodes() []string {
 		}
 	}
 	return append(codes, codePendingRequestGone, codeLocked, codeRawSizeLimit, codeGrantExpiring, codeBearerLimit,
-		codeAWSTargetRequired, codeAWSPolicyTooLarge)
+		codeAWSTargetRequired, codeAWSPolicyTooLarge, codeInvalidTarget)
 }
 
 func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {

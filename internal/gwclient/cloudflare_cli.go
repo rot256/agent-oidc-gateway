@@ -91,6 +91,17 @@ func parseCloudflareGrant(raw string) (cloudflareGrant, error) {
 	}, nil
 }
 
+// invalidCloudflareSelection reports a GW_CLOUDFLARE_GRANT selection the
+// gateway refused as a target its scope cannot use, with the gateway's
+// reason.
+func invalidCloudflareSelection(grant cloudflareGrant, reason string) error {
+	msg := fmt.Sprintf(": %s=%s", EnvCloudflareGrant, grant)
+	if reason != "" {
+		msg += ": " + reason
+	}
+	return safeSentinel(ErrCloudflareUsage, msg)
+}
+
 // selectCloudflareGrant picks the grant to use: the explicit selection if a
 // live grant or a standing rule covers it, or else the only candidate among
 // the live Cloudflare grants and the standing rules that name one scope and
@@ -175,7 +186,9 @@ func CloudflareNoRoute() CloudflareWiring {
 // ErrCloudflareOffline or ErrCloudflareNotConfigured, and when the gateway
 // cannot be reached or used with a *CloudflareGatewayError. A malformed
 // GW_CLOUDFLARE_GRANT, NODE_EXTRA_CA_CERTS or GW_CA_FILE and failures to
-// write the CA file are local errors and are returned as they are.
+// write the CA file are local errors and are returned as they are. A
+// GW_CLOUDFLARE_GRANT the gateway refuses as a target for its scope is an
+// ErrCloudflareUsage error with the gateway's reason.
 func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	selected := getenv(EnvCloudflareGrant)
@@ -234,10 +247,19 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, errors.New("invalid Cloudflare grant in gateway response"))
 	}
 	b, err := s.acquireFixedBearer(ctx, sel.bearerRequest())
+	var remote *RemoteAPIError
 	switch {
 	case errors.Is(err, ErrForwardGrant):
 		// The grant ended after the capabilities were read.
 		return w, nil
+	case selected != "" && errors.As(err, &remote):
+		if reason, ok := remote.invalidTarget(); ok {
+			// A wildcard standing rule covers the selection, but the
+			// gateway cannot use it (no such zone, or the scope does
+			// not fit the target): the agent's selection is wrong.
+			return CloudflareWiring{}, invalidCloudflareSelection(grant, reason)
+		}
+		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	case err != nil:
 		return CloudflareWiring{}, cloudflareGatewayFailure(ctx, err)
 	}

@@ -15,8 +15,9 @@ import (
 // as its API token. Without one, commands that call the API get the
 // gateway's answer saying how to get a grant; the others run unchanged.
 // Without a gateway route, or when the gateway cannot be reached or used
-// (down, locked, bearer limit), cf runs too, after a note on stderr. Local
-// usage errors such as a malformed GW_CLOUDFLARE_GRANT stop gw cf.
+// (down, locked, bearer limit), cf runs too, after a note on stderr. Usage
+// errors, a malformed GW_CLOUDFLARE_GRANT or one the gateway refuses as a
+// target for its scope, stop gw cf.
 func runCF(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
 	if err := checkWrapDepth(opts.Getenv); err != nil {
 		fmt.Fprintf(stderr, "gw cf: %s\n", err)

@@ -327,6 +327,9 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		if apiErr.Status == http.StatusForbidden && apiErr.Code == "permission_denied" && len(env.Error.Pairs) == 0 {
 			apiErr.policyMessage = boundedPolicyMessage(env.Error.Message)
 		}
+		if apiErr.Status == http.StatusBadRequest && apiErr.Code == codeInvalidTarget {
+			apiErr.targetMessage = boundedPolicyMessage(env.Error.Message)
+		}
 		if apiErr.Code == codeAWSTargetRequired || apiErr.Code == codeAWSPolicyTooLarge {
 			_ = strictjson.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
 			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)

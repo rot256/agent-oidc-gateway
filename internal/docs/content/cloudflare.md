@@ -57,7 +57,10 @@ cannot be reached, is locked, or the live bearer limit is reached), `gw cf`
 prints why on stderr and still runs `cf`, with the placeholder token and an
 API base under the reserved `.invalid` domain, so API calls fail without
 reaching Cloudflare. It fails before starting `cf` only when
-`GW_CLOUDFLARE_GRANT` is malformed (exit 2).
+`GW_CLOUDFLARE_GRANT` is malformed, or names a zone or account that a standing
+rule for every zone covers but the gateway refuses for that scope (no such
+zone, or a scope that does not fit the target); both exit 2, the second with
+the gateway's reason.
 
 Account commands need the account ID. `cf` looks it up through the API; if the
 lookup fails, set `CLOUDFLARE_ACCOUNT_ID`. Without a grant, `cf` reports a
