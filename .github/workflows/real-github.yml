@@ -1,11 +1,14 @@
 name: Real GitHub E2E
 
-# Runs only on manual dispatch, land/* pushes and release tags (called from
-# release.yml) so regular PRs do not touch GitHub or incur runner cost. It uses
-# the runner's own git and ssh, whatever ubuntu-latest ships, never pins.
+# The final real-GitHub check before a change reaches main or a release,
+# never a debugging tool: it runs on pull requests into main, on manual
+# dispatch and on release tags (called from release.yml), not on pushes.
+# Pull requests from forks get no run (the job needs the canary secrets).
+# It uses the runner's own git and ssh, whatever ubuntu-latest ships, never
+# pins.
 on:
-  push:
-    branches: ['land/**']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   workflow_call:
     secrets:
@@ -16,25 +19,35 @@ on:
       GW_E2E_GITHUB_TOKEN:
         required: true
 
+# A newer push to the same pull request cancels its older run, queued or
+# running. Dispatches and releases get a group of their own run and are
+# never cancelled here.
+concurrency:
+  group: real-github-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   real-github:
+    # Only for heads in this repository: a fork's pull request gets no
+    # secrets and must not run the canary test.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
-    # Branch runs (land pushes, manual dispatch) share one group because the
-    # test fast-forwards one canary heartbeat branch and shares probe
-    # objects. GitHub keeps only the newest pending run of a group and
-    # cancels older pending ones, which suits land pushes but must never
-    # cancel a release gate, so a release (called on its tag) gets its own
-    # group. A release that overlaps a branch run can still collide on the
-    # canary; that fails the run loudly (never a false pass) and the
-    # release is re-run.
+    # Pull request runs and dispatches share one group because the test
+    # fast-forwards one canary heartbeat branch and shares probe objects,
+    # so they run one at a time. GitHub keeps only the newest pending run
+    # of a group and cancels older pending ones, which must never cancel a
+    # release gate, so a release (called on its tag) gets its own group. A
+    # release that overlaps another run can still collide on the canary;
+    # that fails the run loudly (never a false pass) and the release is
+    # re-run.
     concurrency:
-      group: real-github-e2e-${{ startsWith(github.ref, 'refs/tags/') && github.ref || 'branches' }}
+      group: real-github-e2e-${{ startsWith(github.ref, 'refs/tags/') && github.ref || 'serial' }}
       cancel-in-progress: false
     steps:
       - name: Checkout

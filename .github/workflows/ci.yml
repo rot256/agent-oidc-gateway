@@ -1,10 +1,13 @@
 name: CI
 
-# CI runs on every merge to main and once per merge candidate (a stacked
-# batch pushed to a land/* branch). It does not run on PRs or dev branches.
+# CI runs on pushes to main and on pull requests into main (a change lands
+# through a pull request from dev into main). It does not run on other
+# branches.
 on:
   push:
-    branches: ['main', 'land/**']
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

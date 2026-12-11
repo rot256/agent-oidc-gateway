@@ -64,8 +64,8 @@ GW_AWS_PYTHON_ORACLE="$PWD/.oracle-python/bin/python" \
 GW_REQUIRE_AWS_ORACLE=1 go test -race -v -run '^TestAWS' ./cmd/gw
 ```
 
-Releases also run every oracle suite against the newest tools
-(`.github/workflows/oracle-latest.yml`): `scripts/provision-latest-oracle-tools.py`
+Pull requests into main and releases also run every oracle suite against
+the newest tools (`.github/workflows/oracle-latest.yml`): `scripts/provision-latest-oracle-tools.py`
 takes each tool from the runner image or installs its newest release, and
 writes the resolved versions to a manifest the tests read through
 `GW_ORACLE_MANIFEST` instead of `scripts/oracle-tools.json`.
