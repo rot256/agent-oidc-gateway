@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -47,27 +46,6 @@ func TestGHThemeProbeNilIsNone(t *testing.T) {
 	light := ghColorScheme{enabled: true, theme: &ghThemeProbe{done: true, theme: ghThemeLight}}
 	if got := light.tableHeader("ID"); got != "\x1b[0;4;90mID\x1b[0m" {
 		t.Fatalf("light tableHeader = %q", got)
-	}
-}
-
-func TestGHContentOutSanitize(t *testing.T) {
-	got, err := ghContentOutSanitize([]byte("a\x1b[31mb\tc\r\n\x00\x1c\u0085\u009bz\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "a^[[31mb\tc\r\n^@^\\\\^E^[z\n"; string(got) != want {
-		t.Fatalf("ghContentOutSanitize = %q, want %q", got, want)
-	}
-
-	// An invalid UTF-8 byte stops the never-closed transform writer: the
-	// remainder stays buffered and is not written.
-	got, err = ghContentOutSanitize([]byte("ok\nbad\xffrest\n"))
-	if err != nil || string(got) != "ok\nbad" {
-		t.Fatalf("invalid UTF-8: got %q, %v", got, err)
-	}
-	long := append([]byte("x\xff"), []byte(strings.Repeat("y", ghTransformBufSize))...)
-	if got, err = ghContentOutSanitize(long); !errors.Is(err, errGHTransformShortSrc) || string(got) != "x" {
-		t.Fatalf("long invalid remainder: got %q, %v", got, err)
 	}
 }
 

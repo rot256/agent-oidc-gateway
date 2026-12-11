@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -1986,7 +1987,7 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	case pf.nameOnly && pf.allowEscapes:
 		out = extractGHDiffChangedFileNames(raw)
 	case pf.nameOnly:
-		out, outErr = ghContentOutSanitize(extractGHDiffChangedFileNames(raw))
+		out, outErr = ghtext.ContentOutSanitize(extractGHDiffChangedFileNames(raw))
 		if ioState.stdoutTTY {
 			out = escapeGHDiffTTYLines(out)
 		}
@@ -1994,7 +1995,7 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		out = colorizeGHDiff(sanitizeDiffForTTY(raw))
 	case useColor:
 		var readErr error
-		out, readErr = ghSanitizedReaderBytes(raw)
+		out, readErr = ghtext.ReaderBytes(raw)
 		out = colorizeGHDiff(out)
 		if readErr != nil {
 			outErr = fmt.Errorf("error reading pull request diff: %w", readErr)
@@ -2700,7 +2701,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		// (pkg/cmd/run/view/view.go copyLogWithLinePrefix): C0 and C1
 		// controls become caret notation, everything else is printed as is.
 		// The gateway has already replaced invalid UTF-8.
-		cleanedBytes, _ := ghContentOutSanitize([]byte(strings.ToValidUTF8(res.Excerpt, "\uFFFD")))
+		cleanedBytes, _ := ghtext.ContentOutSanitize([]byte(strings.ToValidUTF8(res.Excerpt, "\uFFFD")))
 		cleaned := string(cleanedBytes)
 		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
 			cleaned += "\n"
