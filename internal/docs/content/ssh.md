@@ -95,6 +95,14 @@ Other flags that alter user, host, routing, PTY, or forwarding (`-l`, `-F`,
 `-J`, `-t`, `-L`, unsupported `-o`, and missing commands) are rejected with
 exit code 255 before minting a certificate or dialing.
 
+The remote command's output and exit status are passed through. A missing
+grant writes the required `gw add` command to stderr and exits 1. A box or
+account the gateway does not have fails like OpenSSH authentication:
+`<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
+the grant ends during a command (revoked, released, or expired), the gateway
+closes the connection and `gw ssh` prints OpenSSH's
+`Connection to <host> closed by remote host.` and exits 255.
+
 When the grant ends during a command (revoked, released, or expired), the
 gateway closes the connection and `gw ssh` prints OpenSSH's
 `Connection to <host> closed by remote host.` and exits 255.

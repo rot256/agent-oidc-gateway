@@ -40,6 +40,17 @@ var ErrSSHExecRejected = errors.New("remote server rejected exec request")
 // when the grant a session runs under is revoked or expires.
 var ErrSSHConnectionClosed = safeError("connection closed by remote host")
 
+// SSHPermissionDeniedError is returned when the gateway refused the session
+// certificate for the requested user, as it does for a box or account it
+// does not have. Methods are the authentication methods the server offered.
+type SSHPermissionDeniedError struct {
+	Methods []string
+}
+
+func (e *SSHPermissionDeniedError) Error() string {
+	return "Permission denied (" + strings.Join(e.Methods, ",") + ")"
+}
+
 type sshCertRequest struct {
 	PublicKey string `json:"public_key"`
 }
@@ -242,8 +253,16 @@ func DialGatewaySSH(
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
 		},
-		User:              user,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		User: user,
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		// The certificate is the only credential: once the server refused
+		// it, stop with the methods the server offered, as OpenSSH reports.
+		AuthCallback: func(ac *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if slices.Contains(ac.TriedMethods, "publickey") {
+				return nil, &SSHPermissionDeniedError{Methods: ac.AllowedMethods}
+			}
+			return nil, nil
+		},
 		HostKeyCallback:   hostKeyCB,
 		HostKeyAlgorithms: hostKeyAlgos,
 		Timeout:           handshakeTimeout,

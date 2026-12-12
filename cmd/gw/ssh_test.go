@@ -175,7 +175,11 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 
 	cfg := &ssh.ServerConfig{
 		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-		PublicKeyCallback: func(_ ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+		PublicKeyCallback: func(meta ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+			if meta.User() == "nobox+ops" {
+				// Like the gateway for a box it does not have.
+				return nil, errors.New("unknown box")
+			}
 			if cert, ok := pub.(*ssh.Certificate); ok && cert.CertType == ssh.UserCert &&
 				cert.SignatureKey != nil && bytes.Equal(cert.SignatureKey.Marshal(), caKey.PublicKey().Marshal()) {
 				return &ssh.Permissions{}, nil
@@ -1026,6 +1030,12 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "connection closed by the server",
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
+				strictStderr: true,
+			},
+			{
+				name:         "user refused by the server",
+				gwArgs:       []string{"nobox+ops@127.0.0.1", "true"},
+				oracleArgs:   []string{"-p", portStr, "nobox+ops@127.0.0.1", "true"},
 				strictStderr: true,
 			},
 			{

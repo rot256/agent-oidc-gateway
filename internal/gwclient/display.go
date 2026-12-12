@@ -148,6 +148,10 @@ func FormatClientError(err error) string {
 	if errors.As(err, &hintErr) {
 		return SanitizeDisplayText(hintErr.Error())
 	}
+	var deniedErr *SSHPermissionDeniedError
+	if errors.As(err, &deniedErr) {
+		return SanitizeDisplayText(deniedErr.Error())
+	}
 	var safeErr *safeClientError
 	if errors.As(err, &safeErr) {
 		return SanitizeDisplayText(safeErr.msg)
