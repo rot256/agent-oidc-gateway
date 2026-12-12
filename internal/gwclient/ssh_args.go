@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,6 +37,10 @@ type SSHInvocation struct {
 	Command         string
 	Err             error
 }
+
+// ErrSSHSubsystemRefused is returned for -s (a subsystem such as sftp, which
+// scp and sftp use) on a gateway destination: the gateway runs commands only.
+var ErrSSHSubsystemRefused = errors.New("subsystems such as sftp (used by scp and sftp) are not supported through the gateway; copy files with rsync -e 'gw ssh' or tar over gw ssh")
 
 type sshParsedOption struct {
 	flag      byte
@@ -312,6 +317,25 @@ func parseSSHOptLoop(args []string, start int, afterHost bool) (opts []sshParsed
 	return opts, i, false, isQuery, false
 }
 
+// effectiveSSHUser returns the login user as OpenSSH picks it: the first
+// value set wins, and options before the destination are read before it.
+func effectiveSSHUser(preOpts []sshParsedOption, destUser string, postOpts []sshParsedOption) string {
+	for _, opt := range preOpts {
+		if opt.flag == 'l' {
+			return opt.arg
+		}
+	}
+	if destUser != "" {
+		return destUser
+	}
+	for _, opt := range postOpts {
+		if opt.flag == 'l' {
+			return opt.arg
+		}
+	}
+	return ""
+}
+
 // gatewaySSHHostSelector returns the canonical gateway SSH selector host from
 // GW_SSH_HOST (if set) or GW_ORIGIN's hostname (if set and valid).
 func gatewaySSHHostSelector(getenv GetenvFunc) (string, error) {
@@ -371,9 +395,14 @@ func isSendEnvGitProtocol(raw string) bool {
 //   - Literal gateway destinations (<user>@<gateway-host> or
 //     ssh://<user>@<gateway-host>[:port] with user git, sign, or
 //     <box>+<account>) run in gateway mode with the explicit option subset
-//     (-4, -6, -T, -p, and -o SendEnv=GIT_PROTOCOL for git@); any other option
-//     (including -l, -F, -J, or unsupported -o) or missing/blank command fails
-//     locally with exit 255 before any gateway contact.
+//     (-4, -6, -T, -l, -p, and -o SendEnv=GIT_PROTOCOL for git@); any other
+//     option (including -F, -J, or unsupported -o) or missing/blank command
+//     fails locally with exit 255 before any gateway contact.
+//
+// The user is chosen as OpenSSH chooses it: the first of a -l before the
+// destination, the destination's user, and a -l after the destination. So
+// rsync's remote shell call, `-l <box>+<account> <host> rsync --server ...`,
+// runs in gateway mode.
 func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	// Pass 1: options before destination.
 	preOpts, idx, sawEndOfOpts, preQuery, preErr := parseSSHOptLoop(args, 0, false)
@@ -399,7 +428,8 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 	// gateway configuration so irrelevant GW_SSH_HOST errors never block
 	// ordinary foreign invocations.
 	dest := parseSSHDestination(destRaw)
-	if !dest.ok || dest.user == "" || !IsGatewaySSHUser(dest.user) {
+	user := effectiveSSHUser(preOpts, dest.user, postOpts)
+	if !dest.ok || user == "" || !IsGatewaySSHUser(user) {
 		return SSHInvocation{Action: SSHActionNative}
 	}
 
@@ -462,18 +492,25 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 			if !isSendEnvGitProtocol(opt.arg) {
 				return errors.New("unsupported gateway -o option (only SendEnv=GIT_PROTOCOL is supported for git@)")
 			}
-			if dest.user != "git" {
+			if user != "git" {
 				return errors.New("-o SendEnv=GIT_PROTOCOL is only supported for git@")
 			}
 			sendGitProtocol = true
 		case 'l':
-			return errors.New("unsupported gateway flag -l; specify <user>@<host> directly")
+			// Already resolved by effectiveSSHUser.
 		default:
 			return fmt.Errorf("unsupported gateway flag -%c", opt.flag)
 		}
 		return nil
 	}
 
+	// -s asks for a subsystem, which is how scp and sftp move files. Say
+	// that before any other option scp adds, so the reason is the one shown.
+	for _, opt := range slices.Concat(preOpts, postOpts) {
+		if opt.flag == 's' {
+			return SSHInvocation{Action: SSHActionError, Err: ErrSSHSubsystemRefused}
+		}
+	}
 	for _, opt := range preOpts {
 		if err := validateOpt(opt); err != nil {
 			return SSHInvocation{Action: SSHActionError, Err: err}
@@ -499,7 +536,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 
 	return SSHInvocation{
 		Action:          SSHActionGateway,
-		User:            dest.user,
+		User:            user,
 		Host:            dest.host,
 		Port:            effectivePort,
 		Network:         network,

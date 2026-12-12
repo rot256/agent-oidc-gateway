@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +81,10 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "foreign user with bad GW_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"root@other.example.com", "uname"}},
 			{name: "bare alias with bad GW_SSH_HOST", env: map[string]string{gwclient.EnvSSHHost: "https://bad:22"}, args: []string{"myalias", "uname"}},
 			{name: "bare gw host no user", env: baseEnv, args: []string{"gw.example.com", "uname"}},
-			{name: "-l gateway user on bare gw host (not literal user@host)", env: baseEnv, args: []string{"-l", "prod+ops", "gw.example.com", "uname"}},
+			{name: "-l foreign user on the gateway host", env: baseEnv, args: []string{"-l", "root", "gw.example.com", "uname"}},
+			{name: "-l foreign user beats destination user", env: baseEnv, args: []string{"-l", "root", "prod+ops@gw.example.com", "uname"}},
+			{name: "-l gateway user on another host", env: baseEnv, args: []string{"-l", "prod+ops", "other.example.com", "uname"}},
+			{name: "first -l foreign user wins", env: baseEnv, args: []string{"-l", "root", "-l", "prod+ops", "gw.example.com", "uname"}},
 			{name: "foreign user with post-host -l gateway user", env: baseEnv, args: []string{"root@gw.example.com", "-l", "prod+ops", "uname"}},
 			{name: "indirect -o User= on bare gw host", env: baseEnv, args: []string{"-o", "User=prod+ops", "gw.example.com", "uname"}},
 			{name: "indirect -o Hostname= on alias", env: baseEnv, args: []string{"-o", "Hostname=gw.example.com", "prod+ops@myalias", "uname"}},
@@ -132,6 +136,90 @@ func TestClassifySSHArgs(t *testing.T) {
 				wantHost: "gw.example.com",
 				wantNet:  "tcp",
 				wantCmd:  "echo hello world",
+			},
+			{
+				name:     "-l gateway user on the gateway host",
+				env:      baseEnv,
+				args:     []string{"-l", "prod+ops", "gw.example.com", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "rsync remote shell call",
+				env:      baseEnv,
+				args:     []string{"-p", "8443", "-l", "prod+ops", "gw.example.com", "rsync", "--server", "-logDtpre.iLsfxCIvu", ".", `dst\ dir/`},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantPort: 8443,
+				wantNet:  "tcp",
+				wantCmd:  `rsync --server -logDtpre.iLsfxCIvu . dst\ dir/`,
+			},
+			{
+				name:     "rsync remote shell call to an IPv6 host",
+				env:      ipv6Env,
+				args:     []string{"-l", "prod+ops", "::1", "rsync", "--server", "--sender", "-logDtpre.iLsfxCIvu", ".", "x"},
+				wantUser: "prod+ops",
+				wantHost: "::1",
+				wantNet:  "tcp",
+				wantCmd:  "rsync --server --sender -logDtpre.iLsfxCIvu . x",
+			},
+			{
+				name:     "attached -l",
+				env:      baseEnv,
+				args:     []string{"-lprod+ops", "gw.example.com", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "first -l gateway user wins",
+				env:      baseEnv,
+				args:     []string{"-l", "prod+ops", "-l", "root", "root@gw.example.com", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "destination user beats a later -l",
+				env:      baseEnv,
+				args:     []string{"prod+ops@gw.example.com", "-l", "root", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "-l after a destination without user",
+				env:      baseEnv,
+				args:     []string{"gw.example.com", "-l", "prod+ops", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "-l is not URI-decoded and beats the URI user",
+				env:      baseEnv,
+				args:     []string{"-l", "prod+ops", "ssh://root@gw.example.com:2222", "uname"},
+				wantUser: "prod+ops",
+				wantHost: "gw.example.com",
+				wantPort: 2222,
+				wantNet:  "tcp",
+				wantCmd:  "uname",
+			},
+			{
+				name:     "-l git with SendEnv",
+				env:      baseEnv,
+				args:     []string{"-o", "SendEnv=GIT_PROTOCOL", "-l", "git", "gw.example.com", "git-upload-pack", "/o/r.git"},
+				wantUser: "git",
+				wantHost: "gw.example.com",
+				wantNet:  "tcp",
+				wantGit:  true,
+				wantCmd:  "git-upload-pack /o/r.git",
 			},
 			{
 				name:     "case-insensitive DNS and trailing dot",
@@ -337,7 +425,6 @@ func TestClassifySSHArgs(t *testing.T) {
 			{name: "-R remote forward", env: baseEnv, args: []string{"-R", "8080:127.0.0.1:80", "prod+ops@gw.example.com", "uname"}},
 			{name: "-D dynamic forward", env: baseEnv, args: []string{"-D", "1080", "prod+ops@gw.example.com", "uname"}},
 			{name: "-W stdio forward", env: baseEnv, args: []string{"-W", "host:22", "prod+ops@gw.example.com"}},
-			{name: "-l override on literal gw dest", env: baseEnv, args: []string{"-l", "root", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o User= override on literal gw dest", env: baseEnv, args: []string{"-o", "User=root", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o Hostname= override on literal gw dest", env: baseEnv, args: []string{"-o", "Hostname=other.internal", "prod+ops@gw.example.com", "uname"}},
 			{name: "-o ProxyJump on literal gw dest", env: baseEnv, args: []string{"-o", "ProxyJump=bastion", "prod+ops@gw.example.com", "uname"}},
@@ -2165,5 +2252,24 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 	code, out, errOut, err = execBox("echo ok", nil)
 	if err != nil || code != 1 || out != "" || !strings.Contains(errOut, "gw add 'ssh:box:ops:exec=box'") {
 		t.Fatalf("post-release exec: code=%d out=%q errOut=%q err=%v", code, out, errOut, err)
+	}
+}
+
+// TestClassifySSHArgsSCP classifies the remote shell calls scp makes
+// (OpenSSH 10: SFTP by default, the scp protocol with -O). Both stay refused;
+// the SFTP form names the subsystem refusal even though -x comes first.
+func TestClassifySSHArgsSCP(t *testing.T) {
+	getenv := func(k string) string {
+		return map[string]string{gwclient.EnvOrigin: "https://gw.example.com:8443"}[k]
+	}
+	scpOpts := []string{"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes", "-oRemoteCommand=none",
+		"-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no", "-l", "prod+ops"}
+	sftp := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "-s", "--", "gw.example.com", "sftp"), getenv)
+	if sftp.Action != gwclient.SSHActionError || !errors.Is(sftp.Err, gwclient.ErrSSHSubsystemRefused) {
+		t.Fatalf("scp (SFTP) call: %+v, want ErrSSHSubsystemRefused", sftp)
+	}
+	legacy := gwclient.ClassifySSHArgs(append(slices.Clone(scpOpts), "--", "gw.example.com", "scp -t dst"), getenv)
+	if legacy.Action != gwclient.SSHActionError || legacy.Err == nil || legacy.Err.Error() != "unsupported gateway flag -x" {
+		t.Fatalf("scp -O call: %+v, want unsupported gateway flag -x", legacy)
 	}
 }

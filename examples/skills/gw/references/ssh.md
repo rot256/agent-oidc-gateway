@@ -14,11 +14,13 @@ gw ssh <box>+<account>@<ssh_host> sh -c 'df -h && free -m'
 gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
 ```
 
-Copy a file without SFTP:
+Copy files (scp and sftp are refused; rsync needs rsync on the box):
 
 ```sh
+rsync -a -e 'gw ssh' ./site/ <box>+<account>@<ssh_host>:/srv/site/
+rsync -a -e 'gw ssh' <box>+<account>@<ssh_host>:/var/log/app/ ./logs/
+tar -cf - ./site | gw ssh <box>+<account>@<ssh_host> tar -xf - -C /srv
 gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
-gw ssh <box>+<account>@<ssh_host> sh -c 'cat > /tmp/config.yml' < config.yml
 ```
 
 ## Reference
@@ -28,14 +30,16 @@ gw ssh <box>+<account>@<ssh_host> sh -c 'cat > /tmp/config.yml' < config.yml
 | Permissions | `ssh:<box>:<account>:exec` (commands only), `ssh:<box>:<account>` (the account on that box); optional target `=<box>` |
 | Destination | `<box>+<account>@<host>` or `ssh://<box>%2B<account>@<host>[:<port>]` (encode `+` as `%2B` in URIs) |
 | Host | `ssh_host` from `gw caps`; `GW_SSH_HOST`, else the `GW_ORIGIN` host |
-| Options | `-4`, `-6`, `-T` (no-op), `-p <port>` (numeric), `-o SendEnv=GIT_PROTOCOL` (only for `git@`) |
+| Options | `-4`, `-6`, `-T` (no-op), `-l <user>` (as in OpenSSH; what rsync passes), `-p <port>` (numeric), `-o SendEnv=GIT_PROTOCOL` (only for `git@`) |
 | Pinned host key | `known_hosts_path` from `gw caps`, or `GW_KNOWN_HOSTS_FILE` |
 
 - The gateway is used only when the user is `<box>+<account>`, `git` or `sign`
   and the host is literally the gateway SSH host. Anything else runs native
   `ssh` unchanged with your own keys.
-- Other options (`-l`, `-F`, `-J`, `-t`, `-L`, other `-o`) or a missing command
-  fail with exit 255 before anything is sent.
+- Other options (`-F`, `-J`, `-t`, `-s`, `-L`, other `-o`) or a missing
+  command fail with exit 255 before anything is sent. scp fails with
+  `subsystems such as sftp ... are not supported` (or, with `-O`,
+  `unsupported gateway flag -x`): use rsync or tar instead.
 - The remote command's exit status is `gw ssh`'s exit status.
 - A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).`, exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.

@@ -15,11 +15,13 @@ const exitSSHError = 255
 
 func printSSHUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw ssh [-4 | -6] [-T] [-p <port>] <user>@<host> <command> [arg ...]")
+	fmt.Fprintln(w, "       gw ssh [-4 | -6] [-T] [-p <port>] -l <user> <host> <command> [arg ...]")
 	fmt.Fprintln(w, "       gw ssh [-4 | -6] [-T] [-p <port>] ssh://<user>@<host>[:<port>] <command> [arg ...]")
 	fmt.Fprintln(w, "       gw ssh [-o SendEnv=GIT_PROTOCOL] git@<host> <git-command>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run remote commands on <box>+<account>@<host>, git@<host>, or sign@<host>")
 	fmt.Fprintln(w, "through the gateway. Example: gw ssh box+ops@gw.example.com uptime")
+	fmt.Fprintln(w, "Copy files with rsync -e 'gw ssh' or tar over gw ssh; scp and sftp are refused.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "In ssh:// URIs, OpenSSH decodes literal '+' as a space; encode '+' as %2B")
 	fmt.Fprintln(w, "(ssh://box%2Bops@gw.example.com:2222) or use <box>+<account>@<host>.")

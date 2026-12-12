@@ -89,11 +89,17 @@ Gateway mode applies only when the destination host literally matches
 `+` in userinfo as a space, so encode `+` as `%2B` (for example
 `ssh://box%2Bops@<host>:<port>`) or use `<box>+<account>@<host>`.
 
-Supported gateway options are `-4`, `-6`, `-T`, numeric `-p <port>` (1–65535;
-service names are not resolved), and `-o SendEnv=GIT_PROTOCOL` for `git@`.
-Other flags that alter user, host, routing, PTY, or forwarding (`-l`, `-F`,
-`-J`, `-t`, `-L`, unsupported `-o`, and missing commands) are rejected with
-exit code 255 before minting a certificate or dialing.
+The user can also be given with `-l <user>` and a destination without user
+(`gw ssh -l <box>+<account> <host> <command>`). As in OpenSSH, the first of a
+`-l` before the destination, the destination's user, and a `-l` after the
+destination is used; a `-l` value is taken literally (no `%2B` decoding).
+
+Supported gateway options are `-4`, `-6`, `-T`, `-l <user>`, numeric
+`-p <port>` (1–65535; service names are not resolved), and
+`-o SendEnv=GIT_PROTOCOL` for `git@`. Other flags that alter host, routing,
+PTY, subsystem, or forwarding (`-F`, `-J`, `-t`, `-s`, `-L`, unsupported `-o`,
+and missing commands) are rejected with exit code 255 before minting a
+certificate or dialing.
 
 The remote command's output and exit status are passed through. A missing
 grant writes the required `gw add` command to stderr and exits 1. A box or
@@ -103,9 +109,24 @@ the grant ends during a command (revoked, released, or expired), the gateway
 closes the connection and `gw ssh` prints OpenSSH's
 `Connection to <host> closed by remote host.` and exits 255.
 
-When the grant ends during a command (revoked, released, or expired), the
-gateway closes the connection and `gw ssh` prints OpenSSH's
-`Connection to <host> closed by remote host.` and exits 255.
+### Copying files
+
+Use `rsync` with `gw ssh` as its remote shell, or `tar` over `gw ssh`; both
+need only the exec grant and `rsync` (or `tar`) on the box:
+
+```sh
+rsync -a -e 'gw ssh' ./site/ <box>+<account>@<host>:/srv/site/
+rsync -a -e 'gw ssh -p 2222' <box>+<account>@<host>:/var/log/app/ ./logs/
+tar -cf - ./site | gw ssh <box>+<account>@<host> tar -xf - -C /srv
+```
+
+rsync runs `gw ssh -l <box>+<account> <host> rsync --server ...`, so all of
+rsync's options work as with native `ssh`. `scp` and `sftp` are refused: the
+gateway runs commands only. scp's default SFTP mode (and `sftp`) fails with
+`gw ssh: subsystems such as sftp (used by scp and sftp) are not supported
+through the gateway; copy files with rsync -e 'gw ssh' or tar over gw ssh`,
+and `scp -O` with `gw ssh: unsupported gateway flag -x`; scp then exits
+nonzero.
 
 Set `GW_KNOWN_HOSTS_FILE` if the gateway does not advertise a `known_hosts`
 path, and set `GW_SSH_HOST` when the gateway SSH hostname differs from
