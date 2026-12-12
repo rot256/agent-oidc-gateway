@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1072,6 +1073,7 @@ type halfCloseRelay struct {
 	addr    string
 	dropped chan struct{}
 	once    sync.Once
+	wg      sync.WaitGroup
 }
 
 func (r *halfCloseRelay) drop() { r.once.Do(func() { close(r.dropped) }) }
@@ -1083,10 +1085,9 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 		t.Fatal(err)
 	}
 	r := &halfCloseRelay{addr: ln.Addr().String(), dropped: make(chan struct{})}
-	var wg sync.WaitGroup
-	wg.Add(1)
+	r.wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer r.wg.Done()
 		client, err := ln.Accept()
 		_ = ln.Close()
 		if err != nil {
@@ -1098,30 +1099,35 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 			return
 		}
 		defer up.Close()
-		// Target to client, until dropped.
+		// Target to client, until dropped or the client cannot be written.
 		toClient := make(chan []byte)
+		writerDone := make(chan struct{})
+		r.wg.Add(2)
 		go func() {
+			defer r.wg.Done()
 			defer close(toClient)
 			buf := make([]byte, 32<<10)
 			for {
 				n, err := up.Read(buf)
 				if n > 0 {
-					toClient <- slices.Clone(buf[:n])
+					select {
+					case toClient <- slices.Clone(buf[:n]):
+					case <-writerDone:
+						return
+					}
 				}
 				if err != nil {
 					return
 				}
 			}
 		}()
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer r.wg.Done()
+			defer close(writerDone)
 			for {
 				select {
 				case <-r.dropped:
 					_ = client.(*net.TCPConn).CloseWrite()
-					for range toClient {
-					}
 					return
 				case b, ok := <-toClient:
 					if !ok {
@@ -1140,7 +1146,7 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 	t.Cleanup(func() {
 		r.drop()
 		_ = ln.Close()
-		wg.Wait()
+		r.wg.Wait()
 	})
 	return r
 }
@@ -1183,4 +1189,65 @@ func TestHalfCloseRelayEndsCleanly(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// TestHalfCloseRelayStopsWhenClientFails fills the client's connection
+// while the target keeps sending, then resets the client: the relay's write
+// to the client fails, and every relay goroutine must end, including the
+// one holding the target's next data.
+func TestHalfCloseRelayStopsWhenClientFails(t *testing.T) {
+	target, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	var sent atomic.Int64
+	targetDone := make(chan struct{})
+	go func() {
+		defer close(targetDone)
+		c, err := target.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		go func() { _, _ = io.Copy(io.Discard, c) }()
+		chunk := bytes.Repeat([]byte("x"), 32<<10)
+		for {
+			n, err := c.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	r := startHalfCloseRelay(t, target.Addr().String())
+	c, err := net.Dial("tcp4", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The client reads nothing: wait until the target can send no more,
+	// so the relay is blocked writing to the client with more data queued.
+	for last, still := int64(-1), 0; still < 5; {
+		time.Sleep(20 * time.Millisecond)
+		if n := sent.Load(); n == last {
+			still++
+		} else {
+			last, still = n, 0
+		}
+	}
+	// Close with a reset, so the relay's write to the client fails.
+	_ = c.(*net.TCPConn).SetLinger(0)
+	_ = c.Close()
+
+	stopped := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("relay goroutines still running after the client failed")
+	}
+	<-targetDone
 }
