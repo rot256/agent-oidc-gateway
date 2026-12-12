@@ -390,7 +390,8 @@ clients:
 		writeRsyncTree(t, src)
 		pullGW, pullNative := filepath.Join(root, "pull-gw"), filepath.Join(root, "pull-native")
 		// Each step runs over gw and over native ssh into the box's own
-		// directory for each; rsync's itemized output and status must match.
+		// directory for each; rsync's itemized output and status must match
+		// (see sameRsyncResult).
 		// The two runs use their own directories; rsync names them in
 		// "created directory" lines and errors.
 		same := strings.NewReplacer(remoteBase+"/gw", "DIR", remoteBase+"/native", "DIR",
@@ -401,7 +402,7 @@ clients:
 			want := rsync(nativeRsh, nativeArgs...)
 			got.out, got.err = same.Replace(got.out), same.Replace(got.err)
 			want.out, want.err = same.Replace(want.out), same.Replace(want.err)
-			if got != want {
+			if !sameRsyncResult(got, want) {
 				t.Fatalf("%s: rsync over gw ssh %+v, over native ssh %+v", step, got, want)
 			}
 			return got
@@ -447,7 +448,7 @@ clients:
 		}
 		got := rsync(gwBin+" ssh -p "+strconv.Itoa(sshPort), "-ai", "--delete", src+"/", gwRemote(remoteBase+"/gw/"))
 		want := rsync(nativeRsh, "-ai", "--delete", src+"/", nativeRemote(remoteBase+"/native/"))
-		if got != want || !strings.Contains(got.out, "<f+++++++++ port.txt\n") {
+		if !sameRsyncResult(got, want) || !strings.Contains(got.out, "<f+++++++++ port.txt\n") {
 			t.Fatalf("push with -p: over gw ssh %+v, over native ssh %+v", got, want)
 		}
 
@@ -923,6 +924,40 @@ func TestRemoteGone(t *testing.T) {
 	} {
 		if err := remoteGone(local, pidFile, 1); err == nil {
 			t.Errorf("%s: reported gone", name)
+		}
+	}
+}
+
+// sameRsyncResult reports whether two rsync runs had the same outcome:
+// exit status and stderr exactly, and the same itemized records on stdout in
+// any order. rsync's generator and receiver report changes as they go, so
+// identical runs can print the records in different orders (a deletion
+// before or after an update).
+func sameRsyncResult(a, b commandResult) bool {
+	lines := func(s string) []string {
+		l := strings.SplitAfter(s, "\n")
+		slices.Sort(l)
+		return l
+	}
+	return a.code == b.code && a.err == b.err && slices.Equal(lines(a.out), lines(b.out))
+}
+
+func TestSameRsyncResult(t *testing.T) {
+	base := commandResult{out: "*deleting   sub dir/gone.txt\n>f.st...... name with spaces.txt\n.d..t...... sub dir/\n"}
+	reordered := commandResult{out: ">f.st...... name with spaces.txt\n*deleting   sub dir/gone.txt\n.d..t...... sub dir/\n"}
+	if !sameRsyncResult(base, reordered) {
+		t.Error("the same records in another order differ")
+	}
+	for name, other := range map[string]commandResult{
+		"a record missing":    {out: ">f.st...... name with spaces.txt\n.d..t...... sub dir/\n"},
+		"a record repeated":   {out: base.out + ".d..t...... sub dir/\n"},
+		"a different record":  {out: "*deleting   sub dir/gone.txt\n>f..t...... name with spaces.txt\n.d..t...... sub dir/\n"},
+		"a different status":  {out: reordered.out, code: 23},
+		"a different stderr":  {out: reordered.out, err: "rsync: warning\n"},
+		"unterminated record": {out: strings.TrimSuffix(reordered.out, "\n")},
+	} {
+		if sameRsyncResult(base, other) {
+			t.Errorf("%s: reported the same", name)
 		}
 	}
 }
