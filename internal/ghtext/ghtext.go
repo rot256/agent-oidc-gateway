@@ -40,7 +40,10 @@ func ContentOutSanitize(raw []byte) ([]byte, error) {
 }
 
 // SourceEnd is how the source under a golang.org/x/text/transform Reader
-// reports its end: with its last bytes, or in a further Read.
+// reports its end: with its last bytes, or in a further Read. Some sources
+// end either way: a chunked HTTP/1.1 body returns io.EOF with its last bytes
+// when net/http has already buffered the terminating zero-length chunk, and
+// from a further Read when that chunk arrives later.
 type SourceEnd int
 
 const (
@@ -52,11 +55,11 @@ const (
 	EOFWithLastBytes SourceEnd = iota + 1
 	// EOFAfterLastBytes: the source returns its last bytes with a nil error
 	// and io.EOF only from the next Read. An HTTP/2 body (net/http's
-	// HTTP/2 body never returns data with io.EOF), a chunked HTTP/1.1 body,
-	// a stored zip entry (an io.SectionReader), and a deflated stream
-	// whose output was all returned before its final block ended (as when
-	// its size is a multiple of compress/flate's 32 KiB window, or a sync
-	// flush precedes the final block).
+	// HTTP/2 body never returns data with io.EOF), a stored zip entry (an
+	// io.SectionReader), and a deflated stream whose output was all
+	// returned before its final block ended (as when its size is a
+	// multiple of compress/flate's 32 KiB window, or a sync flush precedes
+	// the final block).
 	EOFAfterLastBytes
 )
 
