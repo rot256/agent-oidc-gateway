@@ -2175,3 +2175,13 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		t.Fatalf("with grant ssh:// URI: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+// TestSSHUsageSCP checks that gw ssh's help says scp and sftp do not work
+// (plain scp never runs gw, so gw cannot refuse it) and names what does.
+func TestSSHUsageSCP(t *testing.T) {
+	var buf bytes.Buffer
+	printSSHUsage(&buf)
+	if want := "Copy files with rsync -e 'gw ssh' or tar over gw ssh; scp and sftp do not work."; !strings.Contains(buf.String(), want) {
+		t.Fatalf("gw ssh help:\n%s\nwant %q", buf.String(), want)
+	}
+}

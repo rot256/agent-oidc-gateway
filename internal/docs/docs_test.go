@@ -1,6 +1,8 @@
 package docs_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -103,6 +105,42 @@ func TestGitTopicCoversSigningSetupAndCaveats(t *testing.T) {
 	} {
 		if idx := strings.Index(text, optIn); idx < 0 || idx > commitIdx {
 			t.Errorf("docs topic git must show %q before commit -S example (optIn=%d commit=%d)", optIn, idx, commitIdx)
+		}
+	}
+}
+
+// TestSCPDiagnosticQualified checks that the SSH docs and the agent skill
+// say plain scp and sftp bypass gw, show gw's diagnostic only for scp
+// directed through gw with -S, and point at rsync and tar instead.
+func TestSCPDiagnosticQualified(t *testing.T) {
+	norm := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
+	topic, ok := docs.Topic("ssh")
+	if !ok {
+		t.Fatal(`Topic("ssh") missing`)
+	}
+	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "ssh.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"docs topic ssh": {norm(topic), []string{
+			"Plain `scp` and `sftp` run the system `ssh` (`/usr/bin/ssh`), not gw",
+			"When directed through gw with `-S` and gw's `ssh` link",
+			"use `rsync -e 'gw ssh'` or `tar` over `gw ssh`",
+		}},
+		"skill reference ssh.md": {norm(skill), []string{
+			"Plain scp runs the system ssh, not gw",
+			"directed through gw (`-S` with gw's `ssh` link)",
+			"Use `rsync -e 'gw ssh'` or tar over `gw ssh` instead",
+		}},
+	} {
+		for _, w := range c.want {
+			if !strings.Contains(c.text, w) {
+				t.Errorf("%s does not say %q", name, w)
+			}
 		}
 	}
 }
