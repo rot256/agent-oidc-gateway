@@ -88,6 +88,30 @@ func githubBlankBodyGraphQL(mutation string) map[string]any {
 	}
 }
 
+// ghTelemetryOff turns off gh's usage telemetry, for the oracle gh and for
+// the native gh gw gh hands off to. With telemetry on, gh writes a device id
+// to $HOME/.local/state/gh on every run, and a sampled run starts a
+// detached `gh send-telemetry` that nothing waits for. That child writes the
+// device id again if it is missing, so it can refill a test's HOME while
+// TempDir cleanup removes it.
+const ghTelemetryOff = "GH_TELEMETRY=disabled"
+
+// requireNoGHTelemetry fails the test if gh recorded telemetry under home
+// (the device id every run with telemetry on writes). Call it right after
+// creating home with t.TempDir, so the check runs before home is removed.
+func requireNoGHTelemetry(t *testing.T, home string) {
+	t.Helper()
+	deviceID := filepath.Join(home, ".local", "state", "gh", "device-id")
+	t.Cleanup(func() {
+		switch _, err := os.Lstat(deviceID); {
+		case err == nil:
+			t.Errorf("gh telemetry is on: gh wrote %s", deviceID)
+		case !errors.Is(err, os.ErrNotExist):
+			t.Errorf("check for gh telemetry: %v", err)
+		}
+	})
+}
+
 func requireGHOracle(t *testing.T) string {
 	t.Helper()
 	oracle := os.Getenv("GW_GH_ORACLE")
@@ -101,7 +125,9 @@ func requireGHOracle(t *testing.T) string {
 		t.Fatalf("GW_GH_ORACLE must be an absolute path (got %q)", oracle)
 	}
 	tool, versionRe := oracletools.MustTool(t, "gh")
-	code, out, errOut := runSubprocess(t, t.TempDir(), []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}, nil, oracle, "--version")
+	home := t.TempDir()
+	requireNoGHTelemetry(t, home)
+	code, out, errOut := runSubprocess(t, home, []string{"PATH=/usr/bin:/bin", "HOME=" + home, "LC_ALL=C", ghTelemetryOff}, nil, oracle, "--version")
 	firstLine, _, _ := strings.Cut(string(out), "\n")
 	if code != 0 || !versionRe.MatchString(firstLine) {
 		t.Fatalf("unexpected GW_GH_ORACLE version: code=%d out=%q err=%q (want gh version %s)", code, out, errOut, tool.Version)
@@ -4323,6 +4349,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	requireNoGHTelemetry(t, homeOracle)
 	poisonMarker := installPoisonGH(t, poisonDir)
 
 	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree bool, extraGit [][]string) {
@@ -4364,6 +4391,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			"XDG_CONFIG_HOME=" + filepath.Join(homeOracle, "xdg"),
 			"GH_CONFIG_DIR=" + filepath.Join(homeOracle, "ghcfg"),
 			"GH_TOKEN=" + testGHOracleToken,
+			ghTelemetryOff,
 			"HTTPS_PROXY=" + h.upstream.proxyURL,
 			"HTTP_PROXY=" + h.upstream.proxyURL,
 			"SSL_CERT_FILE=" + h.upstream.caFile,

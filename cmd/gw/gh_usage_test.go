@@ -28,6 +28,7 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
 
 	root := t.TempDir()
+	requireNoGHTelemetry(t, root)
 	gwBin := buildAWSFixtureGW(t, root)
 	wsDir := filepath.Join(root, "ws")
 	if err := os.Mkdir(wsDir, 0o755); err != nil {
@@ -66,6 +67,7 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 		"HOME=" + root,
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "xdg"),
 		"GH_CONFIG_DIR=" + ghConfig,
+		ghTelemetryOff,
 		"HTTPS_PROXY=http://127.0.0.1:1",
 		"HTTP_PROXY=http://127.0.0.1:1",
 		"LC_ALL=C",
@@ -225,7 +227,8 @@ func TestGHJSONFieldListsConsistent(t *testing.T) {
 func TestGHJSONFieldListsMatchOracle(t *testing.T) {
 	ghOracle := requireGHOracle(t)
 	home := t.TempDir()
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"), "LC_ALL=C"}
+	requireNoGHTelemetry(t, home)
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"), "LC_ALL=C", ghTelemetryOff}
 	const listing = "Specify one or more comma-separated fields for `--json`:\n"
 	for _, cmd := range ghRoutedCommands() {
 		code, _, errOut := runSubprocess(t, home, env, nil, ghOracle, cmd[0], cmd[1], "--json")
