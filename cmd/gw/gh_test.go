@@ -684,6 +684,56 @@ func (l *singleTLSConnListener) Addr() net.Addr { return l.c.LocalAddr() }
 
 var fakeLabelAliasRe = regexp.MustCompile(`(l\d+):\s*label\(name:\s*"([^"]+)"\)`)
 
+// fakeLogStorageHost is the host of GitHub's log storage, where log
+// downloads redirect gh to.
+const fakeLogStorageHost = "productionresultssa0.blob.core.windows.net"
+
+// redirectToLogStorage redirects a log download to path on GitHub's log
+// storage: for gh (which reaches the fake through its CONNECT proxy), on
+// the storage host; for the in-process gateway, which has only the API
+// server's address, on that server.
+func redirectToLogStorage(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Host == "api.github.com" {
+		path = "https://" + fakeLogStorageHost + path
+	}
+	http.Redirect(w, r, path, http.StatusFound)
+}
+
+// withContentLength sends each response of h with a Content-Length, as
+// api.github.com and GitHub's log storage do, instead of chunking (HTTP/1.1)
+// or ending the stream (HTTP/2) after a body larger than net/http buffers.
+func withContentLength(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &bufferedResponse{header: w.Header(), status: http.StatusOK}
+		h.ServeHTTP(rec, r)
+		if rec.status != http.StatusNoContent && rec.status != http.StatusNotModified {
+			w.Header().Set("Content-Length", strconv.Itoa(rec.body.Len()))
+		}
+		w.WriteHeader(rec.status)
+		_, _ = w.Write(rec.body.Bytes())
+	})
+}
+
+type bufferedResponse struct {
+	header      http.Header
+	status      int
+	wroteHeader bool
+	body        bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+
+func (b *bufferedResponse) WriteHeader(status int) {
+	if !b.wroteHeader {
+		b.status, b.wroteHeader = status, true
+	}
+}
+
+func (b *bufferedResponse) Write(p []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	return b.body.Write(p)
+}
+
 func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUpstream {
 	t.Helper()
 	dir := t.TempDir()
@@ -721,7 +771,7 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "api.github.com"},
-		DNSNames:     []string{"api.github.com", "github.com", "enterprise.example"},
+		DNSNames:     []string{"api.github.com", "github.com", "enterprise.example", fakeLogStorageHost},
 		NotBefore:    time.Now().Add(-24 * time.Hour),
 		NotAfter:     time.Now().Add(48 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -733,9 +783,9 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 	}
 	tlsCert := tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := withContentLength(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state.serveHTTP(t, w, r)
-	})
+	}))
 
 	// TLS server for in-process `github.Service`.
 	apiSrv := httptest.NewTLSServer(handler)
@@ -764,18 +814,23 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 					return
 				}
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-				tlsConn := tls.Server(conn, &tls.Config{
-					Certificates: []tls.Certificate{tlsCert},
-					NextProtos:   []string{"http/1.1"},
-				})
-				if err := tlsConn.Handshake(); err != nil {
-					_ = tlsConn.Close()
-					return
+				// api.github.com answers over HTTP/2. GitHub's log
+				// storage (Azure Blob Storage) offers only HTTP/1.1. How
+				// gh's transform readers fail on invalid UTF-8 depends on
+				// it (ghtext.ReaderBytes).
+				protocols := new(http.Protocols)
+				protocols.SetHTTP1(true)
+				if host, _, _ := net.SplitHostPort(req.Host); host != fakeLogStorageHost {
+					protocols.SetHTTP2(true)
 				}
-				srv := &http.Server{Handler: handler}
-				ln := newSingleTLSConnListener(tlsConn)
-				_ = srv.Serve(ln)
-				_ = tlsConn.Close()
+				srv := &http.Server{
+					Handler:   handler,
+					Protocols: protocols,
+					TLSConfig: &tls.Config{Certificates: []tls.Certificate{tlsCert}},
+				}
+				ln := newSingleTLSConnListener(conn)
+				_ = srv.ServeTLS(ln, "", "")
+				_ = conn.Close()
 			}(c)
 		}
 	}()
@@ -801,6 +856,15 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		st.mu.Unlock()
 		w.Header().Set("Content-Type", "application/zip")
 		_, _ = w.Write(zb)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/job-logs/") {
+		// The log storage's copy of a job log.
+		st.mu.Lock()
+		log := st.smallLog
+		st.mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, log)
 		return
 	}
 	if r.URL.Path == "/missing-job-log" {
@@ -852,7 +916,6 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	headRef := st.prHeadRef
 	headSHA := st.prHeadSHA
 	watchStart := st.watchStart
-	smallLog := st.smallLog
 	logArchive := st.logArchive
 	st.mu.Unlock()
 
@@ -1457,7 +1520,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 				"documentation_url": "https://docs.github.com/rest/actions/workflow-runs#download-workflow-run-logs", "status": "410"})
 			return
 		}
-		http.Redirect(w, r, "/step-archive.zip", http.StatusFound)
+		redirectToLogStorage(w, r, "/step-archive.zip")
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/runs/102") ||
 		strings.EqualFold(subPath, "/actions/runs/102/attempts/1")):
@@ -1488,7 +1551,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/runs/102/logs") ||
 		strings.EqualFold(subPath, "/actions/runs/102/attempts/1/logs")):
-		http.Redirect(w, r, "/archive.zip", http.StatusFound)
+		redirectToLogStorage(w, r, "/archive.zip")
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/runs/105"):
 		done := runsMode != "watch_forever" && time.Since(watchStart) >= 350*time.Millisecond
@@ -1550,18 +1613,18 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			"documentation_url": "https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run", "status": "404"})
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_storage_404":
-		http.Redirect(w, r, "/missing-job-log", http.StatusFound)
+		redirectToLogStorage(w, r, "/missing-job-log")
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_500":
 		write(http.StatusInternalServerError, map[string]any{"message": "Server Error"})
 
 	case r.Method == http.MethodGet && (strings.EqualFold(subPath, "/actions/jobs/202/logs") || strings.EqualFold(subPath, "/actions/jobs/203/logs") ||
 		strings.EqualFold(subPath, "/actions/jobs/201/logs") && logArchive == "control_names"):
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = io.WriteString(w, smallLog)
+		// GitHub redirects a job log download to its log storage.
+		redirectToLogStorage(w, r, "/job-logs/"+strings.Split(subPath, "/")[3])
 
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/204/logs"):
-		http.Redirect(w, r, "/archive.zip", http.StatusFound)
+		redirectToLogStorage(w, r, "/archive.zip")
 
 	default:
 		t.Errorf("unexpected fake GitHub REST request: %s %s", r.Method, r.URL.RequestURI())
