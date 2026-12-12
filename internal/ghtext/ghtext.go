@@ -46,16 +46,17 @@ type SourceEnd int
 const (
 	// EOFWithLastBytes: the Read that returns the source's last bytes also
 	// returns io.EOF. An HTTP/1.1 body of known length (net/http stops at
-	// its Content-Length), a gzip-encoded body, and a deflated zip entry
-	// whose last output was still pending when its final block ended
-	// (compress/flate returns that output with io.EOF).
+	// its Content-Length), and a deflated stream (a zip entry or a gzip
+	// body) whose last output was still pending when its final block
+	// ended (compress/flate returns that output with io.EOF).
 	EOFWithLastBytes SourceEnd = iota + 1
 	// EOFAfterLastBytes: the source returns its last bytes with a nil error
 	// and io.EOF only from the next Read. An HTTP/2 body (net/http's
 	// HTTP/2 body never returns data with io.EOF), a chunked HTTP/1.1 body,
-	// a stored zip entry (an io.SectionReader), and a deflated zip entry
+	// a stored zip entry (an io.SectionReader), and a deflated stream
 	// whose output was all returned before its final block ended (as when
-	// its size is a multiple of compress/flate's 32 KiB window).
+	// its size is a multiple of compress/flate's 32 KiB window, or a sync
+	// flush precedes the final block).
 	EOFAfterLastBytes
 )
 

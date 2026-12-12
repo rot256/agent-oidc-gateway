@@ -707,23 +707,26 @@ func (c *notifyCloseConn) Close() error {
 	return err
 }
 
-type singleTLSConnListener struct {
+// singleConnListener serves one already-accepted connection (the
+// proxied CONNECT stream; the server does TLS on it) and then blocks
+// Accept until that connection closes.
+type singleConnListener struct {
 	c         net.Conn
 	done      chan struct{}
 	closeDone func()
 	used      bool
 }
 
-func newSingleTLSConnListener(c net.Conn) *singleTLSConnListener {
+func newSingleConnListener(c net.Conn) *singleConnListener {
 	done := make(chan struct{})
-	return &singleTLSConnListener{
+	return &singleConnListener{
 		c:         c,
 		done:      done,
 		closeDone: sync.OnceFunc(func() { close(done) }),
 	}
 }
 
-func (l *singleTLSConnListener) Accept() (net.Conn, error) {
+func (l *singleConnListener) Accept() (net.Conn, error) {
 	if l.used {
 		<-l.done
 		return nil, net.ErrClosed
@@ -732,12 +735,12 @@ func (l *singleTLSConnListener) Accept() (net.Conn, error) {
 	return &notifyCloseConn{Conn: l.c, closeDone: l.closeDone}, nil
 }
 
-func (l *singleTLSConnListener) Close() error {
+func (l *singleConnListener) Close() error {
 	l.closeDone()
 	return l.c.Close()
 }
 
-func (l *singleTLSConnListener) Addr() net.Addr { return l.c.LocalAddr() }
+func (l *singleConnListener) Addr() net.Addr { return l.c.LocalAddr() }
 
 var fakeLabelAliasRe = regexp.MustCompile(`(l\d+):\s*label\(name:\s*"([^"]+)"\)`)
 
@@ -885,7 +888,7 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 					Protocols: protocols,
 					TLSConfig: &tls.Config{Certificates: []tls.Certificate{tlsCert}},
 				}
-				ln := newSingleTLSConnListener(conn)
+				ln := newSingleConnListener(conn)
 				_ = srv.ServeTLS(ln, "", "")
 				_ = conn.Close()
 			}(c)
