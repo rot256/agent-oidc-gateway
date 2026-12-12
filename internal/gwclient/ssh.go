@@ -335,9 +335,10 @@ func DialGatewaySSH(
 		Timeout:           handshakeTimeout,
 	}
 
-	if deadline, ok := dialCtx.Deadline(); ok {
-		_ = rawConn.SetDeadline(deadline)
-	}
+	// The handshake deadline is dialCtx's alone: closing the connection
+	// when dialCtx ends makes every handshake failure it causes report
+	// dialCtx's error. A socket deadline as well could fire first and
+	// surface as a bare i/o timeout.
 	stopCancel := context.AfterFunc(dialCtx, func() { _ = rawConn.Close() })
 	c, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, clientCfg)
 	stopCancel()
@@ -348,7 +349,6 @@ func DialGatewaySSH(
 		}
 		return nil, fmt.Errorf("SSH handshake failed: %w", err)
 	}
-	_ = rawConn.SetDeadline(time.Time{})
 
 	return ssh.NewClient(c, chans, reqs), nil
 }
