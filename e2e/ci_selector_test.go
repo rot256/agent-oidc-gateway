@@ -187,3 +187,97 @@ func TestE2ETestNamesCompoundConstraints(t *testing.T) {
 		t.Fatalf("e2e-tagged tests = %v, want %v", got, want)
 	}
 }
+
+// workflowJobRE matches a job's key under a workflow's jobs: map.
+var workflowJobRE = regexp.MustCompile(`(?m)^  ([A-Za-z0-9_-]+):[ \t]*$`)
+
+// boxE2ETests returns the e2e tests that call sshtest.TargetBox, which
+// fails in CI unless the job started the OpenSSH box container.
+func boxE2ETests(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var names []string
+	for _, p := range paths {
+		if tagged, err := e2eTagged(dir, filepath.Base(p)); err != nil || !tagged {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "sshtest" && sel.Sel.Name == "TargetBox" {
+					names = append(names, fn.Name.Name)
+					return false
+				}
+				return true
+			})
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// TestCIBoxTestsRunWithTheBox checks that every workflow job whose go test
+// command selects a test needing the OpenSSH box also starts the box (its
+// step exports SSHGW_E2E_HOST).
+func TestCIBoxTestsRunWithTheBox(t *testing.T) {
+	boxTests := boxE2ETests(t, ".")
+	if !slices.Contains(boxTests, "TestIntegrationGWSSHBox") {
+		t.Fatalf("box tests = %v, want TestIntegrationGWSSHBox among them", boxTests)
+	}
+	files, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob workflows: %v (%d files)", err, len(files))
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		_, jobsText, ok := strings.Cut(text, "\njobs:\n")
+		if !ok {
+			continue
+		}
+		starts := workflowJobRE.FindAllStringSubmatchIndex(jobsText, -1)
+		for i, m := range starts {
+			end := len(jobsText)
+			if i+1 < len(starts) {
+				end = starts[i+1][0]
+			}
+			job, body := jobsText[m[2]:m[3]], jobsText[m[0]:end]
+			hasBox := strings.Contains(body, "SSHGW_E2E_HOST=")
+			for _, line := range goTestE2ELine.FindAllString(body, -1) {
+				sel := workflowE2ESelector{}
+				if m := goTestRunFlag.FindStringSubmatch(line); m != nil {
+					sel.run = regexp.MustCompile(m[1])
+				}
+				if m := goTestSkip.FindStringSubmatch(line); m != nil {
+					sel.skip = regexp.MustCompile(m[1])
+				}
+				for _, name := range boxTests {
+					if sel.selects(name) && !hasBox {
+						t.Errorf("%s job %s runs %s without starting the OpenSSH box", filepath.Base(f), job, name)
+					}
+				}
+			}
+		}
+	}
+}
