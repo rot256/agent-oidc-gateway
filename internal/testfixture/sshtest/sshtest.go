@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -113,4 +115,107 @@ func GenerateEd25519KeyPair(t testing.TB) (privPEM string, pubAuthorized string)
 		t.Fatal(err)
 	}
 	return string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
+// Box is a real OpenSSH server that tests reach as one account with a key.
+type Box struct {
+	Addr           string // host:port
+	User           string // account the key logs in as
+	HostKey        string // authorized_keys form of the server's ed25519 host key
+	PrivateKey     string // OpenSSH private key PEM for User
+	PrivateKeyFile string // the same key in a 0600 file, for an ssh client
+}
+
+// TargetBox returns the OpenSSH server named by SSHGW_E2E_HOST,
+// SSHGW_E2E_USER (default agent), SSHGW_E2E_HOST_KEY and
+// SSHGW_E2E_PRIVATE_KEY_FILE, which CI starts as a container. Without
+// SSHGW_E2E_HOST it starts a local sshd for the current user on a loopback
+// port. It skips the test when neither is available, and fails it instead
+// when CI or SSHGW_E2E_REQUIRED=1 is set.
+func TargetBox(t testing.TB) Box {
+	t.Helper()
+
+	if host := strings.TrimSpace(os.Getenv("SSHGW_E2E_HOST")); host != "" {
+		acct := strings.TrimSpace(os.Getenv("SSHGW_E2E_USER"))
+		if acct == "" {
+			acct = "agent"
+		}
+		hostKey := strings.TrimSpace(os.Getenv("SSHGW_E2E_HOST_KEY"))
+		keyFile := strings.TrimSpace(os.Getenv("SSHGW_E2E_PRIVATE_KEY_FILE"))
+		if hostKey == "" || keyFile == "" {
+			t.Fatalf("SSHGW_E2E_HOST is set, but SSHGW_E2E_HOST_KEY or SSHGW_E2E_PRIVATE_KEY_FILE is empty")
+		}
+		keyBytes, err := os.ReadFile(keyFile)
+		if err != nil {
+			t.Fatalf("read SSHGW_E2E_PRIVATE_KEY_FILE: %v", err)
+		}
+		return Box{Addr: host, User: acct, HostKey: hostKey, PrivateKey: string(keyBytes), PrivateKeyFile: keyFile}
+	}
+
+	required := os.Getenv("CI") != "" || os.Getenv("SSHGW_E2E_REQUIRED") == "1"
+	sshdBin := FindSSHDBinary()
+	if sshdBin == "" {
+		if required {
+			t.Fatalf("real sshd binary or SSHGW_E2E_HOST is required in CI")
+		}
+		t.Skip("no sshd binary found and SSHGW_E2E_HOST is unset")
+	}
+
+	curUser, err := user.Current()
+	if err != nil {
+		t.Fatalf("current user: %v", err)
+	}
+
+	dir := t.TempDir()
+	hostPrivPEM, hostPubAuth := GenerateEd25519KeyPair(t)
+	acctPrivPEM, acctPubAuth := GenerateEd25519KeyPair(t)
+
+	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
+	authKeysPath := filepath.Join(dir, "authorized_keys")
+	acctKeyPath := filepath.Join(dir, "id_ed25519")
+	pidPath := filepath.Join(dir, "sshd.pid")
+	cfgPath := filepath.Join(dir, "sshd_config")
+	for path, content := range map[string]string{
+		hostKeyPath:  hostPrivPEM,
+		authKeysPath: acctPubAuth + "\n",
+		acctKeyPath:  acctPrivPEM,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	port := PickFreePort(t)
+	sshdConf := fmt.Sprintf(`Port %d
+ListenAddress 127.0.0.1
+HostKey %s
+AuthorizedKeysFile %s
+PidFile %s
+UsePAM no
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+KexAlgorithms mlkem768x25519-sha256
+Subsystem sftp internal-sftp
+`, port, hostKeyPath, authKeysPath, pidPath)
+	if err := os.WriteFile(cfgPath, []byte(sshdConf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify sshd accepts mlkem768x25519-sha256 before launching.
+	if out, err := exec.Command(sshdBin, "-T", "-f", cfgPath).CombinedOutput(); err != nil {
+		if required {
+			t.Fatalf("local sshd does not support test config (mlkem768x25519-sha256): %v\n%s", err, string(out))
+		}
+		t.Skipf("local sshd lacks mlkem768x25519-sha256: %v", err)
+	}
+
+	return Box{
+		Addr:           StartSSHD(t, sshdBin, cfgPath, port),
+		User:           curUser.Username,
+		HostKey:        hostPubAuth,
+		PrivateKey:     acctPrivPEM,
+		PrivateKeyFile: acctKeyPath,
+	}
 }

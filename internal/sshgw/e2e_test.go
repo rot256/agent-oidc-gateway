@@ -11,10 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"os/user"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,115 +31,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusui"
 )
-
-// targetBox describes a real OpenSSH server used as the upstream bastion target.
-type targetBox struct {
-	addr       string
-	user       string
-	hostKey    string
-	privateKey string
-	remoteDir  string
-}
-
-func startTargetSSHD(t *testing.T) targetBox {
-	t.Helper()
-
-	if host := strings.TrimSpace(os.Getenv("SSHGW_E2E_HOST")); host != "" {
-		acct := strings.TrimSpace(os.Getenv("SSHGW_E2E_USER"))
-		if acct == "" {
-			acct = "agent"
-		}
-		hostKey := strings.TrimSpace(os.Getenv("SSHGW_E2E_HOST_KEY"))
-		keyFile := strings.TrimSpace(os.Getenv("SSHGW_E2E_PRIVATE_KEY_FILE"))
-		if hostKey == "" || keyFile == "" {
-			t.Fatalf("SSHGW_E2E_HOST is set, but SSHGW_E2E_HOST_KEY or SSHGW_E2E_PRIVATE_KEY_FILE is empty")
-		}
-		keyBytes, err := os.ReadFile(keyFile)
-		if err != nil {
-			t.Fatalf("read SSHGW_E2E_PRIVATE_KEY_FILE: %v", err)
-		}
-		remoteDir := strings.TrimSpace(os.Getenv("SSHGW_E2E_REMOTE_DIR"))
-		if remoteDir == "" {
-			remoteDir = "/tmp"
-		}
-		return targetBox{
-			addr:       host,
-			user:       acct,
-			hostKey:    hostKey,
-			privateKey: string(keyBytes),
-			remoteDir:  remoteDir,
-		}
-	}
-
-	sshdBin := sshtest.FindSSHDBinary()
-	if sshdBin == "" {
-		if os.Getenv("CI") != "" || os.Getenv("SSHGW_E2E_REQUIRED") == "1" {
-			t.Fatalf("real sshd binary or SSHGW_E2E_HOST is required in CI")
-		}
-		t.Skip("no sshd binary found and SSHGW_E2E_HOST is unset")
-	}
-
-	curUser, err := user.Current()
-	if err != nil {
-		t.Fatalf("current user: %v", err)
-	}
-
-	dir := t.TempDir()
-	hostPrivPEM, hostPubAuth := sshtest.GenerateEd25519KeyPair(t)
-	acctPrivPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
-
-	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
-	authKeysPath := filepath.Join(dir, "authorized_keys")
-	pidPath := filepath.Join(dir, "sshd.pid")
-	cfgPath := filepath.Join(dir, "sshd_config")
-	remoteDir := filepath.Join(dir, "sftp")
-	if err := os.MkdirAll(remoteDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hostKeyPath, []byte(hostPrivPEM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(authKeysPath, []byte(acctPubAuth+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	port := sshtest.PickFreePort(t)
-	sshdConf := fmt.Sprintf(`Port %d
-ListenAddress 127.0.0.1
-HostKey %s
-AuthorizedKeysFile %s
-PidFile %s
-UsePAM no
-StrictModes no
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PubkeyAuthentication yes
-KexAlgorithms mlkem768x25519-sha256
-Subsystem sftp internal-sftp
-`, port, hostKeyPath, authKeysPath, pidPath)
-	if err := os.WriteFile(cfgPath, []byte(sshdConf), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify sshd accepts mlkem768x25519-sha256 before launching.
-	checkCmd := exec.Command(sshdBin, "-T", "-f", cfgPath)
-	if out, err := checkCmd.CombinedOutput(); err != nil {
-		if os.Getenv("CI") != "" || os.Getenv("SSHGW_E2E_REQUIRED") == "1" {
-			t.Fatalf("local sshd does not support test config (mlkem768x25519-sha256): %v\n%s", err, string(out))
-		}
-		t.Skipf("local sshd lacks mlkem768x25519-sha256: %v", err)
-	}
-
-	addr := sshtest.StartSSHD(t, sshdBin, cfgPath, port)
-
-	return targetBox{
-		addr:       addr,
-		user:       curUser.Username,
-		hostKey:    hostPubAuth,
-		privateKey: acctPrivPEM,
-		remoteDir:  remoteDir,
-	}
-}
 
 func getUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) int {
 	t.Helper()
@@ -250,7 +137,7 @@ func (c *miniSFTP) readPacket() (byte, []byte, error) {
 }
 
 func TestSSHBastionEndToEnd(t *testing.T) {
-	target := startTargetSSHD(t)
+	target := sshtest.TargetBox(t)
 
 	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -286,7 +173,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			"test-agent": {TokenHash: config.HashClientToken("gwc_sshgw_e2e_test_token_0123456789abcdef")},
 		},
 		CredentialGroups: map[string][]string{
-			"boxes":       {"ssh:box1:" + target.user, "ssh:box-wrongkey:" + target.user},
+			"boxes":       {"ssh:box1:" + target.User, "ssh:box-wrongkey:" + target.User},
 			"github-read": {"github:read acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{
@@ -300,25 +187,25 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
-				Host:    target.addr,
-				HostKey: target.hostKey,
+				Host:    target.Addr,
+				HostKey: target.HostKey,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: secret.New(target.privateKey)},
-					"other":     {Key: secret.New(target.privateKey)},
+					target.User: {Key: secret.New(target.PrivateKey)},
+					"other":     {Key: secret.New(target.PrivateKey)},
 				},
 			},
 			"box2": {
-				Host:    target.addr,
-				HostKey: target.hostKey,
+				Host:    target.Addr,
+				HostKey: target.HostKey,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: secret.New(target.privateKey)},
+					target.User: {Key: secret.New(target.PrivateKey)},
 				},
 			},
 			"box-wrongkey": {
-				Host:    target.addr,
+				Host:    target.Addr,
 				HostKey: wrongBoxHostPub,
 				Accounts: map[string]sshpolicy.BoxAccountConfig{
-					target.user: {Key: secret.New(target.privateKey)},
+					target.User: {Key: secret.New(target.PrivateKey)},
 				},
 			},
 		},
@@ -369,8 +256,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 	identity := newEnrolledIdentity(t, svc)
 	reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
-		{Permission: "ssh:box1:" + target.user, Target: "box1"},
-		{Permission: "ssh:box-wrongkey:" + target.user, Target: "box-wrongkey"},
+		{Permission: "ssh:box1:" + target.User, Target: "box1"},
+		{Permission: "ssh:box-wrongkey:" + target.User, Target: "box-wrongkey"},
 	}})
 	if err != nil || reqOut.Status != credservice.RequestPending {
 		t.Fatalf("request SSH access: %v", err)
@@ -432,9 +319,9 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 
 	// 4. Connect to box1+<user> and test exec (stdout, stderr, stdin, exit codes).
-	client, err := dialGateway("box1+"+target.user, nil, nil)
+	client, err := dialGateway("box1+"+target.User, nil, nil)
 	if err != nil {
-		t.Fatalf("ssh.Dial box1+%s failed: %v", target.user, err)
+		t.Fatalf("ssh.Dial box1+%s failed: %v", target.User, err)
 	}
 	defer client.Close()
 
@@ -552,13 +439,13 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		}
 
 		// Password auth refused.
-		if c, err := dialGateway("box1+"+target.user, []ssh.AuthMethod{ssh.Password("secret")}, nil); err == nil {
+		if c, err := dialGateway("box1+"+target.User, []ssh.AuthMethod{ssh.Password("secret")}, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected password authentication to be refused")
 		}
 
 		// Raw (uncertified) public key refused.
-		if c, err := dialGateway("box1+"+target.user, []ssh.AuthMethod{ssh.PublicKeys(agentSigner)}, nil); err == nil {
+		if c, err := dialGateway("box1+"+target.User, []ssh.AuthMethod{ssh.PublicKeys(agentSigner)}, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected raw public key without certificate to be refused")
 		}
@@ -580,13 +467,13 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c, err := dialGateway("box1+"+target.user, []ssh.AuthMethod{ssh.PublicKeys(otherSigner)}, nil); err == nil {
+		if c, err := dialGateway("box1+"+target.User, []ssh.AuthMethod{ssh.PublicKeys(otherSigner)}, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected certificate from another CA to be refused")
 		}
 
 		// Client offering only classical key exchange refused.
-		if c, err := dialGateway("box1+"+target.user, nil, []string{ssh.KeyExchangeCurve25519}); err == nil {
+		if c, err := dialGateway("box1+"+target.User, nil, []string{ssh.KeyExchangeCurve25519}); err == nil {
 			_ = c.Close()
 			t.Errorf("expected classical-only key exchange to be refused")
 		}
@@ -600,7 +487,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			user     string
 			wantHint string
 		}{
-			{"box2+" + target.user, "missing ssh:box2:" + target.user + ":exec box2; gateway policy does not allow it: ask the human\n"},
+			{"box2+" + target.User, "missing ssh:box2:" + target.User + ":exec box2; gateway policy does not allow it: ask the human\n"},
 			{"box1+other", "missing ssh:box1:other:exec box1; gateway policy does not allow it: ask the human\n"},
 		} {
 			c, err := dialGateway(tc.user, nil, nil)
@@ -630,14 +517,14 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			}
 		}
 		// Unknown box is refused at handshake.
-		if c, err := dialGateway("box99+"+target.user, nil, nil); err == nil {
+		if c, err := dialGateway("box99+"+target.User, nil, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected unknown box99 to be refused")
 		}
 	})
 
 	t.Run("changed_upstream_host_key_refused", func(t *testing.T) {
-		badClient, err := dialGateway("box-wrongkey+"+target.user, nil, nil)
+		badClient, err := dialGateway("box-wrongkey+"+target.User, nil, nil)
 		if err != nil {
 			// Also acceptable if refused at connection time.
 			return
@@ -654,7 +541,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	})
 
 	t.Run("live_connection_closed_on_grant_revoke_and_ended_session_refused", func(t *testing.T) {
-		liveClient, err := dialGateway("box1+"+target.user, nil, nil)
+		liveClient, err := dialGateway("box1+"+target.User, nil, nil)
 		if err != nil {
 			t.Fatalf("dial liveClient: %v", err)
 		}
@@ -669,7 +556,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		}
 
 		sessionID := certOut.KeyID
-		pair, err := grants.ParsePair("ssh:box1:"+target.user+":exec", "box1", nil)
+		pair, err := grants.ParsePair("ssh:box1:"+target.User+":exec", "box1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -699,7 +586,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 		// New connection after grant revoke authenticates while generation is live,
 		// but exec is refused with a grant hint.
-		if c, err := dialGateway("box1+"+target.user, nil, nil); err != nil {
+		if c, err := dialGateway("box1+"+target.User, nil, nil); err != nil {
 			t.Fatalf("dial after grant revoke: %v", err)
 		} else {
 			s, err := c.NewSession()
@@ -712,7 +599,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			err = s.Run("echo after-revoke")
 			_ = s.Close()
 			_ = c.Close()
-			if err == nil || !strings.Contains(stderr.String(), "gw add 'ssh:box1:"+target.user+":exec=box1'") {
+			if err == nil || !strings.Contains(stderr.String(), "gw add 'ssh:box1:"+target.User+":exec=box1'") {
 				t.Errorf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 			}
 		}
@@ -721,7 +608,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		if err := svc.RevokeSession(ctx, sessionID, "approver-1", []string{"gateway-ops"}); err != nil {
 			t.Fatalf("RevokeSession: %v", err)
 		}
-		if c, err := dialGateway("box1+"+target.user, nil, nil); err == nil {
+		if c, err := dialGateway("box1+"+target.User, nil, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected certificate for revoked session to be refused")
 		}
@@ -730,7 +617,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	t.Run("narrowed_exec_grant_refuses_sftp", func(t *testing.T) {
 		identity := newEnrolledIdentity(t, svc)
 		out2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
-			{Permission: "ssh:box1:" + target.user + ":exec", Target: "box1"},
+			{Permission: "ssh:box1:" + target.User + ":exec", Target: "box1"},
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -749,7 +636,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		c2, err := dialGateway("box1+"+target.user, []ssh.AuthMethod{ssh.PublicKeys(cs2)}, nil)
+		c2, err := dialGateway("box1+"+target.User, []ssh.AuthMethod{ssh.PublicKeys(cs2)}, nil)
 		if err != nil {
 			t.Fatalf("dial exec-only: %v", err)
 		}
@@ -783,7 +670,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		`"msg":"ssh_certificate_issued"`,
 		`"msg":"ssh_bastion_channel"`,
 		`"box":"box1"`,
-		`"account":"` + target.user + `"`,
+		`"account":"` + target.User + `"`,
 		`"command_bytes":3`,
 		`"exit_status":42`,
 		`"exit_status":0`,
@@ -792,7 +679,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Errorf("audit log missing %s", want)
 		}
 	}
-	for _, secret := range []string{"BEGIN OPENSSH PRIVATE KEY", gwHostPrivPEM, gwCAPrivPEM, target.privateKey, "hello-out", "hello-err"} {
+	for _, secret := range []string{"BEGIN OPENSSH PRIVATE KEY", gwHostPrivPEM, gwCAPrivPEM, target.PrivateKey, "hello-out", "hello-err"} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("audit log leaked private key material")
 		}
