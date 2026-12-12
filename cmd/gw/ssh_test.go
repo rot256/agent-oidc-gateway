@@ -173,24 +173,16 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 		readyCh: make(chan struct{}, 16),
 	}
 
-	cfg := &ssh.ServerConfig{
-		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-		PublicKeyCallback: func(meta ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
-			if meta.User() == "nobox+ops" {
-				// Like the gateway for a box it does not have.
-				return nil, errors.New("unknown box")
-			}
-			if cert, ok := pub.(*ssh.Certificate); ok && cert.CertType == ssh.UserCert &&
-				cert.SignatureKey != nil && bytes.Equal(cert.SignatureKey.Marshal(), caKey.PublicKey().Marshal()) {
-				return &ssh.Permissions{}, nil
-			}
-			if oracleUserKey != nil && bytes.Equal(pub.Marshal(), oracleUserKey.PublicKey().Marshal()) {
-				return &ssh.Permissions{}, nil
-			}
-			return nil, errors.New("unauthorized ssh key")
-		},
+	newCfg := func(conn net.Conn) *ssh.ServerConfig {
+		cfg := &ssh.ServerConfig{
+			Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+			PublicKeyCallback: func(meta ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+				return recordingSSHAuth(conn, meta, pub, caKey, oracleUserKey)
+			},
+		}
+		cfg.AddHostKey(hostKey)
+		return cfg
 	}
-	cfg.AddHostKey(hostKey)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -207,7 +199,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 				defer conn.Close()
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				defer stop()
-				sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				sc, chans, reqs, err := ssh.NewServerConn(conn, newCfg(conn))
 				if err != nil {
 					return
 				}
@@ -302,6 +294,27 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 		wg.Wait()
 	})
 	return srv
+}
+
+// recordingSSHAuth accepts gateway certificates and the oracle's key.
+// nobox+ops is refused, like the gateway for a box it does not have;
+// dropauth+ops has its connection closed mid-authentication.
+func recordingSSHAuth(conn net.Conn, meta ssh.ConnMetadata, pub ssh.PublicKey, caKey, oracleUserKey ssh.Signer) (*ssh.Permissions, error) {
+	switch meta.User() {
+	case "nobox+ops":
+		return nil, errors.New("unknown box")
+	case "dropauth+ops":
+		_ = conn.Close()
+		return nil, errors.New("connection dropped")
+	}
+	if cert, ok := pub.(*ssh.Certificate); ok && cert.CertType == ssh.UserCert &&
+		cert.SignatureKey != nil && bytes.Equal(cert.SignatureKey.Marshal(), caKey.PublicKey().Marshal()) {
+		return &ssh.Permissions{}, nil
+	}
+	if oracleUserKey != nil && bytes.Equal(pub.Marshal(), oracleUserKey.PublicKey().Marshal()) {
+		return &ssh.Permissions{}, nil
+	}
+	return nil, errors.New("unauthorized ssh key")
 }
 
 func writeExitStatus(ch ssh.Channel, code uint32) {
@@ -1058,6 +1071,12 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "connection closed by the server",
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
+				strictStderr: true,
+			},
+			{
+				name:         "connection closed during authentication",
+				gwArgs:       []string{"dropauth+ops@127.0.0.1", "true"},
+				oracleArgs:   []string{"-p", portStr, "dropauth+ops@127.0.0.1", "true"},
 				strictStderr: true,
 			},
 			{

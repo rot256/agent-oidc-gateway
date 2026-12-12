@@ -51,6 +51,59 @@ func (e *SSHPermissionDeniedError) Error() string {
 	return "Permission denied (" + strings.Join(e.Methods, ",") + ")"
 }
 
+// SSHAuthConnectionClosedError is returned when the server closed the
+// connection during authentication instead of answering it. Host and Port
+// are the gateway address gw dialed.
+type SSHAuthConnectionClosedError struct {
+	Host string
+	Port int
+}
+
+func (e *SSHAuthConnectionClosedError) Error() string {
+	return "Connection closed by " + e.Host + " port " + strconv.Itoa(e.Port)
+}
+
+func (e *SSHAuthConnectionClosedError) Unwrap() error { return io.EOF }
+
+// sshTransportConn records the first error reading from or writing to the
+// gateway connection. x/crypto/ssh counts a method whose exchange failed on
+// the transport as tried, so authentication checks the recorded error before
+// it reads a tried method as the server's refusal.
+type sshTransportConn struct {
+	net.Conn
+	mu  sync.Mutex
+	err error
+}
+
+func (c *sshTransportConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.record(err)
+	return n, err
+}
+
+func (c *sshTransportConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.record(err)
+	return n, err
+}
+
+func (c *sshTransportConn) record(err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = err
+	}
+	c.mu.Unlock()
+}
+
+func (c *sshTransportConn) transportErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
 type sshCertRequest struct {
 	PublicKey string `json:"public_key"`
 }
@@ -249,6 +302,7 @@ func DialGatewaySSH(
 		return nil, fmt.Errorf("dial gateway SSH: %w", err)
 	}
 
+	conn := &sshTransportConn{Conn: rawConn}
 	clientCfg := &ssh.ClientConfig{
 		Config: ssh.Config{
 			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
@@ -257,7 +311,15 @@ func DialGatewaySSH(
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
 		// The certificate is the only credential: once the server refused
 		// it, stop with the methods the server offered, as OpenSSH reports.
+		// A method also counts as tried when its exchange failed on the
+		// transport, so a broken connection is reported first.
 		AuthCallback: func(ac *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			if err := conn.transportErr(); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil, &SSHAuthConnectionClosedError{Host: ep.Host, Port: ep.Port}
+				}
+				return nil, err
+			}
 			if slices.Contains(ac.TriedMethods, "publickey") {
 				return nil, &SSHPermissionDeniedError{Methods: ac.AllowedMethods}
 			}
@@ -272,7 +334,7 @@ func DialGatewaySSH(
 		_ = rawConn.SetDeadline(deadline)
 	}
 	stopCancel := context.AfterFunc(dialCtx, func() { _ = rawConn.Close() })
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, targetAddr, clientCfg)
+	c, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, clientCfg)
 	stopCancel()
 	if err != nil {
 		_ = rawConn.Close()

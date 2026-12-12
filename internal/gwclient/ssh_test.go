@@ -2273,3 +2273,115 @@ func TestClassifySSHArgsSCP(t *testing.T) {
 		t.Fatalf("scp -O call: %+v, want unsupported gateway flag -x", legacy)
 	}
 }
+
+// startAuthTroubleSSHServer serves SSH logins that fail on the transport
+// rather than by refusal: dropauth+ops has its connection closed during
+// public-key authentication, stallauth+ops never gets an answer.
+func startAuthTroubleSSHServer(t *testing.T, hostKey ssh.Signer) (host string, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stall := make(chan struct{})
+	var wg sync.WaitGroup
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(conn net.Conn) {
+				defer wg.Done()
+				defer conn.Close()
+				cfg := &ssh.ServerConfig{
+					Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+					PublicKeyCallback: func(meta ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) {
+						switch meta.User() {
+						case "dropauth+ops":
+							_ = conn.Close()
+						case "stallauth+ops":
+							<-stall
+						}
+						return nil, errors.New("refused")
+					},
+				}
+				cfg.AddHostKey(hostKey)
+				if sc, _, _, err := ssh.NewServerConn(conn, cfg); err == nil {
+					_ = sc.Close()
+				}
+			}(c)
+		}
+	}()
+	t.Cleanup(func() {
+		close(stall)
+		_ = ln.Close()
+		wg.Wait()
+	})
+	h, p, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pNum, err := strconv.Atoi(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, pNum
+}
+
+// TestDialGatewaySSHAuthTransportFailure checks that a connection that fails
+// during authentication is reported as the transport failure it is, not as
+// the server refusing the certificate.
+func TestDialGatewaySSHAuthTransportFailure(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	hostKey, _, hostPub := makeEd25519KeyPair(t)
+	caKey, _, _ := makeEd25519KeyPair(t)
+	sshHost, sshPort := startAuthTroubleSSHServer(t, hostKey)
+	h := startMiniGatewayForSSH(t, now, sshHost, sshPort, hostKey, hostPub, caKey)
+	env := map[string]string{
+		gwclient.EnvOrigin:     h.origin,
+		gwclient.EnvServerCert: h.pinFile,
+	}
+	run := func(user string, handshakeTimeout time.Duration) error {
+		_, err := gwclient.ExecGatewaySSH(t.Context(), gwclient.SSHExecOptions{
+			SessionOptions: gwclient.SessionOptions{
+				Cwd:    h.workDir,
+				Getenv: func(k string) string { return env[k] },
+				Now:    func() time.Time { return now },
+			},
+			User:             user,
+			Host:             sshHost,
+			Port:             sshPort,
+			Network:          "tcp4",
+			Command:          "true",
+			HandshakeTimeout: handshakeTimeout,
+		})
+		return err
+	}
+
+	t.Run("connection closed", func(t *testing.T) {
+		err := run("dropauth+ops", 0)
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("err = %v, want io.EOF", err)
+		}
+		var denied *gwclient.SSHPermissionDeniedError
+		if errors.As(err, &denied) {
+			t.Fatalf("err = %v, reported as a refusal", err)
+		}
+		if got, want := gwclient.FormatClientError(err), fmt.Sprintf("Connection closed by %s port %d", sshHost, sshPort); got != want {
+			t.Fatalf("FormatClientError = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("handshake deadline", func(t *testing.T) {
+		err := run("stallauth+ops", 500*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		var denied *gwclient.SSHPermissionDeniedError
+		if errors.As(err, &denied) {
+			t.Fatalf("err = %v, reported as a refusal", err)
+		}
+	})
+}
