@@ -284,13 +284,53 @@ func waitDone(t *testing.T, cmd *exec.Cmd, what string) {
 	}
 }
 
+// A process that has exited stays gone to processGone while its zombie is
+// reaped, however the reaping falls between the reads processGone makes:
+// an init that reaps orphans (the runner's) can reap one at any moment.
+func TestProcessGoneWhileReaped(t *testing.T) {
+	for range 200 {
+		cmd := exec.Command("sleep", "120")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := cmd.Process.Pid
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		// Wait for the zombie, leaving it to be reaped below.
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != nil {
+			t.Fatal(err)
+		}
+		reaped := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(reaped)
+		}()
+		for looking := true; looking; {
+			select {
+			case <-reaped:
+				looking = false
+			default:
+			}
+			if !processGone(pid) {
+				<-reaped
+				t.Fatalf("pid %d looked alive while its zombie was reaped", pid)
+			}
+		}
+	}
+}
+
 // processGone reports whether pid has exited: it no longer exists, or it is
-// a zombie its new parent has not reaped yet.
+// a zombie its new parent has not reaped yet. It takes one look, at
+// /proc/pid/stat: a zombie can be reaped between two looks, and the stat
+// file of a reaped process is missing (ENOENT) or, if it was opened just
+// before, unreadable (ESRCH).
 func processGone(pid int) bool {
-	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return true
 	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return false
 	}
