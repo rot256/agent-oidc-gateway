@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -485,7 +486,8 @@ clients:
 		// or nothing, over native ssh as over gw ssh.
 		got = rsync(gwRsh, "-a", src+"/", gwRemote("/proc/gw-e2e/"))
 		want = rsync(nativeRsh, "-a", src+"/", nativeRemote("/proc/gw-e2e/"))
-		if got.code == 0 || !sameRsyncFailure(got, want) {
+		mkdirFailed := "rsync: [Receiver] mkdir \"/proc/gw-e2e\" failed: No such file or directory (2)\n"
+		if got.code != 11 || !sameRsyncFailure(got, want, mkdirFailed) {
 			t.Fatalf("unwritable remote path: rsync over gw ssh %+v, over native ssh %+v", got, want)
 		}
 	})
@@ -963,22 +965,46 @@ func sameRsyncResult(a, b commandResult) bool {
 	return a.code == b.code && a.err == b.err && slices.Equal(lines(a.out), lines(b.out))
 }
 
-// sameRsyncFailure reports whether two failed rsync runs had the same
-// outcome when the remote side's report can arrive cut short: exit status
-// and stdout records as sameRsyncResult compares them, and stderr lines of
-// which one run's are a prefix of the other's.
-func sameRsyncFailure(a, b commandResult) bool {
+// rsyncReceiverErrorEnd is the last line of the report rsync prints when
+// its remote receiver fails on file I/O; the line number and version vary
+// with the rsync build.
+var rsyncReceiverErrorEnd = regexp.MustCompile(`^rsync error: error in file IO \(code 11\) at main\.c\(\d+\) \[Receiver=[0-9][0-9A-Za-z.]*\]\n$`)
+
+// rsyncReceiverReport returns the stderr lines of rsync whose remote
+// receiver failed with firstLine, and whether stderr is that report or as
+// much of it as arrived: the whole report, its first line, or nothing.
+// Anything else, a gw or gateway line in particular, is not such a report.
+func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
+	lines := strings.SplitAfter(stderr, "\n")
+	if lines[len(lines)-1] != "" {
+		return nil, false // a cut-short line is not part of rsync's report
+	}
+	lines = lines[:len(lines)-1]
+	switch len(lines) {
+	case 0:
+		return lines, true
+	case 1:
+		return lines, lines[0] == firstLine
+	case 2:
+		return lines, lines[0] == firstLine && rsyncReceiverErrorEnd.MatchString(lines[1])
+	}
+	return nil, false
+}
+
+// sameRsyncFailure reports whether two rsync runs whose remote receiver
+// failed with firstLine had the same outcome. The receiver exits at once,
+// and the client prints as much of its report as arrived first, over native
+// ssh as over gw ssh: exit status and stdout records must be the same, and
+// each stderr must be such a report, one a line prefix of the other.
+func sameRsyncFailure(a, b commandResult, firstLine string) bool {
 	if !sameRsyncResult(commandResult{out: a.out, code: a.code}, commandResult{out: b.out, code: b.code}) {
 		return false
 	}
-	lines := func(s string) []string {
-		l := strings.SplitAfter(s, "\n")
-		if l[len(l)-1] == "" {
-			l = l[:len(l)-1]
-		}
-		return l
+	la, okA := rsyncReceiverReport(a.err, firstLine)
+	lb, okB := rsyncReceiverReport(b.err, firstLine)
+	if !okA || !okB {
+		return false
 	}
-	la, lb := lines(a.err), lines(b.err)
 	if len(la) > len(lb) {
 		la, lb = lb, la
 	}
@@ -986,22 +1012,33 @@ func sameRsyncFailure(a, b commandResult) bool {
 }
 
 func TestSameRsyncFailure(t *testing.T) {
-	full := commandResult{err: "rsync: [Receiver] mkdir \"/x\" failed\nrsync error: error in file IO (code 11)\n", code: 11}
+	const first = "rsync: [Receiver] mkdir \"/x\" failed: No such file or directory (2)\n"
+	const end = "rsync error: error in file IO (code 11) at main.c(808) [Receiver=3.5.0]\n"
+	full := commandResult{err: first + end, code: 11}
 	for name, other := range map[string]commandResult{
 		"the whole report": full,
-		"its first line":   {err: "rsync: [Receiver] mkdir \"/x\" failed\n", code: 11},
+		"its first line":   {err: first, code: 11},
 		"no report":        {code: 11},
 	} {
-		if !sameRsyncFailure(full, other) || !sameRsyncFailure(other, full) {
+		if !sameRsyncFailure(full, other, first) || !sameRsyncFailure(other, full, first) {
 			t.Errorf("%s: reported different", name)
 		}
 	}
-	for name, other := range map[string]commandResult{
-		"another status":  {err: full.err, code: 12},
-		"another message": {err: "rsync: [Receiver] mkdir \"/y\" failed\n", code: 11},
-		"more records":    {err: full.err, out: ">f+++++++++ a\n", code: 11},
+	empty := commandResult{code: 11}
+	for name, pair := range map[string][2]commandResult{
+		"another status":                {full, {err: full.err, code: 12}},
+		"another message":               {full, {err: "rsync: [Receiver] mkdir \"/y\" failed: No such file or directory (2)\n", code: 11}},
+		"more records":                  {full, {err: full.err, out: ">f+++++++++ a\n", code: 11}},
+		"a gateway line after a report": {full, {err: full.err + "gateway: access denied\n", code: 11}},
+		"a gw line after the first":     {full, {err: first + "gw ssh: connection closed by remote host\n", code: 11}},
+		"a gw line before the report":   {full, {err: "gw ssh: warning\n" + full.err, code: 11}},
+		"a gw line where none arrived":  {empty, {err: "gw ssh: could not reach gateway\n", code: 11}},
+		"an unrelated line":             {empty, {err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 11}},
+		"an rsync line of another kind": {empty, {err: "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n", code: 11}},
+		"two different report ends":     {full, {err: first + "rsync error: error in file IO (code 11) at main.c(809) [Receiver=3.5.0]\n", code: 11}},
+		"a cut-short line":              {empty, {err: strings.TrimSuffix(first, "\n"), code: 11}},
 	} {
-		if sameRsyncFailure(full, other) || sameRsyncFailure(other, full) {
+		if sameRsyncFailure(pair[0], pair[1], first) || sameRsyncFailure(pair[1], pair[0], first) {
 			t.Errorf("%s: reported the same", name)
 		}
 	}
