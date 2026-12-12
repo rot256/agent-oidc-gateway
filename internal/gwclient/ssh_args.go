@@ -28,9 +28,13 @@ const (
 
 // SSHInvocation is the result of classifying and validating gw ssh arguments.
 type SSHInvocation struct {
-	Action          SSHAction
-	User            string
-	Host            string // canonicalized DNS name or IP literal
+	Action SSHAction
+	User   string
+	Host   string // canonicalized DNS name or IP literal
+	// DisplayHost is the host as OpenSSH names it in its messages: the
+	// destination's name lowercased (a trailing dot kept), or the
+	// canonical form of an IP address.
+	DisplayHost     string
 	Port            int    // 0 if omitted on CLI; otherwise 1..65535
 	Network         string // "tcp", "tcp4", or "tcp6"
 	SendGitProtocol bool
@@ -141,6 +145,7 @@ func parseSSHPort(raw string) (int, error) {
 type parsedSSHDest struct {
 	user         string
 	host         string
+	displayHost  string
 	port         int
 	badPort      bool
 	isURI        bool
@@ -212,6 +217,7 @@ func parseSSHDestination(dest string) parsedSSHDest {
 			return parsedSSHDest{
 				user:         user,
 				host:         addr.String(),
+				displayHost:  addr.String(),
 				port:         port,
 				badPort:      badPort,
 				isURI:        true,
@@ -240,6 +246,7 @@ func parseSSHDestination(dest string) parsedSSHDest {
 		return parsedSSHDest{
 			user:         user,
 			host:         host,
+			displayHost:  openSSHDisplayHost(hostRaw, host),
 			port:         port,
 			badPort:      badPort,
 			isURI:        true,
@@ -263,10 +270,22 @@ func parseSSHDestination(dest string) parsedSSHDest {
 		return parsedSSHDest{}
 	}
 	return parsedSSHDest{
-		user: user,
-		host: host,
-		ok:   true,
+		user:        user,
+		host:        host,
+		displayHost: openSSHDisplayHost(hostRaw, host),
+		ok:          true,
 	}
+}
+
+// openSSHDisplayHost returns the host as OpenSSH names it in its messages
+// ("Connection to <host> closed by remote host.", "<user>@<host>:
+// Permission denied"): an IP address in canonical form, any other name
+// lowercased but otherwise as given.
+func openSSHDisplayHost(raw, canonical string) string {
+	if _, err := netip.ParseAddr(raw); err == nil {
+		return canonical
+	}
+	return strings.ToLower(raw)
 }
 
 func parseSSHOptLoop(args []string, start int, afterHost bool) (opts []sshParsedOption, next int, sawEndOfOpts bool, isQuery bool, parseErr bool) {
@@ -538,6 +557,7 @@ func ClassifySSHArgs(args []string, getenv GetenvFunc) SSHInvocation {
 		Action:          SSHActionGateway,
 		User:            user,
 		Host:            dest.host,
+		DisplayHost:     dest.displayHost,
 		Port:            effectivePort,
 		Network:         network,
 		SendGitProtocol: sendGitProtocol,

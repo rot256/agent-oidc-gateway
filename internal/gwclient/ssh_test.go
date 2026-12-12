@@ -1780,6 +1780,10 @@ func startHTTPConnectProxy(t *testing.T, tlsCfg *tls.Config, rewrite map[string]
 				go func() {
 					defer pipeWG.Done()
 					_, _ = io.Copy(client, up)
+					// Pass on the end of the upstream connection.
+					if cw, ok := client.(interface{ CloseWrite() error }); ok {
+						_ = cw.CloseWrite()
+					}
 				}()
 				pipeWG.Wait()
 			}(c)
@@ -2374,6 +2378,48 @@ func TestDialGatewaySSHAuthTransportFailure(t *testing.T) {
 		}
 	})
 
+	// OpenSSH names the peer it is connected to, not the name it dialed,
+	// and UNKNOWN port 65535 when a proxy carries the connection.
+	closedVia := func(t *testing.T, sshHostName, network string, extraEnv map[string]string) string {
+		t.Helper()
+		hh := startMiniGatewayForSSH(t, now, sshHostName, sshPort, hostKey, hostPub, caKey)
+		e := map[string]string{
+			gwclient.EnvOrigin:     hh.origin,
+			gwclient.EnvServerCert: hh.pinFile,
+			gwclient.EnvSSHHost:    sshHostName,
+		}
+		for k, v := range extraEnv {
+			e[k] = v
+		}
+		_, err := gwclient.ExecGatewaySSH(t.Context(), gwclient.SSHExecOptions{
+			SessionOptions: gwclient.SessionOptions{
+				Cwd:    hh.workDir,
+				Getenv: func(k string) string { return e[k] },
+				Now:    func() time.Time { return now },
+			},
+			User:    "dropauth+ops",
+			Host:    sshHostName,
+			Port:    sshPort,
+			Network: network,
+			Command: "true",
+		})
+		return gwclient.FormatClientError(err)
+	}
+	t.Run("connection closed, dialed by name", func(t *testing.T) {
+		if got, want := closedVia(t, "localhost", "tcp4", nil), fmt.Sprintf("Connection closed by %s port %d", sshHost, sshPort); got != want {
+			t.Fatalf("FormatClientError = %q, want %q", got, want)
+		}
+	})
+	t.Run("connection closed through a proxy", func(t *testing.T) {
+		proxyAddr, connects := startHTTPConnectProxy(t, nil, map[string]string{
+			net.JoinHostPort("ssh.gw.test", strconv.Itoa(sshPort)): net.JoinHostPort(sshHost, strconv.Itoa(sshPort)),
+		})
+		got := closedVia(t, "ssh.gw.test", "tcp", map[string]string{"HTTPS_PROXY": "http://" + proxyAddr, "NO_PROXY": ""})
+		if want := "Connection closed by UNKNOWN port 65535"; got != want || connects.Load() == 0 {
+			t.Fatalf("FormatClientError = %q (%d proxy connects), want %q through the proxy", got, connects.Load(), want)
+		}
+	})
+
 	t.Run("handshake deadline", func(t *testing.T) {
 		err := run("stallauth+ops", 500*time.Millisecond)
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -2591,5 +2637,27 @@ func TestRunSSHExecSessionEnd(t *testing.T) {
 				t.Fatalf("took %v", took)
 			}
 		})
+	}
+}
+
+// TestClassifySSHArgsDisplayHost checks the host gw names in OpenSSH's
+// messages: the destination as given, lowercased, or a canonical address.
+func TestClassifySSHArgsDisplayHost(t *testing.T) {
+	for _, tc := range []struct {
+		origin, dest, want string
+	}{
+		{"https://gw.example.com", "box+ops@gw.example.com", "gw.example.com"},
+		{"https://gw.example.com", "box+ops@GW.Example.COM", "gw.example.com"},
+		{"https://gw.example.com", "box+ops@GW.Example.COM.", "gw.example.com."},
+		{"https://gw.example.com", "ssh://box%2Bops@GW.Example.com:2222", "gw.example.com"},
+		{"https://[::1]", "box+ops@0:0::1", "::1"},
+		{"https://127.0.0.1", "box+ops@127.0.0.1", "127.0.0.1"},
+	} {
+		inv := gwclient.ClassifySSHArgs([]string{tc.dest, "true"}, func(k string) string {
+			return map[string]string{gwclient.EnvOrigin: tc.origin}[k]
+		})
+		if inv.Action != gwclient.SSHActionGateway || inv.DisplayHost != tc.want {
+			t.Errorf("%s: %+v, want DisplayHost %q", tc.dest, inv, tc.want)
+		}
 	}
 }

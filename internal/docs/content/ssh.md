@@ -107,7 +107,10 @@ account the gateway does not have fails like OpenSSH authentication:
 `<box>+<account>@<host>: Permission denied (publickey).` and exit 255. When
 the grant ends during a command (revoked, released, or expired), the gateway
 closes the connection and `gw ssh` prints OpenSSH's
-`Connection to <host> closed by remote host.` and exits 255.
+`Connection to <host> closed by remote host.` and exits 255. A connection
+closed during login prints OpenSSH's `Connection closed by <address> port
+<port>`, naming the address connected to; through `HTTPS_PROXY` that is
+`UNKNOWN port 65535`, as OpenSSH prints through a `ProxyCommand`.
 
 ### Copying files
 

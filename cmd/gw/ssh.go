@@ -73,7 +73,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 			}
 			var denied *gwclient.SSHPermissionDeniedError
 			if errors.As(err, &denied) {
-				fmt.Fprintf(opts.stderr, "%s@%s: %s.\r\n", inv.User, inv.Host, gwclient.SanitizeDisplayText(denied.Error()))
+				fmt.Fprintf(opts.stderr, "%s@%s: %s.\r\n", inv.User, inv.DisplayHost, gwclient.SanitizeDisplayText(denied.Error()))
 				return exitSSHError
 			}
 			var authClosed *gwclient.SSHAuthConnectionClosedError
@@ -86,7 +86,7 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 				// OpenSSH's own wording and exit status (the remote
 				// command's, if it reported one), so callers see what ssh
 				// does.
-				fmt.Fprintf(opts.stderr, "Connection to %s closed by remote host.\r\n", inv.Host)
+				fmt.Fprintf(opts.stderr, "Connection to %s closed by remote host.\r\n", inv.DisplayHost)
 				return code
 			}
 			fmt.Fprintf(opts.stderr, "gw ssh: %s\n", gwclient.FormatClientError(err))

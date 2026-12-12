@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -326,6 +327,25 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 	})
 	return srv
 }
+
+// sshRelayScript is a ProxyCommand: it relays stdin and stdout to argv's
+// host and port, and passes on each side's end.
+const sshRelayScript = `import os, socket, sys, threading
+s = socket.create_connection((sys.argv[1], int(sys.argv[2])))
+def up():
+    while True:
+        b = os.read(0, 65536)
+        if not b:
+            break
+        s.sendall(b)
+    s.shutdown(socket.SHUT_WR)
+threading.Thread(target=up, daemon=True).start()
+while True:
+    b = s.recv(65536)
+    if not b:
+        break
+    os.write(1, b)
+`
 
 // halfClosingConn is a server connection that can stop sending, like a
 // server that closed the connection, while it still reads what the client
@@ -1630,6 +1650,75 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			"ssh", "ssh://box%2Bops@[::1]:"+v6Port, "echo", "v6-uri")
 		if oURICode != 255 || gURICode != 0 || string(gURIOut) != "exec=echo v6-uri\n" || len(gURIErr) != 0 {
 			t.Fatalf("bracketed IPv6 URI expectation: oracle=%d gw=(%d,%q,%q)", oURICode, gURICode, gURIOut, gURIErr)
+		}
+	})
+
+	// OpenSSH names the destination as given (lowercased) when a session
+	// ends, but the connected address when the connection closes during
+	// authentication.
+	t.Run("paired DNS destination names", func(t *testing.T) {
+		lhMG := startMiniSSHGateway(t, now, "localhost", recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
+		lhWork := filepath.Join(root, "work-localhost")
+		if err := os.Mkdir(lhWork, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
+			Cwd:  lhWork,
+			Slug: "conformance-localhost",
+			Getenv: func(k string) string {
+				return map[string]string{
+					gwclient.EnvOrigin:      lhMG.origin,
+					gwclient.EnvServerCert:  lhMG.pinFile,
+					gwclient.EnvClientToken: lhMG.token,
+				}[k]
+			},
+			Now: func() time.Time { return now },
+		}); err != nil {
+			t.Fatalf("init localhost: %v", err)
+		}
+		lhEnv := []string{
+			"HOME=" + home, "PATH=" + oraclePATH, "LC_ALL=C",
+			gwclient.EnvOrigin + "=" + lhMG.origin,
+			gwclient.EnvServerCert + "=" + lhMG.pinFile,
+			gwclient.EnvSSHHost + "=localhost",
+		}
+		for _, tc := range []struct{ name, dest, cmd string }{
+			{"connection closed", "box+ops@LOCALHOST", "drop-conn"},
+			{"exit-signal then connection closed", "box+ops@LocalHost", "signal-then-drop"},
+			{"user refused", "nobox+ops@LOCALHOST", "true"},
+			{"connection closed during authentication", "dropauth+ops@localhost", "true"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				oCode, oOut, oErr := runSubprocess(t, lhWork, lhEnv, nil, realSSH,
+					"-F", "none", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+					"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+lhMG.khFile,
+					"-i", oracleKeyFile, "-T", "-4", "-p", portStr, tc.dest, tc.cmd)
+				gCode, gOut, gErr := runSubprocess(t, lhWork, lhEnv, nil, gwBin, "ssh", "-4", "-p", portStr, tc.dest, tc.cmd)
+				if gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
+					t.Fatalf("mismatch: gw=(%d,%q,%q) oracle=(%d,%q,%q)", gCode, gOut, gErr, oCode, oOut, oErr)
+				}
+			})
+		}
+	})
+
+	// gw names a proxied peer as OpenSSH names a ProxyCommand one (the
+	// gwclient tests check gw's side through an HTTP CONNECT proxy).
+	t.Run("OpenSSH names a proxied peer UNKNOWN port 65535", func(t *testing.T) {
+		const python = "/usr/bin/python3"
+		if _, err := os.Stat(python); err != nil {
+			if strictCI {
+				t.Fatalf("%s is required in CI: %v", python, err)
+			}
+			t.Skipf("%s unavailable: %v", python, err)
+		}
+		relay := filepath.Join(root, "relay.py")
+		if err := os.WriteFile(relay, []byte(sshRelayScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oCode, _, oErr := runSubprocess(t, workDir, baseEnv, nil, realSSH, append(slices.Clone(oraclePrefix),
+			"-o", "ProxyCommand="+python+" "+relay+" 127.0.0.1 "+portStr, "-p", portStr, "dropauth+ops@127.0.0.1", "true")...)
+		if want := "Connection closed by UNKNOWN port 65535\r\n"; oCode != 255 || string(oErr) != want {
+			t.Fatalf("OpenSSH through a ProxyCommand: code=%d stderr=%q, want 255 %q", oCode, oErr, want)
 		}
 	})
 

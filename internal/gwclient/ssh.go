@@ -52,15 +52,28 @@ func (e *SSHPermissionDeniedError) Error() string {
 }
 
 // SSHAuthConnectionClosedError is returned when the server closed the
-// connection during authentication instead of answering it. Host and Port
-// are the gateway address gw dialed.
+// connection during authentication instead of answering it. Addr and Port
+// name the peer as OpenSSH does: the connected address and port, or UNKNOWN
+// and 65535 when the connection runs through a proxy (OpenSSH prints those
+// for a ProxyCommand or ProxyJump connection, which is not a socket to the
+// server either).
 type SSHAuthConnectionClosedError struct {
-	Host string
+	Addr string
 	Port int
 }
 
 func (e *SSHAuthConnectionClosedError) Error() string {
-	return "Connection closed by " + e.Host + " port " + strconv.Itoa(e.Port)
+	return "Connection closed by " + e.Addr + " port " + strconv.Itoa(e.Port)
+}
+
+// sshPeer returns the peer of conn as OpenSSH names it: the remote IP
+// address and port of a direct TCP connection, else UNKNOWN and 65535.
+func sshPeer(conn net.Conn, proxied bool) (string, int) {
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok && !proxied {
+		ap := tcp.AddrPort()
+		return ap.Addr().Unmap().String(), int(ap.Port())
+	}
+	return "UNKNOWN", 65535
 }
 
 func (e *SSHAuthConnectionClosedError) Unwrap() error { return io.EOF }
@@ -337,6 +350,7 @@ func DialGatewaySSH(
 	if err != nil {
 		return nil, fmt.Errorf("dial gateway SSH: %w", err)
 	}
+	peerAddr, peerPort := sshPeer(rawConn, proxyDialer.UsesProxy(targetAddr))
 
 	conn := &sshTransportConn{Conn: rawConn}
 	clientCfg := &ssh.ClientConfig{
@@ -352,7 +366,7 @@ func DialGatewaySSH(
 		AuthCallback: func(ac *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 			if err := conn.transportErr(); err != nil {
 				if errors.Is(err, io.EOF) {
-					return nil, &SSHAuthConnectionClosedError{Host: ep.Host, Port: ep.Port}
+					return nil, &SSHAuthConnectionClosedError{Addr: peerAddr, Port: peerPort}
 				}
 				return nil, err
 			}
