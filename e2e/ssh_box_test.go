@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -252,8 +254,16 @@ clients:
 	}
 
 	// The oracle: native OpenSSH logged in directly to the box as acct.
+	// dropRelay forwards to the box and can close the connection on the
+	// box's side; native ssh through it shows how OpenSSH reports a server
+	// that closed the connection.
+	dropRelay := startHalfCloseRelay(t, box.Addr)
+	_, relayPort, err := net.SplitHostPort(dropRelay.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	boxKnownHosts := filepath.Join(root, "box_known_hosts")
-	enrolled.WritePrivateFile(t, boxKnownHosts, []byte(fmt.Sprintf("[%s]:%s %s\n", boxHost, boxPort, box.HostKey)))
+	enrolled.WritePrivateFile(t, boxKnownHosts, []byte(fmt.Sprintf("[%s]:%s %s\n[127.0.0.1]:%s %s\n", boxHost, boxPort, box.HostKey, relayPort, box.HostKey)))
 	nativeHome := filepath.Join(root, "native-home")
 	if err := os.Mkdir(nativeHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -632,10 +642,14 @@ clients:
 		r.ready(t)
 		return r, pidFile
 	}
-	// When the server drops the connection, OpenSSH says so and exits 255:
-	// the box's own sshd does that here when its session process dies.
-	dropped := native(nil, nativeArgs("kill -KILL $PPID; sleep 5")...)
-	if want := (commandResult{err: "Connection to " + boxHost + " closed by remote host.\r\n", code: 255}); dropped != want {
+	// When the server closes the connection, OpenSSH says so and exits 255.
+	// The relay closes it cleanly (end of file, never a reset), so this is
+	// OpenSSH's wording for exactly the event the gateway causes.
+	nativeLoop, _ := newLoop(t)
+	nativeRun := startSSHBoxRun(t, work, nativeEnv, nativeSSH, append(slices.Clone(nativePrefix), "-p", relayPort, acct+"@127.0.0.1", nativeLoop)...)
+	nativeRun.ready(t)
+	dropRelay.drop()
+	if dropped, want := nativeRun.wait(t, 10*time.Second), (commandResult{err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 255}); dropped != want {
 		t.Fatalf("native ssh on a dropped connection: %+v, want %+v", dropped, want)
 	}
 	requireClosed := func(t *testing.T, r *sshBoxRun, pidFile string, within time.Duration) {
@@ -959,5 +973,126 @@ func TestSameRsyncResult(t *testing.T) {
 		if sameRsyncResult(base, other) {
 			t.Errorf("%s: reported the same", name)
 		}
+	}
+}
+
+// halfCloseRelay forwards one TCP connection to a target. drop ends the
+// connection toward the client as a server closing it would: it sends end
+// of file and stops forwarding the target's data, but keeps reading what the
+// client sends, so the client never sees a reset.
+type halfCloseRelay struct {
+	addr    string
+	dropped chan struct{}
+	once    sync.Once
+}
+
+func (r *halfCloseRelay) drop() { r.once.Do(func() { close(r.dropped) }) }
+
+func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &halfCloseRelay{addr: ln.Addr().String(), dropped: make(chan struct{})}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		client, err := ln.Accept()
+		_ = ln.Close()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		up, err := net.Dial("tcp", target)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		// Target to client, until dropped.
+		toClient := make(chan []byte)
+		go func() {
+			defer close(toClient)
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := up.Read(buf)
+				if n > 0 {
+					toClient <- slices.Clone(buf[:n])
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-r.dropped:
+					_ = client.(*net.TCPConn).CloseWrite()
+					for range toClient {
+					}
+					return
+				case b, ok := <-toClient:
+					if !ok {
+						_ = client.(*net.TCPConn).CloseWrite()
+						return
+					}
+					if _, err := client.Write(b); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		// Client to target, until the client is done.
+		_, _ = io.Copy(up, client)
+	}()
+	t.Cleanup(func() {
+		r.drop()
+		_ = ln.Close()
+		wg.Wait()
+	})
+	return r
+}
+
+// TestHalfCloseRelayEndsCleanly checks the relay's drop: the client reads
+// what came before, then end of file, and its later writes never cause a
+// reset, which would change what OpenSSH prints.
+func TestHalfCloseRelayEndsCleanly(t *testing.T) {
+	target, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		c, err := target.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "hello\n")
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	r := startHalfCloseRelay(t, target.Addr().String())
+	c, err := net.Dial("tcp4", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got := make([]byte, 6)
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "hello\n" {
+		t.Fatalf("read %q, %v", got, err)
+	}
+	r.drop()
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read after drop: %v, want io.EOF", err)
+	}
+	for range 50 {
+		if _, err := c.Write([]byte("after drop\n")); err != nil {
+			t.Fatalf("write after drop: %v", err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
