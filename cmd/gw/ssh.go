@@ -69,6 +69,11 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 			if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 				return exitSSHError
 			}
+			if errors.Is(err, gwclient.ErrSSHConnectionClosed) {
+				// OpenSSH's own wording, so callers see what ssh prints.
+				fmt.Fprintf(opts.stderr, "Connection to %s closed by remote host.\r\n", inv.Host)
+				return exitSSHError
+			}
 			fmt.Fprintf(opts.stderr, "gw ssh: %s\n", gwclient.FormatClientError(err))
 			return exitSSHError
 		}

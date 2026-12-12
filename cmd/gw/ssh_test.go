@@ -261,6 +261,15 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									HadPTY:  hadPTY,
 								})
 								srv.mu.Unlock()
+								if ep.Command == "drop-conn" {
+									// Like the gateway when the grant ends mid-command.
+									if r.WantReply {
+										_ = r.Reply(true, nil)
+									}
+									_, _ = io.WriteString(c, "before-drop\n")
+									_ = sc.Close()
+									return
+								}
 								if ep.Command == "refuse-exec" {
 									if r.WantReply {
 										_ = r.Reply(false, nil)
@@ -1011,6 +1020,12 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "missing exit-status",
 				gwArgs:       []string{"box+ops@127.0.0.1", "missing-status"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "missing-status"},
+				strictStderr: true,
+			},
+			{
+				name:         "connection closed by the server",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
 				strictStderr: true,
 			},
 			{

@@ -95,6 +95,10 @@ Other flags that alter user, host, routing, PTY, or forwarding (`-l`, `-F`,
 `-J`, `-t`, `-L`, unsupported `-o`, and missing commands) are rejected with
 exit code 255 before minting a certificate or dialing.
 
+When the grant ends during a command (revoked, released, or expired), the
+gateway closes the connection and `gw ssh` prints OpenSSH's
+`Connection to <host> closed by remote host.` and exits 255.
+
 Set `GW_KNOWN_HOSTS_FILE` if the gateway does not advertise a `known_hosts`
 path, and set `GW_SSH_HOST` when the gateway SSH hostname differs from
 `GW_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,

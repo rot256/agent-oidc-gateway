@@ -35,6 +35,11 @@ const (
 // the session "exec" request.
 var ErrSSHExecRejected = errors.New("remote server rejected exec request")
 
+// ErrSSHConnectionClosed is returned when the server closed the SSH
+// connection before the command reported an exit status, as the gateway does
+// when the grant a session runs under is revoked or expires.
+var ErrSSHConnectionClosed = safeError("connection closed by remote host")
+
 type sshCertRequest struct {
 	PublicKey string `json:"public_key"`
 }
@@ -474,6 +479,13 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 		return sshExitTransportError, stderrErr
 	}
 	if !hasExitStatus {
+		// A channel closed without exit status on a live connection is
+		// silent in OpenSSH; a connection the server dropped is reported.
+		// A global request fails at once when the connection is gone; a
+		// live server answers it (OpenSSH and the gateway refuse it).
+		if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+			return sshExitTransportError, ErrSSHConnectionClosed
+		}
 		return sshExitTransportError, nil
 	}
 	return exitStatus, nil
