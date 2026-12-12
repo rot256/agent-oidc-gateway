@@ -14,7 +14,7 @@ gw ssh <box>+<account>@<ssh_host> sh -c 'df -h && free -m'
 gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
 ```
 
-Copy files (scp and sftp are refused; rsync needs rsync on the box):
+Copy files with rsync or tar (scp and sftp do not work; rsync needs rsync on the box):
 
 ```sh
 rsync -a -e 'gw ssh' ./site/ <box>+<account>@<ssh_host>:/srv/site/
@@ -37,9 +37,12 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
   and the host is literally the gateway SSH host. Anything else runs native
   `ssh` unchanged with your own keys.
 - Other options (`-F`, `-J`, `-t`, `-s`, `-L`, other `-o`) or a missing
-  command fail with exit 255 before anything is sent. scp fails with
-  `subsystems such as sftp ... are not supported` (or, with `-O`,
-  `unsupported gateway flag -x`): use rsync or tar instead.
+  command fail with exit 255 before anything is sent.
+- scp and sftp do not work. Plain scp runs the system ssh, not gw, and fails
+  without a gw message; directed through gw (`-S` with gw's `ssh` link) it
+  fails with `subsystems such as sftp ... are not supported` (or, with `-O`,
+  `unsupported gateway flag -x`). Use `rsync -e 'gw ssh'` or tar over
+  `gw ssh` instead.
 - The remote command's exit status is `gw ssh`'s exit status.
 - A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).`, exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.

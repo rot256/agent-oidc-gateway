@@ -121,12 +121,15 @@ tar -cf - ./site | gw ssh <box>+<account>@<host> tar -xf - -C /srv
 ```
 
 rsync runs `gw ssh -l <box>+<account> <host> rsync --server ...`, so all of
-rsync's options work as with native `ssh`. `scp` and `sftp` are refused: the
-gateway runs commands only. scp's default SFTP mode (and `sftp`) fails with
+rsync's options work as with native `ssh`. `scp` and `sftp` do not work: the
+gateway runs commands only. Plain `scp` and `sftp` run the system `ssh`
+(`/usr/bin/ssh`), not gw, even with gw's `ssh` link first on `PATH`, so they
+fail without gw printing anything. When directed through gw with `-S` and
+gw's `ssh` link, scp's default SFTP mode (and `sftp`) fails with
 `gw ssh: subsystems such as sftp (used by scp and sftp) are not supported
 through the gateway; copy files with rsync -e 'gw ssh' or tar over gw ssh`,
 and `scp -O` with `gw ssh: unsupported gateway flag -x`; scp then exits
-nonzero.
+nonzero. Either way, use `rsync -e 'gw ssh'` or `tar` over `gw ssh`.
 
 Set `GW_KNOWN_HOSTS_FILE` if the gateway does not advertise a `known_hosts`
 path, and set `GW_SSH_HOST` when the gateway SSH hostname differs from

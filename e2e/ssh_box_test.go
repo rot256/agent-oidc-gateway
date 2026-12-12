@@ -518,6 +518,16 @@ clients:
 				requireCommandResult(t, scp(tc.args...), tc.want)
 			})
 		}
+		// Plain scp runs the system ssh by its absolute path, so gw's ssh
+		// link first on PATH does not bring it to gw.
+		t.Run("plain scp does not run gw", func(t *testing.T) {
+			before := certsIssued()
+			linkFirst := append(slices.Clone(env), "PATH="+linkDir+":/usr/bin:/bin")
+			got := runSSHBoxCommand(t, work, linkFirst, nil, scpBin, "-o", "BatchMode=yes", file, gwRemote(remoteBase+"/scp"))
+			if got.code == 0 || strings.Contains(got.err, "gw ssh") || certsIssued() != before {
+				t.Fatalf("plain scp: %+v, %d SSH certificates minted; want a failure without gw", got, certsIssued()-before)
+			}
+		})
 		if got := native(nil, nativeArgs("test ! -e "+remoteBase+"/scp")...); got.code != 0 {
 			t.Fatalf("scp wrote to the box: %+v", got)
 		}
