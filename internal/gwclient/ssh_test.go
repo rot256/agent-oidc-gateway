@@ -2386,11 +2386,46 @@ func TestDialGatewaySSHAuthTransportFailure(t *testing.T) {
 	})
 }
 
-// startSilentSSHServer runs commands that end without exit status: after
-// exec the server stops answering global requests. sig-term sends
-// exit-signal TERM, missing-status sends nothing, drop-conn closes the
-// connection; each then closes the channel.
-func startSilentSSHServer(t *testing.T) *ssh.Client {
+// halfClosingConn is a server connection that can stop sending, like a
+// server that closed the connection, while it still reads what the client
+// sends: the client sees end of file and no reset.
+type halfClosingConn struct {
+	*net.TCPConn
+	closed atomic.Bool
+}
+
+func (c *halfClosingConn) closeSending() {
+	c.closed.Store(true)
+	_ = c.CloseWrite()
+}
+
+func (c *halfClosingConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return len(p), nil
+	}
+	return c.TCPConn.Write(p)
+}
+
+// sshSessionEndings are ways a command's session ends: what the server
+// sends after the command's output, and whether it then closes the
+// connection (at once, or 200ms later) instead of keeping it.
+var sshSessionEndings = map[string]struct {
+	signal, status, closeChannel bool
+	code                         uint32
+	drop                         time.Duration // < 0: keep the connection
+}{
+	"signal-then-close":      {signal: true, closeChannel: true, drop: -1},
+	"close-without-status":   {closeChannel: true, drop: -1},
+	"drop-without-close":     {drop: 0},
+	"signal-then-drop":       {signal: true, drop: 0},
+	"status-then-drop":       {status: true, code: 3, drop: 0},
+	"close-then-late-drop":   {closeChannel: true, drop: 200 * time.Millisecond},
+	"status-close-late-drop": {status: true, code: 5, closeChannel: true, drop: 200 * time.Millisecond},
+}
+
+// startSessionEndingSSHServer runs each command in sshSessionEndings. It
+// never answers global requests once a command ran.
+func startSessionEndingSSHServer(t *testing.T) *gwclient.SSHClient {
 	t.Helper()
 	hostKey, _, _ := makeEd25519KeyPair(t)
 	userKey, _, _ := makeEd25519KeyPair(t)
@@ -2417,7 +2452,7 @@ func startSilentSSHServer(t *testing.T) *ssh.Client {
 				return
 			}
 			wg.Add(1)
-			go func(conn net.Conn) {
+			go func(conn *halfClosingConn) {
 				defer wg.Done()
 				defer conn.Close()
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -2440,34 +2475,44 @@ func startSilentSSHServer(t *testing.T) *ssh.Client {
 					if err != nil {
 						continue
 					}
-					for r := range chReqs {
-						if r.Type != "exec" {
+					go func() {
+						for r := range chReqs {
 							if r.WantReply {
-								_ = r.Reply(false, nil)
+								_ = r.Reply(r.Type == "exec", nil)
 							}
-							continue
 						}
-						var ep struct{ Command string }
-						_ = ssh.Unmarshal(r.Payload, &ep)
-						silent.Store(true)
-						_ = r.Reply(true, nil)
-						_ = ch.CloseWrite()
-						switch ep.Command {
-						case "sig-term":
-							_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
-								Signal string
-								Core   bool
-								Msg    string
-								Lang   string
-							}{Signal: "TERM"}))
-						case "drop-conn":
-							_ = sc.Close()
-						}
+					}()
+					// The test sends the command as the channel's first data.
+					var cmd [64]byte
+					n, _ := ch.Read(cmd[:])
+					end, ok := sshSessionEndings[string(cmd[:n])]
+					if !ok {
 						_ = ch.Close()
-						break
+						continue
+					}
+					silent.Store(true)
+					_, _ = io.WriteString(ch, "out\n")
+					_ = ch.CloseWrite()
+					if end.signal {
+						_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+							Signal string
+							Core   bool
+							Msg    string
+							Lang   string
+						}{Signal: "TERM"}))
+					}
+					if end.status {
+						sendExitStatus(ch, end.code)
+					}
+					if end.closeChannel {
+						_ = ch.Close()
+					}
+					if end.drop >= 0 {
+						time.Sleep(end.drop)
+						conn.closeSending()
 					}
 				}
-			}(c)
+			}(&halfClosingConn{TCPConn: c.(*net.TCPConn)})
 		}
 	}()
 	t.Cleanup(func() {
@@ -2475,7 +2520,11 @@ func startSilentSSHServer(t *testing.T) *ssh.Client {
 		_ = ln.Close()
 		wg.Wait()
 	})
-	client, err := ssh.Dial("tcp4", ln.Addr().String(), &ssh.ClientConfig{
+	conn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := gwclient.NewSSHClient(conn, ln.Addr().String(), &ssh.ClientConfig{
 		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
 		User:            "box+ops",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(userKey)},
@@ -2488,65 +2537,59 @@ func startSilentSSHServer(t *testing.T) *ssh.Client {
 	return client
 }
 
-// TestRunSSHExecEndWithoutStatusUnansweredCheck runs commands that end
-// without exit status on a server that never answers global requests:
-// RunSSHExec must not wait on the server to answer.
-func TestRunSSHExecEndWithoutStatusUnansweredCheck(t *testing.T) {
-	type result struct {
-		code int
-		err  error
+// TestRunSSHExecSessionEnd checks how RunSSHExec reports the end of a
+// session, as OpenSSH does: a connection the server closed before closing
+// the channel is reported, with the exit status received, and a channel the
+// server closed is not, whatever happens to the connection afterwards. No
+// outcome waits on the server answering a request.
+func TestRunSSHExecSessionEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wantCode int
+		wantErr  error
+	}{
+		{"signal-then-close", 255, nil},
+		{"close-without-status", 255, nil},
+		{"drop-without-close", 255, gwclient.ErrSSHConnectionClosed},
+		{"signal-then-drop", 255, gwclient.ErrSSHConnectionClosed},
+		{"status-then-drop", 3, gwclient.ErrSSHConnectionClosed},
+		{"close-then-late-drop", 255, nil},
+		{"status-close-late-drop", 5, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := startSessionEndingSSHServer(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			type result struct {
+				code int
+				err  error
+			}
+			done := make(chan result, 1)
+			start := time.Now()
+			var out bytes.Buffer
+			go func() {
+				code, err := gwclient.RunSSHExec(ctx, client, gwclient.SSHExecRequest{
+					Command: "session",
+					Stdin:   strings.NewReader(tc.name),
+					Stdout:  &out,
+				})
+				done <- result{code, err}
+			}()
+			var r result
+			select {
+			case r = <-done:
+			case <-time.After(15 * time.Second):
+				t.Fatal("RunSSHExec still blocked 5s after its context deadline")
+			}
+			if r.code != tc.wantCode || !errors.Is(r.err, tc.wantErr) || (tc.wantErr == nil && r.err != nil) {
+				t.Fatalf("code=%d err=%v, want %d %v", r.code, r.err, tc.wantCode, tc.wantErr)
+			}
+			if out.String() != "out\n" {
+				t.Fatalf("stdout %q, want the output before the end", out.String())
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("took %v", took)
+			}
+		})
 	}
-	run := func(t *testing.T, cmd string, timeout time.Duration) (result, time.Duration) {
-		t.Helper()
-		client := startSilentSSHServer(t)
-		ctx, cancel := context.WithTimeout(t.Context(), timeout)
-		defer cancel()
-		start := time.Now()
-		done := make(chan result, 1)
-		go func() {
-			code, err := gwclient.RunSSHExec(ctx, client, gwclient.SSHExecRequest{Command: cmd})
-			done <- result{code, err}
-		}()
-		select {
-		case r := <-done:
-			return r, time.Since(start)
-		case <-time.After(timeout + 5*time.Second):
-			t.Fatalf("%s: RunSSHExec still blocked %v after its context deadline", cmd, 5*time.Second)
-			return result{}, 0
-		}
-	}
-
-	t.Run("exit-signal is not followed by a check", func(t *testing.T) {
-		r, took := run(t, "sig-term", 10*time.Second)
-		if r.code != 255 || r.err != nil {
-			t.Fatalf("code=%d err=%v, want 255 nil", r.code, r.err)
-		}
-		if took > 500*time.Millisecond {
-			t.Fatalf("took %v, want no wait after exit-signal", took)
-		}
-	})
-
-	t.Run("missing status on a live connection", func(t *testing.T) {
-		r, _ := run(t, "missing-status", 10*time.Second)
-		if r.code != 255 || r.err != nil {
-			t.Fatalf("code=%d err=%v, want 255 nil", r.code, r.err)
-		}
-	})
-
-	t.Run("cancelled during the check", func(t *testing.T) {
-		r, took := run(t, "missing-status", 300*time.Millisecond)
-		if r.code != 255 || !errors.Is(r.err, context.DeadlineExceeded) {
-			t.Fatalf("code=%d err=%v, want 255 context.DeadlineExceeded", r.code, r.err)
-		}
-		if took > 800*time.Millisecond {
-			t.Fatalf("took %v after a 300ms deadline", took)
-		}
-	})
-
-	t.Run("connection closed", func(t *testing.T) {
-		r, _ := run(t, "drop-conn", 10*time.Second)
-		if r.code != 255 || !errors.Is(r.err, gwclient.ErrSSHConnectionClosed) {
-			t.Fatalf("code=%d err=%v, want 255 ErrSSHConnectionClosed", r.code, r.err)
-		}
-	})
 }

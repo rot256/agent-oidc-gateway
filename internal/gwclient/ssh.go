@@ -28,12 +28,7 @@ const (
 	RouteSSHCert = "/gw/v1/ssh/cert"
 
 	defaultSSHHandshakeTimeout = 15 * time.Second
-	// sshConnectionCheckTimeout bounds the wait for the server to answer the
-	// connection check after a command ended without exit status. A closed
-	// connection fails the check at once; a server that has not answered by
-	// then is still connected.
-	sshConnectionCheckTimeout = time.Second
-	sshExitTransportError     = 255
+	sshExitTransportError      = 255
 )
 
 // ErrSSHExecRejected is returned when the remote SSH server replies false to
@@ -41,8 +36,8 @@ const (
 var ErrSSHExecRejected = errors.New("remote server rejected exec request")
 
 // ErrSSHConnectionClosed is returned when the server closed the SSH
-// connection before the command reported an exit status, as the gateway does
-// when the grant a session runs under is revoked or expires.
+// connection before it closed the session channel, as the gateway does when
+// the grant a session runs under is revoked or expires.
 var ErrSSHConnectionClosed = safeError("connection closed by remote host")
 
 // SSHPermissionDeniedError is returned when the gateway refused the session
@@ -70,43 +65,79 @@ func (e *SSHAuthConnectionClosedError) Error() string {
 
 func (e *SSHAuthConnectionClosedError) Unwrap() error { return io.EOF }
 
-// sshTransportConn records the first error reading from or writing to the
-// gateway connection. x/crypto/ssh counts a method whose exchange failed on
-// the transport as tried, so authentication checks the recorded error before
-// it reads a tried method as the server's refusal.
+// sshTransportConn records the first errors reading from and writing to an
+// SSH connection. x/crypto/ssh counts a method whose exchange failed on the
+// transport as tried, so authentication checks the recorded errors before it
+// reads a tried method as the server's refusal; and a session channel that
+// ends after a read failed was ended by the transport, not by the server.
 type sshTransportConn struct {
 	net.Conn
-	mu  sync.Mutex
-	err error
+	mu       sync.Mutex
+	readErr  error
+	writeErr error
 }
 
 func (c *sshTransportConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	c.record(err)
+	if err != nil {
+		c.mu.Lock()
+		if c.readErr == nil {
+			c.readErr = err
+		}
+		c.mu.Unlock()
+	}
 	return n, err
 }
 
 func (c *sshTransportConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.record(err)
+	if err != nil {
+		c.mu.Lock()
+		if c.writeErr == nil {
+			c.writeErr = err
+		}
+		c.mu.Unlock()
+	}
 	return n, err
 }
 
-func (c *sshTransportConn) record(err error) {
-	if err == nil {
-		return
-	}
+// readFailure returns the first read error, if a read has failed.
+func (c *sshTransportConn) readFailure() error {
 	c.mu.Lock()
-	if c.err == nil {
-		c.err = err
-	}
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.readErr
 }
 
+// transportErr returns the first read error, else the first write error.
 func (c *sshTransportConn) transportErr() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.err
+	if c.readErr != nil {
+		return c.readErr
+	}
+	return c.writeErr
+}
+
+// SSHClient is an SSH client connection that records how its transport
+// failed, so a session can tell a connection the server closed from a
+// session the server ended.
+type SSHClient struct {
+	*ssh.Client
+	conn *sshTransportConn
+}
+
+// NewSSHClient runs the client side of the SSH handshake on conn, as
+// ssh.NewClientConn does, and returns the client.
+func NewSSHClient(conn net.Conn, addr string, cfg *ssh.ClientConfig) (*SSHClient, error) {
+	return newSSHClient(&sshTransportConn{Conn: conn}, addr, cfg)
+}
+
+func newSSHClient(conn *sshTransportConn, addr string, cfg *ssh.ClientConfig) (*SSHClient, error) {
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &SSHClient{Client: ssh.NewClient(c, chans, reqs), conn: conn}, nil
 }
 
 type sshCertRequest struct {
@@ -260,7 +291,7 @@ func DialGatewaySSH(
 	ep SSHEndpoint,
 	network string,
 	handshakeTimeout time.Duration,
-) (*ssh.Client, error) {
+) (*SSHClient, error) {
 	if err := sess.requireInitialized(); err != nil {
 		return nil, err
 	}
@@ -340,7 +371,7 @@ func DialGatewaySSH(
 	// dialCtx's error. A socket deadline as well could fire first and
 	// surface as a bare i/o timeout.
 	stopCancel := context.AfterFunc(dialCtx, func() { _ = rawConn.Close() })
-	c, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, clientCfg)
+	client, err := newSSHClient(conn, targetAddr, clientCfg)
 	stopCancel()
 	if err != nil {
 		_ = rawConn.Close()
@@ -350,7 +381,7 @@ func DialGatewaySSH(
 		return nil, fmt.Errorf("SSH handshake failed: %w", err)
 	}
 
-	return ssh.NewClient(c, chans, reqs), nil
+	return client, nil
 }
 
 // RunSSHExec opens a single SSH session channel on client, optionally sends
@@ -360,8 +391,10 @@ func DialGatewaySSH(
 //
 // Matching OpenSSH 10.6p2, missing exit-status, exit-signal without
 // exit-status, refused exec requests, and transport/cancellation errors return
-// exit code 255.
-func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (int, error) {
+// exit code 255. A session the transport ended (the server closed the
+// connection before closing the channel) returns ErrSSHConnectionClosed with
+// the exit status received, if any, as OpenSSH reports it.
+func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int, error) {
 	if client == nil {
 		return sshExitTransportError, errors.New("SSH client is nil")
 	}
@@ -469,8 +502,12 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 		stdoutErr     error
 		stderrErr     error
 		hasExitStatus bool
-		hasExitSignal bool
 		exitStatus    int
+		// readFailed is the transport's read error when the channel ended:
+		// x/crypto/ssh ends every channel once a read fails, after
+		// delivering what was read before, so a channel the server closed
+		// first ends with no read error recorded.
+		readFailed error
 	)
 	outWG.Add(3)
 
@@ -517,7 +554,6 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 			case "exit-signal":
 				// OpenSSH returns 255 on exit-signal without exit-status;
 				// never synthesize 128+signal.
-				hasExitSignal = true
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
@@ -527,6 +563,7 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 				}
 			}
 		}
+		readFailed = client.conn.readFailure()
 		if pw != nil {
 			_ = pw.Close()
 		}
@@ -566,50 +603,19 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 	if stderrErr != nil {
 		return sshExitTransportError, stderrErr
 	}
-	if hasExitSignal && !hasExitStatus {
-		// The command ended on a signal: silent, as in OpenSSH.
-		return sshExitTransportError, nil
+	code := sshExitTransportError
+	if hasExitStatus {
+		code = exitStatus
 	}
-	if !hasExitStatus {
-		// A channel closed without exit status on a live connection is
-		// silent in OpenSSH; a connection the server dropped is reported.
-		closed, err := sshConnectionClosed(ctx, client)
-		if err != nil {
-			return sshExitTransportError, err
+	if readFailed != nil {
+		// OpenSSH reports a connection that ended before the session did,
+		// with the exit status it received.
+		if errors.Is(readFailed, io.EOF) {
+			return code, ErrSSHConnectionClosed
 		}
-		if closed {
-			return sshExitTransportError, ErrSSHConnectionClosed
-		}
-		return sshExitTransportError, nil
+		return code, fmt.Errorf("read from SSH connection: %w", readFailed)
 	}
-	return exitStatus, nil
-}
-
-// sshConnectionClosed reports whether client's connection is gone. A global
-// request fails at once on a closed connection; a live server answers it
-// (OpenSSH and the gateway refuse it) or, if it never does, is taken as
-// connected after sshConnectionCheckTimeout. An unanswered request is left to
-// the connection: closing the client ends it.
-func sshConnectionClosed(ctx context.Context, client *ssh.Client) (bool, error) {
-	probe := make(chan error, 1)
-	go func() {
-		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-		probe <- err
-	}()
-	timer := time.NewTimer(sshConnectionCheckTimeout)
-	defer timer.Stop()
-	select {
-	case err := <-probe:
-		// Cancellation closes the client, which also fails the request.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		return err != nil, nil
-	case <-timer.C:
-		return false, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+	return code, nil
 }
 
 func isBrokenPipeErr(err error) bool {

@@ -194,7 +194,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 			}
 			srv.dials.Add(1)
 			wg.Add(1)
-			go func(conn net.Conn) {
+			go func(conn *halfClosingConn) {
 				defer wg.Done()
 				defer conn.Close()
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -272,7 +272,21 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 										_ = r.Reply(true, nil)
 									}
 									_, _ = io.WriteString(c, "before-drop\n")
-									_ = sc.Close()
+									conn.closeSending()
+									return
+								}
+								if end, ok := recordingSSHEndings[ep.Command]; ok {
+									// The command ends, then the connection
+									// does, without a channel close unless
+									// the ending sends one.
+									silent.Store(true)
+									if r.WantReply {
+										_ = r.Reply(true, nil)
+									}
+									_, _ = io.WriteString(c, "out\n")
+									_ = c.CloseWrite()
+									end(c)
+									conn.closeSending()
 									return
 								}
 								if base, ok := strings.CutSuffix(ep.Command, "-silent"); ok {
@@ -302,7 +316,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 						}
 					}(ch, chReqs)
 				}
-			}(c)
+			}(&halfClosingConn{TCPConn: c.(*net.TCPConn)})
 		}
 	}()
 	t.Cleanup(func() {
@@ -311,6 +325,58 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 		wg.Wait()
 	})
 	return srv
+}
+
+// halfClosingConn is a server connection that can stop sending, like a
+// server that closed the connection, while it still reads what the client
+// sends: the client sees end of file and never a reset, so OpenSSH's report
+// does not depend on whether its last writes raced the close.
+type halfClosingConn struct {
+	*net.TCPConn
+	closed atomic.Bool
+}
+
+func (c *halfClosingConn) closeSending() {
+	c.closed.Store(true)
+	_ = c.CloseWrite()
+}
+
+func (c *halfClosingConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return len(p), nil
+	}
+	return c.TCPConn.Write(p)
+}
+
+// recordingSSHEndings are commands whose end is followed by the server
+// closing the connection; each runs after the command's output, and the
+// server stops sending when it returns.
+var recordingSSHEndings = map[string]func(ch ssh.Channel){
+	// exit-signal, then the connection closes without a channel close.
+	"signal-then-drop": func(ch ssh.Channel) { sendRecordingSignal(ch, "TERM") },
+	// exit-status, then the connection closes without a channel close.
+	"status-then-drop": func(ch ssh.Channel) { writeExitStatus(ch, 3) },
+	// channel close without exit status; the connection closes 200ms later
+	// (global requests are not answered meanwhile).
+	"close-then-late-drop": func(ch ssh.Channel) {
+		_ = ch.Close()
+		time.Sleep(200 * time.Millisecond)
+	},
+	// exit-status and channel close; the connection closes 200ms later.
+	"status-close-late-drop": func(ch ssh.Channel) {
+		writeExitStatus(ch, 5)
+		_ = ch.Close()
+		time.Sleep(200 * time.Millisecond)
+	},
+}
+
+func sendRecordingSignal(ch ssh.Channel, sig string) {
+	_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+		Sig  string
+		Core bool
+		Msg  string
+		Lang string
+	}{Sig: sig}))
 }
 
 // recordingSSHAuth accepts gateway certificates and the oracle's key.
@@ -1106,6 +1172,30 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "missing status, global request unanswered",
 				gwArgs:       []string{"box+ops@127.0.0.1", "missing-status-silent"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "missing-status-silent"},
+				strictStderr: true,
+			},
+			{
+				name:         "signal-then-drop",
+				gwArgs:       []string{"box+ops@127.0.0.1", "signal-then-drop"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "signal-then-drop"},
+				strictStderr: true,
+			},
+			{
+				name:         "status-then-drop",
+				gwArgs:       []string{"box+ops@127.0.0.1", "status-then-drop"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "status-then-drop"},
+				strictStderr: true,
+			},
+			{
+				name:         "close-then-late-drop",
+				gwArgs:       []string{"box+ops@127.0.0.1", "close-then-late-drop"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "close-then-late-drop"},
+				strictStderr: true,
+			},
+			{
+				name:         "status-close-late-drop",
+				gwArgs:       []string{"box+ops@127.0.0.1", "status-close-late-drop"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "status-close-late-drop"},
 				strictStderr: true,
 			},
 			{
