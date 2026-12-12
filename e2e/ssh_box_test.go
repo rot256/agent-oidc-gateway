@@ -475,20 +475,18 @@ clients:
 		pull(t, "pull after resume")
 
 		// Failures are rsync's own, passed through unchanged.
-		for _, tc := range []struct {
-			step            string
-			gwArgs, natArgs []string
-		}{
-			{"missing remote path",
-				[]string{"-a", gwRemote(remoteBase + "/missing/"), filepath.Join(root, "missing-gw")},
-				[]string{"-a", nativeRemote(remoteBase + "/missing/"), filepath.Join(root, "missing-native")}},
-			{"unwritable remote path",
-				[]string{"-a", src + "/", gwRemote("/proc/gw-e2e/")},
-				[]string{"-a", src + "/", nativeRemote("/proc/gw-e2e/")}},
-		} {
-			if got := both(t, tc.step, tc.gwArgs, tc.natArgs); got.code == 0 || got.err == "" {
-				t.Fatalf("%s: rsync succeeded: %+v", tc.step, got)
-			}
+		if got := both(t, "missing remote path",
+			[]string{"-a", gwRemote(remoteBase + "/missing/"), filepath.Join(root, "missing-gw")},
+			[]string{"-a", nativeRemote(remoteBase + "/missing/"), filepath.Join(root, "missing-native")}); got.code == 0 || got.err == "" {
+			t.Fatalf("missing remote path: rsync succeeded: %+v", got)
+		}
+		// A remote receiver that fails exits at once, and rsync prints as
+		// much of its report as arrived first: all of it, its first line
+		// or nothing, over native ssh as over gw ssh.
+		got = rsync(gwRsh, "-a", src+"/", gwRemote("/proc/gw-e2e/"))
+		want = rsync(nativeRsh, "-a", src+"/", nativeRemote("/proc/gw-e2e/"))
+		if got.code == 0 || !sameRsyncFailure(got, want) {
+			t.Fatalf("unwritable remote path: rsync over gw ssh %+v, over native ssh %+v", got, want)
 		}
 	})
 
@@ -523,12 +521,21 @@ clients:
 			{"SFTP upload", []string{"-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
 			{"SFTP download", []string{"-S", sshLink, gwRemote("/etc/hostname"), file + ".back"}, commandResult{err: subsystem + scpBin + ": Connection closed\r\n", code: 255}},
 			{"scp protocol", []string{"-O", "-S", sshLink, file, gwRemote(remoteBase + "/scp")}, commandResult{err: "gw ssh: unsupported gateway flag -x\nlost connection\n", code: 1}},
-			{"remote shell given with arguments", []string{"-S", "gw ssh", file, gwRemote(remoteBase + "/scp")}, commandResult{err: "gw ssh: No such file or directory\n" + scpBin + ": Connection closed\r\n", code: 255}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				requireCommandResult(t, scp(tc.args...), tc.want)
 			})
 		}
+		// scp runs -S as one program name, so "gw ssh" is not found; scp
+		// then ends one of two ways, depending on which it notices first.
+		t.Run("remote shell given with arguments", func(t *testing.T) {
+			got := scp("-S", "gw ssh", file, gwRemote(remoteBase+"/scp"))
+			notFound := "gw ssh: No such file or directory\n"
+			if got != (commandResult{err: notFound + scpBin + ": Connection closed\r\n", code: 255}) &&
+				got != (commandResult{err: notFound + "lost connection\n", code: 1}) {
+				t.Fatalf("scp -S 'gw ssh': %+v", got)
+			}
+		})
 		// Plain scp runs the system ssh by its absolute path, so gw's ssh
 		// link first on PATH does not bring it to gw.
 		t.Run("plain scp does not run gw", func(t *testing.T) {
@@ -954,6 +961,50 @@ func sameRsyncResult(a, b commandResult) bool {
 		return l
 	}
 	return a.code == b.code && a.err == b.err && slices.Equal(lines(a.out), lines(b.out))
+}
+
+// sameRsyncFailure reports whether two failed rsync runs had the same
+// outcome when the remote side's report can arrive cut short: exit status
+// and stdout records as sameRsyncResult compares them, and stderr lines of
+// which one run's are a prefix of the other's.
+func sameRsyncFailure(a, b commandResult) bool {
+	if !sameRsyncResult(commandResult{out: a.out, code: a.code}, commandResult{out: b.out, code: b.code}) {
+		return false
+	}
+	lines := func(s string) []string {
+		l := strings.SplitAfter(s, "\n")
+		if l[len(l)-1] == "" {
+			l = l[:len(l)-1]
+		}
+		return l
+	}
+	la, lb := lines(a.err), lines(b.err)
+	if len(la) > len(lb) {
+		la, lb = lb, la
+	}
+	return slices.Equal(la, lb[:len(la)])
+}
+
+func TestSameRsyncFailure(t *testing.T) {
+	full := commandResult{err: "rsync: [Receiver] mkdir \"/x\" failed\nrsync error: error in file IO (code 11)\n", code: 11}
+	for name, other := range map[string]commandResult{
+		"the whole report": full,
+		"its first line":   {err: "rsync: [Receiver] mkdir \"/x\" failed\n", code: 11},
+		"no report":        {code: 11},
+	} {
+		if !sameRsyncFailure(full, other) || !sameRsyncFailure(other, full) {
+			t.Errorf("%s: reported different", name)
+		}
+	}
+	for name, other := range map[string]commandResult{
+		"another status":  {err: full.err, code: 12},
+		"another message": {err: "rsync: [Receiver] mkdir \"/y\" failed\n", code: 11},
+		"more records":    {err: full.err, out: ">f+++++++++ a\n", code: 11},
+	} {
+		if sameRsyncFailure(full, other) || sameRsyncFailure(other, full) {
+			t.Errorf("%s: reported the same", name)
+		}
+	}
 }
 
 func TestSameRsyncResult(t *testing.T) {
