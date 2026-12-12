@@ -596,13 +596,9 @@ clients:
 	}
 	requireRemoteGone := func(t *testing.T, pidFile string) {
 		t.Helper()
-		pid, err := parseRemotePID(native(nil, nativeArgs("cat "+pidFile)...))
-		if err != nil {
+		onBox := func(remote string) commandResult { return native(nil, nativeArgs(remote)...) }
+		if err := remoteGone(onBox, pidFile, 20); err != nil {
 			t.Fatal(err)
-		}
-		wait := fmt.Sprintf("timeout 20 sh -c 'while kill -0 %d 2>/dev/null; do sleep 0.1; done'", pid)
-		if got := native(nil, nativeArgs(wait)...); got != (commandResult{}) {
-			t.Fatalf("remote command %d still runs after the client went away: %+v", pid, got)
 		}
 	}
 
@@ -811,6 +807,21 @@ func remoteLoop(pidFile string) string {
 	return "echo $$ >" + pidFile + " && echo ready && while :; do echo tick; sleep 0.1; done"
 }
 
+// remoteGone checks that the process whose PID a remote loop recorded in
+// pidFile has ended, or ends within waitSeconds. run runs a shell command
+// on the box.
+func remoteGone(run func(remote string) commandResult, pidFile string, waitSeconds int) error {
+	pid, err := parseRemotePID(run("cat " + pidFile))
+	if err != nil {
+		return err
+	}
+	wait := fmt.Sprintf("timeout %d sh -c 'while kill -0 %d 2>/dev/null; do sleep 0.1; done'", waitSeconds, pid)
+	if got := run(wait); got != (commandResult{}) {
+		return fmt.Errorf("remote command %d still runs after the client went away: %+v", pid, got)
+	}
+	return nil
+}
+
 // parseRemotePID returns the PID read from a box with cat, failing unless
 // cat succeeded silently and printed one positive decimal number.
 func parseRemotePID(got commandResult) (int, error) {
@@ -856,5 +867,62 @@ func TestRemoteLoopNeedsPIDFile(t *testing.T) {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || len(out) != 0 {
 		t.Fatalf("remote loop without a PID file: out=%q err=%v, want a failure and no output", out, err)
+	}
+}
+
+// TestRemoteGone runs the whole remote-gone check against local processes,
+// with sh standing in for the box.
+func TestRemoteGone(t *testing.T) {
+	local := func(remote string) commandResult {
+		cmd := exec.Command("sh", "-c", remote)
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		code := 0
+		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatal(err)
+			}
+			code = exitErr.ExitCode()
+		}
+		return commandResult{out: out.String(), err: errOut.String(), code: code}
+	}
+	dir := t.TempDir()
+	writePID := func(name, content string) string {
+		f := filepath.Join(dir, name)
+		if err := os.WriteFile(f, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	ended := exec.Command("true")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteGone(local, writePID("ended.pid", strconv.Itoa(ended.Process.Pid)+"\n"), 2); err != nil {
+		t.Errorf("ended process: %v", err)
+	}
+
+	running := exec.Command("sleep", "30")
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = running.Process.Kill()
+		_ = running.Wait()
+	})
+	if err := remoteGone(local, writePID("running.pid", strconv.Itoa(running.Process.Pid)+"\n"), 1); err == nil {
+		t.Error("running process: reported gone")
+	}
+
+	for name, pidFile := range map[string]string{
+		"missing PID file": filepath.Join(dir, "missing.pid"),
+		"empty PID file":   writePID("empty.pid", ""),
+		"not a PID":        writePID("garbage.pid", "ready\n"),
+	} {
+		if err := remoteGone(local, pidFile, 1); err == nil {
+			t.Errorf("%s: reported gone", name)
+		}
 	}
 }
