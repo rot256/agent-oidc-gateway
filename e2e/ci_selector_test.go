@@ -1,16 +1,20 @@
 package e2e_test
 
 import (
+	"errors"
 	"go/ast"
 	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // workflowE2ESelector is one `go test ... ./e2e` command of a workflow.
@@ -277,6 +281,103 @@ func TestCIBoxTestsRunWithTheBox(t *testing.T) {
 						t.Errorf("%s job %s runs %s without starting the OpenSSH box", filepath.Base(f), job, name)
 					}
 				}
+			}
+		}
+	}
+}
+
+// boxStartSteps returns the run scripts of the workflow steps that start the
+// OpenSSH box container, keyed by workflow file, job and step name.
+func boxStartSteps(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob workflows: %v (%d files)", err, len(files))
+	}
+	steps := map[string]string{}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				Steps []struct {
+					Name string `yaml:"name"`
+					Run  string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(raw, &wf); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for job, j := range wf.Jobs {
+			for _, st := range j.Steps {
+				if strings.Contains(st.Run, "docker run") && strings.Contains(st.Run, "ssh-e2e-box") {
+					steps[filepath.Base(f)+" "+job+": "+st.Name] = st.Run
+				}
+			}
+		}
+	}
+	return steps
+}
+
+// TestCIBoxStartNeedsLogin runs each step that starts the OpenSSH box with
+// stand-ins for docker and the OpenSSH tools: the box's host key can be
+// scanned, but logging in fails or succeeds. A box nobody can log in to must
+// fail the step with the container's logs, and export nothing.
+func TestCIBoxStartNeedsLogin(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is needed to run the workflow step")
+	}
+	steps := boxStartSteps(t)
+	if len(steps) == 0 {
+		t.Fatal("no workflow step starts the OpenSSH box")
+	}
+	stubs := map[string]string{
+		"docker":      "#!/bin/sh\nif [ \"$1\" = logs ]; then echo box-container-logs; fi\n",
+		"ssh-keygen":  "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -f ]; then : >\"$2\"; : >\"$2.pub\"; fi; shift; done\n",
+		"ssh-keyscan": "#!/bin/sh\necho '[127.0.0.1]:22222 ssh-ed25519 AAAAstub'\n",
+		"sleep":       "#!/bin/sh\n",
+	}
+	for name, script := range steps {
+		for _, login := range []bool{false, true} {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sshStub := "#!/bin/sh\nexit 255\n"
+			if login {
+				sshStub = "#!/bin/sh\nexit 0\n"
+			}
+			for tool, body := range stubs {
+				if err := os.WriteFile(filepath.Join(bin, tool), []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(sshStub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			envFile := filepath.Join(dir, "github_env")
+			cmd := exec.Command(bash, "-c", script)
+			cmd.Env = []string{
+				"PATH=" + bin + ":" + os.Getenv("PATH"),
+				"RUNNER_TEMP=" + dir,
+				"GITHUB_ENV=" + envFile,
+			}
+			out, err := cmd.CombinedOutput()
+			exported, readErr := os.ReadFile(envFile)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatal(readErr)
+			}
+			var exitErr *exec.ExitError
+			switch {
+			case login && (err != nil || !strings.Contains(string(exported), "SSHGW_E2E_HOST=")):
+				t.Errorf("%s with a working login: err=%v exported=%q output:\n%s", name, err, exported, out)
+			case !login && (!errors.As(err, &exitErr) || len(exported) != 0 || !strings.Contains(string(out), "box-container-logs")):
+				t.Errorf("%s when every login fails: err=%v exported=%q, want a failure with the container logs and nothing exported; output:\n%s", name, err, exported, out)
 			}
 		}
 	}

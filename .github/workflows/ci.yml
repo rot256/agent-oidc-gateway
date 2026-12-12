@@ -119,19 +119,21 @@ jobs:
             ghcr.io/linuxserver/openssh-server@sha256:ae9a29b4d2cc60991396f770ada9b63bff70dbbdc270975db8abf0d319109dcf
 
           host_key=""
+          logged_in=false
           for _ in $(seq 1 60); do
             host_key="$(ssh-keyscan -p 22222 -t ed25519 127.0.0.1 2>/dev/null | awk '/ssh-ed25519/ {print $2, $3; exit}' || true)"
             if [ -n "$host_key" ] && ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
               -o BatchMode=yes -o ConnectTimeout=2 \
               -i "$key_dir/box_key" -p 22222 agent@127.0.0.1 true 2>/dev/null; then
+              logged_in=true
               break
             fi
             sleep 0.5
           done
 
-          if [ -z "$host_key" ]; then
+          if [ "$logged_in" != true ]; then
             docker logs ssh-e2e-box || true
-            echo "Timed out waiting for target OpenSSH server"
+            echo "Timed out waiting to log in to the target OpenSSH server"
             exit 1
           fi
 
@@ -273,19 +275,21 @@ jobs:
             ghcr.io/linuxserver/openssh-server@sha256:ae9a29b4d2cc60991396f770ada9b63bff70dbbdc270975db8abf0d319109dcf
 
           host_key=""
+          logged_in=false
           for _ in $(seq 1 60); do
             host_key="$(ssh-keyscan -p 22222 -t ed25519 127.0.0.1 2>/dev/null | awk '/ssh-ed25519/ {print $2, $3; exit}' || true)"
             if [ -n "$host_key" ] && ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
               -o BatchMode=yes -o ConnectTimeout=2 \
               -i "$key_dir/box_key" -p 22222 agent@127.0.0.1 true 2>/dev/null; then
+              logged_in=true
               break
             fi
             sleep 0.5
           done
 
-          if [ -z "$host_key" ]; then
+          if [ "$logged_in" != true ]; then
             docker logs ssh-e2e-box || true
-            echo "Timed out waiting for target OpenSSH server"
+            echo "Timed out waiting to log in to the target OpenSSH server"
             exit 1
           fi
 
