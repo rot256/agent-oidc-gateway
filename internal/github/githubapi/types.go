@@ -222,8 +222,9 @@ const (
 	// end only after its last bytes (ghtext.ReaderBytes) (gh: "transform:
 	// short source buffer").
 	CILogStopShortSource = "short_source_buffer"
-	// CILogStopLogNotFound: GitHub answered 404 for the log of a job the
-	// run's log archive has no file for (gh: "log not found: <job ID>").
+	// CILogStopLogNotFound: GitHub's API, or the log storage it redirects
+	// to, answered 404 for the log of a job the run's log archive has no
+	// file for (gh: "log not found: <job ID>").
 	CILogStopLogNotFound = "log_not_found"
 	// CILogStopGatewayError: the log download of such a job failed
 	// otherwise; Status and Code are the gateway error for the failure.
