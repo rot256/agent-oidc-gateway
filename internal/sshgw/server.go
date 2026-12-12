@@ -581,11 +581,16 @@ func (bc *bastionConn) closeAll() {
 	bc.upstreamConfig = sshpolicy.BoxCredentials{}
 	bc.mu.Unlock()
 
+	// Close the agent's connection first. Closing the box connection or
+	// cancelling first lets the relay close the agent's session channel
+	// over a connection that is still open, which an SSH client reads as
+	// the command ending; OpenSSH then exits 255 silently instead of
+	// reporting "Connection to <host> closed by remote host.".
+	_ = bc.sconn.Close()
 	bc.cancel()
 	if up != nil {
 		_ = up.Close()
 	}
-	_ = bc.sconn.Close()
 }
 
 func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode string) {
