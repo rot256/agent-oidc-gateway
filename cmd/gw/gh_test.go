@@ -384,6 +384,18 @@ const (
 		"+const CSI = \"\u009b32m\"\n"
 )
 
+// ghInvalidUTF8Diff is a pull request diff whose invalid UTF-8 byte is rest
+// bytes from its end (prMode "invalid_utf8_diff_<rest>").
+func ghInvalidUTF8Diff(rest int) string {
+	return "diff --git a/bad.go b/bad.go\n" +
+		"index 0000001..0000002 100644\n" +
+		"--- a/bad.go\n" +
+		"+++ b/bad.go\n" +
+		"@@ -1 +1,2 @@\n" +
+		" package bad\n" +
+		"+var Bad = \"\xff" + strings.Repeat("y", rest-2) + "\n"
+}
+
 // ghRun100CreatedAt is when the fixture's workflow run 100 was created.
 var ghRun100CreatedAt = time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
 
@@ -428,6 +440,7 @@ type ghFixtureState struct {
 	zipBytes   []byte
 	stepLogZip []byte
 	runLogZips map[string][]byte // by logArchive mode other than "" and "expired"
+	unitLogs   map[string]string // job 202's log from the log storage, by logArchive mode (default smallLog)
 
 	// logArchive is the age of run 100's log archive: "" (fresh: whole-job
 	// and per-step files), "aged" (whole-job files only, as GitHub serves
@@ -441,8 +454,15 @@ type ghFixtureState struct {
 	// UTF-8 byte, followed by less or more than gh's 4096-byte transform
 	// buffer), "invalid_utf8_4095", "invalid_utf8_4096" and
 	// "invalid_utf8_4097" (a step log ending that many bytes from its
-	// invalid UTF-8 byte on), and "control_names" (job and step names with control
-	// characters, and an archive named after them).
+	// invalid UTF-8 byte on, in a deflated entry that reports its end with
+	// its last bytes), "invalid_utf8_4096_stored" and
+	// "invalid_utf8_4096_window" (the same 4096 bytes in a stored entry, and
+	// in a deflated entry of 32 KiB, both reporting their end only after
+	// their last bytes), "job_log_invalid_utf8_4095", "..._4096" and
+	// "..._4097" (no file for unit, whose job log from the log storage ends
+	// that many bytes from its invalid UTF-8 byte on), and "control_names"
+	// (job and step names with control characters, and an archive named
+	// after them).
 	logArchive string
 }
 
@@ -493,10 +513,17 @@ const githubLogBOM = "\uFEFF"
 // hour after the run ends; jobs listed in omit have no file at all.
 func buildRunLogArchive(t *testing.T, jobs []fixtureJobLog, withSteps func(job string) bool, omit ...string) []byte {
 	t.Helper()
+	return buildRunLogArchiveMethod(t, zip.Deflate, jobs, withSteps, omit...)
+}
+
+// buildRunLogArchiveMethod is buildRunLogArchive with entries compressed
+// with method (zip.Deflate or zip.Store).
+func buildRunLogArchiveMethod(t *testing.T, method uint16, jobs []fixtureJobLog, withSteps func(job string) bool, omit ...string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	add := func(name, content string) {
-		w, err := zw.Create(name)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,6 +614,23 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 	invalidUTF8Rest := func(rest int) string {
 		return "2024-02-01T00:01:10.0000000Z === RUN   TestWidget\n2024-02-01T00:01:11.0000000Z bad \xff" + strings.Repeat("y", rest-2) + "\n"
 	}
+	// invalidUTF8Rest padded with log lines to size bytes, the size of
+	// its step file with GitHub's byte order mark.
+	invalidUTF8RestSized := func(rest, size int) string {
+		log := invalidUTF8Rest(rest)
+		pad := size - len(githubLogBOM) - len(log)
+		line := "2024-02-01T00:01:10.5000000Z ok\n"
+		var b strings.Builder
+		for b.Len()+2*len(line) <= pad {
+			b.WriteString(line)
+		}
+		b.WriteString("2024-02-01T00:01:10.6000000Z " + strings.Repeat("o", pad-b.Len()-len("2024-02-01T00:01:10.6000000Z \n")) + "\n")
+		log = b.String() + log
+		if len(githubLogBOM)+len(log) != size {
+			t.Fatalf("step file size %d, want %d", len(githubLogBOM)+len(log), size)
+		}
+		return log
+	}
 	controlNames := slices.Clone(run100Logs)
 	controlNames[0].name = ghFixtureControlJobName
 	controlNames[1].name = ghFixtureControlUnitName
@@ -603,7 +647,15 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		"invalid_utf8_4095":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4095)), all),
 		"invalid_utf8_4096":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4096)), all),
 		"invalid_utf8_4097":    buildRunLogArchive(t, withUnitLog(invalidUTF8Rest(4097)), all),
-		"control_names":        buildRunLogArchive(t, controlNames, all),
+		// A stored entry, and a deflated one whose size is a multiple of
+		// compress/flate's 32 KiB window, report their end only after
+		// their last bytes.
+		"invalid_utf8_4096_stored":  buildRunLogArchiveMethod(t, zip.Store, withUnitLog(invalidUTF8Rest(4096)), all),
+		"invalid_utf8_4096_window":  buildRunLogArchive(t, withUnitLog(invalidUTF8RestSized(4096, 32768)), all),
+		"job_log_invalid_utf8_4095": buildRunLogArchive(t, run100Logs, none, "unit"),
+		"job_log_invalid_utf8_4096": buildRunLogArchive(t, run100Logs, none, "unit"),
+		"job_log_invalid_utf8_4097": buildRunLogArchive(t, run100Logs, none, "unit"),
+		"control_names":             buildRunLogArchive(t, controlNames, all),
 	}
 
 	return &ghFixtureState{
@@ -617,6 +669,11 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		zipBytes:   bigZip,
 		stepLogZip: stepZip,
 		runLogZips: runLogZips,
+		unitLogs: map[string]string{
+			"job_log_invalid_utf8_4095": githubLogBOM + invalidUTF8Rest(4095),
+			"job_log_invalid_utf8_4096": githubLogBOM + invalidUTF8Rest(4096),
+			"job_log_invalid_utf8_4097": githubLogBOM + invalidUTF8Rest(4097),
+		},
 	}
 }
 
@@ -858,10 +915,13 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		_, _ = w.Write(zb)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/job-logs/") {
+	if jobID, ok := strings.CutPrefix(r.URL.Path, "/job-logs/"); ok {
 		// The log storage's copy of a job log.
 		st.mu.Lock()
 		log := st.smallLog
+		if unitLog, ok := st.unitLogs[st.logArchive]; ok && jobID == "202" {
+			log = unitLog
+		}
 		st.mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, log)
@@ -1051,6 +1111,14 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			if prMode == "escape_diff" {
 				_, _ = io.WriteString(w, testGHEscapeDiff)
+				return
+			}
+			if rest, ok := strings.CutPrefix(prMode, "invalid_utf8_diff_"); ok {
+				n, err := strconv.Atoi(rest)
+				if err != nil {
+					t.Errorf("prMode %q: %v", prMode, err)
+				}
+				_, _ = io.WriteString(w, ghInvalidUTF8Diff(n))
 				return
 			}
 			if prMode == "escape_invalid_utf8_diff" {
@@ -4776,11 +4844,23 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_log_invalid_utf8", runsMode: "populated", logArchive: "invalid_utf8", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_invalid_utf8_long", runsMode: "populated", logArchive: "invalid_utf8_long", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
 		// gh's 4096-byte transform buffer: a remainder of exactly 4096
-		// bytes from the invalid byte on still fits it.
+		// bytes from the invalid byte on still fits it if the source
+		// reports its end with its last bytes (a deflated zip entry, a job
+		// log from the HTTP/1.1 log storage), not if it reports it only
+		// after them (a stored entry, a deflated one of 32 KiB, a diff
+		// from api.github.com over HTTP/2).
 		{name: "run_view_log_invalid_utf8_4095", runsMode: "populated", logArchive: "invalid_utf8_4095", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_invalid_utf8_4096", runsMode: "populated", logArchive: "invalid_utf8_4096", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_job_invalid_utf8_4096", runsMode: "populated", logArchive: "invalid_utf8_4096", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_invalid_utf8_4097", runsMode: "populated", logArchive: "invalid_utf8_4097", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_invalid_utf8_4096_stored", runsMode: "populated", logArchive: "invalid_utf8_4096_stored", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_invalid_utf8_4096_window", runsMode: "populated", logArchive: "invalid_utf8_4096_window", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_log_invalid_utf8_4095", runsMode: "populated", logArchive: "job_log_invalid_utf8_4095", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_log_invalid_utf8_4096", runsMode: "populated", logArchive: "job_log_invalid_utf8_4096", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "run_view_log_job_log_invalid_utf8_4097", runsMode: "populated", logArchive: "job_log_invalid_utf8_4097", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_color_invalid_utf8_4095", prMode: "invalid_utf8_diff_4095", args: []string{"pr", "diff", "42", "--color", "always"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_color_invalid_utf8_4096", prMode: "invalid_utf8_diff_4096", args: []string{"pr", "diff", "42", "--color", "always"}, wantCode: 1, compareErrs: true},
+		{name: "pr_diff_color_invalid_utf8_4097", prMode: "invalid_utf8_diff_4097", args: []string{"pr", "diff", "42", "--color", "always"}, wantCode: 1, compareErrs: true},
 		// gh prints the logs before one it cannot read, then fails.
 		{name: "run_view_log_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_job_log_404", runsMode: "populated", logArchive: "unit_log_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},

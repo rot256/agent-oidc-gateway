@@ -1995,7 +1995,10 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 		out = colorizeGHDiff(sanitizeDiffForTTY(raw))
 	case useColor:
 		var readErr error
-		out, readErr = ghtext.ReaderBytes(raw)
+		// gh reads the diff from api.github.com, which answers over
+		// HTTP/2: net/http's HTTP/2 body returns io.EOF only after the
+		// last bytes.
+		out, readErr = ghtext.ReaderBytes(raw, ghtext.EOFAfterLastBytes)
 		out = colorizeGHDiff(out)
 		if readErr != nil {
 			outErr = fmt.Errorf("error reading pull request diff: %w", readErr)

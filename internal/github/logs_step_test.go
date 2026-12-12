@@ -19,6 +19,7 @@ import (
 type zipEntrySpec struct {
 	name    string
 	content string
+	stored  bool // stored instead of deflated
 }
 
 func buildOrderedStepZip(t *testing.T, entries []zipEntrySpec) []byte {
@@ -26,7 +27,11 @@ func buildOrderedStepZip(t *testing.T, entries []zipEntrySpec) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, ent := range entries {
-		w, err := zw.Create(ent.name)
+		method := zip.Deflate
+		if ent.stored {
+			method = zip.Store
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: ent.name, Method: method})
 		if err != nil {
 			t.Fatal(err)
 		}

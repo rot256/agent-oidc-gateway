@@ -216,8 +216,11 @@ const (
 	// CILogStopInvalidUTF8: a log has an invalid UTF-8 sequence near its
 	// end (gh: "invalid UTF-8 string").
 	CILogStopInvalidUTF8 = "invalid_utf8"
-	// CILogStopShortSource: a log has an invalid UTF-8 sequence followed
-	// by at least 4096 bytes (gh: "transform: short source buffer").
+	// CILogStopShortSource: a log has an invalid UTF-8 sequence too far
+	// from its end for gh's 4096-byte transform buffer: more than 4096
+	// bytes from it on, or exactly 4096 when the log's source reports its
+	// end only after its last bytes (ghtext.ReaderBytes) (gh: "transform:
+	// short source buffer").
 	CILogStopShortSource = "short_source_buffer"
 	// CILogStopLogNotFound: GitHub answered 404 for the log of a job the
 	// run's log archive has no file for (gh: "log not found: <job ID>").

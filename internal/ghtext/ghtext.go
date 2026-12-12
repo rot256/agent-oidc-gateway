@@ -7,6 +7,7 @@ package ghtext
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -38,29 +39,96 @@ func ContentOutSanitize(raw []byte) ([]byte, error) {
 	return out, nil
 }
 
+// SourceEnd is how the source under a golang.org/x/text/transform Reader
+// reports its end: with its last bytes, or in a further Read.
+type SourceEnd int
+
+const (
+	// EOFWithLastBytes: the Read that returns the source's last bytes also
+	// returns io.EOF. An HTTP/1.1 body of known length (net/http stops at
+	// its Content-Length), a gzip-encoded body, and a deflated zip entry
+	// whose last output was still pending when its final block ended
+	// (compress/flate returns that output with io.EOF).
+	EOFWithLastBytes SourceEnd = iota + 1
+	// EOFAfterLastBytes: the source returns its last bytes with a nil error
+	// and io.EOF only from the next Read. An HTTP/2 body (net/http's
+	// HTTP/2 body never returns data with io.EOF), a chunked HTTP/1.1 body,
+	// a stored zip entry (an io.SectionReader), and a deflated zip entry
+	// whose output was all returned before its final block ended (as when
+	// its size is a multiple of compress/flate's 32 KiB window).
+	EOFAfterLastBytes
+)
+
+// EndReader passes reads through to a source and records how the source
+// reports its end (End).
+type EndReader struct {
+	r   io.Reader
+	end SourceEnd
+}
+
+// NewEndReader returns an EndReader reading from r.
+func NewEndReader(r io.Reader) *EndReader {
+	return &EndReader{r: r}
+}
+
+func (e *EndReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if n > 0 {
+		if err == io.EOF {
+			e.end = EOFWithLastBytes
+		} else {
+			e.end = EOFAfterLastBytes
+		}
+	}
+	return n, err
+}
+
+// End reports how the source returned its last bytes, once it has been
+// read to io.EOF. For an empty source it is EOFAfterLastBytes; ReaderBytes
+// does not depend on it then.
+func (e *EndReader) End() SourceEnd {
+	if e.end == 0 {
+		return EOFAfterLastBytes
+	}
+	return e.end
+}
+
 // ReaderBytes reproduces reading raw through a golang.org/x/text/transform
 // Reader around go-gh's sanitizer, as gh 2.107.0 does for a pull request
 // diff (pkg/cmd/pr/diff/diff.go sanitizedReader) and a run log
 // (pkg/cmd/run/view/view.go copyLogWithLinePrefix): the sanitized bytes
-// before the first invalid UTF-8 sequence, then the read error there.
+// before the first invalid UTF-8 sequence, then the read error there. end
+// is how the source gh reads raw from reports its end.
 //
-// At an invalid sequence the sanitizer asks for more input until the
-// reader has seen the end of its source, then fails with ErrInvalidUTF8.
-// The reader holds at most transformBufSize source bytes: if they fill up
-// from the invalid sequence on before it has seen the end, it fails with
-// ErrShortSource. gh's sources (a deflated zip entry, an HTTP body of known
-// length) report the end with their last bytes, so a remainder of exactly
-// transformBufSize bytes from the invalid sequence on is still
-// ErrInvalidUTF8; only a longer one is ErrShortSource.
-func ReaderBytes(raw []byte) ([]byte, error) {
+// At an invalid sequence the sanitizer consumes nothing more and asks for
+// more input (transform.ErrShortSrc) until it is called at the end of the
+// source, where it fails with ErrInvalidUTF8. The Reader keeps the
+// unconsumed bytes, from the invalid sequence on, at the start of its
+// transformBufSize-byte source buffer and reads more after them. If the
+// buffer is full and the source has not reported its end, the Reader
+// fails with ErrShortSource. So a remainder from the invalid sequence on of
+// fewer than transformBufSize bytes is always ErrInvalidUTF8 and one of more
+// is always ErrShortSource. A remainder of exactly transformBufSize bytes
+// fills the buffer with the Read that returns the source's last bytes: it
+// is ErrInvalidUTF8 if that Read also returns io.EOF (EOFWithLastBytes) and
+// ErrShortSource otherwise (EOFAfterLastBytes).
+func ReaderBytes(raw []byte, end SourceEnd) ([]byte, error) {
 	out, rest := sanitizeValid(raw)
 	switch {
 	case rest == 0:
 		return out, nil
+	case rest < transformBufSize:
+		return out, ErrInvalidUTF8
 	case rest > transformBufSize:
 		return out, ErrShortSource
-	default:
+	}
+	switch end {
+	case EOFWithLastBytes:
 		return out, ErrInvalidUTF8
+	case EOFAfterLastBytes:
+		return out, ErrShortSource
+	default:
+		panic("ghtext: unknown SourceEnd " + strconv.Itoa(int(end)))
 	}
 }
 

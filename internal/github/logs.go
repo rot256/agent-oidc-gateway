@@ -732,7 +732,10 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 	)
 	for _, seg := range segments {
 		remaining := maxExpanded - used
-		var b []byte
+		var (
+			b   []byte
+			end ghtext.SourceEnd
+		)
 		if seg.file != nil {
 			if seg.file.UncompressedSize64 > uint64(remaining) {
 				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
@@ -741,8 +744,13 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			if err != nil {
 				return "", false, nil, fmt.Errorf("%w: open zip entry", ErrUpstream)
 			}
-			b, err = io.ReadAll(io.LimitReader(rc, remaining+1))
+			// gh reads the entry through archive/zip as well: how it
+			// reports its end is a property of the entry (its method and,
+			// for a deflated one, its deflate blocks), recorded here.
+			er := ghtext.NewEndReader(rc)
+			b, err = io.ReadAll(io.LimitReader(er, remaining+1))
 			_ = rc.Close()
+			end = er.End()
 			if int64(len(b)) > remaining {
 				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
 			}
@@ -764,6 +772,11 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 			if int64(len(b)) > remaining {
 				return "", false, nil, fmt.Errorf("%w: expanded size", errLogTooLarge)
 			}
+			// gh follows the job log API's redirect to GitHub's log
+			// storage (Azure Blob Storage), which answers over HTTP/1.1
+			// with a Content-Length: net/http returns io.EOF with the
+			// body's last bytes.
+			end = ghtext.EOFWithLastBytes
 		}
 		used += int64(len(b))
 
@@ -771,7 +784,7 @@ func extractStepLogExcerpt(rawZip []byte, jobs []api.CIJob, failedOnly bool, max
 		// and prints every line it gets, a last line without "\n" and the
 		// part of a line before a read error included, without one "\n"
 		// and then one "\r".
-		content, readErr := ghtext.ReaderBytes(b)
+		content, readErr := ghtext.ReaderBytes(b, end)
 		prefix := []byte(seg.jobName + "\t" + seg.stepName + "\t")
 		for len(content) > 0 {
 			line, rest, _ := bytes.Cut(content, []byte("\n"))

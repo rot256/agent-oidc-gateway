@@ -26,9 +26,9 @@ func TestStepLogStopsAtInvalidUTF8(t *testing.T) {
 		want        string
 	}{
 		{"short remainder", "after\n", api.CILogStopInvalidUTF8},
-		// The remainder counts from the invalid byte on. A zip entry
-		// reports its end with its last bytes, so gh's 4096-byte transform
-		// buffer still holds a remainder of exactly 4096 bytes.
+		// The remainder counts from the invalid byte on. This deflated
+		// entry reports its end with its last bytes, so gh's 4096-byte
+		// transform buffer still holds a remainder of exactly 4096 bytes.
 		{"remainder fills the transform buffer", strings.Repeat("a", 4095), api.CILogStopInvalidUTF8},
 		{"remainder exceeds the transform buffer", strings.Repeat("a", 4096), api.CILogStopShortSource},
 	} {
@@ -42,6 +42,65 @@ func TestStepLogStopsAtInvalidUTF8(t *testing.T) {
 			want := "lint\tUNKNOWN STEP\tlint ok\nunit\tUNKNOWN STEP\tfirst\nunit\tUNKNOWN STEP\t^[[31mbad \n"
 			if err != nil || truncated || got != want || stop == nil || stop.Reason != tc.want {
 				t.Fatalf("got %q, truncated %v, stop %+v, err %v; want %q and stop %q", got, truncated, stop, err, want, tc.want)
+			}
+		})
+	}
+}
+
+// Whether gh's transform buffer holds a remainder of exactly 4096 bytes
+// from the invalid byte on depends on how the log's source reports its
+// end (ghtext.ReaderBytes): a deflated zip entry with its last bytes,
+// unless its output was all returned before its final block ended (here:
+// a size that is a multiple of compress/flate's 32 KiB window); a stored
+// entry only after them; a job log from GitHub's log storage (HTTP/1.1
+// with a Content-Length) with them.
+func TestStepLogInvalidUTF8RemainderBySource(t *testing.T) {
+	jobs := []api.CIJob{ciJob(2, "unit", "failure", ciStep(1, "Test", "failure"))}
+	// log is size bytes of lines, the last starting with "bad " and
+	// ending rest bytes from the end with an invalid byte on.
+	log := func(size, rest int) string {
+		tail := "bad \xff" + strings.Repeat("a", rest-1)
+		var b strings.Builder
+		for b.Len() < size-len(tail)-80 {
+			b.WriteString(strings.Repeat("v", 79) + "\n")
+		}
+		b.WriteString(strings.Repeat("w", size-len(tail)-b.Len()-1) + "\n")
+		b.WriteString(tail)
+		if b.Len() != size {
+			t.Fatalf("log size %d, want %d", b.Len(), size)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name      string
+		size      int
+		rest      int
+		stored    bool
+		apiJobLog bool
+		want      string
+	}{
+		{"deflated", 9000, 4096, false, false, api.CILogStopInvalidUTF8},
+		{"deflated, window multiple", 32768, 4096, false, false, api.CILogStopShortSource},
+		{"deflated, window multiple, shorter remainder", 32768, 4095, false, false, api.CILogStopInvalidUTF8},
+		{"stored", 9000, 4096, true, false, api.CILogStopShortSource},
+		{"stored, shorter remainder", 9000, 4095, true, false, api.CILogStopInvalidUTF8},
+		{"job log from the log storage", 9000, 4096, false, true, api.CILogStopInvalidUTF8},
+		{"job log from the log storage, longer remainder", 9000, 4097, false, true, api.CILogStopShortSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := log(tc.size, tc.rest)
+			var entries []zipEntrySpec
+			fetch := noJobLogFetch(t)
+			if tc.apiJobLog {
+				entries = []zipEntrySpec{{name: "unit/system.txt", content: "system\n"}}
+				fetch = func(int64) ([]byte, error) { return []byte(content), nil }
+			} else {
+				entries = []zipEntrySpec{{name: "0_unit.txt", content: content, stored: tc.stored}}
+			}
+			archive := buildOrderedStepZip(t, entries)
+			got, _, stop, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes, fetch)
+			if err != nil || !strings.HasSuffix(got, "unit\tUNKNOWN STEP\tbad \n") || stop == nil || stop.Reason != tc.want {
+				t.Fatalf("got ...%q, stop %+v, err %v; want stop %q", got[max(0, len(got)-40):], stop, err, tc.want)
 			}
 		})
 	}
