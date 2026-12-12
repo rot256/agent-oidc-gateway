@@ -582,13 +582,17 @@ clients:
 			cmd.Env = nativeEnv
 			_ = cmd.Run()
 		})
-		return "echo $$ >" + pidFile + "; echo ready; while :; do echo tick; sleep 0.1; done", pidFile
+		return remoteLoop(pidFile), pidFile
 	}
 	requireRemoteGone := func(t *testing.T, pidFile string) {
 		t.Helper()
-		check := "pid=$(cat " + pidFile + ") && while kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; done; echo gone"
-		if got := native(nil, nativeArgs("timeout 20 sh -c '"+check+"'")...); got.out != "gone\n" {
-			t.Fatalf("remote command still runs after the client went away: %+v", got)
+		pid, err := parseRemotePID(native(nil, nativeArgs("cat "+pidFile)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait := fmt.Sprintf("timeout 20 sh -c 'while kill -0 %d 2>/dev/null; do sleep 0.1; done'", pid)
+		if got := native(nil, nativeArgs(wait)...); got != (commandResult{}) {
+			t.Fatalf("remote command %d still runs after the client went away: %+v", pid, got)
 		}
 	}
 
@@ -788,4 +792,59 @@ func runSSHBoxCommand(t *testing.T, dir string, env []string, stdin []byte, name
 		t.Fatalf("%s %v did not exit: %v (stderr %q)", name, args, err, stderr.String())
 	}
 	return commandResult{out.String(), stderr.String(), cmd.ProcessState.ExitCode()}
+}
+
+// remoteLoop is a remote command that records its PID in pidFile, prints
+// ready, and then prints until its output pipe breaks. It prints nothing if
+// it cannot record its PID.
+func remoteLoop(pidFile string) string {
+	return "echo $$ >" + pidFile + " && echo ready && while :; do echo tick; sleep 0.1; done"
+}
+
+// parseRemotePID returns the PID read from a box with cat, failing unless
+// cat succeeded silently and printed one positive decimal number.
+func parseRemotePID(got commandResult) (int, error) {
+	if got.code != 0 || got.err != "" {
+		return 0, fmt.Errorf("read the remote PID file: %+v", got)
+	}
+	digits, ok := strings.CutSuffix(got.out, "\n")
+	pid, err := strconv.Atoi(digits)
+	if !ok || err != nil || pid <= 0 || strconv.Itoa(pid) != digits {
+		return 0, fmt.Errorf("remote PID file holds %q, want a PID", got.out)
+	}
+	return pid, nil
+}
+
+func TestParseRemotePID(t *testing.T) {
+	if pid, err := parseRemotePID(commandResult{out: "4242\n"}); err != nil || pid != 4242 {
+		t.Fatalf("parseRemotePID(4242) = %d, %v", pid, err)
+	}
+	for _, got := range []commandResult{
+		{err: "cat: /tmp/x.pid: No such file or directory\n", code: 1},
+		{out: "4242\n", err: "warning\n"},
+		{out: "4242\n", code: 255},
+		{},
+		{out: "\n"},
+		{out: "4242"},
+		{out: "42 42\n"},
+		{out: "+42\n"},
+		{out: "0\n"},
+		{out: "-1\n"},
+		{out: "4242\n4243\n"},
+	} {
+		if pid, err := parseRemotePID(got); err == nil {
+			t.Errorf("parseRemotePID(%+v) = %d, want an error", got, pid)
+		}
+	}
+}
+
+// TestRemoteLoopNeedsPIDFile runs the remote loop with a PID file it cannot
+// write: it must not report ready, so a test never waits on an unknown PID.
+func TestRemoteLoopNeedsPIDFile(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "missing", "loop.pid")
+	out, err := exec.Command("sh", "-c", remoteLoop(pidFile)).Output()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || len(out) != 0 {
+		t.Fatalf("remote loop without a PID file: out=%q err=%v, want a failure and no output", out, err)
+	}
 }
