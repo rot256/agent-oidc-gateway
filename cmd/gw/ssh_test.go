@@ -204,7 +204,16 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 					return
 				}
 				defer sc.Close()
-				go ssh.DiscardRequests(reqs)
+				// After a *-silent command the server stops answering global
+				// requests, leaving a client's connection check unanswered.
+				var silent atomic.Bool
+				go func() {
+					for r := range reqs {
+						if r.WantReply && !silent.Load() {
+							_ = r.Reply(false, nil)
+						}
+					}
+				}()
 				for nc := range chans {
 					if nc.ChannelType() != "session" {
 						_ = nc.Reject(ssh.Prohibited, "only session")
@@ -264,6 +273,14 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									}
 									_, _ = io.WriteString(c, "before-drop\n")
 									_ = sc.Close()
+									return
+								}
+								if base, ok := strings.CutSuffix(ep.Command, "-silent"); ok {
+									silent.Store(true)
+									if r.WantReply {
+										_ = r.Reply(true, nil)
+									}
+									handleRecordingExec(ctx, c, base, envCopy, srv.readyCh)
 									return
 								}
 								if ep.Command == "refuse-exec" {
@@ -1077,6 +1094,18 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "connection closed during authentication",
 				gwArgs:       []string{"dropauth+ops@127.0.0.1", "true"},
 				oracleArgs:   []string{"-p", portStr, "dropauth+ops@127.0.0.1", "true"},
+				strictStderr: true,
+			},
+			{
+				name:         "exit-signal, global request unanswered",
+				gwArgs:       []string{"box+ops@127.0.0.1", "sig-term-silent"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "sig-term-silent"},
+				strictStderr: true,
+			},
+			{
+				name:         "missing status, global request unanswered",
+				gwArgs:       []string{"box+ops@127.0.0.1", "missing-status-silent"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "missing-status-silent"},
 				strictStderr: true,
 			},
 			{

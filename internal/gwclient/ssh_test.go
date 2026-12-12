@@ -2385,3 +2385,168 @@ func TestDialGatewaySSHAuthTransportFailure(t *testing.T) {
 		}
 	})
 }
+
+// startSilentSSHServer runs commands that end without exit status: after
+// exec the server stops answering global requests. sig-term sends
+// exit-signal TERM, missing-status sends nothing, drop-conn closes the
+// connection; each then closes the channel.
+func startSilentSSHServer(t *testing.T) *ssh.Client {
+	t.Helper()
+	hostKey, _, _ := makeEd25519KeyPair(t)
+	userKey, _, _ := makeEd25519KeyPair(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		PublicKeyCallback: func(_ ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(pub.Marshal(), userKey.PublicKey().Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unknown key")
+		},
+	}
+	cfg.AddHostKey(hostKey)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(conn net.Conn) {
+				defer wg.Done()
+				defer conn.Close()
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stop()
+				sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				var silent atomic.Bool
+				go func() {
+					for r := range reqs {
+						if r.WantReply && !silent.Load() {
+							_ = r.Reply(false, nil)
+						}
+					}
+				}()
+				for nc := range chans {
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						continue
+					}
+					for r := range chReqs {
+						if r.Type != "exec" {
+							if r.WantReply {
+								_ = r.Reply(false, nil)
+							}
+							continue
+						}
+						var ep struct{ Command string }
+						_ = ssh.Unmarshal(r.Payload, &ep)
+						silent.Store(true)
+						_ = r.Reply(true, nil)
+						_ = ch.CloseWrite()
+						switch ep.Command {
+						case "sig-term":
+							_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+								Signal string
+								Core   bool
+								Msg    string
+								Lang   string
+							}{Signal: "TERM"}))
+						case "drop-conn":
+							_ = sc.Close()
+						}
+						_ = ch.Close()
+						break
+					}
+				}
+			}(c)
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = ln.Close()
+		wg.Wait()
+	})
+	client, err := ssh.Dial("tcp4", ln.Addr().String(), &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            "box+ops",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(userKey)},
+		HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestRunSSHExecEndWithoutStatusUnansweredCheck runs commands that end
+// without exit status on a server that never answers global requests:
+// RunSSHExec must not wait on the server to answer.
+func TestRunSSHExecEndWithoutStatusUnansweredCheck(t *testing.T) {
+	type result struct {
+		code int
+		err  error
+	}
+	run := func(t *testing.T, cmd string, timeout time.Duration) (result, time.Duration) {
+		t.Helper()
+		client := startSilentSSHServer(t)
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		start := time.Now()
+		done := make(chan result, 1)
+		go func() {
+			code, err := gwclient.RunSSHExec(ctx, client, gwclient.SSHExecRequest{Command: cmd})
+			done <- result{code, err}
+		}()
+		select {
+		case r := <-done:
+			return r, time.Since(start)
+		case <-time.After(timeout + 5*time.Second):
+			t.Fatalf("%s: RunSSHExec still blocked %v after its context deadline", cmd, 5*time.Second)
+			return result{}, 0
+		}
+	}
+
+	t.Run("exit-signal is not followed by a check", func(t *testing.T) {
+		r, took := run(t, "sig-term", 10*time.Second)
+		if r.code != 255 || r.err != nil {
+			t.Fatalf("code=%d err=%v, want 255 nil", r.code, r.err)
+		}
+		if took > 500*time.Millisecond {
+			t.Fatalf("took %v, want no wait after exit-signal", took)
+		}
+	})
+
+	t.Run("missing status on a live connection", func(t *testing.T) {
+		r, _ := run(t, "missing-status", 10*time.Second)
+		if r.code != 255 || r.err != nil {
+			t.Fatalf("code=%d err=%v, want 255 nil", r.code, r.err)
+		}
+	})
+
+	t.Run("cancelled during the check", func(t *testing.T) {
+		r, took := run(t, "missing-status", 300*time.Millisecond)
+		if r.code != 255 || !errors.Is(r.err, context.DeadlineExceeded) {
+			t.Fatalf("code=%d err=%v, want 255 context.DeadlineExceeded", r.code, r.err)
+		}
+		if took > 800*time.Millisecond {
+			t.Fatalf("took %v after a 300ms deadline", took)
+		}
+	})
+
+	t.Run("connection closed", func(t *testing.T) {
+		r, _ := run(t, "drop-conn", 10*time.Second)
+		if r.code != 255 || !errors.Is(r.err, gwclient.ErrSSHConnectionClosed) {
+			t.Fatalf("code=%d err=%v, want 255 ErrSSHConnectionClosed", r.code, r.err)
+		}
+	})
+}

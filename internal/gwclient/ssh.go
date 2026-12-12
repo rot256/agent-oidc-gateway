@@ -28,7 +28,12 @@ const (
 	RouteSSHCert = "/gw/v1/ssh/cert"
 
 	defaultSSHHandshakeTimeout = 15 * time.Second
-	sshExitTransportError      = 255
+	// sshConnectionCheckTimeout bounds the wait for the server to answer the
+	// connection check after a command ended without exit status. A closed
+	// connection fails the check at once; a server that has not answered by
+	// then is still connected.
+	sshConnectionCheckTimeout = time.Second
+	sshExitTransportError     = 255
 )
 
 // ErrSSHExecRejected is returned when the remote SSH server replies false to
@@ -464,6 +469,7 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 		stdoutErr     error
 		stderrErr     error
 		hasExitStatus bool
+		hasExitSignal bool
 		exitStatus    int
 	)
 	outWG.Add(3)
@@ -511,6 +517,7 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 			case "exit-signal":
 				// OpenSSH returns 255 on exit-signal without exit-status;
 				// never synthesize 128+signal.
+				hasExitSignal = true
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
@@ -559,17 +566,50 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 	if stderrErr != nil {
 		return sshExitTransportError, stderrErr
 	}
+	if hasExitSignal && !hasExitStatus {
+		// The command ended on a signal: silent, as in OpenSSH.
+		return sshExitTransportError, nil
+	}
 	if !hasExitStatus {
 		// A channel closed without exit status on a live connection is
 		// silent in OpenSSH; a connection the server dropped is reported.
-		// A global request fails at once when the connection is gone; a
-		// live server answers it (OpenSSH and the gateway refuse it).
-		if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+		closed, err := sshConnectionClosed(ctx, client)
+		if err != nil {
+			return sshExitTransportError, err
+		}
+		if closed {
 			return sshExitTransportError, ErrSSHConnectionClosed
 		}
 		return sshExitTransportError, nil
 	}
 	return exitStatus, nil
+}
+
+// sshConnectionClosed reports whether client's connection is gone. A global
+// request fails at once on a closed connection; a live server answers it
+// (OpenSSH and the gateway refuse it) or, if it never does, is taken as
+// connected after sshConnectionCheckTimeout. An unanswered request is left to
+// the connection: closing the client ends it.
+func sshConnectionClosed(ctx context.Context, client *ssh.Client) (bool, error) {
+	probe := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		probe <- err
+	}()
+	timer := time.NewTimer(sshConnectionCheckTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-probe:
+		// Cancellation closes the client, which also fails the request.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+		return err != nil, nil
+	case <-timer.C:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 func isBrokenPipeErr(err error) bool {
