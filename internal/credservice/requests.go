@@ -1130,7 +1130,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
 		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending,
-		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
+		// The approval window is fixed when the request is created: later
+		// adds and reloads do not move it, so the expires_at gw printed
+		// stays true.
+		createdAt: now, expiresAt: now.Add(c.cfg.Requests.EffectiveExpiry()), done: make(chan struct{}),
 	}
 	for _, i := range manual {
 		item := specs[i]
