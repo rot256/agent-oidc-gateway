@@ -186,6 +186,13 @@ credential_groups:
   # Reading the gateway's log of the last 24 hours (all agents and repositories) with gw logs.
   logs:
     - "gateway:logs"
+  # Sharing secrets agents stored with gw tokenize: redeeming one (gw run)
+  # or deleting one, named by its gwref:stored/<id> reference in the request.
+  # These rules take no target and cover every stored secret. They always
+  # need approvers; "none" is refused.
+  stored-secrets:
+    - "token:redeem"
+    - "token:delete"
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
 access:
@@ -239,6 +246,10 @@ access:
   # Approvers for reading the gateway log. With "none", gw add gateway:logs
   # is approved instantly; gw logs still needs that grant.
   logs: ["user:alice"]
+  # Approvers for sharing a stored secret with another agent, or giving the
+  # agent that stored it access again after its own grants ended. The
+  # approval page shows the agent that stored it and its description.
+  stored-secrets: ["user:alice"]
 
 # Gateway-wide grant lifetimes (set idle, max or both). An access entry can
 # set its own idle and max under "lifetimes:" (as hcloud-prod does above);
@@ -267,6 +278,19 @@ lifetimes:
 # value to later requests only. Go units or days, at most 365d. Default shown.
 # requests:
 #   expiry: 24h
+
+# Optional terms of the token:redeem and token:delete grants gw tokenize
+# gives the agent that stores a secret, without approval (same keys as
+# lifetimes). Defaults: idle 30d, restarted by each redemption, so a secret
+# the agent keeps using stays usable and one it stops using does not keep a
+# grant; max is the gateway-wide lifetimes.max (only the 365d limit while
+# that is unset). An idle at or above the max makes the grants fixed. Once
+# they end, the agent asks with gw add and a human approves, like anyone
+# else. The secret itself stays until it is deleted.
+# tokenize:
+#   lifetimes:
+#     idle: 30d
+#     max: 90d
 
 # GitHub credentials, commit identity, and repository PR policy.
 github:

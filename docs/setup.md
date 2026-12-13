@@ -249,7 +249,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `gw hcloud ...` | Native `hcloud` with gateway credentials; needs `GW_CA_FILE`. | `gw docs hcloud` |
 | `gw cf ...` | Native Cloudflare `cf` with its API requests sent through the gateway; needs `GW_CA_FILE`. | `gw docs cloudflare` |
 | `gw ssh <box>+<account>@<host> <cmd>` | Remote exec on configured boxes through the gateway SSH listener; other destinations run native `ssh`. | `gw docs ssh` |
-| `gw run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or tokenized secrets. | `gw docs run`, `bearers`, `raw`, `tokenize` |
+| `gw run PROG [ARGS...]` | Run a program with AWS/Hetzner access, forwarding bearers, raw or stored secrets. | `gw docs run`, `bearers`, `raw`, `tokenize` |
 
 ## 8. Troubleshooting
 
