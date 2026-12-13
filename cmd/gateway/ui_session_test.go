@@ -112,3 +112,30 @@ func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 		t.Fatalf("unlocked sign-in cookie MaxAge = %d, want the configured 3d", ck.MaxAge)
 	}
 }
+
+// TestStatusOverridesWithUnreadableBootstrap pins the contract of
+// -status-addr, -status-cert and -status-key when the bootstrap cannot be
+// read: an unattended startup takes the listen and session settings from
+// the decrypted config, and a locked startup is refused.
+func TestStatusOverridesWithUnreadableBootstrap(t *testing.T) {
+	opts := bootstrapOptions{statusAddr: "127.0.0.1:8444", statusCert: "status.crt", statusKey: "status.key", unlockPrincipals: []string{"user:alice"}}
+	// No status_page.addr: the bootstrap parse fails and is tolerated.
+	bs, err := opts.parse([]byte("listen: {addr: '127.0.0.1:8443', cert: listen.crt, key: listen.key}\nstatus_page: {session: {max: 3d}}\n"))
+	if err != nil {
+		t.Fatalf("parse with all status overrides: %v", err)
+	}
+	if _, err := completeBootstrap(bs, nil, true); err == nil {
+		t.Fatal("locked startup accepted an unreadable bootstrap")
+	}
+	var cfg config.Config
+	cfg.Listen.Addr, cfg.Listen.Cert, cfg.Listen.Key = "127.0.0.1:8443", "listen.crt", secret.New("listen.key")
+	maxLifetime := config.Lifetime(72 * time.Hour)
+	cfg.StatusPage.Session.Max = &maxLifetime
+	got, err := completeBootstrap(bs, &cfg, false)
+	if err != nil {
+		t.Fatalf("unattended startup: %v", err)
+	}
+	if got.ListenAddr != "127.0.0.1:8443" || got.Session != (config.UISessionLifetime{Idle: 24 * time.Hour, Max: 72 * time.Hour}) {
+		t.Fatalf("unattended bootstrap = listen %q session %+v, want the decrypted config's", got.ListenAddr, got.Session)
+	}
+}
