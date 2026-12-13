@@ -58,8 +58,9 @@ string itself carries no authority):
 ```
 
 Include one item per consumer variable in order, setting `"grant"` only to pin a
-specific grant ID (or `{"own":"<id>","max_value_bytes":N}` for a secret stored
-with [gw tokenize](/gw/v1/docs/tokenize)). Unpinned items pick the earliest
+specific grant ID (or `{"stored":"<id>","max_value_bytes":N}` for a secret stored
+with [gw tokenize](/gw/v1/docs/tokenize), which needs a `token:redeem` grant on
+it and restarts that grant's idle timeout). Unpinned items pick the earliest
 expiring matching grant, then least remaining budget, then lowest grant ID.
 Batches accept up to 128 items and 16 KiB of JSON; each value is at most 64 KiB
 and the encoded response at most 1 MiB. Every delivered item counts against

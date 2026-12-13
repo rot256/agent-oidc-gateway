@@ -244,6 +244,8 @@ func pairUsage(permission string) string {
 		return "token:raw SECRET"
 	case permission == secretpolicy.PermTokenUse:
 		return "token:use NAME@https://HOST[:PORT]"
+	case secretpolicy.IsStoredPermission(permission):
+		return permission + " gwref:stored/<id>"
 	case cloudflare.IsPermission(permission):
 		return "cloudflare:SCOPE ZONE|account"
 	case hetznerpolicy.IsPermission(permission):
@@ -861,6 +863,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		s = nil
 	}
 	existing := c.activePendingLocked(s, now)
+	// A pair on a stored secret needs the secret to exist: the reference
+	// is the only thing the agent can present. The refusal says nothing
+	// else about it.
+	for _, item := range specs {
+		if item.pair.Target.Kind == grants.TargetStoredSecret && c.stored[item.pair.Target.Secret] == nil {
+			bad.add(item.index, item.pair.Permission, errcode.StoredMissing, "No stored secret matches this reference.", "Check the reference with the agent that stored the secret.")
+		}
+	}
+	if len(bad.issues) != 0 {
+		return nil, bad
+	}
 	if err := c.checkRepoBindingsLocked(s, existing, specs, bindings, now); err != nil {
 		return nil, err
 	}

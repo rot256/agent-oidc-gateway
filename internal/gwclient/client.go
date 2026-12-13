@@ -318,8 +318,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"gw docs\" for overview", true},
 	{http.StatusNotFound, "request_not_found", "request not found", false},
 	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},
-	{http.StatusNotFound, "tokenize_not_found", "stored secret not found", false},
-	{http.StatusNotFound, "own_missing", "stored secret is missing or expired", false},
+	{http.StatusNotFound, "stored_missing", "no stored secret matches this reference", false},
 	{http.StatusMethodNotAllowed, "method_not_allowed", "HTTP method not allowed", false},
 	{http.StatusConflict, "issuer_mismatch", "gateway client issuer changed during enrollment; retry \"gw init\"", true},
 	{http.StatusConflict, "config_changed", "gateway configuration changed during request; retry", true},
@@ -369,6 +368,7 @@ const (
 	codePendingRequestGone = "pending_request_gone"
 	codeLocked             = "locked"
 	codeRawSizeLimit       = "raw_size_limit"
+	codeStoredMissing      = "stored_missing"
 	codeGrantExpiring      = "grant_expiring"
 	codeBearerLimit        = "bearer_limit"
 	codeAWSTargetRequired  = "aws_target_required"

@@ -230,13 +230,19 @@ type permissionRow struct {
 	// RepoProblem says why a repository failed its decision-time check.
 	RepoProblem string
 	// Unavailable marks a grant the page cannot describe.
-	Unavailable          bool
-	RepoID               int64
-	IPRestricted         bool
-	AllowedIPs           string
-	ReportedIP           string
-	Raw                  bool
-	RawDeliverable       bool
+	Unavailable    bool
+	RepoID         int64
+	IPRestricted   bool
+	AllowedIPs     string
+	ReportedIP     string
+	Raw            bool
+	RawDeliverable bool
+	// Stored secret pairs: who stored it, the description that agent
+	// supplied (shown as unverified) and whether it is deleted.
+	StoredRedeem         bool
+	StoredBy             string
+	StoredDescription    string
+	StoredGone           bool
 	MaxRedemptions       int
 	RemainingRedemptions *int
 	Scoped               bool
@@ -402,6 +408,8 @@ var permissionActions = map[string]string{
 	"hetzner:storage:dangerous":        "Hetzner Storage:Dangerous",
 	secretpolicy.PermTokenUse:          "Secret:Use",
 	secretpolicy.PermTokenRaw:          "Secret:Raw",
+	secretpolicy.PermTokenRedeem:       "Secret:Redeem",
+	secretpolicy.PermTokenDelete:       "Secret:Delete",
 	"sign:commit":                      "Signing:Commit",
 	logpolicy.PermLogs:                 "Gateway Logs:Read",
 }
@@ -823,6 +831,8 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row.ReportedIP = pv.AWSSourceIP
 	row.Raw = pv.Pair.Permission == secretpolicy.PermTokenRaw
 	row.RawDeliverable = pv.RawDeliverable
+	row.StoredRedeem = pv.Pair.Permission == secretpolicy.PermTokenRedeem
+	row.StoredBy, row.StoredDescription, row.StoredGone = pv.StoredBy, pv.StoredDescription, pv.StoredGone
 	row.MaxRedemptions = pv.MaxRedemptions
 	row.RemainingRedemptions = pv.RemainingRedemptions
 	row.RepoID = pv.RepoID
@@ -898,6 +908,8 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case errors.Is(err, credservice.ErrApprovalTermsChanged):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, approvalTermsChanged, "warning", nil)
+	case errors.Is(err, credservice.ErrStoredSecretGone):
+		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "A stored secret in this request has been deleted, so it cannot be approved. Decline it; the agent can ask again if the secret is stored again.", "warning", nil)
 	case errors.Is(err, credservice.ErrRequestNotPending), errors.Is(err, credservice.ErrInvalidSession):
 		h.renderApprove(ctx, w, r, sess, id, http.StatusConflict, "", "", nil)
 	case errors.Is(err, credservice.ErrNotAuthorized):
@@ -1062,8 +1074,8 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 	if identity.PendingRequests > 0 {
 		parts = append(parts, countText(identity.PendingRequests, "pending request", "pending requests"))
 	}
-	if identity.TokenizedSecrets > 0 {
-		parts = append(parts, countText(identity.TokenizedSecrets, "tokenized secret", "tokenized secrets"))
+	if identity.StoredSecrets > 0 {
+		parts = append(parts, countText(identity.StoredSecrets, "stored secret", "stored secrets"))
 	}
 	if identity.HasSSHCertificate {
 		parts = append(parts, "Live SSH certificate")

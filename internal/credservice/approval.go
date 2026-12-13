@@ -377,6 +377,13 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 	}
 
 	for i := range pairViews {
+		if t := pairViews[i].Pair.Target; t.Kind == grants.TargetStoredSecret {
+			if sec := c.stored[t.Secret]; sec != nil {
+				pairViews[i].StoredBy, pairViews[i].StoredDescription = sec.creator.Name(), sec.description
+			} else {
+				pairViews[i].StoredGone = true
+			}
+		}
 		key := repoSlug(pairViews[i].Pair)
 		b := pr.repoBindings[key]
 		if b.id > 0 || b.slug != "" {
@@ -572,6 +579,11 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches) {
 		return nil, ErrApprovalTermsChanged
 	}
+	for _, item := range specs {
+		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret && c.stored[t.Secret] == nil {
+			return nil, ErrStoredSecretGone
+		}
+	}
 
 	firstGrantID := grantIDs[0]
 	var earliestExp time.Time
@@ -617,6 +629,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			"request", pr.id,
 			"client", s.client,
 		}, g.termLogArgs()...)...)
+		if t := item.pair.Target; t.Kind == grants.TargetStoredSecret {
+			// Who shared what with whom; never the description or value.
+			c.queueInfoLocked("stored_secret_shared", "session", pr.sessionID, "grant", grantID,
+				"permission", item.pair.Permission, "ref", t.Secret, "owner", c.stored[t.Secret].creatorID,
+				"principal_id", s.principal.ID(), "actor", actorUsername)
+		}
 	}
 
 	s.lastUsedAt.record(now)

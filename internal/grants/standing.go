@@ -27,6 +27,11 @@ const (
 	// rule only approves their request at once. Reserved for gateway
 	// permissions the owner keeps out of standing access (gateway:logs).
 	StandingInstantOnly
+	// StandingApprovalOnly permissions always need a grant approved by a
+	// human: no approval-free rule may name them (token:redeem and
+	// token:delete on a stored secret, which the creator only gets
+	// without approval when it stores the secret).
+	StandingApprovalOnly
 )
 
 // standingClasses decides each fixed permission name. Terms only a request
@@ -51,6 +56,9 @@ var standingClasses = map[string]StandingClass{
 	secretpolicy.PermTokenRaw: StandingAllowed,
 	aws.Permission:            StandingAllowed,
 	logpolicy.PermLogs:        StandingInstantOnly,
+
+	secretpolicy.PermTokenRedeem: StandingApprovalOnly,
+	secretpolicy.PermTokenDelete: StandingApprovalOnly,
 
 	hetznerpolicy.PermHCloudRead:              StandingAllowed,
 	hetznerpolicy.PermHCloudWrite:             StandingAllowed,

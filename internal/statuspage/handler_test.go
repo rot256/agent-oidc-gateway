@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -451,6 +452,25 @@ type mockLockableService struct {
 	ageKey              string
 	plan                *config.UnlockPlan
 	statusSnapshotCalls int
+	stored              []credservice.StoredSecretView
+	storedDeletes       []storedDeleteCall
+}
+
+type storedDeleteCall struct{ creatorID, id, actor string }
+
+func (m *mockLockableService) StoredSecrets(context.Context) ([]credservice.StoredSecretView, error) {
+	if m.locked {
+		return nil, credservice.ErrLocked
+	}
+	return m.stored, nil
+}
+
+func (m *mockLockableService) DeleteStoredSecrets(_ context.Context, creatorID, id, actor string, _ []string) (int, error) {
+	if !m.CanRevokeAll(actor, nil) {
+		return 0, credservice.ErrNotAuthorized
+	}
+	m.storedDeletes = append(m.storedDeletes, storedDeleteCall{creatorID, id, actor})
+	return 1, nil
 }
 
 func (m *mockLockableService) IsLocked() bool                          { return m.locked }
@@ -2410,7 +2430,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(tokResp1), &tok1); err != nil {
 		t.Fatal(err)
 	}
-	ownID1 := strings.TrimPrefix(tok1.Ref, "gwref:own/")
+	ownID1 := strings.TrimPrefix(tok1.Ref, "gwref:stored/")
 	if _, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: id1, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
 	}); err != nil {
@@ -2435,7 +2455,17 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if post1.Code != http.StatusSeeOther {
 		t.Fatalf("POST /revoke/identity (session removed) = %d %s", post1.Code, post1.Body.String())
 	}
-	agentPost(p1, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID1+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
+	// Ending access ends the creator's grants on its stored secret, not
+	// the secret.
+	agentPost(p1, "/gw/v1/raw/redeem", `{"items":[{"stored":"`+ownID1+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusForbidden)
+	requireStored := func(id string) {
+		t.Helper()
+		views, err := svc.StoredSecrets(t.Context())
+		if err != nil || !slices.ContainsFunc(views, func(v credservice.StoredSecretView) bool { return v.Ref == "gwref:stored/"+id && len(v.Grants) == 0 }) {
+			t.Fatalf("stored secret %s gone or still granted after revoke: %+v %v", id, views, err)
+		}
+	}
+	requireStored(ownID1)
 
 	// Case 2: Session added between page render and click.
 	p2, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui-added")
@@ -2450,9 +2480,9 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(tokResp2), &tok2); err != nil {
 		t.Fatal(err)
 	}
-	ownID2 := strings.TrimPrefix(tok2.Ref, "gwref:own/")
+	ownID2 := strings.TrimPrefix(tok2.Ref, "gwref:stored/")
 
-	// Render page while identity has only an own token (no session yet).
+	// Render page while identity has only its grants on the stored secret.
 	page2 := uiReq(http.MethodGet, "/", nil)
 	if page2.Code != http.StatusOK {
 		t.Fatalf("GET / = %d", page2.Code)
@@ -2481,7 +2511,8 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if _, live := svc.SessionLive(req2.SessionID); live {
 		t.Fatal("POST /revoke/identity left newly added session live")
 	}
-	agentPost(p2, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID2+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
+	agentPost(p2, "/gw/v1/raw/redeem", `{"items":[{"stored":"`+ownID2+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusForbidden)
+	requireStored(ownID2)
 }
 
 func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {

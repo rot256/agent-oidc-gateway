@@ -66,6 +66,7 @@ var (
 	approveTemplate  = parsePage("approval", approvePageHTML)
 	sessionsTemplate = parsePage("agents", sessionsPageHTML)
 	logTemplate      = parsePage("log", logPageHTML)
+	storedTemplate   = parsePage("stored", storedPageHTML)
 	errorTemplate    = parsePage("error", errorPageHTML)
 )
 
@@ -180,6 +181,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{if .Navigation}}
   <nav aria-label="Gateway">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
+    <a href="/secrets"{{if eq .Navigation "secrets"}} aria-current="page"{{end}}>Stored Secrets</a>
     <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
   </nav>
   {{end}}
@@ -275,6 +277,13 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if and .RemainingRedemptions (not .Extension)}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
+{{end}}
+{{if .StoredGone}}
+<span class="term danger-text">This stored secret has been deleted.</span>
+{{else if .StoredBy}}
+<span class="term">Stored by agent <code><bdi>{{.StoredBy}}</bdi></code></span>
+{{if .StoredDescription}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.StoredDescription}}</bdi></q></span>{{else}}<span class="term">No description given.</span>{{end}}
+{{if .StoredRedeem}}<span class="term warning-text">The agent receives the secret value through gw run.</span>{{end}}
 {{end}}
 {{if .Scope}}
 <div class="term">Restricted To
@@ -511,7 +520,7 @@ const sessionsPageHTML = `
     {{end}}
   </div>
   {{if .Agents}}
-  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants and SSH access, closes pending requests, and clears tokenized secrets. Enrollment certificates stay valid.</p>{{end}}
+  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants (including grants on stored secrets) and SSH access, and closes pending requests. Stored secrets and enrollment certificates stay; delete secrets on the <a href="/secrets">Stored Secrets</a> page.</p>{{end}}
   {{else}}
   <p class="muted">No agents currently have active access or pending requests.</p>
   {{end}}
@@ -617,6 +626,65 @@ const logPageHTML = `
   </ol>
   {{else}}
   <p class="muted">No events recorded yet.</p>
+  {{end}}
+</main>
+</body>
+</html>
+`
+
+const storedPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap">
+  <div class="page-heading"><h1>{{.Title}}{{if .Owners}} <span class="muted count">({{.Count}})</span>{{end}}</h1><span class="muted">UTC</span></div>
+  {{if .Owners}}
+  <p class="muted">Values are never shown. Descriptions are written by the agent that stored the secret and are not checked. Agents use a secret only under a grant on it; deleting a secret ends every grant on it.</p>
+  {{else}}
+  <p class="muted">No stored secrets.</p>
+  {{end}}
+  {{range .Owners}}
+  <section class="card stored-owner" aria-label="Stored by {{.Agent}}">
+    <div class="stored-owner-heading">
+      <h2>Stored by <code><bdi>{{.Agent}}</bdi></code>{{if .Client}} <span class="muted">· <bdi>{{.Client}}</bdi></span>{{end}} <span class="muted count">({{len .Secrets}})</span></h2>
+      {{if $.CanDelete}}
+      <form method="post" action="/secrets/delete">
+        {{template "csrf" $}}
+        <input type="hidden" name="creator_id" value="{{.CreatorID}}">
+        <button class="button-compact decline" type="submit" aria-label="Delete all secrets stored by {{.Agent}}">Delete All</button>
+      </form>
+      {{end}}
+    </div>
+    <ol class="stored">
+      {{range .Secrets}}
+      <li>
+        <div>
+          <code class="target"><bdi>{{.Ref}}</bdi></code>
+          {{if .Description}}<span class="term">Description from <code><bdi>{{.StoredBy}}</bdi></code> (not checked): <q><bdi>{{.Description}}</bdi></q></span>{{else}}<span class="term muted">No description</span>{{end}}
+          <dl class="log-attributes">
+            <div><dt>Stored</dt><dd>{{.Stored}}</dd></div>
+            <div><dt>Last Used</dt><dd>{{.LastUsed}}</dd></div>
+            <div><dt>Size</dt><dd>{{.Size}}</dd></div>
+          </dl>
+          {{if .Grants}}
+          <ul class="stored-grants">
+            {{range .Grants}}<li><code><bdi>{{.Agent}}</bdi></code> {{.Action}} · {{.Term}}</li>{{end}}
+          </ul>
+          {{else}}
+          <span class="term">No agent holds a grant on it.</span>
+          {{end}}
+        </div>
+        {{if $.CanDelete}}
+        <form method="post" action="/secrets/delete">
+          {{template "csrf" $}}
+          <input type="hidden" name="creator_id" value="{{.CreatorID}}">
+          <input type="hidden" name="ref" value="{{.Ref}}">
+          <button class="button-compact decline" type="submit" aria-label="Delete {{.Ref}}">Delete</button>
+        </form>
+        {{end}}
+      </li>
+      {{end}}
+    </ol>
+  </section>
   {{end}}
 </main>
 </body>

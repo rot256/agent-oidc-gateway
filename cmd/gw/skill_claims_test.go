@@ -62,6 +62,9 @@ const (
 const (
 	skillAgentName     = "worker"
 	skillProjectHolder = "<project>"
+	// skillStoredHolder stands for the reference of a secret another agent
+	// stored.
+	skillStoredHolder = "gwref:stored/<id>"
 	// skillAgentPublicIP stands for the agent's public address: what an
 	// explicit --source-ip <ip> gives and what gw add looks up by default.
 	skillAgentPublicIP = "1.2.3.4"
@@ -245,8 +248,9 @@ func parseSkillClaims(comment string) (map[string]skillClaim, skillClaimNote, bo
 // skillGateway is a gateway running examples/gateway.yaml with one enrolled
 // agent named skillAgentName and nothing granted or pending.
 type skillGateway struct {
-	mgr  *credservice.Manager
-	peer *http.Request
+	mgr       *credservice.Manager
+	peer      *http.Request
+	storedRef string
 }
 
 func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGateway {
@@ -266,8 +270,18 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 		t.Fatalf("NewUnlocked(examples/gateway.yaml): %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, skillAgentName)
-	return &skillGateway{mgr: mgr, peer: peer}
+	// Another agent stores a secret, whose reference stands for
+	// gwref:stored/<id>.
+	other, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "stored-owner")
+	g := &skillGateway{mgr: mgr, peer: other}
+	res := g.call(t, http.MethodPost, gwclient.RouteTokenize, []byte(`{"value":"skill-stored-secret"}`))
+	var stored gwclient.TokenizeResult
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &stored) != nil {
+		t.Fatalf("tokenize: HTTP %d: %s", res.Code, res.Body)
+	}
+	g.peer, _ = enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, skillAgentName)
+	g.storedRef = stored.Ref
+	return g
 }
 
 func (g *skillGateway) call(t *testing.T, method, route string, body []byte) *httptest.ResponseRecorder {
@@ -414,7 +428,8 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 			if want != claimRefused {
 				refusedEverywhere = false
 			}
-			command := skillPlaceholders.Replace(add.command)
+			g := newSkillGateway(t, exampleYAML, cf)
+			command := strings.ReplaceAll(skillPlaceholders.Replace(add.command), skillStoredHolder, g.storedRef)
 			if project != "" {
 				command = strings.ReplaceAll(command, skillProjectHolder, project)
 			}
@@ -432,7 +447,7 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 				errorf("%s: %q sends no request built from its arguments", add.where, add.command)
 				break
 			}
-			got := newSkillGateway(t, exampleYAML, cf).add(t, cmd)
+			got := g.add(t, cmd)
 			label := ""
 			if project != "" {
 				label = " (" + project + ")"

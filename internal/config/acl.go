@@ -184,6 +184,7 @@ const (
 	ACLUnknownGroup          ACLReason = "unknown_group"
 	ACLInvalidMaxRedemptions ACLReason = "invalid_max_redemptions"
 	ACLAutoBuiltinDisallowed ACLReason = "auto_builtin_disallowed"
+	ACLAutoApprovalOnly      ACLReason = "auto_approval_only"
 	ACLEmptyPrincipals       ACLReason = "empty_principals"
 )
 
@@ -212,6 +213,8 @@ func (e *ACLError) Error() string {
 		return fmt.Sprintf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", e.Group)
 	case ACLAutoBuiltinDisallowed:
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in gateway permissions", e.Group)
+	case ACLAutoApprovalOnly:
+		return fmt.Sprintf("config: access.%s cannot be \"none\": token:redeem and token:delete on a stored secret always need a human approver", e.Group)
 	case ACLEmptyPrincipals:
 		return fmt.Sprintf("config: access.%s must be \"none\" or a non-empty principal list", e.Group)
 	default:
@@ -463,7 +466,10 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs:
+	case perm == logpolicy.PermLogs, secretpolicy.IsStoredPermission(perm):
+		// Stored secrets are named by random references nobody can know
+		// in advance, so a token:redeem or token:delete rule covers every
+		// stored secret: it says who may approve sharing one.
 		if target != "" {
 			return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnexpectedTarget, Rule: raw, Permission: perm}
 		}
@@ -539,6 +545,9 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs
 
+	case secretpolicy.IsStoredPermission(r.Permission):
+		return pair.Permission == r.Permission && pair.Target.Kind == grants.TargetStoredSecret
+
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		return r.RepoRule.MatchesRepo(r.Permission, terms.agentName(), pair)
 
@@ -572,6 +581,7 @@ func (c *Config) validateACL() error {
 	compiled := make(map[string][]CredentialRule, len(c.CredentialGroups))
 	groupHasBuiltin := make(map[string]bool, len(c.CredentialGroups))
 	groupHasRaw := make(map[string]bool, len(c.CredentialGroups))
+	groupApprovalOnly := make(map[string]bool, len(c.CredentialGroups))
 	for name, rawRules := range c.CredentialGroups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
@@ -594,6 +604,9 @@ func (c *Config) validateACL() error {
 			}
 			if rule.Permission == secretpolicy.PermTokenRaw {
 				groupHasRaw[name] = true
+			}
+			if grants.ClassifyStanding(rule.Permission) == grants.StandingApprovalOnly {
+				groupApprovalOnly[name] = true
 			}
 			rules = append(rules, rule)
 		}
@@ -625,6 +638,9 @@ func (c *Config) validateACL() error {
 		if entry.None {
 			if isBuiltin || groupHasBuiltin[groupName] {
 				return &ACLError{Reason: ACLAutoBuiltinDisallowed, Group: groupName}
+			}
+			if groupApprovalOnly[groupName] {
+				return &ACLError{Reason: ACLAutoApprovalOnly, Group: groupName}
 			}
 			continue
 		}

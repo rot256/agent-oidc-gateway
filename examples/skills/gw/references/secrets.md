@@ -29,12 +29,23 @@ EXAMPLE_TOKEN=gwref:token/<secret>@https://api.example.com gw run sh -c \
   'curl -H "Authorization: Bearer $EXAMPLE_TOKEN" "$EXAMPLE_TOKEN_GW_URL/v1/items"'
 ```
 
-Keep a secret you produced out of files and logs (no approval):
+Keep a secret you produced out of files and logs. Storing it gives you a
+`token:redeem` and a `token:delete` grant on it at once:
 
 ```sh
-REF="$(openssl rand -hex 32 | gw tokenize)"
+REF="$(openssl rand -hex 32 | gw tokenize --description "Staging DB password")"
 DB_PASS="$REF" gw run ./migrate
+gw tokenize --list
 gw tokenize --delete "$REF"
+```
+
+Use a secret another agent stored (it gives you the reference; a human
+approves), or your own after your grants on it ended:
+
+```sh
+gw add "token:redeem=gwref:stored/<id>"     # needs approval
+gw wait
+DB_PASS=gwref:stored/<id> gw run ./migrate
 ```
 
 Shell syntax needs an explicit shell: `gw run sh -c '...'`.
@@ -45,7 +56,7 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | --- | --- | --- |
 | `gwref:raw/<secret>` | live `token:raw=<secret>` | The secret value. |
 | `gwref:raw/<secret>#<grant_id>` | that grant | The secret value from that grant. |
-| `gwref:own/<id>` | stored by you with `gw tokenize` | The stored value. |
+| `gwref:stored/<id>` | live `token:redeem=gwref:stored/<id>` (you get one when you store it) | The stored value. Each use restarts the grant's idle timeout. |
 | `gwref:token/<secret>@https://<host>[:<port>]` | live `token:use` | A bearer in the variable, the forwarding base URL in `<NAME>_GW_URL`, the CA bundle path in `<NAME>_GW_CA_FILE` when `GW_CA_FILE` is a file. Send the bearer in the secret's configured header to that URL. |
 | `gwref:cloudflare/<scope>@<zone>\|account` | live `cloudflare:<scope>` | See [Cloudflare](cloudflare.md). |
 
@@ -68,17 +79,28 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | --- | --- | --- |
 | `token:raw` | `<secret>` (marked `raw=true` in `gw caps`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
 | `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through the gateway's forwarding proxy for that destination. |
+| `token:redeem` | `gwref:stored/<id>` | Receive a stored secret's value via `gw run`. Always needs a human's approval, except the grant you get when you store it. |
+| `token:delete` | `gwref:stored/<id>` | Delete a stored secret. Same approval rule. Neither of the two implies the other. |
 
 ## `gw tokenize`
 
 | Command | Effect |
 | --- | --- |
-| `gw tokenize` | Read a secret from stdin (not a terminal; one trailing newline stripped; up to 64 KiB, no NUL) and print `gwref:own/<id>`. |
-| `gw tokenize --delete <ref>...` | Delete stored secrets by `gwref:own/<id>` or `<id>`. |
-| `gw tokenize --delete --all` | Delete all your stored secrets. |
+| `gw tokenize [--description <text>]` | Read a secret from stdin (not a terminal; one trailing newline stripped; up to 64 KiB, no NUL), print `gwref:stored/<id>`, and give you `token:redeem` and `token:delete` on it. The description (up to 200 bytes, printable characters and spaces) is shown to the humans who approve access to it, marked as yours; it is never logged. |
+| `gw tokenize --list` | List the stored secrets you stored or hold a grant on: reference, who stored it, description, size, dates, and each live grant with when it ends. Never values. |
+| `gw tokenize --delete <ref>...` | Delete stored secrets by `gwref:stored/<id>`. Needs a live `token:delete` grant on each; without one it prints the `gw add` to run. |
+| `gw tokenize --delete --all` | Delete every stored secret you hold a `token:delete` grant on. |
 
-Stored secrets live in gateway memory only: at most 64 per identity, lost on a
-gateway restart, usable only by you, no approval or budget.
+- The reference is the only handle; anyone who has it can ask for access, and
+  a human decides.
+- Your own grants have the gateway's `tokenize.lifetimes` terms (by default
+  an idle timeout of 30 days, restarted by each use). When they end
+  (expiry, `gw rm`, the human revoking them) the secret stays, and you ask
+  again with `gw add token:redeem=<ref>` like anyone else.
+- A stored secret stays until someone deletes it with a `token:delete` grant,
+  the human deletes it on the gateway's Stored secrets page, or the gateway
+  restarts or locks. Deleting it ends every grant on it. At most 64 secrets
+  per identity that are not yet deleted.
 
 ## Forwarding refusals
 

@@ -105,17 +105,18 @@ run with the rest. After a lost response, use `gw status` to check remaining
 redemptions before retrying. A launch that fails after redemption can still
 spend a use.
 
-## Tokenized secret references
+## Stored secret references
 
 To pass a secret stored with [gw tokenize](/gw/v1/docs/tokenize), set the
-variable to the returned `gwref:own/<id>` reference:
+variable to its `gwref:stored/<id>` reference:
 
 ```sh
-API_KEY=gwref:own/0123456789abcdef0123456789abcdef gw run my-tool
+API_KEY=gwref:stored/0123456789abcdef0123456789abcdef gw run my-tool
 ```
 
-Tokenized references are redeemed in the same pre-launch batch as raw
-references, require no approval or redemption budget, and can only be redeemed
-by the identity that stored them. Stored secrets are lost on gateway restart.
-Set `GW_ALLOW_MISSING=1` to omit variables whose stored secrets are missing or
-expired.
+Stored secret references are redeemed in the same pre-launch batch as raw
+references. Each needs a live `token:redeem` grant on the reference (the agent
+that stored the secret gets one when storing it) and restarts that grant's
+idle timeout; there is no redemption budget. Without a grant, `gw run` exits 4
+and prints the `gw add` that asks for one. Set `GW_ALLOW_MISSING=1` to omit
+variables whose stored secrets are missing or not granted.

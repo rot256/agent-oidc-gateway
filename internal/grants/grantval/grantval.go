@@ -20,6 +20,9 @@ const (
 	MaxTargetLength = 512
 	// MaxPermissionLength bounds any permission/scope string.
 	MaxPermissionLength = 128
+	// StoredRefPrefix starts the reference of a secret stored with gw
+	// tokenize: gwref:stored/<id>.
+	StoredRefPrefix = "gwref:stored/"
 )
 
 // ContainsDisallowedRune reports whether s is invalid UTF-8 or contains any
@@ -54,6 +57,9 @@ const (
 	TargetHetznerProject
 	TargetHCloudDNS
 	TargetRawSecret
+	// TargetStoredSecret is a secret stored with gw tokenize, named by its
+	// gateway-issued gwref:stored/<id> reference.
+	TargetStoredSecret
 	// TargetKindCount is the number of canonical target kinds.
 	TargetKindCount
 )
@@ -75,7 +81,8 @@ type Target struct {
 
 	AWS aws.Target
 
-	// Secret target fields (token:raw and token:use).
+	// Secret target fields (token:raw and token:use). For a stored
+	// secret (token:redeem, token:delete) Secret is the reference's id.
 	Secret      string // optional registered secret name
 	Destination string // canonical https://host[:port]
 
@@ -120,6 +127,8 @@ func (t Target) String() string {
 		return t.AWS.String()
 	case TargetRawSecret:
 		return t.Secret
+	case TargetStoredSecret:
+		return StoredRefPrefix + t.Secret
 	case TargetDestination:
 		if t.Secret != "" {
 			return t.Secret + "@" + t.Destination

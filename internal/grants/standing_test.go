@@ -24,3 +24,16 @@ func TestStandingEligibleDefaultsFalse(t *testing.T) {
 		t.Error("StandingEligible(gateway:logs) = true, want instant only")
 	}
 }
+
+// Redeeming or deleting a stored secret always needs a grant a human
+// approved: no approval-free rule may name either permission.
+func TestStoredSecretPermissionsAreApprovalOnly(t *testing.T) {
+	for _, perm := range []string{"token:redeem", "token:delete"} {
+		if got := ClassifyStanding(perm); got != StandingApprovalOnly {
+			t.Errorf("ClassifyStanding(%q) = %v, want approval only", perm, got)
+		}
+		if StandingEligible(perm) {
+			t.Errorf("StandingEligible(%q) = true", perm)
+		}
+	}
+}
