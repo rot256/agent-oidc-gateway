@@ -101,9 +101,12 @@ func TestRateLimitWait(t *testing.T) {
 		limited bool
 	}{
 		{"reset in 31s", http.StatusForbidden, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800000031"), 31 * time.Second, true},
-		{"retry-after wins over reset", http.StatusForbidden, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800000031", "Retry-After", "5"), 5 * time.Second, true},
+		{"exhausted quota waits for its reset despite a shorter retry-after", http.StatusForbidden, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800000031", "Retry-After", "5"), 31 * time.Second, true},
+		{"longer retry-after outlasts the reset", http.StatusTooManyRequests, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800000031", "Retry-After", "90"), 90 * time.Second, true},
+		{"retry-after with quota left", http.StatusForbidden, header("X-RateLimit-Remaining", "12", "X-RateLimit-Reset", "1800000031", "Retry-After", "5"), 5 * time.Second, true},
+		{"secondary retry-after beyond an hour", http.StatusForbidden, header("Retry-After", "5400"), 90 * time.Minute, true},
 		{"reset already passed", http.StatusForbidden, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1799999000"), time.Second, true},
-		{"reset beyond an hour", http.StatusTooManyRequests, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800099999"), time.Hour, true},
+		{"reset beyond a day", http.StatusTooManyRequests, header("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", "1800999999"), 24 * time.Hour, true},
 		{"unparsable retry-after on 429", http.StatusTooManyRequests, header("Retry-After", "soon"), time.Minute, true},
 		{"reset without exhausted quota ignored", http.StatusTooManyRequests, header("X-RateLimit-Remaining", "10", "X-RateLimit-Reset", "1800000031"), time.Minute, true},
 		{"403 with quota left", http.StatusForbidden, header("X-RateLimit-Remaining", "10"), 0, false},
