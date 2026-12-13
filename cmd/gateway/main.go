@@ -752,6 +752,12 @@ type bootstrapOptions struct {
 	unlockPrincipals                                      []string
 }
 
+// parse reads the cleartext bootstrap and applies the startup flags. With
+// all of -status-addr, -status-cert and -status-key set, a bootstrap that
+// cannot be read is tolerated: completeBootstrap then fills the listen, login
+// and session settings from the decrypted config, which only an unattended
+// startup has. A locked startup always needs a readable bootstrap and fails
+// in completeBootstrap without one.
 func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, error) {
 	statusBS, err := config.ParseBootstrapStatusPage(raw)
 	if err != nil && (errors.Is(err, config.ErrYAMLReference) || errors.Is(err, config.ErrNonScalarYAMLKey) || opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
@@ -828,13 +834,6 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		}
 	}
 
-	// Startup flags that override status_page.addr, cert and key let a
-	// locked gateway start without a readable status_page section; its
-	// sign-in sessions have the default lifetime until unlock applies the
-	// decrypted one.
-	if statusBS.Session == (config.UISessionLifetime{}) {
-		statusBS.Session = config.UISessionConfig{}.Effective()
-	}
 	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey.IsEmpty() {
 		return statusBS, errors.New("listen.addr, listen.cert, and listen.key must be configured")
 	}
