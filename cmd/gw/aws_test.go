@@ -585,7 +585,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
-		connects.Load() != 1 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
+		connects.Load() != 1 || !strings.Contains(stderr.String(), "the HTTPS proxy refused the connection to checkip.amazonaws.com (HTTP 502)") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
 
@@ -593,7 +593,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
-		connects.Load() != 2 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
+		connects.Load() != 2 || !strings.Contains(stderr.String(), "the HTTPS proxy refused the connection to checkip.amazonaws.com (HTTP 502)") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("default auto with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
 

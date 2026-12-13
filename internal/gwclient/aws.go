@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -22,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -450,6 +452,13 @@ func PublicIPv4(ctx context.Context, getenv GetenvFunc) (string, error) {
 	return lookupPublicIPv4(ctx, getenv, publicIPv4Options{})
 }
 
+// publicIPLookupError is a failed public IPv4 lookup: what failed, in
+// gw's own words. The cause (a transport error, say) is kept for errors.Is
+// but never shown.
+func publicIPLookupError(what string, cause error) error {
+	return safeWrap("could not look up this machine's public IPv4 address: "+what, cause)
+}
+
 func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Options) (string, error) {
 	endpoint := opts.endpoint
 	if endpoint == "" {
@@ -457,16 +466,34 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.Hostname() == "" {
-		return "", errors.New("invalid public IPv4 lookup URL")
+		return "", publicIPLookupError("invalid lookup URL", err)
 	}
+	service := u.Hostname()
 
 	timeout := opts.timeout
 	if timeout <= 0 {
 		timeout = defaultPublicIPv4Timeout
 	}
+	// proxyProblem names a proxy setting that cannot work.
+	proxyProblem := func(err error) (string, bool) {
+		switch {
+		case errors.Is(err, tlsutil.ErrInvalidProxyURL):
+			return tlsutil.ErrInvalidProxyURL.Error(), true
+		case errors.Is(err, tlsutil.ErrInvalidProxyCAFile):
+			return tlsutil.ErrInvalidProxyCAFile.Error(), true
+		}
+		return "", false
+	}
 	pd, err := newProxyDialer(getenv, timeout)
 	if err != nil {
-		return "", fmt.Errorf("configure proxy for public IPv4 lookup: %w", err)
+		if what, ok := proxyProblem(err); ok {
+			return "", publicIPLookupError(what, err)
+		}
+		return "", publicIPLookupError("the HTTPS proxy settings are invalid", err)
+	}
+	via := ""
+	if pd.UsesProxy(net.JoinHostPort(service, cmp.Or(u.Port(), "443"))) {
+		via = " through the HTTPS proxy"
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -506,35 +533,39 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", fmt.Errorf("build public IPv4 lookup request: %w", err)
+		return "", publicIPLookupError("invalid lookup URL", err)
+	}
+	// failed classifies an error talking to the lookup service.
+	failed := func(err error) error {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			return context.Canceled
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+			return publicIPLookupError(service+" did not answer in time", context.DeadlineExceeded)
+		}
+		if what, ok := proxyProblem(err); ok {
+			return publicIPLookupError(what, err)
+		}
+		if refused := (*tlsutil.ProxyConnectRefusedError)(nil); errors.As(err, &refused) {
+			return publicIPLookupError(fmt.Sprintf("the HTTPS proxy refused the connection to %s (HTTP %d)", service, refused.StatusCode), err)
+		}
+		return publicIPLookupError("could not reach "+service+via, err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", context.Canceled
-		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("public IPv4 lookup failed (%w); supply the source IP explicitly", context.DeadlineExceeded)
-		}
-		return "", fmt.Errorf("public IPv4 lookup failed (%w); supply the source IP explicitly", err)
+		return "", failed(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("public IPv4 lookup returned HTTP %d; supply the source IP explicitly", resp.StatusCode)
+		return "", publicIPLookupError(fmt.Sprintf("%s answered HTTP %d", service, resp.StatusCode), nil)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPublicIPv4ResponseBytes+1))
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", context.Canceled
-		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", context.DeadlineExceeded)
-		}
-		return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", err)
+		return "", failed(err)
 	}
 	if len(raw) > maxPublicIPv4ResponseBytes {
-		return "", safeError("public IPv4 lookup response exceeds maximum size; supply the source IP explicitly")
+		return "", publicIPLookupError(service+" sent an answer larger than an address", nil)
 	}
 
 	trimmed := strings.TrimSpace(string(raw))
@@ -544,9 +575,9 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 	}
 	if parsed, parseErr := netip.ParseAddr(trimmed); parseErr == nil {
 		if !parsed.Is4() {
-			return "", safeError("public IPv4 lookup returned an IPv6 address; supply the source IP explicitly")
+			return "", publicIPLookupError(service+" returned an IPv6 address", nil)
 		}
-		return "", safeError("public IPv4 lookup returned a non-public IPv4 address; supply a public source IP explicitly")
+		return "", publicIPLookupError(service+" returned a non-public IPv4 address", nil)
 	}
-	return "", safeError("public IPv4 lookup did not return an IPv4 address; supply the source IP explicitly")
+	return "", publicIPLookupError(service+" did not return an IPv4 address", nil)
 }

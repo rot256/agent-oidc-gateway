@@ -1465,17 +1465,29 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		t.Fatalf("explicit auto: missing AWS pairs in output %q", out)
 	}
 
-	// 5. Lookup failure fails clearly and tells the agent to pass --source-ip <ip>.
-	failAuto := func(context.Context, gwclient.GetenvFunc) (string, error) {
-		return "", errors.New("checkip unreachable")
+	// 5. Lookup failure fails with one clear line, no Go transport text,
+	// and tells the agent to pass --source-ip <ip>: the real lookup,
+	// through an HTTPS proxy that refuses connections.
+	unreachable, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyAddr := unreachable.Addr().String()
+	_ = unreachable.Close()
+	failAuto := func(ctx context.Context, getenv gwclient.GetenvFunc) (string, error) {
+		return gwclient.PublicIPv4(ctx, func(k string) string {
+			if k == "HTTPS_PROXY" {
+				return "http://" + proxyAddr
+			}
+			return getenv(k)
+		})
 	}
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", failAuto,
 		"add", "--lifetime", "default", "aws:assume=deploy-role",
 	)
-	if code != exitError || out != "" ||
-		!strings.Contains(errOut, "checkip unreachable") ||
-		!strings.Contains(errOut, "--source-ip <ip>") {
-		t.Fatalf("lookup failure: code=%d out=%q err=%q", code, out, errOut)
+	const wantLookupErr = "gw add: could not look up this machine's public IPv4 address: could not reach checkip.amazonaws.com through the HTTPS proxy; pass --source-ip <ip>\n"
+	if code != exitError || out != "" || errOut != wantLookupErr {
+		t.Fatalf("lookup failure: code=%d out=%q err=%q, want %q", code, out, errOut, wantLookupErr)
 	}
 
 	// 6. Raw --json request omitting source_ip for a bound template is rejected by the gateway with source_ip_required.

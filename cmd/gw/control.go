@@ -281,8 +281,7 @@ func printAutoSourceIPError(w io.Writer, err error) {
 		printControlAPIError(w, "gw add", err, false)
 		return
 	}
-	fmt.Fprintf(w, "gw add: automatic source IP lookup failed: %s; pass --source-ip <ip>\n",
-		gwclient.SanitizeDisplayText(err.Error()))
+	fmt.Fprintf(w, "gw add: %s; pass --source-ip <ip>\n", gwclient.FormatClientError(err))
 }
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {

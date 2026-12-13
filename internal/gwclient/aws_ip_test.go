@@ -37,7 +37,7 @@ func TestPublicIPv4Responses(t *testing.T) {
 	}{
 		{name: "valid_IPv4", body: "  93.184.216.34\r\n", status: http.StatusOK, want: "93.184.216.34"},
 		{name: "limit_boundary", body: "1.1.1.1" + strings.Repeat(" ", maxPublicIPv4ResponseBytes-len("1.1.1.1")), status: http.StatusOK, want: "1.1.1.1"},
-		{name: "oversized", body: "1.1.1.1" + strings.Repeat(" ", maxPublicIPv4ResponseBytes-len("1.1.1.1")+1), status: http.StatusOK, wantErr: "maximum size"},
+		{name: "oversized", body: "1.1.1.1" + strings.Repeat(" ", maxPublicIPv4ResponseBytes-len("1.1.1.1")+1), status: http.StatusOK, wantErr: "sent an answer larger than an address"},
 
 		// Non-public IPv4 ranges rejected via aws.ParseAgentSourceIP.
 		{name: "rfc1918_10", body: "10.0.0.1\n", status: http.StatusOK, wantErr: "non-public IPv4"},
@@ -406,8 +406,8 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 		}), publicIPv4Options{
 			rootCAs: checkRoots,
 		})
-		if err == nil || !strings.Contains(err.Error(), "exceed maximum size") {
-			t.Fatalf("oversized CONNECT headers err = %v, want maximum-size error", err)
+		if err == nil || !strings.HasSuffix(err.Error(), "could not reach checkip.amazonaws.com through the HTTPS proxy") {
+			t.Fatalf("oversized CONNECT headers err = %v, want the proxy named", err)
 		}
 	})
 }
