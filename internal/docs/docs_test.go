@@ -118,7 +118,7 @@ func TestSCPDiagnosticQualified(t *testing.T) {
 	if !ok {
 		t.Fatal(`Topic("ssh") missing`)
 	}
-	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "ssh.md"))
+	skill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "ssh.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

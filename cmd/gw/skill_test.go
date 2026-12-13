@@ -20,12 +20,12 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// The agent skill in examples/skills/gw must name every command, flag,
+// The agent skill in skill/ must name every command, flag,
 // permission and refusal code that gw and the gateway define, and name
 // nothing that does not exist. These tests read the definitions from the
 // command, flag, route, catalog and error tables.
 
-const skillDir = "../../examples/skills/gw"
+const skillDir = "../../skill"
 
 // skillPage is one Markdown file of the skill. Its units are the commands of
 // fenced code blocks (lines ending in a backslash joined with the next) and

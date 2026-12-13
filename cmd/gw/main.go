@@ -246,7 +246,7 @@ type gwCommand struct {
 
 // gwCommands is the public command table. Dispatch reads it, and the agent
 // skill drift test (skill_test.go) checks every command and flag against
-// examples/skills/gw.
+// skill/.
 var gwCommands = map[string]gwCommand{
 	"init":     {run: runInitCommand, flags: initFlagNames()},
 	"add":      {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
