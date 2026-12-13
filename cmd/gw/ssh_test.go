@@ -274,13 +274,22 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									conn.closeSending()
 									return
 								}
-								if ep.Command == "drop-midpacket" || ep.Command == "git-upload-pack 'octo/drop-midpacket.git'" {
+								if ep.Command == "drop-midpacket" || ep.Command == "drop-midpacket-large" || ep.Command == "git-upload-pack 'octo/drop-midpacket.git'" {
 									// The connection ends in the middle of
-									// a packet after the command started.
+									// a packet after the command started
+									// (after 256 KiB more output and the
+									// exit status for the large variant).
+									// The server keeps
+									// reading until the client closes, so
+									// nothing is reset.
 									if r.WantReply {
 										_ = r.Reply(true, nil)
 									}
 									_, _ = io.WriteString(c, "before-drop\n")
+									if ep.Command == "drop-midpacket-large" {
+										_, _ = c.Write(bytes.Repeat([]byte("x"), 256<<10))
+										writeExitStatus(c, 0)
+									}
 									time.Sleep(50 * time.Millisecond)
 									conn.truncate.Store(true)
 									_, _ = io.WriteString(c, strings.Repeat("cut ", 256))
@@ -1109,6 +1118,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			strictStderr  bool
 			wantNonEmptyE bool
 			checkRecorded bool
+			// gwStdout, when set, is the whole output gw must deliver; the
+			// oracle's output need only be a prefix of it (OpenSSH drops
+			// output it received but had not yet written when it reads end
+			// of file).
+			gwStdout []byte
 		}{
 			{
 				name:          "status 0",
@@ -1209,6 +1223,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket"},
 				strictStderr: true,
+			},
+			{
+				name:         "connection closed in the middle of a packet after much output",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket-large"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket-large"},
+				strictStderr: true,
+				gwStdout:     append([]byte("before-drop\n"), bytes.Repeat([]byte("x"), 256<<10)...),
 			},
 			{
 				name:         "connection closed while the command starts",
@@ -1348,7 +1369,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				if gCode != oCode {
 					t.Fatalf("exit code mismatch: gw=%d (stderr=%q) oracle=%d (stderr=%q)", gCode, gErr, oCode, oErr)
 				}
-				if !bytes.Equal(gOut, oOut) {
+				if tc.gwStdout != nil {
+					if !bytes.Equal(gOut, tc.gwStdout) || !bytes.HasPrefix(tc.gwStdout, oOut) {
+						t.Fatalf("stdout: len(gw)=%d (want all %d bytes sent) len(oracle)=%d (want a prefix)", len(gOut), len(tc.gwStdout), len(oOut))
+					}
+				} else if !bytes.Equal(gOut, oOut) {
 					t.Fatalf("stdout mismatch: len(gw)=%d len(oracle)=%d\n  gw:     %q\n  oracle: %q", len(gOut), len(oOut), gOut, oOut)
 				}
 				if tc.strictStderr && !bytes.Equal(gErr, oErr) {
