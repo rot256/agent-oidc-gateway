@@ -402,11 +402,15 @@ var ghRun100CreatedAt = time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
 type ghFixtureState struct {
 	mu sync.Mutex
 
-	prMode           string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub", "list_empty", "bot_reviewers"
-	issueMode        string // "populated", "empty", "closed", "scrub", "list_empty"
-	runsMode         string // "populated", "empty", "success", "in_progress", "job_in_progress", "workflow_fail", "watch_fail"
-	checksMode       string // "", "all_pass", "has_fail", "cancelled_only", "empty", "forbidden"
-	repoMode         string // "", "no_readme", "empty"
+	prMode     string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub", "list_empty", "bot_reviewers"
+	issueMode  string // "populated", "empty", "closed", "scrub", "list_empty"
+	runsMode   string // "populated", "empty", "success", "in_progress", "job_in_progress", "workflow_fail", "watch_fail"
+	checksMode string // "", "all_pass", "has_fail", "cancelled_only", "empty", "forbidden"
+	repoMode   string // "", "no_readme", "empty"
+	// projectsMode "forbidden" answers as GitHub does a credential that
+	// cannot read the projects: every project item is null, with a
+	// FORBIDDEN error at its path.
+	projectsMode     string
 	multiPage        bool
 	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
 	customBodyActive bool
@@ -1716,6 +1720,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	issMode := st.issueMode
 	checksMode := st.checksMode
 	repoMode := st.repoMode
+	projectsMode := st.projectsMode
 	multiPage := st.multiPage
 	issueLinks := st.issueLinks
 	customBodyActive := st.customBodyActive
@@ -2558,7 +2563,42 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 
 	frags, sel := parseTestGQLSelection(q)
 	proj := projectTestGQL(rootData, sel, frags)
+	if projectsMode == "forbidden" {
+		if errs := forbidProjectItems(proj, nil); len(errs) > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": proj, "errors": errs})
+			return
+		}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": proj})
+}
+
+// forbidProjectItems nulls every project item node in a projected response
+// (under projectItems, or the gateway's projectPage alias) and returns the
+// FORBIDDEN errors GitHub sends for them, each at its response path.
+func forbidProjectItems(v any, path []any) []any {
+	var errs []any
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			conn, ok := child.(map[string]any)
+			if nodes, isList := conn["nodes"].([]any); ok && isList && (key == "projectItems" || key == "projectPage") {
+				for i := range nodes {
+					nodes[i] = nil
+					errs = append(errs, map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": append(append(slices.Clone(path), key, "nodes"), i),
+					})
+				}
+				continue
+			}
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), key))...)
+		}
+	case []any:
+		for i, child := range node {
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), i))...)
+		}
+	}
+	return errs
 }
 
 type ghGatewayHarness struct {
@@ -4557,6 +4597,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		rerunMode       string
 		checksMode      string
 		repoMode        string
+		projectsMode    string
 		logArchive      string
 		multiPage       bool
 		cleanTree       bool
@@ -4683,6 +4724,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_comments_empty", issueMode: "empty", args: []string{"issue", "view", "7", "-c"}, wantCode: 0, compareErrs: true},
 		{name: "issue_view_json_all_17_populated", issueMode: "populated", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
 		{name: "issue_view_json_all_17_empty", issueMode: "empty", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
+		// A credential that cannot read the projects: gh shows the item
+		// without its projects (cli/cli api.ProjectsV2IgnorableError).
+		{name: "issue_view_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
+		{name: "issue_view_json_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_json_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
 
 		// Pull request mutations (`list_empty` so `gh pr create`'s preflight branch query sees no existing open PR).
 		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4991,6 +5038,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.checksMode = tc.checksMode
 				st.rerunMode = tc.rerunMode
 				st.repoMode = tc.repoMode
+				st.projectsMode = tc.projectsMode
 				st.logArchive = tc.logArchive
 				// gh caches a run's log archive in ~/.cache/gh by run ID and
 				// start time; gw keeps no cache, so every case starts cold.

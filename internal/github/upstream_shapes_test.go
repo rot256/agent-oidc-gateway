@@ -16,8 +16,8 @@ import (
 
 // These tests answer the gateway with responses shaped as GitHub sends
 // them in situations the other fixtures never produce: rate limits (REST
-// and GraphQL), a transferred issue and offset pages that shift while they
-// are read.
+// and GraphQL), a transferred issue, offset pages that shift while they
+// are read, and project items the credential may not read.
 
 type agentAnswer struct {
 	status     int
@@ -235,4 +235,37 @@ func TestOffsetPagesThatShift(t *testing.T) {
 			t.Fatalf("HTTP %d %s with %d job logs read, want the logs of jobs 2 and 3 once each", got.status, got.body, logs.Load())
 		}
 	})
+}
+
+// A credential without access to a project (a fine-grained token or GitHub
+// App without the Projects permission) gets a FORBIDDEN error for the
+// issue's project items, with the rest of the data. gh shows the issue
+// without its projects; so does the gateway.
+func TestViewWithForbiddenProjectItems(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	var queries atomic.Int32
+	got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+		queries.Add(1)
+		req := testGraphRequest(r)
+		out := graphViewResponse(req, repoID)
+		if strings.Contains(req.Query, "projectItems") {
+			item := out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any)
+			item["projectPage"] = graphPage(1, "", nil)
+			out["errors"] = []any{map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "projectPage", "nodes", 0},
+			}}
+		}
+		return jsonResponse(r, http.StatusOK, out), nil
+	}, api.IssueView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:issues:read", "acme/widgets"})
+	var out struct {
+		Title        string            `json:"title"`
+		ProjectItems []json.RawMessage `json:"projectItems"`
+	}
+	if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.ProjectItems == nil || len(out.ProjectItems) != 0 {
+		t.Fatalf("HTTP %d %s, want the issue with no project items", got.status, got.body)
+	}
+	if queries.Load() != 2 {
+		t.Fatalf("%d GraphQL queries, want the view and the view without project items", queries.Load())
+	}
 }

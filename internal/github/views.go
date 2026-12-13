@@ -373,7 +373,8 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		}
 		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
 	}
-	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + " " + connectionSelection("projectPage", projectSelection, "")
+	projects := " " + connectionSelection("projectPage", projectSelection, "")
+	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + projects
 	if in.IncludeComments {
 		fields += " " + connectionSelection("commentPage", commentSelection, "")
 	} else {
@@ -393,6 +394,16 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	}
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item, number: in.Number}
 	out, err := viewGraph[viewQuery](r, fields, "")
+	readProjects := true
+	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && gqlErr.onlyForbiddenUnder("repository", "item", "projectPage") {
+		// GitHub refuses project items to a credential without access to
+		// the projects (a fine-grained token or GitHub App without the
+		// Projects permission). gh leaves them out of a view and shows
+		// the rest (cli/cli v2.107.0 api.ProjectsV2IgnorableError); the
+		// view is read again without them.
+		readProjects = false
+		out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -413,11 +424,14 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, err
 	}
 	collections := map[string]bool{
-		"assignees": true, "labels": true, "projectItems": true, "comments": in.IncludeComments,
+		"assignees": true, "labels": true, "projectItems": readProjects, "comments": in.IncludeComments,
 		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err
+	}
+	if !readProjects {
+		out.ProjectItems = []api.ProjectItem{}
 	}
 	if pr && in.IncludeComments {
 		if out.ReviewComments, err = r.reviewComments(); err != nil {
