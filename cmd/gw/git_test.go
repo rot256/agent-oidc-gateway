@@ -1864,8 +1864,9 @@ func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
 }
 
 // TestGitSSHHelperReportsDroppedConnection checks what gw git's SSH helper
-// shows when the gateway drops the connection mid-operation, as it does when
-// the grant or the session ends: OpenSSH's own line for GitHub and exit
+// shows when the gateway drops the connection mid-operation (after GitHub
+// accepted the command or while it still is), as it does when the grant or
+// the session ends: OpenSSH's own line for GitHub and exit
 // status 255, as git over ssh to GitHub shows a dropped connection.
 func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1893,17 +1894,24 @@ func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 	env["PATH"] = "/usr/bin:/bin"
 	env["GW_INTERNAL_GIT_ROUTED"] = "1"
 
-	var stdout, stderr bytes.Buffer
-	code := runGitSSHHelper(t.Context(), []string{"git@gw.invalid", "git-upload-pack 'octo/drop-conn.git'"}, cliOptions{
-		cwd:    work,
-		getenv: func(k string) string { return env[k] },
-		stdin:  strings.NewReader(""),
-		stdout: &stdout,
-		stderr: &stderr,
-		nowFn:  func() time.Time { return now },
-	})
-	if want := "Connection to github.com closed by remote host.\r\n"; code != exitSSHError || stdout.String() != "before-drop\n" || stderr.String() != want {
-		t.Fatalf("dropped connection: exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q",
-			code, stdout.String(), stderr.String(), exitSSHError, "before-drop\n", want)
+	// The gateway drops the connection after GitHub accepted the command,
+	// or while it is still accepting it (the exec request unanswered).
+	for _, tc := range []struct{ repo, stdout string }{
+		{"drop-conn", "before-drop\n"},
+		{"drop-pending", ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := runGitSSHHelper(t.Context(), []string{"git@gw.invalid", "git-upload-pack 'octo/" + tc.repo + ".git'"}, cliOptions{
+			cwd:    work,
+			getenv: func(k string) string { return env[k] },
+			stdin:  strings.NewReader(""),
+			stdout: &stdout,
+			stderr: &stderr,
+			nowFn:  func() time.Time { return now },
+		})
+		if want := "Connection to github.com closed by remote host.\r\n"; code != exitSSHError || stdout.String() != tc.stdout || stderr.String() != want {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q",
+				tc.repo, code, stdout.String(), stderr.String(), exitSSHError, tc.stdout, want)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -152,15 +153,21 @@ clients:
 	if got := gw("git", "ls-remote", remote, "refs/heads/main"); got.code != 0 || got.out != upGit.mainOID+"\trefs/heads/main\n" {
 		t.Fatalf("gw git ls-remote with the grant: %+v", got)
 	}
+	if got := gw("rm", "--all"); got.code != 0 {
+		t.Fatalf("gw rm --all: %+v", got)
+	}
 
 	// git's own report of a connection that closed before the server said
 	// anything.
 	const gitFatal = "fatal: Could not read from remote repository.\n\n" +
 		"Please make sure you have the correct access rights\nand the repository exists.\n"
-	midFetch := func(t *testing.T, end func()) {
+	// GitHub has accepted the fetch (hold), or is still accepting it
+	// (holdExec: the gateway's exec request unanswered), when the grant
+	// ends; either way the agent sees the connection dropped.
+	midFetch := func(t *testing.T, hold *atomic.Bool, end func()) {
 		t.Helper()
-		upGit.hold.Store(true)
-		defer upGit.hold.Store(false)
+		hold.Store(true)
+		defer hold.Store(false)
 		// gw git runs git, which runs gw's SSH helper: run them as a process
 		// group, so a stuck run can be killed whole, and bound the wait for
 		// the output pipes, which a leftover descendant could hold open.
@@ -208,17 +215,26 @@ clients:
 		}
 	}
 
-	t.Run("human revokes the grant during a fetch", func(t *testing.T) {
-		midFetch(t, func() {
-			submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant"), http.StatusOK)
+	for _, phase := range []struct {
+		name string
+		hold *atomic.Bool
+	}{
+		{"during a fetch", &upGit.hold},
+		{"while GitHub starts the fetch", &upGit.holdExec},
+	} {
+		t.Run("human revokes the grant "+phase.name, func(t *testing.T) {
+			grant()
+			midFetch(t, phase.hold, func() {
+				submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant"), http.StatusOK)
+			})
 		})
-	})
-	t.Run("agent removes the grant during a fetch", func(t *testing.T) {
-		grant()
-		midFetch(t, func() {
-			if got := gw("rm", "--all"); got.code != 0 {
-				t.Fatalf("gw rm --all: %+v", got)
-			}
+		t.Run("agent removes the grant "+phase.name, func(t *testing.T) {
+			grant()
+			midFetch(t, phase.hold, func() {
+				if got := gw("rm", "--all"); got.code != 0 {
+					t.Fatalf("gw rm --all: %+v", got)
+				}
+			})
 		})
-	})
+	}
 }

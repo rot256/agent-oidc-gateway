@@ -267,6 +267,13 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									HadPTY:  hadPTY,
 								})
 								srv.mu.Unlock()
+								if ep.Command == "drop-pending" || ep.Command == "git-upload-pack 'octo/drop-pending.git'" {
+									// Like the gateway when the grant ends
+									// while the command is being started:
+									// the exec request is never answered.
+									conn.closeSending()
+									return
+								}
 								if ep.Command == "drop-conn" || ep.Command == "git-upload-pack 'octo/drop-conn.git'" {
 									// Like the gateway when the grant ends mid-command.
 									if r.WantReply {
@@ -1174,6 +1181,12 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "connection closed by the server",
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
+				strictStderr: true,
+			},
+			{
+				name:         "connection closed while the command starts",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-pending"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-pending"},
 				strictStderr: true,
 			},
 			{

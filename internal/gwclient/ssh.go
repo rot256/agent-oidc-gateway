@@ -398,6 +398,15 @@ func DialGatewaySSH(
 	return client, nil
 }
 
+// closedByServer reports whether the server closed the connection: reading
+// from it ended at end of file. A request or channel open that fails then
+// failed because the connection went away before the server answered, as
+// when the gateway drops the connection because the grant ended while it
+// was starting the command; OpenSSH reports that as a closed connection.
+func (c *SSHClient) closedByServer() bool {
+	return errors.Is(c.conn.readFailure(), io.EOF)
+}
+
 // RunSSHExec opens a single SSH session channel on client, optionally sends
 // requested env variables, sends an "exec" request with req.Command, relays
 // binary stdin (half-closing on EOF) and separate stdout/stderr streams to
@@ -420,6 +429,9 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 			return sshExitTransportError, fmt.Errorf("open SSH session channel: %w (%w)", ctxErr, err)
+		}
+		if client.closedByServer() {
+			return sshExitTransportError, ErrSSHConnectionClosed
 		}
 		return sshExitTransportError, fmt.Errorf("open SSH session channel: %w", err)
 	}
@@ -464,6 +476,9 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 				if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 					return sshExitTransportError, fmt.Errorf("send SSH env request: %w (%w)", ctxErr, err)
 				}
+				if client.closedByServer() {
+					return sshExitTransportError, ErrSSHConnectionClosed
+				}
 				return sshExitTransportError, fmt.Errorf("send SSH env request: %w", err)
 			}
 		}
@@ -475,6 +490,9 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 		_ = ch.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 			return sshExitTransportError, fmt.Errorf("send SSH exec request: %w (%w)", ctxErr, err)
+		}
+		if client.closedByServer() {
+			return sshExitTransportError, ErrSSHConnectionClosed
 		}
 		return sshExitTransportError, fmt.Errorf("send SSH exec request: %w", err)
 	}
