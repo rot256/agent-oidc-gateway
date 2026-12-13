@@ -267,6 +267,9 @@ func (ft *fakeTarget) waitBlockStarts(t *testing.T, n int) {
 type blockingGitHandler struct {
 	started chan struct{}
 	active  atomic.Int64
+	// drain, when set, makes each exec read and discard its stdin, as a
+	// relay forwarding a push to GitHub does.
+	drain atomic.Bool
 }
 
 func (h *blockingGitHandler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
@@ -274,6 +277,9 @@ func (h *blockingGitHandler) HandleExec(ctx context.Context, req sshgw.GitExecRe
 	defer h.active.Add(-1)
 	if req.Request.WantReply {
 		_ = req.Request.Reply(true, nil)
+	}
+	if h.drain.Load() {
+		go func() { _, _ = io.Copy(io.Discard, req.Channel) }()
 	}
 	h.started <- struct{}{}
 	<-ctx.Done()

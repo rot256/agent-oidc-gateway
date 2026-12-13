@@ -2,6 +2,7 @@ package sshgw_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -358,5 +359,125 @@ func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Man
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the agent's git session did not end after the session ended")
+	}
+}
+
+// firstReadErrConn records the first error reading from the connection.
+type firstReadErrConn struct {
+	net.Conn
+	mu  sync.Mutex
+	err error
+}
+
+func (c *firstReadErrConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.mu.Lock()
+		if c.err == nil {
+			c.err = err
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *firstReadErrConn) firstErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// TestGrantEndWhileUploadingEndsWithEOF revokes the grant of a box session
+// while the agent keeps uploading stdin, so data keeps arriving at the
+// gateway's socket when the connection is closed.
+// The agent must read end of file, as from a server closing the
+// connection, not a reset: an SSH client reports a reset as failing to
+// reach the server (OpenSSH and gw ssh print "Connection to <host> closed
+// by remote host." only for the end of file).
+//
+// The same holds for git connections (a push uploading its pack) when the
+// session ends.
+func TestGrantEndWhileUploadingEndsWithEOF(t *testing.T) {
+	t.Run("box exec, grant revoked", func(t *testing.T) { testUploadEndsWithEOF(t, false) })
+	t.Run("git, session revoked", func(t *testing.T) { testUploadEndsWithEOF(t, true) })
+}
+
+func testUploadEndsWithEOF(t *testing.T, git bool) {
+	env := newConcEnv(t)
+	env.serve()
+	sess := env.newSession(t)
+	raw, err := net.Dial("tcp", env.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &firstReadErrConn{Conn: raw}
+	// The box's "cat", and the git handler, read stdin as it comes, so
+	// the upload keeps streaming into the gateway until it closes.
+	user, command := concBox+"+"+concAccount, "cat"
+	if git {
+		user, command = "git", "git-receive-pack 'test-repo.git'"
+		env.git.drain.Store(true)
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, env.ln.Addr().String(), &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            user,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
+		HostKeyCallback: ssh.FixedHostKey(env.srv.HostPublicKey()),
+	})
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	defer client.Close()
+	s, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := s.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := s.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, stdout) }()
+	if err := s.Start(command); err != nil {
+		t.Fatal(err)
+	}
+	if git {
+		<-env.git.started
+	}
+	uploading := make(chan struct{})
+	go func() {
+		chunk := make([]byte, 32<<10)
+		var once sync.Once
+		for {
+			if _, err := stdin.Write(chunk); err != nil {
+				return
+			}
+			once.Do(func() { close(uploading) })
+		}
+	}()
+	<-uploading
+
+	var endErr error
+	if git {
+		endErr = env.svc.RevokeSession(context.Background(), sess.id, "approver-1", nil)
+	} else {
+		endErr = env.svc.RevokeGrant(context.Background(), sess.id, sess.grantID, "approver-1", nil)
+	}
+	if endErr != nil {
+		t.Fatal(endErr)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session did not end after the grant ended")
+	}
+	if err := conn.firstErr(); !errors.Is(err, io.EOF) {
+		t.Fatalf("the agent's connection ended with %v, want end of file", err)
 	}
 }

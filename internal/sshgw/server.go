@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/net/netutil"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -267,15 +266,33 @@ func (s *Server) Serve(ln net.Listener) error {
 		s.mu.Unlock()
 		return net.ErrClosed
 	}
-	if s.maxConnections > 0 {
-		ln = netutil.LimitListener(ln, s.maxConnections)
-	}
 	s.ln = ln
 	s.mu.Unlock()
 
+	// At most maxConnections connections are handled at once; Accept
+	// waits for a free slot. (Not netutil.LimitListener: its connection
+	// wrapper hides the TCP connection's CloseWrite, which the graceful
+	// close needs.)
+	var slots chan struct{}
+	if s.maxConnections > 0 {
+		slots = make(chan struct{}, s.maxConnections)
+	}
+	release := func() {
+		if slots != nil {
+			<-slots
+		}
+	}
 	for {
+		if slots != nil {
+			select {
+			case slots <- struct{}{}:
+			case <-s.baseCtx.Done():
+				return nil
+			}
+		}
 		conn, err := ln.Accept()
 		if err != nil {
+			release()
 			s.mu.Lock()
 			closed := s.closed
 			s.mu.Unlock()
@@ -290,12 +307,14 @@ func (s *Server) Serve(ln net.Listener) error {
 		if s.closed {
 			s.mu.Unlock()
 			_ = conn.Close()
+			release()
 			return nil
 		}
 		s.wg.Add(1)
 		s.mu.Unlock()
 		go func(c net.Conn) {
 			defer s.wg.Done()
+			defer release()
 			s.handleConn(c)
 		}(conn)
 	}
@@ -702,6 +721,7 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 }
 
 func (s *Server) handleConn(rawConn net.Conn) {
+	rawConn = newGracefulConn(rawConn)
 	stopHandshakeCancel := context.AfterFunc(s.baseCtx, func() { _ = rawConn.Close() })
 	_ = rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
 	sconn, chans, reqs, err := ssh.NewServerConn(rawConn, s.sshConfig)
@@ -711,6 +731,9 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		return
 	}
 	_ = rawConn.SetDeadline(time.Time{})
+	// From here on, closing the connection ends it as a server closing it
+	// does (end of file), even while the agent is still sending.
+	enableGracefulClose(rawConn)
 
 	if sconn.Permissions == nil {
 		_ = sconn.Close()

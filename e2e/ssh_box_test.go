@@ -45,8 +45,14 @@ type sshBoxRun struct {
 
 func startSSHBoxRun(t *testing.T, dir string, env []string, name string, args ...string) *sshBoxRun {
 	t.Helper()
+	return startSSHBoxRunStdin(t, dir, env, nil, name, args...)
+}
+
+// startSSHBoxRunStdin is startSSHBoxRun with stdin read from stdin.
+func startSSHBoxRunStdin(t *testing.T, dir string, env []string, stdin io.Reader, name string, args ...string) *sshBoxRun {
+	t.Helper()
 	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = dir, env
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, env, stdin
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -720,8 +726,44 @@ clients:
 		requireCommandResult(t, gwSSH(nil, gwDest, "true"), commandResult{err: missing(boxPerm, "box"), code: 1})
 	}
 
+	// The same while the client keeps uploading: the gateway must still
+	// end the connection as a server closing it does (end of file), not
+	// with a reset from closing a socket with unread data. Native ssh
+	// uploading through dropRelay's twin shows OpenSSH's report.
+	uploadRelay := startHalfCloseRelay(t, box.Addr)
+	_, uploadRelayPort, err := net.SplitHostPort(uploadRelay.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled.WritePrivateFile(t, boxKnownHosts, []byte(fmt.Sprintf("[%s]:%s %s\n[127.0.0.1]:%s %s\n[127.0.0.1]:%s %s\n", boxHost, boxPort, box.HostKey, relayPort, box.HostKey, uploadRelayPort, box.HostKey)))
+	uploadFile := func() string {
+		return fmt.Sprintf("/tmp/gw-ssh-e2e-%d-%d.pid", os.Getpid(), time.Now().UnixNano())
+	}
+	nativeUploadPID := uploadFile()
+	nativeUpload := startSSHBoxRunStdin(t, work, nativeEnv, zeros{}, nativeSSH, append(slices.Clone(nativePrefix), "-p", uploadRelayPort, acct+"@127.0.0.1", remoteUpload(nativeUploadPID))...)
+	nativeUpload.ready(t)
+	uploadRelay.drop()
+	if dropped, want := nativeUpload.wait(t, 10*time.Second), (commandResult{err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 255}); dropped != want {
+		t.Fatalf("native ssh uploading on a dropped connection: %+v, want %+v", dropped, want)
+	}
+
 	t.Run("human revokes the grant during a session", func(t *testing.T) {
 		r, pidFile := live(t)
+		revoke := loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant")
+		submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK)
+		requireClosed(t, r, pidFile, 10*time.Second)
+	})
+
+	t.Run("human revokes the grant during an upload", func(t *testing.T) {
+		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec"))
+		pidFile := uploadFile()
+		t.Cleanup(func() {
+			cmd := exec.Command(nativeSSH, append(slices.Clone(nativePrefix), nativeArgs("rm -f "+pidFile)...)...)
+			cmd.Env = nativeEnv
+			_ = cmd.Run()
+		})
+		r := startSSHBoxRunStdin(t, work, env, zeros{}, gwBin, "ssh", gwDest, remoteUpload(pidFile))
+		r.ready(t)
 		revoke := loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant")
 		submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK)
 		requireClosed(t, r, pidFile, 10*time.Second)
@@ -880,6 +922,20 @@ func runSSHBoxCommand(t *testing.T, dir string, env []string, stdin []byte, name
 // it cannot record its PID.
 func remoteLoop(pidFile string) string {
 	return "echo $$ >" + pidFile + " && echo ready && while :; do echo tick; sleep 0.1; done"
+}
+
+// remoteUpload is a remote command that reads its stdin until it ends,
+// recording its PID like remoteLoop.
+func remoteUpload(pidFile string) string {
+	return "echo $$ >" + pidFile + " && echo ready && exec cat >/dev/null"
+}
+
+// zeros is an endless upload.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // remoteGone checks that the process whose PID a remote loop recorded in
