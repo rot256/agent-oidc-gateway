@@ -17,8 +17,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-// ErrRepoNotFound marks a repository that does not match the requested name.
-var ErrRepoNotFound = errors.New("repository does not match the requested name")
+// ErrRepoNotFound marks a repository GitHub does not show under the
+// requested name: it does not exist, the credential cannot see it, or it
+// moved to another name.
+var ErrRepoNotFound = errors.New("repository not found under the requested name")
 
 // ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
 var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
@@ -55,12 +57,12 @@ type RepoIdentity struct {
 	DefaultBranch string
 }
 
-// RepoIdentityResolver resolves an exact, case-preserving owner/name to its
-// immutable ID and optional default branch name.
+// RepoIdentityResolver resolves an owner/name, matched case-insensitively as
+// GitHub does, to its immutable ID and optional default branch name.
 type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
 
 // NewRepoResolver uses the gateway's GitHub REST credentials and never follows
-// redirects. A moved or mis-cased repository is not the requested resource.
+// redirects. A moved repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 	resolve := NewRepoIdentityResolver(cfg, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
@@ -74,18 +76,20 @@ func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 func NewRepoIdentityResolver(cfg GitHubConfig, log *auditlog.Logger) RepoIdentityResolver {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsutil.OutboundClientConfig()
-	return newRepoIdentityResolver(cfg, transport, log)
+	return NewRepoIdentityResolverTransport(cfg, transport, log)
 }
 
 func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver {
-	resolve := newRepoIdentityResolver(cfg, transport, nil)
+	resolve := NewRepoIdentityResolverTransport(cfg, transport, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
 		id, err := resolve(ctx, slug)
 		return id.ID, err
 	}
 }
 
-func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log *auditlog.Logger) RepoIdentityResolver {
+// NewRepoIdentityResolverTransport is NewRepoIdentityResolver over the given
+// transport, such as one that trusts a test server.
+func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTripper, log *auditlog.Logger) RepoIdentityResolver {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   15 * time.Second,
@@ -147,7 +151,10 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		if result.ID <= 0 {
 			return RepoIdentity{}, fmt.Errorf("%w: GitHub response lacks a repository ID", ErrInvalidRepoResponse)
 		}
-		if result.FullName != slug {
+		// GitHub matches owner and repository names case-insensitively and
+		// answers with its own spelling; grant targets are lowercased. The
+		// repository ID, not the spelling, is the identity bound to grants.
+		if !strings.EqualFold(result.FullName, slug) {
 			return RepoIdentity{}, ErrRepoNotFound
 		}
 		defaultBranch := result.DefaultBranch

@@ -40,7 +40,9 @@ import (
 )
 
 const (
-	scenarioRepoSlug = "octo/widgets"
+	// GitHub's canonical spelling, in mixed case: GitHub matches names
+	// case-insensitively, and grant targets are lowercased.
+	scenarioRepoSlug = "Octo/Widgets"
 	scenarioRepoID   = int64(123)
 	scenarioGHToken  = "ghp_scenario_fixture_token_0123456789"
 	scenarioDate     = "2026-12-07T00:00:00Z"
@@ -106,7 +108,7 @@ func (f *scenarioFakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 	idPrefix := fmt.Sprintf("/repositories/%d", scenarioRepoID)
 
 	switch {
-	case r.Method == http.MethodGet && (r.URL.Path == "/repos/"+scenarioRepoSlug || r.URL.Path == idPrefix):
+	case r.Method == http.MethodGet && (strings.EqualFold(r.URL.Path, "/repos/"+scenarioRepoSlug) || r.URL.Path == idPrefix):
 		writeJSON(http.StatusOK, repoObj)
 
 	case r.Method == http.MethodPost && r.URL.Path == idPrefix+"/pulls":
@@ -483,6 +485,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:           secret.New(scenarioGHToken),
+			APIBaseURL:      fakeGH.URL,
 			SSHKey:          secret.New(upOwnerPEM),
 			SSHUpstreamAddr: upLn.Addr().String(),
 			HostKeys:        []string{upHostPub},
@@ -522,12 +525,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	log := auditlog.New(io.Discard, 200)
 	unlocked, err := credservice.NewUnlocked(cfg, log,
 		credservice.WithClock(func() time.Time { return now }),
-		credservice.WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
-			if strings.EqualFold(slug, scenarioRepoSlug) {
-				return scenarioRepoID, nil
-			}
-			return 0, githubpolicy.ErrRepoNotFound
-		}),
+		credservice.WithGitHubRepoIdentityResolver(githubpolicy.NewRepoIdentityResolverTransport(cfg.GitHub, fakeGH.Client().Transport, nil)),
 	)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
@@ -599,7 +597,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		"sign:commit",
 	)
 	if code != 0 || !strings.Contains(string(addOut), "\nstanding sign:commit") ||
-		!strings.Contains(string(addOut), "\nstanding github:contents:write "+scenarioRepoSlug+"@agent/"+agentName+"/*") ||
+		!strings.Contains(string(addOut), "\nstanding github:contents:write "+strings.ToLower(scenarioRepoSlug)+"@agent/"+agentName+"/*") ||
 		strings.Contains(string(addOut), "grant_id=") {
 		t.Fatalf("gw add of standing pairs (code=%d): out=%s err=%s", code, addOut, errOut)
 	}

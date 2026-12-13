@@ -56,7 +56,7 @@ func (e *ApprovalEvidenceError) Matches(pair grants.Pair) bool {
 }
 
 type repoBinding struct {
-	slug string // exact GitHub full_name
+	slug string // owner/repository as the agent spelled it
 	id   int64
 }
 
