@@ -100,8 +100,14 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult
 			if !matchesRunRepo(r.Repository, auth.RepoID, slug) {
 				return nil, credservice.ErrRepositoryIdentity
 			}
-			if r.ID <= 0 || seen[r.ID] || r.WorkflowID <= 0 || r.Number <= 0 || r.CreatedAt == "" || r.UpdatedAt == "" {
+			if r.ID <= 0 || r.WorkflowID <= 0 || r.Number <= 0 || r.CreatedAt == "" || r.UpdatedAt == "" {
 				return nil, ErrUpstream
+			}
+			// GitHub pages by offset: a run created while the pages are
+			// read shifts the list, and the next page repeats the end of
+			// this one. Each run is listed once.
+			if seen[r.ID] {
+				continue
 			}
 			seen[r.ID] = true
 			if len(out.Runs) == limit || in.Branch != "" &&
@@ -209,12 +215,17 @@ func (s *Service) listWorkflows(ctx context.Context, auth *credservice.Authoriza
 			return nil, ErrUpstream
 		}
 		for _, wf := range payload.Workflows {
-			if wf.ID <= 0 || wf.Name == "" || seen[wf.ID] {
+			if wf.ID <= 0 || wf.Name == "" {
 				return nil, ErrUpstream
 			}
+			// Offset paging repeats a workflow when one is added while
+			// the pages are read; each is listed once.
+			if seen[wf.ID] {
+				continue
+			}
 			seen[wf.ID] = true
+			out = append(out, wf)
 		}
-		out = append(out, payload.Workflows...)
 		if !more {
 			return out, nil
 		}

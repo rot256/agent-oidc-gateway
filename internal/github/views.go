@@ -628,19 +628,26 @@ func (r *viewReader) reviewComments() ([]api.ReviewComment, error) {
 		if items == nil || len(items) > collectionPageSize || more && len(items) == 0 {
 			return nil, ErrUpstream
 		}
+		fresh := items[:0]
 		for _, item := range items {
-			if item.ID <= 0 || item.NodeID == "" || item.HTMLURL == "" || item.CreatedAt == "" || item.UpdatedAt == "" || seen[item.ID] {
+			if item.ID <= 0 || item.NodeID == "" || item.HTMLURL == "" || item.CreatedAt == "" || item.UpdatedAt == "" {
 				return nil, ErrUpstream
 			}
+			// Offset paging repeats a comment when the list shifts while
+			// the pages are read; each comment is listed once.
+			if seen[item.ID] {
+				continue
+			}
 			seen[item.ID] = true
+			fresh = append(fresh, item)
 		}
-		if len(items) > 0 {
-			if err := r.countBytes(items); err != nil {
+		if len(fresh) > 0 {
+			if err := r.countBytes(fresh); err != nil {
 				return nil, err
 			}
 			r.bytes--
 		}
-		out = append(out, items...)
+		out = append(out, fresh...)
 		if !more {
 			return out, nil
 		}
