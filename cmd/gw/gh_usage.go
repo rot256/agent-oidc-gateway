@@ -216,8 +216,15 @@ func checkGHUsage(ctx context.Context, group, canonSub string, pf *ghCommandFlag
 		if !bodyFileReadable(pf, opts) {
 			return 0, false
 		}
-		if noPrompt && !pf.changed("title") && !pf.changed("body") && pf.bodyFile == "" {
+		if noPrompt && !pf.changed("title") && !pf.changed("body") && pf.bodyFile == "" &&
+			!pf.changed("add-project") && !pf.changed("remove-project") {
 			return refuse("--title, --body, --reviewer, --assignee, --label, --project, or --milestone required when not running interactively")
+		}
+	case "issue edit":
+		// cli/cli v2.107.0 pkg/cmd/issue/edit/edit.go RunE (cobra requires
+		// an issue argument first).
+		if len(pf.positional) > 0 && noPrompt && !pf.changed("add-project") && !pf.changed("remove-project") {
+			return refuse("field to edit flag required when not running interactively")
 		}
 	case "pr comment", "issue comment":
 		// cli/cli v2.107.0 pkg/cmd/pr/comment/comment.go PreRunE and

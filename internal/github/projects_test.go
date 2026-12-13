@@ -515,3 +515,167 @@ func TestIssueProjectItemsKeepReadableProjects(t *testing.T) {
 		t.Fatalf("kept %+v", got)
 	}
 }
+
+// fakeItemProjects answers the gateway's --project queries and the REST
+// issue and pull request routes they run with, for acme/widgets.
+type fakeItemProjects struct {
+	mu        sync.Mutex
+	calls     []string
+	mutations []map[string]any
+}
+
+func (f *fakeItemProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.URL.Path != "/graphql" {
+		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /repositories/1001/issues":
+			write(map[string]any{"number": 11, "title": "T", "state": "open", "html_url": "https://github.com/acme/widgets/issues/11", "user": map[string]any{"login": "x"}})
+		case "GET /repositories/1001/issues/7":
+			write(map[string]any{"number": 7, "title": "Seven", "state": "open", "html_url": "https://github.com/acme/widgets/issues/7", "user": map[string]any{"login": "x"}})
+		case "GET /repositories/1001/pulls/42":
+			write(map[string]any{"number": 42, "title": "PR", "state": "open", "html_url": "https://github.com/acme/widgets/pull/42",
+				"head": map[string]any{"ref": "feature", "sha": concHeadSHA}, "base": map[string]any{"ref": "main", "sha": concHeadSHA}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			write(map[string]any{"message": "Not Found"})
+		}
+		return
+	}
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	body, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(body, &req)
+	project := func(id, title string, number int) map[string]any {
+		return map[string]any{"id": id, "title": title, "number": number, "closed": false,
+			"owner": map[string]any{"__typename": "Organization", "login": "acme"}}
+	}
+	page := map[string]any{"hasNextPage": false}
+	switch {
+	case strings.Contains(req.Query, "GatewayItemProjectCandidates"):
+		f.calls = append(f.calls, "candidates")
+		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": 1001,
+			"linked": map[string]any{"pageInfo": page, "nodes": []any{project("PVT_acme1", "Roadmap", 1)}},
+			"owner": map[string]any{"__typename": "Organization", "owned": map[string]any{"pageInfo": page,
+				"nodes": []any{project("PVT_acme1", "Roadmap", 1), project("PVT_acme3", "Mixed", 3)}}}}}})
+	case strings.Contains(req.Query, "GatewayItemProjectItems"):
+		f.calls = append(f.calls, "items")
+		n := int(req.Variables["number"].(float64))
+		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": 1001, "item": map[string]any{
+			"id": "C_" + strconv.Itoa(n), "number": n, "projectItems": map[string]any{"pageInfo": page,
+				"nodes": []any{map[string]any{"id": "PVTI_on1", "project": map[string]any{"id": "PVT_acme1"}}}}}}}})
+	case strings.Contains(req.Query, "GatewayItemProjectAdd"):
+		f.mutations = append(f.mutations, map[string]any{"add": req.Variables["input"]})
+		write(map[string]any{"data": map[string]any{"addProjectV2ItemById": map[string]any{"item": map[string]any{"id": "PVTI_new"}}}})
+	case strings.Contains(req.Query, "GatewayItemProjectRemove"):
+		f.mutations = append(f.mutations, map[string]any{"remove": req.Variables["input"]})
+		write(map[string]any{"data": map[string]any{"deleteProjectV2Item": map[string]any{"deletedItemId": "PVTI_on1"}}})
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		write(map[string]any{"message": "unexpected query"})
+	}
+}
+
+func newItemProjectService(t *testing.T, pairs ...[2]string) (*Service, *fakeItemProjects, credservice.Identity) {
+	t.Helper()
+	fake := &fakeItemProjects{}
+	srv := httptest.NewTLSServer(fake)
+	t.Cleanup(srv.Close)
+	svc, _, identity := newProjectService(t, pairs...)
+	return NewService(svc.auth, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client())), fake, identity
+}
+
+// TestIssueCreateProjectsResolveFirst: --project titles are resolved and
+// authorized before the issue is created; the issue is then added to each.
+func TestIssueCreateProjectsResolveFirst(t *testing.T) {
+	svc, fake, id := newItemProjectService(t,
+		[2]string{githubpolicy.PermIssuesWrite, "acme/widgets"}, [2]string{githubpolicy.PermProjectsWrite, "acme/1"},
+		[2]string{githubpolicy.PermProjectsRead, "acme/3"})
+	out, err := svc.IssueCreate(t.Context(), IssueCreateInput{Identity: id, Repo: "acme/widgets", Title: "T", Body: "B", Projects: []string{"roadmap"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Number != 11 || len(fake.mutations) != 1 {
+		t.Fatalf("created %+v, mutations %v", out, fake.mutations)
+	}
+	add := fake.mutations[0]["add"].(map[string]any)
+	if add["projectId"] != "PVT_acme1" || add["contentId"] != "C_11" {
+		t.Fatalf("add input = %v", add)
+	}
+
+	for _, tc := range []struct {
+		title   string
+		missing string
+	}{
+		{"Nope", ""},
+		{"Mixed", "github:projects:write acme/3"},
+	} {
+		fake.calls, fake.mutations = nil, nil
+		_, err := svc.IssueCreate(t.Context(), IssueCreateInput{Identity: id, Repo: "acme/widgets", Title: "T", Body: "B", Projects: []string{tc.title}})
+		var missing *credservice.MissingGrantError
+		var notFound *projectTitleNotFoundError
+		switch {
+		case tc.missing != "":
+			if !errors.As(err, &missing) || missing.Pair.String() != tc.missing {
+				t.Fatalf("--project %s = %v, want missing %s", tc.title, err, tc.missing)
+			}
+		default:
+			if !errors.As(err, &notFound) || notFound.Title != tc.title {
+				t.Fatalf("--project %s = %v, want not found", tc.title, err)
+			}
+		}
+		if slices.Contains(fake.calls, "POST /repositories/1001/issues") || len(fake.mutations) != 0 {
+			t.Fatalf("--project %s created the issue or changed projects: %v %v", tc.title, fake.calls, fake.mutations)
+		}
+	}
+}
+
+// TestIssueEditRemovesProjectItem removes the issue's item from the named
+// project, and refuses a project the issue is not on.
+func TestIssueEditRemovesProjectItem(t *testing.T) {
+	svc, fake, id := newItemProjectService(t,
+		[2]string{githubpolicy.PermIssuesWrite, "acme/widgets"}, [2]string{githubpolicy.PermProjectsWrite, "acme/1"},
+		[2]string{githubpolicy.PermProjectsWrite, "acme/3"})
+	out, err := svc.IssueEdit(t.Context(), id, api.IssueEditInput{Repo: "acme/widgets", Number: 7, RemoveProjects: []string{"Roadmap"}, AddProjects: []string{"Mixed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.HTMLURL != "https://github.com/acme/widgets/issues/7" || len(fake.mutations) != 2 {
+		t.Fatalf("edit = %+v, mutations %v", out, fake.mutations)
+	}
+	if add := fake.mutations[0]["add"].(map[string]any); add["projectId"] != "PVT_acme3" || add["contentId"] != "C_7" {
+		t.Fatalf("add = %v", add)
+	}
+	if rm := fake.mutations[1]["remove"].(map[string]any); rm["projectId"] != "PVT_acme1" || rm["itemId"] != "PVTI_on1" {
+		t.Fatalf("remove = %v", rm)
+	}
+	fake.mutations = nil
+	if _, err := svc.IssueEdit(t.Context(), id, api.IssueEditInput{Repo: "acme/widgets", Number: 7, RemoveProjects: []string{"Mixed"}}); !isGitHubStatus(err, http.StatusUnprocessableEntity) {
+		t.Fatalf("remove from a project the issue is not on = %v", err)
+	}
+	if len(fake.mutations) != 0 {
+		t.Fatalf("mutations = %v", fake.mutations)
+	}
+}
+
+// TestPREditProjectsOnly changes only the pull request's projects.
+func TestPREditProjectsOnly(t *testing.T) {
+	svc, fake, id := newItemProjectService(t,
+		[2]string{githubpolicy.PermPullRequestsWrite, "acme/widgets"}, [2]string{githubpolicy.PermProjectsWrite, "acme/3"})
+	out, err := svc.PREdit(t.Context(), PREditInput{Identity: id, Repo: "acme/widgets", Number: 42, AddProjects: []string{"mixed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.HTMLURL != "https://github.com/acme/widgets/pull/42" || len(fake.mutations) != 1 || slices.ContainsFunc(fake.calls, func(c string) bool { return strings.HasPrefix(c, "PATCH") }) {
+		t.Fatalf("edit = %+v, calls %v, mutations %v", out, fake.calls, fake.mutations)
+	}
+	var missing *credservice.MissingGrantError
+	if _, err := svc.PREdit(t.Context(), PREditInput{Identity: id, Repo: "acme/widgets", Number: 42, RemoveProjects: []string{"Roadmap"}}); !errors.As(err, &missing) || missing.Pair.String() != "github:projects:write acme/1" {
+		t.Fatalf("remove without write = %v", err)
+	}
+}

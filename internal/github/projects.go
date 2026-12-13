@@ -1458,14 +1458,12 @@ func (s *Service) ProjectDraftEdit(ctx context.Context, identity credservice.Ide
 }
 
 // ProjectEdit updates a project's title, description, readme, visibility
-// or closed state (github:projects:write).
+// or closed state (github:projects:write). An update that changes nothing
+// is sent too, as gh sends it (edit --visibility in lower case).
 func (s *Service) ProjectEdit(ctx context.Context, identity credservice.Identity, in api.ProjectEditInput) (*api.Project, error) {
 	ctx, endOperation := credservice.WithOperation(ctx)
 	defer endOperation()
 	const tool = "project_edit"
-	if in.Title == nil && in.ShortDescription == nil && in.Readme == nil && in.Public == nil && in.Closed == nil {
-		return nil, ErrInvalidInput
-	}
 	for _, s := range []*string{in.Title, in.ShortDescription, in.Readme} {
 		if s != nil && (!validProjectText(*s) || *s == "") {
 			return nil, ErrInvalidInput

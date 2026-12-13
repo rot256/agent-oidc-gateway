@@ -57,12 +57,12 @@ var validGHRunStatuses = []string{
 }
 
 const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
-  pr create (alias: new)   --title <t> (--body <b> | --body-file <f|->) [--draft] [--head <h>] [--base <b>] [-R <owner/repo>]
+  pr create (alias: new)   --title <t> (--body <b> | --body-file <f|->) [--draft] [--head <h>] [--base <b>] [--project <title>...] [-R <owner/repo>]
   pr list (alias: ls)      [--state <s>] [--head <h>] [--base <b>] [--author <a>] [--assignee <a>] [--label <l>...] [--draft] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   pr view <number>         [--comments] [--json <fields>] [-R <owner/repo>]
   pr checks <number>       [-R <owner/repo>]
   pr diff <number>         [--name-only] [--color <always|never|auto>] [--allow-escape-sequences] [-R <owner/repo>]
-  pr edit <number>         [--title <t>] [--body <b> | --body-file <f|->] [-R <owner/repo>]
+  pr edit <number>         [--title <t>] [--body <b> | --body-file <f|->] [--add-project <title>...] [--remove-project <title>...] [-R <owner/repo>]
   pr ready <number>        [--undo] [-R <owner/repo>]
   pr close <number>        [-R <owner/repo>]
   pr reopen <number>       [-R <owner/repo>]
@@ -71,7 +71,8 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   pr merge <number>        (--merge | --squash | --rebase) [--match-head-commit <sha>] [-R <owner/repo>]
   issue list (alias: ls)   [--state <s>] [--author <a>] [--assignee <a>] [--label <l>...] [--milestone <m>] [--mention <u>] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   issue view <number>      [--comments] [--json <fields>] [-R <owner/repo>]
-  issue create (alias: new) --title <t> (--body <b> | --body-file <f|->) [--label <l>...] [-R <owner/repo>]
+  issue create (alias: new) --title <t> (--body <b> | --body-file <f|->) [--label <l>...] [--project <title>...] [-R <owner/repo>]
+  issue edit <number>      (--add-project <title>... | --remove-project <title>...) [-R <owner/repo>]
   issue comment <number>   (--body <b> | --body-file <f|->) [-R <owner/repo>]
   issue close <number>     [--reason completed|"not planned"] [-R <owner/repo>]
   issue reopen <number>    [-R <owner/repo>]
@@ -80,6 +81,17 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   run rerun <run-id>       [--failed] [-R <owner/repo>]
   run watch <run-id>       [--exit-status] [--interval <sec>] [-R <owner/repo>]
   repo view [<owner/repo>] [--branch <b>] [--json <fields>]
+  project list (alias: ls) --owner <login> [--closed] [--limit <n>] [--format json [--jq <expr> | --template <t>]]
+  project view <number>    --owner <login> [--format json [--jq <expr> | --template <t>]]
+  project field-list <number> --owner <login> [--limit <n>] [--format json ...]
+  project item-list <number> --owner <login> [--limit <n>] [--field <name>... | --field-id <id>...] [--format json ...]
+  project item-add <number> --owner <login> --url <issue-or-pr-url> [--format json ...]
+  project item-create <number> --owner <login> --title <t> [--body <b>] [--format json ...]
+  project item-edit [<number>] (--id <item-id> | --url <url>) (--field <name> --value <v> | --field-id <id> --project-id <id> (--text | --number | --date | --single-select-option-id | --iteration-id | --clear) | --title <t> | --body <b>) [--owner <login>] [--format json ...]
+  project item-archive <number> --owner <login> --id <item-id> [--undo] [--format json ...]
+  project item-delete <number> --owner <login> --id <item-id> [--format json ...]
+  project edit <number>    --owner <login> (--title <t> | --description <d> | --readme <r> | --visibility PUBLIC|PRIVATE) [--format json ...]
+  project close <number>   --owner <login> [--undo] [--format json ...]
 
 gw gh supports github.com only. Unqualified repository selectors always
 target github.com. A non-github.com GH_HOST exits with status 3 on every
@@ -291,6 +303,9 @@ type ghCommandFlags struct {
 	attempt        uint64
 	failed         bool
 	interval       int
+	projects       []string
+	addProjects    []string
+	removeProjects []string
 	positional     []string
 	target         ghTargetProbe
 }
@@ -327,6 +342,32 @@ func printGHRootHelp(w io.Writer) {
 
 func printGHGroupHelp(w io.Writer, group string) bool {
 	switch group {
+	case "project":
+		fmt.Fprintln(w, "Work with GitHub Projects through the gateway.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh project <command> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
+		fmt.Fprintln(w, "  list (ls):     List the projects of an owner that you may read")
+		fmt.Fprintln(w, "  view:          View a project")
+		fmt.Fprintln(w, "  field-list:    List the fields of a project")
+		fmt.Fprintln(w, "  item-list:     List the items of a project")
+		fmt.Fprintln(w, "  item-add:      Add an issue or pull request to a project")
+		fmt.Fprintln(w, "  item-create:   Create a draft issue in a project")
+		fmt.Fprintln(w, "  item-edit:     Edit a project item's field value or a draft issue")
+		fmt.Fprintln(w, "  item-archive:  Archive or unarchive a project item")
+		fmt.Fprintln(w, "  item-delete:   Delete a project item")
+		fmt.Fprintln(w, "  edit:          Edit a project's title, description, readme or visibility")
+		fmt.Fprintln(w, "  close:         Close or reopen a project")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Projects are named --owner <login> and their number; @me is not routed.")
+		fmt.Fprintln(w, "Items from repositories you may not read show without their content.")
+		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		return true
 	case "pr":
 		fmt.Fprintln(w, "Work with GitHub pull requests through the gateway.")
 		fmt.Fprintln(w, "")
@@ -363,6 +404,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  create (new):  Create a new issue")
 		fmt.Fprintln(w, "  list (ls):     List issues in a repository")
 		fmt.Fprintln(w, "  view:          View an issue by number")
+		fmt.Fprintln(w, "  edit:          Add an issue to projects or remove it from them")
 		fmt.Fprintln(w, "  comment:       Add a comment to an issue")
 		fmt.Fprintln(w, "  close:         Close an issue")
 		fmt.Fprintln(w, "  reopen:        Reopen an issue")
@@ -423,7 +465,7 @@ var ghRoutedSubcommands = map[string]map[string]string{
 	"issue": {
 		"create": "create", "new": "create",
 		"list": "list", "ls": "list",
-		"view": "view", "comment": "comment", "close": "close", "reopen": "reopen",
+		"view": "view", "comment": "comment", "close": "close", "reopen": "reopen", "edit": "edit",
 	},
 	"run": {
 		"list": "list", "ls": "list",
@@ -432,6 +474,7 @@ var ghRoutedSubcommands = map[string]map[string]string{
 	"repo": {
 		"view": "view",
 	},
+	"project": ghProjectRouted,
 }
 
 func normalizeGHSubcommand(group, sub string) (string, bool) {
@@ -443,6 +486,10 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 	canon, ok := normalizeGHSubcommand(group, sub)
 	if !ok {
 		return false
+	}
+	if group == "project" {
+		printGHProjectHelp(w, canon)
+		return true
 	}
 	switch group + " " + canon {
 	case "pr create":
@@ -541,6 +588,21 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "issue edit":
+		fmt.Fprintln(w, "Edit the projects of an issue.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh issue edit <number> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --add-project title        Add the issue to projects by title")
+		fmt.Fprintln(w, "      --remove-project title     Remove the issue from projects by title")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "NOTES")
+		fmt.Fprintln(w, "  Needs github:issues:write on the repository and github:projects:write on")
+		fmt.Fprintln(w, "  each project. Any other issue edit flag runs native gh.")
 	case "pr ready":
 		fmt.Fprintln(w, "Mark a pull request as ready for review.")
 		fmt.Fprintln(w, "")
@@ -880,6 +942,9 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	group := firstWord
+	if group == "project" {
+		return runGHProject(ctx, args, afterFirst, opts, nonGHHost)
+	}
 	if group != "pr" && group != "issue" && group != "run" && group != "repo" {
 		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
@@ -1020,6 +1085,8 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		code = execGHView(ctx, pf, opts, false)
 	case "issue create":
 		code = execGHIssueCreate(ctx, pf, opts)
+	case "issue edit":
+		code = execGHIssueEdit(ctx, pf, opts)
 	case "issue comment":
 		code = execGHComment(ctx, pf, opts, false)
 	case "issue close":
@@ -1067,6 +1134,8 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 		fs.StringVarP(&pf.base, "base", "B", "", "")
 		fs.StringVarP(&pf.head, "head", "H", "", "")
+		// pkg/cmd/pr/create/create.go: -p, --project
+		fs.StringSliceVarP(&pf.projects, "project", "p", nil, "")
 	case "pr list":
 		// cli/cli v2.107.0 pkg/cmd/pr/list/list.go#L116-L126 & pkg/cmdutil/json_flags.go#L45
 		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
@@ -1091,10 +1160,17 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.BoolVar(&pf.nameOnly, "name-only", false, "")
 		fs.BoolVar(&pf.allowEscapes, "allow-escape-sequences", false, "")
 	case "pr edit":
-		// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L246-L248
+		// cli/cli v2.107.0 pkg/cmd/pr/edit/edit.go#L246-L248, --add-project and --remove-project
 		fs.StringVarP(&pf.title, "title", "t", "", "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
+		fs.StringSliceVar(&pf.addProjects, "add-project", nil, "")
+		fs.StringSliceVar(&pf.removeProjects, "remove-project", nil, "")
+	case "issue edit":
+		// cli/cli v2.107.0 pkg/cmd/issue/edit/edit.go: --add-project and
+		// --remove-project (gw gh routes no other issue edit flag).
+		fs.StringSliceVar(&pf.addProjects, "add-project", nil, "")
+		fs.StringSliceVar(&pf.removeProjects, "remove-project", nil, "")
 	case "pr ready":
 		// cli/cli v2.107.0 pkg/cmd/pr/ready/ready.go#L62
 		fs.BoolVar(&pf.undo, "undo", false, "")
@@ -1127,11 +1203,12 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.StringVarP(&pf.search, "search", "S", "", "")
 		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "issue create":
-		// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L180-L186
+		// cli/cli v2.107.0 pkg/cmd/issue/create/create.go#L180-L187
 		fs.StringVarP(&pf.title, "title", "t", "", "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
+		fs.StringSliceVarP(&pf.projects, "project", "p", nil, "")
 	case "issue close":
 		// cli/cli v2.107.0 pkg/cmd/issue/close/close.go#L85
 		ghStringEnumFlag(fs, &pf.reason, "reason", "r", "", []string{"completed", "not planned"})
@@ -1652,12 +1729,13 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	var res githubapi.PRMutationResult
 	code := callGHGateway(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
-		Repo:  repo,
-		Title: pf.title,
-		Body:  &body,
-		Head:  head,
-		Base:  base,
-		Draft: pf.draft,
+		Repo:     repo,
+		Title:    pf.title,
+		Body:     &body,
+		Head:     head,
+		Base:     base,
+		Draft:    pf.draft,
+		Projects: pf.projects,
 	}, &res)
 	if code != exitOK {
 		return code
@@ -2035,7 +2113,8 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	if bodyProvided && bodyFileProvided {
 		return ghFallbackNative
 	}
-	if !hasTitle && !bodyProvided && !bodyFileProvided {
+	editProjects := pf.changed("add-project") || pf.changed("remove-project")
+	if !hasTitle && !bodyProvided && !bodyFileProvided && !editProjects {
 		return ghFallbackNative
 	}
 
@@ -2065,10 +2144,12 @@ func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 
 	var res githubapi.PRMutationResult
 	code := callGHGateway(ctx, opts, githubapi.PREdit, githubapi.PREditInput{
-		Repo:   repo,
-		Number: num,
-		Title:  titlePtr,
-		Body:   bodyPtr,
+		Repo:           repo,
+		Number:         num,
+		Title:          titlePtr,
+		Body:           bodyPtr,
+		AddProjects:    pf.addProjects,
+		RemoveProjects: pf.removeProjects,
 	}, &res)
 	if code != exitOK {
 		return code
@@ -2450,10 +2531,11 @@ func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions)
 
 	var res githubapi.IssueMutationResult
 	code := callGHGateway(ctx, opts, githubapi.IssueCreate, githubapi.IssueCreateInput{
-		Repo:   repo,
-		Title:  pf.title,
-		Body:   &body,
-		Labels: labels,
+		Repo:     repo,
+		Title:    pf.title,
+		Body:     &body,
+		Labels:   labels,
+		Projects: pf.projects,
 	}, &res)
 	if code != exitOK {
 		return code
@@ -2461,6 +2543,34 @@ func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions)
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue create", []byte(line), fmt.Sprintf("issue #%d was created on GitHub", res.Number)) {
+		return exitGHError
+	}
+	return exitOK
+}
+
+// execGHIssueEdit is cli/cli v2.107.0 pkg/cmd/issue/edit for one issue
+// and only --add-project and --remove-project.
+func execGHIssueEdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok || !pf.changed("add-project") && !pf.changed("remove-project") {
+		return ghFallbackNative
+	}
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+	var res githubapi.IssueMutationResult
+	code := callGHGateway(ctx, opts, githubapi.IssueEdit, githubapi.IssueEditInput{
+		Repo:           repo,
+		Number:         num,
+		AddProjects:    pf.addProjects,
+		RemoveProjects: pf.removeProjects,
+	}, &res)
+	if code != exitOK {
+		return code
+	}
+	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
+	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue edit", []byte(line), fmt.Sprintf("issue #%d edit was saved on GitHub", num)) {
 		return exitGHError
 	}
 	return exitOK

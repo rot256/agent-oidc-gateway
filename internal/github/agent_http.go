@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,7 +29,10 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				if i.Body == nil || !validTitle(i.Title) {
 					return nil, ErrInvalidInput
 				}
-				out, err := s.PRCreate(ctx, PRCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Head: i.Head, Base: i.Base, Draft: i.Draft})
+				if !validProjectTitles(i.Projects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.PRCreate(ctx, PRCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Head: i.Head, Base: i.Base, Draft: i.Draft, Projects: i.Projects})
 				if err == nil && (out.Number <= 0 || out.HTMLURL == "") {
 					return nil, ErrUpstream
 				}
@@ -49,7 +53,11 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				if i.Title != nil && !validTitle(*i.Title) || i.State != "" && (i.Title != nil || i.Body != nil) || !validNumber(i.Number) {
 					return nil, ErrInvalidInput
 				}
-				out, err := s.PREdit(ctx, PREditInput{Identity: id, Repo: i.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, Draft: i.Draft})
+				if !validProjectTitles(i.AddProjects) || !validProjectTitles(i.RemoveProjects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.PREdit(ctx, PREditInput{Identity: id, Repo: i.Repo, Number: i.Number, Title: i.Title, Body: i.Body, State: i.State, Draft: i.Draft,
+					AddProjects: i.AddProjects, RemoveProjects: i.RemoveProjects})
 				if err == nil && out.State == "" {
 					return nil, ErrUpstream
 				}
@@ -96,11 +104,23 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 						return nil, ErrInvalidInput
 					}
 				}
-				out, err := s.IssueCreate(ctx, IssueCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Labels: i.Labels})
+				if !validProjectTitles(i.Projects) {
+					return nil, ErrInvalidInput
+				}
+				out, err := s.IssueCreate(ctx, IssueCreateInput{Identity: id, Repo: i.Repo, Title: i.Title, Body: *i.Body, Labels: i.Labels, Projects: i.Projects})
 				if err == nil && (out.Number <= 0 || out.HTMLURL == "") {
 					return nil, ErrUpstream
 				}
 				return out, err
+			}),
+		api.Prefix + api.IssueEdit: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and project titles to add or remove.",
+			func(i api.IssueEditInput) string { return i.Repo },
+			func(ctx context.Context, id credservice.Identity, i api.IssueEditInput) (*api.IssueMutationResult, error) {
+				if !validNumber(i.Number) || len(i.AddProjects)+len(i.RemoveProjects) == 0 ||
+					!validProjectTitles(i.AddProjects) || !validProjectTitles(i.RemoveProjects) {
+					return nil, ErrInvalidInput
+				}
+				return s.IssueEdit(ctx, id, i)
 			}),
 		api.Prefix + api.IssueComment: agentOperation(githubpolicy.PermIssuesWrite, "Supply an issue number and a nonempty comment body.",
 			func(i api.CommentInput) string { return i.Repo },
@@ -300,6 +320,10 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadRequest, errcode.LabelNotFound, "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
 		return problem(http.StatusBadGateway, errcode.LabelsRefused, "GitHub did not accept the requested issue labels.")
+	case errors.As(err, new(*projectTitleNotFoundError)):
+		var nf *projectTitleNotFoundError
+		errors.As(err, &nf)
+		return problem(http.StatusBadRequest, errcode.ProjectNotFound, fmt.Sprintf("'%s' not found among the open projects linked to the repository or owned by its organization.", nf.Title))
 	case errors.Is(err, errProjectsNoneReadable):
 		return problem(http.StatusForbidden, errcode.PermissionDenied, "gw gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
 	case errors.Is(err, errProjectNoCoverage):

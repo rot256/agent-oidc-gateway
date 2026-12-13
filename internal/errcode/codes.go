@@ -71,6 +71,7 @@ var (
 	PermissionDenied          = define("permission_denied")
 	PRClosed                  = define("pr_closed")
 	PRRevisionChanged         = define("pr_revision_changed")
+	ProjectNotFound           = define("project_not_found")
 	QuotaExceeded             = define("quota_exceeded")
 	RateLimited               = define("rate_limited")
 	RawSizeLimit              = define("raw_size_limit")

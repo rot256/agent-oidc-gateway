@@ -17,6 +17,7 @@ const (
 	IssueCreate     = "issue-create"
 	IssueComment    = "issue-comment"
 	IssueSetState   = "issue-set-state"
+	IssueEdit       = "issue-edit"
 	CIRuns          = "ci-runs"
 	CIRunView       = "ci-run-view"
 	CILog           = "ci-log"
@@ -42,6 +43,9 @@ type PRCreateInput struct {
 	Head  string  `json:"head"`
 	Base  string  `json:"base,omitempty"`
 	Draft bool    `json:"draft,omitzero"`
+	// Projects are the titles of projects to add the pull request to, as
+	// gh's --project names them.
+	Projects []string `json:"projects,omitempty"`
 }
 
 type PREditInput struct {
@@ -51,6 +55,10 @@ type PREditInput struct {
 	Body   *string `json:"body,omitzero"`
 	State  string  `json:"state,omitempty"`
 	Draft  *bool   `json:"draft,omitzero"`
+	// AddProjects and RemoveProjects are project titles, as gh's
+	// --add-project and --remove-project name them.
+	AddProjects    []string `json:"add_projects,omitempty"`
+	RemoveProjects []string `json:"remove_projects,omitempty"`
 }
 
 type CommentInput struct {
@@ -91,6 +99,18 @@ type IssueCreateInput struct {
 	Title  string   `json:"title"`
 	Body   *string  `json:"body"`
 	Labels []string `json:"labels,omitempty"`
+	// Projects are the titles of projects to add the issue to, as gh's
+	// --project names them.
+	Projects []string `json:"projects,omitempty"`
+}
+
+// IssueEditInput edits the projects of an issue, as gh's issue edit
+// --add-project and --remove-project do.
+type IssueEditInput struct {
+	Repo           string   `json:"repo"`
+	Number         int      `json:"number"`
+	AddProjects    []string `json:"add_projects,omitempty"`
+	RemoveProjects []string `json:"remove_projects,omitempty"`
 }
 
 type IssueSetStateInput struct {
