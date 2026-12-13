@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify downloaded release assets of agent-oidc-gateway.
+# Verify a complete downloaded release of agent-oidc-gateway.
 #
-# For every asset in DIR that SHA256SUMS lists, and for SHA256SUMS and
-# gw_<tag>_SHA256SUMS themselves, this checks:
-#   1. the SHA-256 checksum (sha256sum -c);
-#   2. the build provenance attestation stored by GitHub
-#      (gh attestation verify);
-#   3. the same attestation in the release's Sigstore bundle
-#      agent-oidc-gateway_<tag>.sigstore.json, without GitHub's API
+# DIR must hold every asset of release <tag>: the four binaries
+# (agent-oidc-gateway_<tag>_linux_{amd64,arm64}, gw_<tag>_linux_{amd64,arm64}),
+# SHA256SUMS, gw_<tag>_SHA256SUMS and the Sigstore bundle
+# agent-oidc-gateway_<tag>.sigstore.json. Any missing asset fails. Then:
+#   1. each checksum file lists exactly its expected binaries, and every
+#      listed checksum matches (sha256sum -c --strict);
+#   2. each binary and both checksum files have a build provenance
+#      attestation stored by GitHub (gh attestation verify);
+#   3. the same attestation in the bundle verifies without GitHub's API
 #      (cosign verify-blob-attestation).
 # Checks 2 and 3 accept only a signing certificate issued to this
 # repository's release workflow running for refs/tags/<tag>, recorded in
@@ -46,28 +48,35 @@ identity="${repo_url}/${workflow}@${ref}"
 bundle="agent-oidc-gateway_${tag}.sigstore.json"
 gw_sums="gw_${tag}_SHA256SUMS"
 
+srv="agent-oidc-gateway_${tag}_linux"
+cli="gw_${tag}_linux"
+binaries=("${srv}_amd64" "${srv}_arm64" "${cli}_amd64" "${cli}_arm64")
+gw_binaries=("${cli}_amd64" "${cli}_arm64")
+subjects=("${binaries[@]}" SHA256SUMS "$gw_sums")
+
 cd "$dir"
-[[ -f SHA256SUMS ]] || die "SHA256SUMS not found in $dir"
-[[ -f "$bundle" ]] || die "$bundle not found in $dir"
+missing=()
+for asset in "${subjects[@]}" "$bundle"; do
+  [[ -f "$asset" ]] || missing+=("$asset")
+done
+[[ ${#missing[@]} -eq 0 ]] || die "missing from $dir: ${missing[*]}"
 
-# Assets listed in SHA256SUMS that are present in DIR. Each line is
-# "<64 hex digits>  <name>" as written by sha256sum.
-subjects=()
-while IFS= read -r line; do
-  [[ "$line" =~ ^[0-9a-f]{64}\ \ ([^/]+)$ ]] || die "malformed line in SHA256SUMS: $line"
-  name="${BASH_REMATCH[1]}"
-  if [[ -f "$name" ]]; then
-    subjects+=("$name")
+# check_manifest <file> <name>...: the file has one "<64 hex digits>  <name>"
+# line, as written by sha256sum, for each expected name and nothing else.
+check_manifest() {
+  local file="$1"
+  shift
+  local want got
+  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  got="$(sed -E 's/^[0-9a-f]{64}  //' "$file" | LC_ALL=C sort)"
+  if [[ "$(grep -cvE '^[0-9a-f]{64}  [^/]+$' "$file")" != 0 || "$got" != "$want" ]]; then
+    die "$file does not list exactly: $*"
   fi
-done < SHA256SUMS
-[[ ${#subjects[@]} -gt 0 ]] || die "none of the assets listed in SHA256SUMS is in $dir"
-
-sha256sum -c --strict --ignore-missing SHA256SUMS
-subjects+=(SHA256SUMS)
-if [[ -f "$gw_sums" ]]; then
-  sha256sum -c --strict --ignore-missing "$gw_sums"
-  subjects+=("$gw_sums")
-fi
+}
+check_manifest SHA256SUMS "${binaries[@]}"
+check_manifest "$gw_sums" "${gw_binaries[@]}"
+sha256sum -c --strict SHA256SUMS
+sha256sum -c --strict "$gw_sums"
 
 for subject in "${subjects[@]}"; do
   gh attestation verify "$subject" \
