@@ -79,12 +79,22 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${RUNNER_TEMP}/dist/"*
 
+  # Signs the release before publishing it: one build provenance
+  # attestation covers all four binaries and both checksum files, signed
+  # with a short-lived Sigstore certificate for this workflow's OIDC
+  # identity at the tag and recorded in the Rekor transparency log. The
+  # Sigstore bundle is uploaded as a release asset, then the uploaded
+  # assets are downloaded again and checked with scripts/verify-release.sh
+  # (through GitHub's attestation API and offline with cosign). If any
+  # check fails, the release stays a draft.
   publish:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # download and upload release assets, publish the release
+      id-token: write # OIDC token for the Sigstore signing certificate
+      attestations: write # store the attestation in GitHub's attestation API
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,6 +117,43 @@ jobs:
             -p "${gw_cli}_amd64" -p "${gw_cli}_arm64"
           ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dist_dir}"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${dist_dir}/SHA256SUMS" "${dist_dir}/gw_${TAG}_SHA256SUMS"
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/agent-oidc-gateway_${{ github.ref_name }}_linux_amd64
+            ${{ runner.temp }}/dist/agent-oidc-gateway_${{ github.ref_name }}_linux_arm64
+            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_amd64
+            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_linux_arm64
+            ${{ runner.temp }}/dist/SHA256SUMS
+            ${{ runner.temp }}/dist/gw_${{ github.ref_name }}_SHA256SUMS
+          create-storage-record: false
+
+      - name: Upload Sigstore bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          bundle="${RUNNER_TEMP}/agent-oidc-gateway_${TAG}.sigstore.json"
+          cp "${BUNDLE_PATH}" "${bundle}"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${bundle}"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Verify the uploaded release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          verify_dir="${RUNNER_TEMP}/verify"
+          mkdir -p "${verify_dir}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${verify_dir}"
+          ./scripts/verify-release.sh "$TAG" "${verify_dir}"
 
       - name: Publish the release
         env:
