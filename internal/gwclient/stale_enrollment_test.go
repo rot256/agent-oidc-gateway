@@ -106,3 +106,44 @@ func TestUnexpectedFailuresStaySpecific(t *testing.T) {
 		t.Fatalf("FormatClientError = %q", got)
 	}
 }
+
+// A gateway that rejects the enrollment while gw wait polls (its client CA
+// rotated) is not an outage: gw wait says to run gw init at once instead
+// of retrying for its outage budget.
+func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
+	for _, caName := range []string{"test-gw client CA", "rotated client CA"} {
+		t.Run(caName, func(t *testing.T) {
+			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+			workDir := t.TempDir()
+			gwDir := filepath.Join(workDir, ".gw")
+			if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+				t.Fatal(err)
+			}
+			freshCA, err := agentpki.GenerateCA(caName, gw.Now(), 365*24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw.reload(freshCA, nil, 7*24*time.Hour, 30*24*time.Hour)
+
+			sess, err := OpenGatewaySession(context.Background(), SessionOptions{
+				Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+			policy := defaultWaitBackoffPolicy()
+			policy.maxOutageBudget = 5 * time.Second
+			policy.outageInitBackoff = 10 * time.Millisecond
+			policy.outageMaxBackoff = 50 * time.Millisecond
+			start := time.Now()
+			_, err = sess.waitStatusWithPolicy(t.Context(), RoutePendingRequests, "aaaaaaaa", strings.Repeat("a", 64), MaxWaitPollSeconds, policy)
+			elapsed := time.Since(start)
+			const want = `the gateway no longer accepts this workspace's enrollment (tls: unknown certificate authority); run "gw init" to enroll again`
+			if !errors.Is(err, ErrEnrollmentRejected) || FormatClientError(err) != want || elapsed > time.Second {
+				t.Fatalf("wait = %v (shown as %q) after %v, want the rejected enrollment at once, not after the %v outage budget",
+					err, FormatClientError(err), elapsed, policy.maxOutageBudget)
+			}
+		})
+	}
+}

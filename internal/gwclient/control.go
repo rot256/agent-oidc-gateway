@@ -706,6 +706,12 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			return RequestView{}, outageErr
 		}
 
+		// A gateway that rejects the workspace's enrollment answered: it
+		// is not an outage, and retrying cannot help.
+		if errors.Is(err, ErrEnrollmentRejected) {
+			return RequestView{}, err
+		}
+
 		// The gateway stopping (shutting down, or its connection lost) may
 		// be a restart: keep polling for a while, so the wait reports
 		// what the restarted gateway says about the request.
