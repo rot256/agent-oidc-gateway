@@ -33,8 +33,13 @@ func (gc *gitConn) closeAll() {
 	gc.closed = true
 	gc.mu.Unlock()
 
-	gc.cancel()
+	// Close the agent's connection before cancelling its git operations, as
+	// bastionConn.closeAll does: a cancelled relay would otherwise end the
+	// agent's session with an exit status over the still-open connection,
+	// which git's SSH client takes for the command ending instead of the
+	// connection being dropped.
 	_ = gc.sconn.Close()
+	gc.cancel()
 }
 
 func (gc *gitConn) logWarn(event string, args ...any) {

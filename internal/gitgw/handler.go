@@ -291,7 +291,17 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	defer endOperation()
 	opCtx, cancelOp := context.WithCancel(opCtx)
 	defer cancelOp()
-	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
+	// endOp ends the operation from the gateway's side (grant or session
+	// ended, gateway shutting down): it drops the agent's connection first,
+	// then cancels the operation, which closes the upstream. Cancelling first
+	// lets the relay end the agent's session with an exit status over a
+	// connection that is still open, which an SSH client takes for the
+	// command ending instead of the connection being dropped.
+	endOp := func() {
+		closeTransport(req)
+		cancelOp()
+	}
+	stopBase := context.AfterFunc(h.baseCtx, endOp)
 	defer stopBase()
 
 	// Closing an SSH channel performs protocol I/O and does not reliably
@@ -430,7 +440,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		h.watchAuthorization(opCtx, watchDone, cancelOp, req.SessionID, pair, authRes, sessDone)
+		h.watchAuthorization(opCtx, watchDone, endOp, req.SessionID, pair, authRes, sessDone)
 	}()
 	defer func() {
 		close(watchDone)
@@ -457,7 +467,7 @@ func (h *Handler) authorizeExec(ctx context.Context, sessionID string, pair gran
 func (h *Handler) watchAuthorization(
 	ctx context.Context,
 	done <-chan struct{},
-	cancelOp context.CancelFunc,
+	endOp func(),
 	sessionID string,
 	pair grants.Pair,
 	initial *credservice.AuthorizationResult,
@@ -492,18 +502,18 @@ func (h *Handler) watchAuthorization(
 			return
 		case <-sessDone:
 			stopExpiry()
-			cancelOp()
+			endOp()
 			return
 		case <-current.Done:
 			stopExpiry()
-			cancelOp()
+			endOp()
 			return
 		case <-expC:
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
 			next, err := h.authorizeExec(credservice.WithoutGrantActivity(checkCtx), sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
-				cancelOp()
+				endOp()
 				return
 			}
 			if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
@@ -522,7 +532,7 @@ func (h *Handler) watchAuthorization(
 			next, err := h.authorizeExec(credservice.WithoutGrantActivity(checkCtx), sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
-				cancelOp()
+				endOp()
 				return
 			}
 			follow(next)

@@ -162,3 +162,155 @@ func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 		})
 	}
 }
+
+// cancelReportingGitHandler stands in for the git relay: it accepts the
+// exec and, once its context is cancelled, ends the agent's session with an
+// exit status, as a relay whose upstream was closed does.
+type cancelReportingGitHandler struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	started chan struct{}
+}
+
+func (h *cancelReportingGitHandler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
+	h.mu.Lock()
+	h.ctx = ctx
+	h.mu.Unlock()
+	if req.Request.WantReply {
+		_ = req.Request.Reply(true, nil)
+	}
+	close(h.started)
+	<-ctx.Done()
+	_ = req.Channel.CloseWrite()
+	_, _ = req.Channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{255}))
+	_ = req.Channel.Close()
+}
+
+func (h *cancelReportingGitHandler) cancelled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ctx != nil && h.ctx.Err() != nil
+}
+
+// lateCloseConn is the gateway's side of the agent's connection. A close
+// after the git operation was cancelled (the order the test rejects) is
+// held until the agent's session has ended, so whatever the cancelled
+// relay sends meanwhile reaches the agent; a close that comes first goes
+// through at once.
+type lateCloseConn struct {
+	net.Conn
+	git        *cancelReportingGitHandler
+	agentEnded <-chan struct{}
+	once       sync.Once
+}
+
+func (c *lateCloseConn) Close() error {
+	c.once.Do(func() {
+		if c.git.cancelled() {
+			select {
+			case <-c.agentEnded:
+			case <-time.After(10 * time.Second):
+			}
+		}
+	})
+	return c.Conn.Close()
+}
+
+type wrappingListener struct {
+	net.Listener
+	wrap func(net.Conn) net.Conn
+}
+
+func (l wrappingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return l.wrap(c), nil
+}
+
+// TestGitSessionEndDropsAgentConnectionFirst checks that when the session
+// ends during a git exec, the gateway closes the agent's connection before
+// it cancels the git operation, as for box sessions: a cancelled relay
+// would otherwise end the agent's session with an exit status over a live
+// connection, which git's SSH client takes for the command ending instead
+// of the connection being dropped.
+func TestGitSessionEndDropsAgentConnectionFirst(t *testing.T) {
+	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
+	acctPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, time.Hour)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	git := &cancelReportingGitHandler{started: make(chan struct{})}
+	srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM, GitHandler: git}, svc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentEnded := make(chan struct{})
+	pipe := newPipeListener()
+	ln := wrappingListener{Listener: pipe, wrap: func(c net.Conn) net.Conn {
+		return &lateCloseConn{Conn: c, git: git, agentEnded: agentEnded}
+	}}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ln) }()
+	defer func() {
+		_ = srv.Close()
+		<-serveDone
+	}()
+
+	sess, _ := newConcSession(t, svc)
+	raw, err := pipe.dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &readRecordingConn{Conn: raw}
+	c, chans, reqs, err := ssh.NewClientConn(conn, "pipe", &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            "git",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
+		HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
+	})
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	defer client.Close()
+
+	ch, chReqs, err := client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ch) }()
+	if ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{"git-upload-pack 'o/r.git'"})); err != nil || !ok {
+		t.Fatalf("exec: ok=%v err=%v", ok, err)
+	}
+	<-git.started
+	droppedFirst := make(chan bool, 1)
+	go func() {
+		for r := range chReqs {
+			if r.WantReply {
+				_ = r.Reply(false, nil)
+			}
+		}
+		droppedFirst <- conn.readFailed()
+		close(agentEnded)
+	}()
+
+	if err := svc.RevokeSession(context.Background(), sess.id, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case dropped := <-droppedFirst:
+		if !dropped {
+			t.Fatal("the gateway ended the agent's git session over a live connection; want the connection dropped first")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent's git session did not end after the session ended")
+	}
+}

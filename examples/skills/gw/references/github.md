@@ -138,6 +138,12 @@ Refs outside `refs/heads/` and `refs/tags/` are always refused. Deletes need
 `delete`; tags need a `@tag:` grant, moving a tag needs `update`. Force pushes
 and file-path rules are GitHub's (rulesets), not the gateway's.
 
+When the grant ends during a fetch or push (a human revokes it, `gw rm`, or it
+expires) or your session ends, the gateway drops the connection: `gw git`
+prints `Connection to github.com closed by remote host.` and git fails with
+exit 128, for example `fatal: Could not read from remote repository.`. Add the
+grant again with `gw add` and retry.
+
 Git LFS is not supported: the gateway relays git objects only. git-lfs's SSH
 commands are refused (`Git LFS is not supported through the gateway: git
 fetch and push work, LFS objects do not`), so LFS downloads and uploads fail.

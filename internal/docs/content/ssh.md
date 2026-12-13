@@ -54,6 +54,12 @@ gw git -C REPO push -u origin HEAD
   non-GitHub URLs via your SSH launcher) and fetch from the first URL as
   native Git does.
 - Gateway access errors are reported at connection time.
+- When the grant ends during a fetch or push (revoked, released with `gw rm`,
+  or expired) or the session ends, the gateway closes the connection before
+  the GitHub one. `gw git` prints OpenSSH's
+  `Connection to github.com closed by remote host.` and git fails as when
+  GitHub drops a connection (for example
+  `fatal: Could not read from remote repository.`), with exit status 128.
 - When `GW_DIR` is set, `gw git` and its SSH and signing helpers always use
   `GW_DIR`. When `GW_DIR` is unset, `gw git` finds `.gw` starting from the
   current directory rather than `<dir>` in `git -C <dir>`; run `gw git` from
