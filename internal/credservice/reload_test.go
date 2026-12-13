@@ -22,6 +22,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -467,6 +468,124 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	core.cfHandoff.Wait()
 	if deletes, _ := fake.Counts(); deletes < 2 {
 		t.Fatal("retired manager did not remove the previous upstream credential")
+	}
+}
+
+func TestCloudflareReloadTokenLifetimeAppliesToNextMintAndExtension(t *testing.T) {
+	fake := cffake.New(t, false)
+	start := time.Now().UTC().Truncate(time.Second)
+	var offset atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	fake.SetClock(clock)
+
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{"cf": {"cloudflare:workers account", "cloudflare:dns *"}}
+	cfg.Access = map[string]*config.AccessEntry{"cf": {None: true}}
+	cfg.Cloudflare = &cloudflare.Config{
+		AccountID: cffake.AccountID, APIToken: secret.New(cffake.AdminToken), EgressIPs: []string{"127.0.0.1"},
+		Scopes: map[string]cloudflare.Scope{
+			"workers": {PermissionGroups: []string{cffake.WorkersID}},
+			"dns":     {PermissionGroups: []string{cffake.DNSWriteID}},
+		},
+	}
+	mgr, core := reloadTestCore(t, cfg,
+		WithClock(clock),
+		WithCloudflareOptions(
+			cloudflare.WithBaseURL(fake.BaseURL()),
+			cloudflare.WithUpstreamCA(fake.CAPEM),
+			cloudflare.WithClock(clock),
+		),
+	)
+	peer, identity := enrollTestPeer(t, mgr)
+	ctx := t.Context()
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Lifetime: "default", Identity: identity, Pairs: []PairInput{
+		{Permission: "cloudflare:workers", Target: "account"},
+		{Permission: "cloudflare:dns", Target: "example.com"},
+	}})
+	if err != nil || !res.GrantedImmediately {
+		t.Fatalf("Cloudflare grant: %+v, %v", res, err)
+	}
+	workersAuth, err := mgr.Authorize(ctx, identity, res.Pairs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldManager := core.cf
+	tok1, err := oldManager.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("initial default cap snapshot = %+v, want expires_on=%v", s, start.Add(10*time.Minute))
+	}
+
+	// Aborted reload with a different token_lifetime must not change the active cap.
+	aborted := *core.cfg
+	abortedCF := *cfg.Cloudflare
+	twoMin := cfgval.Duration(2 * time.Minute)
+	abortedCF.TokenLifetime = &twoMin
+	aborted.Cloudflare = &abortedCF
+	invalidIdentity := *aborted.AgentIdentity
+	invalidIdentity.CAKey = ""
+	aborted.AgentIdentity = &invalidIdentity
+	if err := mgr.applyConfig(core, &aborted, nil); err == nil {
+		t.Fatal("aborted reload unexpectedly succeeded")
+	}
+
+	// Reload changing only cloudflare.token_lifetime to 4m keeps the live manager
+	// and grant without deleting live tokens, and applies to the next mint and extension.
+	next := *core.cfg
+	cloud := *cfg.Cloudflare
+	fourMin := cfgval.Duration(4 * time.Minute)
+	cloud.TokenLifetime = &fourMin
+	next.Cloudflare = &cloud
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatalf("reload token_lifetime=4m: %v", err)
+	}
+	if core.cf != oldManager {
+		t.Fatal("token_lifetime-only reload needlessly replaced Cloudflare manager")
+	}
+	if deletes, _ := fake.Counts(); deletes != 0 {
+		t.Fatalf("token_lifetime-only reload deleted %d live tokens", deletes)
+	}
+
+	// Next mint uses the reloaded 4m cap.
+	dnsAuth, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), res.Pairs[1])
+	if err != nil {
+		t.Fatalf("DNS grant did not survive token_lifetime reload: %v", err)
+	}
+	if _, err := core.cf.Token(ctx, dnsAuth.Ctx, dnsAuth.GrantID, "dns", "example.com", start.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := fake.Snapshot(); len(s) != 2 || !s[1].ExpiresOn.Equal(start.Add(4*time.Minute)) {
+		t.Fatalf("next mint after reload = %+v, want expires_on=%v", s, start.Add(4*time.Minute))
+	}
+
+	// Next extension of the already-live workers token uses the reloaded 4m cap.
+	offset.Store(int64(8 * time.Minute))
+	got, err := core.cf.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil || got != tok1 {
+		t.Fatalf("extend live token after reload: got=%q want=%q err=%v", got, tok1, err)
+	}
+	if s := fake.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(12 * time.Minute)) {
+		t.Fatalf("extended token expires_on = %v, want %v", s[0].ExpiresOn, start.Add(12*time.Minute))
+	}
+
+	// Reload raising token_lifetime to 30m applies on the next extension.
+	raised := *core.cfg
+	cloud2 := *core.cfg.Cloudflare
+	thirtyMin := cfgval.Duration(30 * time.Minute)
+	cloud2.TokenLifetime = &thirtyMin
+	raised.Cloudflare = &cloud2
+	if err := mgr.applyConfig(core, &raised, nil); err != nil {
+		t.Fatalf("reload token_lifetime=30m: %v", err)
+	}
+	offset.Store(int64(10 * time.Minute))
+	got, err = core.cf.Token(ctx, workersAuth.Ctx, workersAuth.GrantID, "workers", "account", start.Add(2*time.Hour))
+	if err != nil || got != tok1 {
+		t.Fatalf("extend live token after raising lifetime: got=%q want=%q err=%v", got, tok1, err)
+	}
+	if s := fake.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(40 * time.Minute)) {
+		t.Fatalf("extended token expires_on = %v, want %v", s[0].ExpiresOn, start.Add(40*time.Minute))
 	}
 }
 

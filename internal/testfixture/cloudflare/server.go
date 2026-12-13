@@ -46,14 +46,17 @@ type Fake struct {
 	gzipEchoes int
 
 	mu                    sync.Mutex
+	clock                 func() time.Time
 	zones                 map[string]string // name -> id
 	zoneLookupUnavailable bool
 	tokens                map[string]*Token
 	order                 []string
 	deleteFailures        int // fail this many deletes with HTTP 500
 	createFailure         string
+	updateFailure         string
 	omitCondition         bool // leave condition out of the create response
 	createGate            map[string]*createGate
+	creates               int
 	deletes               int
 	updates               int
 	protectedAuth         []string
@@ -242,6 +245,35 @@ func (f *Fake) SetCreateFailure(msg string) {
 	f.mu.Unlock()
 }
 
+func (f *Fake) SetUpdateFailure(msg string) {
+	f.mu.Lock()
+	f.updateFailure = msg
+	f.mu.Unlock()
+}
+
+// SetClock overrides the clock used for token not_before and expires_on checks.
+func (f *Fake) SetClock(now func() time.Time) {
+	f.mu.Lock()
+	f.clock = now
+	f.mu.Unlock()
+}
+
+func (f *Fake) now() time.Time {
+	f.mu.Lock()
+	clock := f.clock
+	f.mu.Unlock()
+	if clock != nil {
+		return clock()
+	}
+	return time.Now()
+}
+
+func (f *Fake) Creates() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.creates
+}
+
 func (f *Fake) Counts() (deletes, updates int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -370,7 +402,7 @@ func (f *Fake) lookup(r *http.Request) (Token, int, string) {
 		cp = *tok
 	}
 	f.mu.Unlock()
-	now := time.Now()
+	now := f.now()
 	switch {
 	case tok == nil || cp.Status != "active":
 		return cp, 401, "Invalid API Token"
@@ -489,6 +521,7 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 		NotBefore: parseTime(body.NotBefore),
 		ExpiresOn: parseTime(body.ExpiresOn),
 	}
+	f.creates++
 	f.tokens[tok.ID] = tok
 	f.order = append(f.order, tok.ID)
 	resp := map[string]any{
@@ -503,10 +536,11 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 
 func (f *Fake) verify(w http.ResponseWriter, r *http.Request) {
 	presented := bearer(r)
+	now := f.now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, t := range f.tokens {
-		if t.Value == presented && t.Status == "active" && (t.ExpiresOn.IsZero() || time.Now().Before(t.ExpiresOn)) {
+		if t.Value == presented && t.Status == "active" && (t.ExpiresOn.IsZero() || now.Before(t.ExpiresOn)) {
 			writeJSON(w, 200, map[string]any{"id": t.ID, "status": t.Status}, nil)
 			return
 		}
@@ -539,6 +573,10 @@ func (f *Fake) update(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.updateFailure != "" {
+		writeErr(w, 400, 1001, f.updateFailure)
+		return
+	}
 	tok, exists := f.tokens[id]
 	if !exists {
 		writeErr(w, 404, 1003, "token not found")

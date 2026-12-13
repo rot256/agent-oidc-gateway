@@ -27,6 +27,7 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"golang.org/x/crypto/ssh"
 
@@ -453,6 +454,66 @@ func TestParseStrictDerivedTTL(t *testing.T) {
 				}
 			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
 				t.Fatalf("derived TTL differs from %v: %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestCloudflareTokenLifetimeValidation(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey)) + `
+cloudflare:
+  account_id: 0123456789abcdef0123456789abcdef
+  api_token: cfat-minting-token
+  egress_ips:
+    - 192.0.2.10
+  scopes:
+    dns:
+      permission_groups: ["DNS Write"]
+`
+
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", cloudflare.DefaultTokenLifetime},
+		{"2m", 2 * time.Minute},
+		{"10m", 10 * time.Minute},
+		{"45m", 45 * time.Minute},
+		{"12h", 12 * time.Hour},
+		{"1m59s", 0},
+		{"1m", 0},
+		{"0s", 0},
+		{"-5m", 0},
+		{"12h1s", 0},
+		{"1d", 0},
+		{"null", 0},
+		{"~", 0},
+		{"''", 0},
+		{"invalid", 0},
+		{"[]", 0},
+		{"{}", 0},
+		{"true", 0},
+		{"42", 0},
+		{"999999999999999999999999h", 0},
+		{"!custom 10m", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			raw := base
+			if tc.value != "" {
+				raw = strings.Replace(base, "cloudflare:\n", "cloudflare:\n  token_lifetime: "+tc.value+"\n", 1)
+			}
+			cfg, err := ParseStrict([]byte(raw))
+			if tc.want == 0 {
+				if !errors.Is(err, cloudflare.ErrInvalidTokenLifetime) {
+					t.Fatalf("token_lifetime=%q error = %v, want errors.Is(_, cloudflare.ErrInvalidTokenLifetime)", tc.value, err)
+				}
+				if diag := cfgval.Diagnostic(err, "fallback").Error(); diag == "fallback" || !strings.Contains(diag, "cloudflare.token_lifetime") {
+					t.Fatalf("token_lifetime=%q diagnostic = %q, want typed cloudflare.token_lifetime diagnostic", tc.value, diag)
+				}
+			} else if err != nil || cfg.Cloudflare.EffectiveTokenLifetime() != tc.want {
+				t.Fatalf("token_lifetime=%q got %v, err=%v, want %v", tc.value, cfg, err, tc.want)
 			}
 		})
 	}
@@ -1359,6 +1420,10 @@ func TestParseStrictErrorsNeverEchoDecryptedValues(t *testing.T) {
 		{
 			name: "invalid_duration",
 			raw:  strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived_ttl: "+secretCanary+"\n", 1),
+		},
+		{
+			name: "invalid_cloudflare_token_lifetime",
+			raw:  base + "\ncloudflare:\n  account_id: 0123456789abcdef0123456789abcdef\n  api_token: tok\n  egress_ips: [192.0.2.10]\n  token_lifetime: " + secretCanary + "\n  scopes:\n    dns:\n      permission_groups: [\"DNS Write\"]\n",
 		},
 		{
 			name: "invalid_agent_port",
