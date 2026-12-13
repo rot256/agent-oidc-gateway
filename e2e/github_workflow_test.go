@@ -109,19 +109,24 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // requests and signing, human approval in the browser form, gw wait, clone,
 // an own branch, a signed commit, push, gw gh pr create and gw rm --all.
 // Reading and pushing the agent's own branches is standing access, as under
-// the usual policy. It then checks what the agent sees when GitHub rate
-// limits the repository lookup that precedes each operation.
+// the usual policy. GitHub spells the repository Acme/Widgets while the
+// agent names it in lowercase throughout (gw add, the clone's remote, gw
+// gh), as grant targets are lowercased: GitHub matches names in any case.
+// It then checks what the agent sees when GitHub rate limits the repository
+// lookup that precedes each operation.
 func TestIntegrationSkillWorkflow(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git for the gw git tests: %v", err)
 	}
 	const (
-		owner   = "acme"
-		repo    = "widgets"
-		slug    = owner + "/" + repo
-		ghToken = "ghp_skill_workflow_fixture"
-		repoID  = 4242
-		name    = "flow"
+		owner = "acme"
+		repo  = "widgets"
+		slug  = owner + "/" + repo
+		// canonical is the repository as GitHub spells it.
+		canonical = "Acme/Widgets"
+		ghToken   = "ghp_skill_workflow_fixture"
+		repoID    = 4242
+		name      = "flow"
 	)
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
@@ -139,7 +144,7 @@ func TestIntegrationSkillWorkflow(t *testing.T) {
 	gwBin := buildRunGW(t, root)
 	gatewayBin := buildGatewayBinary(t)
 	upGit := startIntegrationUpstreamGit(t, owner, repo)
-	gh := &workflowGitHub{t: t, token: ghToken, canonical: slug, id: repoID, bare: upGit.bare}
+	gh := &workflowGitHub{t: t, token: ghToken, canonical: canonical, id: repoID, bare: upGit.bare}
 	srv := httptest.NewUnstartedServer(gh)
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pki.leafCert}}
 	srv.StartTLS()
@@ -265,6 +270,9 @@ clients:
 	// 2. Clone, branch, commit (signed by the gateway), push, open the PR.
 	must(t, work, "git", "clone", "https://github.com/"+slug+".git")
 	clone := filepath.Join(work, repo)
+	if got := strings.TrimSpace(must(t, clone, "git", "remote", "get-url", "origin").out); !strings.HasSuffix(got, "/"+slug+".git") {
+		t.Fatalf("origin = %q, want the lowercase remote", got)
+	}
 	branch := "agent/" + name + "/fix-typo"
 	must(t, clone, "git", "checkout", "-b", branch)
 	if err := os.WriteFile(filepath.Join(clone, "README.md"), []byte("hello, widgets\n"), 0o600); err != nil {
@@ -280,7 +288,7 @@ clients:
 		t.Fatalf("pushed commit is not signed:\n%s", commit)
 	}
 	pr := must(t, clone, "gh", "pr", "create", "-R", slug, "--title", "fix: correct typo", "--body", "Fixes a typo.")
-	if !strings.Contains(pr.out, "https://github.com/"+slug+"/pull/1") {
+	if !strings.Contains(pr.out, "https://github.com/"+canonical+"/pull/1") {
 		t.Fatalf("gw gh pr create:\n%s", pr.out)
 	}
 	gh.mu.Lock()
