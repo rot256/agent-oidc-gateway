@@ -169,7 +169,7 @@ const issueRelationshipFields = `issueType { name } parent { number repository {
 const (
 	assigneeSelection = `assignees { nodes { id login name databaseId } }`
 	labelSelection    = `labels { nodes { id name description color } }`
-	projectSelection  = `projectItems { nodes { id project { id title }
+	projectSelection  = `projectItems { nodes { id project { id title number owner { __typename ... on User { login } ... on Organization { login } } }
 		status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name } } } }`
 	commentSelection = `comments { nodes { ` + commentFields + ` } }`
 	reviewSelection  = `reviews { nodes { ` + reviewFields + ` } }`
@@ -430,6 +430,9 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr && in.IncludeChecks,
 	}
 	if err := r.completeCollections(out, collections); err != nil {
+		return nil, err
+	}
+	if out.ProjectItems, err = s.newProjectReader(ctx, identity).keepReadableProjects(out.ProjectItems); err != nil {
 		return nil, err
 	}
 	if pr && in.IncludeComments {

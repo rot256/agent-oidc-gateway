@@ -336,6 +336,37 @@ func (r *projectReader) mayRead(perm, repo string) (bool, error) {
 	return r.readable[key], nil
 }
 
+// keepReadableProjects drops the project items (of an issue or pull
+// request) whose project the identity may not read: their project titles
+// and statuses would reveal projects it holds no github:projects:read for.
+func (r *projectReader) keepReadableProjects(items []api.ProjectItem) ([]api.ProjectItem, error) {
+	out := items[:0]
+	for _, it := range items {
+		login := it.Project.Owner.Login
+		if !githubpolicy.ValidOwnerLogin(login) || it.Project.Number <= 0 || it.Project.Number > githubpolicy.MaxProjectNumber {
+			continue
+		}
+		key := "project\x00" + strings.ToLower(login) + "/" + strconv.Itoa(it.Project.Number)
+		ok, seen := r.readable[key]
+		if !seen {
+			_, err := r.service.auth.Authorize(r.ctx, r.identity, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, login, it.Project.Number))
+			var missing *credservice.MissingGrantError
+			switch {
+			case err == nil:
+				ok = true
+			case errors.As(err, &missing):
+			default:
+				return nil, err
+			}
+			r.readable[key] = ok
+		}
+		if ok {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
 // item converts an item, redacting it when its content is in a repository
 // the identity may not read.
 func (r *projectReader) item(it *gqlProjectItem) (api.ProjectV2Item, error) {

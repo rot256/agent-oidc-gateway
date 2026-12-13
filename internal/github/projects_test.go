@@ -494,3 +494,24 @@ func TestProjectDraftEditKeepsUnchangedFields(t *testing.T) {
 		t.Fatalf("draft of another project = %v", err)
 	}
 }
+
+// TestIssueProjectItemsKeepReadableProjects: an issue's projectItems list
+// only projects the identity may read.
+func TestIssueProjectItemsKeepReadableProjects(t *testing.T) {
+	item := func(id, owner string, number int) api.ProjectItem {
+		var it api.ProjectItem
+		it.ID = id
+		it.Project.ID, it.Project.Title, it.Project.Number, it.Project.Owner.Login = "P"+id, "Title "+id, number, owner
+		return it
+	}
+	svc, _, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsRead, "acme/1"})
+	got, err := svc.newProjectReader(t.Context(), svcID).keepReadableProjects([]api.ProjectItem{
+		item("a", "Acme", 1), item("b", "acme", 2), item("c", "other", 1), item("d", "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "a" {
+		t.Fatalf("kept %+v", got)
+	}
+}

@@ -2136,8 +2136,8 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	)
 	labelsConn := page(3, "", labelCatalog["Zeta"], labelCatalog["bug"], labelCatalog["Alpha"])
 	projectsConn := page(2, "",
-		map[string]any{"id": "PI_1", "project": map[string]any{"id": "P_1", "title": "Roadmap"}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
-		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog"}, "status": nil},
+		map[string]any{"id": "PI_1", "project": map[string]any{"id": "P_1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
+		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": nil},
 	)
 	milestoneVal := any(map[string]any{"number": 5, "title": "v1.0", "description": nil, "dueOn": nil})
 	r1Body := "Ship it"
@@ -2644,7 +2644,8 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main", "github:issues:read acme/docs"},
+			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main", "github:issues:read acme/docs",
+				"github:projects:read acme/*", "github:projects:write acme/*", "github:projects:read octo/*", "github:projects:write octo/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:admin"}},
@@ -4465,6 +4466,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		"github:pull-requests:write=Acme/widgets",
 		"github:issues:write=Acme/widgets",
 		"github:actions:write=Acme/widgets",
+		"github:projects:read=Acme/1",
+		"github:projects:read=Acme/2",
 	}, root, enrollEnv, &reqOut, &reqErr, h.Now); code != exitPending {
 		t.Fatalf("grant all: code=%d err=%s", code, reqErr.String())
 	}
