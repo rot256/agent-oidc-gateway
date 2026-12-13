@@ -20,6 +20,10 @@ import (
 // ErrRepoNotFound marks a repository that does not match the requested name.
 var ErrRepoNotFound = errors.New("repository does not match the requested name")
 
+// ErrRepoMoved marks a repository GitHub redirects to a new location: it
+// was renamed or transferred. It comes wrapped with ErrRepoNotFound.
+var ErrRepoMoved = errors.New("GitHub reports the repository was renamed or transferred")
+
 // ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
 var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
 
@@ -123,9 +127,17 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		}
 		defer resp.Body.Close()
 		switch resp.StatusCode {
-		case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound,
-			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		case http.StatusNotFound, http.StatusGone:
 			return RepoIdentity{}, ErrRepoNotFound
+		case http.StatusMovedPermanently, http.StatusFound,
+			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			// GitHub redirects a renamed or transferred repository to
+			// its new location. The redirect is not followed: the new
+			// name is not the requested resource.
+			return RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepoNotFound, ErrRepoMoved)
+		}
+		if wait, limited := RateLimitWait(resp.StatusCode, resp.Header, time.Now()); limited {
+			return RepoIdentity{}, &RateLimitError{RetryAfter: wait}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return RepoIdentity{}, &RepoLookupStatusError{StatusCode: resp.StatusCode}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -448,11 +449,20 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				bindings[key] = b
 			}
 			if b.id <= 0 {
-				code := errcode.UpstreamUnavailable
-				if errors.Is(failures[key], githubpolicy.ErrRepoNotFound) {
-					code = errcode.InvalidRepository
+				var limited *githubpolicy.RateLimitError
+				switch failure := failures[key]; {
+				case errors.As(failure, &limited):
+					// GitHub refused the lookup for a rate limit:
+					// the name may well be right.
+					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.",
+						fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter))
+				case errors.Is(failure, githubpolicy.ErrRepoMoved):
+					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
+				case errors.Is(failure, githubpolicy.ErrRepoNotFound):
+					bad.add(item.index, item.pair.Permission, errcode.InvalidRepository, "The gateway could not verify the repository.", "Check the exact GitHub repository name and try again.")
+				default:
+					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable, "The gateway could not verify the repository.", "Check the exact GitHub repository name and try again.")
 				}
-				bad.add(item.index, item.pair.Permission, code, "The gateway could not verify the repository.", "Check the exact GitHub repository name and try again.")
 			}
 		case item.pair.Target.Kind == grants.TargetCloudflare:
 			resource, err := cf.ResolveGrantTarget(ctx, item.pair)

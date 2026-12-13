@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -194,6 +195,17 @@ func upstreamForbiddenProblem() credservice.AgentProblem {
 	}
 }
 
+// rateLimitedProblem answers a request GitHub refused for a rate limit,
+// with the wait GitHub asked for as Retry-After.
+func rateLimitedProblem(wait time.Duration) credservice.AgentProblem {
+	return credservice.AgentProblem{
+		Status:     http.StatusTooManyRequests,
+		Code:       errcode.RateLimited,
+		Message:    "GitHub is rate limiting the gateway's GitHub credential. Retry after the time in Retry-After.",
+		RetryAfter: wait,
+	}
+}
+
 func githubProblem(err error, perm, target, invalid string) credservice.AgentProblem {
 	problem := func(status int, code errcode.Code, message string) credservice.AgentProblem {
 		return credservice.AgentProblem{Status: status, Code: code, Message: message}
@@ -202,6 +214,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	var inProg *inProgressLogError
 	var missing *credservice.MissingGrantError
 	var denied *PolicyDeniedError
+	var limited *githubpolicy.RateLimitError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		return problem(http.StatusBadRequest, errcode.InvalidInput, invalid)
@@ -245,6 +258,14 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadGateway, errcode.ResultTooLarge, "The complete GitHub result exceeds the gateway limit.")
 	case errors.Is(err, ErrNotConfigured):
 		return problem(http.StatusNotFound, errcode.GithubNotConfigured, "GitHub is not configured on this gateway.")
+	case errors.As(err, &limited):
+		// The repository lookup that precedes every operation was rate
+		// limited: GitHub refused it, not because it is unavailable.
+		return rateLimitedProblem(limited.RetryAfter)
+	case errors.Is(err, githubpolicy.ErrRepoMoved):
+		return problem(http.StatusNotFound, errcode.RepositoryMoved, "GitHub reports that the repository was renamed or transferred. Use its current name.")
+	case errors.Is(err, errIssueTransferred):
+		return problem(http.StatusNotFound, errcode.IssueTransferred, "GitHub reports that the issue was transferred to another repository.")
 	case errors.Is(err, credservice.ErrRepositoryLookup):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.As(err, &missing):
@@ -266,8 +287,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		case http.StatusBadRequest, http.StatusUnprocessableEntity:
 			return problem(upstream.StatusCode, errcode.UpstreamRejected, "GitHub rejected the request. Check the target and supplied fields.")
 		case http.StatusForbidden, http.StatusTooManyRequests:
-			if upstream.RateLimited || upstream.StatusCode == http.StatusTooManyRequests {
-				return problem(http.StatusTooManyRequests, errcode.RateLimited, "GitHub is rate limiting requests. Try again later.")
+			if upstream.RateLimited {
+				return rateLimitedProblem(upstream.RetryAfter)
 			}
 			return upstreamForbiddenProblem()
 		}

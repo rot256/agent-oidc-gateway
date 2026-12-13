@@ -282,6 +282,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusNotFound, "not_found", "gateway route not found", false},
 	{http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this gateway", false},
 	{http.StatusNotFound, "github_not_configured", "GitHub is not configured on this gateway", false},
+	{http.StatusNotFound, "repository_moved", "GitHub reports that the repository was renamed or transferred; use its current name", true},
+	{http.StatusNotFound, "issue_transferred", "GitHub reports that the issue was transferred to another repository", false},
 	{http.StatusNotFound, "topic_not_found", "documentation topic not found; run \"gw docs\" for overview", true},
 	{http.StatusNotFound, "request_not_found", "request not found", false},
 	{http.StatusNotFound, "grant_not_found", "no live grant matches the specified ID", false},

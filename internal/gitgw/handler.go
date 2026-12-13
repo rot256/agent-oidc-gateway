@@ -418,7 +418,10 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		var reason auditlog.DenialCode
 		var message string
 		var missing *credservice.MissingGrantError
+		lookupReason, lookupMessage, lookupFailed := repoLookupRefusal(err)
 		switch {
+		case lookupFailed:
+			reason, message = lookupReason, lookupMessage
 		case err == nil || errors.Is(err, credservice.ErrRepositoryIdentity):
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
@@ -604,14 +607,18 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	if err == nil && current.RepoID == auth.RepoID {
 		return true
 	}
+	reason, message, lookupFailed := repoLookupRefusal(err)
+	if !lookupFailed {
+		reason, message = "repo_identity_unverified", "gateway: GitHub repository identity does not match the grant"
+	}
 	h.logWarn(req.Client, "git_op",
 		"session", req.SessionID,
 		"grant", auth.GrantID,
 		"direction", parsed.Direction,
 		"result", "denied",
-		"reason", auditlog.DenialCode("repo_identity_unverified"),
+		"reason", reason,
 	)
-	h.failOp(req, auth, "gateway: GitHub repository identity does not match the grant\n")
+	h.failOp(req, auth, message+"\n")
 	return false
 }
 
@@ -1177,6 +1184,23 @@ func denyAllUpdates(updates []RefUpdate, reason, msg string) []pushRefDecision {
 // authFailure maps an authorization error other than a missing grant or a
 // repository identity mismatch to the reason logged and the message the
 // agent sees. Only a missing grant names a pair to add.
+// repoLookupRefusal explains a repository lookup that did not confirm the
+// repository for a reason other than a different identity: GitHub rate
+// limited it, GitHub redirects the repository (renamed or transferred), or
+// GitHub could not answer. ok is false for any other error.
+func repoLookupRefusal(err error) (code auditlog.DenialCode, message string, ok bool) {
+	var limited *githubpolicy.RateLimitError
+	switch {
+	case errors.As(err, &limited):
+		return "rate_limited", "gateway: GitHub is rate limiting the gateway's GitHub credential; retry after " + limited.RetryAfter.String(), true
+	case errors.Is(err, githubpolicy.ErrRepoMoved):
+		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name", true
+	case errors.Is(err, credservice.ErrRepositoryLookup):
+		return "upstream_unavailable", "gateway: GitHub could not confirm the repository; retry", true
+	}
+	return "", "", false
+}
+
 func authFailure(err error) (auditlog.DenialCode, string) {
 	switch {
 	case errors.Is(err, credservice.ErrStandingLimit):
@@ -1211,6 +1235,9 @@ func gitPushAuthFailure(
 	repoVerified bool,
 	updates []RefUpdate,
 ) (reason string, decisions []pushRefDecision, msg string) {
+	if code, msg, ok := repoLookupRefusal(err); ok {
+		return string(code), denyAllUpdates(updates, string(code), msg), msg
+	}
 	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && !repoVerified) {
 		msg = "gateway: GitHub repository identity does not match the grant"
 		return "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg

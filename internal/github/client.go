@@ -96,6 +96,9 @@ type APIError struct {
 	// headers GitHub documents for rate limits (Retry-After, or
 	// X-RateLimit-Remaining of 0), never from the message.
 	RateLimited bool
+	// RetryAfter is how long GitHub asks the client to wait before
+	// retrying a rate-limited request (githubpolicy.RateLimitWait).
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -415,17 +418,18 @@ func (s *Service) doJSONPage(
 	tool, owner, repo, method string, segments []string, query url.Values,
 	reqBody, respOut any, more *bool,
 ) (int, error) {
-	return s.doAPI(ctx, auth, tool, method, segments, query, reqBody, respOut, more, "application/vnd.github+json", maxAPIResponseBytes)
+	return s.doAPI(ctx, auth, tool, method, segments, query, reqBody, respOut, more, "application/vnd.github+json", maxAPIResponseBytes, nil)
 }
 
 type rawAPIResponse []byte
 
 // doAPI shares the same dispatch fence and redirect policy for JSON and
-// fixed raw media types. Raw responses use a smaller download bound.
+// fixed raw media types. Raw responses use a smaller download bound. When
+// header is not nil, a successful response's headers are stored there.
 func (s *Service) doAPI(
 	ctx context.Context, auth *credservice.AuthorizationResult,
 	tool, method string, segments []string, query url.Values,
-	reqBody, respOut any, more *bool, mediaType string, limit int64,
+	reqBody, respOut any, more *bool, mediaType string, limit int64, header *http.Header,
 ) (int, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
@@ -563,6 +567,9 @@ func (s *Service) doAPI(
 		"status", resp.StatusCode,
 	)
 
+	if header != nil {
+		*header = resp.Header.Clone()
+	}
 	if raw, ok := respOut.(*rawAPIResponse); ok {
 		*raw = rawBody
 	} else if respOut != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(rawBody)) > 0 {
@@ -583,27 +590,12 @@ func (s *Service) doAPI(
 	return resp.StatusCode, nil
 }
 
-// isRateLimitResponse reports whether a GitHub error response refused the
-// request for a rate limit. GitHub answers both primary and secondary rate
-// limits with 403 or 429; a primary limit sets X-RateLimit-Remaining to 0
-// and a secondary limit may send Retry-After
-// (https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api).
-func isRateLimitResponse(status int, header http.Header) bool {
-	switch status {
-	case http.StatusTooManyRequests:
-		return true
-	case http.StatusForbidden:
-		return strings.TrimSpace(header.Get("Retry-After")) != "" ||
-			strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0"
-	}
-	return false
-}
-
 // newGitHubAPIError is the error for a GitHub REST error response whose
-// body (bounded) is body.
+// body (bounded) is body. A rate limit is read from the headers GitHub
+// documents for it (githubpolicy.RateLimitWait), never from the message.
 func newGitHubAPIError(resp *http.Response, body []byte) *APIError {
 	apiErr := parseGitHubAPIError(resp.StatusCode, body)
-	apiErr.RateLimited = isRateLimitResponse(resp.StatusCode, resp.Header)
+	apiErr.RetryAfter, apiErr.RateLimited = githubpolicy.RateLimitWait(resp.StatusCode, resp.Header, time.Now())
 	return apiErr
 }
 

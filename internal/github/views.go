@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
@@ -104,7 +105,8 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
 	}{query, vars}
-	_, err := s.doJSON(ctx, auth, tool, owner, repo, http.MethodPost, []string{"graphql"}, nil, payload, &envelope)
+	var header http.Header
+	_, err := s.doAPI(ctx, auth, tool, http.MethodPost, []string{"graphql"}, nil, payload, &envelope, nil, "application/vnd.github+json", maxAPIResponseBytes, &header)
 	if err != nil {
 		return err
 	}
@@ -118,6 +120,13 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		// read; the github_tool_call line already records the request.
 		if gqlErr.allOfType("NOT_FOUND") {
 			return &APIError{StatusCode: http.StatusNotFound}
+		}
+		// GitHub answers an exhausted GraphQL primary rate limit with HTTP
+		// 200, a RATE_LIMITED error and x-ratelimit-remaining 0
+		// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#exceeding-the-rate-limit).
+		if gqlErr.allOfType("RATE_LIMITED") {
+			wait, _ := githubpolicy.RateLimitWait(http.StatusTooManyRequests, header, time.Now())
+			return &APIError{StatusCode: http.StatusTooManyRequests, RateLimited: true, RetryAfter: wait}
 		}
 		types, paths, omitted := gqlErr.logValues()
 		s.logWarn(auth.Client, "github_graphql_error",
