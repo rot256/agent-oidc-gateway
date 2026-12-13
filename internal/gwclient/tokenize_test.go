@@ -13,22 +13,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestParseOwnRunReferences(t *testing.T) {
+func TestParseStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	ownRef := "gwref:own/" + hex32
+	storedRef := "gwref:stored/" + hex32
 	env := []string{
-		"OWN=" + ownRef,
+		"STORED=" + storedRef,
 		"RAW=gwref:raw/deploy-key",
-		"LITERAL=prefix " + ownRef,
+		"LITERAL=prefix " + storedRef,
 	}
 	forward, refs, err := parseRunReferences(env)
 	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatalf("parseRunReferences = (%v, %v, %v)", forward, refs, err)
 	}
-	if refs[0].name != "OWN" || refs[0].item.Own != hex32 || refs[0].item.Secret != "" {
-		t.Fatalf("unexpected own ref item: %+v", refs[0])
+	if refs[0].name != "STORED" || refs[0].item.Stored != hex32 || refs[0].item.Secret != "" {
+		t.Fatalf("unexpected stored ref item: %+v", refs[0])
 	}
-	if refs[1].name != "RAW" || refs[1].item.Secret != "deploy-key" || refs[1].item.Own != "" {
+	if refs[1].name != "RAW" || refs[1].item.Secret != "deploy-key" || refs[1].item.Stored != "" {
 		t.Fatalf("unexpected raw ref item: %+v", refs[1])
 	}
 
@@ -36,38 +36,42 @@ func TestParseOwnRunReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := planRawEnvironment("/bin/prog", []string{"/bin/prog", ownRef}, env, refs, &in); err != nil {
+	if err := planRawEnvironment("/bin/prog", []string{"/bin/prog", storedRef}, env, refs, &in); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(in.payload), "OWN") {
+	if strings.Contains(string(in.payload), "STORED") {
 		t.Fatal("raw redeem payload included variable name")
 	}
 
-	// Decoding allow_missing distinguishes own_missing vs grant_missing.
-	partial := `{"results":[{"index":0,"error":{"code":"own_missing"}},{"index":1,"value":"raw-val"}]}`
-	values, err := decodeRawValues(in, []byte(partial))
-	if err != nil || values[0] != nil || values[1] == nil || *values[1] != "raw-val" {
-		t.Fatalf("decodeRawValues(own_missing) = (%+v, %v)", values, err)
+	// With allow_missing, a stored item may be missing because the secret
+	// is gone (stored_missing) or because no grant covers it
+	// (grant_missing).
+	for _, code := range []string{"stored_missing", "grant_missing"} {
+		partial := `{"results":[{"index":0,"error":{"code":"` + code + `"}},{"index":1,"value":"raw-val"}]}`
+		values, err := decodeRawValues(in, []byte(partial))
+		if err != nil || values[0] != nil || values[1] == nil || *values[1] != "raw-val" {
+			t.Fatalf("decodeRawValues(%s) = (%+v, %v)", code, values, err)
+		}
 	}
-	// Wrong error code for an own item is rejected.
-	wrongCode := `{"results":[{"index":0,"error":{"code":"grant_missing"}},{"index":1,"value":"raw-val"}]}`
+	// A raw item is never reported as stored_missing.
+	wrongCode := `{"results":[{"index":0,"error":{"code":"grant_missing"}},{"index":1,"error":{"code":"stored_missing"}}]}`
 	if _, err := decodeRawValues(in, []byte(wrongCode)); !errors.Is(err, errRawReply) {
-		t.Fatalf("expected errRawReply for grant_missing on own item, got %v", err)
+		t.Fatalf("expected errRawReply for stored_missing on a raw item, got %v", err)
 	}
 }
 
-func TestInvalidOwnRunReferences(t *testing.T) {
+func TestInvalidStoredRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
 	for _, value := range []string{
-		"gwref:own",
-		"gwref:own/",
-		"gwref:own/bad",
-		"gwref:own/" + hex32[:31],
-		"gwref:own/" + strings.ToUpper(hex32),
-		"gwref:own/" + hex32 + "#gr_" + strings.Repeat("a", 64),
-		"gwref:own/" + hex32 + "/trailing",
-		"gwref:own/secret-" + hex32,
-		"gwref:own/a-" + hex32,
+		"gwref:stored",
+		"gwref:stored/",
+		"gwref:stored/bad",
+		"gwref:stored/" + hex32[:31],
+		"gwref:stored/" + strings.ToUpper(hex32),
+		"gwref:stored/" + hex32 + "#gr_" + strings.Repeat("a", 64),
+		"gwref:stored/" + hex32 + "/trailing",
+		"gwref:stored/secret-" + hex32,
+		"gwref:own/" + hex32,
 	} {
 		_, _, err := parseRunReferences([]string{"MY_VAR=" + value})
 		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "gwref:") {
@@ -76,25 +80,21 @@ func TestInvalidOwnRunReferences(t *testing.T) {
 	}
 }
 
-func TestParseOwnReferenceHelper(t *testing.T) {
+func TestParseStoredReferenceHelper(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	for _, input := range []string{"gwref:own/" + hex32, hex32} {
-		got, err := ParseOwnReference(input)
-		if err != nil || got != hex32 {
-			t.Fatalf("ParseOwnReference(%q) = (%q, %v), want %q", input, got, err, hex32)
-		}
+	if got, err := ParseStoredReference("gwref:stored/" + hex32); err != nil || got != hex32 {
+		t.Fatalf("ParseStoredReference = (%q, %v), want %q", got, err, hex32)
 	}
 	for _, bad := range []string{
 		"",
+		hex32,
 		"gwref:raw/foo",
-		"gwref:own/bad",
-		"foo",
-		"secret-" + hex32,
-		"gwref:own/secret-" + hex32,
-		"gwref:own/gwref:own/" + hex32,
+		"gwref:own/" + hex32,
+		"gwref:stored/bad",
+		"gwref:stored/gwref:stored/" + hex32,
 	} {
-		if _, err := ParseOwnReference(bad); err == nil {
-			t.Errorf("ParseOwnReference(%q) = nil, want error", bad)
+		if _, err := ParseStoredReference(bad); err == nil {
+			t.Errorf("ParseStoredReference(%q) = nil, want error", bad)
 		}
 	}
 }
@@ -237,11 +237,14 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 		}
 	}
 
-	_, err = sess.Tokenize(t.Context(), "secret-val")
+	_, err = sess.Tokenize(t.Context(), "secret-val", "")
 	check("Tokenize", err)
 
-	err = sess.DeleteTokenized(t.Context(), "gwref:own/"+strings.Repeat("a", 32))
+	err = sess.DeleteTokenized(t.Context(), "gwref:stored/"+strings.Repeat("a", 32))
 	check("DeleteTokenized", err)
+
+	_, err = sess.ListTokenized(t.Context())
+	check("ListTokenized", err)
 
 	err = sess.DeleteAllTokenized(t.Context())
 	check("DeleteAllTokenized", err)

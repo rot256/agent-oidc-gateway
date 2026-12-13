@@ -309,6 +309,9 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 			before.HostKey != after.HostKey || !reflect.DeepEqual(before.Accounts[account], after.Accounts[account])
 	case grants.TargetRawSecret:
 		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
+	case grants.TargetStoredSecret:
+		// The secret is stored in the gateway, not configured.
+		return false
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
@@ -344,6 +347,11 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 }
 
 func grantStillAllowed(next *config.Config, g *grantState) bool {
+	if g.storedCreator {
+		// gw tokenize gave it to the agent that stored the secret; no
+		// access rule is involved.
+		return true
+	}
 	if g.standing != nil {
 		return next.StandingStillAllowed(*g.standing, config.ApprovalPair{
 			Pair: g.pairs[0], BranchPrefix: g.branchPrefix, AgentName: g.agentName,
@@ -396,7 +404,6 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			c.scheduleSlotExpiryLocked(s, now)
 		}
 	}
-	c.reconcileOwnTokensLocked(now)
 	c.pruneObservedLeavesLocked(now)
 	c.pruneExpiredIdentitiesLocked(now)
 }

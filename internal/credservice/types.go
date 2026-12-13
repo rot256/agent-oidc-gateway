@@ -137,6 +137,10 @@ type Service interface {
 	RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error
 	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
+	// Stored secrets page: StoredSecrets needs gateway:sessions (checked
+	// by the caller), DeleteStoredSecrets gateway:revoke.
+	StoredSecrets(ctx context.Context) ([]StoredSecretView, error)
+	DeleteStoredSecrets(ctx context.Context, creatorID, id, actorUsername string, actorGroups []string) (int, error)
 
 	Close() error
 }
@@ -375,6 +379,13 @@ type ApprovePairView struct {
 	BranchOwner          string
 	AllowDelete          bool
 	AllowUpdate          bool
+	// StoredBy names the agent that stored the secret a token:redeem or
+	// token:delete pair targets, and StoredDescription is the description
+	// that agent supplied (display-only, unverified). StoredGone is set
+	// when the secret has been deleted since the request was made.
+	StoredBy          string
+	StoredDescription string
+	StoredGone        bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -569,7 +580,7 @@ type StatusSnapshot struct {
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
 	PendingRequests   int
-	TokenizedSecrets  int
+	StoredSecrets     int // stored with gw tokenize and not yet deleted
 	HasSSHCertificate bool
 	Identity          IdentityView
 	AuthorityExpires  time.Time

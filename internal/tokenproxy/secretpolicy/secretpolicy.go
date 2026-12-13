@@ -31,5 +31,13 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		Permission:   PermTokenRaw,
 		Description:  "Receive a raw-enabled secret value.",
 		TargetFormat: "SECRET",
+	}, {
+		Permission:   PermTokenRedeem,
+		Description:  "Receive the value of a secret stored with gw tokenize.",
+		TargetFormat: "gwref:stored/<id>",
+	}, {
+		Permission:   PermTokenDelete,
+		Description:  "Delete a secret stored with gw tokenize.",
+		TargetFormat: "gwref:stored/<id>",
 	}}
 }

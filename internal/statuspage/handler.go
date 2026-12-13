@@ -147,6 +147,7 @@ type Handler struct {
 	approveTmpl  *template.Template
 	sessionsTmpl *template.Template
 	logTmpl      *template.Template
+	storedTmpl   *template.Template
 	errorTmpl    *template.Template
 
 	loginAEAD         cipher.AEAD
@@ -190,6 +191,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		approveTmpl:           approveTemplate,
 		sessionsTmpl:          sessionsTemplate,
 		logTmpl:               logTemplate,
+		storedTmpl:            storedTemplate,
 		errorTmpl:             errorTemplate,
 		loginAEAD:             aead,
 		maxSessions:           maxUISessions,
@@ -315,6 +317,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.renderLog(w, r, sess)
+	case "/secrets":
+		if r.Method != http.MethodGet {
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
+			return
+		}
+		if !h.svc.CanViewSessions(sess.sub, groups) {
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
+			return
+		}
+		h.renderStored(w, r, sess)
+	case "/secrets/delete":
+		if !h.svc.CanRevokeAll(sess.sub, groups) {
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
+			return
+		}
+		h.handleDeleteStored(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
 	case "/revoke/identity":
@@ -656,7 +674,7 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 		}
 	}
 	switch raw {
-	case "/", "/log":
+	case "/", "/log", "/secrets":
 		return raw
 	case "/unlock":
 		if allowUnlock {
@@ -672,7 +690,7 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 
 func isUIGETRoute(path string) bool {
 	switch path {
-	case "/", "/log", "/unlock":
+	case "/", "/log", "/secrets", "/unlock":
 		return true
 	}
 	if rest, ok := strings.CutPrefix(path, "/approve/"); ok && requestid.Valid(rest) {

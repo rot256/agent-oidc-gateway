@@ -55,8 +55,8 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
-		if kind == "own" {
-			item, err := parseOwnSelector(target)
+		if kind == "stored" {
+			item, err := parseStoredSelector(target)
 			if err != nil {
 				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}

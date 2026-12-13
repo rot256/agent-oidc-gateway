@@ -309,7 +309,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		`name="grant_id" value="manual"`, `name="grant_id" value="automatic"`,
 		"1h Idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:", "Key Type", "Key type", identity.KeyType, `<details class="card agent" open`})
-	if !strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
+	if !strings.Contains(page.Body.String(), "Stored secrets and enrollment certificates stay") ||
 		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
@@ -516,21 +516,21 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`Redemption Limit <strong class="warning-text">Unlimited</strong>`,
 		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
 		"https://api.example.net", "https://forward.example.net", "raw secret ·",
-	}, []string{"never-render-raw-value", "0 tokenized secret", "Key Type", identity.KeyType})
+	}, []string{"never-render-raw-value", "0 stored secret", "Key Type", identity.KeyType})
 }
 
-func TestTokenizedSecretsCountRendered(t *testing.T) {
+func TestStoredSecretsCountRendered(t *testing.T) {
 	identity := testReviewIdentity()
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
 		Sessions: []credservice.SessionView{
-			{ID: "one", Identity: identity, TokenizedSecrets: 1},
-			{ID: "three", Identity: identity, TokenizedSecrets: 3},
+			{ID: "one", Identity: identity, StoredSecrets: 1},
+			{ID: "three", Identity: identity, StoredSecrets: 3},
 		},
 	}}
 	request := renderTestUI(t, svc, nil)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
-		"1 tokenized secret",
-		"3 tokenized secrets",
+		"1 stored secret",
+		"3 stored secrets",
 	}, nil)
 }
 

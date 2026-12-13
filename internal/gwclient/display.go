@@ -300,7 +300,8 @@ var safeClientSentinels = []error{
 	ErrForwardGrant,
 	ErrCloudflareNotConfigured,
 	ErrRawGrant,
-	ErrOwnMissing,
+	ErrStoredMissing,
+	ErrStoredGrant,
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
 	ErrRepoSelection,
@@ -316,7 +317,7 @@ var safeClientSentinels = []error{
 	ErrInvalidGitBin,
 	errResponseTooLarge,
 	errRawReply,
-	errOwnReply,
+	errStoredReply,
 	errAWSRewire,
 	errForwardUsage,
 }

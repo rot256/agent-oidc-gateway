@@ -18,7 +18,7 @@ Run `gw docs <topic>` to read any topic below:
 
 - `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — enroll a workspace identity with `gw init` (stores state in `GW_DIR` or `.gw/`; authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
 - `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, cancel, and release access with `gw caps`, `gw add`, `gw wait`, `gw clear`, `gw status`, and `gw rm`.
-- `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
+- `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or stored secrets via `gw run`.
 - `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.
 - `git` ([/gw/v1/docs/git](/gw/v1/docs/git)) — use `gw git` for GitHub remotes and commit signing.
 - `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw ssh` and inspect Git/SSH routing details and protocol.
@@ -27,7 +27,7 @@ Run `gw docs <topic>` to read any topic below:
 - `cloudflare` ([/gw/v1/docs/cloudflare](/gw/v1/docs/cloudflare)) — run Cloudflare's `cf` CLI with `gw cf`, and other Cloudflare clients with `gw run`.
 - `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `gw run` or the bearer HTTP routes.
 - `raw` ([/gw/v1/docs/raw](/gw/v1/docs/raw)) — request and redeem raw secrets into child environments with `gw run`.
-- `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in gateway memory with `gw tokenize` and redeem them with `gw run`.
+- `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in gateway memory with `gw tokenize`, share them by approval with `token:redeem` and `token:delete`, and redeem them with `gw run`.
 - `logs` ([/gw/v1/docs/logs](/gw/v1/docs/logs)) — read the gateway's log of the last 24 hours with `gw logs` (needs a `gateway:logs` grant).
 
 When `gw` is invoked through a symlink named `aws`, `cf`, `gh`, `git`, `hcloud`,

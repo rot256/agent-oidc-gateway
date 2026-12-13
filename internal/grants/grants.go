@@ -35,6 +35,7 @@ const (
 	TargetRepoTag        = grantval.TargetRepoTag
 	TargetBox            = grantval.TargetBox
 	TargetRawSecret      = grantval.TargetRawSecret
+	TargetStoredSecret   = grantval.TargetStoredSecret
 	TargetDestination    = grantval.TargetDestination
 	TargetAWS            = grantval.TargetAWS
 	TargetCloudflare     = grantval.TargetCloudflare
@@ -66,7 +67,8 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw, logpolicy.PermLogs:
+	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
+		secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete, logpolicy.PermLogs:
 		return nil
 	}
 	if hetznerpolicy.IsPermission(scope) {
@@ -126,6 +128,14 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 
 	if permission == secretpolicy.PermTokenRaw {
 		target, err := secretpolicy.ParseRawTarget(rawTarget, cat)
+		if err != nil {
+			return Pair{}, err
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if secretpolicy.IsStoredPermission(permission) {
+		target, err := secretpolicy.ParseStoredTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, err
 		}

@@ -8,29 +8,39 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func printTokenizeUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw tokenize")
+	fmt.Fprintln(w, "Usage: gw tokenize [--description <text>]")
+	fmt.Fprintln(w, "       gw tokenize --list")
 	fmt.Fprintln(w, "       gw tokenize --delete <ref>...")
 	fmt.Fprintln(w, "       gw tokenize --delete --all")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Read a secret from stdin, store it in gateway memory for this identity,")
-	fmt.Fprintln(w, "and print a gwref:own/<id> reference for use with \"gw run\".")
+	fmt.Fprintln(w, "Read a secret from stdin, store it in gateway memory, and print its")
+	fmt.Fprintln(w, "gwref:stored/<id> reference for use with \"gw run\". You get a token:redeem")
+	fmt.Fprintln(w, "and a token:delete grant on it at once; anyone else, and you once those")
+	fmt.Fprintln(w, "grants end, asks with \"gw add token:redeem=<ref>\" and a human approves.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --delete [<ref>]   Delete one or more stored secrets by gwref:own/<id> or bare <id>")
-	fmt.Fprintln(w, "  --all              With --delete, remove all stored secrets for this identity")
+	fmt.Fprintln(w, "  --description <text>  Describe the secret for the people approving access to it")
+	fmt.Fprintln(w, "                        (up to 200 bytes, printable characters and spaces)")
+	fmt.Fprintln(w, "  --list                List the stored secrets you stored or hold a grant on")
+	fmt.Fprintln(w, "  --delete <ref>        Delete stored secrets (needs a token:delete grant on each)")
+	fmt.Fprintln(w, "  --all                 With --delete, delete every secret you hold a token:delete grant on")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Stdin must be a pipe or file (terminals are refused). One trailing newline")
 	fmt.Fprintln(w, "(\\n or \\r\\n) is stripped; all other bytes are kept verbatim. Each value may be")
-	fmt.Fprintln(w, "up to 64 KiB of UTF-8 without NUL bytes, with at most 64 stored secrets per")
-	fmt.Fprintln(w, "identity. Stored secrets expire with the identity and are lost on restart.")
+	fmt.Fprintln(w, "up to 64 KiB of UTF-8 without NUL bytes, and an identity may have stored at")
+	fmt.Fprintln(w, "most 64 secrets not yet deleted. A stored secret stays until it is deleted,")
+	fmt.Fprintln(w, "or the gateway restarts or locks.")
 }
 
 func trimSingleTrailingNewline(raw []byte) []byte {
@@ -44,18 +54,23 @@ func trimSingleTrailingNewline(raw []byte) []byte {
 }
 
 const (
-	tokenizeFlagDelete = "delete"
-	tokenizeFlagAll    = "all"
+	tokenizeFlagDelete      = "delete"
+	tokenizeFlagAll         = "all"
+	tokenizeFlagList        = "list"
+	tokenizeFlagDescription = "description"
 )
 
 // tokenizeFlagNames lists the flags parseTokenizeFlags accepts.
-var tokenizeFlagNames = []string{tokenizeFlagDelete, tokenizeFlagAll}
+var tokenizeFlagNames = []string{tokenizeFlagDelete, tokenizeFlagAll, tokenizeFlagList, tokenizeFlagDescription}
 
 type tokenizeFlags struct {
-	help      bool
-	deleteOpt bool
-	deleteAll bool
-	refs      []string
+	help           bool
+	deleteOpt      bool
+	deleteAll      bool
+	list           bool
+	hasDescription bool
+	description    string
+	refs           []string
 }
 
 func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
@@ -97,6 +112,25 @@ func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
 				return tokenizeFlags{}, "invalid flags", false
 			}
 			out.deleteAll = true
+		case tokenizeFlagList:
+			if hasEq {
+				return tokenizeFlags{}, "invalid flags", false
+			}
+			out.list = true
+		case tokenizeFlagDescription:
+			if out.hasDescription {
+				return tokenizeFlags{}, "--description given more than once", false
+			}
+			out.hasDescription = true
+			if hasEq {
+				out.description = val
+			} else {
+				if i+1 >= len(args) {
+					return tokenizeFlags{}, "missing value for --description", false
+				}
+				i++
+				out.description = args[i]
+			}
 		default:
 			return tokenizeFlags{}, "invalid flags", false
 		}
@@ -116,7 +150,18 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 		return exitOK
 	}
 
+	if pf.list {
+		if pf.deleteOpt || pf.deleteAll || pf.hasDescription || len(pf.refs) > 0 {
+			fmt.Fprintf(opts.stderr, "%s: --list takes no other options or arguments\n", command)
+			return exitUsage
+		}
+		return runTokenizeList(ctx, opts)
+	}
 	if pf.deleteOpt {
+		if pf.hasDescription {
+			fmt.Fprintf(opts.stderr, "%s: --description cannot be combined with --delete\n", command)
+			return exitUsage
+		}
 		if pf.deleteAll && len(pf.refs) > 0 {
 			fmt.Fprintf(opts.stderr, "%s: --all cannot be combined with reference arguments\n", command)
 			return exitUsage
@@ -136,6 +181,10 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stderr, "%s: unexpected positional argument; run \"gw tokenize --help\" for usage\n", command)
 		return exitUsage
 	}
+	if err := secretpolicy.ValidateDescription(pf.description); err != nil {
+		fmt.Fprintf(opts.stderr, "%s: invalid description: %s\n", command, err)
+		return exitUsage
+	}
 
 	stdin := opts.stdin
 	if stdin == nil {
@@ -152,7 +201,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 
 	// Read up to 64 KiB + 3 bytes so a 64 KiB value followed by a single "\r\n"
 	// still fits after stripping one trailing newline.
-	raw, err := io.ReadAll(io.LimitReader(stdin, secretpolicy.MaxOwnTokenValueBytes+3))
+	raw, err := io.ReadAll(io.LimitReader(stdin, secretpolicy.MaxStoredValueBytes+3))
 	defer clear(raw)
 	if err != nil {
 		fmt.Fprintf(opts.stderr, "%s: read stdin: %s\n", command, gwclient.FormatClientError(err))
@@ -163,7 +212,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stderr, "%s: stdin is empty\n", command)
 		return exitUsage
 	}
-	if len(trimmed) > secretpolicy.MaxOwnTokenValueBytes {
+	if len(trimmed) > secretpolicy.MaxStoredValueBytes {
 		fmt.Fprintf(opts.stderr, "%s: secret exceeds 64 KiB limit\n", command)
 		return exitUsage
 	}
@@ -190,7 +239,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
-	res, err := sess.Tokenize(ctx, secretValue)
+	res, err := sess.Tokenize(ctx, secretValue, pf.description)
 	if err != nil {
 		printTokenizeError(opts.stderr, err)
 		return exitError
@@ -208,9 +257,9 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 	ids := make([]string, 0, len(pf.refs))
 	seen := make(map[string]struct{}, len(pf.refs))
 	for _, rawRef := range pf.refs {
-		id, err := gwclient.ParseOwnReference(rawRef)
+		id, err := gwclient.ParseStoredReference(rawRef)
 		if err != nil {
-			fmt.Fprintf(opts.stderr, "%s: invalid reference; expected gwref:own/<id> or <id>\n", command)
+			fmt.Fprintf(opts.stderr, "%s: invalid reference; expected gwref:stored/<id>\n", command)
 			return exitUsage
 		}
 		if _, dup := seen[id]; dup {
@@ -237,7 +286,7 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 
 	failed := false
 	for _, id := range ids {
-		if err := sess.DeleteTokenized(ctx, id); err != nil {
+		if err := sess.DeleteTokenized(ctx, grantval.StoredRefPrefix+id); err != nil {
 			printControlAPIError(opts.stderr, command, err, false)
 			failed = true
 			var apiErr *gwclient.RemoteAPIError
@@ -250,6 +299,64 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 		return exitError
 	}
 	return exitOK
+}
+
+func runTokenizeList(ctx context.Context, opts cliOptions) int {
+	const command = "gw tokenize"
+	sess, err := openControlSession(ctx, opts)
+	if err != nil {
+		printControlAPIError(opts.stderr, command, err, false)
+		return exitError
+	}
+	defer sess.Close()
+	secrets, err := sess.ListTokenized(ctx)
+	if err != nil {
+		printControlAPIError(opts.stderr, command, err, false)
+		return exitError
+	}
+	printStoredSecrets(opts.stdout, secrets)
+	return exitOK
+}
+
+// printStoredSecrets lists stored secrets with their grants. A description
+// is quoted: the storing agent supplied it, and the gateway only checked
+// that it is printable.
+func printStoredSecrets(w io.Writer, secrets []gwclient.StoredSecret) {
+	fmt.Fprintf(w, "stored_secrets: %d\n", len(secrets))
+	for _, sec := range secrets {
+		parts := []string{
+			gwclient.SanitizeDisplayText(sec.Ref),
+			"stored_by=" + gwclient.SanitizeDisplayText(sec.StoredBy),
+			fmt.Sprintf("size=%d", sec.Size),
+			"created_at=" + sec.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if !sec.LastUsedAt.IsZero() {
+			parts = append(parts, "last_used_at="+sec.LastUsedAt.UTC().Format(time.RFC3339))
+		}
+		fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		if sec.Description != "" {
+			fmt.Fprintf(w, "    description: %s\n", strconv.Quote(gwclient.SanitizeDisplayText(sec.Description)))
+		}
+		for _, g := range sec.Grants {
+			parts := []string{"grant", gwclient.SanitizeDisplayText(g.Agent), gwclient.SanitizeDisplayText(g.Permission)}
+			if g.GrantID != "" {
+				parts = append(parts, "grant_id="+gwclient.SanitizeDisplayText(g.GrantID))
+			}
+			if g.Creator {
+				parts = append(parts, "creator=true")
+			}
+			parts = append(parts, fmt.Sprintf("refresh=%t", g.Refresh))
+			if g.ExpiresAt.IsZero() {
+				parts = append(parts, "expires_at=never")
+			} else {
+				parts = append(parts, "expires_at="+g.ExpiresAt.UTC().Format(time.RFC3339))
+			}
+			if !g.Deadline.IsZero() && !g.Deadline.Equal(g.ExpiresAt) {
+				parts = append(parts, "deadline="+g.Deadline.UTC().Format(time.RFC3339))
+			}
+			fmt.Fprintf(w, "    %s\n", strings.Join(parts, " "))
+		}
+	}
 }
 
 func printTokenizeError(stderr io.Writer, err error) {

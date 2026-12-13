@@ -111,7 +111,7 @@ request).
 | `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
 | `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, grant idle timeout and maximum lifetime (`lifetimes`, `rule_lifetimes`), permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
 | `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
-| `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
+| `gw tokenize` | `--description <text>`, `--list`, `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
 | `gw git`, `gw gh` | native | See [GitHub and git](github.md). |
 | `gw ssh` | `-4`, `-6`, `-T`, `-p`, `-o SendEnv=GIT_PROTOCOL` | See [SSH](ssh.md). |
@@ -189,7 +189,7 @@ command rather than guess one. Examples:
 | `source_ip_required` | AWS template binds a source IP. Pass `--source-ip <ip>` (or `auto`). `gw aws` and `gw run` answer it themselves for standing access. |
 | `invalid_source_ip` | Source IP not allowed for this template, or given for a non-AWS pair. |
 | `unresolved_destination` | `token:use` origin matches several secrets. Use `NAME@https://HOST`. |
-| `invalid_raw_selector` | Malformed `gwref:raw/...` or `gwref:own/...` value in `gw run`. |
+| `invalid_raw_selector` | Malformed `gwref:raw/...` or `gwref:stored/...` value in `gw run`. |
 
 ### Gateway errors
 
@@ -236,7 +236,7 @@ command rather than guess one. Examples:
 | `not_found` | Route or GitHub target not found. Check `OWNER/REPO` and the number. |
 | `github_not_configured`, `ssh_not_configured` | Not available on this gateway. |
 | `topic_not_found` | Unknown `gw docs` topic. |
-| `tokenize_not_found`, `own_missing` | Stored secret gone (restart, expiry, deleted). Store it again with `gw tokenize`. |
+| `stored_missing` | No stored secret has this reference (deleted, or the gateway restarted). Ask whoever stored it, or store it again with `gw tokenize`. |
 | `tokenize_limit`, `tokenize_capacity` | Too many stored secrets. `gw tokenize --delete` unused ones. |
 | `value_too_large` | Secret over 64 KiB. |
 | `raw_size_limit` | Raw values too large for the environment or response. Use fewer at once. |

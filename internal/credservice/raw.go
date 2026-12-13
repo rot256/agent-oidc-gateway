@@ -26,7 +26,7 @@ const (
 type rawRedeemItem struct {
 	Secret        string  `json:"secret,omitzero"`
 	Grant         *string `json:"grant,omitzero"`
-	Own           string  `json:"own,omitzero"`
+	Stored        string  `json:"stored,omitzero"`
 	MaxValueBytes *int32  `json:"max_value_bytes"`
 }
 
@@ -65,18 +65,19 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 	pairs := make([]grants.Pair, len(in.Items))
 	for i, item := range in.Items {
 		hasSecret := item.Secret != ""
-		hasOwn := item.Own != ""
-		if hasSecret == hasOwn || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
+		hasStored := item.Stored != ""
+		if hasSecret == hasStored || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
 			return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact secret name or tokenized reference and a positive max_value_bytes limit.", []PairIssue{{
 				Index: i, Code: errcode.InvalidRawSelector, Message: "Check this raw selector and its byte limit.",
 			}})
 		}
-		if hasOwn {
-			if item.Grant != nil || secretpolicy.ValidateOwnTokenRef(item.Own) != nil {
-				return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact tokenized reference without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
+		if hasStored {
+			if item.Grant != nil || secretpolicy.ValidateStoredID(item.Stored) != nil {
+				return writeControlError(w, http.StatusBadRequest, errcode.InvalidRequest, "Use an exact stored secret id without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
 					Index: i, Code: errcode.InvalidRawSelector, Message: "Check this raw selector and its byte limit.",
 				}})
 			}
+			pairs[i] = secretpolicy.StoredPair(secretpolicy.PermTokenRedeem, item.Stored)
 			continue
 		}
 		pair, err := grants.ParsePair(secretpolicy.PermTokenRaw, item.Secret, nil)
@@ -126,35 +127,37 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
 	}
-	ownBucket := c.ownTokens[identity.ID()]
-	if ownBucket != nil && !c.pruneOwnBucketLocked(ownBucket, now) {
-		ownBucket = nil
-	}
 
 	results := make([]rawRedeemResult, len(in.Items))
-	ownValues := make([][]byte, len(in.Items))
+	storedValues := make([][]byte, len(in.Items))
 	chosen := make(map[*grantState]struct{})
-	usedOwn := false
+	// Each stored secret redeemed, under the token:redeem grant chosen.
+	storedChosen := make(map[*grantState]*storedSecret)
 	for i, item := range in.Items {
 		result := &results[i]
 		result.Index = i
-		if item.Own != "" {
-			var tok []byte
-			var ok bool
-			if ownBucket != nil {
-				tok, ok = ownBucket.tokens[item.Own]
-			}
-			if ok {
-				ownValues[i] = tok
-				usedOwn = true
+		if item.Stored != "" {
+			sec := c.stored[item.Stored]
+			g := c.storedGrantLocked(s, secretpolicy.PermTokenRedeem, item.Stored, now)
+			if sec != nil && g != nil {
+				c.holdForOperationLocked(ctx, g)
+				storedChosen[g] = sec
+				storedValues[i] = sec.value
 				continue
 			}
-			missing := apiProblem{
-				Code: errcode.OwnMissing, Message: "No stored secret matches this reference.",
+			missing, status := storedMissing(), http.StatusNotFound
+			if sec != nil {
+				// Only a grant on the reference lets anyone redeem it,
+				// the agent that stored it included.
+				missing = apiProblem{
+					Code: errcode.GrantMissing, Message: "Redeeming this stored secret needs a token:redeem grant on it.",
+					Need: []GrantNeed{c.needLocked(identity.principal(), pairs[i])},
+				}
+				status = http.StatusForbidden
 			}
 			if !in.AllowMissing {
 				missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
-				return nil, missing, http.StatusNotFound, nil
+				return nil, missing, status, nil
 			}
 			result.Error = &missing
 			continue
@@ -220,9 +223,9 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			if err != nil {
 				return nil, apiProblem{Code: errcode.InternalError, Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
 			}
-		} else if item.Own != "" {
-			tok := ownValues[i]
-			if len(tok) > secretpolicy.MaxOwnTokenValueBytes || len(tok) > int(*item.MaxValueBytes) ||
+		} else if item.Stored != "" {
+			tok := storedValues[i]
+			if len(tok) > secretpolicy.MaxStoredValueBytes || len(tok) > int(*item.MaxValueBytes) ||
 				len(tok) > int(*in.AvailableValueBytes)-sum {
 				return rawSizeFailure()
 			}
@@ -230,7 +233,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				return nil, apiProblem{Code: errcode.InvalidRawValue, Message: "A stored secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
 			}
 			sum += len(tok)
-			encodedItem, err = encodeOwnRedeemItem(i, tok)
+			encodedItem, err = encodeStoredRedeemItem(i, tok)
 			if err != nil {
 				clear(encodedItem[:cap(encodedItem)])
 				return nil, apiProblem{Code: errcode.InternalError, Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
@@ -271,14 +274,16 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, apiProblem{}, 0, err
 	}
-	if len(chosen) > 0 && !now.Before(s.deadline) {
-		return nil, apiProblem{}, 0, errOperationFenced
-	}
-	if usedOwn && (ownBucket == nil || !now.Before(ownBucket.deadline)) {
+	if (len(chosen) > 0 || len(storedChosen) > 0) && !now.Before(s.deadline) {
 		return nil, apiProblem{}, 0, errOperationFenced
 	}
 	for g := range chosen {
 		if !c.isGrantLiveLocked(g, now) {
+			return nil, apiProblem{}, 0, errOperationFenced
+		}
+	}
+	for g, sec := range storedChosen {
+		if !c.isGrantLiveLocked(g, now) || c.stored[sec.id] != sec {
 			return nil, apiProblem{}, 0, errOperationFenced
 		}
 	}
@@ -294,10 +299,13 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		}
 		c.queueInfoLocked("raw_redeemed", "principal_id", identity.ID(), "grant", g.id, "client", identity.principal().Client())
 	}
-	if usedOwn {
-		ownBucket.lastUsedAt = now
+	for g, sec := range storedChosen {
+		// A redemption is a use: it restarts the grant's idle timeout.
+		g.use(s, now)
+		sec.lastUsedAt = now
+		c.queueInfoLocked("stored_secret_redeemed", "principal_id", identity.ID(), "grant", g.id, "ref", sec.id, "owner", sec.creatorID, "client", identity.principal().Client())
 	}
-	if len(chosen) > 0 {
+	if len(chosen) > 0 || len(storedChosen) > 0 {
 		c.pruneSessionLocked(s, now)
 	}
 	committed = true
@@ -344,7 +352,7 @@ func (w *wipeBuffer) clear() {
 	w.buf = nil
 }
 
-func encodeOwnRedeemItem(index int, value []byte) ([]byte, error) {
+func encodeStoredRedeemItem(index int, value []byte) ([]byte, error) {
 	// Reserve worst-case JSON escaping (\uXXXX = 6 bytes per byte) plus
 	// framing so AppendQuote never reallocates and abandons plaintext bytes.
 	buf := make([]byte, 0, len(value)*6+48)

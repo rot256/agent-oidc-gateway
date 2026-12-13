@@ -50,6 +50,8 @@ var operatorUILogEvents = map[string]struct{}{
 	"status_cert_reload_failed":      {},
 	"status_cert_reloaded":           {},
 	"status_listener_started":        {},
+	"stored_secret_deleted_by_owner": {},
+	"stored_secret_shared":           {},
 }
 
 // unattributedUILogEvents are allowlisted /log events that occur without an
@@ -59,19 +61,20 @@ var operatorUILogEvents = map[string]struct{}{
 // recovery logs. They always land in the fixed unattributed ring so they cannot
 // rotate the operator ring or an enrolled client's ring.
 var unattributedUILogEvents = map[string]struct{}{
-	"all_revoke_denied":       {},
-	"grant_revoke_denied":     {},
-	"hcloud_proxy_panic":      {},
-	"http_handler_panic":      {},
-	"session_revoke_denied":   {},
-	"ssh_auth_rejected":       {},
-	"token_proxy_panic":       {},
-	"ui_login_failed":         {},
-	"ui_login_not_authorized": {},
-	"ui_login_start_failed":   {},
-	"ui_login_succeeded":      {},
-	"ui_logout":               {},
-	"unlock_failed":           {},
+	"all_revoke_denied":           {},
+	"grant_revoke_denied":         {},
+	"hcloud_proxy_panic":          {},
+	"http_handler_panic":          {},
+	"session_revoke_denied":       {},
+	"ssh_auth_rejected":           {},
+	"stored_secret_delete_denied": {},
+	"token_proxy_panic":           {},
+	"ui_login_failed":             {},
+	"ui_login_not_authorized":     {},
+	"ui_login_start_failed":       {},
+	"ui_login_succeeded":          {},
+	"ui_logout":                   {},
+	"unlock_failed":               {},
 }
 
 // clientAlertUILogEvents are within-client security boundary alerts reserved in

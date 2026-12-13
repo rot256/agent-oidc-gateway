@@ -92,20 +92,21 @@ type memoryCore struct {
 	closing      *atomic.Bool
 	pendingAudit []deferredAudit
 
-	bearers               map[[32]byte]*derivedBearer
-	sessionsByID          map[string]*sessionState
-	active                map[string]*sessionState
-	ownTokens             map[string]*ownTokenBucket
-	ownTokenBytes         int
-	ownTokenBytesByClient map[string]int
-	maxOwnTokenBytes      int
-	observedLeaves        map[string]observedLeaf
-	terminal              list.List
-	terminalByID          map[string]*list.List
-	terminalByClient      map[string]*list.List
-	resetVersion          uint64
-	identityResets        map[string]identityReset
-	issuer                enroll.Issuer
+	bearers             map[[32]byte]*derivedBearer
+	sessionsByID        map[string]*sessionState
+	active              map[string]*sessionState
+	stored              map[string]*storedSecret
+	storedBytes         int
+	storedBytesByClient map[string]int
+	storedByCreator     map[string]storedUsage
+	maxStoredBytes      int
+	observedLeaves      map[string]observedLeaf
+	terminal            list.List
+	terminalByID        map[string]*list.List
+	terminalByClient    map[string]*list.List
+	resetVersion        uint64
+	identityResets      map[string]identityReset
+	issuer              enroll.Issuer
 
 	pendingByID map[string]*pendingRequest
 	identities  map[string]*identityState
@@ -247,7 +248,11 @@ type grantState struct {
 	lastUsedAt   activityTime
 	refreshable  bool
 	autoApproved bool
-	revoked      bool
+	// storedCreator marks the token:redeem and token:delete grants gw
+	// tokenize gives the agent that stored the secret. No access rule
+	// covers them, so a reload keeps them.
+	storedCreator bool
+	revoked       bool
 
 	// standing is set on a record of standing access (§5.1a), which is
 	// not a grant: it is never listed, released or counted as one.
@@ -409,26 +414,27 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 
-		bearers:               make(map[[32]byte]*derivedBearer),
-		sessionsByID:          make(map[string]*sessionState),
-		active:                make(map[string]*sessionState),
-		ownTokens:             make(map[string]*ownTokenBucket),
-		ownTokenBytesByClient: make(map[string]int),
-		maxOwnTokenBytes:      maxOwnTokenTotalBytes,
-		observedLeaves:        make(map[string]observedLeaf),
-		terminalByID:          make(map[string]*list.List),
-		terminalByClient:      make(map[string]*list.List),
-		identityResets:        make(map[string]identityReset),
-		pendingByID:           make(map[string]*pendingRequest),
-		identities:            make(map[string]*identityState),
-		latestByID:            make(map[string]*requestRecord),
-		recordsByIdentity:     make(map[string]*list.List),
-		recordsByID:           make(map[string]*requestRecord),
-		operations:            make(map[string]*requestFence),
-		submissions:           make(map[string]int),
-		polls:                 make(map[string]int),
-		logReads:              make(map[string]struct{}),
-		admissionsChanged:     make(chan struct{}),
+		bearers:             make(map[[32]byte]*derivedBearer),
+		sessionsByID:        make(map[string]*sessionState),
+		active:              make(map[string]*sessionState),
+		stored:              make(map[string]*storedSecret),
+		storedBytesByClient: make(map[string]int),
+		storedByCreator:     make(map[string]storedUsage),
+		maxStoredBytes:      maxStoredTotalBytes,
+		observedLeaves:      make(map[string]observedLeaf),
+		terminalByID:        make(map[string]*list.List),
+		terminalByClient:    make(map[string]*list.List),
+		identityResets:      make(map[string]identityReset),
+		pendingByID:         make(map[string]*pendingRequest),
+		identities:          make(map[string]*identityState),
+		latestByID:          make(map[string]*requestRecord),
+		recordsByIdentity:   make(map[string]*list.List),
+		recordsByID:         make(map[string]*requestRecord),
+		operations:          make(map[string]*requestFence),
+		submissions:         make(map[string]int),
+		polls:               make(map[string]int),
+		logReads:            make(map[string]struct{}),
+		admissionsChanged:   make(chan struct{}),
 	}
 
 	c.wg.Add(1)
@@ -1729,12 +1735,9 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 		return 0, ErrNotAuthorized
 	}
 	count := len(c.sessionsByID)
-	for owner := range c.ownTokens {
-		if c.active[owner] == nil {
-			count++
-		}
-	}
-	c.retireAllLocked(reasonRevokedByOwner, c.now().UTC())
+	// Stored secrets survive: Revoke All ends access, not what agents
+	// stored. Getting access back needs a newly approved grant.
+	c.revokeEveryoneLocked(reasonRevokedByOwner, c.now().UTC())
 	c.queueInfoLocked("all_revoked", "sessions_revoked", count, "actor", actorUsername)
 	return count, nil
 }
@@ -1749,17 +1752,11 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	now := c.now().UTC()
 	c.pruneAllLocked(now)
 
-	sessions := make([]SessionView, 0, len(c.sessionsByID)+len(c.ownTokens))
-	seenPrincipals := make(map[string]struct{}, len(c.sessionsByID))
+	sessions := make([]SessionView, 0, len(c.sessionsByID))
 	for _, s := range c.sessionsByID {
-		seenPrincipals[s.principal.ID()] = struct{}{}
-		tokenCount := 0
-		if b := c.ownTokens[s.principal.ID()]; b != nil {
-			tokenCount = len(b.tokens)
-		}
 		sv := SessionView{
 			PendingRequests:   len(s.pending),
-			TokenizedSecrets:  tokenCount,
+			StoredSecrets:     c.storedByCreator[s.principal.ID()].count,
 			HasSSHCertificate: now.Before(s.sshUntil),
 			Identity:          enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
 			AuthorityExpires:  s.deadline,
@@ -1800,21 +1797,6 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 			}
 		}
 		sessions = append(sessions, sv)
-	}
-	for owner, b := range c.ownTokens {
-		if _, listed := seenPrincipals[owner]; listed {
-			continue
-		}
-		sessions = append(sessions, SessionView{
-			TokenizedSecrets: len(b.tokens),
-			Identity:         enrollmentView(b.principal, b.maxLeafExpiry, c.identityDeadlineLocked(b.principal, now)),
-			AuthorityExpires: b.deadline,
-			PrincipalID:      b.principal.ID(),
-			Client:           b.client,
-			CreatedAt:        b.createdAt,
-			LastUsedAt:       b.lastUsedAt,
-			IdleFor:          max(0, now.Sub(b.lastUsedAt)),
-		})
 	}
 	cfg, reload := c.cfg, c.reloadStatus
 	auditDropped, auditWriteErrors := c.audit.stats()

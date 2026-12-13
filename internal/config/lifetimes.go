@@ -290,3 +290,37 @@ func (c *Config) RuleLifetimes() []RuleLifetime {
 // GatewayLifetime returns the gateway-wide idle timeout and maximum
 // lifetime, which apply to pairs no entry with its own lifetimes covers.
 func (c *Config) GatewayLifetime() GrantLifetime { return c.entryLifetime(nil) }
+
+// DefaultStoredCreatorIdle is the idle timeout of the grants gw tokenize
+// gives the agent that stores a secret, unless tokenize.lifetimes.idle sets
+// another: long, so a secret an agent keeps using stays usable, and
+// restarted by every redemption, so one it stops using does not keep a
+// grant forever.
+const DefaultStoredCreatorIdle = 30 * 24 * time.Hour
+
+// TokenizeConfig configures gw tokenize. Lifetimes are the terms of the
+// token:redeem and token:delete grants the storing agent gets on its new
+// secret without approval: idle defaults to DefaultStoredCreatorIdle and
+// max to the gateway-wide lifetimes.max (only the 365d limit when that is
+// unset). Every other grant on a stored secret is approved by a human under
+// the access entries' lifetimes.
+type TokenizeConfig struct {
+	Lifetimes LifetimeBounds `yaml:"lifetimes,omitempty"`
+}
+
+// StoredCreatorLifetime returns the effective terms of the grants gw
+// tokenize gives the storing agent. An idle timeout at or above the maximum
+// is dropped: the grants are fixed and end at the maximum.
+func (c *Config) StoredCreatorLifetime() GrantLifetime {
+	lt := GrantLifetime{Idle: DefaultStoredCreatorIdle, Max: c.Lifetimes.Max.Std()}
+	if c.Tokenize.Lifetimes.Idle != nil {
+		lt.Idle = c.Tokenize.Lifetimes.Idle.Std()
+	}
+	if c.Tokenize.Lifetimes.Max != nil {
+		lt.Max = c.Tokenize.Lifetimes.Max.Std()
+	}
+	if lt.HasMax() && lt.Idle >= lt.Max {
+		lt.Idle = 0
+	}
+	return lt
+}

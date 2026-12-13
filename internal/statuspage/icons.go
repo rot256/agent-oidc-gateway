@@ -67,7 +67,7 @@ func permissionIconKind(permission string) string {
 		return "hetzner"
 	case cloudflare.IsPermission(permission):
 		return "cloudflare"
-	case permission == secretpolicy.PermTokenRaw:
+	case permission == secretpolicy.PermTokenRaw, secretpolicy.IsStoredPermission(permission):
 		return "secret-raw"
 	case permission == secretpolicy.PermTokenUse:
 		return "secret-api"

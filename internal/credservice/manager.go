@@ -698,6 +698,25 @@ func (m *Manager) RevokeAll(ctx context.Context, actorUsername string, actorGrou
 	return c.RevokeAll(ctx, actorUsername, actorGroups)
 }
 
+// StoredSecrets lists every stored secret without its value.
+func (m *Manager) StoredSecrets(ctx context.Context) ([]StoredSecretView, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.StoredSecrets(ctx)
+}
+
+// DeleteStoredSecrets deletes one stored secret (id set) or every secret
+// creatorID stored (id empty) for an owner with gateway:revoke.
+func (m *Manager) DeleteStoredSecrets(ctx context.Context, creatorID, id, actorUsername string, actorGroups []string) (int, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return 0, err
+	}
+	return c.DeleteStoredSecrets(ctx, creatorID, id, actorUsername, actorGroups)
+}
+
 func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	c, err := m.getCore()
 	if err != nil {

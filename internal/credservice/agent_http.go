@@ -122,9 +122,10 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			route, method = routeRawRedeem, http.MethodPost
 		case path == routeTokenize:
 			route = routeTokenize
-			if r.Method == http.MethodDelete {
-				method = http.MethodDelete
-			} else {
+			switch r.Method {
+			case http.MethodDelete, http.MethodGet:
+				method = r.Method
+			default:
 				method = http.MethodPost
 			}
 		case strings.HasPrefix(path, routeTokenize+"/"):
@@ -153,7 +154,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			} else if route == routeBearers+"/{id}" {
 				allow = "GET, DELETE"
 			} else if route == routeTokenize {
-				allow = "POST, DELETE"
+				allow = "GET, POST, DELETE"
 			}
 			w.Header().Set("Allow", allow)
 			writeControlError(w, http.StatusMethodNotAllowed, errcode.MethodNotAllowed, "Use a method listed in the Allow header.", nil)
@@ -245,8 +246,11 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	case routeRawRedeem:
 		return c.serveRawRedeem(w, r, identity)
 	case routeTokenize:
-		if r.Method == http.MethodDelete {
+		switch r.Method {
+		case http.MethodDelete:
 			return c.serveDeleteAllTokenize(w, r, identity)
+		case http.MethodGet:
+			return c.serveListTokenize(w, r, identity)
 		}
 		return c.serveTokenize(w, r, identity, fence)
 	case routeTokenize + "/{ref}":

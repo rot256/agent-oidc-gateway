@@ -43,6 +43,7 @@ type Config struct {
 	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
+	Tokenize         TokenizeConfig                       `yaml:"tokenize,omitempty"`
 	GitHub           githubpolicy.GitHubConfig            `yaml:"github"`
 	Signing          sshpolicy.SigningConfig              `yaml:"signing,omitempty"`
 	Boxes            map[string]sshpolicy.BoxConfig       `yaml:"boxes"`
@@ -317,6 +318,10 @@ func (c *Config) Validate() error {
 		return cfgval.Check(err.Error(), err)
 	}
 	if err := c.Lifetimes.validate("lifetimes"); err != nil {
+		return cfgval.Check(err.Error(), err)
+	}
+
+	if err := c.Tokenize.Lifetimes.validate("tokenize.lifetimes"); err != nil {
 		return cfgval.Check(err.Error(), err)
 	}
 

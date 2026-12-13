@@ -650,3 +650,13 @@ th, td { padding: .4rem .5rem; border-top: 1px solid var(--line); text-align: st
     transition: none;
   }
 }
+
+.stored-owner { margin-top: 1rem; }
+.stored-owner-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .75rem 1rem; border-bottom: 1px solid var(--line); }
+.stored-owner-heading h2 { font-size: 1rem; margin: 0; }
+.stored { list-style: none; padding: 0; margin: 0; }
+.stored > li { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem 1rem; padding: .75rem 1rem; }
+.stored > li + li { border-top: 1px solid var(--line); }
+.stored > li > div { display: grid; gap: .25rem; min-width: 0; flex: 1 1 20rem; }
+.stored .target { overflow-wrap: anywhere; }
+.stored-grants { margin: 0; padding-inline-start: 1.25rem; font-size: .875rem; }
