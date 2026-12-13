@@ -45,8 +45,14 @@ type sshBoxRun struct {
 
 func startSSHBoxRun(t *testing.T, dir string, env []string, name string, args ...string) *sshBoxRun {
 	t.Helper()
+	return startSSHBoxRunStdin(t, dir, env, nil, name, args...)
+}
+
+// startSSHBoxRunStdin is startSSHBoxRun with stdin read from stdin.
+func startSSHBoxRunStdin(t *testing.T, dir string, env []string, stdin io.Reader, name string, args ...string) *sshBoxRun {
+	t.Helper()
 	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = dir, env
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, env, stdin
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +158,8 @@ func TestIntegrationGWSSHBox(t *testing.T) {
 
 	// box is the real server. spare is the same server under another name,
 	// never granted; moved pins a host key the server does not have, as
-	// after the box's host key changed.
+	// after the box's host key changed; down has nothing listening, and the
+	// box has no account stranger.
 	plain := fmt.Sprintf(`# gateway-bootstrap
 instance: ssh-box-e2e
 # gateway-bootstrap
@@ -180,6 +187,7 @@ boxes:
     accounts:
       %[16]q: {key: %[17]q}
       other: {key: %[17]q}
+      stranger: {key: %[22]q}
   spare:
     host: %[14]q
     host_key: %[15]q
@@ -188,6 +196,11 @@ boxes:
   moved:
     host: %[14]q
     host_key: %[18]q
+    accounts:
+      %[16]q: {key: %[17]q}
+  down:
+    host: 127.0.0.1:1
+    host_key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
 # gateway-bootstrap
@@ -204,6 +217,8 @@ credential_groups:
     - "ssh:box:other:exec"
     - "ssh:spare:%[16]s:exec"
     - "ssh:moved:%[16]s:exec"
+    - "ssh:down:%[16]s:exec"
+    - "ssh:box:stranger:exec"
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
@@ -216,7 +231,7 @@ clients:
 		f.agentOrigin, sshPort, knownHosts,
 		sshAddr, gwHost.privPEM, gwCA.privPEM,
 		box.Addr, box.HostKey, acct, box.PrivateKey, staleBoxKey.pubAuth,
-		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM) + enrolled.YAML(ca)
+		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM, makeSSHKeyPair(t).privPEM) + enrolled.YAML(ca)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
@@ -239,7 +254,9 @@ clients:
 		t.Helper()
 		return gw(stdin, append([]string{"ssh"}, args...)...)
 	}
-	approve := func(add commandResult) {
+	// approve approves the request gw add printed; it takes the calling
+	// (sub)test's t, so a failure fails that test.
+	approve := func(t *testing.T, add commandResult) {
 		t.Helper()
 		if add.code != 10 || add.err != "" {
 			t.Fatalf("gw add: %+v", add)
@@ -250,9 +267,19 @@ clients:
 		if body := submitForm(t, ui, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
 			t.Fatal("approval page did not confirm approval")
 		}
-		if got := gw(nil, "wait"); got.code != 0 || got.err != "" || !strings.Contains(got.out, "status: approved") {
+		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "wait"); got.code != 0 || got.err != "" || !strings.Contains(got.out, "status: approved") {
 			t.Fatalf("gw wait: %+v", got)
 		}
+	}
+	// freshGrant removes every grant, then adds and approves the box exec
+	// grant (with gw add's extra args), so a subtest does not depend on
+	// what earlier subtests left.
+	freshGrant := func(t *testing.T, args ...string) {
+		t.Helper()
+		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "rm", "--all"); got.code != 0 {
+			t.Fatalf("gw rm --all: %+v", got)
+		}
+		approve(t, runSSHBoxCommand(t, work, env, nil, gwBin, append(append([]string{"add"}, args...), "ssh:box:"+acct+":exec")...))
 	}
 
 	// The oracle: native OpenSSH logged in directly to the box as acct.
@@ -339,7 +366,7 @@ clients:
 		}
 	})
 
-	approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec"))
+	approve(t, runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"))
 
 	t.Run("remote output and status match native ssh", func(t *testing.T) {
 		binary := make([]byte, 256*1024)
@@ -589,11 +616,52 @@ clients:
 			got := gwSSH(nil, "nowhere+"+acct+"@127.0.0.1", "true")
 			requireCommandResult(t, got, commandResult{err: "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n", code: 255})
 		})
+		// The gateway cannot reach or log in to the box: the command does
+		// not run, stderr names the reason and a log id, and the exit
+		// status is 255, as ssh's own connection errors. The gateway log
+		// line with that id keeps the underlying error.
+		upstreamFailure := func(t *testing.T, got commandResult, want, stage string) {
+			t.Helper()
+			m := regexp.MustCompile(`^(.*) \(log ([0-9a-f]{8})\)\n$`).FindStringSubmatch(got.err)
+			if got.code != 255 || got.out != "" || m == nil || m[1] != want {
+				t.Fatalf("got %+v, want stderr %q (log <id>) and exit 255", got, want)
+			}
+			var line string
+			for _, l := range strings.Split(gateway.logs.String(), "\n") {
+				if strings.Contains(l, `"log_id":"`+m[2]+`"`) {
+					line = l
+				}
+			}
+			if !strings.Contains(line, `"msg":"ssh_upstream_failed"`) || !strings.Contains(line, `"stage":"`+stage+`"`) || !strings.Contains(line, `"error":"`) {
+				t.Fatalf("gateway log line for log id %s: %q", m[2], line)
+			}
+		}
 		t.Run("changed box host key", func(t *testing.T) {
 			got := gwSSH(nil, "moved+"+acct+"@127.0.0.1", "touch moved-ran")
-			requireCommandResult(t, got, commandResult{err: "gw ssh: remote server rejected exec request\n", code: 255})
-			if !strings.Contains(gateway.logs.String(), "hostkey_mismatch") {
-				t.Fatal("gateway log does not record the host key mismatch")
+			upstreamFailure(t, got, "gateway: could not connect to box moved: its host key does not match the gateway's configuration", "hostkey_mismatch")
+		})
+		t.Run("box down", func(t *testing.T) {
+			got := gwSSH(nil, "down+"+acct+"@127.0.0.1", "true")
+			upstreamFailure(t, got, "gateway: could not connect to box down: the box is unreachable", "dial")
+		})
+		t.Run("box refuses the login", func(t *testing.T) {
+			got := gwSSH(nil, "box+stranger@127.0.0.1", "true")
+			upstreamFailure(t, got, "gateway: could not connect to box box: the box refused the login as stranger", "auth")
+		})
+		t.Run("rsync to a box the gateway cannot reach", func(t *testing.T) {
+			// rsync shows the gateway's line where, over native ssh to a
+			// host that is down, it shows ssh's; the rest is rsync's own
+			// report of its remote shell exiting 255, either way.
+			got := rsync(gwRsh, "-a", work+"/", "down+"+acct+"@127.0.0.1:"+remoteBase+"/down/")
+			want := runSSHBoxCommand(t, work, nativeEnv, nil, rsyncBin, "-e",
+				strings.Join(append(append([]string{nativeSSH}, nativePrefix...), "-p", "1"), " "),
+				"-a", work+"/", acct+"@127.0.0.1:"+remoteBase+"/down/")
+			first, rest, _ := strings.Cut(got.err, "\n")
+			nativeFirst, nativeRest, _ := strings.Cut(want.err, "\n")
+			if got.out != "" || want.out != "" || !rsyncShellFailedReport(rest, got.code) || !rsyncShellFailedReport(nativeRest, want.code) ||
+				nativeFirst != "ssh: connect to host 127.0.0.1 port 1: Connection refused\r" ||
+				!regexp.MustCompile(`^gateway: could not connect to box down: the box is unreachable \(log [0-9a-f]{8}\)$`).MatchString(first) {
+				t.Fatalf("rsync to a box that is down: %+v\nover native ssh: %+v", got, want)
 			}
 		})
 		t.Run("gateway host key not pinned", func(t *testing.T) {
@@ -601,8 +669,8 @@ clients:
 			requireCommandResult(t, got, commandResult{err: "gw ssh: SSH host key mismatch against known_hosts\n", code: 255})
 		})
 	})
-	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec"); got.code != 0 {
-		t.Fatalf("gw rm moved: %+v", got)
+	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"); got.code != 0 {
+		t.Fatalf("gw rm moved, down and stranger: %+v", got)
 	}
 
 	// loop runs on the box until its output pipe breaks, recording its PID.
@@ -670,6 +738,32 @@ clients:
 		requireCommandResult(t, gwSSH(nil, gwDest, "true"), commandResult{err: missing(boxPerm, "box"), code: 1})
 	}
 
+	// The same while the client keeps uploading: the gateway must still
+	// end the connection as a server closing it does (end of file), not
+	// with a reset from closing a socket with unread data. Native ssh
+	// uploading through dropRelay's twin shows OpenSSH's report.
+	uploadRelay := startHalfCloseRelay(t, box.Addr)
+	_, uploadRelayPort, err := net.SplitHostPort(uploadRelay.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled.WritePrivateFile(t, boxKnownHosts, []byte(fmt.Sprintf("[%s]:%s %s\n[127.0.0.1]:%s %s\n[127.0.0.1]:%s %s\n", boxHost, boxPort, box.HostKey, relayPort, box.HostKey, uploadRelayPort, box.HostKey)))
+	uploadFile := func() string {
+		return fmt.Sprintf("/tmp/gw-ssh-e2e-%d-%d.pid", os.Getpid(), time.Now().UnixNano())
+	}
+	nativeUploadPID := uploadFile()
+	t.Cleanup(func() {
+		cmd := exec.Command(nativeSSH, append(slices.Clone(nativePrefix), nativeArgs("rm -f "+nativeUploadPID)...)...)
+		cmd.Env = nativeEnv
+		_ = cmd.Run()
+	})
+	nativeUpload := startSSHBoxRunStdin(t, work, nativeEnv, zeros{}, nativeSSH, append(slices.Clone(nativePrefix), "-p", uploadRelayPort, acct+"@127.0.0.1", remoteUpload(nativeUploadPID))...)
+	nativeUpload.ready(t)
+	uploadRelay.drop()
+	if dropped, want := nativeUpload.wait(t, 10*time.Second), (commandResult{err: "Connection to 127.0.0.1 closed by remote host.\r\n", code: 255}); dropped != want {
+		t.Fatalf("native ssh uploading on a dropped connection: %+v, want %+v", dropped, want)
+	}
+
 	t.Run("human revokes the grant during a session", func(t *testing.T) {
 		r, pidFile := live(t)
 		revoke := loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant")
@@ -677,8 +771,23 @@ clients:
 		requireClosed(t, r, pidFile, 10*time.Second)
 	})
 
+	t.Run("human revokes the grant during an upload", func(t *testing.T) {
+		freshGrant(t)
+		pidFile := uploadFile()
+		t.Cleanup(func() {
+			cmd := exec.Command(nativeSSH, append(slices.Clone(nativePrefix), nativeArgs("rm -f "+pidFile)...)...)
+			cmd.Env = nativeEnv
+			_ = cmd.Run()
+		})
+		r := startSSHBoxRunStdin(t, work, env, zeros{}, gwBin, "ssh", gwDest, remoteUpload(pidFile))
+		r.ready(t)
+		revoke := loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant")
+		submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK)
+		requireClosed(t, r, pidFile, 10*time.Second)
+	})
+
 	t.Run("agent removes the grant during a session", func(t *testing.T) {
-		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec"))
+		freshGrant(t)
 		r, pidFile := live(t)
 		if got := gw(nil, "rm", "--all"); got.code != 0 {
 			t.Fatalf("gw rm --all: %+v", got)
@@ -688,7 +797,7 @@ clients:
 
 	t.Run("grant expires during a session", func(t *testing.T) {
 		const lifetime = 8 * time.Second
-		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "--lifetime", lifetime.String(), "--refresh=false", "ssh:box:"+acct+":exec"))
+		freshGrant(t, "--lifetime", lifetime.String(), "--refresh=false")
 		approved := time.Now()
 		r, pidFile := live(t)
 		requireClosed(t, r, pidFile, lifetime+20*time.Second)
@@ -830,6 +939,20 @@ func runSSHBoxCommand(t *testing.T, dir string, env []string, stdin []byte, name
 // it cannot record its PID.
 func remoteLoop(pidFile string) string {
 	return "echo $$ >" + pidFile + " && echo ready && while :; do echo tick; sleep 0.1; done"
+}
+
+// remoteUpload is a remote command that reads its stdin until it ends,
+// recording its PID like remoteLoop.
+func remoteUpload(pidFile string) string {
+	return "echo $$ >" + pidFile + " && echo ready && exec cat >/dev/null"
+}
+
+// zeros is an endless upload.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 // remoteGone checks that the process whose PID a remote loop recorded in
@@ -992,6 +1115,44 @@ func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
 	return nil, false
 }
 
+// rsyncShellFailedEnd is rsync's report when its remote shell exits 255
+// before the transfer starts. Whether rsync has seen the shell exit when it
+// reports decides which of the two endings it prints (with its exit status),
+// over native ssh as over gw ssh.
+var rsyncShellFailedEnd = regexp.MustCompile(`^rsync: connection unexpectedly closed \(0 bytes received so far\) \[sender\]\n` +
+	`rsync error: (?:unexplained error \(code (255)\)|error in rsync protocol data stream \(code (12)\)) at io\.c\(\d+\) \[sender=[0-9.]+\]\n$`)
+
+// rsyncShellFailedReport reports whether stderr and code are rsync's report
+// of its remote shell exiting 255 before the transfer started.
+func rsyncShellFailedReport(stderr string, code int) bool {
+	m := rsyncShellFailedEnd.FindStringSubmatch(stderr)
+	return m != nil && m[1]+m[2] == strconv.Itoa(code)
+}
+
+func TestRsyncShellFailedReport(t *testing.T) {
+	const closed = "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n"
+	const shell = "rsync error: unexplained error (code 255) at io.c(285) [sender=3.5.0]\n"
+	const stream = "rsync error: error in rsync protocol data stream (code 12) at io.c(285) [sender=3.5.0]\n"
+	for _, tc := range []struct {
+		stderr string
+		code   int
+		want   bool
+	}{
+		{closed + shell, 255, true},
+		{closed + stream, 12, true},
+		{closed + shell, 12, false},
+		{closed + stream, 255, false},
+		{shell, 255, false},
+		{closed, 255, false},
+		{closed + shell + "gateway: more\n", 255, false},
+		{closed + "rsync error: error in file IO (code 11) at main.c(808) [sender=3.5.0]\n", 11, false},
+	} {
+		if got := rsyncShellFailedReport(tc.stderr, tc.code); got != tc.want {
+			t.Errorf("rsyncShellFailedReport(%q, %d) = %v, want %v", tc.stderr, tc.code, got, tc.want)
+		}
+	}
+}
+
 // sameRsyncFailure reports whether two rsync runs whose remote receiver
 // failed with firstLine had the same outcome. The receiver exits at once,
 // and the client prints as much of its report as arrived first, over native
@@ -1074,9 +1235,37 @@ type halfCloseRelay struct {
 	dropped chan struct{}
 	once    sync.Once
 	wg      sync.WaitGroup
+	// stuck is set once stopped has reported goroutines still running.
+	stuck atomic.Bool
+
+	mu    sync.Mutex
+	conns []net.Conn
 }
 
 func (r *halfCloseRelay) drop() { r.once.Do(func() { close(r.dropped) }) }
+
+func (r *halfCloseRelay) track(c net.Conn) {
+	r.mu.Lock()
+	r.conns = append(r.conns, c)
+	r.mu.Unlock()
+}
+
+// stopped reports whether every relay goroutine has ended within d. A relay
+// goroutine that never ends must fail the test, not hang it.
+func (r *halfCloseRelay) stopped(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		r.stuck.Store(true)
+		return false
+	}
+}
 
 func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 	t.Helper()
@@ -1094,11 +1283,13 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 			return
 		}
 		defer client.Close()
+		r.track(client)
 		up, err := net.Dial("tcp", target)
 		if err != nil {
 			return
 		}
 		defer up.Close()
+		r.track(up)
 		// Target to client, until dropped or the client cannot be written.
 		toClient := make(chan []byte)
 		writerDone := make(chan struct{})
@@ -1146,7 +1337,16 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 	t.Cleanup(func() {
 		r.drop()
 		_ = ln.Close()
-		r.wg.Wait()
+		r.mu.Lock()
+		for _, c := range r.conns {
+			_ = c.Close()
+		}
+		r.mu.Unlock()
+		// A test that already found the relay stuck has failed; waiting
+		// again would only delay that.
+		if !r.stuck.Load() && !r.stopped(10*time.Second) {
+			t.Error("half-close relay goroutines still running 10s after the test")
+		}
 	})
 	return r
 }
@@ -1239,15 +1439,15 @@ func TestHalfCloseRelayStopsWhenClientFails(t *testing.T) {
 	_ = c.(*net.TCPConn).SetLinger(0)
 	_ = c.Close()
 
-	stopped := make(chan struct{})
-	go func() {
-		r.wg.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
+	if !r.stopped(10 * time.Second) {
 		t.Fatal("relay goroutines still running after the client failed")
 	}
-	<-targetDone
+	// The target may never have been reached (the relay's dial failed):
+	// stop its Accept, and bound the wait for it.
+	_ = target.Close()
+	select {
+	case <-targetDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("target still running 10s after the relay stopped")
+	}
 }

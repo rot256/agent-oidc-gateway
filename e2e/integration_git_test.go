@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,14 @@ type integrationUpstreamGit struct {
 	mainOID         string
 	ephemeralCommit string
 	ephemeralBlob   string
+
+	// hold, when set, makes each git exec start and then send nothing, as
+	// a slow server would; held receives a value once per held exec.
+	hold atomic.Bool
+	held chan struct{}
+	// holdExec, when set, leaves each git exec request unanswered, as a
+	// server still starting the command would; held receives a value too.
+	holdExec atomic.Bool
 }
 
 func startIntegrationUpstreamGit(t *testing.T, owner, repo string) *integrationUpstreamGit {
@@ -38,6 +47,7 @@ func startIntegrationUpstreamGit(t *testing.T, owner, repo string) *integrationU
 		owner: makeSSHKeyPair(t),
 		host:  makeSSHKeyPair(t),
 		bare:  filepath.Join(tmp, "upstream.git"),
+		held:  make(chan struct{}, 16),
 	}
 	mustIntegrationGit(t, "", nil, "init", "--bare", "-b", "main", g.bare)
 	mustIntegrationGit(t, g.bare, nil, "config", "uploadpack.allowFilter", "true")
@@ -158,6 +168,27 @@ func (g *integrationUpstreamGit) serveChannel(ctx context.Context, ch ssh.Channe
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
+				return
+			}
+			if g.holdExec.Load() {
+				select {
+				case g.held <- struct{}{}:
+				default:
+				}
+				// Until the gateway closes the upstream session.
+				_, _ = io.Copy(io.Discard, ch)
+				return
+			}
+			if g.hold.Load() {
+				if req.WantReply {
+					_ = req.Reply(true, nil)
+				}
+				select {
+				case g.held <- struct{}{}:
+				default:
+				}
+				// Until the gateway closes the upstream session.
+				_, _ = io.Copy(io.Discard, ch)
 				return
 			}
 			cmd := exec.CommandContext(ctx, gitCmd, g.bare)

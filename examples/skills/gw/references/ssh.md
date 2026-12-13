@@ -46,4 +46,12 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
 - The remote command's exit status is `gw ssh`'s exit status.
 - A box or account the gateway does not have: `<box>+<account>@<host>: Permission denied (publickey).`, exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.
+- When the gateway cannot reach or log in to the box, the command does not run
+  and `gw ssh` exits 255 with one of
+  `gateway: could not connect to box <box>: the box is unreachable (log <id>)`,
+  `...: its host key does not match the gateway's configuration (log <id>)`,
+  `...: the box refused the login as <account> (log <id>)`, or
+  `gateway: could not run the command on box <box> (log <id>)`. Retrying will
+  not help unless the box was down; give the human the log id. Through rsync
+  the line is followed by rsync's own `connection unexpectedly closed` report.
 - A missing grant prints `gateway: access denied: missing ssh:<box>:<account>:exec <box>; run: gw add 'ssh:<box>:<account>:exec=<box>'` and exits 1. When no rule allows that pair it ends `gateway policy does not allow it: ask the human` instead.

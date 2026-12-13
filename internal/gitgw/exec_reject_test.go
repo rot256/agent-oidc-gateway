@@ -3,6 +3,9 @@ package gitgw
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -12,6 +15,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -120,6 +125,10 @@ type rejectStubAuth struct {
 	repoID       int64
 	prefix       string
 	revokeBefore bool
+	// revokeOnCall, when positive, ends the grant (closes grantDone and
+	// fails AuthorizeSession with a missing grant) from that call on.
+	revokeOnCall int
+	calls        int
 }
 
 func (a *rejectStubAuth) SessionLive(string) (<-chan struct{}, bool) {
@@ -134,6 +143,13 @@ func (a *rejectStubAuth) SessionLive(string) (<-chan struct{}, bool) {
 func (a *rejectStubAuth) AuthorizeSession(_ context.Context, sid string, _ grants.Pair) (*credservice.AuthorizationResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.calls++
+	if a.revokeOnCall > 0 && a.calls >= a.revokeOnCall {
+		if a.calls == a.revokeOnCall {
+			close(a.grantDone)
+		}
+		return nil, &credservice.MissingGrantError{}
+	}
 	if a.readErr != nil {
 		return nil, a.readErr
 	}
@@ -673,8 +689,19 @@ func TestExecRejectionPaths(t *testing.T) {
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(zeroOID, oidNew, "refs/heads/"+prefix.String()+"feat", "report-status")
 			},
-			wantExit:   0,
-			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: Git grant ended; retry",
+			// The grant backing the ref ended after it was checked: the
+			// agent's connection is dropped, as when it ends during the
+			// push; no refusal or exit status reaches it. The log keeps
+			// the reason.
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, logText string) {
+				if strings.Contains(res.stdout, "ng refs/heads/") || res.stderr != "" {
+					t.Errorf("the agent got a refusal: stdout %q stderr %q", res.stdout, res.stderr)
+				}
+				if !strings.Contains(logText, `"reason":"grant_ended"`) {
+					t.Errorf("audit log missing reason grant_ended:\n%s", logText)
+				}
+			},
 		},
 		{
 			name: "upstream_connect_failure_with_log_id",
@@ -704,8 +731,103 @@ func TestExecRejectionPaths(t *testing.T) {
 				if !strings.Contains(logText, `"stage":"hostkey_mismatch"`) {
 					t.Errorf("audit log missing stage hostkey_mismatch:\n%s", logText)
 				}
-				if strings.Contains(logText, `"error":`) || strings.Contains(logText, "ssh:") {
-					t.Errorf("audit log should not include raw ssh error text:\n%s", logText)
+				// The log line keeps the underlying error (item 15); the
+				// agent's message does not.
+				if !strings.Contains(logText, `"error":"upstream ssh handshake: ssh: handshake failed: upstream ssh host key mismatch"`) {
+					t.Errorf("audit log missing the underlying error:\n%s", logText)
+				}
+				if strings.Contains(res.stderr, "ssh:") || strings.Contains(res.stderr, "mismatch") {
+					t.Errorf("stderr %q includes the underlying error", res.stderr)
+				}
+			},
+		},
+		{
+			// Admitted, but the grant has ended before the relay starts:
+			// the connection is dropped, as the watcher would, with no
+			// refusal or exit status.
+			name: "grant_ended_before_relay",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				close(auth.grantDone)
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, logText string) {
+				if res.stderr != "" || !strings.Contains(logText, `"reason":"grant_ended"`) {
+					t.Errorf("stderr %q, log:\n%s", res.stderr, logText)
+				}
+			},
+		},
+		{
+			// The grant ends between admission and the fetch's repository
+			// re-check: dropped, not "repository identity does not match".
+			name: "grant_ended_at_identity_check",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.revokeOnCall = 2
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, _ string) {
+				if res.stderr != "" {
+					t.Errorf("the agent got a refusal: %q", res.stderr)
+				}
+			},
+		},
+		{
+			name: "upstream_refuses_login",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				otherKey, _ := sshtest.GenerateEd25519KeyPair(t)
+				h, buf := newHandler(t, newLiveAuth(), func(cfg *Config) {
+					cfg.SSHKeyPEM = otherKey
+				})
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not connect to GitHub (log ",
+			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
+				if !strings.Contains(logText, `"stage":"auth"`) {
+					t.Errorf("audit log missing stage auth:\n%s", logText)
+				}
+			},
+		},
+		{
+			name: "upstream_host_key_of_another_type",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				// GitHub presents an Ed25519 key; pin only an ECDSA one, so
+				// host key algorithm negotiation fails before any key check.
+				priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub, err := ssh.NewPublicKey(&priv.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h, buf := newHandler(t, newLiveAuth(), func(cfg *Config) {
+					cfg.HostKeys = []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}
+				})
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not connect to GitHub (log ",
+			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
+				if !strings.Contains(logText, `"stage":"hostkey_mismatch"`) {
+					t.Errorf("audit log missing stage hostkey_mismatch:\n%s", logText)
 				}
 			},
 		},

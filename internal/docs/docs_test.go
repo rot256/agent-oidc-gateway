@@ -144,3 +144,47 @@ func TestSCPDiagnosticQualified(t *testing.T) {
 		}
 	}
 }
+
+// TestGitDroppedConnectionQualified checks what the SSH docs and the agent
+// skill say about a git fetch or push whose grant ends: the SSH helper's
+// line and exit status, and git's own result only as depending on how far
+// it got (exit 128 when dropped early), never as always 128.
+func TestGitDroppedConnectionQualified(t *testing.T) {
+	norm := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
+	topic, ok := docs.Topic("ssh")
+	if !ok {
+		t.Fatal(`Topic("ssh") missing`)
+	}
+	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "github.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		text      string
+		want      []string
+		forbidden []string
+	}{
+		"docs topic ssh": {norm(topic), []string{
+			"prints OpenSSH's `Connection to github.com closed by remote host.` and exits 255",
+			"What git then reports depends on how far it got",
+			"dropped before GitHub answered, git prints `fatal: Could not read from remote repository.` and exits 128",
+			"(a push with nothing left to send exits 1)",
+		}, []string{"with exit status 128."}},
+		"skill reference github.md": {norm(skill), []string{
+			"prints `Connection to github.com closed by remote host.`",
+			"git's result depends on how far it got",
+			"later it may exit 1 or even 0",
+		}, []string{"git fails with exit 128"}},
+	} {
+		for _, w := range c.want {
+			if !strings.Contains(c.text, w) {
+				t.Errorf("%s does not say %q", name, w)
+			}
+		}
+		for _, f := range c.forbidden {
+			if strings.Contains(c.text, f) {
+				t.Errorf("%s still says %q", name, f)
+			}
+		}
+	}
+}

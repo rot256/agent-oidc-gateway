@@ -2661,3 +2661,102 @@ func TestClassifySSHArgsDisplayHost(t *testing.T) {
 		}
 	}
 }
+
+// TestRunSSHExecConnectionClosedWhileStarting checks a connection the
+// server closes while a request to start the command is unanswered, as the
+// gateway does when the grant ends while GitHub or the box is still
+// accepting the command: RunSSHExec reports the closed connection (exit
+// 255), as OpenSSH does, not a failed request. A refused exec stays a
+// refusal.
+func TestRunSSHExecConnectionClosedWhileStarting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendEnv bool
+		refuse  bool
+		wantErr error
+	}{
+		{"exec request pending", false, false, gwclient.ErrSSHConnectionClosed},
+		{"env request pending", true, false, gwclient.ErrSSHConnectionClosed},
+		{"exec refused", false, true, gwclient.ErrSSHExecRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostKey, _, _ := makeEd25519KeyPair(t)
+			userKey, _, _ := makeEd25519KeyPair(t)
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			cfg := &ssh.ServerConfig{
+				Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+				PublicKeyCallback: func(_ ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+					if bytes.Equal(pub.Marshal(), userKey.PublicKey().Marshal()) {
+						return &ssh.Permissions{}, nil
+					}
+					return nil, errors.New("unknown key")
+				},
+			}
+			cfg.AddHostKey(hostKey)
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				conn := &halfClosingConn{TCPConn: c.(*net.TCPConn)}
+				defer conn.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				go ssh.DiscardRequests(reqs)
+				nc, ok := <-chans
+				if !ok {
+					return
+				}
+				_, chReqs, err := nc.Accept()
+				if err != nil {
+					return
+				}
+				for r := range chReqs {
+					if tc.refuse && r.Type == "exec" {
+						_ = r.Reply(false, nil)
+						continue
+					}
+					// Leave the request unanswered and close the
+					// connection cleanly.
+					conn.closeSending()
+					return
+				}
+			}()
+			conn, err := net.Dial("tcp4", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := gwclient.NewSSHClient(conn, ln.Addr().String(), &ssh.ClientConfig{
+				Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+				User:            "git",
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(userKey)},
+				HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			req := gwclient.SSHExecRequest{Command: "git-upload-pack 'o/r.git'"}
+			if tc.sendEnv {
+				req.SendEnv = map[string]string{"GIT_PROTOCOL": "version=2"}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			code, err := gwclient.RunSSHExec(ctx, client, req)
+			if code != 255 || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("code=%d err=%v, want 255 %v", code, err, tc.wantErr)
+			}
+			_ = client.Close()
+			<-served
+		})
+	}
+}

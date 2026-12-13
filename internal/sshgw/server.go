@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/net/netutil"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -131,10 +130,14 @@ type Server struct {
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
 
+	closeOnce sync.Once
+	closeErr  error
+
 	mu                sync.Mutex
 	closed            bool
 	ln                net.Listener
 	conns             map[closableConn]struct{}
+	sockets           map[*gracefulConn]struct{}
 	connsBySession    map[string]int
 	activeChannels    int
 	channelsBySession map[string]int
@@ -235,6 +238,7 @@ func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error)
 		baseCtx:               baseCtx,
 		cancelBase:            cancel,
 		conns:                 make(map[closableConn]struct{}),
+		sockets:               make(map[*gracefulConn]struct{}),
 		connsBySession:        make(map[string]int),
 		channelsBySession:     make(map[string]int),
 		channelsByConn:        make(map[closableConn]int),
@@ -267,15 +271,33 @@ func (s *Server) Serve(ln net.Listener) error {
 		s.mu.Unlock()
 		return net.ErrClosed
 	}
-	if s.maxConnections > 0 {
-		ln = netutil.LimitListener(ln, s.maxConnections)
-	}
 	s.ln = ln
 	s.mu.Unlock()
 
+	// At most maxConnections connections are handled at once; Accept
+	// waits for a free slot. (Not netutil.LimitListener: its connection
+	// wrapper hides the TCP connection's CloseWrite, which the graceful
+	// close needs.)
+	var slots chan struct{}
+	if s.maxConnections > 0 {
+		slots = make(chan struct{}, s.maxConnections)
+	}
+	release := func() {
+		if slots != nil {
+			<-slots
+		}
+	}
 	for {
+		if slots != nil {
+			select {
+			case slots <- struct{}{}:
+			case <-s.baseCtx.Done():
+				return nil
+			}
+		}
 		conn, err := ln.Accept()
 		if err != nil {
+			release()
 			s.mu.Lock()
 			closed := s.closed
 			s.mu.Unlock()
@@ -290,25 +312,45 @@ func (s *Server) Serve(ln net.Listener) error {
 		if s.closed {
 			s.mu.Unlock()
 			_ = conn.Close()
+			release()
 			return nil
+		}
+		// The socket counts against the limit, and Close waits for it,
+		// until it is closed: a connection whose close is still draining
+		// what the agent sends is still open.
+		var socket *gracefulConn
+		if hc, ok := conn.(halfCloser); ok {
+			socket = newGracefulConn(hc)
+			conn = socket
+			s.sockets[socket] = struct{}{}
 		}
 		s.wg.Add(1)
 		s.mu.Unlock()
 		go func(c net.Conn) {
 			defer s.wg.Done()
+			defer release()
 			s.handleConn(c)
+			if socket != nil {
+				_ = socket.Close()
+				<-socket.Done()
+				s.mu.Lock()
+				delete(s.sockets, socket)
+				s.mu.Unlock()
+			}
 		}(conn)
 	}
 }
 
 // Close stops accepting new connections, closes all active connections, and
-// waits for all connection goroutines to finish.
+// waits for all connection goroutines to finish. A Close called while
+// another is in progress waits for it to finish too.
 func (s *Server) Close() error {
+	s.closeOnce.Do(func() { s.closeErr = s.closeServer() })
+	return s.closeErr
+}
+
+func (s *Server) closeServer() error {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closed = true
 	ln := s.ln
 	active := make([]closableConn, 0, len(s.conns))
@@ -317,13 +359,29 @@ func (s *Server) Close() error {
 	}
 	s.mu.Unlock()
 
-	s.cancelBase()
 	var lnErr error
 	if ln != nil {
 		lnErr = ln.Close()
 	}
+	// Close the active connections before cancelling the base context
+	// their operations derive from: each closeAll drops the agent's
+	// connection before cancelling, and cancelling first would let a
+	// cancelled git relay end the agent's session with an exit status
+	// over a connection that is still open. Cancelling then stops what is
+	// not yet registered (handshakes in progress).
 	for _, c := range active {
 		c.closeAll()
+	}
+	s.cancelBase()
+	// Shutting down: do not wait for the agents to close their side.
+	s.mu.Lock()
+	sockets := make([]*gracefulConn, 0, len(s.sockets))
+	for c := range s.sockets {
+		sockets = append(sockets, c)
+	}
+	s.mu.Unlock()
+	for _, c := range sockets {
+		c.forceClose()
 	}
 	s.wg.Wait()
 	return lnErr
@@ -499,6 +557,8 @@ type bastionConn struct {
 
 	dialMu sync.Mutex
 
+	closeOnce sync.Once
+
 	mu             sync.Mutex
 	closed         bool
 	upstream       *ssh.Client
@@ -569,12 +629,16 @@ func (s *Server) releaseChannel(c closableConn, sessionID string) {
 	s.mu.Unlock()
 }
 
+// closeAll closes the agent's connection, then cancels the connection's
+// work and closes the box connection. Concurrent callers all return only
+// once that is done, so none of them can go on to cancel a parent context
+// while the agent's connection is still open.
 func (bc *bastionConn) closeAll() {
+	bc.closeOnce.Do(bc.closeOrdered)
+}
+
+func (bc *bastionConn) closeOrdered() {
 	bc.mu.Lock()
-	if bc.closed {
-		bc.mu.Unlock()
-		return
-	}
 	bc.closed = true
 	up := bc.upstream
 	bc.upstream = nil
@@ -689,6 +753,39 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 	return bc.srv.authorizeBoxMode(ctx, bc.sessionID, bc.box, bc.account, mode)
 }
 
+// certExpiry ends a connection when its certificate expires: through its
+// owner's closeAll once one is registered, else by closing the transport.
+type certExpiry struct {
+	sconn   *ssh.ServerConn
+	mu      sync.Mutex
+	expired bool
+	owner   closableConn
+}
+
+func (e *certExpiry) expire() {
+	e.mu.Lock()
+	e.expired = true
+	owner := e.owner
+	e.mu.Unlock()
+	if owner != nil {
+		owner.closeAll()
+		return
+	}
+	_ = e.sconn.Close()
+}
+
+// own registers the connection's owner; if the certificate has already
+// expired, the owner closes the connection now.
+func (e *certExpiry) own(c closableConn) {
+	e.mu.Lock()
+	e.owner = c
+	expired := e.expired
+	e.mu.Unlock()
+	if expired {
+		c.closeAll()
+	}
+}
+
 func (s *Server) handleConn(rawConn net.Conn) {
 	stopHandshakeCancel := context.AfterFunc(s.baseCtx, func() { _ = rawConn.Close() })
 	_ = rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
@@ -699,6 +796,9 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		return
 	}
 	_ = rawConn.SetDeadline(time.Time{})
+	// From here on, closing the connection ends it as a server closing it
+	// does (end of file), even while the agent is still sending.
+	enableGracefulClose(rawConn)
 
 	if sconn.Permissions == nil {
 		_ = sconn.Close()
@@ -711,9 +811,12 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		_ = sconn.Close()
 		return
 	}
-	// Closing the transport ends existing channels and prevents new ones
-	// from using an expired certificate in any connection mode.
-	certTimer := time.AfterFunc(remaining, func() { _ = sconn.Close() })
+	// When the certificate expires, the connection's owner closes it: the
+	// agent's connection first, and its operations are cancelled at once,
+	// not when the agent finishes closing its side. Before an owner is
+	// registered, closing the transport ends the connection.
+	certEnd := &certExpiry{sconn: sconn}
+	certTimer := time.AfterFunc(remaining, certEnd.expire)
 	defer certTimer.Stop()
 
 	sessionID, client, mode, box, account := ext[extSessionID], ext[extClient], ext[extMode], ext[extBox], ext[extAccount]
@@ -725,7 +828,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			_ = sconn.Close()
 			return
 		}
-		s.handleGitConn(sconn, chans, reqs, sessionID, client)
+		s.handleGitConn(sconn, chans, reqs, sessionID, client, certEnd)
 		return
 	}
 	valid := sessionID != "" && (mode == connModeSign || (mode == connModeBox && box != "" && account != ""))
@@ -764,6 +867,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		endOperation()
 		return
 	}
+	certEnd.own(bc)
 	defer func() {
 		bc.closeAll()
 		bc.wg.Wait()
@@ -1000,64 +1104,15 @@ func (bc *bastionConn) resetUpstream(failed *ssh.Client) {
 	}
 }
 
-// UpstreamConnectStage classifies which phase of connecting to an upstream SSH
-// server failed so audit logs record a fixed enum instead of raw x/crypto/ssh
-// error text. Shared by bastion sessions and the stateless git relay.
-type UpstreamConnectStage string
-
-const (
-	ConnectStageDial            UpstreamConnectStage = "dial"
-	ConnectStageHandshake       UpstreamConnectStage = "handshake"
-	ConnectStageHostKeyMismatch UpstreamConnectStage = "hostkey_mismatch"
-	ConnectStageAuth            UpstreamConnectStage = "auth"
-	ConnectStageOpenChannel     UpstreamConnectStage = "open_channel"
-	ConnectStageEnv             UpstreamConnectStage = "env"
-	ConnectStageExecRejected    UpstreamConnectStage = "exec_rejected"
-	ConnectStageOther           UpstreamConnectStage = "other"
-)
-
-// AuditValue returns s if it is a known stage constant, else ConnectStageOther.
-func (s UpstreamConnectStage) AuditValue() string {
-	switch s {
-	case ConnectStageDial,
-		ConnectStageHandshake,
-		ConnectStageHostKeyMismatch,
-		ConnectStageAuth,
-		ConnectStageOpenChannel,
-		ConnectStageEnv,
-		ConnectStageExecRejected,
-		ConnectStageOther:
-		return string(s)
-	default:
-		return string(ConnectStageOther)
-	}
-}
-
-type upstreamConnectError struct {
-	stage UpstreamConnectStage
-	err   error
-}
-
-func (e *upstreamConnectError) Error() string { return e.err.Error() }
-func (e *upstreamConnectError) Unwrap() error { return e.err }
-
-func upstreamConnectStage(err error) UpstreamConnectStage {
-	var ce *upstreamConnectError
-	if errors.As(err, &ce) {
-		return ce.stage
-	}
-	return ConnectStageOther
-}
-
 func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Client, error) {
 	pinnedKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(creds.HostKey)))
 	if err != nil {
-		return nil, &upstreamConnectError{stage: ConnectStageOther, err: errors.New("invalid pinned upstream host key")}
+		return nil, NewUpstreamConnectError(ConnectStageOther, errors.New("invalid pinned upstream host key"))
 	}
 
 	acctSigner, err := ssh.ParsePrivateKey([]byte(creds.PrivateKey.Reveal()))
 	if err != nil {
-		return nil, &upstreamConnectError{stage: ConnectStageOther, err: errors.New("invalid upstream account private key")}
+		return nil, NewUpstreamConnectError(ConnectStageOther, errors.New("invalid upstream account private key"))
 	}
 
 	var tcpConn net.Conn
@@ -1068,7 +1123,7 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 		tcpConn, err = dialer.DialContext(bc.ctx, "tcp", creds.Addr)
 	}
 	if err != nil {
-		return nil, &upstreamConnectError{stage: ConnectStageDial, err: fmt.Errorf("dial upstream tcp: %w", err)}
+		return nil, NewUpstreamConnectError(ConnectStageDial, fmt.Errorf("dial upstream tcp: %w", err))
 	}
 
 	var (
@@ -1102,14 +1157,14 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 	c, chans, reqs, err := ssh.NewClientConn(tcpConn, creds.Addr, clientCfg)
 	stopDialCancel()
 	if err != nil {
+		stage := HandshakeStage(HandshakeFailure{
+			Err:               err,
+			HostKeyAlgorithms: clientCfg.HostKeyAlgorithms,
+			HostKeyRejected:   hostKeyMismatch.Load(),
+			AuthAttempted:     authAttempted.Load(),
+		})
 		_ = tcpConn.Close()
-		stage := ConnectStageHandshake
-		if hostKeyMismatch.Load() {
-			stage = ConnectStageHostKeyMismatch
-		} else if authAttempted.Load() {
-			stage = ConnectStageAuth
-		}
-		return nil, &upstreamConnectError{stage: stage, err: fmt.Errorf("upstream ssh handshake: %w", err)}
+		return nil, NewUpstreamConnectError(stage, fmt.Errorf("upstream ssh handshake: %w", err))
 	}
 	_ = tcpConn.SetDeadline(time.Time{})
 
@@ -1143,7 +1198,7 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 		upCh, upReqs, err = up.OpenChannel("session", nil)
 	}
 	if err != nil {
-		return nil, nil, &upstreamConnectError{stage: ConnectStageOpenChannel, err: err}
+		return nil, nil, NewUpstreamConnectError(ConnectStageOpenChannel, fmt.Errorf("open upstream session: %w", err))
 	}
 	return upCh, upReqs, nil
 }
@@ -1161,12 +1216,24 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	return appendClientAttr(bc.client, fields)
 }
 
+// failUpstream reports a failure to reach or log in to the box as the
+// command's result, like a git upstream failure (item 15): the gateway
+// accepts the exec, writes a specific, secret-free message naming the box
+// and the log id to stderr, and exits 255, as ssh does when it cannot
+// connect, since the command never ran. The log line keeps the underlying
+// error.
+func (bc *bastionConn) failUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, connectErr *UpstreamConnectError) {
+	bc.srv.log.Warn("ssh_upstream_failed", append(bc.channelAuditFields(grantID, mode, command), connectErr.LogFields()...)...)
+	replyRequest(req, true)
+	_, _ = io.WriteString(ch.Stderr(), boxConnectMessage(bc.box, bc.account, connectErr))
+	_ = ch.CloseWrite()
+	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(sshExitConnectFailed))
+}
+
 func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
-		fields := append(bc.channelAuditFields(grantID, mode, command), "stage", upstreamConnectStage(err).AuditValue())
-		bc.srv.log.Warn("ssh_upstream_failed", fields...)
-		replyRequest(req, false)
+		bc.failUpstream(ch, req, grantID, mode, command, AsUpstreamConnectError(err))
 		return
 	}
 	defer upCh.Close()
@@ -1179,7 +1246,14 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		replyRequest(req, false)
 		return
 	}
-	if err != nil || !ok {
+	if err != nil {
+		go ssh.DiscardRequests(upReqs)
+		bc.failUpstream(ch, req, grantID, mode, command, NewUpstreamConnectError(ConnectStageOther, fmt.Errorf("upstream exec request: %w", err)))
+		return
+	}
+	if !ok {
+		// The box itself refused the command: refuse it in turn, as
+		// the box would to a direct ssh.
 		go ssh.DiscardRequests(upReqs)
 		bc.srv.log.Warn("ssh_upstream_request_rejected", bc.channelAuditFields(grantID, mode, command)...)
 		replyRequest(req, false)

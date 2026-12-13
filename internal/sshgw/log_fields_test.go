@@ -171,7 +171,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 			HostKey:    hostPubLine,
 			PrivateKey: secret.New(acctPEM),
 		})
-		if got := upstreamConnectStage(err); got != ConnectStageDial {
+		if got := AsUpstreamConnectError(err).Stage; got != ConnectStageDial {
 			t.Fatalf("stage = %q, want %q (err=%v)", got, ConnectStageDial, err)
 		}
 	})
@@ -185,7 +185,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 			HostKey:    wrongHostPubLine,
 			PrivateKey: secret.New(acctPEM),
 		})
-		if got := upstreamConnectStage(err); got != ConnectStageHostKeyMismatch {
+		if got := AsUpstreamConnectError(err).Stage; got != ConnectStageHostKeyMismatch {
 			t.Fatalf("stage = %q, want %q (err=%v)", got, ConnectStageHostKeyMismatch, err)
 		}
 	})
@@ -199,7 +199,7 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 			HostKey:    hostPubLine,
 			PrivateKey: secret.New(acctPEM),
 		})
-		if got := upstreamConnectStage(err); got != ConnectStageAuth {
+		if got := AsUpstreamConnectError(err).Stage; got != ConnectStageAuth {
 			t.Fatalf("stage = %q, want %q (err=%v)", got, ConnectStageAuth, err)
 		}
 	})
@@ -221,8 +221,8 @@ func TestBastionUpstreamConnectStages(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected OpenChannel rejection")
 		}
-		wrapped := &upstreamConnectError{stage: ConnectStageOpenChannel, err: err}
-		if got := upstreamConnectStage(wrapped); got != ConnectStageOpenChannel {
+		wrapped := NewUpstreamConnectError(ConnectStageOpenChannel, err)
+		if got := AsUpstreamConnectError(wrapped).Stage; got != ConnectStageOpenChannel {
 			t.Fatalf("stage = %q, want %q", got, ConnectStageOpenChannel)
 		}
 	})
