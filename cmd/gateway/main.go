@@ -110,10 +110,13 @@ type runningGateway struct {
 	agentListener  net.Listener
 	maxSSHConns    int
 	inheritedSSH   net.Listener
-	doneCh         chan struct{}
-	stopOnce       sync.Once
-	reloadCh       chan struct{}
-	errCh          chan error
+	// sshBound, set only by tests, runs right after the SSH listener is
+	// bound, before it is published.
+	sshBound func(addr string)
+	doneCh   chan struct{}
+	stopOnce sync.Once
+	reloadCh chan struct{}
+	errCh    chan error
 }
 
 func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
@@ -149,20 +152,24 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		closeGitHandler(gitHandler)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
-	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
-	if err != nil {
-		_ = sshSrv.Close()
-		closeGitHandler(gitHandler)
-		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
-	}
-
+	// Bind and publish the listener under sshMu, so a shutdown either
+	// runs first (and nothing is bound) or sees the listener and closes it.
 	g.sshMu.Lock()
 	if g.sshClosed {
 		g.sshMu.Unlock()
-		_ = sshLn.Close()
 		_ = sshSrv.Close()
 		closeGitHandler(gitHandler)
 		return nil
+	}
+	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
+	if err == nil && g.sshBound != nil {
+		g.sshBound(addrString(sshLn))
+	}
+	if err != nil {
+		g.sshMu.Unlock()
+		_ = sshSrv.Close()
+		closeGitHandler(gitHandler)
+		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
 	}
 	g.sshServer = sshSrv
 	g.sshListener = sshLn
@@ -220,6 +227,9 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.sshClosed = true
 	sshSrv := g.sshServer
 	sshLn := g.sshListener
+	// An inherited SSH listener is the gateway's from startup, before
+	// unlock binds the server to it.
+	inheritedSSH := g.inheritedSSH
 	gitHandler := g.gitHandler
 	g.sshServer = nil
 	g.sshListener = nil
@@ -230,8 +240,10 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	}
 	// Release the listener before returning, also when Serve has not
 	// started yet (and so Close did not close it).
-	if sshLn != nil {
-		_ = sshLn.Close()
+	for _, ln := range []net.Listener{sshLn, inheritedSSH} {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	closeGitHandler(gitHandler)
 	var closeErr error
