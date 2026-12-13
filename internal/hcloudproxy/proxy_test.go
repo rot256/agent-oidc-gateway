@@ -1485,6 +1485,10 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 			}
 		}))
 		defer upstream.Close()
+		// Release the handler on every way out, before upstream.Close
+		// (deferred earlier, so it runs later) waits for it.
+		release := sync.OnceFunc(func() { close(releaseStream) })
+		defer release()
 		upstreamCA := string(pem.EncodeToMemory(&pem.Block{
 			Type:  "CERTIFICATE",
 			Bytes: upstream.Certificate().Raw,
@@ -1550,7 +1554,7 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 		runtime.GC()
 		var during runtime.MemStats
 		runtime.ReadMemStats(&during)
-		close(releaseStream)
+		release()
 		<-done
 
 		if rec.Code != http.StatusCreated {
