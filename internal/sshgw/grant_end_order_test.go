@@ -481,3 +481,128 @@ func testUploadEndsWithEOF(t *testing.T, git bool) {
 		t.Fatalf("the agent's connection ended with %v, want end of file", err)
 	}
 }
+
+// heldConn holds its first close until release is closed, recording
+// whether the close had completed.
+type heldConn struct {
+	net.Conn
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	done    bool
+}
+
+func (c *heldConn) Close() error {
+	c.once.Do(func() {
+		close(c.entered)
+		<-c.release
+		_ = c.Conn.Close()
+		c.mu.Lock()
+		c.done = true
+		c.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+func (c *heldConn) closed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.done
+}
+
+// TestServerCloseWaitsForCloseInProgress calls Server.Close while another
+// Close is still closing an agent's connection: the second call must not
+// return before that close has finished, so its caller (the gateway
+// shutting down) never goes on while connections are still open.
+func TestServerCloseWaitsForCloseInProgress(t *testing.T) {
+	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
+	acctPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, time.Hour)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	git := &cancelReportingGitHandler{started: make(chan struct{})}
+	srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM, GitHandler: git}, svc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &heldConn{entered: make(chan struct{}), release: make(chan struct{})}
+	pipe := newPipeListener()
+	ln := wrappingListener{Listener: pipe, wrap: func(c net.Conn) net.Conn {
+		held.Conn = c
+		return held
+	}}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ln) }()
+
+	sess, _ := newConcSession(t, svc)
+	raw, err := pipe.dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, chans, reqs, err := ssh.NewClientConn(raw, "pipe", &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            "git",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
+		HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
+	})
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	defer client.Close()
+	ch, _, err := client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ch) }()
+	if ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{"git-upload-pack 'o/r.git'"})); err != nil || !ok {
+		t.Fatalf("exec: ok=%v err=%v", ok, err)
+	}
+	<-git.started
+
+	first := make(chan struct{})
+	go func() {
+		_ = srv.Close()
+		close(first)
+	}()
+	waitFor(t, "the first Close to start closing the connection", func() bool {
+		select {
+		case <-held.entered:
+			return true
+		default:
+			return false
+		}
+	})
+	second := make(chan bool, 1)
+	go func() {
+		_ = srv.Close()
+		second <- held.closed()
+	}()
+	// The second Close must still be waiting while the connection's close
+	// is held.
+	select {
+	case completed := <-second:
+		if !completed {
+			t.Fatal("a second Server.Close returned while the first was still closing a connection")
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(held.release)
+	select {
+	case completed := <-second:
+		if !completed {
+			t.Fatal("a second Server.Close returned before the connection was closed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second Server.Close did not return")
+	}
+	<-first
+	<-serveDone
+}

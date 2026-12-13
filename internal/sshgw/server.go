@@ -130,6 +130,9 @@ type Server struct {
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
 
+	closeOnce sync.Once
+	closeErr  error
+
 	mu                sync.Mutex
 	closed            bool
 	ln                net.Listener
@@ -321,13 +324,15 @@ func (s *Server) Serve(ln net.Listener) error {
 }
 
 // Close stops accepting new connections, closes all active connections, and
-// waits for all connection goroutines to finish.
+// waits for all connection goroutines to finish. A Close called while
+// another is in progress waits for it to finish too.
 func (s *Server) Close() error {
+	s.closeOnce.Do(func() { s.closeErr = s.closeServer() })
+	return s.closeErr
+}
+
+func (s *Server) closeServer() error {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closed = true
 	ln := s.ln
 	active := make([]closableConn, 0, len(s.conns))
