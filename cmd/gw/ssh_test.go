@@ -267,7 +267,7 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									HadPTY:  hadPTY,
 								})
 								srv.mu.Unlock()
-								if ep.Command == "drop-conn" {
+								if ep.Command == "drop-conn" || ep.Command == "git-upload-pack 'octo/drop-conn.git'" {
 									// Like the gateway when the grant ends mid-command.
 									if r.WantReply {
 										_ = r.Reply(true, nil)

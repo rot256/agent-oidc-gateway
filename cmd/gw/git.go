@@ -115,6 +115,13 @@ func runGitSSHHelper(ctx context.Context, sshArgs []string, opts cliOptions) int
 		if errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) {
 			return exitSSHError
 		}
+		if errors.Is(err, gwclient.ErrSSHConnectionClosed) {
+			// The gateway dropped the connection (the grant or session
+			// ended mid-operation): OpenSSH's wording and status, as git
+			// over ssh to GitHub shows it. The gateway relays only GitHub.
+			fmt.Fprint(opts.stderr, "Connection to github.com closed by remote host.\r\n")
+			return res.ExitCode
+		}
 		fmt.Fprintf(opts.stderr, "gw git: %s\n", gwclient.FormatClientError(err))
 		return exitSSHError
 	}

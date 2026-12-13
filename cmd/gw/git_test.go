@@ -1862,3 +1862,48 @@ func TestGitSSHHelperPrintsRefusalReason(t *testing.T) {
 		}
 	}
 }
+
+// TestGitSSHHelperReportsDroppedConnection checks what gw git's SSH helper
+// shows when the gateway drops the connection mid-operation, as it does when
+// the grant or the session ends: OpenSSH's own line for GitHub and exit
+// status 255, as git over ssh to GitHub shows a dropped connection.
+func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	caKey, _, _ := sshTestKeyPair(t)
+	recSrv := startRecordingSSHServer(t, "tcp4", "127.0.0.1:0", caKey, nil)
+	mg := startMiniSSHGateway(t, now, recSrv.host, recSrv.port, recSrv.hostKey, caKey, 7*24*time.Hour)
+	work := t.TempDir()
+	env := map[string]string{
+		gwclient.EnvOrigin:     mg.origin,
+		gwclient.EnvServerCert: mg.pinFile,
+	}
+	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
+		Cwd:  work,
+		Slug: "dropped",
+		Getenv: func(k string) string {
+			if k == gwclient.EnvClientToken {
+				return mg.token
+			}
+			return env[k]
+		},
+		Now: func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("gwclient.Init: %v", err)
+	}
+	env["PATH"] = "/usr/bin:/bin"
+	env["GW_INTERNAL_GIT_ROUTED"] = "1"
+
+	var stdout, stderr bytes.Buffer
+	code := runGitSSHHelper(t.Context(), []string{"git@gw.invalid", "git-upload-pack 'octo/drop-conn.git'"}, cliOptions{
+		cwd:    work,
+		getenv: func(k string) string { return env[k] },
+		stdin:  strings.NewReader(""),
+		stdout: &stdout,
+		stderr: &stderr,
+		nowFn:  func() time.Time { return now },
+	})
+	if want := "Connection to github.com closed by remote host.\r\n"; code != exitSSHError || stdout.String() != "before-drop\n" || stderr.String() != want {
+		t.Fatalf("dropped connection: exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q",
+			code, stdout.String(), stderr.String(), exitSSHError, "before-drop\n", want)
+	}
+}
