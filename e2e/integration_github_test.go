@@ -471,8 +471,11 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		}}}},
 		"assigneePage": page(2, "", map[string]any{"login": "one", "id": "U1"}, map[string]any{"login": "two", "id": "U2"}),
 		"labelPage":    page(1, "", map[string]any{"name": "bug", "color": "ff0000", "id": "L1"}),
-		"projectPage":  page(1, "", map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap"}, "status": nil}),
-		"milestone":    map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
+		"projectPage": page(2, "",
+			map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil},
+			// No grant covers acme/2: the gateway leaves it out.
+			map[string]any{"id": "PI2", "project": map[string]any{"id": "P2", "title": "Private plans", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "acme"}}, "status": nil}),
+		"milestone": map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
 		"additions": 31, "deletions": 4, "reviewDecision": "APPROVED",
 		"reviewPage":  page(1, "", map[string]any{"id": "R1", "databaseId": "21", "state": "APPROVED", "authorAssociation": "MEMBER", "author": map[string]any{"login": "reviewer"}}),
 		"requestPage": page(1, "", map[string]any{"id": "REQ1", "requestedReviewer": map[string]any{"__typename": "User", "login": "requested"}}),
@@ -556,7 +559,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	gh, origin := startTypedGitHub(t, pki)
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
+	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:read acme/1\"]\n", 1)
 	// Approved grants, not standing access: the test covers refusals before
 	// each grant exists.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: [\"idp:ops\"]\n", 1)
@@ -565,7 +568,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	}
 	// Verify unknown GitHub permission names fail normal config validation.
 	for _, unknownRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
-		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main"]`,
+		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main", "github:projects:read acme/1"]`,
 			fmt.Sprintf(`fixture-github: [%q]`, unknownRule), 1)
 		if _, err := config.ParseStrict([]byte(badYAML)); err == nil {
 			t.Fatalf("ParseStrict(%q) unexpectedly succeeded, want validation error", unknownRule)
@@ -689,6 +692,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		pair("github:contents:write", githubRepo+"@main"),
 		pair("github:issues:write", githubRepo),
 		pair("github:actions:write", githubRepo),
+		pair("github:projects:read", "acme/1"),
 	)
 
 	t.Run("typed operations", func(t *testing.T) {
@@ -764,7 +768,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		}
 		var issue api.IssueViewResult
 		call(t, api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusOK, &issue)
-		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
+		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || issue.ProjectItems[0].Project.Title != "Roadmap" || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
 			t.Fatalf("incomplete issue view: %+v", issue)
 		}
 		call(t, api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "DOCS"}}, http.StatusOK, nil)

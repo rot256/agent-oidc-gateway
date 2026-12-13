@@ -163,7 +163,9 @@ covers. `gh project item-list --query` is not served: GitHub evaluates the
 filter against every item's content, so the result (rows, placeholders or
 counts) would reveal content of repositories the identity may not read.
 Adding an issue or pull request to a project, or finding its item by URL, needs
-read of it (by the kind GitHub resolves the URL to).
+read of it (by the kind GitHub resolves the URL to). The `projectItems` of
+issues and pull requests (`issue`/`pr view` and `list`) list only projects the
+identity may read: the titles and statuses of other projects are left out.
 
 ## Grant lifetime and revocation
 
