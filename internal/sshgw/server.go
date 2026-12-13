@@ -753,6 +753,39 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 	return bc.srv.authorizeBoxMode(ctx, bc.sessionID, bc.box, bc.account, mode)
 }
 
+// certExpiry ends a connection when its certificate expires: through its
+// owner's closeAll once one is registered, else by closing the transport.
+type certExpiry struct {
+	sconn   *ssh.ServerConn
+	mu      sync.Mutex
+	expired bool
+	owner   closableConn
+}
+
+func (e *certExpiry) expire() {
+	e.mu.Lock()
+	e.expired = true
+	owner := e.owner
+	e.mu.Unlock()
+	if owner != nil {
+		owner.closeAll()
+		return
+	}
+	_ = e.sconn.Close()
+}
+
+// own registers the connection's owner; if the certificate has already
+// expired, the owner closes the connection now.
+func (e *certExpiry) own(c closableConn) {
+	e.mu.Lock()
+	e.owner = c
+	expired := e.expired
+	e.mu.Unlock()
+	if expired {
+		c.closeAll()
+	}
+}
+
 func (s *Server) handleConn(rawConn net.Conn) {
 	stopHandshakeCancel := context.AfterFunc(s.baseCtx, func() { _ = rawConn.Close() })
 	_ = rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
@@ -778,9 +811,12 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		_ = sconn.Close()
 		return
 	}
-	// Closing the transport ends existing channels and prevents new ones
-	// from using an expired certificate in any connection mode.
-	certTimer := time.AfterFunc(remaining, func() { _ = sconn.Close() })
+	// When the certificate expires, the connection's owner closes it: the
+	// agent's connection first, and its operations are cancelled at once,
+	// not when the agent finishes closing its side. Before an owner is
+	// registered, closing the transport ends the connection.
+	certEnd := &certExpiry{sconn: sconn}
+	certTimer := time.AfterFunc(remaining, certEnd.expire)
 	defer certTimer.Stop()
 
 	sessionID, client, mode, box, account := ext[extSessionID], ext[extClient], ext[extMode], ext[extBox], ext[extAccount]
@@ -792,7 +828,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			_ = sconn.Close()
 			return
 		}
-		s.handleGitConn(sconn, chans, reqs, sessionID, client)
+		s.handleGitConn(sconn, chans, reqs, sessionID, client, certEnd)
 		return
 	}
 	valid := sessionID != "" && (mode == connModeSign || (mode == connModeBox && box != "" && account != ""))
@@ -831,6 +867,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		endOperation()
 		return
 	}
+	certEnd.own(bc)
 	defer func() {
 		bc.closeAll()
 		bc.wg.Wait()

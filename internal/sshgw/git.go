@@ -43,7 +43,7 @@ func (gc *gitConn) logWarn(event string, args ...any) {
 	gc.srv.log.Warn(event, appendClientAttr(gc.client, args)...)
 }
 
-func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, sessionID, client string) {
+func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, sessionID, client string, expiry *certExpiry) {
 	sessDone, live := s.svc.SessionLive(sessionID)
 	if !live {
 		_ = sconn.Close()
@@ -67,6 +67,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 		gc.closeAll()
 		return
 	}
+	expiry.own(gc)
 	defer func() {
 		gc.closeAll()
 		gc.wg.Wait()
