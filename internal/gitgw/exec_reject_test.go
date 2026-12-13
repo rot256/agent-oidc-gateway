@@ -678,8 +678,19 @@ func TestExecRejectionPaths(t *testing.T) {
 					Command:   "git-receive-pack '" + repoSlug + ".git'",
 				}, true, makeCmd(zeroOID, oidNew, "refs/heads/"+prefix.String()+"feat", "report-status")
 			},
-			wantExit:   0,
-			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: Git grant ended; retry",
+			// The grant backing the ref ended after it was checked: the
+			// agent's connection is dropped, as when it ends during the
+			// push; no refusal or exit status reaches it. The log keeps
+			// the reason.
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, logText string) {
+				if strings.Contains(res.stdout, "ng refs/heads/") || res.stderr != "" {
+					t.Errorf("the agent got a refusal: stdout %q stderr %q", res.stdout, res.stderr)
+				}
+				if !strings.Contains(logText, `"reason":"grant_ended"`) {
+					t.Errorf("audit log missing reason grant_ended:\n%s", logText)
+				}
+			},
 		},
 		{
 			name: "upstream_connect_failure_with_log_id",

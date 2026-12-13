@@ -858,7 +858,13 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	pushCtx, cancelPush := pushAuth.BindContext(ctx)
 	defer cancelPush()
+	closeAgent := agentCloser(req)
 	if pushCtx.Err() != nil {
+		// A grant backing a pushed ref ended after it was checked:
+		// drop the agent's connection before refusePush aborts the
+		// upstream, as when it ends later (below), so the refusal never
+		// reaches the agent over a live connection as the push's result.
+		closeAgent()
 		msg := "gateway: Git grant ended; retry"
 		updates := parsedPush.Updates()
 		refusePush(repoSlug, "denied", "grant_ended", len(updates), parsedPush.Caps, denyAllUpdates(updates, "grant_ended", msg), msg, true)
@@ -869,7 +875,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// connection before aborting the upstream, so the relay's exit status
 	// for the aborted upstream never reaches the agent over a live
 	// connection (as for the whole operation, see endOp).
-	closeAgent := agentCloser(req)
 	stopPushCancel := context.AfterFunc(pushCtx, func() {
 		closeAgent()
 		up.Abort()

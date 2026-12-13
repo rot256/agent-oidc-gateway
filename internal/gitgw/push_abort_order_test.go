@@ -101,11 +101,38 @@ func (c *exitRecordingChannel) sentLiveExit() bool {
 
 // TestPushGrantEndDropsAgentConnectionFirst revokes a grant that backs one
 // of the pushed refs (not the grant the operation was admitted under) after
-// the push has started reaching GitHub. The relay must drop the agent's
-// connection before aborting the upstream: aborting first lets it send the
-// agent exit status 255 over the live connection, which git's SSH client
+// the push has started reaching GitHub, or right after the per-ref
+// authorization returned and before the push is bound to its grants. The
+// relay must drop the agent's connection before aborting the upstream:
+// aborting first lets it send the agent an exit status (255, or 0 with a
+// report-status refusal) over the live connection, which git's SSH client
 // takes for the command ending.
 func TestPushGrantEndDropsAgentConnectionFirst(t *testing.T) {
+	for _, beforeBind := range []bool{false, true} {
+		name := "after forwarding starts"
+		if beforeBind {
+			name = "before the push is bound"
+		}
+		t.Run(name, func(t *testing.T) { testPushGrantEndOrder(t, beforeBind) })
+	}
+}
+
+// revokeOnAuth runs revoke right after a per-ref push authorization
+// returns.
+type revokeOnAuth struct {
+	Authorizer
+	revoke func()
+}
+
+func (a *revokeOnAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
+	res, err := a.Authorizer.AuthorizeGitPush(ctx, id, owner, repo, refs...)
+	if err == nil && len(refs) > 0 && a.revoke != nil {
+		a.revoke()
+	}
+	return res, err
+}
+
+func testPushGrantEndOrder(t *testing.T, beforeBind bool) {
 	repo := concOwner + "/" + concRepo
 	cfg := &config.Config{
 		Instance:  "git-push-abort-order-test",
@@ -127,7 +154,8 @@ func TestPushGrantEndDropsAgentConnectionFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	e := newConcEnvWithAuthorizer(t, mgr)
+	authz := &revokeOnAuth{Authorizer: mgr}
+	e := newConcEnvWithAuthorizer(t, authz)
 
 	ctx := t.Context()
 	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "pusher")
@@ -189,18 +217,25 @@ func TestPushGrantEndDropsAgentConnectionFirst(t *testing.T) {
 		r.Transport, r.Channel = transport, recording
 	}
 	e.bridge.mu.Unlock()
-	// Once the commands reach GitHub, end the other grant and hold the
-	// push there until the gateway closes the upstream.
-	e.up.setBeforeReceiveCommand(func() {
+	revokeOther := func() {
 		if err := mgr.RevokeGrant(context.Background(), req.SessionID, other, "approver", nil); err != nil {
 			t.Error(err)
 		}
-		select {
-		case <-upstreamClosed:
-		case <-time.After(10 * time.Second):
-			t.Error("the gateway kept the push going after a grant backing it ended")
-		}
-	})
+	}
+	if beforeBind {
+		authz.revoke = revokeOther
+	} else {
+		// Once the commands reach GitHub, end the other grant and hold
+		// the push there until the gateway closes the upstream.
+		e.up.setBeforeReceiveCommand(func() {
+			revokeOther()
+			select {
+			case <-upstreamClosed:
+			case <-time.After(10 * time.Second):
+				t.Error("the gateway kept the push going after a grant backing it ended")
+			}
+		})
+	}
 
 	a := e.commit(e.mainOID, "own")
 	b := e.commit(e.mainOID, "feat")
