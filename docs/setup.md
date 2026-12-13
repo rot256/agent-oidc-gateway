@@ -159,9 +159,9 @@ gw status   # grants and requests
 
 ## 5. Git
 
-**Gateway signing and commit identity (opt-in, once).** To sign commits with
-the gateway key, configure SSH signing and set `user.name` and `user.email` to
-match the `commit_identity` printed by `gw caps`:
+**Gateway signing and commit identity (opt-in, once).** To sign commits or
+annotated tags with the gateway key, configure SSH signing and set `user.name`
+and `user.email` to match the `commit_identity` printed by `gw caps`:
 
 ```sh
 git config --global gpg.format ssh
@@ -169,12 +169,14 @@ git config --global user.signingKey gw:gateway
 git config --global user.name "Gateway Bot"      # match commit_identity in gw caps
 git config --global user.email "bot@example.com" # match commit_identity in gw caps
 git config --global commit.gpgSign true          # optional: sign every commit
+git config --global tag.gpgSign true             # optional: sign every annotated tag
 ```
 
-This needs a `sign:commit` grant and the gateway SSH host-key pin file
-(`known_hosts`). With `user.signingKey gw:gateway`, native `git` outside `gw`'s
-environment fails to sign rather than signing locally. Tag signing and signed
-pushes are not supported.
+Commit signing needs a `sign:commit` grant, tag signing needs a separate
+`sign:tag` grant (neither implies the other), and both need the gateway SSH
+host-key pin file (`known_hosts`). With `user.signingKey gw:gateway`, native
+`git` outside `gw`'s environment fails to sign rather than signing locally.
+Signed pushes are not supported.
 
 **Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
 Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps`
@@ -264,6 +266,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `the gateway is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock the gateway. Offline `gw git` commands still work. |
 | `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (gateway returned HTTP 426). |
 | `missing sign:commit grant` | `gw add sign:commit` then `gw wait`, or commit with `--no-gpg-sign`. |
+| `missing sign:tag grant` | `gw add sign:tag` then `gw wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
 | `gw <tool>: <tool> not found in PATH` | Install the native tool; the wrapper directory alone is not enough. |
 | `wrapper nesting limit exceeded (max 16); check PATH for duplicate gw binaries` | Remove duplicate `gw` installs or wrapper directories from `PATH`. |
 | `no SSH known_hosts file configured; set GW_KNOWN_HOSTS_FILE` | Set `GW_KNOWN_HOSTS_FILE` to the gateway's pinned `known_hosts` file (needed for gateway SSH connections: `gw git` to GitHub through the gateway, gateway signing, and `gw ssh` to configured boxes; not needed for foreign or file Git remotes). |

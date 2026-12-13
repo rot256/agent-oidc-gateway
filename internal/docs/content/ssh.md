@@ -76,9 +76,9 @@ gw git -C REPO push -u origin HEAD
   for the unexpanded URL, and use plain `git` for non-OpenSSH SSH variants
   such as `plink` or `simple` or when inspecting unmodified Git configuration.
 
-### Commit signing under `gw git`
+### Commit and tag signing under `gw git`
 
-See [Git and commit signing](/gw/v1/docs/git) (`gw docs git`) for commit signing setup and behavior.
+See [Git and signing](/gw/v1/docs/git) (`gw docs git`) for commit and tag signing setup and behavior.
 
 ## Using `gw ssh`
 
@@ -182,8 +182,9 @@ exchange and a pinned host key:
   v0/v1 connections receive complete clones). Pushes cap the buffered
   receive-pack command list and push options at 64 MiB before forwarding, while
   pack data and fetches stream without a gateway size limit.
-- `sign@<host>` serves `exec sign` (`sign:commit`) for commits matching the
-  configured `commit_identity`.
+- `sign@<host>` serves `exec sign` (`sign:commit`) for commits and
+  `exec sign-tag` (`sign:tag`) for annotated tags matching the configured
+  `commit_identity`.
 - `<box>+<account>@<host>` runs exec commands on a configured box
   (`ssh:<box>:<account>:exec` or `ssh:<box>:<account>`). Subsystems such as
   SFTP, shells, PTYs, and port forwarding are refused.

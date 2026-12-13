@@ -148,14 +148,16 @@ credential_groups:
     - "github:issues:write acme/*"
     - "github:actions:write acme/*"
     - "sign:commit"
-  # Optional separate group for deleting refs or pushing tags. Branch and tag
-  # patterns after "@" are case-sensitive (exact name or trailing "*" wildcard).
-  # Add "delete" to permit ref deletions and "update" on @tag: rules to permit
-  # overwriting existing tags.
+  # Optional separate group for deleting refs, pushing tags, or signing tags.
+  # Branch and tag patterns after "@" are case-sensitive (exact name or trailing
+  # "*" wildcard). Add "delete" to permit ref deletions and "update" on @tag:
+  # rules to permit overwriting existing tags. Tag signing uses "sign:tag"
+  # (separate from "sign:commit").
   # github-tags-and-delete:
   #   - "github:contents:write acme/*@agent/{agent}/* delete"
   #   - "github:contents:write acme/*@tag:v*"
   #   - "github:contents:write acme/*@tag:v* update"
+  #   - "sign:tag"
   # SSH bastion exec access to box1 as account "agent" (SFTP is not supported).
   boxes:
     - "ssh:box1:agent"
@@ -312,11 +314,11 @@ github:
   # Pinned SSH host public keys accepted for github.com.
   host_keys:
     - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-  # Commit author and committer identity verified when signing commits.
+  # Commit author/committer and tagger identity verified when signing commits or tags.
   identity:
-    # Exact git author and committer name required on signed commits.
+    # Exact git author/committer/tagger name required on signed commits and tags.
     name: Alice Example
-    # Exact git author and committer email required on signed commits.
+    # Exact git author/committer/tagger email required on signed commits and tags.
     email: alice@example.com
   # Per-repository PR base rules keyed by owner/repo.
   # Enforce force-push and protected-path controls with GitHub repository
@@ -326,7 +328,7 @@ github:
       # Optional exact allowlist of PR base branches for creation and merges (when set, the default branch is not implicitly added; when unset, any valid base branch is allowed).
       allowed_bases: [main]
 
-# Optional dedicated SSH key for git commit signing via sign@.
+# Optional dedicated SSH key for git commit and tag signing via sign@.
 signing:
   # Private key PEM: Ed25519, ECDSA (P-256/P-384/P-521), or RSA (3072–8192 bits).
   key: |

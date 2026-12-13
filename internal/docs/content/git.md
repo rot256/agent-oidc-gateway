@@ -1,6 +1,6 @@
-# Git and commit signing
+# Git and commit/tag signing
 
-Opt into gateway commit signing once in your own Git config:
+Opt into gateway commit and tag signing once in your own Git config:
 
 ```sh
 git config --global gpg.format ssh
@@ -8,8 +8,10 @@ git config --global user.signingKey gw:gateway
 ```
 
 Add `git config --global commit.gpgSign true` if you want every commit signed
-automatically. Then use `gw git <args>` for GitHub remotes and gateway commit
-signing:
+automatically, and `git config --global tag.gpgSign true` if you want every
+annotated tag signed automatically. Commit signing needs `sign:commit` and tag
+signing needs `sign:tag`; neither permission implies the other. Then use
+`gw git <args>` for GitHub remotes and gateway signing:
 
 ```sh
 gw add github:contents:read=OWNER/REPO 'github:contents:write=OWNER/REPO@agent/<your-name>/*' sign:commit
@@ -59,21 +61,23 @@ Your existing signing setups work unchanged while fetching or pushing through
 - Your own SSH `user.signingKey` (key file or `ssh-agent` with `SSH_AUTH_SOCK`
   preserved), `gpg.ssh.defaultKeyCommand`, and `gpg.ssh.program` (such as
   `op-ssh-sign`, in global, repo-local, or `-c` config) pass through unchanged.
-- Signature verification (`verify-commit`, `log --show-signature`) passes
+- Signature verification (`verify-commit`, `verify-tag`, `log --show-signature`) passes
   through to your configured `gpg.ssh.program` (or `ssh-keygen`) offline.
 
 ## Grants, identity, tags, and caveats
 
-- **Missing `sign:commit` grant**: signing fails naming
+- **Missing `sign:commit` grant**: commit signing fails naming
   `gw add sign:commit` and committing unsigned (`--no-gpg-sign` or
   `commit.gpgSign=false`). If the gateway has no signing key configured,
   signing fails suggesting `--no-gpg-sign`.
-- **Mismatched identity**: both commit author and committer must match the
-  gateway's `commit_identity` (shown by `gw caps`). Otherwise signing fails
-  naming the required `user.name` / `user.email`, `--reset-author` (for
-  cherry-pick/rebase/amend), or `--no-gpg-sign`.
-- **Tags**: tag signing (`git tag -s`, `tag.gpgSign=true`) is not supported by
-  the gateway and fails locally (use `--no-sign` or `tag.gpgSign=false`).
+- **Missing `sign:tag` grant**: tag signing (`git tag -s`, `tag.gpgSign=true`)
+  is separate from `sign:commit`. Without `sign:tag`, signing fails naming
+  `gw add sign:tag` and tagging unsigned (`--no-sign` or `tag.gpgSign=false`).
+  Lightweight tags and unsigned annotated tags never contact the gateway.
+- **Mismatched identity**: both commit author and committer (for commits) or
+  tagger (for tags) must match the gateway's `commit_identity` (shown by
+  `gw caps`). Otherwise signing fails naming the required `user.name` /
+  `user.email` and how to sign unsigned (`--no-gpg-sign` / `--no-sign`).
 - **Signed pushes**: signed pushes (`git push --signed`, `push.gpgSign`) are
   not supported.
 - **Git LFS**: not supported. The gateway relays git objects only and
