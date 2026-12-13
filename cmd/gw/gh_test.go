@@ -5720,6 +5720,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				// gh's flag error (see checkGHUsage); gh follows it with
 				// a blank line and usage.
 				ghFlagErr bool
+				// runsMode, when set, replaces "populated": "watch_forever"
+				// keeps run 105 in progress however long the case takes.
+				runsMode string
 			}{
 				{name: "run_list_branch_invalid_ref", args: []string{"run", "list", "--branch", "foo..bar"}},
 				{name: "pr_list_head_invalid_ref", args: []string{"pr", "list", "--head", "foo..bar"}},
@@ -5802,8 +5805,14 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "reject_run_view_attempt_invalid_then_valid", args: []string{"run", "view", "100", "--attempt", "bogus", "--attempt", "2"}, wantFail: true},
 				{name: "reject_run_view_attempt_negative_then_valid", args: []string{"run", "view", "100", "--attempt", "-1", "--attempt", "1"}, wantFail: true},
 				{name: "reject_run_watch_interval_invalid_then_valid", args: []string{"run", "watch", "100", "-i", "bogus", "-i", "1"}, wantFail: true},
-				{name: "reject_run_watch_interval_duration_overflow_active", args: []string{"run", "watch", "105", "-i=9223372037"}, wantFail: true},
-				{name: "reject_run_watch_interval_valid_then_duration_overflow_active", args: []string{"run", "watch", "105", "-i=1", "-i=9223372037"}, wantFail: true},
+				// gh 2.107.0 parses the interval only for a run still in
+				// progress (pkg/cmd/run/watch/watch.go: a completed run is
+				// reported first), so run 105 must stay in progress for both
+				// gh and gw gh: the default fixture completes it 350ms after
+				// the case starts, which a loaded machine can pass before
+				// either process asks.
+				{name: "reject_run_watch_interval_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=9223372037"}, wantFail: true},
+				{name: "reject_run_watch_interval_valid_then_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=1", "-i=9223372037"}, wantFail: true},
 				{name: "native_run_watch_interval_duration_overflow_completed", args: []string{"run", "watch", "100", "-i=9223372037"}},
 				{name: "reject_interspersed_short_bool_before_subcommand", args: []string{"pr", "-d", "list"}, wantFail: true},
 				{name: "reject_root_short_h_before_group", args: []string{"-h", "pr", "list"}, wantFail: true},
@@ -5815,6 +5824,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.prMode = "populated"
 					st.issueMode = "populated"
 					st.runsMode = "populated"
+					if tc.runsMode != "" {
+						st.runsMode = tc.runsMode
+					}
 					st.repoMode = "populated"
 					st.watchStart = time.Now()
 					st.mu.Unlock()
