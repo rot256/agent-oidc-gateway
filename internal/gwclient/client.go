@@ -254,7 +254,7 @@ type remoteErrorInfo struct {
 
 // remoteErrors lists the gateway error codes gw recognizes, with the
 // diagnostic it prints for each. The agent skill drift test checks every
-// code against examples/skills/gw (see RemoteErrorCodes).
+// code against skill/ (see RemoteErrorCodes).
 var remoteErrors = []remoteErrorInfo{
 	{http.StatusUnauthorized, "unauthorized", "authentication required or bootstrap token rejected", false},
 	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"gw init\" to enroll a new identity", true},
