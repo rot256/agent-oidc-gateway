@@ -32,7 +32,10 @@ func readEncryptedAgeIdentity(raw []byte) (string, error) {
 	if n == nil {
 		return "", nil
 	}
-	if !isCleartextArmoredAge(n) {
+	// The unlock page decrypts age_identity with the passphrase while the
+	// config is still locked, so it must be readable then and be an armored
+	// age file; anything else cannot be used for unlock.
+	if !isArmoredAgeFile(n) {
 		return "", errors.New("age_identity must contain an unencrypted armored age file")
 	}
 	return strings.TrimSpace(n.Value), nil

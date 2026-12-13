@@ -78,7 +78,6 @@ func classifyReloadFailure(err error) ReloadFailure {
 	case errors.Is(err, config.ErrReloadDecrypt):
 		return ReloadFailureDecrypt
 	case errors.Is(err, config.ErrReloadValidation),
-		errors.Is(err, config.ErrCleartextValue),
 		errors.Is(err, config.ErrYAMLReference),
 		errors.Is(err, config.ErrNonScalarYAMLKey):
 		return ReloadFailureValidation

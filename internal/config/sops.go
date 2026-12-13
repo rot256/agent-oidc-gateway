@@ -495,10 +495,6 @@ func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Con
 	}
 	defer clear(plaintext)
 
-	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
-		return nil, retained, cfgval.Check("SOPS decrypted config failed validation", err)
-	}
-
 	cfg, err = ParseStrict(plaintext)
 	if err != nil {
 		return nil, retained, cfgval.Check("strict YAML decoding failed", err)
@@ -526,7 +522,7 @@ func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferred
 // safe to show in the UI and audit log, even when YAML errors quote input.
 func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
-		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
+		if errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
 			return nil, false, cfgval.Check(err.Error(), fmt.Errorf("%w: %w", ErrReloadMetadata, err))
 		}
 		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation").Error(), ErrReloadMetadata)
@@ -557,12 +553,6 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 		return nil, false, ErrReloadDecrypt
 	}
 	defer clear(plaintext)
-	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
-		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
-			return nil, false, cfgval.Check(err.Error(), fmt.Errorf("%w: %w", ErrReloadValidation, err))
-		}
-		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "SOPS decrypted config failed validation").Error(), ErrReloadValidation)
-	}
 	cfg, err := ParseStrict(plaintext)
 	if err != nil {
 		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "strict YAML decoding failed").Error(), ErrReloadValidation)
@@ -608,9 +598,6 @@ func (b BootstrapStatusPage) EffectiveBaseURL() string {
 func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error) {
 	root, err := decodeSingleMappingYAML(encryptedYAML, "bootstrap yaml")
 	if err != nil {
-		return BootstrapStatusPage{}, err
-	}
-	if err := validateSOPSCleartextAllowlist(root); err != nil {
 		return BootstrapStatusPage{}, err
 	}
 	spNode := findMappingValue(root, "status_page")
@@ -787,18 +774,12 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	aiNode := findMappingValue(root, "agent_identity")
 	if aiNode != nil && aiNode.Tag != "!!null" {
 		if aiNode.Kind == yaml.ScalarNode && isSOPSEncryptedScalar(aiNode) {
-			if err := validateSOPSCleartextAllowlist(root); err != nil {
-				return nil, err
-			}
 			return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
 		}
 		if aiNode.Kind != yaml.MappingNode {
 			const msg = "bootstrap yaml: agent_identity must be a mapping"
 			return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
 		}
-	}
-	if err := validateSOPSCleartextAllowlist(root); err != nil {
-		return nil, err
 	}
 	if aiNode == nil || aiNode.Tag == "!!null" {
 		return nil, nil
@@ -937,10 +918,6 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 				return cfgval.Check("SOPS metadata: recipient is outside the allowlist", fmt.Errorf("sops metadata: disallowed recipient %q in key group %d", recipient, gIdx))
 			}
 		}
-	}
-
-	if err := validateSOPSCleartextAllowlist(root); err != nil {
-		return err
 	}
 
 	return nil

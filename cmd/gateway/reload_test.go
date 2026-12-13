@@ -208,10 +208,13 @@ func TestReloadChecksBootstrapAndReportsSafeDiagnostics(t *testing.T) {
 	if misplacedAI == f.plaintext {
 		t.Fatal("fixture missing agent_identity section")
 	}
+	// A cleartext agent_identity (ca_key included) is the operator's choice.
 	cleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), f.groups, 0, nil)
-	var ce *config.CleartextValueError
-	if err := f.gateway.svc.Reload(cleartextCAKey); !errors.Is(err, config.ErrCleartextValue) || !errors.As(err, &ce) || !strings.HasPrefix(ce.Path, "agent_identity.") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-		t.Fatalf("reload with cleartext agent_identity = %v, want CleartextValueError under agent_identity without key leak", err)
+	if err := f.gateway.svc.Reload(cleartextCAKey); err != nil {
+		t.Fatalf("reload with a cleartext agent_identity: %v", err)
+	}
+	if err := f.gateway.svc.Reload(f.encrypted(t, f.plaintext)); err != nil {
+		t.Fatalf("reload back to the fixture: %v", err)
 	}
 	missing := strings.Replace(f.plaintext, ", email: owner@example.com", "", 1)
 	expectReloadError(t, f.gateway, f.encrypted(t, missing), "github.identity.email is required")
