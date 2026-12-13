@@ -28,6 +28,76 @@ install -m 0755 "agent-oidc-gateway_${TAG}_linux_${ARCH}" /usr/local/bin/gateway
 
 Check the installed build with `gateway -version`. It prints the version without reading configuration.
 
+### Verify a release download
+
+Releases after v0.3.0 also carry the following assets; check a downloaded
+binary with them before installing it.
+
+- `SHA256SUMS`: SHA-256 checksums of the four binaries;
+- `gw_<tag>_SHA256SUMS`: checksums of the two `gw` binaries;
+- `agent-oidc-gateway_<tag>.sigstore.json`: a Sigstore bundle with one signed
+  build provenance attestation covering the four binaries and both checksum
+  files.
+
+The release workflow signs without a stored key: Sigstore's certificate
+authority (Fulcio) issues a short-lived certificate to the workflow's GitHub
+Actions identity, and the signature is recorded in Sigstore's public
+transparency log (Rekor).
+
+Download the checksums and the bundle next to the binary, then check it.
+`REPO_URL`, `REPO`, `TAG` and `ARCH` are set as above, and `FILE` is the
+downloaded binary, here the gateway:
+
+```sh
+gh release download "$TAG" --repo "$REPO" \
+  -p SHA256SUMS -p "agent-oidc-gateway_${TAG}.sigstore.json"
+FILE="agent-oidc-gateway_${TAG}_linux_${ARCH}"
+
+sha256sum -c --ignore-missing SHA256SUMS
+
+gh attestation verify "$FILE" \
+  --repo "$REPO" \
+  --signer-workflow "$REPO/.github/workflows/release.yml" \
+  --source-ref "refs/tags/$TAG" \
+  --deny-self-hosted-runners
+
+cosign verify-blob-attestation \
+  --bundle "agent-oidc-gateway_${TAG}.sigstore.json" \
+  --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --type slsaprovenance1 \
+  "$FILE"
+```
+
+- `sha256sum -c` shows the file matches `SHA256SUMS`. On its own it proves
+  nothing about where either came from: whoever can replace a release asset can
+  replace both.
+- `gh attestation verify` looks up the file's attestation in GitHub's
+  attestation store and checks that it was signed for the release workflow
+  (`release.yml`) of this repository, running for the tag `$TAG` on a
+  GitHub-hosted runner, and that the signature is in Rekor. It needs `gh` to be
+  logged in.
+- `cosign verify-blob-attestation` checks the same signing identity and Rekor
+  entry against the bundle from the release, without GitHub's attestation API. It
+  needs cosign v3 or newer, and fetches Sigstore's public trust root on first
+  use.
+
+Either attestation check passing means the file was built by this repository's
+release workflow for that tag and that the signature is publicly logged. A file
+or checksum list replaced on the release page fails both, because the checksum
+files are signed too. Use the `gw` binary name for `FILE` to check `gw`.
+
+To check every asset of a release at once, download them all and run
+[scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
+this repository. It runs the three checks above for each downloaded binary and
+both checksum files; the release workflow runs the same script before it
+publishes a release.
+
+```sh
+gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
+./scripts/verify-release.sh "$TAG" "release-$TAG"
+```
+
 ### Install the `gw` CLI and wrapper symlinks
 
 The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`). Install `gw` on Linux agent hosts from source or from a release:
@@ -45,6 +115,8 @@ gh release download "$TAG" \
   -p "gw_${TAG}_linux_${ARCH}"
 install -m 0755 "gw_${TAG}_linux_${ARCH}" /usr/local/bin/gw
 ```
+
+Verify it as described in [Verify a release download](#verify-a-release-download).
 
 Check the installed build with `gw --version`.
 
