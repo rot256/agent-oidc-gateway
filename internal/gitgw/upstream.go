@@ -36,30 +36,10 @@ var DefaultGitHubHostKeys = []string{
 
 var errUpstreamHostKeyMismatch = errors.New("upstream ssh host key mismatch")
 
-// UpstreamConnectError reports a failure dialing, authenticating to, or
-// starting an exec session on the upstream Git SSH server. Stage classifies the
-// failure phase and LogID correlates the short client-facing message with the
-// gateway audit log entry.
-type UpstreamConnectError struct {
-	Stage sshgw.UpstreamConnectStage
-	LogID string
-	Err   error
-}
-
-func (e *UpstreamConnectError) Error() string {
-	return fmt.Sprintf("gateway: could not connect to GitHub (log %s)", e.LogID)
-}
-
-func (e *UpstreamConnectError) Unwrap() error {
-	return e.Err
-}
-
-func newLogID() string {
-	id, err := randomHex(4)
-	if err != nil {
-		return "00000000"
-	}
-	return id
+// githubConnectMessage is the agent's message for a failure to connect to
+// GitHub: fixed text and the log id of the line that records the error.
+func githubConnectMessage(e *sshgw.UpstreamConnectError) string {
+	return "gateway: could not connect to GitHub (log " + e.LogID + ")"
 }
 
 func parsePinnedHostKeys(raw []string) ([]ssh.PublicKey, []string, error) {
@@ -291,7 +271,7 @@ type upstreamSession struct {
 func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string) (*upstreamSession, error) {
 	client, tracked, stage, err := h.dialUpstreamSSH(ctx)
 	if err != nil {
-		return nil, &UpstreamConnectError{Stage: stage, LogID: newLogID(), Err: err}
+		return nil, sshgw.NewUpstreamConnectError(stage, err)
 	}
 
 	stopCancel := context.AfterFunc(ctx, func() {
@@ -306,7 +286,7 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		tracked.markClosing()
 		_ = tracked.Close()
 		_ = client.Close()
-		return nil, &UpstreamConnectError{Stage: sshgw.ConnectStageOpenChannel, LogID: newLogID(), Err: fmt.Errorf("open upstream ssh session: %w", err)}
+		return nil, sshgw.NewUpstreamConnectError(sshgw.ConnectStageOpenChannel, fmt.Errorf("open upstream ssh session: %w", err))
 	}
 
 	if gitProtocol != "" {
@@ -321,7 +301,7 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 			_ = ch.Close()
 			_ = tracked.Close()
 			_ = client.Close()
-			return nil, &UpstreamConnectError{Stage: sshgw.ConnectStageEnv, LogID: newLogID(), Err: fmt.Errorf("send upstream GIT_PROTOCOL: %w", err)}
+			return nil, sshgw.NewUpstreamConnectError(sshgw.ConnectStageEnv, fmt.Errorf("send upstream GIT_PROTOCOL: %w", err))
 		}
 	}
 
@@ -333,7 +313,7 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		_ = ch.Close()
 		_ = tracked.Close()
 		_ = client.Close()
-		return nil, &UpstreamConnectError{Stage: sshgw.ConnectStageOther, LogID: newLogID(), Err: fmt.Errorf("upstream ssh exec: %w", err)}
+		return nil, sshgw.NewUpstreamConnectError(sshgw.ConnectStageOther, fmt.Errorf("upstream ssh exec: %w", err))
 	}
 	if !ok {
 		stopCancel()
@@ -341,7 +321,7 @@ func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string)
 		_ = ch.Close()
 		_ = tracked.Close()
 		_ = client.Close()
-		return nil, &UpstreamConnectError{Stage: sshgw.ConnectStageExecRejected, LogID: newLogID(), Err: errors.New("upstream ssh server rejected exec request")}
+		return nil, sshgw.NewUpstreamConnectError(sshgw.ConnectStageExecRejected, errors.New("upstream ssh server rejected exec request"))
 	}
 
 	s := &upstreamSession{

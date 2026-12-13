@@ -576,21 +576,16 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 }
 
 func (h *Handler) handleUpstreamConnectFailure(req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult, err error) {
-	var connectErr *UpstreamConnectError
-	if !errors.As(err, &connectErr) {
-		connectErr = &UpstreamConnectError{Stage: sshgw.ConnectStageOther, LogID: newLogID(), Err: err}
-	}
-	h.logWarn(req.Client, "git_op",
+	connectErr := sshgw.AsUpstreamConnectError(err)
+	h.logWarn(req.Client, "git_op", append([]any{
 		"session", req.SessionID,
 		"grant", auth.GrantID,
 		"repo", parsed.RepoSlug(),
 		"direction", parsed.Direction,
 		"result", "upstream_error",
 		"reason", "upstream_connect_failed",
-		"stage", connectErr.Stage.AuditValue(),
-		"log_id", connectErr.LogID,
-	)
-	failExec(req, connectErr.Error()+"\n")
+	}, connectErr.LogFields()...)...)
+	failExec(req, githubConnectMessage(connectErr)+"\n")
 }
 
 func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {

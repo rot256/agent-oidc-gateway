@@ -152,7 +152,8 @@ func TestIntegrationGWSSHBox(t *testing.T) {
 
 	// box is the real server. spare is the same server under another name,
 	// never granted; moved pins a host key the server does not have, as
-	// after the box's host key changed.
+	// after the box's host key changed; down has nothing listening, and the
+	// box has no account stranger.
 	plain := fmt.Sprintf(`# gateway-bootstrap
 instance: ssh-box-e2e
 # gateway-bootstrap
@@ -180,6 +181,7 @@ boxes:
     accounts:
       %[16]q: {key: %[17]q}
       other: {key: %[17]q}
+      stranger: {key: %[22]q}
   spare:
     host: %[14]q
     host_key: %[15]q
@@ -188,6 +190,11 @@ boxes:
   moved:
     host: %[14]q
     host_key: %[18]q
+    accounts:
+      %[16]q: {key: %[17]q}
+  down:
+    host: 127.0.0.1:1
+    host_key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
 # gateway-bootstrap
@@ -204,6 +211,8 @@ credential_groups:
     - "ssh:box:other:exec"
     - "ssh:spare:%[16]s:exec"
     - "ssh:moved:%[16]s:exec"
+    - "ssh:down:%[16]s:exec"
+    - "ssh:box:stranger:exec"
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
@@ -216,7 +225,7 @@ clients:
 		f.agentOrigin, sshPort, knownHosts,
 		sshAddr, gwHost.privPEM, gwCA.privPEM,
 		box.Addr, box.HostKey, acct, box.PrivateKey, staleBoxKey.pubAuth,
-		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM) + enrolled.YAML(ca)
+		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM, makeSSHKeyPair(t).privPEM) + enrolled.YAML(ca)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
@@ -339,7 +348,7 @@ clients:
 		}
 	})
 
-	approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec"))
+	approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"))
 
 	t.Run("remote output and status match native ssh", func(t *testing.T) {
 		binary := make([]byte, 256*1024)
@@ -589,11 +598,52 @@ clients:
 			got := gwSSH(nil, "nowhere+"+acct+"@127.0.0.1", "true")
 			requireCommandResult(t, got, commandResult{err: "nowhere+" + acct + "@127.0.0.1: Permission denied (publickey).\r\n", code: 255})
 		})
+		// The gateway cannot reach or log in to the box: the command does
+		// not run, stderr names the reason and a log id, and the exit
+		// status is 255, as ssh's own connection errors. The gateway log
+		// line with that id keeps the underlying error.
+		upstreamFailure := func(t *testing.T, got commandResult, want, stage string) {
+			t.Helper()
+			m := regexp.MustCompile(`^(.*) \(log ([0-9a-f]{8})\)\n$`).FindStringSubmatch(got.err)
+			if got.code != 255 || got.out != "" || m == nil || m[1] != want {
+				t.Fatalf("got %+v, want stderr %q (log <id>) and exit 255", got, want)
+			}
+			var line string
+			for _, l := range strings.Split(gateway.logs.String(), "\n") {
+				if strings.Contains(l, `"log_id":"`+m[2]+`"`) {
+					line = l
+				}
+			}
+			if !strings.Contains(line, `"msg":"ssh_upstream_failed"`) || !strings.Contains(line, `"stage":"`+stage+`"`) || !strings.Contains(line, `"error":"`) {
+				t.Fatalf("gateway log line for log id %s: %q", m[2], line)
+			}
+		}
 		t.Run("changed box host key", func(t *testing.T) {
 			got := gwSSH(nil, "moved+"+acct+"@127.0.0.1", "touch moved-ran")
-			requireCommandResult(t, got, commandResult{err: "gw ssh: remote server rejected exec request\n", code: 255})
-			if !strings.Contains(gateway.logs.String(), "hostkey_mismatch") {
-				t.Fatal("gateway log does not record the host key mismatch")
+			upstreamFailure(t, got, "gateway: could not connect to box moved: its host key does not match the gateway's configuration", "hostkey_mismatch")
+		})
+		t.Run("box down", func(t *testing.T) {
+			got := gwSSH(nil, "down+"+acct+"@127.0.0.1", "true")
+			upstreamFailure(t, got, "gateway: could not connect to box down: the box is unreachable", "dial")
+		})
+		t.Run("box refuses the login", func(t *testing.T) {
+			got := gwSSH(nil, "box+stranger@127.0.0.1", "true")
+			upstreamFailure(t, got, "gateway: could not connect to box box: the box refused the login as stranger", "auth")
+		})
+		t.Run("rsync to a box the gateway cannot reach", func(t *testing.T) {
+			// rsync shows the gateway's line where, over native ssh to a
+			// host that is down, it shows ssh's; the rest is rsync's own
+			// report of its remote shell exiting 255, either way.
+			got := rsync(gwRsh, "-a", work+"/", "down+"+acct+"@127.0.0.1:"+remoteBase+"/down/")
+			want := runSSHBoxCommand(t, work, nativeEnv, nil, rsyncBin, "-e",
+				strings.Join(append(append([]string{nativeSSH}, nativePrefix...), "-p", "1"), " "),
+				"-a", work+"/", acct+"@127.0.0.1:"+remoteBase+"/down/")
+			first, rest, _ := strings.Cut(got.err, "\n")
+			nativeFirst, nativeRest, _ := strings.Cut(want.err, "\n")
+			if got.out != "" || want.out != "" || !rsyncShellFailedReport(rest, got.code) || !rsyncShellFailedReport(nativeRest, want.code) ||
+				nativeFirst != "ssh: connect to host 127.0.0.1 port 1: Connection refused\r" ||
+				!regexp.MustCompile(`^gateway: could not connect to box down: the box is unreachable \(log [0-9a-f]{8}\)$`).MatchString(first) {
+				t.Fatalf("rsync to a box that is down: %+v\nover native ssh: %+v", got, want)
 			}
 		})
 		t.Run("gateway host key not pinned", func(t *testing.T) {
@@ -601,8 +651,8 @@ clients:
 			requireCommandResult(t, got, commandResult{err: "gw ssh: SSH host key mismatch against known_hosts\n", code: 255})
 		})
 	})
-	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec"); got.code != 0 {
-		t.Fatalf("gw rm moved: %+v", got)
+	if got := gw(nil, "rm", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"); got.code != 0 {
+		t.Fatalf("gw rm moved, down and stranger: %+v", got)
 	}
 
 	// loop runs on the box until its output pipe breaks, recording its PID.
@@ -990,6 +1040,44 @@ func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
 		return lines, lines[0] == firstLine && rsyncReceiverErrorEnd.MatchString(lines[1])
 	}
 	return nil, false
+}
+
+// rsyncShellFailedEnd is rsync's report when its remote shell exits 255
+// before the transfer starts. Whether rsync has seen the shell exit when it
+// reports decides which of the two endings it prints (with its exit status),
+// over native ssh as over gw ssh.
+var rsyncShellFailedEnd = regexp.MustCompile(`^rsync: connection unexpectedly closed \(0 bytes received so far\) \[sender\]\n` +
+	`rsync error: (?:unexplained error \(code (255)\)|error in rsync protocol data stream \(code (12)\)) at io\.c\(\d+\) \[sender=[0-9.]+\]\n$`)
+
+// rsyncShellFailedReport reports whether stderr and code are rsync's report
+// of its remote shell exiting 255 before the transfer started.
+func rsyncShellFailedReport(stderr string, code int) bool {
+	m := rsyncShellFailedEnd.FindStringSubmatch(stderr)
+	return m != nil && m[1]+m[2] == strconv.Itoa(code)
+}
+
+func TestRsyncShellFailedReport(t *testing.T) {
+	const closed = "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n"
+	const shell = "rsync error: unexplained error (code 255) at io.c(285) [sender=3.5.0]\n"
+	const stream = "rsync error: error in rsync protocol data stream (code 12) at io.c(285) [sender=3.5.0]\n"
+	for _, tc := range []struct {
+		stderr string
+		code   int
+		want   bool
+	}{
+		{closed + shell, 255, true},
+		{closed + stream, 12, true},
+		{closed + shell, 12, false},
+		{closed + stream, 255, false},
+		{shell, 255, false},
+		{closed, 255, false},
+		{closed + shell + "gateway: more\n", 255, false},
+		{closed + "rsync error: error in file IO (code 11) at main.c(808) [sender=3.5.0]\n", 11, false},
+	} {
+		if got := rsyncShellFailedReport(tc.stderr, tc.code); got != tc.want {
+			t.Errorf("rsyncShellFailedReport(%q, %d) = %v, want %v", tc.stderr, tc.code, got, tc.want)
+		}
+	}
 }
 
 // sameRsyncFailure reports whether two rsync runs whose remote receiver

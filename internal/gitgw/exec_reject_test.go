@@ -704,8 +704,13 @@ func TestExecRejectionPaths(t *testing.T) {
 				if !strings.Contains(logText, `"stage":"hostkey_mismatch"`) {
 					t.Errorf("audit log missing stage hostkey_mismatch:\n%s", logText)
 				}
-				if strings.Contains(logText, `"error":`) || strings.Contains(logText, "ssh:") {
-					t.Errorf("audit log should not include raw ssh error text:\n%s", logText)
+				// The log line keeps the underlying error (item 15); the
+				// agent's message does not.
+				if !strings.Contains(logText, `"error":"upstream ssh handshake: ssh: handshake failed: upstream ssh host key mismatch"`) {
+					t.Errorf("audit log missing the underlying error:\n%s", logText)
+				}
+				if strings.Contains(res.stderr, "ssh:") || strings.Contains(res.stderr, "mismatch") {
+					t.Errorf("stderr %q includes the underlying error", res.stderr)
 				}
 			},
 		},

@@ -1,10 +1,14 @@
 package sshgw_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -16,7 +20,8 @@ import (
 // exec and leave the shared upstream connection, and the execs running on
 // it, alone. It must not tear the upstream down and retry on a new
 // connection, which would kill the running execs and sidestep the box's
-// limit.
+// limit. The refused exec reports why with exit status 255, as the gateway
+// does for every box it cannot start a command on.
 func TestConcurrencyBoxSessionLimitKeepsSiblings(t *testing.T) {
 	env := newConcEnv(t)
 	const limit = 2
@@ -37,7 +42,7 @@ func TestConcurrencyBoxSessionLimitKeepsSiblings(t *testing.T) {
 
 	// Execs beyond the limit, issued concurrently, must all be refused.
 	nExtra := concScale(6, 3)
-	var accepted atomic.Int64
+	var ran atomic.Int64
 	var wg sync.WaitGroup
 	for i := 0; i < nExtra; i++ {
 		wg.Add(1)
@@ -49,14 +54,29 @@ func TestConcurrencyBoxSessionLimitKeepsSiblings(t *testing.T) {
 				return
 			}
 			defer s.Close()
-			if err := s.Start("block"); err == nil {
-				accepted.Add(1)
+			var stderr bytes.Buffer
+			s.Stderr = &stderr
+			if err := s.Start("block"); err != nil {
+				t.Errorf("exec %d beyond the limit: %v, want it to report the refusal", i, err)
+				return
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.Wait() }()
+			select {
+			case err := <-done:
+				var exitErr *ssh.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 255 ||
+					!strings.HasPrefix(stderr.String(), "gateway: could not run the command on box "+concBox+" (log ") {
+					t.Errorf("exec %d beyond the limit: %v, stderr %q", i, err, stderr.String())
+				}
+			case <-time.After(10 * time.Second):
+				ran.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
-	if n := accepted.Load(); n != 0 {
-		t.Errorf("%d execs beyond the box's session limit were accepted", n)
+	if n := ran.Load(); n != 0 {
+		t.Errorf("%d execs beyond the box's session limit ran", n)
 	}
 	// Each refused exec has had its answer, so any redial it caused has
 	// already been accepted by the box.
