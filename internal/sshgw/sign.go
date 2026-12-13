@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 )
 
 const (
@@ -231,9 +233,9 @@ func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 			finishChannelError(ch, msg)
 			bc.closeAll()
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
-			finishChannelError(ch, "gateway: commit author/committer does not match configured commit identity\n")
+			finishChannelError(ch, identityMismatchStderr(false, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
-			finishChannelError(ch, "gateway: tagger does not match configured commit identity\n")
+			finishChannelError(ch, identityMismatchStderr(true, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
 			finishChannelError(ch, "gateway: commit signing refused: invalid unsigned git commit payload\n")
 		case errors.Is(err, sshpolicy.ErrInvalidTag):
@@ -318,7 +320,37 @@ func missingGrantStderr(pair grants.Pair, err error) string {
 	if errors.As(err, &missing) && missing.Pair == pair {
 		advice = missing.AdviceFor(0)
 	}
-	return credservice.MissingGrantMessage(pair, advice) + "\n"
+	msg := credservice.MissingGrantMessage(pair, advice)
+	switch pair.Permission {
+	case sshpolicy.PermSignTag:
+		msg += `, or tag without signing with "git tag --no-sign" (or set tag.gpgSign=false)`
+	case sshpolicy.PermSignCommit:
+		msg += `, or commit without signing with "git commit --no-gpg-sign" (or set commit.gpgSign=false)`
+	}
+	return msg + "\n"
+}
+
+func identityMismatchStderr(tag bool, ident *sshpolicy.CommitIdentityCapability) string {
+	if tag {
+		if ident != nil {
+			name := termtext.EscapeDisplayName(ident.Name)
+			email := termtext.EscapeDisplayName(ident.Email)
+			return fmt.Sprintf(
+				"gateway: tagger does not match configured commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign\n",
+				name, email, name, email,
+			)
+		}
+		return "gateway: tagger does not match configured commit identity; set git config user.name and git config user.email to the gateway commit identity, or tag unsigned with --no-sign\n"
+	}
+	if ident != nil {
+		name := termtext.EscapeDisplayName(ident.Name)
+		email := termtext.EscapeDisplayName(ident.Email)
+		return fmt.Sprintf(
+			"gateway: commit author/committer does not match configured commit identity: both author and committer must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove --author / GIT_AUTHOR_* overrides, or pass --reset-author when cherry-picking/rebasing/amending others' commits), or commit unsigned with --no-gpg-sign\n",
+			name, email, name, email,
+		)
+	}
+	return "gateway: commit author/committer does not match configured commit identity; set git config user.name and git config user.email to the gateway commit identity, or commit unsigned with --no-gpg-sign\n"
 }
 
 // isAuthFailure reports whether err is an authorization outcome that

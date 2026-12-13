@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -857,7 +858,10 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		s1.Stderr = &err1
 		err = s1.Run("sign-tag")
 		_ = s1.Close()
-		if err == nil || out1.Len() != 0 || !strings.Contains(err1.String(), "gw add 'sign:tag'") {
+		if err == nil || out1.Len() != 0 ||
+			!strings.Contains(err1.String(), "gw add 'sign:tag'") ||
+			!strings.Contains(err1.String(), "--no-sign") ||
+			!strings.Contains(err1.String(), "tag.gpgSign=false") {
 			t.Fatalf("sign-tag with sign:commit only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
 		}
 
@@ -907,7 +911,10 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		s1.Stderr = &err1
 		err = s1.Run("sign")
 		_ = s1.Close()
-		if err == nil || out1.Len() != 0 || !strings.Contains(err1.String(), "gw add 'sign:commit'") {
+		if err == nil || out1.Len() != 0 ||
+			!strings.Contains(err1.String(), "gw add 'sign:commit'") ||
+			!strings.Contains(err1.String(), "--no-gpg-sign") ||
+			!strings.Contains(err1.String(), "commit.gpgSign=false") {
 			t.Fatalf("sign with sign:tag only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
 		}
 
@@ -985,8 +992,17 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		if err == nil || stdout.Len() != 0 {
 			t.Fatalf("wrong tagger: stdout=%d err=%v", stdout.Len(), err)
 		}
-		if !strings.Contains(stderr.String(), "tagger does not match configured commit identity") {
-			t.Fatalf("wrong tagger stderr = %q", stderr.String())
+		for _, want := range []string{
+			"tagger does not match configured commit identity",
+			"Alice Example",
+			"alice@example.com",
+			"user.name",
+			"user.email",
+			"--no-sign",
+		} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("wrong tagger stderr = %q, missing %q", stderr.String(), want)
+			}
 		}
 	})
 
@@ -1083,4 +1099,352 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			t.Errorf("audit log leaked sensitive or unconfirmed caller content: %q", forbidden)
 		}
 	}
+}
+
+func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
+	newHarness := func(t *testing.T, commitStanding, tagStanding, allowTag bool) (
+		svc *credservice.Manager,
+		sshSrv *sshgw.Server,
+		sshAddr string,
+		statusURL string,
+		httpClient *http.Client,
+		uiCookie *http.Cookie,
+		logBuf *sshtest.SyncBuffer,
+	) {
+		t.Helper()
+		gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		ownerSignPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+
+		logBuf = &sshtest.SyncBuffer{}
+		log := auditlog.New(logBuf, 500)
+		uiAuth := &statusui.Auth{}
+
+		groups := map[string][]string{
+			"sign-commit": {"sign:commit"},
+		}
+		access := map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
+			"sign-commit":              {Principals: []string{"user:approver-1"}},
+		}
+		if commitStanding {
+			access["sign-commit"] = &config.AccessEntry{None: true}
+		}
+		if allowTag {
+			groups["sign-tag"] = []string{"sign:tag"}
+			if tagStanding {
+				access["sign-tag"] = &config.AccessEntry{None: true}
+			} else {
+				access["sign-tag"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+			}
+		}
+
+		cfg := &config.Config{
+			Instance: "gw1",
+			SSH: sshpolicy.SSHConfig{
+				Addr:    "127.0.0.1:0",
+				HostKey: secret.New(gwHostPrivPEM),
+				CAKey:   secret.New(gwCAPrivPEM),
+			},
+			StatusPage: config.StatusPageConfig{
+				Addr:    "127.0.0.1:8444",
+				Cert:    "/tmp/status.crt",
+				Key:     "/tmp/status.key",
+				BaseURL: "https://ui.example.internal",
+			},
+			IDP: config.IDPConfig{
+				Issuer:   "https://idp.example.com",
+				ClientID: "gateway-gw1",
+			},
+			Clients: map[string]config.ClientConfig{
+				"test-agent": {TokenHash: config.HashClientToken("gwc_sshgw_sign_iso_token_0123456789abcdef")},
+			},
+			CredentialGroups: groups,
+			Access:           access,
+			Lifetimes: config.LifetimesConfig{
+				LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
+			},
+			Signing: sshpolicy.SigningConfig{
+				Key: secret.New(ownerSignPrivPEM),
+			},
+			GitHub: githubpolicy.GitHubConfig{
+				Identity: githubpolicy.GitIdentity{Name: "Alice Example", Email: "alice@example.com"},
+			},
+			LoadedAt: time.Now().UTC(),
+		}
+
+		var err error
+		svc, err = credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatalf("NewUnlocked: %v", err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+
+		statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
+		t.Cleanup(statusTS.Close)
+
+		sshSrv, err = sshgw.NewServer(sshgw.Config{
+			HostKeyPEM: gwHostPrivPEM,
+			CAKeyPEM:   gwCAPrivPEM,
+		}, svc, log)
+		if err != nil {
+			t.Fatalf("sshgw.NewServer: %v", err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen ssh: %v", err)
+		}
+		go func() { _ = sshSrv.Serve(ln) }()
+		t.Cleanup(func() { _ = sshSrv.Close() })
+
+		httpClient = statusTS.Client()
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		uiCookie = statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
+		return svc, sshSrv, ln.Addr().String(), statusTS.URL, httpClient, uiCookie, logBuf
+	}
+
+	dialFor := func(t *testing.T, ctx context.Context, svc *credservice.Manager, sshSrv *sshgw.Server, sshAddr string, id credservice.Identity) *ssh.Client {
+		t.Helper()
+		agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
+		agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
+		if err != nil {
+			t.Fatal(err)
+		}
+		certOut, err := svc.IssueSSHCertificate(ctx, id, agentPubAuth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
+		if err != nil {
+			t.Fatal(err)
+		}
+		certSigner, err := ssh.NewCertSigner(parsedPub.(*ssh.Certificate), agentSigner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := ssh.Dial("tcp", sshAddr, &ssh.ClientConfig{
+			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+			User:            "sign",
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+			HostKeyCallback: ssh.FixedHostKey(sshSrv.HostPublicKey()),
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("dial sign@: %v", err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+
+	findGrant := func(t *testing.T, ctx context.Context, svc *credservice.Manager, perm string) (string, string) {
+		t.Helper()
+		snap, err := svc.StatusSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sv := range snap.Sessions {
+			for _, g := range sv.Grants {
+				for _, p := range g.Pairs {
+					if p.Permission == perm {
+						return sv.ID, g.ID
+					}
+				}
+			}
+		}
+		t.Fatalf("grant for %s not found in status snapshot", perm)
+		return "", ""
+	}
+
+	commitPayload := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+		"author Alice Example <alice@example.com> 1700000000 +0000\n" +
+		"committer Alice Example <alice@example.com> 1700000000 +0000\n\n" +
+		"commit msg\n")
+	tagPayload := []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+		"type commit\n" +
+		"tag v1.0.0\n" +
+		"tagger Alice Example <alice@example.com> 1700000000 +0000\n\n" +
+		"tag msg\n")
+
+	for _, tc := range []struct {
+		name       string
+		cmd        string
+		payload    []byte
+		revokePerm string
+	}{
+		{"revoke_commit_does_not_interrupt_tag_signing", "sign-tag", tagPayload, sshpolicy.PermSignCommit},
+		{"revoke_tag_does_not_interrupt_commit_signing", "sign", commitPayload, sshpolicy.PermSignTag},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			svc, sshSrv, sshAddr, statusURL, httpClient, uiCookie, _ := newHarness(t, false, false, true)
+			id := newEnrolledIdentity(t, svc)
+
+			for _, perm := range []string{sshpolicy.PermSignCommit, sshpolicy.PermSignTag} {
+				reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+					Identity: id,
+					Pairs:    []credservice.PairInput{{Permission: perm}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				statusui.Approve(t, httpClient, statusURL, uiCookie, reqOut.RequestID)
+			}
+
+			client := dialFor(t, ctx, svc, sshSrv, sshAddr, id)
+			sess, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+			pr, pw := io.Pipe()
+			var stdout, stderr bytes.Buffer
+			sess.Stdin = pr
+			sess.Stdout = &stdout
+			sess.Stderr = &stderr
+			if err := sess.Start(tc.cmd); err != nil {
+				t.Fatalf("start %s: %v", tc.cmd, err)
+			}
+
+			// Revoke the unrelated permission while the signing command is live.
+			sessID, grantID := findGrant(t, ctx, svc, tc.revokePerm)
+			if err := svc.RevokeGrant(ctx, sessID, grantID, "approver-1", nil); err != nil {
+				t.Fatalf("RevokeGrant(%s): %v", tc.revokePerm, err)
+			}
+
+			// Complete stdin and verify the active signing operation succeeds.
+			if _, err := pw.Write(tc.payload); err != nil {
+				t.Fatalf("write payload after revoking %s: %v", tc.revokePerm, err)
+			}
+			if err := pw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := sess.Wait(); err != nil {
+				t.Fatalf("unrelated revocation of %s interrupted %s: %v (stderr=%q)", tc.revokePerm, tc.cmd, err, stderr.String())
+			}
+			if !strings.HasPrefix(stdout.String(), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("%s stdout missing SSHSIG: %q", tc.cmd, stdout.String())
+			}
+
+			// A follow-up signing command on the same connection still works.
+			sess2, err := client.NewSession()
+			if err != nil {
+				t.Fatalf("second NewSession after unrelated revocation: %v", err)
+			}
+			defer sess2.Close()
+			sess2.Stdin = bytes.NewReader(tc.payload)
+			out2, err := sess2.Output(tc.cmd)
+			if err != nil || !strings.HasPrefix(string(out2), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("follow-up %s failed: err=%v out=%q", tc.cmd, err, string(out2))
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name           string
+		commitStanding bool
+		tagStanding    bool
+		approvePerm    string
+		cmd            string
+		payload        []byte
+		wantEvent      string
+		forbidStanding string
+	}{
+		{
+			name:           "tag_only_does_not_record_standing_commit_access",
+			commitStanding: true,
+			tagStanding:    false,
+			approvePerm:    sshpolicy.PermSignTag,
+			cmd:            "sign-tag",
+			payload:        tagPayload,
+			wantEvent:      `"msg":"tag_signed"`,
+			forbidStanding: sshpolicy.PermSignCommit,
+		},
+		{
+			name:           "commit_only_does_not_record_standing_tag_access",
+			commitStanding: false,
+			tagStanding:    true,
+			approvePerm:    sshpolicy.PermSignCommit,
+			cmd:            "sign",
+			payload:        commitPayload,
+			wantEvent:      `"msg":"commit_signed"`,
+			forbidStanding: sshpolicy.PermSignTag,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			svc, sshSrv, sshAddr, statusURL, httpClient, uiCookie, logBuf := newHarness(t, tc.commitStanding, tc.tagStanding, true)
+			id := newEnrolledIdentity(t, svc)
+
+			reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+				Identity: id,
+				Pairs:    []credservice.PairInput{{Permission: tc.approvePerm}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			statusui.Approve(t, httpClient, statusURL, uiCookie, reqOut.RequestID)
+
+			client := dialFor(t, ctx, svc, sshSrv, sshAddr, id)
+			sess, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess.Stdin = bytes.NewReader(tc.payload)
+			out, err := sess.Output(tc.cmd)
+			_ = sess.Close()
+			if err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
+				t.Fatalf("%s failed: err=%v out=%q", tc.cmd, err, string(out))
+			}
+			_ = client.Close()
+			_ = sshSrv.Close()
+
+			logs := logBuf.String()
+			if !strings.Contains(logs, tc.wantEvent) {
+				t.Fatalf("audit log missing %s:\n%s", tc.wantEvent, logs)
+			}
+			for line := range strings.SplitSeq(logs, "\n") {
+				if strings.Contains(line, `"msg":"standing_access"`) && strings.Contains(line, tc.forbidStanding) {
+					t.Fatalf("unrelated standing_access event logged for %s: %s", tc.forbidStanding, line)
+				}
+			}
+		})
+	}
+
+	t.Run("policy_refused_sign_tag_stderr_omits_gw_add_and_names_no_sign", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		svc, sshSrv, sshAddr, _, _, _, _ := newHarness(t, false, false, false)
+		id := newEnrolledIdentity(t, svc)
+
+		client := dialFor(t, ctx, svc, sshSrv, sshAddr, id)
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		var stdout, stderr bytes.Buffer
+		sess.Stdin = bytes.NewReader(tagPayload)
+		sess.Stdout = &stdout
+		sess.Stderr = &stderr
+		err = sess.Run("sign-tag")
+		if err == nil || stdout.Len() != 0 {
+			t.Fatalf("policy-refused sign-tag: err=%v stdout=%q", err, stdout.String())
+		}
+		got := stderr.String()
+		for _, want := range []string{
+			"gateway policy does not allow it: ask the human",
+			"--no-sign",
+			"tag.gpgSign=false",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("policy-refused sign-tag stderr = %q, missing %q", got, want)
+			}
+		}
+		if strings.Contains(got, "gw add") {
+			t.Fatalf("policy-refused sign-tag stderr must not name gw add: %q", got)
+		}
+	})
 }
