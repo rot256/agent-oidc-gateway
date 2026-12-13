@@ -195,6 +195,18 @@ exposes a general GitHub API or accepts a GitHub token from the workspace.
 | `ci-log` | Exactly one of `run_id` and `job_id`, optional `attempt`, `failed_only`, `step_logs` | `github:actions:read` on the repo |
 | `ci-rerun` | `run_id`, optional `failed_only` | `github:actions:write` on the repo |
 | `repo-view` | Optional `include_readme` and `branch` | `github:contents:read` on the repo |
+| `project-list` | `owner`, `limit` (1-1000); no `repo` | `github:projects:read` on each listed project; only those are returned |
+| `project-view` | `owner`, `number`, optional `include_fields`; no `repo` | `github:projects:read` on the project |
+| `project-field-list` | `owner`, `number`, `limit` (1-1000); no `repo` | `github:projects:read` on the project |
+| `project-item-list` | `owner`, `number`, `limit` (1-1000); no `repo` | `github:projects:read` on the project; items of repositories without read are redacted |
+| `project-item-find` | `owner`, `number`, issue or pull request `url`; no `repo` | `github:projects:read` on the project and `github:issues:read` or `github:pull-requests:read` on the item's repo |
+| `project-item-add` | `owner`, `number`, issue or pull request `url`; no `repo` | `github:projects:write` on the project and `github:issues:read` or `github:pull-requests:read` on the item's repo |
+| `project-item-create` | `owner`, `number`, `title`, `body`; no `repo` | `github:projects:write` on the project |
+| `project-item-archive` | `owner`, `number`, `item_id`, optional `undo`; no `repo` | `github:projects:write` on the project |
+| `project-item-delete` | `owner`, `number`, `item_id`; no `repo` | `github:projects:write` on the project |
+| `project-item-edit` | `project_id`, `item_id`, `field_id` and one of `text`, `number`, `date`, `single_select_option_id`, `iteration_id`, or `clear`; no `repo` | `github:projects:write` on the project `project_id` names |
+| `project-draft-edit` | `draft_id` (`DI_...`), `title` and/or `body`; no `repo` | `github:projects:write` on the draft issue's project |
+| `project-edit` | `owner`, `number` and any of `title`, `short_description`, `readme`, `public`, `closed`; no `repo` | `github:projects:write` on the project |
 
 Supply `body` on both create routes even when empty. On `pr-edit`, omit
 unchanged fields (`body: ""` clears an existing PR body); send `draft` changes

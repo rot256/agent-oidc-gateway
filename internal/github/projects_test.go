@@ -1,0 +1,496 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+)
+
+// fakeProjects answers the gateway's project queries for the organization
+// acme (project 1 and 2) and the user octo (project 5).
+type fakeProjects struct {
+	mu    sync.Mutex
+	calls []string
+	last  map[string]any
+}
+
+func (f *fakeProjects) called(op string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == op {
+			n++
+		}
+	}
+	return n
+}
+
+func projField(typ, id, name, dataType string, options ...map[string]any) map[string]any {
+	f := map[string]any{"__typename": typ, "id": id, "name": name, "dataType": dataType}
+	if typ == "ProjectV2SingleSelectField" {
+		f["options"] = options
+	}
+	return f
+}
+
+var (
+	fakeStatusField = projField("ProjectV2SingleSelectField", "F_status", "Status", "SINGLE_SELECT",
+		map[string]any{"id": "O_todo", "name": "Todo"}, map[string]any{"id": "O_done", "name": "Done"})
+	fakeTitleField  = projField("ProjectV2Field", "F_title", "Title", "TITLE")
+	fakeLabelsField = projField("ProjectV2Field", "F_labels", "Labels", "LABELS")
+	fakeNotesField  = projField("ProjectV2Field", "F_notes", "Notes", "TEXT")
+	fakeRepoField   = projField("ProjectV2Field", "F_repo", "Repository", "REPOSITORY")
+)
+
+func fakeContentItem(id, typ, repo, title string, number int) map[string]any {
+	kind := "issues"
+	if typ == "PullRequest" {
+		kind = "pull"
+	}
+	return map[string]any{
+		"id": id,
+		"content": map[string]any{"__typename": typ, "title": title, "body": title + " body", "number": number,
+			"url": "https://github.com/" + repo + "/" + kind + "/" + itoa(number), "repository": map[string]any{"nameWithOwner": repo}},
+		"fieldValues": map[string]any{"nodes": []any{
+			map[string]any{"__typename": "ProjectV2ItemFieldTextValue", "text": title, "field": fakeTitleField},
+			map[string]any{"__typename": "ProjectV2ItemFieldLabelValue", "labels": map[string]any{"nodes": []any{map[string]any{"name": title + "-label"}}}, "field": fakeLabelsField},
+			map[string]any{"__typename": "ProjectV2ItemFieldRepositoryValue", "repository": map[string]any{"url": "https://github.com/" + repo}, "field": fakeRepoField},
+			map[string]any{"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Done", "field": fakeStatusField},
+			map[string]any{"__typename": "ProjectV2ItemFieldTextValue", "text": "note on " + id, "field": fakeNotesField},
+		}},
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func fakeItems() []any {
+	return []any{
+		fakeContentItem("I_readable", "Issue", "acme/widgets", "Readable issue", 7),
+		fakeContentItem("I_secret", "Issue", "acme/secret", "Secret issue", 3),
+		fakeContentItem("I_pr", "PullRequest", "acme/widgets", "Widget PR", 9),
+		map[string]any{"id": "I_draft", "content": map[string]any{"__typename": "DraftIssue", "id": "DI_1", "title": "Draft", "body": "draft body"},
+			"fieldValues": map[string]any{"nodes": []any{map[string]any{"__typename": "ProjectV2ItemFieldTextValue", "text": "Draft", "field": fakeTitleField}}}},
+	}
+}
+
+func fakeProject(owner string, number int, ownerType string) map[string]any {
+	return map[string]any{
+		"number": number, "url": "https://github.com/orgs/" + owner + "/projects/" + itoa(number), "shortDescription": "desc",
+		"public": false, "closed": false, "title": "Roadmap " + itoa(number), "id": "PVT_" + owner + itoa(number), "readme": "readme",
+		"owner":     map[string]any{"__typename": ownerType, "login": owner},
+		"itemCount": map[string]any{"totalCount": 4}, "fieldCount": map[string]any{"totalCount": 5},
+	}
+}
+
+func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	body, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(body, &req)
+	op := ""
+	for _, name := range []string{"GatewayProjectOwner", "GatewayProjectList", "GatewayProjectResource", "GatewayProjectItemDelete",
+		"GatewayProjectItem", "GatewayProjectNode", "GatewayProjectDraftEdit", "GatewayProjectEdit", "GatewayProject"} {
+		if strings.Contains(req.Query, name+"(") {
+			op = name
+			break
+		}
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, op)
+	f.last = req.Variables
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	notFound := func(path ...any) map[string]any {
+		return map[string]any{"type": "NOT_FOUND", "path": path, "message": "not found"}
+	}
+	login, _ := req.Variables["login"].(string)
+	switch op {
+	case "GatewayProjectOwner":
+		switch strings.ToLower(login) {
+		case "acme":
+			write(map[string]any{"data": map[string]any{"user": nil, "organization": map[string]any{"login": "acme"}}, "errors": []any{notFound("user")}})
+		case "octo":
+			write(map[string]any{"data": map[string]any{"user": map[string]any{"login": "octo"}, "organization": nil}, "errors": []any{notFound("organization")}})
+		default:
+			write(map[string]any{"data": map[string]any{"user": nil, "organization": nil}, "errors": []any{notFound("user"), notFound("organization")}})
+		}
+	case "GatewayProject":
+		number := int(req.Variables["number"].(float64))
+		ownerType := "Organization"
+		if strings.EqualFold(login, "octo") {
+			ownerType = "User"
+		}
+		p := fakeProject(strings.ToLower(login), number, ownerType)
+		fields := []any{fakeStatusField, fakeTitleField, fakeLabelsField, fakeNotesField, fakeRepoField}
+		if strings.Contains(req.Query, "fieldPage") {
+			p["fieldPage"] = graphPage(len(fields), "", fields...)
+		}
+		if strings.Contains(req.Query, "itemPage") {
+			p["itemPage"] = graphPage(4, "", fakeItems()...)
+		}
+		write(map[string]any{"data": map[string]any{"owner": map[string]any{"projectV2": p}}})
+	case "GatewayProjectList":
+		nodes := []any{fakeProject("acme", 1, "Organization"), fakeProject("acme", 2, "Organization"), fakeProject("acme", 3, "Organization")}
+		write(map[string]any{"data": map[string]any{"owner": map[string]any{"login": "acme", "projectsV2": graphPage(3, "", nodes...)}}})
+	case "GatewayProjectResource":
+		u, _ := req.Variables["url"].(string)
+		typ, repo, number := "Issue", "acme/widgets", 7
+		switch {
+		case strings.HasSuffix(u, "/acme/widgets/issues/9"), strings.HasSuffix(u, "/acme/widgets/pull/9"):
+			typ, number = "PullRequest", 9
+		case strings.HasSuffix(u, "/acme/secret/issues/3"):
+			repo, number = "acme/secret", 3
+		}
+		write(map[string]any{"data": map[string]any{"resource": map[string]any{"__typename": typ, "id": "C_" + itoa(number), "number": number,
+			"repository":   map[string]any{"nameWithOwner": repo},
+			"projectItems": map[string]any{"nodes": []any{map[string]any{"id": "I_readable", "project": map[string]any{"id": "PVT_acme1"}}}}}}})
+	case "GatewayProjectItem":
+		item := fakeItems()[0]
+		if strings.Contains(req.Query, "archiveProjectV2Item") {
+			item = fakeItems()[1]
+		}
+		write(map[string]any{"data": map[string]any{"result": map[string]any{"item": item}}})
+	case "GatewayProjectNode":
+		id, _ := req.Variables["id"].(string)
+		switch {
+		case strings.HasPrefix(id, "PVT_"):
+			write(map[string]any{"data": map[string]any{"node": map[string]any{"__typename": "ProjectV2", "id": id, "number": 1,
+				"owner": map[string]any{"__typename": "Organization", "login": "acme"}}}})
+		case strings.HasPrefix(id, "DI_"):
+			write(map[string]any{"data": map[string]any{"node": map[string]any{"__typename": "DraftIssue", "id": id, "title": "Draft", "body": "draft body",
+				"projectV2Items": map[string]any{"nodes": []any{map[string]any{"project": map[string]any{"id": "PVT_acme2", "number": 2,
+					"owner": map[string]any{"__typename": "Organization", "login": "acme"}}}}}}}})
+		default:
+			write(map[string]any{"data": map[string]any{"node": nil}, "errors": []any{notFound("node")}})
+		}
+	case "GatewayProjectDraftEdit":
+		input := req.Variables["input"].(map[string]any)
+		write(map[string]any{"data": map[string]any{"updateProjectV2DraftIssue": map[string]any{"draftIssue": map[string]any{
+			"id": input["draftIssueId"], "title": input["title"], "body": input["body"]}}}})
+	case "GatewayProjectItemDelete":
+		write(map[string]any{"data": map[string]any{"deleteProjectV2Item": map[string]any{"deletedItemId": "I_readable"}}})
+	case "GatewayProjectEdit":
+		write(map[string]any{"data": map[string]any{"updateProjectV2": map[string]any{"projectV2": fakeProject("acme", 1, "Organization")}}})
+	default:
+		http.Error(w, `{"message":"unexpected query"}`, http.StatusBadRequest)
+	}
+}
+
+func newProjectService(t *testing.T, pairs ...[2]string) (*Service, *fakeProjects, credservice.Identity) {
+	t.Helper()
+	fake := &fakeProjects{}
+	srv := httptest.NewTLSServer(fake)
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{
+		Instance: "gw1",
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:projects:read *", "github:projects:write *"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
+			"github":                 {Principals: []string{"user:" + liveApprover}},
+		},
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
+		GitHub:    githubpolicy.GitHubConfig{Token: secret.New(liveGitHubToken)},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		return 1001, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	var identity credservice.Identity
+	if len(pairs) == 0 {
+		identity = enrollGitHub(t, mgr)
+	} else {
+		identity = grantLive(t, mgr, credservice.Identity{}, pairs...).identity
+	}
+	return NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client())), fake, identity
+}
+
+func valueTypes(it api.ProjectV2Item) []string {
+	var out []string
+	for _, v := range it.FieldValues {
+		out = append(out, v.Type+":"+v.Field.Name)
+	}
+	return out
+}
+
+// TestProjectItemListRedactsUnreadableRepositories: an item whose issue or
+// pull request is in a repository the identity may not read loses its
+// content and every field value derived from it; the project's own values
+// stay. Readable items and drafts are untouched.
+func TestProjectItemListRedactsUnreadableRepositories(t *testing.T) {
+	svc, fake, svcID := newProjectService(t,
+		[2]string{githubpolicy.PermProjectsRead, "acme/1"},
+		[2]string{githubpolicy.PermIssuesRead, "acme/widgets"})
+	out, err := svc.ProjectItemList(t.Context(), svcID, api.ProjectListPageInput{Owner: "acme", Number: 1, Limit: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 4 || len(out.Fields) != 5 || out.ItemCount != 4 {
+		t.Fatalf("items=%d fields=%d count=%d", len(out.Items), len(out.Fields), out.ItemCount)
+	}
+	readable, secret, pr, draft := out.Items[0], out.Items[1], out.Items[2], out.Items[3]
+	if readable.ContentType != "Issue" || readable.Title != "Readable issue" || readable.Repository != "acme/widgets" || len(readable.FieldValues) != 5 {
+		t.Errorf("readable item = %+v", readable)
+	}
+	wantRedacted := []string{"ProjectV2ItemFieldSingleSelectValue:Status", "ProjectV2ItemFieldTextValue:Notes"}
+	for _, it := range []api.ProjectV2Item{secret, pr} {
+		if it.ContentType != "" || it.Title != "" || it.Body != "" || it.Number != 0 || it.URL != "" || it.Repository != "" {
+			t.Errorf("unreadable item %s keeps content: %+v", it.ID, it)
+		}
+		if got := valueTypes(it); !slices.Equal(got, wantRedacted) {
+			t.Errorf("unreadable item %s values = %v, want %v", it.ID, got, wantRedacted)
+		}
+		raw, _ := json.Marshal(it)
+		for _, leak := range []string{"Secret issue", "Widget PR", "acme/secret", "-label"} {
+			if strings.Contains(string(raw), leak) {
+				t.Errorf("unreadable item %s leaks %q: %s", it.ID, leak, raw)
+			}
+		}
+	}
+	if draft.ContentType != "DraftIssue" || draft.Title != "Draft" || draft.DraftID != "DI_1" || len(draft.FieldValues) != 1 {
+		t.Errorf("draft item = %+v", draft)
+	}
+	if fake.called("GatewayProjectOwner") != 1 || fake.called("GatewayProject") != 1 {
+		t.Errorf("calls = %v", fake.calls)
+	}
+}
+
+// TestProjectReadNeedsProjectGrant refuses a project read without
+// github:projects:read on it, naming the pair, before any GitHub call. A
+// repository grant of the same name does not cover it.
+func TestProjectReadNeedsProjectGrant(t *testing.T) {
+	svc, fake, svcID := newProjectService(t,
+		[2]string{githubpolicy.PermProjectsRead, "acme/2"},
+		[2]string{githubpolicy.PermIssuesWrite, "acme/1"})
+	_, err := svc.ProjectView(t.Context(), svcID, api.ProjectViewInput{Owner: "Acme", Number: 1})
+	var missing *credservice.MissingGrantError
+	if !errors.As(err, &missing) || missing.Pair.String() != "github:projects:read acme/1" {
+		t.Fatalf("ProjectView without grant = %v", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("GitHub called without a grant: %v", fake.calls)
+	}
+}
+
+// TestProjectOwnerType resolves user- and organization-owned projects as gh
+// does and answers 404 for a login that is neither.
+func TestProjectOwnerType(t *testing.T) {
+	svc, _, svcID := newProjectService(t,
+		[2]string{githubpolicy.PermProjectsRead, "acme/1"},
+		[2]string{githubpolicy.PermProjectsRead, "octo/5"},
+		[2]string{githubpolicy.PermProjectsRead, "ghost/1"})
+	org, err := svc.ProjectView(t.Context(), svcID, api.ProjectViewInput{Owner: "acme", Number: 1, IncludeFields: true})
+	if err != nil || org.OwnerType != "Organization" || len(org.Fields) != 5 {
+		t.Fatalf("org project = %+v, %v", org, err)
+	}
+	user, err := svc.ProjectView(t.Context(), svcID, api.ProjectViewInput{Owner: "octo", Number: 5})
+	if err != nil || user.OwnerType != "User" || user.Fields != nil {
+		t.Fatalf("user project = %+v, %v", user, err)
+	}
+	_, err = svc.ProjectView(t.Context(), svcID, api.ProjectViewInput{Owner: "ghost", Number: 1})
+	if !isGitHubNotFound(err) {
+		t.Fatalf("unknown owner = %v, want 404", err)
+	}
+}
+
+// TestProjectListFiltersToReadable lists only the owner's projects the
+// identity may read, counting only those; with no coverage at all it does
+// not call GitHub; with coverage but none of the listed readable it
+// refuses.
+func TestProjectListFiltersToReadable(t *testing.T) {
+	svc, _, svcID := newProjectService(t,
+		[2]string{githubpolicy.PermProjectsRead, "acme/1"},
+		[2]string{githubpolicy.PermProjectsWrite, "acme/3"})
+	out, err := svc.ProjectList(t.Context(), svcID, api.ProjectListInput{Owner: "acme", Limit: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var numbers []int
+	for _, p := range out.Projects {
+		numbers = append(numbers, p.Number)
+	}
+	if !slices.Equal(numbers, []int{1, 3}) || out.TotalCount != 2 || out.OwnerLogin != "acme" {
+		t.Fatalf("listed %v total %d owner %q", numbers, out.TotalCount, out.OwnerLogin)
+	}
+	limited, err := svc.ProjectList(t.Context(), svcID, api.ProjectListInput{Owner: "acme", Limit: 1})
+	if err != nil || len(limited.Projects) != 1 || limited.TotalCount != 2 {
+		t.Fatalf("limit 1 = %+v, %v", limited, err)
+	}
+
+	none, fake, noneID := newProjectService(t, [2]string{githubpolicy.PermIssuesRead, "acme/widgets"})
+	if _, err := none.ProjectList(t.Context(), noneID, api.ProjectListInput{Owner: "acme", Limit: 30}); !errors.Is(err, errProjectNoCoverage) {
+		t.Fatalf("list without project grants = %v", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("GitHub called without coverage: %v", fake.calls)
+	}
+
+	other, _, otherID := newProjectService(t, [2]string{githubpolicy.PermProjectsRead, "acme/9"})
+	if _, err := other.ProjectList(t.Context(), otherID, api.ProjectListInput{Owner: "acme", Limit: 30}); !errors.Is(err, errProjectsNoneReadable) {
+		t.Fatalf("list with none readable = %v", err)
+	}
+}
+
+// TestProjectItemAddNeedsItemRead: adding an issue or pull request to a
+// project needs read of it, by the kind GitHub resolves it to.
+func TestProjectItemAddNeedsItemRead(t *testing.T) {
+	cases := []struct {
+		name     string
+		url      string
+		pairs    [][2]string
+		missing  string
+		mutation bool
+	}{
+		{"issue without read", "https://github.com/acme/secret/issues/3", nil, "github:issues:read acme/secret", false},
+		{"issue with read", "https://github.com/acme/widgets/issues/7", [][2]string{{githubpolicy.PermIssuesRead, "acme/widgets"}}, "", true},
+		{"issue url of a pull request", "https://github.com/acme/widgets/issues/9", [][2]string{{githubpolicy.PermIssuesRead, "acme/widgets"}}, "github:pull-requests:read acme/widgets", false},
+		{"pull request with read", "https://github.com/acme/widgets/pull/9", [][2]string{{githubpolicy.PermPullRequestsRead, "acme/widgets"}}, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pairs := append([][2]string{{githubpolicy.PermProjectsWrite, "acme/1"}}, tc.pairs...)
+			svc, fake, svcID := newProjectService(t, pairs...)
+			_, err := svc.ProjectItemAdd(t.Context(), svcID, api.ProjectItemAddInput{Owner: "acme", Number: 1, URL: tc.url})
+			var missing *credservice.MissingGrantError
+			if tc.missing != "" {
+				if !errors.As(err, &missing) || missing.Pair.String() != tc.missing {
+					t.Fatalf("err = %v, want missing %s", err, tc.missing)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := fake.called("GatewayProjectItem") == 1; got != tc.mutation {
+				t.Fatalf("mutation sent = %v, want %v (%v)", got, tc.mutation, fake.calls)
+			}
+		})
+	}
+	svc, fake, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/1"}, [2]string{githubpolicy.PermIssuesRead, "acme/widgets"})
+	for _, bad := range []string{"https://github.com/acme/widgets", "http://github.com/acme/widgets/issues/7", "https://example.com/acme/widgets/issues/7", "https://github.com/acme/widgets/issues/7?x=1"} {
+		if _, err := svc.ProjectItemAdd(t.Context(), svcID, api.ProjectItemAddInput{Owner: "acme", Number: 1, URL: bad}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("URL %q = %v, want invalid input", bad, err)
+		}
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("GitHub called for invalid URLs: %v", fake.calls)
+	}
+}
+
+// TestProjectWriteNeedsWriteGrant: read does not cover the project
+// mutations.
+func TestProjectWriteNeedsWriteGrant(t *testing.T) {
+	svc, fake, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsRead, "acme/1"})
+	var missing *credservice.MissingGrantError
+	_, err := svc.ProjectItemCreate(t.Context(), svcID, api.ProjectItemCreateInput{Owner: "acme", Number: 1, Title: "t"})
+	if !errors.As(err, &missing) || missing.Pair.String() != "github:projects:write acme/1" {
+		t.Fatalf("create with read only = %v", err)
+	}
+	if _, err := svc.ProjectEdit(t.Context(), svcID, api.ProjectEditInput{Owner: "acme", Number: 1, Closed: new(true)}); !errors.As(err, &missing) {
+		t.Fatalf("close with read only = %v", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("GitHub called without write: %v", fake.calls)
+	}
+}
+
+// TestProjectItemArchiveRedactsResult: archiving an item of a repository
+// the identity may not read is a project write, but its result is redacted.
+func TestProjectItemArchiveRedactsResult(t *testing.T) {
+	svc, _, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/1"})
+	out, err := svc.ProjectItemArchive(t.Context(), svcID, api.ProjectItemInput{Owner: "acme", Number: 1, ItemID: "I_secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Item.ContentType != "" || out.Item.Title != "" {
+		t.Fatalf("archived item leaks content: %+v", out.Item)
+	}
+}
+
+// TestProjectItemEditAuthorizesNodeProject: an edit names the project only
+// by node ID; the gateway resolves it to owner/number and needs write
+// there. Without any project write it does not look the node up.
+func TestProjectItemEditAuthorizesNodeProject(t *testing.T) {
+	text := "hello"
+	in := api.ProjectItemEditInput{ProjectID: "PVT_acme1", ItemID: "I_readable", FieldID: "F_notes", Text: &text}
+
+	svc, fake, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/1"})
+	if _, err := svc.ProjectItemEdit(t.Context(), svcID, in); err != nil {
+		t.Fatal(err)
+	}
+	if fake.called("GatewayProjectItem") != 1 {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	input := fake.last["input"].(map[string]any)
+	if input["projectId"] != "PVT_acme1" || input["value"].(map[string]any)["text"] != "hello" {
+		t.Fatalf("mutation input = %v", input)
+	}
+
+	other, _, otherID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/2"})
+	var missing *credservice.MissingGrantError
+	if _, err := other.ProjectItemEdit(t.Context(), otherID, in); !errors.As(err, &missing) || missing.Pair.String() != "github:projects:write acme/1" {
+		t.Fatalf("edit of another project = %v", err)
+	}
+
+	none, fake, noneID := newProjectService(t, [2]string{githubpolicy.PermProjectsRead, "acme/1"})
+	if _, err := none.ProjectItemEdit(t.Context(), noneID, in); !errors.Is(err, errProjectNoCoverage) {
+		t.Fatalf("edit without project write = %v", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("node looked up without project write: %v", fake.calls)
+	}
+
+	for _, bad := range []api.ProjectItemEditInput{
+		{ProjectID: "PVT_acme1", ItemID: "I_readable", FieldID: "F_notes"},
+		{ProjectID: "PVT_acme1", ItemID: "I_readable", FieldID: "F_notes", Text: &text, Clear: true},
+		{ProjectID: "PVT_acme1", ItemID: "I_readable", FieldID: "F_notes", Date: new("2024-1-2")},
+	} {
+		if _, err := svc.ProjectItemEdit(t.Context(), svcID, bad); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("edit %+v = %v, want invalid input", bad, err)
+		}
+	}
+}
+
+// TestProjectDraftEditKeepsUnchangedFields authorizes the draft issue's
+// project and keeps the body when only the title changes, as gh does.
+func TestProjectDraftEditKeepsUnchangedFields(t *testing.T) {
+	svc, fake, svcID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/2"})
+	title := "New title"
+	out, err := svc.ProjectDraftEdit(t.Context(), svcID, api.ProjectDraftEditInput{DraftID: "DI_1", Title: &title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Title != "New title" || out.Body != "draft body" {
+		t.Fatalf("draft = %+v", out)
+	}
+	if fake.called("GatewayProjectNode") != 1 || fake.called("GatewayProjectDraftEdit") != 1 {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	wrong, _, wrongID := newProjectService(t, [2]string{githubpolicy.PermProjectsWrite, "acme/1"})
+	var missing *credservice.MissingGrantError
+	if _, err := wrong.ProjectDraftEdit(t.Context(), wrongID, api.ProjectDraftEditInput{DraftID: "DI_1", Title: &title}); !errors.As(err, &missing) {
+		t.Fatalf("draft of another project = %v", err)
+	}
+}

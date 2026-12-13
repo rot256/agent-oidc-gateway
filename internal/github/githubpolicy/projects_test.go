@@ -198,3 +198,22 @@ func TestProjectStandingPair(t *testing.T) {
 		t.Fatal("a standing read rule gives write")
 	}
 }
+
+func TestProjectRuleCoversOwner(t *testing.T) {
+	for _, tc := range []struct {
+		target, owner string
+		want          bool
+	}{
+		{"*", "acme", true},
+		{"", "acme", true},
+		{"acme/*", "acme", true},
+		{"acme/3", "acme", true},
+		{"acme-*/*", "acme-labs", true},
+		{"acme-*/*", "acme", false},
+		{"other/*", "acme", false},
+	} {
+		if got := ProjectRuleCoversOwner(tc.target, tc.owner); got != tc.want {
+			t.Errorf("ProjectRuleCoversOwner(%q, %q) = %v", tc.target, tc.owner, got)
+		}
+	}
+}
