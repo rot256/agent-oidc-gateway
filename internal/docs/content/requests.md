@@ -45,9 +45,9 @@ processes sharing one enrollment share that pending request.
 - **Manual-only adds** create the single pending request when none is pending,
   or append new manual pairs to the current pending request. Every manual add
   creates its own history record with its own `request_id` linked to that
-  pending request, prints its own `request_id`, the pending unit's `pending_id`
-  and `approval_url` (the same ID and link while that request remains pending),
-  and this add's pairs, and exits 10. The status of those manual pairs is read
+  pending request, prints its own `request_id`, the pending unit's `pending_id`,
+  `approval_url` and `expires_at` (the same ID, link and expiry while that
+  request remains pending), and this add's pairs, and exits 10. The status of those manual pairs is read
   from the linked pending request (`pending`, `approved`, `declined`, `expired`,
   or `canceled`). An open approval page must refresh before approving when new
   pairs are added.
@@ -58,8 +58,11 @@ processes sharing one enrollment share that pending request.
   showing both the immediate outcomes and the linked pending pairs, print the
   pending unit's `pending_id` and `approval_url`, and exit 10.
 
-Once the pending request is decided (approved, declined, expired, or cleared),
-the next manual `gw add` starts a new pending request with a new link.
+A pending request expires undecided at `expires_at`: the operator's approval
+window (`requests.expiry`, 24h unless configured) after the request was
+created. Adding pairs to it does not move that time. Once the pending request
+is decided (approved, declined, expired, or cleared), the next manual `gw add`
+starts a new pending request with a new link.
 
 Wait for the pending request with `gw wait`, cancel it without touching active
 grants with `gw clear`, check grants and requests with `gw status`, and release

@@ -139,6 +139,13 @@ status_page:
     max: 30d
 ```
 
+**Approval window.** A pending access request waits `requests.expiry` for a person to approve or decline it, measured from when the agent created it; later `gw add` calls that append pairs do not extend it. Without `requests` the window is 24h. The value is a Go duration or days (`7d`), positive and at most 365d. A config reload applies a new value to requests created afterwards; requests already pending keep their deadline. A shorter window means an agent waits less for a human who is away, while a longer one leaves an unanswered approval link usable for longer.
+
+```yaml
+requests:
+  expiry: 24h
+```
+
 ## 3. Encrypt the config with SOPS
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
