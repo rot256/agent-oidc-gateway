@@ -1565,7 +1565,25 @@ func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 		t.Fatalf("refusal created state in the subdirectory: %v", err)
 	}
 
+	// An empty .gw in a parent directory never receives an enrollment: it
+	// goes to .gw in the working directory instead.
+	emptyRoot := filepath.Join(t.TempDir(), "empty-parent")
+	emptyNested := filepath.Join(emptyRoot, "child")
+	if err := os.MkdirAll(emptyNested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emptyWS := createValidTestWorkspace(t, filepath.Join(emptyRoot, ".gw"))
+	_ = emptyWS.Close()
+	inChild, err := Init(context.Background(), InitOptions{Cwd: emptyNested, Getenv: gw.envAt(true), Now: gw.Now})
+	if err != nil || inChild.Outcome != InitEnrolled || inChild.WorkspacePath != filepath.Join(emptyNested, ".gw") {
+		t.Fatalf("Init under an empty parent .gw = %+v, %v; want a new .gw in the working directory", inChild, err)
+	}
+	if _, err := os.Lstat(filepath.Join(emptyRoot, ".gw", "current")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init enrolled into the empty parent .gw: %v", err)
+	}
+
 	// --replace replaces it in place.
+	gw.Advance(time.Second)
 	replaced, err := Init(context.Background(), InitOptions{Cwd: nested, Replace: true, Getenv: gw.envAt(true), Now: gw.Now})
 	if err != nil || replaced.Outcome != InitReplaced || replaced.WorkspacePath != parentState ||
 		replaced.PreviousName != first.Name || replaced.Name == first.Name || !errors.Is(replaced.ReplacedBecause, ErrIdentityRejected) {
