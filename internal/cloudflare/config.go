@@ -18,6 +18,22 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
+const (
+	// DefaultTokenLifetime is the default cap on a minted Cloudflare token's lifetime.
+	DefaultTokenLifetime = 10 * time.Minute
+	// MinTokenLifetime is the shortest configurable cloudflare.token_lifetime.
+	// At 2m, the half-lifetime extension threshold (1m) covers the full
+	// 2*apiTimeout (60s) budget of an extend plus fallback mint while bounding
+	// steady-state extensions to at most one per minute per active token.
+	MinTokenLifetime = 2 * time.Minute
+	// MaxTokenLifetime is the longest configurable cloudflare.token_lifetime.
+	MaxTokenLifetime = 12 * time.Hour
+)
+
+// ErrInvalidTokenLifetime reports a cloudflare.token_lifetime that is malformed
+// or outside [MinTokenLifetime, MaxTokenLifetime].
+var ErrInvalidTokenLifetime = errors.New("cloudflare.token_lifetime must be a duration between 2m and 12h")
+
 // Config is the `cloudflare:` section of the gateway config.
 type Config struct {
 	// AccountID is the Cloudflare account that owns the minted tokens.
@@ -28,8 +44,19 @@ type Config struct {
 	// EgressIPs lists the gateway's egress IPs or CIDR ranges. Every minted
 	// token is limited to them.
 	EgressIPs []string `yaml:"egress_ips"`
+	// TokenLifetime caps how long each minted token stays valid before it must
+	// be extended or replaced (default 10m, allowed 2m..12h).
+	TokenLifetime *cfgval.Duration `yaml:"token_lifetime,omitempty"`
 	// Scopes maps a scope name to the permission groups a minted token gets.
 	Scopes map[string]Scope `yaml:"scopes"`
+}
+
+// EffectiveTokenLifetime returns token_lifetime or DefaultTokenLifetime (10m).
+func (c *Config) EffectiveTokenLifetime() time.Duration {
+	if c == nil || c.TokenLifetime == nil {
+		return DefaultTokenLifetime
+	}
+	return c.TokenLifetime.Std()
 }
 
 // CatalogScopes returns the configured scope names, or nil if unconfigured.
@@ -126,6 +153,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("cloudflare.egress_ips: %w", err)
 		}
 		c.EgressIPs[i] = p.String()
+	}
+	if c.TokenLifetime != nil {
+		d := c.TokenLifetime.Std()
+		if d < MinTokenLifetime || d > MaxTokenLifetime {
+			return cfgval.Check(ErrInvalidTokenLifetime.Error(), ErrInvalidTokenLifetime)
+		}
 	}
 	if len(c.Scopes) == 0 {
 		return errors.New("cloudflare.scopes must not be empty")

@@ -15,6 +15,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
@@ -85,7 +86,7 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 	grantCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	end := now.Add(4*time.Hour + 300*time.Millisecond)
+	end := now.Add(4*time.Minute + 300*time.Millisecond)
 	val, err := m.Token(context.Background(), grantCtx, "gr_abc", "dns-edit", "example.com", end)
 	if err != nil {
 		t.Fatal(err)
@@ -177,33 +178,34 @@ func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later := end.Add(time.Hour)
 	for range 10 {
-		got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later)
+		got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", end)
 		if err != nil || got != val {
 			t.Fatalf("cached token: %v", err)
 		}
 	}
-	// Even near expiry (outside the 5s early-expiry skew), the token is reused
-	// with no background renewal.
-	offset.Store(int64(56 * time.Minute))
+	// Before the half-lifetime threshold (5m left for the 10m default), the
+	// token is reused with no background renewal.
+	offset.Store(int64(4 * time.Minute))
 	for range 10 {
-		if got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later); err != nil || got != val {
-			t.Fatalf("near-expiry token: %v", err)
+		if got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", end); err != nil || got != val {
+			t.Fatalf("pre-threshold token: %v", err)
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
 	if _, n := f.Counts(); n != 0 {
-		t.Fatalf("unexpected background updates before expiry: %d", n)
+		t.Fatalf("unexpected background updates before extension threshold: %d", n)
 	}
-	// Within the 5s early-expiry window, an on-demand request extends the still-live token.
-	offset.Store(int64(time.Hour - 3*time.Second))
-	got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later)
+	// Once less than half the lifetime remains (5m for 10m default), an
+	// on-demand request extends the still-live token to now + token_lifetime.
+	offset.Store(int64(6 * time.Minute))
+	got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", end)
 	if err != nil || got != val {
-		t.Fatalf("early-expiry extension: got=%q want=%q err=%v", got, val, err)
+		t.Fatalf("threshold extension: got=%q want=%q err=%v", got, val, err)
 	}
-	if s := f.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(later) {
-		t.Fatalf("snapshot after extension = %+v, want expires_on=%v", s, later)
+	wantExt := start.Add(16 * time.Minute)
+	if s := f.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(wantExt) {
+		t.Fatalf("snapshot after extension = %+v, want expires_on=%v", s, wantExt)
 	}
 	if _, n := f.Counts(); n != 1 {
 		t.Fatalf("updates=%d, want 1", n)
@@ -211,18 +213,18 @@ func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 
 	// Once a token is past its actual expiry, an on-demand request mints a fresh
 	// token instead of trying to extend the expired one.
-	evenLater := later.Add(time.Hour)
-	offset.Store(int64(2 * time.Hour))
-	fresh, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", evenLater)
+	offset.Store(int64(17 * time.Minute))
+	fresh, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", end)
 	if err != nil || fresh == val {
 		t.Fatalf("post-expiry mint: got=%q old=%q err=%v", fresh, val, err)
 	}
 	if _, n := f.Counts(); n != 1 {
 		t.Fatalf("updates=%d after post-expiry mint, want 1 (no extend on expired token)", n)
 	}
+	wantFresh := start.Add(27 * time.Minute)
 	waitFor(t, "replaced expired token deletion", func() bool {
 		s := f.Snapshot()
-		return len(s) == 1 && s[0].Value == fresh && s[0].ExpiresOn.Equal(evenLater)
+		return len(s) == 1 && s[0].Value == fresh && s[0].ExpiresOn.Equal(wantFresh)
 	})
 }
 
@@ -492,5 +494,350 @@ func TestMintAuditOmitsUnconfirmedScopeAndZone(t *testing.T) {
 				t.Fatalf("mint refusal audit = %s", got)
 			}
 		})
+	}
+}
+
+func TestTokenLifetimeDefaultCap(t *testing.T) {
+	f := newFakeCloudflare(t)
+	now := time.Date(2026, 12, 4, 10, 15, 30, 750_000_000, time.UTC)
+	m := newTestManager(t, f, nil, cloudflare.WithClock(func() time.Time { return now }))
+	grantCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Grant lasting 2h is capped at the 10m default, rounded down to whole seconds.
+	if _, err := m.Token(t.Context(), grantCtx, "gr_long", "dns-edit", "example.com", now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	toks := f.Snapshot()
+	if len(toks) != 1 {
+		t.Fatalf("want 1 token, got %d", len(toks))
+	}
+	wantCap := now.Add(cloudflare.DefaultTokenLifetime).Truncate(time.Second)
+	if !toks[0].ExpiresOn.Equal(wantCap) {
+		t.Fatalf("long grant expires_on = %v, want %v (default 10m cap)", toks[0].ExpiresOn, wantCap)
+	}
+
+	// Open-ended (zero end) grant is also capped at the 10m default.
+	if _, err := m.Token(t.Context(), grantCtx, "gr_zero", "dns-edit", "example.org", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	toks = f.Snapshot()
+	if len(toks) != 2 || !toks[1].ExpiresOn.Equal(wantCap) {
+		t.Fatalf("zero-end grant expires_on = %+v, want %v", toks, wantCap)
+	}
+
+	// Grant ending sooner than 10m keeps the grant's own deadline (rounded down).
+	shortEnd := now.Add(3*time.Minute + 600*time.Millisecond)
+	if _, err := m.Token(t.Context(), grantCtx, "gr_short", "workers", "account", shortEnd); err != nil {
+		t.Fatal(err)
+	}
+	toks = f.Snapshot()
+	wantShort := shortEnd.Truncate(time.Second)
+	if len(toks) != 3 || !toks[2].ExpiresOn.Equal(wantShort) {
+		t.Fatalf("short grant expires_on = %+v, want %v", toks, wantShort)
+	}
+}
+
+func TestTokenLifetimeConfiguredValue(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 400_000_000, time.UTC)
+	for _, lifetime := range []time.Duration{
+		cloudflare.MinTokenLifetime,
+		30 * time.Minute,
+		cloudflare.MaxTokenLifetime,
+	} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			f := newFakeCloudflare(t)
+			cfg := testConfig()
+			d := cfgval.Duration(lifetime)
+			cfg.TokenLifetime = &d
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate(%s): %v", lifetime, err)
+			}
+			m, err := cloudflare.New(cfg, nil,
+				cloudflare.WithBaseURL(f.BaseURL()),
+				cloudflare.WithUpstreamCA(f.CAPEM),
+				cloudflare.WithClock(func() time.Time { return now }),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+
+			if _, err := m.Token(t.Context(), t.Context(), "gr_cfg", "dns-edit", "example.com", now.Add(24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			toks := f.Snapshot()
+			want := now.Add(lifetime).Truncate(time.Second)
+			if len(toks) != 1 || !toks[0].ExpiresOn.Equal(want) {
+				t.Fatalf("expires_on = %+v, want %v", toks, want)
+			}
+		})
+	}
+
+	// Out-of-range configured lifetimes are rejected with ErrInvalidTokenLifetime.
+	for _, bad := range []time.Duration{0, -time.Minute, time.Minute, 12*time.Hour + time.Second} {
+		cfg := testConfig()
+		d := cfgval.Duration(bad)
+		cfg.TokenLifetime = &d
+		if err := cfg.Validate(); !errors.Is(err, cloudflare.ErrInvalidTokenLifetime) {
+			t.Fatalf("Validate(%s) = %v, want ErrInvalidTokenLifetime", bad, err)
+		}
+		if _, err := cloudflare.New(cfg, nil); !errors.Is(err, cloudflare.ErrInvalidTokenLifetime) {
+			t.Fatalf("New(%s) = %v, want ErrInvalidTokenLifetime", bad, err)
+		}
+	}
+}
+
+func TestTokenExtensionActiveUseWithoutGaps(t *testing.T) {
+	f := newFakeCloudflare(t)
+	start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	var offset atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	f.SetClock(clock)
+
+	m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+	grantCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	grantEnd := start.Add(2 * time.Hour)
+	zoneID := f.ZoneID("example.com")
+
+	var firstVal string
+	for step := 0; step <= 18; step++ {
+		offset.Store(int64(time.Duration(step) * 2 * time.Minute))
+		now := clock()
+		val, err := m.Token(t.Context(), grantCtx, "gr_active", "dns-edit", "example.com", grantEnd)
+		if err != nil {
+			t.Fatalf("step %d (%v): Token failed: %v", step, now.Sub(start), err)
+		}
+		if firstVal == "" {
+			firstVal = val
+		} else if val != firstVal {
+			t.Fatalf("step %d (%v): minted a new token during active use instead of extending", step, now.Sub(start))
+		}
+
+		// Verify the token is accepted by the protected endpoint against the
+		// same fake clock with no expiry gap, and stays capped at now + 10m.
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.BaseURL()+"/zones/"+zoneID+"/dns_records", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+val)
+		resp, err := f.Server.Client().Do(req)
+		if err != nil {
+			t.Fatalf("step %d: protected request failed: %v", step, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("step %d (%v): protected request status = %d, want 200 (gap in token validity)", step, now.Sub(start), resp.StatusCode)
+		}
+
+		toks := f.Snapshot()
+		if len(toks) != 1 {
+			t.Fatalf("step %d: want 1 live token, got %d", step, len(toks))
+		}
+		if toks[0].ExpiresOn.After(now.Add(cloudflare.DefaultTokenLifetime)) {
+			t.Fatalf("step %d (%v): expires_on %v exceeds cap %v", step, now.Sub(start), toks[0].ExpiresOn, now.Add(cloudflare.DefaultTokenLifetime))
+		}
+		if !toks[0].ExpiresOn.After(now) {
+			t.Fatalf("step %d (%v): expires_on %v is not after now %v", step, now.Sub(start), toks[0].ExpiresOn, now)
+		}
+	}
+	if got := f.Creates(); got != 1 {
+		t.Fatalf("creates = %d, want 1", got)
+	}
+	if _, updates := f.Counts(); updates < 5 {
+		t.Fatalf("updates = %d across 36m of active use with 10m lifetime, want >= 5", updates)
+	}
+}
+
+func TestTokenExtensionRateBoundedUnderSteadyUse(t *testing.T) {
+	t.Run("long grant", func(t *testing.T) {
+		f := newFakeCloudflare(t)
+		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+		var offset atomic.Int64
+		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+		grantCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		grantEnd := start.Add(2 * time.Hour)
+
+		// 180 steady requests spaced 10s apart over 30m under the 10m default.
+		var firstVal string
+		for i := range 180 {
+			offset.Store(int64(time.Duration(i) * 10 * time.Second))
+			val, err := m.Token(t.Context(), grantCtx, "gr_steady", "dns-edit", "example.com", grantEnd)
+			if err != nil {
+				t.Fatalf("req %d: %v", i, err)
+			}
+			if firstVal == "" {
+				firstVal = val
+			} else if val != firstVal {
+				t.Fatalf("req %d: unexpected remint during steady use", i)
+			}
+		}
+		if got := f.Creates(); got != 1 {
+			t.Fatalf("creates = %d, want 1", got)
+		}
+		_, updates := f.Counts()
+		// With half-life threshold (5m), 30m triggers extensions at 5m, 10m, 15m, 20m, 25m (5 updates).
+		if updates < 3 || updates > 6 {
+			t.Fatalf("updates = %d for 180 requests over 30m (10m lifetime), want between 3 and 6", updates)
+		}
+	})
+
+	t.Run("short refreshing grant", func(t *testing.T) {
+		f := newFakeCloudflare(t)
+		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+		var offset atomic.Int64
+		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+		grantCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// Grant idle timeout (3m) is shorter than half of token_lifetime (5m)
+		// and restarts on every request. Extensions must still be bounded by
+		// half the token's granted span (90s), not triggered on every request.
+		for i := range 60 {
+			offset.Store(int64(time.Duration(i) * 10 * time.Second))
+			if _, err := m.Token(t.Context(), grantCtx, "gr_short_idle", "dns-edit", "example.com", clock().Add(3*time.Minute)); err != nil {
+				t.Fatalf("req %d: %v", i, err)
+			}
+		}
+		if got := f.Creates(); got != 1 {
+			t.Fatalf("creates = %d, want 1", got)
+		}
+		_, updates := f.Counts()
+		if updates < 4 || updates > 7 {
+			t.Fatalf("updates = %d for 60 requests over 10m (3m refreshing grant), want between 4 and 7", updates)
+		}
+	})
+}
+
+func TestNewMintAfterExpiryDeletesOldToken(t *testing.T) {
+	t.Run("expired while idle", func(t *testing.T) {
+		f := newFakeCloudflare(t)
+		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+		var offset atomic.Int64
+		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+		grantCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		grantEnd := start.Add(2 * time.Hour)
+
+		v1, err := m.Token(t.Context(), grantCtx, "gr_exp", "dns-edit", "example.com", grantEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id1 := f.Snapshot()[0].ID
+
+		// Advance past the 10m cap without any intermediate requests.
+		offset.Store(int64(11 * time.Minute))
+		v2, err := m.Token(t.Context(), grantCtx, "gr_exp", "dns-edit", "example.com", grantEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v2 == v1 {
+			t.Fatal("expected a fresh token after expiry, got the expired token")
+		}
+		if _, updates := f.Counts(); updates != 0 {
+			t.Fatalf("updates = %d, want 0 (must not try to extend an expired token)", updates)
+		}
+		if got := f.Creates(); got != 2 {
+			t.Fatalf("creates = %d, want 2", got)
+		}
+		wantExp := start.Add(21 * time.Minute)
+		waitFor(t, "expired token deleted", func() bool {
+			s := f.Snapshot()
+			return len(s) == 1 && s[0].ID != id1 && s[0].Value == v2 && s[0].ExpiresOn.Equal(wantExp)
+		})
+		if deletes, _ := f.Counts(); deletes != 1 {
+			t.Fatalf("deletes = %d, want 1", deletes)
+		}
+	})
+
+	t.Run("extend failure falls back to new mint", func(t *testing.T) {
+		f := newFakeCloudflare(t)
+		start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+		var offset atomic.Int64
+		clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+		m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+		grantCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		grantEnd := start.Add(2 * time.Hour)
+
+		v1, err := m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id1 := f.Snapshot()[0].ID
+
+		// Inside extension window, fail PUT so the manager must replace the token.
+		offset.Store(int64(6 * time.Minute))
+		f.SetUpdateFailure("cannot update token")
+		v2, err := m.Token(t.Context(), grantCtx, "gr_extfail", "dns-edit", "example.com", grantEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v2 == v1 {
+			t.Fatal("expected a fresh token when extend fails")
+		}
+		waitFor(t, "unextendable token deleted", func() bool {
+			s := f.Snapshot()
+			return len(s) == 1 && s[0].ID != id1 && s[0].Value == v2
+		})
+	})
+}
+
+func TestSetTokenLifetimeAppliesToNextMintAndExtension(t *testing.T) {
+	f := newFakeCloudflare(t)
+	start := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	var offset atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	m := newTestManager(t, f, nil, cloudflare.WithClock(clock))
+	grantCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	grantEnd := start.Add(2 * time.Hour)
+
+	vA, err := m.Token(t.Context(), grantCtx, "gr_a", "dns-edit", "example.com", grantEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTokenLifetime(time.Minute); !errors.Is(err, cloudflare.ErrInvalidTokenLifetime) {
+		t.Fatalf("SetTokenLifetime(1m) = %v, want ErrInvalidTokenLifetime", err)
+	}
+	if err := m.SetTokenLifetime(4 * time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next mint uses the new 4m cap.
+	if _, err := m.Token(t.Context(), grantCtx, "gr_b", "dns-edit", "example.org", grantEnd); err != nil {
+		t.Fatal(err)
+	}
+	toks := f.Snapshot()
+	if len(toks) != 2 || !toks[1].ExpiresOn.Equal(start.Add(4*time.Minute)) {
+		t.Fatalf("next mint after SetTokenLifetime(4m): %+v, want expires_on=%v", toks, start.Add(4*time.Minute))
+	}
+
+	// Existing token A extends using the new 4m cap once within 2m of expiry.
+	offset.Store(int64(8 * time.Minute))
+	gotA, err := m.Token(t.Context(), grantCtx, "gr_a", "dns-edit", "example.com", grantEnd)
+	if err != nil || gotA != vA {
+		t.Fatalf("extend grant A after lowering lifetime: got=%q err=%v", gotA, err)
+	}
+	if s := f.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(12 * time.Minute)) {
+		t.Fatalf("extended grant A expires_on = %v, want %v", s[0].ExpiresOn, start.Add(12*time.Minute))
+	}
+
+	// Raising lifetime to 20m applies on the next extension of grant A.
+	if err := m.SetTokenLifetime(20 * time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	offset.Store(int64(10 * time.Minute))
+	gotA, err = m.Token(t.Context(), grantCtx, "gr_a", "dns-edit", "example.com", grantEnd)
+	if err != nil || gotA != vA {
+		t.Fatalf("extend grant A after raising lifetime: got=%q err=%v", gotA, err)
+	}
+	if s := f.Snapshot(); !s[0].ExpiresOn.Equal(start.Add(30 * time.Minute)) {
+		t.Fatalf("extended grant A expires_on = %v, want %v", s[0].ExpiresOn, start.Add(30*time.Minute))
 	}
 }

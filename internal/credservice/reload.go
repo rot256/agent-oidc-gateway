@@ -198,8 +198,9 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		(!old.GitHub.Token.Equal(cfg.GitHub.Token) || old.GitHub.EffectiveAPIBaseURL() != cfg.GitHub.EffectiveAPIBaseURL()) {
 		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
 	}
-	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
+	cfChanged := cloudflareManagerChanged(old.Cloudflare, cfg.Cloudflare)
 	nextCF := oldCF
+	var nextCFLifetime time.Duration
 	if cfChanged {
 		nextCF = nil
 		if cfg.Cloudflare != nil {
@@ -209,6 +210,11 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 			if err != nil {
 				return fmt.Errorf("%w: could not initialize Cloudflare credentials", errReloadCloudflare)
 			}
+		}
+	} else if cfg.Cloudflare != nil {
+		nextCFLifetime = cfg.Cloudflare.EffectiveTokenLifetime()
+		if nextCFLifetime < cloudflare.MinTokenLifetime || nextCFLifetime > cloudflare.MaxTokenLifetime {
+			return fmt.Errorf("%w: %w", errReloadCloudflare, cloudflare.ErrInvalidTokenLifetime)
 		}
 	}
 	if !reflect.DeepEqual(old.AWS, cfg.AWS) {
@@ -236,6 +242,8 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		if cfChanged {
 			c.cfHandoff.Replace(oldCF, nextCF)
 			c.cf = nextCF
+		} else if c.cf != nil && nextCFLifetime > 0 {
+			_ = c.cf.SetTokenLifetime(nextCFLifetime)
 		}
 		published = true
 	})
@@ -258,6 +266,15 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 		fn()
 	}
 	return nil
+}
+
+func cloudflareManagerChanged(old, next *cloudflare.Config) bool {
+	if old == nil || next == nil {
+		return old != next
+	}
+	a, b := *old, *next
+	a.TokenLifetime, b.TokenLifetime = nil, nil
+	return !reflect.DeepEqual(a, b)
 }
 
 func checkRestartFields(old, next *config.Config) error {

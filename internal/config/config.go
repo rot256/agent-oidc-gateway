@@ -232,6 +232,12 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 					return cfgval.Check(ErrInvalidDerivedTTL.Error(), ErrInvalidDerivedTTL)
 				}
 			}
+			if childPath == "cloudflare.token_lifetime" {
+				var duration Duration
+				if v.ShortTag() != "!!str" || duration.UnmarshalYAML(v) != nil {
+					return fmt.Errorf("config: %w", cfgval.Check(cloudflare.ErrInvalidTokenLifetime.Error(), cloudflare.ErrInvalidTokenLifetime))
+				}
+			}
 			if repo, ok := strings.CutPrefix(path, "github.repos."); ok && keyName == "allowed_bases" && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				canon := strings.ToLower(strings.TrimSpace(repo))
 				return cfgval.Check("invalid github configuration", &githubpolicy.EmptyAllowedBasesError{Repo: canon})
