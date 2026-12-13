@@ -264,15 +264,21 @@ func (s *Server) HostPublicKey() ssh.PublicKey {
 }
 
 // Serve accepts incoming TCP connections on ln until Close is called or ln
-// returns a fatal accept error.
+// returns a fatal accept error. Serve owns ln: it is closed when the server
+// closes, also when Serve is called after Close (which returns
+// net.ErrClosed). Close waits for Serve to return, so a connection Serve
+// has just accepted is handled or closed before Close returns.
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		_ = ln.Close()
 		return net.ErrClosed
 	}
 	s.ln = ln
+	s.wg.Add(1)
 	s.mu.Unlock()
+	defer s.wg.Done()
 
 	// At most maxConnections connections are handled at once; Accept
 	// waits for a free slot. (Not netutil.LimitListener: its connection
@@ -342,8 +348,8 @@ func (s *Server) Serve(ln net.Listener) error {
 }
 
 // Close stops accepting new connections, closes all active connections, and
-// waits for all connection goroutines to finish. A Close called while
-// another is in progress waits for it to finish too.
+// waits for Serve and all connection goroutines to finish. A Close called
+// while another is in progress waits for it to finish too.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() { s.closeErr = s.closeServer() })
 	return s.closeErr

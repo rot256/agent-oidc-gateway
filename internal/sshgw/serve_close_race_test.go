@@ -70,7 +70,8 @@ func (c *usageConn) Close() error {
 
 // TestConcurrencyServeAcceptAfterClose checks Close's contract that no
 // connection handler runs once Close has returned: a connection that Accept
-// yields after Close must be closed by Serve without being handled.
+// yields while Close runs (after the listener was closed) must be closed by
+// Serve without being handled.
 func TestConcurrencyServeAcceptAfterClose(t *testing.T) {
 	env := newConcEnv(t)
 	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -94,10 +95,15 @@ func TestConcurrencyServeAcceptAfterClose(t *testing.T) {
 		go func() { serveDone <- srv.Serve(ln) }()
 		waitDone(t, "Accept", ln.acceptEntered)
 
-		if err := srv.Close(); err != nil {
+		// Close waits for Serve, so Accept returns the connection while
+		// Close is running (once it has closed the listener).
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- srv.Close() }()
+		waitDone(t, "listener close", ln.closed)
+		close(ln.release)
+		if err := waitDone(t, "Close", closeDone); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		close(ln.release)
 		if err := waitDone(t, "Serve", serveDone); err != nil {
 			t.Fatalf("Serve returned %v after Close, want nil", err)
 		}
