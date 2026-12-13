@@ -641,15 +641,29 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
+	// An outage (the gateway shutting down or unreachable) is retried
+	// until outageDeadline, measured from its first failure: polls and
+	// sleeps alike count against it.
 	outageBackoff := pol.outageInitBackoff
-	var outageWaited time.Duration
+	var outageDeadline time.Time
+	var outageErr error
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return RequestView{}, err
 		}
 		callStart := time.Now()
-		view, err := s.getStatusPath(ctx, baseRoute, id, generation, pollSeconds)
+		pollCtx, wait := ctx, pollSeconds
+		cancelPoll := func() {}
+		if !outageDeadline.IsZero() {
+			// While the gateway is out, ask without waiting and give up at
+			// the deadline; a healthy answer resumes long polls.
+			pollCtx, cancelPoll = context.WithDeadline(ctx, outageDeadline)
+			wait = 0
+		}
+		view, err := s.getStatusPath(pollCtx, baseRoute, id, generation, wait)
+		pollCutOff := !outageDeadline.IsZero() && errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancelPoll()
 		elapsed := time.Since(callStart)
 
 		if err == nil {
@@ -659,7 +673,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			rateLimitBackoff = pol.rateLimitInitBackoff
 			rateLimitWaited = 0
 			outageBackoff = pol.outageInitBackoff
-			outageWaited = 0
+			outageDeadline, outageErr = time.Time{}, nil
 
 			if view.Status != RequestStatePending {
 				return view, nil
@@ -690,16 +704,28 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		// what the restarted gateway says about the request.
 		var transportErr *TransportError
 		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
-			if outageBackoff > 0 && outageWaited+outageBackoff <= pol.maxOutageBudget {
-				outageWaited += outageBackoff
-				if sErr := sleepContext(ctx, outageBackoff); sErr != nil {
-					return RequestView{}, sErr
+			if outageDeadline.IsZero() {
+				if outageBackoff <= 0 || pol.maxOutageBudget <= 0 {
+					return RequestView{}, err
 				}
-				outageBackoff = min(outageBackoff*2, pol.outageMaxBackoff)
-				continue
+				outageDeadline = callStart.Add(pol.maxOutageBudget)
 			}
-			return RequestView{}, err
+			// A poll cut off by the deadline reports the outage that
+			// started the retries, not the deadline.
+			if outageErr == nil || !pollCutOff {
+				outageErr = err
+			}
+			remaining := time.Until(outageDeadline)
+			if remaining <= 0 {
+				return RequestView{}, outageErr
+			}
+			if sErr := sleepContext(ctx, min(outageBackoff, remaining)); sErr != nil {
+				return RequestView{}, sErr
+			}
+			outageBackoff = min(outageBackoff*2, pol.outageMaxBackoff)
+			continue
 		}
+		outageBackoff, outageDeadline, outageErr = pol.outageInitBackoff, time.Time{}, nil
 
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
