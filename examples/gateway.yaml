@@ -381,6 +381,10 @@ cloudflare:
   egress_ips:
     - 192.0.2.10
     - 2001:db8::/64
+  # Optional cap on each minted token's lifetime (default 10m, allowed 2m to 12h);
+  # active grants extend before expiry and mint a fresh token after expiry.
+  # Shorter lifetimes make more Cloudflare API calls but leave a smaller window for an orphaned token.
+  # token_lifetime: 10m
   # Named scopes agents request as cloudflare:<scope>; each maps to permission group IDs or names.
   scopes:
     # A scope holds only zone-level or only account-level groups, and never groups for tokens,
