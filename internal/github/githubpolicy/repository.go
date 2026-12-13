@@ -129,11 +129,12 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		switch resp.StatusCode {
 		case http.StatusNotFound, http.StatusGone:
 			return RepoIdentity{}, ErrRepoNotFound
-		case http.StatusMovedPermanently, http.StatusFound,
-			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-			// GitHub redirects a renamed or transferred repository to
-			// its new location. The redirect is not followed: the new
-			// name is not the requested resource.
+		case http.StatusMovedPermanently, http.StatusPermanentRedirect:
+			// GitHub permanently redirects a renamed or transferred
+			// repository to its new location
+			// (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#follow-redirects).
+			// The redirect is not followed: the new name is not the
+			// requested resource.
 			return RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepoNotFound, ErrRepoMoved)
 		}
 		if wait, limited := RateLimitWait(resp.StatusCode, resp.Header, time.Now()); limited {

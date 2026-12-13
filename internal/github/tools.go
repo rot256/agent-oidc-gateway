@@ -337,7 +337,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, err)
+		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, issueGetError(err))
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream
@@ -370,22 +370,29 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
-// errIssueTransferred: GitHub redirected an issue call because the issue
-// was transferred to another repository. The redirect is not followed:
-// the grant covers the repository the agent named.
+// errIssueTransferred: GitHub answered 301 Moved Permanently for an
+// existing issue, as it does for one transferred to another repository
+// (https://docs.github.com/en/rest/issues/issues#get-an-issue). The
+// redirect is not followed: the grant covers the repository the agent
+// named.
 var errIssueTransferred = errors.New("github: issue transferred to another repository")
+
+// issueGetError classifies a failed GET of an existing issue: a permanent
+// redirect is the issue's transfer. Any other redirect (a temporary one is
+// for this request only) stays an unexpected redirect.
+func issueGetError(err error) error {
+	var redirect *RedirectError
+	if errors.As(err, &redirect) && redirect.Permanent() {
+		return errIssueTransferred
+	}
+	return err
+}
 
 // issueCallError classifies a failed issue REST call. GitHub answers 410
 // Gone both for an issue it deleted and for any issue call in a
 // repository with issues disabled; the repository's has_issues tells
-// them apart. GitHub answers 301 Moved Permanently for an issue that was
-// transferred to another repository
-// (https://docs.github.com/en/rest/issues/issues#get-an-issue). Any other
-// error is returned as is.
+// them apart. Any other error is returned as is.
 func (s *Service) issueCallError(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo string, err error) error {
-	if errors.Is(err, ErrRedirectBlocked) {
-		return errIssueTransferred
-	}
 	if !isGitHubStatus(err, http.StatusGone) {
 		return err
 	}
@@ -487,7 +494,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, err)
+		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, issueGetError(err))
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream

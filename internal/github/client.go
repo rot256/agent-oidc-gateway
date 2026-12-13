@@ -51,7 +51,8 @@ var (
 	// ErrPolicyDenied indicates a request violates gateway GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
-	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the GitHub API.
+	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the
+	// GitHub API, which is not followed. A RedirectError carries its status.
 	ErrRedirectBlocked = errors.New("github: unexpected redirect")
 	// ErrUpstream indicates a transport or protocol error talking to GitHub.
 	ErrUpstream = errors.New("github: upstream error")
@@ -106,6 +107,25 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("github api error (status %d): %s", e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("github api error (status %d)", e.StatusCode)
+}
+
+// RedirectError is a GitHub REST answer redirecting the request, which
+// the gateway does not follow. It matches ErrRedirectBlocked.
+type RedirectError struct {
+	StatusCode int
+}
+
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("github: unexpected redirect (status %d)", e.StatusCode)
+}
+
+func (e *RedirectError) Is(target error) bool { return target == ErrRedirectBlocked }
+
+// Permanent reports whether GitHub says the resource moved for good (301
+// Moved Permanently or 308 Permanent Redirect), as for a renamed
+// repository or a transferred issue, rather than for this request only.
+func (e *RedirectError) Permanent() bool {
+	return e.StatusCode == http.StatusMovedPermanently || e.StatusCode == http.StatusPermanentRedirect
 }
 
 // Authorizer is the subset of credservice.Service needed for grant checks.
@@ -499,6 +519,10 @@ func (s *Service) doAPI(
 			"code", "upstream_error",
 		)
 		if errors.Is(err, ErrRedirectBlocked) {
+			// The client returns the redirect's response with the error.
+			if resp != nil {
+				return resp.StatusCode, &RedirectError{StatusCode: resp.StatusCode}
+			}
 			return 0, ErrRedirectBlocked
 		}
 		return 0, ErrUpstream

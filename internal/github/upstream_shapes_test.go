@@ -128,6 +128,43 @@ func TestTransferredIssueIsTyped(t *testing.T) {
 	}
 }
 
+// Only GitHub's permanent moves are reported as moves. A temporary
+// redirect (302, 307) is for that request only, and a redirect of a call
+// that does not read an existing issue (creating one) is no transfer:
+// both are unexpected redirects, not followed and not called a transfer.
+func TestRedirectsThatAreNoTransfer(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	issues := fmt.Sprintf("/repositories/%d/issues", repoID)
+	for _, tc := range []struct {
+		name, operation, body string
+		redirected            func(*http.Request) bool
+		status                int
+	}{
+		{"temporary redirect of an issue", api.IssueComment, `{"repo":"acme/widgets","number":7,"body":"hello"}`,
+			func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == issues+"/7" }, http.StatusTemporaryRedirect},
+		{"found redirect of an issue", api.IssueSetState, `{"repo":"acme/widgets","number":7,"state":"closed","state_reason":"completed"}`,
+			func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == issues+"/7" }, http.StatusFound},
+		{"permanent redirect of a new issue", api.IssueCreate, `{"repo":"acme/widgets","title":"t","body":"b"}`,
+			func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == issues }, http.StatusMovedPermanently},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var followed atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tc.redirected(r):
+					return withHeaders(jsonResponse(r, tc.status, map[string]any{"message": http.StatusText(tc.status)}), "Location", liveAPIBase+"/elsewhere"), nil
+				case r.URL.Path == "/elsewhere":
+					followed.Add(1)
+				}
+				return jsonResponse(r, http.StatusInternalServerError, map[string]any{}), nil
+			}, tc.operation, tc.body, [2]string{"github:issues:write", "acme/widgets"})
+			if got.status != http.StatusBadGateway || got.code != "upstream_unavailable" || followed.Load() != 0 {
+				t.Fatalf("HTTP %d %s (%d followed), want 502 upstream_unavailable without following", got.status, got.body, followed.Load())
+			}
+		})
+	}
+}
+
 // GitHub pages runs, workflows and jobs by offset. An item created while
 // the pages are read shifts the list, so the next page repeats the last
 // item of the one before. gh tolerates that; so does the gateway, listing
