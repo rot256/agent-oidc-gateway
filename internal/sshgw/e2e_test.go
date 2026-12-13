@@ -688,7 +688,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 func newEnrolledIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
 	t.Helper()
-	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ssh")
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(request)
 	if err != nil {
 		t.Fatal(err)

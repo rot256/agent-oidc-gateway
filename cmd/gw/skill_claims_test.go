@@ -273,14 +273,14 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 	t.Cleanup(func() { _ = mgr.Close() })
 	// Another agent stores a secret, whose reference stands for
 	// gwref:stored/<id>.
-	other, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "stored-owner")
+	other, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	g := &skillGateway{mgr: mgr, peer: other}
 	res := g.call(t, http.MethodPost, gwclient.RouteTokenize, []byte(`{"value":"skill-stored-secret"}`))
 	var stored gwclient.TokenizeResult
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &stored) != nil {
 		t.Fatalf("tokenize: HTTP %d: %s", res.Code, res.Body)
 	}
-	g.peer, _ = enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, skillAgentName)
+	g.peer, _ = enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	g.storedRef = stored.Ref
 	return g
 }

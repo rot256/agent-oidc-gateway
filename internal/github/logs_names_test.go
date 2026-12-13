@@ -22,7 +22,7 @@ import (
 func TestCIStepLogNamesAsGHReadsThem(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "lognames")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

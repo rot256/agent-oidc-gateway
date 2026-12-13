@@ -562,7 +562,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	if mints.Load() != 0 || len(gateway.take()) != 0 {
 		t.Fatal("hcloud without enrollment contacted the gateway")
 	}
-	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "hcloud-oracle"))
+	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init"))
 	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
 	wantNoGrant := runCommand(t, work, offline, hcloud, "server", "list")
 	const wantHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"

@@ -199,6 +199,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 		}
 	}
 	opts.Mode = CallModeWrapper
+	opts.nativeWhenNotEnrolled = project == ""
 	opts.checkWorkspace = func(w *Workspace) error {
 		if _, err := w.CurrentGenerationID(); err != nil {
 			return err

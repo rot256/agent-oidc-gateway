@@ -446,7 +446,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "sign-ws")
+	code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
@@ -1602,7 +1602,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "user-cfg"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
@@ -1979,7 +1979,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	sg.grantSign(t, wsDir, baseEnv, gwBin)

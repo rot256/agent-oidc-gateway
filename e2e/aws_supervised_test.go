@@ -385,7 +385,7 @@ func TestIntegrationSupervisedAWSMatchesExec(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, env, gw, args...)
 	}
-	if got := run(append(s.env(false, short), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "aws-supervised"); got.code != 0 {
+	if got := run(append(s.env(false, short), "GW_CLIENT_TOKEN="+enrolled.Token), "init"); got.code != 0 {
 		t.Fatalf("gw init: %+v", got)
 	}
 	// Report an address through the credential helper, as the AWS CLI

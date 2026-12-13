@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"golang.org/x/term"
@@ -351,7 +350,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw <command> [options]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  init [--name <slug>]                   Enroll this workspace with the gateway")
+	fmt.Fprintln(w, "  init [--replace]                       Enroll this workspace (commands also enroll on first use)")
 	fmt.Fprintln(w, "  add <permission>[=<target>]...         Add permissions to the pending request (or start one)")
 	fmt.Fprintln(w, "  wait                                   Wait for the pending request to be decided")
 	fmt.Fprintln(w, "  clear                                  Cancel the pending request (grants untouched)")
@@ -388,8 +387,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Environment:")
 	fmt.Fprintln(w, "  GW_ORIGIN               Gateway origin (https://host[:port])")
 	fmt.Fprintln(w, "  GW_SERVER_CERT          Absolute path to pinned server leaf certificate PEM")
-	fmt.Fprintln(w, "  GW_CLIENT_TOKEN         Bootstrap token for init (exclusive with GW_CLIENT_TOKEN_FILE)")
-	fmt.Fprintln(w, "  GW_CLIENT_TOKEN_FILE    Path to bootstrap token file for init")
+	fmt.Fprintln(w, "  GW_CLIENT_TOKEN         Bootstrap token for enrolling (exclusive with GW_CLIENT_TOKEN_FILE)")
+	fmt.Fprintln(w, "  GW_CLIENT_TOKEN_FILE    Path to bootstrap token file for enrolling")
 	fmt.Fprintln(w, "  GW_DIR                  Absolute path of the state directory (used exactly; no .gw search)")
 	fmt.Fprintln(w, "  GW_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .gw search")
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
@@ -405,27 +404,29 @@ func printUsage(w io.Writer) {
 }
 
 func printInitUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw init [--name <slug>] [--replace]")
+	fmt.Fprintln(w, "Usage: gw init [--replace]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Enroll the current workspace with the gateway using GW_ORIGIN, GW_SERVER_CERT,")
-	fmt.Fprintln(w, "and either GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE.")
+	fmt.Fprintln(w, "Enroll with the gateway using GW_ORIGIN, GW_SERVER_CERT, and either")
+	fmt.Fprintln(w, "GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE. The gateway chooses the agent's")
+	fmt.Fprintln(w, "name. Any gw command that needs the gateway enrolls the same way on first")
+	fmt.Fprintln(w, "use, so gw init is optional. The state goes to GW_DIR, or .gw in the current")
+	fmt.Fprintln(w, "directory.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "An identity the gateway accepts is kept (status: unchanged). One the gateway")
+	fmt.Fprintln(w, "rejects (expired, client CA rotated, client cut off or removed) is replaced.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --name <slug>   Agent name (e.g. my-app; cannot end in -<digits>; default: workspace directory name)")
-	fmt.Fprintln(w, "  --replace       Replace an enrollment with another gateway, or one in a workspace")
-	fmt.Fprintln(w, "                  found in a parent directory")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "A workspace already enrolled with this gateway is left as it is.")
+	fmt.Fprintln(w, "  --replace   Also replace an enrollment for another gateway origin, or a")
+	fmt.Fprintln(w, "              rejected one found in a parent directory")
 }
 
-// newInitFlagSet returns the gw init flag set and its --name value.
-func newInitFlagSet() (*flag.FlagSet, *string) {
+// newInitFlagSet returns the gw init flag set and its --replace value.
+func newInitFlagSet() (*flag.FlagSet, *bool) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
-	name := fs.String("name", "", "workspace slug")
-	fs.Bool("replace", false, "replace an enrollment with another gateway or in a parent directory")
-	return fs, name
+	replace := fs.Bool("replace", false, "replace an enrollment for another origin or in a parent directory")
+	return fs, replace
 }
 
 func initFlagNames() []string {
@@ -447,7 +448,7 @@ func runInit(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) int {
-	fs, name := newInitFlagSet()
+	fs, replace := newInitFlagSet()
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -462,29 +463,12 @@ func runInit(
 		return exitUsage
 	}
 
-	nameProvided, replace := false, false
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "name":
-			nameProvided = true
-		case "replace":
-			replace = f.Value.String() == "true"
-		}
-	})
-	if nameProvided {
-		if err := agentpki.ValidateSlug(*name); err != nil {
-			fmt.Fprintf(stderr, "gw init: invalid --name (%s)\n", agentpki.SlugFormatHint)
-			return exitUsage
-		}
-	}
-
 	res, err := gwclient.Init(ctx, gwclient.InitOptions{
 		Cwd:      cwd,
-		Slug:     *name,
+		Replace:  *replace,
 		Getenv:   getenv,
 		Now:      nowFn,
 		Warnings: stderr,
-		Replace:  replace,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -495,10 +479,11 @@ func runInit(
 		return exitError
 	}
 
-	var outBuf bytes.Buffer
-	if res.Unchanged {
-		outBuf.WriteString("status: already enrolled with this gateway; nothing changed\n")
+	if res.Outcome == gwclient.InitReplaced {
+		fmt.Fprintln(stderr, gwclient.EnrollmentNotice(res))
 	}
+	var outBuf bytes.Buffer
+	fmt.Fprintf(&outBuf, "status: %s\n", initStatus(res.Outcome))
 	fmt.Fprintf(&outBuf, "name: %s\n", gwclient.SanitizeDisplayText(res.Name))
 	fmt.Fprintf(&outBuf, "client: %s\n", gwclient.SanitizeDisplayText(res.Client))
 	fmt.Fprintf(&outBuf, "origin: %s\n", gwclient.SanitizeDisplayText(res.Origin))
@@ -510,6 +495,18 @@ func runInit(
 		return exitError
 	}
 	return exitOK
+}
+
+// initStatus names an InitOutcome in gw init's output.
+func initStatus(o gwclient.InitOutcome) string {
+	switch o {
+	case gwclient.InitKept:
+		return "unchanged"
+	case gwclient.InitReplaced:
+		return "replaced"
+	default:
+		return "enrolled"
+	}
 }
 
 func writeCheckedOutput(stdout, stderr io.Writer, prefix string, data []byte, committedNote string) bool {

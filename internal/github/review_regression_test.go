@@ -27,7 +27,7 @@ import (
 
 func reviewAgent(t *testing.T, mgr *credservice.Manager) (*http.Request, credservice.Identity) {
 	t.Helper()
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "github")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	id, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

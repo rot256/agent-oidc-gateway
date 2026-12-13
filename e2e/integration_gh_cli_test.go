@@ -81,7 +81,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 		return res
 	}
-	if got := runGW(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "workspace"); got.code != 0 {
+	if got := runGW(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 {
 		t.Fatalf("gw init: %+v", got)
 	}
 

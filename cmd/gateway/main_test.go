@@ -1268,7 +1268,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	defer anonCli.CloseIdleConnections()
 	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrPEM, _ := agentpki.CreateCSR(eKey)
-	enrollReqBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", Slug: "unlocked", CSR: string(csrPEM)})
+	enrollReqBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", CSR: string(csrPEM)})
 	enrollReq, _ := http.NewRequest(http.MethodPost, "https://"+gw.agentAddr+enroll.RouteEnroll, bytes.NewReader(enrollReqBody))
 	enrollReq.Header.Set("Authorization", "Bearer "+testBootstrapToken)
 	enrollResp, err := anonCli.Do(enrollReq)
@@ -1505,7 +1505,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", Slug: slug, CSR: string(csr)})
+		body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", CSR: string(csr)})
 		req, _ := http.NewRequest(http.MethodPost, "https://"+gw1.agentAddr+enroll.RouteEnroll, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := anonCli.Do(req)

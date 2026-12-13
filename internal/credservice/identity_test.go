@@ -53,7 +53,7 @@ func enrollTestPeer(t testing.TB, mgr *Manager) (*http.Request, Identity) {
 	t.Helper()
 	// Distinct enrollment timestamps in a synctest bubble.
 	time.Sleep(time.Nanosecond)
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "workspace")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	return req, admitTestPeer(t, mgr, req)
 }
 
@@ -104,7 +104,7 @@ func TestActiveSlotsExcludeTerminalRequests(t *testing.T) {
 func TestEnrollmentCutoffRetractsGrantAndPendingAuthority(t *testing.T) {
 	cfg := testConfig()
 	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-	req, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "cutoff")
+	req, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(req)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +202,7 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
-	client, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "renewal")
+	client, issued := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(client)
 	if err != nil {
 		t.Fatal(err)
@@ -1262,7 +1262,7 @@ func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
 		}
 
 		// Seed a manual grant that reload 1 will revoke by changing the GitHub token.
-		peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "workspace")
+		peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A")
 		identity := admitTestPeer(t, mgr, peer)
 		req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
 			Identity: identity,
@@ -1754,7 +1754,7 @@ func TestCloseReportsEnrollmentSinkWriteFailure(t *testing.T) {
 	}
 
 	// Only perform an enrollment (no core operations) against a failing sink.
-	enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "enroll-fail-sink")
+	enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 
 	snap, err := mgr.StatusSnapshot(t.Context())
 	if err != nil {
@@ -1887,7 +1887,6 @@ func TestCloseHonorsDeadlineWhenEnrollmentHoldsLock(t *testing.T) {
 		defer close(enrollDone)
 		body, _ := json.Marshal(enrollproto.EnrollRequest{
 			Origin: enrolled.Origin,
-			Slug:   "lock-hold",
 			CSR:    string(csrPEM),
 		})
 		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnroll, strings.NewReader(string(body)))

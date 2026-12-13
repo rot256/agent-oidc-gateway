@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -73,36 +72,6 @@ var ErrCertificateExpired = errors.New("client certificate expired")
 // NotBefore is in the future.
 var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
 
-// ReplaceReason says why gw init needs --replace.
-type ReplaceReason int
-
-const (
-	// ReplaceOtherOrigin: the workspace is enrolled with another gateway.
-	ReplaceOtherOrigin ReplaceReason = iota + 1
-	// ReplaceParentDirectory: the workspace holding the enrollment to
-	// replace was found in a parent directory, not in GW_DIR or the
-	// current directory.
-	ReplaceParentDirectory
-)
-
-// ReplaceRequiredError reports a workspace gw init does not change unless
-// asked to with --replace.
-type ReplaceRequiredError struct {
-	Reason    ReplaceReason
-	Workspace string // the workspace directory
-	Origin    string // ReplaceOtherOrigin: the gateway it is enrolled with
-	Name      string // ReplaceOtherOrigin: its agent name
-}
-
-func (e *ReplaceRequiredError) Error() string {
-	if e.Reason == ReplaceOtherOrigin {
-		return fmt.Sprintf("workspace %s is enrolled with another gateway (%s) as %s; gw init does not replace it unless you run \"gw init --replace\". To keep it, set %s to a separate directory for this gateway",
-			SanitizeDisplayText(e.Workspace), SanitizeDisplayText(e.Origin), SanitizeDisplayText(e.Name), EnvDir)
-	}
-	return fmt.Sprintf("the gw workspace %s is in a parent directory, not in %s or the current directory; gw init does not replace its enrollment unless you run \"gw init --replace\". To enroll this directory on its own, set %s to a directory for it",
-		SanitizeDisplayText(e.Workspace), EnvDir, EnvDir)
-}
-
 // ErrGatewayLocked is matched by errors.Is when the gateway responds with
 // HTTP 503 and error code "locked".
 var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
@@ -121,7 +90,7 @@ type originMismatchError struct {
 }
 
 func (e *originMismatchError) Error() string {
-	return fmt.Sprintf("workspace is enrolled for %s, not %s; run \"gw init\" to re-enroll or set %s", e.enrolled, e.configured, EnvDir)
+	return fmt.Sprintf("workspace is enrolled for %s, not %s; run \"gw init --replace\" to replace it or set %s to a different directory", e.enrolled, e.configured, EnvDir)
 }
 
 func (e *originMismatchError) Unwrap() error            { return ErrOriginMismatch }
@@ -275,10 +244,26 @@ func (e *RemoteAPIError) Unwrap() error {
 	if e.isShuttingDown() {
 		return ErrGatewayShuttingDown
 	}
-	if e.Status == http.StatusBadRequest && e.Code == "invalid_slug" {
-		return agentpki.ErrInvalidSlug
+	if e.rejectsIdentity() {
+		return ErrIdentityRejected
 	}
 	return nil
+}
+
+// rejectsIdentity reports whether the gateway answered that it no longer
+// accepts the presented identity: the enrollment expired, its client was
+// cut off or removed, or its certificate expired or comes from a rotated
+// client CA. A 503 certificate_expired (the gateway could not publish a
+// certificate) and 403 identity_inactive are not rejections.
+func (e *RemoteAPIError) rejectsIdentity() bool {
+	switch {
+	case e.Status == http.StatusForbidden && (e.Code == "client_disabled" || e.Code == "enrollment_expired"):
+		return true
+	case e.Status == http.StatusUnauthorized && (e.Code == "certificate_expired" || e.Code == "issuer_changed"):
+		return true
+	default:
+		return false
+	}
 }
 
 // remoteErrorInfo describes one gateway error code gw explains.
@@ -294,11 +279,11 @@ type remoteErrorInfo struct {
 // code against skill/ (see RemoteErrorCodes).
 var remoteErrors = []remoteErrorInfo{
 	{http.StatusUnauthorized, "unauthorized", "authentication required or bootstrap token rejected", false},
-	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"gw init\" to enroll a new identity", true},
-	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"gw init\" to re-enroll", true},
+	{http.StatusUnauthorized, "certificate_expired", "client certificate expired; run \"gw init\" to replace this identity", true},
+	{http.StatusUnauthorized, "issuer_changed", "client certificate issuer changed; run \"gw init\" to replace this identity", true},
 	{http.StatusUnauthorized, "certificate_invalid", "client certificate does not match active enrollment", false},
-	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"gw init\" to enroll a new identity", true},
-	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"gw init\" to enroll a new identity", true},
+	{http.StatusForbidden, "client_disabled", "enrollment is disabled; run \"gw init\" to replace this identity", true},
+	{http.StatusForbidden, "enrollment_expired", "enrollment has expired; run \"gw init\" to replace this identity", true},
 	{http.StatusForbidden, "identity_inactive", "this identity no longer has active access", false},
 	{http.StatusForbidden, "permission_denied", "request denied by gateway policy", false},
 	{http.StatusForbidden, "grant_missing", "a matching grant is required", false},
@@ -316,7 +301,6 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
 	{http.StatusUnprocessableEntity, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
 	{http.StatusBadRequest, "origin_mismatch", "request origin does not match gateway origin", false},
-	{http.StatusBadRequest, "invalid_slug", "invalid workspace slug (" + agentpki.SlugFormatHint + ")", false},
 	{http.StatusBadRequest, "invalid_csr", "invalid enrollment CSR", false},
 	{http.StatusBadRequest, "invalid_json", "invalid JSON request body", false},
 	{http.StatusBadRequest, "invalid_query", "invalid request query parameters", false},
@@ -337,8 +321,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "issuer_mismatch", "gateway client issuer changed during enrollment; retry \"gw init\"", true},
 	{http.StatusConflict, "config_changed", "gateway configuration changed during request; retry", true},
 	{http.StatusConflict, "access_changed", "access changed during the request; retry", true},
-	{http.StatusConflict, "quota_exceeded", "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true},
-	{http.StatusConflict, "lifetime_slug_quota_exceeded", "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true},
+	{http.StatusConflict, "quota_exceeded", "the gateway cannot enroll more agents for now; wait for old enrollments to expire or ask the gateway owner", true},
 	{http.StatusConflict, "head_changed", "pull request head changed; review the current tip before merging", true},
 	{http.StatusConflict, "base_changed", "pull request base branch changed before merging; retry after checking the target branch", true},
 	{http.StatusConflict, "merge_queue", "pull request uses a merge queue; merge it on GitHub", true},
@@ -426,36 +409,6 @@ type apiErrorEnvelope struct {
 	} `json:"error"`
 }
 
-// InitOptions configures Init (gw init [--name <slug>]).
-type InitOptions struct {
-	Cwd      string
-	Slug     string // optional; defaults to normalized workspace basename
-	Getenv   GetenvFunc
-	Now      func() time.Time
-	Warnings io.Writer // optional destination for cleanup warnings
-	// Replace allows replacing an enrollment with another gateway, or one
-	// in a workspace found in a parent directory rather than in GW_DIR or
-	// the current directory (gw init --replace).
-	Replace bool
-}
-
-// InitResult reports the public metadata of a completed enrollment.
-type InitResult struct {
-	WorkspacePath       string
-	Generation          string
-	Origin              string
-	Name                string
-	Client              string
-	PrincipalID         string
-	NotBefore           time.Time
-	NotAfter            time.Time
-	EnrollmentExpiresAt time.Time
-	Replaced            bool
-	// Unchanged reports that the workspace was already validly enrolled
-	// with this gateway; nothing was changed.
-	Unchanged bool
-}
-
 // SessionOptions configures OpenGatewaySession.
 type SessionOptions struct {
 	Cwd                string
@@ -464,10 +417,16 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
+	// Notices receives the one line gw prints when it enrolls on its own,
+	// in every mode; nil means os.Stderr.
+	Notices io.Writer
 	// DetectSourceIP finds the public source IP that standing AWS access
 	// binds credentials to; nil uses PublicIPv4.
 	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
 	checkWorkspace func(*Workspace) error
+	// nativeWhenNotEnrolled marks a wrapper that runs the native tool when
+	// the workspace is not enrolled, so it never enrolls on its own.
+	nativeWhenNotEnrolled bool
 }
 
 // GatewaySession holds an authenticated pinned mTLS client and validated
@@ -652,351 +611,6 @@ func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
 	return gen.NotAfter.Sub(now) <= renewRemainingThreshold
 }
 
-// Init enrolls a workspace with the gateway using the operator-provisioned
-// gwc_ token over a server-only pinned TLS 1.3 connection. If the workspace
-// already has an enrollment, Init replaces it only when:
-//   - it belongs to a different origin,
-//   - its signed leaf certificate is locally expired,
-//   - a pinned mTLS probe returns an authoritative server disable/expiry
-//     ((403, client_disabled), (403, enrollment_expired), or
-//     (401, certificate_expired)), or
-//   - an mTLS handshake/transport failure (other than server-certificate
-//     verification, cancellation/timeout, or local proxy configuration errors)
-//     or pinned (401, unauthorized/issuer_changed) is followed by a separate
-//     server-only pinned POST /gw/v1/enroll/check whose authenticated
-//     issuer_spki differs from the installed issuer (and that digest is
-//     echoed as expected_issuer_spki).
-func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
-	getenv := defaultGetenv(opts.Getenv)
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-
-	// Validate explicit slug and environment configuration before touching disk.
-	var explicitSlug string
-	if opts.Slug != "" {
-		if err := agentpki.ValidateSlug(opts.Slug); err != nil {
-			return InitResult{}, fmt.Errorf("invalid slug (%s): %w", agentpki.SlugFormatHint, err)
-		}
-		explicitSlug = opts.Slug
-	}
-	endpoint, err := LoadEndpointConfig(getenv)
-	if err != nil {
-		return InitResult{}, err
-	}
-	token, err := LoadBootstrapToken(getenv)
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	ws, err := ResolveForInit(ctx, opts.Cwd, getenv)
-	if err != nil {
-		return InitResult{}, err
-	}
-	defer ws.Close()
-
-	slug := explicitSlug
-	if slug == "" {
-		slug = deriveDefaultSlug(ws.Path, opts.Cwd, getenv)
-	}
-
-	lock, err := ws.LockExclusiveContext(ctx)
-	if err != nil {
-		return InitResult{}, err
-	}
-	defer lock.Unlock()
-
-	existing, loadErr := ws.loadCurrentGenerationLocked()
-	replaced := loadErr == nil
-	var unreadable *UnreadableEnrollmentError
-	switch {
-	case errors.As(loadErr, &unreadable):
-		// Nothing can use an enrollment gw cannot read: replace it.
-		existing, replaced = nil, true
-	case loadErr != nil && !errors.Is(loadErr, ErrNotEnrolled):
-		return InitResult{}, fmt.Errorf("existing workspace state is invalid: %w", loadErr)
-	}
-
-	// An enrollment with another gateway is never replaced implicitly:
-	// it is how a gw init aimed at a test gateway overwrote a workspace's
-	// real enrollment.
-	if existing != nil && existing.Record.Origin != endpoint.Origin.Canonical && !opts.Replace {
-		return InitResult{}, &ReplaceRequiredError{Reason: ReplaceOtherOrigin, Workspace: ws.Path, Origin: existing.Record.Origin, Name: existing.Record.Name}
-	}
-
-	// A workspace found by walking up from the current directory belongs
-	// to an enclosing directory; replacing its enrollment is never
-	// implicit.
-	parent := false
-	if getenv(EnvDir) == "" {
-		start, err := resolveWorkingDir(opts.Cwd)
-		parent = err != nil || ws.Path != filepath.Join(start, DefaultStateDirName)
-	}
-	parentGuard := parent && replaced && !opts.Replace
-
-	// Leave room for only one new stage. Refuse before contacting the
-	// gateway if prior cleanup still cannot remove retired generations.
-	// A parent directory's workspace is left alone until it may be used.
-	if !parentGuard {
-		if err := ws.pruneGenerationsLocked(); err != nil {
-			return InitResult{}, safeWrap(fmt.Sprintf("cannot enroll until old workspace identities are cleaned up: %s. Unmount anything mounted there and remove leftover generations manually", SanitizeDisplayText(err.Error())), err)
-		}
-	}
-
-	var expectedIssuerSPKI string
-	if existing != nil && existing.Record.Origin == endpoint.Origin.Canonical {
-		var active *CapabilitiesResponse
-		expectedIssuerSPKI, active, err = checkReplacementEligibleLocked(ctx, existing, endpoint, token, nowFn)
-		if err != nil {
-			return InitResult{}, err
-		}
-		if active != nil {
-			// Already validly enrolled with this gateway: nothing to do.
-			return InitResult{
-				WorkspacePath:       ws.Path,
-				Generation:          existing.ID,
-				Origin:              existing.Record.Origin,
-				Name:                existing.Record.Name,
-				Client:              existing.Record.Client,
-				PrincipalID:         existing.Record.PrincipalID,
-				NotBefore:           existing.NotBefore,
-				NotAfter:            existing.NotAfter,
-				EnrollmentExpiresAt: active.EnrollmentExpiresAt,
-				Unchanged:           true,
-			}, nil
-		}
-	}
-
-	if parentGuard {
-		return InitResult{}, &ReplaceRequiredError{Reason: ReplaceParentDirectory, Workspace: ws.Path}
-	}
-
-	// Generate fresh ML-DSA-65 private key and PKCS#10 CSR.
-	privKey, keyPEM, err := generateMLDSA65Key()
-	if err != nil {
-		return InitResult{}, err
-	}
-	csrPEM, err := agentpki.CreateCSR(privKey)
-	if err != nil {
-		return InitResult{}, fmt.Errorf("create enrollment CSR: %w", err)
-	}
-
-	// Server-only pinned HTTPS client (never presents a client cert on bootstrap).
-	bootstrapClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
-		tlsutil.PinnedHTTPClientOptions{
-			Now:            nowFn,
-			RequestTimeout: defaultControlTimeout,
-		},
-	)
-	if err != nil {
-		return InitResult{}, fmt.Errorf("create pinned gateway client: %w", err)
-	}
-	defer bootstrapClient.CloseIdleConnections()
-
-	enrollResp, err := postEnroll(ctx, bootstrapClient, endpoint.Origin.Canonical, token, enrollproto.EnrollRequest{
-		Origin:             endpoint.Origin.Canonical,
-		Slug:               slug,
-		CSR:                string(csrPEM),
-		ExpectedIssuerSPKI: expectedIssuerSPKI,
-	})
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	rec, enrollmentExpiresAt, err := verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, slug, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	genID, err := newGenerationID()
-	if err != nil {
-		return InitResult{}, err
-	}
-	loaded, err := ws.stageAndPublishGenerationLocked(genID, keyPEM, rec)
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	if err := ws.pruneGenerationsLocked(); err != nil && opts.Warnings != nil {
-		fmt.Fprintf(opts.Warnings, "gw: warning: could not remove old workspace identities (%s)\n", FormatClientError(err))
-	}
-
-	return InitResult{
-		WorkspacePath:       ws.Path,
-		Generation:          loaded.ID,
-		Origin:              loaded.Record.Origin,
-		Name:                loaded.Record.Name,
-		Client:              loaded.Record.Client,
-		PrincipalID:         loaded.Record.PrincipalID,
-		NotBefore:           loaded.NotBefore,
-		NotAfter:            loaded.NotAfter,
-		EnrollmentExpiresAt: enrollmentExpiresAt,
-		Replaced:            replaced,
-	}, nil
-}
-
-// deriveDefaultSlug picks the default workspace slug: for standard .gw
-// discovery, use the basename of the workspace directory holding .gw (stable
-// regardless of which subdirectory gw init is invoked from); for custom GW_DIR,
-// use the caller's working directory basename.
-func deriveDefaultSlug(wsPath, cwd string, getenv GetenvFunc) string {
-	if defaultGetenv(getenv)(EnvDir) == "" {
-		return agentpki.NormalizeSlug(filepath.Base(filepath.Dir(wsPath)))
-	}
-	if resolved, err := resolveWorkingDir(cwd); err == nil {
-		return agentpki.NormalizeSlug(filepath.Base(resolved))
-	}
-	return agentpki.NormalizeSlug(filepath.Base(filepath.Dir(wsPath)))
-}
-
-// checkReplacementEligibleLocked determines whether an existing installed
-// generation may be replaced by gw init. Returns an optional
-// expectedIssuerSPKI precondition when replacing an unexpired same-origin leaf
-// after client-CA rotation.
-//
-// Uses read-only GET /gw/v1/capabilities as the mTLS liveness probe so checking
-// an active enrollment never issues a leaf or charges the renewal throttle.
-func checkReplacementEligibleLocked(
-	ctx context.Context,
-	existing *LoadedGeneration,
-	endpoint EndpointConfig,
-	bootstrapToken string,
-	nowFn func() time.Time,
-) (string, *CapabilitiesResponse, error) {
-	now := nowFn().UTC()
-
-	// Only the signed leaf certificate's expiry establishes local expiry.
-	if !now.Before(existing.NotAfter) {
-		return "", nil, nil
-	}
-
-	// Same-origin, locally unexpired leaf: probe gateway over pinned mTLS using
-	// read-only GET /gw/v1/capabilities.
-	capsResp, probeErr := probeActiveIdentityMTLS(ctx, existing, endpoint, nowFn)
-	if probeErr == nil {
-		if capsResp.PrincipalID != existing.Record.PrincipalID ||
-			capsResp.Name != existing.Record.Name ||
-			capsResp.Client != existing.Record.Client {
-			return "", nil, errors.New("active enrollment probe returned mismatched identity; keeping current workspace state")
-		}
-		return "", &capsResp, nil
-	}
-
-	var apiErr *RemoteAPIError
-	if errors.As(probeErr, &apiErr) {
-		switch {
-		case (apiErr.Status == http.StatusForbidden && (apiErr.Code == "client_disabled" || apiErr.Code == "enrollment_expired")) ||
-			(apiErr.Status == http.StatusUnauthorized && apiErr.Code == "certificate_expired"):
-			// Authoritative enrollment-specific status+code directly establishes invalidity.
-			// Generic 403 identity_inactive is intentionally excluded so a transient
-			// namespace fence or authority check never replaces a valid same-issuer identity.
-			return "", nil, nil
-		case apiErr.Status == http.StatusUpgradeRequired:
-			return "", nil, apiErr
-		case apiErr.Status == http.StatusServiceUnavailable:
-			// Locked, store_fenced, unavailable, issuer_unavailable, or 503
-			// certificate_expired are NEVER proof that the existing identity is dead.
-			return "", nil, fmt.Errorf("cannot verify existing enrollment while gateway is unavailable (%w); keeping current workspace state", apiErr)
-		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "unauthorized" || apiErr.Code == "issuer_changed"):
-			// Pinned 401 (no acceptable client cert requested or issuer changed):
-			// permits separate server-only bootstrap issuer check.
-			return withNoActive(runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn))
-		default:
-			return "", nil, fmt.Errorf("cannot verify existing enrollment (%w); keeping current workspace state", apiErr)
-		}
-	}
-
-	// Non-HTTP error: server-certificate verification failures, local proxy
-	// configuration errors, and caller cancellation/timeouts never enter the
-	// server-only issuer check. Any other mTLS failure queries the gateway's
-	// current client issuer SPKI over a separate server-only pinned connection
-	// and permits replacement only on a verified issuer mismatch.
-	if isServerCertError(probeErr) ||
-		errors.Is(probeErr, context.Canceled) ||
-		errors.Is(probeErr, context.DeadlineExceeded) {
-		return "", nil, fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
-	}
-	if _, isProxyErr := proxyConfigErrorMessage(probeErr); isProxyErr {
-		return "", nil, fmt.Errorf("cannot verify existing enrollment: %w; keeping current workspace state", probeErr)
-	}
-
-	return withNoActive(runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn))
-}
-
-func withNoActive(spki string, err error) (string, *CapabilitiesResponse, error) {
-	return spki, nil, err
-}
-
-// probeActiveIdentityMTLS probes GET /gw/v1/capabilities over a fresh pinned
-// mTLS connection.
-func probeActiveIdentityMTLS(
-	ctx context.Context,
-	existing *LoadedGeneration,
-	endpoint EndpointConfig,
-	nowFn func() time.Time,
-) (CapabilitiesResponse, error) {
-	mtlsClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
-		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:     &existing.ClientTLSCert,
-			Now:            nowFn,
-			RequestTimeout: defaultControlTimeout,
-		},
-	)
-	if err != nil {
-		return CapabilitiesResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
-	}
-	defer mtlsClient.CloseIdleConnections()
-
-	return getCapabilities(ctx, mtlsClient, endpoint.Origin.Canonical)
-}
-
-func runIssuerRotationBootstrapCheck(
-	ctx context.Context,
-	existing *LoadedGeneration,
-	endpoint EndpointConfig,
-	bootstrapToken string,
-	nowFn func() time.Time,
-) (string, error) {
-	// Distinct server-only pinned HTTPS connection (never sends client cert).
-	checkClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
-		tlsutil.PinnedHTTPClientOptions{
-			Now:            nowFn,
-			RequestTimeout: defaultControlTimeout,
-		},
-	)
-	if err != nil {
-		return "", fmt.Errorf("create pinned bootstrap check client: %w", err)
-	}
-	defer checkClient.CloseIdleConnections()
-
-	checkResp, err := postEnrollCheck(ctx, checkClient, endpoint.Origin.Canonical, bootstrapToken, enrollproto.CheckRequest{
-		Origin: endpoint.Origin.Canonical,
-	})
-	if err != nil {
-		return "", fmt.Errorf("bootstrap issuer check failed: %w; keeping current workspace state", err)
-	}
-	if checkResp.Origin != endpoint.Origin.Canonical {
-		return "", errors.New("bootstrap issuer check returned mismatched origin; keeping current workspace state")
-	}
-	if _, err := agentpki.ValidateSPKIDigest(checkResp.IssuerSPKI); err != nil {
-		return "", errors.New("bootstrap issuer check returned malformed issuer SPKI; keeping current workspace state")
-	}
-	if agentpki.EqualSPKIDigest(checkResp.IssuerSPKI, existing.Record.IssuerSPKI) {
-		return "", fmt.Errorf("workspace identity (%s) uses the current gateway issuer and cannot be replaced; keeping current workspace state", existing.Record.Name)
-	}
-	return checkResp.IssuerSPKI, nil
-}
-
 func newSessionMTLSClient(
 	endpoint EndpointConfig,
 	cert *tls.Certificate,
@@ -1013,7 +627,8 @@ func newSessionMTLSClient(
 	)
 }
 
-// OpenGatewaySession discovers the workspace, loads per-invocation pinned
+// OpenGatewaySession discovers the workspace (enrolling it first when it has
+// no enrollment and a bootstrap token is set, see autoEnroll), loads per-invocation pinned
 // endpoint configuration, enforces origin equality (and ExpectedGeneration if
 // specified), performs daily on-demand renewal under the workspace lock when
 // eligible (switching to a fresh client transport after installing a renewed
@@ -1022,15 +637,32 @@ func newSessionMTLSClient(
 //
 // Offline commands must never call OpenGatewaySession.
 func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySession, error) {
-	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	ws, err := discoverOrEnroll(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return openGatewaySession(ctx, opts, ws)
 }
 
-// openGatewaySession takes ownership of an already validated workspace.
+// openGatewaySession takes ownership of an already validated workspace. When
+// the workspace has no enrollment, or the gateway no longer accepts it, it
+// enrolls (see autoEnroll) and opens the session on the new identity.
 func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
+	s, err := openGatewaySessionOnce(ctx, opts, ws)
+	if err == nil || opts.ExpectedGeneration != "" || opts.nativeWhenNotEnrolled || !needsEnrollment(err) {
+		return s, err
+	}
+	if err := autoEnroll(ctx, opts, err); err != nil {
+		return nil, err
+	}
+	ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return openGatewaySessionOnce(ctx, opts, ws)
+}
+
+func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -1255,18 +887,7 @@ func isUpgradeRequired(err error) bool {
 }
 
 func isFatalIdentityError(err error) bool {
-	var apiErr *RemoteAPIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	switch {
-	case apiErr.Status == http.StatusForbidden && (apiErr.Code == "client_disabled" || apiErr.Code == "enrollment_expired"):
-		return true
-	case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "certificate_expired" || apiErr.Code == "issuer_changed"):
-		return true
-	default:
-		return false
-	}
+	return errors.Is(err, ErrIdentityRejected)
 }
 
 func formatRemainingDuration(d time.Duration) string {
@@ -1293,7 +914,7 @@ func formatRemainingDuration(d time.Duration) string {
 
 func verifyAndBuildEnrollRecord(
 	resp enrollproto.EnrollResponse,
-	expectedOrigin, requestedSlug, expectedIssuerSPKI string,
+	expectedOrigin, expectedIssuerSPKI string,
 	pubKey *mldsa.PublicKey,
 	now time.Time,
 ) (GenerationRecord, time.Time, error) {
@@ -1339,7 +960,6 @@ func verifyAndBuildEnrollRecord(
 		[]byte(resp.IssuerCert),
 		pubKey,
 		claims,
-		requestedSlug,
 		resp.PrincipalID,
 		now,
 	)
@@ -1424,7 +1044,6 @@ func verifyAndBuildRenewRecord(
 		[]byte(resp.IssuerCert),
 		existing.PrivateKey.PublicKey(),
 		claims,
-		"",
 		existing.Record.PrincipalID,
 		now,
 	)

@@ -221,7 +221,7 @@ func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (
 	t.Helper()
 	key, csr := enrolled.CSR(t)
 	var issued enrollproto.EnrollResponse
-	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: f.agentOrigin, Slug: "workspace", CSR: csr}, http.StatusOK, &issued)
+	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: f.agentOrigin, CSR: csr}, http.StatusOK, &issued)
 	if resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != tls.X25519MLKEM768 || resp.TLS.DidResume {
 		t.Fatal("unexpected enrollment TLS profile")
 	}
@@ -302,7 +302,7 @@ func TestIntegration(t *testing.T) {
 
 	f.expect(t, bootstrap, "/gw/v1/requests", token, struct{}{}, http.StatusUnauthorized, nil)
 	initial, cert := f.enroll(t, bootstrap, token)
-	if initial.Name != "workspace" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
+	if initial.Name == "" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
 		t.Fatal("bootstrap check allocated a name or differed from enrollment")
 	}
 	authenticated := f.agent(t, cert)
@@ -437,7 +437,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatal("fresh TLS connection accepted a retired issuer")
 	}
 	replacement, _ := f.enroll(t, bootstrap, finalBearer)
-	if replacement.Name != "workspace-2" || replacement.PrincipalID == initial.PrincipalID {
+	if replacement.Name == initial.Name || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
 	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey.Reveal(), awsCreds.Token.Reveal(), "test-only-raw-secret"} {
@@ -458,8 +458,8 @@ func TestIntegration(t *testing.T) {
 	unlock.Fields.Set("passphrase", lifecyclePassphrase)
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
 	afterRecovery, _ := f.enroll(t, f.agent(t, nil), finalBearer)
-	if afterRecovery.Name != "workspace-3" {
-		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
+	if afterRecovery.Name == initial.Name || afterRecovery.Name == replacement.Name {
+		t.Fatal("restart after namespace recovery reissued an allocated name")
 	}
 	restarted.stop()
 

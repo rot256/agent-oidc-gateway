@@ -146,7 +146,7 @@ func TestRunProviderOracle(t *testing.T) {
 			requireCommandResult(t, runCommand(t, work, hostileLocal, gw, args...), want)
 		}
 	}
-	control(append(slices.Clone(base), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "combined")
+	control(append(slices.Clone(base), "GW_CLIENT_TOKEN="+enrolled.Token), "init")
 	wantEnrolledVersion := runCommand(t, work, base, hcloud, "version")
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := runCommand(t, work, hostileLocal, gw, append(slices.Clone(prefix), "version")...)

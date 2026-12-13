@@ -205,7 +205,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
 
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")
+	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	for _, invalid := range []string{"0", "-1", "2147483648"} {
 		result := run(nil, "add", "token:raw=deploy-key", "--max-redemptions="+invalid)
 		if result.code != 2 || result.out != "" || !strings.Contains(result.err, "1 to 2147483647") {
@@ -264,7 +264,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "peer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	must(append(slices.Clone(peer), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "raw-peer")
+	must(append(slices.Clone(peer), "GW_CLIENT_TOKEN="+enrolled.Token), "init")
 	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"deploy-key","max_redemptions":2}]}`, 0o600)
 	if text := must(peer, "add", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
 		t.Fatal("JSON pair did not request a finite budget")

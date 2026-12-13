@@ -326,6 +326,7 @@ func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.Gateway
 		Getenv:   opts.getenv,
 		Now:      opts.nowFn,
 		Warnings: opts.stderr,
+		Notices:  opts.stderr,
 	})
 }
 

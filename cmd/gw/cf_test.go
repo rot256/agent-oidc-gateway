@@ -89,7 +89,7 @@ func TestCFRunsWithoutGateway(t *testing.T) {
 func TestCFOnGatewayWithoutCloudflare(t *testing.T) {
 	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
 	dir := t.TempDir()
-	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
 	gw := buildAWSFixtureGW(t, dir)

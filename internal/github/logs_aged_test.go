@@ -175,7 +175,7 @@ func TestStepLogMissingJobUsesJobLogAPI(t *testing.T) {
 func TestCIStepLogAgedArchiveOverHTTP(t *testing.T) {
 	const repo = "acme/widgets"
 	mgr := newLiveManager(t)
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "agedlog")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

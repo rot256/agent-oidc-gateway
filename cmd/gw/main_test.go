@@ -64,9 +64,8 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 		{"init", "--server-cert", "/tmp/pin.pem"},
 		{"init", "--dir", "/tmp/gw"},
 		{"init", "--token=RAW_SENTINEL"},
-		{"init", "--name="},
-		{"init", "--name", ""},
-		{"init", "--name", "INVALID_SLUG_RAW_SENTINEL"},
+		{"init", "--name=RAW_SENTINEL"},
+		{"init", "--replace=RAW_SENTINEL"},
 		{"init", "extra-positional-RAW_SENTINEL"},
 		{"--help", "RAW_SENTINEL"},
 		{"--version", "RAW_SENTINEL"},
@@ -90,16 +89,25 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 		}
 	}
 
-	for _, badSlug := range []string{"api--blue", "-api", "api-", "api-2"} {
+	// Agents never choose a name: gw init has no --name flag.
+	for _, args := range [][]string{{"init", "--name=api"}, {"init", "--name", "api"}} {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), []string{"init", "--name=" + badSlug}, "", emptyEnv, &out, &errOut, time.Now)
-		if code != exitUsage {
-			t.Fatalf("gw init --name=%s: exit=%d, want %d", badSlug, code, exitUsage)
-		}
-		if !strings.Contains(errOut.String(), agentpki.SlugFormatHint) {
-			t.Fatalf("gw init --name=%s: stderr = %q, want grammar hint %q", badSlug, errOut.String(), agentpki.SlugFormatHint)
+		if code := run(context.Background(), args, "", emptyEnv, &out, &errOut, time.Now); code != exitUsage {
+			t.Fatalf("gw %v: exit=%d, want %d", args, code, exitUsage)
 		}
 	}
+}
+
+// initOutputName returns the name gw init reported.
+func initOutputName(t *testing.T, out string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, ok := strings.CutPrefix(line, "name: "); ok && name != "" {
+			return name
+		}
+	}
+	t.Fatalf("gw init output names no agent:\n%s", out)
+	return ""
 }
 
 func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
@@ -144,7 +152,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	curNow := baseNow
 	nowFn := func() time.Time { return curNow }
 	token := "gwc_cli_e2e_super_secret_token_999____________A"
-	svc := enroll.NewService(enroll.WithClock(nowFn))
+	svc := enroll.NewService(enroll.WithClock(nowFn), enroll.WithNamePicker(func() (string, error) { return "demo-app", nil }))
 	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
@@ -198,15 +206,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	// Digit-suffixed --name is refused with usage error explaining why.
-	code := run(context.Background(), []string{"init", "--name", "demo-app-2"}, workDir, getenvIn(workDir), &stdout, &stderr, func() time.Time { return baseNow })
-	if code != exitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "-<digits>") {
-		t.Fatalf("gw init --name demo-app-2: code=%d stdout=%q stderr=%q, want exitUsage explaining -<digits>", code, stdout.String(), stderr.String())
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenvIn(workDir), &stdout, &stderr, func() time.Time { return baseNow })
+	code := run(context.Background(), []string{"init"}, workDir, getenvIn(workDir), &stdout, &stderr, func() time.Time { return baseNow })
 	if code != exitOK {
 		t.Fatalf("gw init exit=%d, want 0 (stderr=%q)", code, stderr.String())
 	}
@@ -223,12 +223,13 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		}
 	}
 	assertNoSecrets("first gw init", outStr, stderr.String())
-	for _, want := range []string{"name: demo-app\n", "client: dev", "origin: " + origin, "enrollment_expires_at:"} {
+	for _, want := range []string{"status: enrolled\n", "name: demo-app\n", "client: dev", "origin: " + origin, "enrollment_expires_at:"} {
 		if !strings.Contains(outStr, want) {
 			t.Fatalf("stdout missing %q:\n%s", want, outStr)
 		}
 	}
-	// Second workspace enrolling the same slug gets demo-app-2.
+	// A second workspace gets its own name; the gateway proposes the same
+	// slug, so it gets demo-app-2.
 	workDir2 := filepath.Join(dir, "workspace2")
 	if err := os.Mkdir(workDir2, 0o755); err != nil {
 		t.Fatal(err)
@@ -236,7 +237,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	curNow = baseNow.Add(time.Second)
-	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir2, getenvIn(workDir2), &stdout, &stderr, nowFn)
+	code = run(context.Background(), []string{"init"}, workDir2, getenvIn(workDir2), &stdout, &stderr, nowFn)
 	if code != exitOK || !strings.Contains(stdout.String(), "name: demo-app-2\n") {
 		t.Fatalf("second gw init: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -303,7 +304,7 @@ func TestCLIInitMissingBootstrapTokenGuidance(t *testing.T) {
 				gwclient.EnvOrigin:     "https://127.0.0.1:8443",
 				gwclient.EnvServerCert: pinFile,
 			},
-			want: "gw init: set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll",
+			want: "gw init: no bootstrap token; set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll",
 		},
 		{
 			name: "both_set",

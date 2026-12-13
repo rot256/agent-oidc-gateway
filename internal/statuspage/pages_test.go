@@ -702,12 +702,14 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 			want, absent, want, absent)
 	})
 	t.Run("default branch under the agent prefix is flagged on approval only", func(t *testing.T) {
-		const branch = "agent/ui/release"
+		// The gateway names the agent, so the default branch follows the
+		// agent's prefix once it is known.
+		var ownPrefix string
 		withOwnDefault := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
-			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: branch}, nil
+			return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: ownPrefix + "release"}, nil
 		})
-		branchName := `<code class="branch-name"><bdi>` + branch + `</bdi></code>`
-		run(t, withOwnDefault, func(prefix string) string { return "acme/widgets@" + prefix + "release" },
+		branchName := `<code class="branch-name"><bdi>agent/`
+		run(t, withOwnDefault, func(prefix string) string { ownPrefix = prefix; return "acme/widgets@" + prefix + "release" },
 			[]string{branchName, `<span class="pill danger">Dangerous: Default Branch</span>`},
 			[]string{`Not the default branch`},
 			[]string{branchName},
@@ -2116,7 +2118,7 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	peerReq, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "raw-budget")
+	peerReq, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	ctx := t.Context()
 	identity, err := mgr.Admit(peerReq)
 	if err != nil {

@@ -985,7 +985,7 @@ func VerifyEnrolledLeaf(
 	leafPEM, issuerPEM []byte,
 	expectedPub *mldsa.PublicKey,
 	claims IdentityClaims,
-	expectedSlug, expectedPrincipalID string,
+	expectedPrincipalID string,
 	now time.Time,
 ) (SealedPrincipal, error) {
 	if expectedPub == nil || expectedPub.Parameters() != mldsa.MLDSA65() {
@@ -1016,12 +1016,8 @@ func VerifyEnrolledLeaf(
 	if err != nil {
 		return SealedPrincipal{}, err
 	}
-	slug, _, err := ValidateName(principal.Name())
-	if err != nil {
+	if _, _, err := ValidateName(principal.Name()); err != nil {
 		return SealedPrincipal{}, err
-	}
-	if expectedSlug != "" && slug != expectedSlug {
-		return SealedPrincipal{}, fmt.Errorf("agentpki: returned leaf slug %q does not match requested %q", slug, expectedSlug)
 	}
 	if expectedPrincipalID != "" && principal.ID() != expectedPrincipalID {
 		return SealedPrincipal{}, errors.New("agentpki: returned principal ID does not match derived value")

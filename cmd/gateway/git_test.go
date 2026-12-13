@@ -135,7 +135,7 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 		t.Fatal("expected nil gitHandler when github.ssh_key is unset")
 	}
 
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "worker")
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(peer)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)

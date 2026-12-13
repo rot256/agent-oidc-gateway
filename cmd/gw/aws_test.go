@@ -592,7 +592,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "autoip"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -698,7 +698,7 @@ func TestAWSOracle(t *testing.T) {
 		"AWS_CA_BUNDLE="+serviceCA, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
 		"AWS_RESPONSE_CHECKSUM_VALIDATION=when_required")
 	gwEnv := append(slices.Clone(env), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin, "GW_CLIENT_TOKEN="+token)
-	if got := runAWSFixture(t, gw, work, withGWDir(gwEnv, work), []string{"init", "--name", "aws-fixture"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, work, withGWDir(gwEnv, work), []string{"init"}, ""); got.code != 0 {
 		t.Fatalf("enroll: %+v", got)
 	}
 	gwEnv = append(gwEnv, "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
@@ -1150,7 +1150,7 @@ func TestAWSHelperSDKAndRun(t *testing.T) {
 	}
 	offline := awsFixtureEnv(root, "/usr/bin:/bin")
 	env := append(slices.Clone(offline), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin, "GW_CLIENT_TOKEN="+token)
-	if got := runAWSFixture(t, gw, work, withGWDir(env, work), []string{"init", "--name", "aws-sdk"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, work, withGWDir(env, work), []string{"init"}, ""); got.code != 0 {
 		t.Fatalf("enroll: %+v", got)
 	}
 	gateway.mu.Lock()
@@ -1553,7 +1553,7 @@ exec aws eks get-token
 	if err := os.Mkdir(decoyWork, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := runAWSFixture(t, gw, decoyWork, withGWDir(env, decoyWork), []string{"init", "--name", "decoy"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, decoyWork, withGWDir(env, decoyWork), []string{"init"}, ""); got.code != 0 {
 		t.Fatalf("enroll decoy: %+v", got)
 	}
 	decoyEnv := append(slices.Clone(env), "GW_DIR="+filepath.Join(decoyWork, ".gw"))
@@ -1723,7 +1723,7 @@ assert creds.get_frozen_credentials().access_key.endswith("FIXTURE")
 		gateway.mu.Lock()
 		gateway.short = false
 		gateway.mu.Unlock()
-		if got := runAWSFixture(t, specialGW, specialWork, withGWDir(env, specialWork), []string{"init", "--name", "aws-quote"}, ""); got.code != 0 {
+		if got := runAWSFixture(t, specialGW, specialWork, withGWDir(env, specialWork), []string{"init"}, ""); got.code != 0 {
 			t.Fatalf("enroll special workspace: %+v", got)
 		}
 		specialSourced := runAWSFixture(t, specialGW, specialWork, env, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
@@ -1783,7 +1783,7 @@ assert c.access_key == "` + awsFixtureKey + `"
 			if err := os.MkdirAll(badWork, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if got := runAWSFixture(t, gw, badWork, withGWDir(env, badWork), []string{"init", "--name", "bad-path"}, ""); got.code != 0 {
+			if got := runAWSFixture(t, gw, badWork, withGWDir(env, badWork), []string{"init"}, ""); got.code != 0 {
 				t.Fatalf("enroll %s workspace: %+v", tc.dirName, got)
 			}
 			badWS := filepath.Join(badWork, ".gw")

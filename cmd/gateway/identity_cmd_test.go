@@ -97,7 +97,6 @@ func TestIdentityCLI_InitAndVerifyNamespace(t *testing.T) {
 	nonce, _ := agentpki.RandomNonce()
 	if _, err := s.Reserve(namestore.ReserveParams{
 		Client:     "client-a",
-		Slug:       "ws",
 		LeafSPKI:   "sha256:" + strings.Repeat("a", 64),
 		IssuerSPKI: "sha256:" + strings.Repeat("b", 64),
 		Nonce:      nonce,

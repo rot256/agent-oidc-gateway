@@ -248,7 +248,7 @@ func (w *socketHetznerWriter) FlushError() error {
 func TestHetznerSelectedGrantDeadlineStopsPendingWrite(t *testing.T) {
 	h := newTestHarness(t)
 	handler := h.svc.AgentHandler()
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hetzner")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	identity, err := h.svc.Admit(peer)
 	if err != nil {
 		t.Fatal(err)
@@ -467,7 +467,7 @@ func issueRealProjectBearer(t *testing.T, svc *credservice.Manager, project stri
 func issueRealProjectBearerFrom(t *testing.T, svc *credservice.Manager, project, remoteAddr string, pairs ...credservice.PairInput) (string, []*credservice.RequestAccessResult) {
 	t.Helper()
 	handler := svc.AgentHandler()
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hetzner")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(peer)
 	if err != nil {
 		t.Fatal(err)

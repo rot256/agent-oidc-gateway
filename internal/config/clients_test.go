@@ -262,7 +262,6 @@ func TestClientNameValidationAcrossBoundaries(t *testing.T) {
 			stepNonce[0] = byte(step)
 			_, resErr := store.Reserve(namestore.ReserveParams{
 				Client:     tc.name,
-				Slug:       "worker",
 				LeafSPKI:   leafSPKI,
 				IssuerSPKI: ca.SPKIDigest,
 				Nonce:      stepNonce,

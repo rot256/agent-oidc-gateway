@@ -382,6 +382,14 @@ func gitSigningMessage(err error) (string, bool) {
 // structured error types or sentinel errors without printing arbitrary wrapped
 // error chains.
 func safeGatewayAuthoredMessage(err error) (string, bool) {
+	var replaceErr *ReplaceRequiredError
+	if errors.As(err, &replaceErr) {
+		return replaceErr.Error(), true
+	}
+	var rejectedErr *identityRejectedError
+	if errors.As(err, &rejectedErr) {
+		return rejectedErr.Error(), true
+	}
 	var originErr *originMismatchError
 	if errors.As(err, &originErr) {
 		return originErr.Error(), true

@@ -97,7 +97,7 @@ func grantLive(t *testing.T, mgr *credservice.Manager, identity credservice.Iden
 func enrollGitHub(t *testing.T, mgr *credservice.Manager) credservice.Identity {
 	t.Helper()
 	time.Sleep(time.Nanosecond)
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "github")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)

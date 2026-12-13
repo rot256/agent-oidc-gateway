@@ -22,7 +22,7 @@ func policyHintSession(t *testing.T, configure func(*config.Config)) (*GatewaySe
 	rt := startRealAPITestServerWith(t, baseNow, configure)
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "hint", Getenv: rt.env(gwDir), Now: rt.Now}); err != nil {
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: rt.env(gwDir), Now: rt.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: rt.envNoToken(gwDir), Now: rt.Now})

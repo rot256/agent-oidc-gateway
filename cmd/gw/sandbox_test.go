@@ -189,7 +189,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	//    and read-only empty .git placeholder, without creating .gw/.gitignore.
 	code, out, errOut := runInSandbox(sandboxWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
-	}, "init", "--name", "bwrap-test")
+	}, "init")
 	if code != exitOK {
 		t.Fatalf("bwrap gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
@@ -224,7 +224,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	cg.Advance(time.Second)
 	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
-	}, "init", "--name", "bwrap-plain")
+	}, "init")
 	if code != exitOK {
 		t.Fatalf("bwrap plain gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}

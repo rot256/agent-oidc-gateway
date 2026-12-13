@@ -411,7 +411,7 @@ func TestAgentOperationHoldsStandingRecords(t *testing.T) {
 		return struct{}{}, nil
 	}, func(struct{}, error) AgentProblem { return AgentProblem{} })
 	handler := mgr.AgentHandler(map[string]AgentOperation{route: op})
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hold")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+route, strings.NewReader("{}"))
 	r.TLS = peer.TLS
 	out := httptest.NewRecorder()

@@ -65,8 +65,13 @@ func (e *workspaceRelocatedError) hasRemediationHint() bool { return true }
 // Workspace represents an open, security-validated .gw state directory held by
 // an O_DIRECTORY file descriptor.
 type Workspace struct {
-	Path  string
-	dirFD int
+	Path string
+	// Inherited is true when discovery found Path in a parent of the
+	// working directory rather than through GW_DIR or in the working
+	// directory itself. gw init never replaces such an enrollment without
+	// --replace.
+	Inherited bool
+	dirFD     int
 }
 
 // Close releases the workspace directory file descriptor.

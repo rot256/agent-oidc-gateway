@@ -59,7 +59,7 @@ func TestIntegrationStandingAWS(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(base), extra...), gw, args...)
 	}
-	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "aws-standing"); got.code != 0 {
+	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 {
 		t.Fatalf("gw init: %+v", got)
 	}
 	// The credential helper's stdout is the AWS credential_process document.

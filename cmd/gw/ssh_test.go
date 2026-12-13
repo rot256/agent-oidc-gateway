@@ -859,8 +859,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-			Cwd:  wsDir,
-			Slug: "warn-check",
+			Cwd: wsDir,
 			Getenv: func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      mg.origin,
@@ -916,8 +915,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  healthyDir,
-		Slug: "healthy",
+		Cwd: healthyDir,
 		Getenv: stateDirGetenv(healthyDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      healthyGW.origin,
@@ -939,8 +937,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  staleDir,
-		Slug: "stale",
+		Cwd: staleDir,
 		Getenv: stateDirGetenv(staleDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      staleGW.origin,
@@ -962,8 +959,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  expiredDir,
-		Slug: "expired",
+		Cwd: expiredDir,
 		Getenv: stateDirGetenv(expiredDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      expiredGW.origin,
@@ -1073,8 +1069,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  workDir,
-		Slug: "conformance",
+		Cwd: workDir,
 		Getenv: stateDirGetenv(workDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      mg.origin,
@@ -1684,8 +1679,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-			Cwd:  v6Work,
-			Slug: "conformance-v6",
+			Cwd: v6Work,
 			Getenv: stateDirGetenv(v6Work, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      v6MG.origin,
@@ -1737,8 +1731,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-			Cwd:  lhWork,
-			Slug: "conformance-localhost",
+			Cwd: lhWork,
 			Getenv: stateDirGetenv(lhWork, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      lhMG.origin,
@@ -2207,7 +2200,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		gwclient.EnvServerCert + "=" + pinFile,
 		gwclient.EnvClientToken + "=" + token,
 	}
-	code, out, errOut := runSubprocess(t, workDir, withGWDir(initEnv, workDir), nil, gwBin, "init", "--name", "ssh-e2e")
+	code, out, errOut := runSubprocess(t, workDir, withGWDir(initEnv, workDir), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init failed: code=%d out=%q err=%q", code, out, errOut)
 	}

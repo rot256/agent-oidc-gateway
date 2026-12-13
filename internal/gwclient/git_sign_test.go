@@ -505,7 +505,6 @@ func TestSignHelperWorkspaceLockTimeoutDoesNotBlockPrepareGitExec(t *testing.T) 
 	gwDir := filepath.Join(wsDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    wsDir,
-		Slug:   "lock-timeout",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -576,7 +575,6 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "git-lock",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -769,7 +767,6 @@ func TestRunSignHelperUpgradeRequiredNoGenericSuffix(t *testing.T) {
 			gwDir := filepath.Join(workDir, ".gw")
 			if _, err := Init(context.Background(), InitOptions{
 				Cwd:    workDir,
-				Slug:   "git-upgrade",
 				Getenv: gw.env(gwDir),
 				Now:    gw.Now,
 			}); err != nil {
@@ -834,7 +831,6 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "lazy-git",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -1020,7 +1016,6 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "sign-unit",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {

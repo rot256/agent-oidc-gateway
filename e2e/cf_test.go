@@ -43,7 +43,7 @@ func TestCFStandingWildcardSelection(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), gw, "cf", "zones", "list")
 	}
-	if got := runCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "cf-wildcard"); got.code != 0 {
+	if got := runCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 

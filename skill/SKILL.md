@@ -44,8 +44,9 @@ or when your git config already opts in to `user.signingKey gw:gateway` with
 Without the `gw:gateway` opt-in, `gw git` follows your local git signing
 settings unchanged without contacting the gateway.
 
-`<name>` is your agent name: `gw caps` prints it as `name:` and `gw caps --full`
-prints your own branch prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
+The gateway chooses your name the first time a command needs enrollment.
+`gw` prints `gw: enrolled with the gateway as <name>` on stderr. `gw caps`
+prints the name and `gw caps --full` prints `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form,
 except explicit `gw ssh` appends one hint line to stderr after OpenSSH's
 `Permission denied (publickey).` on a `<box>+<account>` refusal. Use

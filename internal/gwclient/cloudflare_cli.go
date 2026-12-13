@@ -198,6 +198,7 @@ func PrepareCloudflare(ctx context.Context, opts SessionOptions) (CloudflareWiri
 		}
 	}
 	opts.Mode = CallModeWrapper
+	opts.nativeWhenNotEnrolled = true
 	opts.checkWorkspace = func(w *Workspace) error {
 		if _, err := w.CurrentGenerationID(); err != nil {
 			return err

@@ -145,7 +145,6 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "renew-warn",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {
@@ -211,7 +210,6 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "tok-ua",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {

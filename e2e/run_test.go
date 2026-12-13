@@ -81,7 +81,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, got.out, got.err)
 		}
 	}
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "run")
+	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	grant := func(args ...string) {
 		t.Helper()
 		got := run(nil, append([]string{"add"}, args...)...)

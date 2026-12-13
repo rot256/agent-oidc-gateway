@@ -35,7 +35,7 @@ func newLogsServer(t *testing.T, windowBytes int, http2 bool) *logsServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+	reader, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	for i := range windowBytes / 150 {
 		log.Info("agent_control", "method", "GET", "route", "/gw/v1/capabilities", "status", 200, "duration_ms", i)
 	}
@@ -189,7 +189,7 @@ func TestAgentLogsGrantEndUnblocksStalledWriter(t *testing.T) {
 // up to enrollproto.LogsTransferTimeout, and each one holds a full window.
 func TestAgentLogsOneTransferPerIdentity(t *testing.T) {
 	ls := newLogsServer(t, 8<<20, true)
-	other, _ := enrolled.Request(t, ls.m.AgentHandler(), enrolled.Origin, enrolled.Token, "other")
+	other, _ := enrolled.Request(t, ls.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	grantLogs(t, ls.m, other)
 
 	first := ls.get(t)

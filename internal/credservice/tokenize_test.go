@@ -989,7 +989,7 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 		enrollFor := func(tok, slug string) (*http.Request, Identity) {
 			t.Helper()
 			time.Sleep(time.Second)
-			req, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, tok, slug)
+			req, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, tok)
 			id, err := m.Admit(req)
 			if err != nil {
 				t.Fatalf("Admit(%s): %v", slug, err)

@@ -69,7 +69,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	}
 
 	// Enroll workspace.
-	if got := runGW([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "workflow"); got.code != 0 || got.err != "" {
+	if got := runGW([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
 

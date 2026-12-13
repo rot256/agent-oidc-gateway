@@ -29,10 +29,10 @@ const (
 // 450 kbit/s.
 const LogsTransferTimeout = 10 * time.Minute
 
-// EnrollRequest is the JSON body for POST /gw/v1/enroll.
+// EnrollRequest is the JSON body for POST /gw/v1/enroll. The gateway
+// chooses the agent's name and returns it in EnrollResponse.Name.
 type EnrollRequest struct {
 	Origin             string `json:"origin"`
-	Slug               string `json:"slug"`
 	CSR                string `json:"csr"`
 	ExpectedIssuerSPKI string `json:"expected_issuer_spki,omitempty"`
 }

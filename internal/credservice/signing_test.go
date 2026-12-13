@@ -31,7 +31,7 @@ func TestReloadRotatesCommitSigningKey(t *testing.T) {
 	cfg := concConfig(t)
 	mgr, core := reloadTestCore(t, cfg)
 	ctx := t.Context()
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "sign")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	approveSigning := func() *RequestAccessResult {
 		t.Helper()
 		identity, err := mgr.Admit(request)

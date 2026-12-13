@@ -388,7 +388,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Errorf("expected encryptedYAML to be dropped after unlock")
 	}
 
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "locked")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A")
 	identity, err := mgr.Admit(req)
 	if err != nil {
 		t.Fatal(err)
@@ -978,7 +978,7 @@ func TestProxyHotPathDoesNotAcquireEnrollmentMutex(t *testing.T) {
 		t.Fatal("IsAgentLocked() = true on unlocked manager")
 	}
 
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, tok, "hotpath")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, tok)
 	// Inside enrollment.Admit's callback, enrollment.mu is held. Calling
 	// IsAgentLocked, AuthorizeToken, and AuthorizeHetznerToken must complete
 	// without trying to acquire enrollment.mu (which would deadlock).

@@ -153,12 +153,14 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 		}
 		return nil, err
 	}
+	ws.Inherited = filepath.Dir(cand) != startDir
 	return ws, nil
 }
 
 // ResolveForInit locates an existing gw workspace (using GW_DIR or upward .gw
-// walk respecting GW_CEILING_DIRECTORIES) or atomically stages and publishes a
-// new 0700 workspace at GW_DIR / <cwd>/.gw. It refuses rejected or unrecognized
+// walk respecting GW_CEILING_DIRECTORIES, marking one found in a parent
+// directory as Inherited) or atomically stages and publishes a new 0700
+// workspace at GW_DIR / <cwd>/.gw. It refuses rejected or unrecognized
 // directories without deleting or modifying anything, and never walks past a
 // rejected candidate.
 func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
@@ -187,7 +189,12 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		return nil, err
 	}
 	if found {
-		return openOrInitWorkspace(ctx, cand)
+		ws, err := openOrInitWorkspace(ctx, cand)
+		if err != nil {
+			return nil, err
+		}
+		ws.Inherited = filepath.Dir(cand) != startDir
+		return ws, nil
 	}
 	return openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName))
 }

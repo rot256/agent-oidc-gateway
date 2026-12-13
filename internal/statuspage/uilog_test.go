@@ -1707,7 +1707,7 @@ signing:
 
 	// Enroll a live agent identity so we have both a real live principal/session
 	// and unvalidated attacker form strings.
-	peerReq, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, clientTok, "ws")
+	peerReq, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, clientTok)
 	liveID, err := svc.Admit(peerReq)
 	if err != nil {
 		t.Fatal(err)
@@ -1891,7 +1891,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	auth.username = "approver-1"
 	ownerCookie := signIn(t, httpClient, ts.URL, auth)
 
-	peerBeta, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta, "beta-main")
+	peerBeta, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta)
 	idBeta, err := svc.Admit(peerBeta)
 	if err != nil {
 		t.Fatal(err)
@@ -1937,7 +1937,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	}
 
 	// Second client-beta identity for an unavailable multi-grant union vend.
-	peerBetaFail, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta, "beta-fail")
+	peerBetaFail, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokBeta)
 	for _, resARN := range []string{awsRes1, awsRes2} {
 		if rec := agentControl(peerBetaFail, "/gw/v1/requests",
 			fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN)); rec.Code != http.StatusOK {
@@ -2090,7 +2090,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	// refusals; if client-beta's gr_union-... rows had landed in unattributed or
 	// shared a global ring, this flood would evict them.
 	for i := range 20 {
-		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha, fmt.Sprintf("alpha%d", i))
+		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha)
 		for _, resARN := range []string{awsRes1, awsRes2} {
 			rec := agentControl(peerAlpha, "/gw/v1/requests",
 				fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN))
@@ -2184,7 +2184,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// 1. Honest client "boroughs_east" enrolls, acquires a token:use grant, and
 	// issues a derived bearer.
-	peerEast, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokEast, "east-main")
+	peerEast, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokEast)
 	idEast, err := svc.Admit(peerEast)
 	if err != nil {
 		t.Fatal(err)
@@ -2282,12 +2282,12 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// 2. Real enrollment-only churn + multi-grant RevokeIdentity teardown churn on
 	// "boroughs_west".
-	for i := range 25 {
+	for range 25 {
 		// Enrollment-only identity that never starts an authority.
-		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-enroll-only%d", i))
+		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest)
 
 		// Active identity with 2 grants torn down via RevokeIdentity (no per-grant audit records).
-		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-active%d", i))
+		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest)
 		idWest, err := svc.Admit(peerWest)
 		if err != nil {
 			t.Fatal(err)
@@ -2446,7 +2446,7 @@ func TestUILogSSHPreProofRejectionsDoNotEnterClientRing(t *testing.T) {
 	})
 
 	// Enroll enrolled.Client, acquire a box grant, and issue a real CA-signed SSH user certificate.
-	peerHonest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "honest-ssh")
+	peerHonest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	idHonest, err := svc.Admit(peerHonest)
 	if err != nil {
 		t.Fatal(err)

@@ -942,7 +942,6 @@ func startMiniGatewayForSSH(t *testing.T, now time.Time, sshHost string, sshPort
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    h.workDir,
-		Slug:   "sshtest",
 		Getenv: func(k string) string { return initEnv[k] },
 		Now:    func() time.Time { return now },
 	}); err != nil {
@@ -2140,7 +2139,6 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    workDir,
-		Slug:   "box-agent",
 		Getenv: func(k string) string { return initEnv[k] },
 		Now:    func() time.Time { return now },
 	}); err != nil {

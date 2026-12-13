@@ -89,7 +89,7 @@ func newStandingAWSFixture(t *testing.T, bind bool) *standingAWSFixture {
 		t.Fatal(err)
 	}
 	f.work = work
-	res, err := Init(t.Context(), InitOptions{Cwd: work, Slug: "aws-standing", Getenv: f.env(""), Now: f.gw.Now})
+	res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: f.env(""), Now: f.gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
