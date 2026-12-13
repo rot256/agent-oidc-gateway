@@ -79,11 +79,18 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		_ = wait.Wait()
 		close(done)
 	}()
-	// Let gw wait reach its long poll before the gateway goes away.
+	// Let gw wait reach its long poll before the gateway goes away: the
+	// gateway logs gw wait's listing of requests when it has answered it,
+	// and gw wait starts the long poll next. (The poll itself is logged
+	// only when it ends.)
 	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(proc.logs.String(), `"route":"/gw/v1/requests/pending/`) && time.Now().Before(deadline) {
+	for !strings.Contains(proc.logs.String(), `"method":"GET","route":"/gw/v1/requests","principal_id"`) {
+		if time.Now().After(deadline) {
+			t.Fatal("gw wait did not list its requests within 10s")
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	time.Sleep(200 * time.Millisecond)
 	proc.stop()
 	proc = start()
 	defer proc.stop()
