@@ -89,7 +89,9 @@ func extractCSRFFromHTML(t *testing.T, htmlBody string) string {
 	return m[1]
 }
 
-func signInStatusUI(t *testing.T, client *http.Client, statusBase string, uiAuth *e2eUIAuth, user idp.User) {
+// signInStatusUI signs user in to the owner UI and returns the session
+// cookie the callback set.
+func signInStatusUI(t *testing.T, client *http.Client, statusBase string, uiAuth *e2eUIAuth, user idp.User) *http.Cookie {
 	t.Helper()
 	uiAuth.mu.Lock()
 	uiAuth.nextUser = user
@@ -136,4 +138,11 @@ func signInStatusUI(t *testing.T, client *http.Client, statusBase string, uiAuth
 	if cbResp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("GET /login/callback = %d, want 303", cbResp.StatusCode)
 	}
+	for _, c := range cbResp.Cookies() {
+		if c.Name == "__Host-gw_session" {
+			return c
+		}
+	}
+	t.Fatal("GET /login/callback set no session cookie")
+	return nil
 }

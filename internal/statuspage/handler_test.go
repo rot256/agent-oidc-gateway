@@ -2607,46 +2607,12 @@ func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {
 	}
 
 	// Once existing sessions expire, owner 3 can sign in cleanly.
-	owner3C1, err := login(now.Add(sessionLifetime+time.Hour), "sub-3", "approver-3")
+	owner3C1, err := login(now.Add(h.sessionLifetime.Idle+time.Hour), "sub-3", "approver-3")
 	if err != nil {
 		t.Fatalf("owner3 login after expiry: %v", err)
 	}
 	if !valid(owner3C1) {
 		t.Fatal("owner 3 session should be valid after expired entries reclaimed")
-	}
-}
-
-func TestUISessionExpiresAfterOneHour(t *testing.T) {
-	svc, err := credservice.NewUnlocked(testStatusConfig(), auditlog.New(&bytes.Buffer{}, 50))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Close()
-
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	h := NewHandler(svc, &stubUIAuth{sub: "approver-1"}, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
-	h.now = func() time.Time { return now }
-
-	rec := httptest.NewRecorder()
-	if err := h.createSession(rec, "https://idp.example.com", idp.User{Sub: "s1", Username: "approver-1", Groups: []string{"ops"}}); err != nil {
-		t.Fatalf("createSession: %v", err)
-	}
-	cookie := rec.Result().Cookies()[0]
-	if cookie.MaxAge != int(time.Hour/time.Second) {
-		t.Fatalf("session cookie MaxAge = %d, want %d", cookie.MaxAge, int(time.Hour/time.Second))
-	}
-
-	reqAt := func(at time.Time) (*uiSession, bool) {
-		now = at
-		r := httptest.NewRequest(http.MethodGet, "https://ui.example.com/", nil)
-		r.AddCookie(cookie)
-		return h.authenticatedSession(r)
-	}
-	if sess, ok := reqAt(now.Add(59 * time.Minute)); !ok || len(sess.groups) != 1 || sess.groups[0] != "ops" {
-		t.Fatalf("session at 59m = (%+v, %v), want active with session groups", sess, ok)
-	}
-	if sess, ok := reqAt(now.Add(time.Hour)); ok {
-		t.Fatalf("session at 1h = %+v, want expired", sess)
 	}
 }
 

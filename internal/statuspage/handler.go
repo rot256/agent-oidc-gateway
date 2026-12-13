@@ -42,7 +42,6 @@ const (
 	sessionCookieName      = "__Host-gw_session"
 	loginCSRFCookieName    = "__Host-gw_login_csrf"
 	loginTxCookieName      = "__Host-gw_login_tx"
-	sessionLifetime        = time.Hour
 	loginStateTTL          = 10 * time.Minute
 	csrfTTL                = 30 * time.Minute
 	maxSessionCSRFTokens   = 64
@@ -77,8 +76,19 @@ type uiSession struct {
 	display    string   // UI label only; never used for authorization.
 	groups     []string // Verified IdP groups from this login session.
 	createdAt  time.Time
-	expiresAt  time.Time
+	lastUsed   time.Time // Last authenticated request; restarts the idle timeout.
 	csrfTokens map[string]time.Time
+}
+
+// expiresAt is when s ends under lt: lt.Idle after its last authenticated
+// use or lt.Max after sign-in, whichever is first. Liveness is computed
+// from the current lifetime, so a reload that shortens it applies at once.
+func (s *uiSession) expiresAt(lt config.UISessionLifetime) time.Time {
+	idle := s.lastUsed.Add(lt.Idle)
+	if hard := s.createdAt.Add(lt.Max); hard.Before(idle) {
+		return hard
+	}
+	return idle
 }
 
 type loginSubject struct {
@@ -128,6 +138,34 @@ func WithBaseURL(rawURL string) HandlerOption {
 	}
 }
 
+// WithSessionLifetime sets the sign-in session lifetime (status_page.session)
+// in place of the defaults. It panics if either duration is not positive.
+func WithSessionLifetime(lt config.UISessionLifetime) HandlerOption {
+	checkSessionLifetime(lt)
+	return func(h *Handler) { h.sessionLifetime = lt }
+}
+
+func checkSessionLifetime(lt config.UISessionLifetime) {
+	if lt.Idle <= 0 || lt.Max <= 0 {
+		panic("statuspage: session idle and max must be positive")
+	}
+}
+
+// SetSessionLifetime replaces the sign-in session lifetime, as a config
+// reload does. It applies to existing sessions at once: sessions now past
+// the new idle timeout or maximum end. Cookies already issued keep their
+// Max-Age; the server refuses them once the session has ended.
+func (h *Handler) SetSessionLifetime(lt config.UISessionLifetime) {
+	checkSessionLifetime(lt)
+	now := h.now().UTC()
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	h.sessionLifetime = lt
+	for k := range h.sessions {
+		h.liveSessionLocked(k, now)
+	}
+}
+
 // Handler serves the owner/approver listener: OIDC UI login (/login,
 // /login/callback, /logout), unlock form while locked (only when an interactive
 // unlock key is configured), Sessions (/), Log (/log), Approve (/approve/<id>),
@@ -153,6 +191,7 @@ type Handler struct {
 	nextLoginSequence atomic.Uint64
 
 	sessMu                sync.Mutex
+	sessionLifetime       config.UISessionLifetime
 	maxSessions           int
 	maxSessionsPerSubject int
 	sessions              map[[32]byte]*uiSession
@@ -192,6 +231,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		logTmpl:               logTemplate,
 		errorTmpl:             errorTemplate,
 		loginAEAD:             aead,
+		sessionLifetime:       config.UISessionConfig{}.Effective(),
 		maxSessions:           maxUISessions,
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
@@ -422,6 +462,11 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	if sess == nil {
 		return nil, false
 	}
+	// Each authenticated request restarts the idle timeout; the maximum
+	// from sign-in still applies.
+	if now.After(sess.lastUsed) {
+		sess.lastUsed = now
+	}
 	cp := *sess
 	cp.groups = slices.Clone(sess.groups)
 	return &cp, true
@@ -453,7 +498,7 @@ func (h *Handler) liveSessionLocked(key [32]byte, now time.Time) *uiSession {
 	if s == nil {
 		return nil
 	}
-	if !now.Before(s.expiresAt) {
+	if !now.Before(s.expiresAt(h.sessionLifetime)) {
 		delete(h.sessions, key)
 		return nil
 	}
@@ -491,15 +536,19 @@ func (h *Handler) installSession(w http.ResponseWriter, issuer string, user idp.
 		groups:     groups,
 		csrfTokens: make(map[string]time.Time),
 	}
-	if err := h.commitLogin(session, attempt, loginErr); err != nil {
+	cookieMaxAge, err := h.commitLogin(session, attempt, loginErr)
+	if err != nil {
 		return err
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    tok,
-		Path:     "/",
-		MaxAge:   int(sessionLifetime / time.Second),
+		Name:  sessionCookieName,
+		Value: tok,
+		Path:  "/",
+		// The cookie lasts for the session's maximum lifetime. The idle
+		// timeout and any shorter lifetime after a reload are enforced on
+		// the server, so uses never need to refresh the cookie.
+		MaxAge:   cookieMaxAge,
 		HttpOnly: true,
 		Secure:   true,
 		// SameSite=Lax allows top-level cross-site GET redirects from the IdP
@@ -553,12 +602,13 @@ func (h *Handler) recordLoginLocked(subject loginSubject, sequence uint64, now t
 }
 
 // commitLogin orders completion and session changes under the same lock.
-func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr error) error {
+// It returns the session cookie's Max-Age in seconds.
+func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr error) (int, error) {
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	now := h.now().UTC()
 	if err := h.recordLoginLocked(loginSubject{session.issuer, session.rawSub}, attempt.sequence, now); err != nil {
-		return err
+		return 0, err
 	}
 	if !now.Before(attempt.expiresAt) {
 		loginErr = errStaleLogin
@@ -570,7 +620,7 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 	subjectCount := 0
 	for k, s := range h.sessions {
 		switch {
-		case !now.Before(s.expiresAt):
+		case !now.Before(s.expiresAt(h.sessionLifetime)):
 			delete(h.sessions, k)
 		case !sameSubject(s):
 			continue
@@ -582,7 +632,7 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 		}
 	}
 	if loginErr != nil {
-		return loginErr
+		return 0, loginErr
 	}
 
 	limit := h.maxSessions
@@ -607,16 +657,16 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 		}
 		// Never evict another subject's entry.
 		if oldest == nil {
-			return errSessionCapacity
+			return 0, errSessionCapacity
 		}
 		delete(h.sessions, oldestKey)
 		subjectCount--
 	}
 
 	session.createdAt = now
-	session.expiresAt = now.Add(sessionLifetime)
+	session.lastUsed = now
 	h.sessions[session.key] = session
-	return nil
+	return int(h.sessionLifetime.Max / time.Second), nil
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
