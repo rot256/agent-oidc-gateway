@@ -260,6 +260,35 @@ clients:
 	}
 	link := extractCLIField(t, add.out, "approval_url: ")
 	id := strings.TrimPrefix(link, f.uiOrigin+"/approve/")
+	// The approval rechecks the repository with GitHub. A rate limit, a
+	// move or a refusal blocks it with its own reason, never as a
+	// different repository, and the request stays pending.
+	for _, tc := range []struct {
+		status int
+		header map[string]string
+		want   string
+	}{
+		{http.StatusTooManyRequests, map[string]string{"Retry-After": "42"}, "GitHub is rate limiting the gateway&#39;s GitHub credential, so the gateway could not check this repository. Try again after 42s."},
+		{http.StatusMovedPermanently, map[string]string{"Location": "https://api.github.com/repositories/4242"}, "GitHub reports that this repository was renamed or transferred."},
+		{http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "4999"}, "GitHub refused the gateway&#39;s lookup of this repository"},
+	} {
+		form := loadForm(t, ui, link, "/approve/"+id+"/continue")
+		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/repos/") {
+				return false
+			}
+			for k, v := range tc.header {
+				w.Header().Set(k, v)
+			}
+			w.WriteHeader(tc.status)
+			return true
+		})
+		body := submitForm(t, ui, f.uiOrigin, form, http.StatusConflict)
+		gh.fault.Store(nil)
+		if !strings.Contains(body, tc.want) || strings.Contains(body, "leads to a different repository") {
+			t.Fatalf("approval with GitHub answering %d: page does not say %q, or reports a different repository:\n%s", tc.status, tc.want, body)
+		}
+	}
 	if body := submitForm(t, ui, f.uiOrigin, loadForm(t, ui, link, "/approve/"+id+"/continue"), http.StatusOK); !strings.Contains(body, "Access Approved") {
 		t.Fatal("approval page did not confirm approval")
 	}

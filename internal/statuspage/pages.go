@@ -499,8 +499,21 @@ func repoProblemText(err error) string {
 		return "GitHub does not show this repository to the gateway's GitHub credential any more. It was deleted, renamed, or made inaccessible."
 	case credservice.RepositoryLookupFailed:
 		return "The gateway could not check this repository with GitHub. Try again."
-	default:
+	case credservice.RepositoryRateLimited:
+		msg := "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not check this repository."
+		var limited *githubpolicy.RateLimitError
+		if errors.As(err, &limited) {
+			return msg + " Try again after " + limited.RetryAfter.String() + "."
+		}
+		return msg + " Try again later."
+	case credservice.RepositoryMoved:
+		return "GitHub reports that this repository was renamed or transferred. The agent must request it under its current name."
+	case credservice.RepositoryLookupRefused:
+		return "GitHub refused the gateway's lookup of this repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+	case credservice.RepositoryIdentityChanged:
 		return "This name now leads to a different repository than the one requested. It was deleted and recreated, or another repository took its name."
+	default:
+		return "The gateway could not check this repository with GitHub."
 	}
 }
 
