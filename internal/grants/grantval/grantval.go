@@ -6,6 +6,7 @@
 package grantval
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -60,6 +61,8 @@ const (
 	// TargetStoredSecret is a secret stored with gw tokenize, named by its
 	// gateway-issued gwref:stored/<id> reference.
 	TargetStoredSecret
+	// TargetProject is a GitHub Projects (v2) project: Owner and ProjectNumber.
+	TargetProject
 	// TargetKindCount is the number of canonical target kinds.
 	TargetKindCount
 )
@@ -75,6 +78,10 @@ type Target struct {
 	Tag         string
 	AllowDelete bool
 	AllowUpdate bool
+
+	// ProjectNumber is the number of a GitHub project (owner/number), with
+	// Owner holding the project's owner login.
+	ProjectNumber int
 
 	// Box target field (boxes.<name>).
 	Box string
@@ -121,6 +128,8 @@ func (t Target) String() string {
 			s += " update"
 		}
 		return s
+	case TargetProject:
+		return t.Owner + "/" + strconv.Itoa(t.ProjectNumber)
 	case TargetBox:
 		return t.Box
 	case TargetAWS:

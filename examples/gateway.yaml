@@ -147,6 +147,7 @@ credential_groups:
     - "github:pull-requests:write acme/*"
     - "github:issues:write acme/*"
     - "github:actions:write acme/*"
+    - "github:projects:write acme/*"
     - "sign:commit"
   # Optional separate group for deleting refs, pushing tags, or signing tags.
   # Branch and tag patterns after "@" are case-sensitive (exact name or trailing

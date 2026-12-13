@@ -323,6 +323,9 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
 		return false
+	case grants.TargetProject:
+		before, after := old.GitHub, next.GitHub
+		return !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL()
 	case grants.TargetNone:
 		return sshpolicy.IsSignPermission(pair.Permission) &&
 			(!reflect.DeepEqual(old.Signing, next.Signing) || old.GitHub.Identity != next.GitHub.Identity)

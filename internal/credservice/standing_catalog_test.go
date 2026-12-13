@@ -21,6 +21,8 @@ func TestStandingCatalogDecided(t *testing.T) {
 		"github:issues:write":        grants.StandingAllowed,
 		"github:actions:read":        grants.StandingAllowed,
 		"github:actions:write":       grants.StandingAllowed,
+		"github:projects:read":       grants.StandingAllowed,
+		"github:projects:write":      grants.StandingAllowed,
 		"sign:commit":                grants.StandingAllowed,
 		"sign:tag":                   grants.StandingAllowed,
 		"token:use":                  grants.StandingAllowed,

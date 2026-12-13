@@ -232,6 +232,8 @@ func pairUsage(permission string) string {
 		return permission + " OWNER/REPO@<branch-pattern>[ delete] | OWNER/REPO@tag:<tag-pattern>[ delete][ update]"
 	case githubpolicy.IsPermission(permission):
 		return permission + " OWNER/REPO"
+	case githubpolicy.IsProjectPermission(permission):
+		return permission + " OWNER/NUMBER"
 	case aws.IsPermission(permission):
 		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:

@@ -110,6 +110,10 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 			{"token:delete", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Delete", "gwref:stored/0123456789abcdef0123456789abcdef",
 				"Stored by agent <code><bdi>storer</bdi></code>"}},
 		},
+		grants.TargetProject: {
+			{"github:projects:read", grants.Target{Owner: "acme", ProjectNumber: 7}, []string{"acme/7", "GitHub Projects:Read"}},
+			{"github:projects:write", grants.Target{Owner: "acme", ProjectNumber: 12}, []string{"acme/12", "GitHub Projects:Write"}},
+		},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, []string{"inference@https://api.example.com:8443"}}},
 		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, []string{"read@arn:aws:s3:::example"}}},
 		grants.TargetCloudflare:  {{"cloudflare:read", grants.Target{Cloudflare: "example.com"}, []string{"example.com"}}},

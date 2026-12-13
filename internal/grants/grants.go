@@ -41,6 +41,7 @@ const (
 	TargetCloudflare     = grantval.TargetCloudflare
 	TargetHetznerProject = grantval.TargetHetznerProject
 	TargetHCloudDNS      = grantval.TargetHCloudDNS
+	TargetProject        = grantval.TargetProject
 )
 
 // Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
@@ -60,7 +61,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if _, bad := forbiddenPermissions[scope]; bad {
 		return fmt.Errorf("scope %q is forbidden", scope)
 	}
-	if githubpolicy.IsPermission(scope) {
+	if githubpolicy.IsPermission(scope) || githubpolicy.IsProjectPermission(scope) {
 		return nil
 	}
 	if aws.IsPermission(scope) {
@@ -94,7 +95,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
 	}
 
-	if githubpolicy.IsPermission(permission) {
+	if githubpolicy.IsPermission(permission) || githubpolicy.IsProjectPermission(permission) {
 		target, err := githubpolicy.ParsePairTarget(permission, rawTarget)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)

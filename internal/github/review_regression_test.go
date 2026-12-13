@@ -461,6 +461,8 @@ func TestGitHubCapabilityTargetForms(t *testing.T) {
 		"github:issues:write":        "owner/name",
 		"github:actions:read":        "owner/name",
 		"github:actions:write":       "owner/name",
+		"github:projects:read":       "owner/number",
+		"github:projects:write":      "owner/number",
 	}
 	seen := make(map[string]bool)
 	for _, cap := range githubpolicy.PermissionCapabilities() {
