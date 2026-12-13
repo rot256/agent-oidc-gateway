@@ -307,6 +307,7 @@ var safeClientSentinels = []error{
 	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
 	ErrPendingRequestGone,
+	ErrPendingRequestLost,
 	ErrSignatureFileExists,
 	ErrTagSigningUnsupported,
 	ErrMissingSignCommitGrant,

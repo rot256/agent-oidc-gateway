@@ -198,7 +198,7 @@ command rather than guess one. Examples:
 | `grant_missing` | Run the printed `gw add` hint, then `gw wait`. If it says policy does not allow the pair, ask the human or use the named alternative. |
 | `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `gw gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `gw wait` was on was replaced or removed. Run `gw wait` again. |
-| `request_not_found` | Unknown request ID. Check `gw status`. |
+| `request_not_found` | Unknown request ID. Check `gw status`. Pending requests do not survive a gateway restart: when `gw wait` says the gateway no longer has the request, run `gw add` again. |
 | `grant_not_found` | No live grant with that ID. Check `gw status`. |
 | `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
 | `locked` | Gateway is locked. Ask the operator to unlock it, then retry. |

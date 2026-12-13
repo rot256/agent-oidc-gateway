@@ -519,7 +519,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	if len(page.Requests) == 0 {
-		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
+		fmt.Fprintln(opts.stderr, "gw wait: no pending request (pending requests do not survive a gateway restart); run \"gw add\" to request access")
 		return exitError
 	}
 	view := page.Requests[0]
