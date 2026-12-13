@@ -27,7 +27,7 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Read a secret from stdin, store it in gateway memory, and print its")
 	fmt.Fprintln(w, "gwref:stored/<id> reference for use with \"gw run\". You get a token:redeem")
 	fmt.Fprintln(w, "and a token:delete grant on it at once; anyone else, and you once those")
-	fmt.Fprintln(w, "grants end, asks with \"gw add token:redeem=<ref>\" and a human approves.")
+	fmt.Fprintln(w, "grants end, asks with \"gw add token:redeem=<ref>\" (usually a human approves).")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --description <text>  Describe the secret for the people approving access to it")

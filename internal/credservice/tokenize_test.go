@@ -1061,3 +1061,65 @@ func (b *lockedBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// An approval-free token:redeem or token:delete rule is the operator's
+// choice (rule 54): gw add with a valid reference grants the pair at once,
+// a reference that names nothing is refused, and nothing is ever standing
+// access, since only a request can name the reference.
+func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
+	cfg := rawConfig()
+	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
+	cfg.Access["stored"] = &config.AccessEntry{None: true}
+	m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
+	pA, _ := enrollTestPeer(t, m)
+	pB, _ := enrollTestPeer(t, m)
+	id, _ := storeSecret(t, m, pA, storedCanary, "")
+
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), pB, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	for _, perm := range []string{secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete} {
+		if !slices.Contains(caps.Instant, config.RuleSummary{Permission: perm}) ||
+			slices.ContainsFunc(caps.Standing, func(r config.RuleSummary) bool { return r.Permission == perm }) {
+			t.Fatalf("caps standing %v instant %v, want %s instant", caps.Standing, caps.Instant, perm)
+		}
+	}
+
+	// Without gw add there is no access, standing or otherwise.
+	prob := redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
+	requireStoredNeed(t, prob, secretpolicy.PermTokenRedeem, id)
+	if prob.Need[0].Standing {
+		t.Fatal("the missing grant is described as standing access")
+	}
+
+	// gw add with a valid reference is granted at once, with normal terms.
+	sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK)
+	if sub.Status != RequestApproved || len(sub.Pairs) != 1 || sub.Pairs[0].GrantID == "" || sub.Pairs[0].Disposition == "standing" {
+		t.Fatalf("approval-free share request = %+v, want an instant grant", sub)
+	}
+	if redeemStored(t, m, pB, id) != storedCanary {
+		t.Fatal("the instant grant did not redeem")
+	}
+	// It is a grant: gw rm ends it.
+	rel := controlResult[releaseResult](t, control(m, t.Context(), pB, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != sub.Pairs[0].GrantID {
+		t.Fatalf("release = %+v", rel)
+	}
+	redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
+
+	// A reference that names nothing is refused.
+	r := control(m, t.Context(), pB, http.MethodPost, routeRequests,
+		fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"gwref:stored/%s"}]}`, strings.Repeat("0", 32)))
+	if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.StoredMissing {
+		t.Fatalf("request for a missing ref = %+v", prob)
+	}
+
+	// No standing record exists for any identity.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.sessionsByID {
+		for _, g := range s.grants {
+			if g.isStanding() {
+				t.Fatalf("standing record %+v", g.standing)
+			}
+		}
+	}
+}

@@ -34,8 +34,8 @@ func TestStandingCatalogDecided(t *testing.T) {
 		"hetzner:storage:dangerous":  grants.StandingAllowed,
 		"aws:assume":                 grants.StandingAllowed,
 		"gateway:logs":               grants.StandingInstantOnly,
-		"token:redeem":               grants.StandingApprovalOnly,
-		"token:delete":               grants.StandingApprovalOnly,
+		"token:redeem":               grants.StandingInstantOnly,
+		"token:delete":               grants.StandingInstantOnly,
 		"cloudflare:dns-edit":        grants.StandingAllowed,
 	}
 	cf := &cloudflare.Capability{Scopes: []cloudflare.ScopeInfo{{Name: "dns-edit"}}}
