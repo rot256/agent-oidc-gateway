@@ -3,6 +3,9 @@ package sshgw_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"net"
 	"regexp"
@@ -31,9 +34,15 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 		// wrongHostKey pins a host key the box does not have; wrongAcctKey
 		// gives the gateway an account key the box does not accept.
 		wrongHostKey, wrongAcctKey bool
-		dial                       func(box *pipeListener) (net.Conn, error)
-		want                       string
-		stage                      string
+		// ecdsaPin pins an ECDSA host key, while the box has only an
+		// Ed25519 one: a host key of another type.
+		ecdsaPin bool
+		// slowLogin makes the box answer the login only after the
+		// gateway's dial timeout.
+		slowLogin bool
+		dial      func(box *pipeListener) (net.Conn, error)
+		want      string
+		stage     string
 	}{
 		{
 			name:  "dial",
@@ -52,6 +61,18 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 			wrongAcctKey: true,
 			want:         "gateway: could not connect to box " + concBox + ": the box refused the login as " + concAccount,
 			stage:        "auth",
+		},
+		{
+			name:     "host key of another type",
+			ecdsaPin: true,
+			want:     "gateway: could not connect to box " + concBox + ": its host key does not match the gateway's configuration",
+			stage:    "hostkey_mismatch",
+		},
+		{
+			name:      "login answered too late",
+			slowLogin: true,
+			want:      "gateway: could not run the command on box " + concBox,
+			stage:     "handshake",
 		},
 		{
 			name: "other",
@@ -78,6 +99,17 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 			if tc.wrongAcctKey {
 				gwAcctPEM, _ = sshtest.GenerateEd25519KeyPair(t)
 			}
+			if tc.ecdsaPin {
+				priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub, err := ssh.NewPublicKey(&priv.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pinned = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+			}
 			cfg := concConfig(hostPEM, caPEM, signPEM, boxAddr, pinned, gwAcctPEM, time.Hour)
 			var logBuf sshtest.SyncBuffer
 			log := auditlog.New(&logBuf, 100)
@@ -86,15 +118,26 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer svc.Close()
-			srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM}, svc, log)
+			dialTimeout := 5 * time.Second
+			if tc.slowLogin {
+				dialTimeout = 500 * time.Millisecond
+			}
+			srv, err := sshgw.NewServer(sshgw.Config{HostKeyPEM: hostPEM, CAKeyPEM: caPEM, DialTimeout: dialTimeout}, svc, log)
 			if err != nil {
 				t.Fatal(err)
 			}
 			boxLn, execStarted, _, closeBox := startPipeBox(t, boxHostPEM, acctPubAuth)
 			defer closeBox()
-			srv.SetDialContextForTest(func(context.Context, string, string) (net.Conn, error) {
-				if tc.dial != nil {
+			var slowAddr string
+			if tc.slowLogin {
+				slowAddr = startSlowLoginBox(t, boxHostPEM)
+			}
+			srv.SetDialContextForTest(func(ctx context.Context, network, _ string) (net.Conn, error) {
+				switch {
+				case tc.dial != nil:
 					return tc.dial(boxLn)
+				case tc.slowLogin:
+					return (&net.Dialer{}).DialContext(ctx, network, slowAddr)
 				}
 				return boxLn.dial()
 			})
@@ -156,4 +199,41 @@ func TestBoxUpstreamFailureReported(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startSlowLoginBox runs a box over TCP that answers a login only after 3 s,
+// past the gateway's dial timeout in the test. It reads everything the
+// gateway sends meanwhile, so the gateway's writes go through and only the
+// missing answer times out.
+func startSlowLoginBox(t *testing.T, hostPEM string) string {
+	t.Helper()
+	hostKey, err := ssh.ParsePrivateKey([]byte(hostPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+			time.Sleep(3 * time.Second)
+			return nil, errors.New("too late")
+		},
+	}
+	cfg.AddHostKey(hostKey)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _, _, _ = ssh.NewServerConn(c, cfg)
+			}()
+		}
+	}()
+	return ln.Addr().String()
 }

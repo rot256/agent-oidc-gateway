@@ -3,6 +3,9 @@ package gitgw
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -12,6 +15,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -711,6 +716,35 @@ func TestExecRejectionPaths(t *testing.T) {
 				}
 				if strings.Contains(res.stderr, "ssh:") || strings.Contains(res.stderr, "mismatch") {
 					t.Errorf("stderr %q includes the underlying error", res.stderr)
+				}
+			},
+		},
+		{
+			name: "upstream_host_key_of_another_type",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				// GitHub presents an Ed25519 key; pin only an ECDSA one, so
+				// host key algorithm negotiation fails before any key check.
+				priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pub, err := ssh.NewPublicKey(&priv.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h, buf := newHandler(t, newLiveAuth(), func(cfg *Config) {
+					cfg.HostKeys = []string{strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}
+				})
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not connect to GitHub (log ",
+			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
+				if !strings.Contains(logText, `"stage":"hostkey_mismatch"`) {
+					t.Errorf("audit log missing stage hostkey_mismatch:\n%s", logText)
 				}
 			},
 		},

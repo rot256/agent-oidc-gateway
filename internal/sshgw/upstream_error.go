@@ -4,6 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net"
+	"slices"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // UpstreamConnectStage classifies which phase of connecting to an upstream
@@ -104,4 +109,78 @@ func boxConnectMessage(box, account string, e *UpstreamConnectError) string {
 		msg = "could not run the command on box " + box
 	}
 	return "gateway: " + msg + " (log " + e.LogID + ")\n"
+}
+
+// HandshakeFailure describes a failed SSH client handshake to an upstream,
+// for HandshakeStage.
+type HandshakeFailure struct {
+	// Err is the handshake's error.
+	Err error
+	// HostKeyAlgorithms are the host key algorithms the client offered:
+	// those of the pinned host keys.
+	HostKeyAlgorithms []string
+	// HostKeyRejected: the host key callback refused the server's key.
+	HostKeyRejected bool
+	// TransportFailed: reading from or writing to the connection failed
+	// (end of file, a timeout, a reset) during the handshake.
+	TransportFailed bool
+	// AuthAttempted: the client sent an authentication request.
+	AuthAttempted bool
+}
+
+// HandshakeStage classifies a failed handshake. A host key the pinned keys
+// do not match is a host key mismatch, also when the server offers none of
+// the pinned keys' algorithms (a key of another type), which fails before
+// the host key callback runs. A connection that failed is a handshake
+// failure even after an authentication request: only an answer the server
+// sent can be a refused login.
+func HandshakeStage(f HandshakeFailure) UpstreamConnectStage {
+	var negErr *ssh.AlgorithmNegotiationError
+	switch {
+	case f.HostKeyRejected:
+		return ConnectStageHostKeyMismatch
+	case errors.As(f.Err, &negErr) && len(f.HostKeyAlgorithms) > 0 && slices.Equal(negErr.SupportedAlgorithms, f.HostKeyAlgorithms):
+		return ConnectStageHostKeyMismatch
+	case f.TransportFailed:
+		return ConnectStageHandshake
+	case f.AuthAttempted:
+		return ConnectStageAuth
+	}
+	return ConnectStageHandshake
+}
+
+// failureRecordingConn records whether a read from or write to the
+// connection has failed.
+type failureRecordingConn struct {
+	net.Conn
+	mu     sync.Mutex
+	failed bool
+}
+
+func (c *failureRecordingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.markFailed()
+	}
+	return n, err
+}
+
+func (c *failureRecordingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		c.markFailed()
+	}
+	return n, err
+}
+
+func (c *failureRecordingConn) markFailed() {
+	c.mu.Lock()
+	c.failed = true
+	c.mu.Unlock()
+}
+
+func (c *failureRecordingConn) hasFailed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failed
 }

@@ -234,12 +234,13 @@ func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, *trackedSSH
 	if err != nil {
 		tracked.markClosing()
 		_ = tracked.Close()
-		stage := sshgw.ConnectStageHandshake
-		if hostKeyMismatch.Load() || errors.Is(err, errUpstreamHostKeyMismatch) {
-			stage = sshgw.ConnectStageHostKeyMismatch
-		} else if authAttempted.Load() {
-			stage = sshgw.ConnectStageAuth
-		}
+		stage := sshgw.HandshakeStage(sshgw.HandshakeFailure{
+			Err:               err,
+			HostKeyAlgorithms: h.hostKeyAlgos,
+			HostKeyRejected:   hostKeyMismatch.Load() || errors.Is(err, errUpstreamHostKeyMismatch),
+			TransportFailed:   tracked.abortedBeforeChannelClose(),
+			AuthAttempted:     authAttempted.Load(),
+		})
 		return nil, nil, stage, fmt.Errorf("upstream ssh handshake: %w", err)
 	}
 	_ = tracked.SetDeadline(time.Time{})
