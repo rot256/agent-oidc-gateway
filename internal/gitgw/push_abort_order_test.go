@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -99,40 +100,87 @@ func (c *exitRecordingChannel) sentLiveExit() bool {
 	return c.liveExit
 }
 
-// TestPushGrantEndDropsAgentConnectionFirst revokes a grant that backs one
-// of the pushed refs (not the grant the operation was admitted under) after
-// the push has started reaching GitHub, or right after the per-ref
-// authorization returned and before the push is bound to its grants. The
-// relay must drop the agent's connection before aborting the upstream:
+// TestPushGrantEndDropsAgentConnectionFirst ends a grant or the session at
+// each point of a push: a grant backing one of the pushed refs after the
+// push has started reaching GitHub or right after the per-ref
+// authorization, the session at the final liveness check, and the grant
+// the operation was admitted under right before the per-ref
+// authorization. The relay must drop the agent's connection before
+// aborting the upstream or answering:
 // aborting first lets it send the agent an exit status (255, or 0 with a
 // report-status refusal) over the live connection, which git's SSH client
 // takes for the command ending.
 func TestPushGrantEndDropsAgentConnectionFirst(t *testing.T) {
-	for _, beforeBind := range []bool{false, true} {
-		name := "after forwarding starts"
-		if beforeBind {
-			name = "before the push is bound"
-		}
-		t.Run(name, func(t *testing.T) { testPushGrantEndOrder(t, beforeBind) })
+	for _, phase := range []pushEndPhase{
+		pushEndAfterForwarding,
+		pushEndBeforeBinding,
+		pushEndSessionAtFinalCheck,
+		pushEndAdmittingGrantBeforeRefs,
+	} {
+		t.Run(phase.String(), func(t *testing.T) { testPushGrantEndOrder(t, phase) })
 	}
 }
 
-// revokeOnAuth runs revoke right after a per-ref push authorization
-// returns.
+// pushEndPhase is when, during a push, a grant or the session ends.
+type pushEndPhase int
+
+const (
+	// The other grant ends once the commands reach GitHub.
+	pushEndAfterForwarding pushEndPhase = iota
+	// The other grant ends right after the per-ref authorization.
+	pushEndBeforeBinding
+	// The session ends at the push's final liveness check.
+	pushEndSessionAtFinalCheck
+	// The grant the operation was admitted under ends right before the
+	// per-ref authorization.
+	pushEndAdmittingGrantBeforeRefs
+)
+
+func (p pushEndPhase) String() string {
+	return [...]string{
+		"other grant ends after forwarding starts",
+		"other grant ends before the push is bound",
+		"session ends at the final check",
+		"admitting grant ends before per-ref authorization",
+	}[p]
+}
+
+// revokeOnAuth runs hooks around the push's authorization calls:
+// beforeRefs and afterRefs around a per-ref push authorization, and
+// onSessionCheck before each liveness check (numbered from 1).
 type revokeOnAuth struct {
 	Authorizer
-	revoke func()
+	beforeRefs, afterRefs func()
+	onSessionCheck        func(n int)
+	hideSessionEnd        bool
+	checks                int
 }
 
 func (a *revokeOnAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
+	if len(refs) > 0 && a.beforeRefs != nil {
+		a.beforeRefs()
+	}
 	res, err := a.Authorizer.AuthorizeGitPush(ctx, id, owner, repo, refs...)
-	if err == nil && len(refs) > 0 && a.revoke != nil {
-		a.revoke()
+	if len(refs) > 0 && a.afterRefs != nil {
+		a.afterRefs()
 	}
 	return res, err
 }
 
-func testPushGrantEndOrder(t *testing.T, beforeBind bool) {
+func (a *revokeOnAuth) SessionLive(id string) (<-chan struct{}, bool) {
+	a.checks++
+	if a.onSessionCheck != nil {
+		a.onSessionCheck(a.checks)
+	}
+	done, live := a.Authorizer.SessionLive(id)
+	if a.hideSessionEnd {
+		// The relay's watcher must not be what drops the connection.
+		return nil, live
+	}
+	return done, live
+}
+
+func testPushGrantEndOrder(t *testing.T, phase pushEndPhase) {
 	repo := concOwner + "/" + concRepo
 	cfg := &config.Config{
 		Instance:  "git-push-abort-order-test",
@@ -222,9 +270,37 @@ func testPushGrantEndOrder(t *testing.T, beforeBind bool) {
 			t.Error(err)
 		}
 	}
-	if beforeBind {
-		authz.revoke = revokeOther
-	} else {
+	switch phase {
+	case pushEndBeforeBinding:
+		authz.afterRefs = revokeOther
+	case pushEndSessionAtFinalCheck:
+		// Neither the relay's watcher nor the end of the operation's
+		// context (which the session's end also cancels) must be what
+		// drops the connection: hide the one, and with one processor
+		// the handler refuses the push before the other runs.
+		authz.hideSessionEnd = true
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		// The first liveness check is the operation's admission, the
+		// second the push's final check before forwarding.
+		authz.onSessionCheck = func(n int) {
+			if n == 2 {
+				if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver", nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	case pushEndAdmittingGrantBeforeRefs:
+		// The handler goes on to refuse the push in the goroutine that
+		// revoked the grant; with one processor the relay's watcher,
+		// woken by the revocation, does not get to drop the connection
+		// first.
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		authz.beforeRefs = func() {
+			if err := mgr.RevokeGrant(context.Background(), req.SessionID, admitted.GrantID, "approver", nil); err != nil {
+				t.Error(err)
+			}
+		}
+	default:
 		// Once the commands reach GitHub, end the other grant and hold
 		// the push there until the gateway closes the upstream.
 		e.up.setBeforeReceiveCommand(func() {

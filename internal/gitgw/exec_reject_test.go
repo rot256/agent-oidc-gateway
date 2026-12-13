@@ -125,6 +125,10 @@ type rejectStubAuth struct {
 	repoID       int64
 	prefix       string
 	revokeBefore bool
+	// revokeOnCall, when positive, ends the grant (closes grantDone and
+	// fails AuthorizeSession with a missing grant) from that call on.
+	revokeOnCall int
+	calls        int
 }
 
 func (a *rejectStubAuth) SessionLive(string) (<-chan struct{}, bool) {
@@ -139,6 +143,13 @@ func (a *rejectStubAuth) SessionLive(string) (<-chan struct{}, bool) {
 func (a *rejectStubAuth) AuthorizeSession(_ context.Context, sid string, _ grants.Pair) (*credservice.AuthorizationResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.calls++
+	if a.revokeOnCall > 0 && a.calls >= a.revokeOnCall {
+		if a.calls == a.revokeOnCall {
+			close(a.grantDone)
+		}
+		return nil, &credservice.MissingGrantError{}
+	}
 	if a.readErr != nil {
 		return nil, a.readErr
 	}
@@ -727,6 +738,47 @@ func TestExecRejectionPaths(t *testing.T) {
 				}
 				if strings.Contains(res.stderr, "ssh:") || strings.Contains(res.stderr, "mismatch") {
 					t.Errorf("stderr %q includes the underlying error", res.stderr)
+				}
+			},
+		},
+		{
+			// Admitted, but the grant has ended before the relay starts:
+			// the connection is dropped, as the watcher would, with no
+			// refusal or exit status.
+			name: "grant_ended_before_relay",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				close(auth.grantDone)
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, logText string) {
+				if res.stderr != "" || !strings.Contains(logText, `"reason":"grant_ended"`) {
+					t.Errorf("stderr %q, log:\n%s", res.stderr, logText)
+				}
+			},
+		},
+		{
+			// The grant ends between admission and the fetch's repository
+			// re-check: dropped, not "repository identity does not match".
+			name: "grant_ended_at_identity_check",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.revokeOnCall = 2
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit: -1,
+			checkLog: func(t *testing.T, res rawExecResult, _ string) {
+				if res.stderr != "" {
+					t.Errorf("the agent got a refusal: %q", res.stderr)
 				}
 			},
 		},

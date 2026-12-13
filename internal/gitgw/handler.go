@@ -280,6 +280,31 @@ func failExec(req sshgw.GitExecRequest, msg string) {
 	sendExitStatus(req.Channel, 1)
 }
 
+// authorityEnded reports whether the grant the operation was admitted
+// under, or its session, has ended. A refusal on such an operation is not
+// sent: the agent's connection is dropped instead, as when the grant or
+// session ends while the operation runs, whether or not the watcher has
+// acted yet.
+func (h *Handler) authorityEnded(sessionID string, auth *credservice.AuthorizationResult) bool {
+	select {
+	case <-auth.Done:
+		return true
+	default:
+	}
+	_, live := h.auth.SessionLive(sessionID)
+	return !live
+}
+
+// failOp refuses an admitted operation with msg, or drops the agent's
+// connection if its grant or session has ended.
+func (h *Handler) failOp(req sshgw.GitExecRequest, auth *credservice.AuthorizationResult, msg string) {
+	if h.authorityEnded(req.SessionID, auth) {
+		agentCloser(req)()
+		return
+	}
+	failExec(req, msg)
+}
+
 // HandleExec implements sshgw.GitHandler.
 func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	req.Client = h.resolveClient(req)
@@ -378,6 +403,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", auditlog.DenialCode("session_not_live"),
 		)
+		// Not admitted yet: refuse with the reason, like every other
+		// admission refusal. Once admitted, a session or grant that ends
+		// drops the connection instead.
 		failExec(req, "gateway: session ended\n")
 		return
 	}
@@ -441,7 +469,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", "grant_ended",
 		)
-		failExec(req, "gateway: Git grant ended; retry\n")
+		// Admitted, and the grant has already ended: drop the
+		// connection, as the watcher would.
+		closeAgent()
 		return
 	default:
 	}
@@ -560,7 +590,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 			"result", "denied",
 			"reason", "config_changed",
 		)
-		failExec(req, "gateway: Git configuration changed; retry\n")
+		h.failOp(req, auth, "gateway: Git configuration changed; retry\n")
 		return false
 	}
 	perm := githubpolicy.PermContentsRead
@@ -581,7 +611,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 		"result", "denied",
 		"reason", auditlog.DenialCode("repo_identity_unverified"),
 	)
-	failExec(req, "gateway: GitHub repository identity does not match the grant\n")
+	h.failOp(req, auth, "gateway: GitHub repository identity does not match the grant\n")
 	return false
 }
 
@@ -595,7 +625,7 @@ func (h *Handler) handleUpstreamConnectFailure(req sshgw.GitExecRequest, parsed 
 		"result", "upstream_error",
 		"reason", "upstream_connect_failed",
 	}, connectErr.LogFields()...)...)
-	failExec(req, githubConnectMessage(connectErr)+"\n")
+	h.failOp(req, auth, githubConnectMessage(connectErr)+"\n")
 }
 
 func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
@@ -711,7 +741,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	parsedPush, parseErr := parsePushCommandsWithLimit(req.Channel, h.pushCommandLimit())
 
+	closeAgent := agentCloser(req)
 	refusePush := func(verifiedRepo, outcome, reason string, refCount int, caps pushCapabilities, decisions []pushRefDecision, fallbackMsg string, drainStdin bool) {
+		// The grant the operation was admitted under, or the session,
+		// ended: drop the agent's connection before tearing down the
+		// upstream, so neither the refusal nor an exit status reaches it.
+		if h.authorityEnded(req.SessionID, auth) {
+			closeAgent()
+		}
 		useReportStatus := len(decisions) > 0 && caps.supportsReportStatus()
 		exitCode := uint32(1)
 		if useReportStatus {
@@ -858,7 +895,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	pushCtx, cancelPush := pushAuth.BindContext(ctx)
 	defer cancelPush()
-	closeAgent := agentCloser(req)
 	if pushCtx.Err() != nil {
 		// A grant backing a pushed ref ended after it was checked:
 		// drop the agent's connection before refusePush aborts the
