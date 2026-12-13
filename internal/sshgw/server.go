@@ -263,8 +263,12 @@ func (s *Server) HostPublicKey() ssh.PublicKey {
 	return s.hostPublicKey
 }
 
+// ErrAlreadyServing is returned by a second Serve on the same server.
+var ErrAlreadyServing = errors.New("sshgw: server is already serving a listener")
+
 // Serve accepts incoming TCP connections on ln until Close is called or ln
-// returns a fatal accept error. Serve owns ln: it is closed when the server
+// returns a fatal accept error. A server serves one listener: a second
+// Serve closes ln and returns ErrAlreadyServing. Serve owns ln: it is closed when the server
 // closes, also when Serve is called after Close (which returns
 // net.ErrClosed). Close waits for Serve to return, so a connection Serve
 // has just accepted is handled or closed before Close returns.
@@ -274,6 +278,12 @@ func (s *Server) Serve(ln net.Listener) error {
 		s.mu.Unlock()
 		_ = ln.Close()
 		return net.ErrClosed
+	}
+	if s.ln != nil {
+		// One listener per server: Close closes only that one.
+		s.mu.Unlock()
+		_ = ln.Close()
+		return ErrAlreadyServing
 	}
 	s.ln = ln
 	s.wg.Add(1)
