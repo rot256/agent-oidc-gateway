@@ -72,6 +72,10 @@ type StatusPageConfig struct {
 	Key        string `yaml:"key"`
 	BaseURL    string `yaml:"base_url,omitempty"`
 	UIClientID string `yaml:"ui_client_id,omitempty"`
+	// Session is the owner UI sign-in session lifetime. It is read from
+	// cleartext at locked startup like the rest of status_page and, unlike
+	// the listener fields, applies on reload.
+	Session UISessionConfig `yaml:"session,omitempty"`
 }
 
 // EffectiveBaseURL returns the canonical https:// origin used for owner approve

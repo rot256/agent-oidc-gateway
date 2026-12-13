@@ -580,6 +580,9 @@ type BootstrapStatusPage struct {
 	UsernameClaim       string
 	UsernameClaimUnique bool
 	UnlockPrincipals    []string
+	// Session is the effective owner UI sign-in session lifetime from
+	// cleartext status_page.session, defaults when unset.
+	Session UISessionLifetime
 }
 
 // EffectiveBaseURL returns the canonical https:// origin used for owner approve,
@@ -691,6 +694,10 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
+	session, err := parseBootstrapUISession(findMappingValue(spNode, "session"))
+	if err != nil {
+		return BootstrapStatusPage{}, err
+	}
 	var issuer, idpClientID, groupsClaim, groupsScope, usernameClaim string
 	var usernameClaimUnique bool
 	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
@@ -749,7 +756,35 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		UsernameClaim:       usernameClaim,
 		UsernameClaimUnique: usernameClaimUnique,
 		UnlockPrincipals:    unlockPrincipals,
+		Session:             session,
 	}, nil
+}
+
+// ErrBootstrapSessionEncrypted reports a SOPS-encrypted value under
+// status_page.session: locked startup must read the session lifetime.
+var ErrBootstrapSessionEncrypted = errors.New("bootstrap yaml: status_page.session must be unencrypted")
+
+// parseBootstrapUISession decodes the cleartext status_page.session node
+// (nil or null when unset) with the same rules as the decrypted config.
+func parseBootstrapUISession(node *yaml.Node) (UISessionLifetime, error) {
+	var s UISessionConfig
+	if node == nil || node.Tag == "!!null" {
+		return s.Effective(), nil
+	}
+	if isSOPSEncryptedScalar(node) {
+		return UISessionLifetime{}, cfgval.Check(ErrBootstrapSessionEncrypted.Error(), ErrBootstrapSessionEncrypted)
+	}
+	if node.Kind == yaml.MappingNode {
+		for i := 1; i < len(node.Content); i += 2 {
+			if isSOPSEncryptedScalar(node.Content[i]) {
+				return UISessionLifetime{}, cfgval.Check(ErrBootstrapSessionEncrypted.Error(), ErrBootstrapSessionEncrypted)
+			}
+		}
+	}
+	if err := s.UnmarshalYAML(node); err != nil {
+		return UISessionLifetime{}, err
+	}
+	return s.Effective(), nil
 }
 
 // ParseBootstrapClientCACert extracts and strictly validates the cleartext
