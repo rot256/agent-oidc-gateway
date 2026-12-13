@@ -125,16 +125,18 @@ clients:
 	submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/login"), http.StatusOK)
 
 	env := append(runTestEnv(home, f), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
-	gw := func(args ...string) commandResult {
+	// The helpers take the calling (sub)test's t, so a failure fails
+	// that test.
+	gw := func(t *testing.T, args ...string) commandResult {
 		t.Helper()
 		return runSSHBoxCommand(t, work, env, nil, gwBin, args...)
 	}
 	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", "gitter"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
-	grant := func() {
+	grant := func(t *testing.T) {
 		t.Helper()
-		add := gw("add", "github:contents:read="+slug)
+		add := gw(t, "add", "github:contents:read="+slug)
 		if add.code != 10 || add.err != "" {
 			t.Fatalf("gw add: %+v", add)
 		}
@@ -144,16 +146,16 @@ clients:
 		if body := submitForm(t, ui, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
 			t.Fatal("approval page did not confirm approval")
 		}
-		if got := gw("wait"); got.code != 0 || !strings.Contains(got.out, "status: approved") {
+		if got := gw(t, "wait"); got.code != 0 || !strings.Contains(got.out, "status: approved") {
 			t.Fatalf("gw wait: %+v", got)
 		}
 	}
 	remote := "git@github.com:" + slug + ".git"
-	grant()
-	if got := gw("git", "ls-remote", remote, "refs/heads/main"); got.code != 0 || got.out != upGit.mainOID+"\trefs/heads/main\n" {
+	grant(t)
+	if got := gw(t, "git", "ls-remote", remote, "refs/heads/main"); got.code != 0 || got.out != upGit.mainOID+"\trefs/heads/main\n" {
 		t.Fatalf("gw git ls-remote with the grant: %+v", got)
 	}
-	if got := gw("rm", "--all"); got.code != 0 {
+	if got := gw(t, "rm", "--all"); got.code != 0 {
 		t.Fatalf("gw rm --all: %+v", got)
 	}
 
@@ -164,7 +166,7 @@ clients:
 	// GitHub has accepted the fetch (hold), or is still accepting it
 	// (holdExec: the gateway's exec request unanswered), when the grant
 	// ends; either way the agent sees the connection dropped.
-	midFetch := func(t *testing.T, hold *atomic.Bool, end func()) {
+	midFetch := func(t *testing.T, hold *atomic.Bool, end func(*testing.T)) {
 		t.Helper()
 		hold.Store(true)
 		defer hold.Store(false)
@@ -185,6 +187,11 @@ clients:
 			close(done)
 		}()
 		stop := func() {
+			select {
+			case <-done:
+				return
+			default:
+			}
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			select {
 			case <-done:
@@ -192,6 +199,9 @@ clients:
 				t.Error("gw git ls-remote still running 10s after SIGKILL")
 			}
 		}
+		// Whatever ends the test (a failure in end included), the run
+		// does not outlive it.
+		t.Cleanup(stop)
 		select {
 		case <-upGit.held:
 		case <-done:
@@ -200,7 +210,7 @@ clients:
 			stop()
 			t.Fatalf("gw git ls-remote did not reach GitHub: %q", stderr.String())
 		}
-		end()
+		end(t)
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
@@ -209,7 +219,7 @@ clients:
 		}
 		got := commandResult{out: stdout.String(), err: stderr.String(), code: cmd.ProcessState.ExitCode()}
 		requireCommandResult(t, got, commandResult{err: "Connection to github.com closed by remote host.\r\n" + gitFatal, code: 128})
-		after := gw("git", "ls-remote", remote)
+		after := gw(t, "git", "ls-remote", remote)
 		if after.code == 0 || !strings.Contains(after.err, "run: gw add 'github:contents:read="+slug+"'") {
 			t.Fatalf("gw git ls-remote after the grant ended: %+v", after)
 		}
@@ -223,15 +233,15 @@ clients:
 		{"while GitHub starts the fetch", &upGit.holdExec},
 	} {
 		t.Run("human revokes the grant "+phase.name, func(t *testing.T) {
-			grant()
-			midFetch(t, phase.hold, func() {
+			grant(t)
+			midFetch(t, phase.hold, func(t *testing.T) {
 				submitForm(t, ui, f.uiOrigin, loadForm(t, ui, f.uiOrigin+"/", "/revoke/grant"), http.StatusOK)
 			})
 		})
 		t.Run("agent removes the grant "+phase.name, func(t *testing.T) {
-			grant()
-			midFetch(t, phase.hold, func() {
-				if got := gw("rm", "--all"); got.code != 0 {
+			grant(t)
+			midFetch(t, phase.hold, func(t *testing.T) {
+				if got := gw(t, "rm", "--all"); got.code != 0 {
 					t.Fatalf("gw rm --all: %+v", got)
 				}
 			})
