@@ -15,10 +15,14 @@ import (
 func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestSubmission bool) {
 	var apiErr *gwclient.RemoteAPIError
 	if errors.As(err, &apiErr) && len(apiErr.Pairs) > 0 {
+		retry := ""
+		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
+			retry = fmt.Sprintf(" (retry after %ds)", apiErr.RetryAfter)
+		}
 		if isRequestSubmission {
-			fmt.Fprintf(stderr, "%s: request rejected; nothing was changed\n", prefix)
+			fmt.Fprintf(stderr, "%s: request rejected; nothing was changed%s\n", prefix, retry)
 		} else {
-			fmt.Fprintf(stderr, "%s: rejected\n", prefix)
+			fmt.Fprintf(stderr, "%s: rejected%s\n", prefix, retry)
 		}
 		for _, issue := range apiErr.Pairs {
 			msg := gwclient.SanitizeDisplayText(issue.Message)
