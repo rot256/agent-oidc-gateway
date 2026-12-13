@@ -63,6 +63,9 @@ type submission struct {
 	RequestID   string              `json:"request_id,omitempty"`
 	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
+	// ExpiresAt is when the pending request expires undecided; set only
+	// while the request is pending.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 type sshCertRequest struct {
@@ -306,9 +309,13 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			if err != nil {
 				return writeOperationError(w, err)
 			}
-			return jsonResponse(w, http.StatusOK, submission{
+			sub := submission{
 				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, PendingID: res.PendingID, ApprovalURL: res.ApproveURL,
-			})
+			}
+			if res.Status == RequestPending {
+				sub.ExpiresAt = res.ExpiresAt.UTC()
+			}
+			return jsonResponse(w, http.StatusOK, sub)
 		}
 		limit := maxRequestPage
 		if value := query.Get("limit"); value != "" {
