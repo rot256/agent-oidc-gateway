@@ -168,7 +168,7 @@ credential_groups:
   repo-dev-acme:
     - "repo-dev acme/*"
   # Push access to each agent's own branch prefix without approval.
-  # {agent} expands to the requesting agent's bare allocated name.
+  # {agent} expands to the name the gateway gave the requesting agent (e.g. brisk-otter).
   # Operators who want scoped approval-free pushes write @agent/{agent}/* explicitly.
   github-own-push:
     - "github:contents:write acme/*@agent/{agent}/*"
