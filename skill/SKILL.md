@@ -69,6 +69,14 @@ Rules of thumb:
 - Never print, copy or commit the gateway state directory (`GW_DIR` or `.gw/`),
   bearer values or raw secret values.
 
+## This skill
+
+This skill ships with gw. `gw skill` prints this page as built into the
+installed gw; `gw skill install <dir>` writes the whole skill (this page and
+`references/`) as `<dir>`, replacing an earlier copy completely. If this copy
+differs from what `gw skill` prints, the skill and gw on this host are from
+different versions: `gw skill` matches the gw you run.
+
 ## References
 
 Read the page for the area you need; each starts with copy-paste examples.
