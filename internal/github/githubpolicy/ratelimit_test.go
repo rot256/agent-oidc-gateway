@@ -20,15 +20,16 @@ func TestRepoResolverRateLimitAndMove(t *testing.T) {
 	const token = "fixture-token"
 	reset := strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10)
 	for _, tc := range []struct {
-		name     string
-		status   int
-		header   map[string]string
-		body     string
-		minWait  time.Duration
-		maxWait  time.Duration
-		limited  bool
-		moved    bool
-		notFound bool
+		name         string
+		status       int
+		header       map[string]string
+		body         string
+		minWait      time.Duration
+		maxWait      time.Duration
+		limited      bool
+		moved        bool
+		notFound     bool
+		lookupFailed bool
 	}{
 		{
 			name: "primary limit 403", status: http.StatusForbidden,
@@ -53,7 +54,11 @@ func TestRepoResolverRateLimitAndMove(t *testing.T) {
 		},
 		{name: "plain 403", status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "4999"}},
 		{name: "renamed or transferred", status: http.StatusMovedPermanently, header: map[string]string{"Location": "/repositories/123"}, moved: true, notFound: true},
-		{name: "temporary redirect", status: http.StatusTemporaryRedirect, header: map[string]string{"Location": "/repositories/123"}, moved: true, notFound: true},
+		{name: "permanent redirect 308", status: http.StatusPermanentRedirect, header: map[string]string{"Location": "/repositories/123"}, moved: true, notFound: true},
+		// A temporary redirect is for this request only: the repository
+		// did not move, and the lookup could not confirm it.
+		{name: "temporary redirect 307", status: http.StatusTemporaryRedirect, header: map[string]string{"Location": "/repositories/123"}, lookupFailed: true},
+		{name: "found 302", status: http.StatusFound, header: map[string]string{"Location": "/repositories/123"}, lookupFailed: true},
 		{name: "not found", status: http.StatusNotFound, notFound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +80,9 @@ func TestRepoResolverRateLimitAndMove(t *testing.T) {
 				if !errors.Is(err, ErrRepoLookupFailed) || limited.RetryAfter < tc.minWait || limited.RetryAfter > tc.maxWait {
 					t.Fatalf("rate limit = %v (lookup failed %v), want wait in [%v, %v]", limited.RetryAfter, errors.Is(err, ErrRepoLookupFailed), tc.minWait, tc.maxWait)
 				}
+			}
+			if tc.lookupFailed && !errors.Is(err, ErrRepoLookupFailed) {
+				t.Fatalf("resolve error = %v, want a failed lookup", err)
 			}
 			var status *RepoLookupStatusError
 			if tc.name == "plain 403" && (!errors.As(err, &status) || status.StatusCode != http.StatusForbidden) {
