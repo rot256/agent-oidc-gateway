@@ -19,27 +19,24 @@ type gitConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.Mutex
-	closed bool
-	wg     sync.WaitGroup
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
+// closeAll closes the agent's connection, then cancels its git operations.
+// Concurrent callers (session end, the client going away, Server.Close)
+// all return only once both are done, so none of them can go on to cancel
+// a parent context while the connection is still open.
 func (gc *gitConn) closeAll() {
-	gc.mu.Lock()
-	if gc.closed {
-		gc.mu.Unlock()
-		return
-	}
-	gc.closed = true
-	gc.mu.Unlock()
-
-	// Close the agent's connection before cancelling its git operations, as
-	// bastionConn.closeAll does: a cancelled relay would otherwise end the
-	// agent's session with an exit status over the still-open connection,
-	// which git's SSH client takes for the command ending instead of the
-	// connection being dropped.
-	_ = gc.sconn.Close()
-	gc.cancel()
+	gc.closeOnce.Do(func() {
+		// Close the agent's connection before cancelling its git
+		// operations, as bastionConn.closeAll does: a cancelled relay
+		// would otherwise end the agent's session with an exit status
+		// over the still-open connection, which git's SSH client takes
+		// for the command ending instead of the connection being dropped.
+		_ = gc.sconn.Close()
+		gc.cancel()
+	})
 }
 
 func (gc *gitConn) logWarn(event string, args ...any) {

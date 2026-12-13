@@ -200,16 +200,28 @@ func (h *cancelReportingGitHandler) cancelled() bool {
 // held until the agent's session has ended, so whatever the cancelled
 // relay sends meanwhile reaches the agent; a close that comes first goes
 // through at once.
+//
+// With duringClose set, the first close instead runs duringClose and is
+// held whatever the order, until the agent's session has ended or 2 s, so
+// another closer runs while this close is still in progress.
 type lateCloseConn struct {
 	net.Conn
-	git        *cancelReportingGitHandler
-	agentEnded <-chan struct{}
-	once       sync.Once
+	git         *cancelReportingGitHandler
+	agentEnded  <-chan struct{}
+	duringClose func()
+	once        sync.Once
 }
 
 func (c *lateCloseConn) Close() error {
 	c.once.Do(func() {
-		if c.git.cancelled() {
+		switch {
+		case c.duringClose != nil:
+			c.duringClose()
+			select {
+			case <-c.agentEnded:
+			case <-time.After(2 * time.Second):
+			}
+		case c.git.cancelled():
 			select {
 			case <-c.agentEnded:
 			case <-time.After(10 * time.Second):
@@ -252,12 +264,20 @@ func TestGitSessionEndDropsAgentConnectionFirst(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testGitEndDropsAgentConnectionFirst(t, tc.end)
+			testGitEndDropsAgentConnectionFirst(t, tc.end, false)
 		})
 	}
+	// The server shuts down while the session's revocation is still
+	// closing the connection: Server.Close must not cancel the git
+	// operation before that close has finished.
+	t.Run("server closed while the revocation closes", func(t *testing.T) {
+		testGitEndDropsAgentConnectionFirst(t, func(svc *credservice.Manager, _ *sshgw.Server, s concSession) error {
+			return svc.RevokeSession(context.Background(), s.id, "approver-1", nil)
+		}, true)
+	})
 }
 
-func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Manager, *sshgw.Server, concSession) error) {
+func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Manager, *sshgw.Server, concSession) error, closeServerDuringClose bool) {
 	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
@@ -277,7 +297,11 @@ func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Man
 	agentEnded := make(chan struct{})
 	pipe := newPipeListener()
 	ln := wrappingListener{Listener: pipe, wrap: func(c net.Conn) net.Conn {
-		return &lateCloseConn{Conn: c, git: git, agentEnded: agentEnded}
+		lc := &lateCloseConn{Conn: c, git: git, agentEnded: agentEnded}
+		if closeServerDuringClose {
+			lc.duringClose = func() { go func() { _ = srv.Close() }() }
+		}
+		return lc
 	}}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(ln) }()

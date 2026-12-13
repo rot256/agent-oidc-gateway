@@ -505,6 +505,8 @@ type bastionConn struct {
 
 	dialMu sync.Mutex
 
+	closeOnce sync.Once
+
 	mu             sync.Mutex
 	closed         bool
 	upstream       *ssh.Client
@@ -575,12 +577,16 @@ func (s *Server) releaseChannel(c closableConn, sessionID string) {
 	s.mu.Unlock()
 }
 
+// closeAll closes the agent's connection, then cancels the connection's
+// work and closes the box connection. Concurrent callers all return only
+// once that is done, so none of them can go on to cancel a parent context
+// while the agent's connection is still open.
 func (bc *bastionConn) closeAll() {
+	bc.closeOnce.Do(bc.closeOrdered)
+}
+
+func (bc *bastionConn) closeOrdered() {
 	bc.mu.Lock()
-	if bc.closed {
-		bc.mu.Unlock()
-		return
-	}
 	bc.closed = true
 	up := bc.upstream
 	bc.upstream = nil
