@@ -57,8 +57,8 @@ Rules of thumb:
   deletes, tags, raw secrets, Hetzner Storage Boxes and DNS, and `hcloud:write`
   on `staging`.
 - One pending request per agent. Later `gw add` calls append to it and print
-  the same link. Once it is decided, the next `gw add` starts a new request
-  with a new link.
+  the same link and `expires_at` (when it expires undecided). Once it is
+  decided or expired, the next `gw add` starts a new request with a new link.
 - When a command fails for a missing grant it prints the exact
   `run: gw add ...` to fix it. When policy refuses, it says so and names an
   allowed alternative with its `gw add` (or says it is standing access) if

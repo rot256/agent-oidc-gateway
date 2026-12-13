@@ -6,7 +6,7 @@ Ask for everything up front, pass the link once, wait:
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
-# status: pending, approval_url: https://...  (exit 10)
+# status: pending, approval_url: https://..., expires_at: ...  (exit 10)
 # Give the approval_url to the human, then:
 gw wait                                   # exit 0 approved, 11 declined, 12 expired
 ```
@@ -42,7 +42,10 @@ gw rm --all                   # release every grant (do this when done)
 
 - Each identity has at most one pending request. `gw add` with pairs that need
   a human creates it or appends to it and prints `status: pending`,
-  `request_id`, `pending_id`, `approval_url`, and one line per pair; exit 10.
+  `request_id`, `pending_id`, `approval_url`, `expires_at`, and one line per
+  pair; exit 10. The request expires undecided at `expires_at`, the operator's
+  approval window (24h unless configured) after it was created; appending
+  pairs does not move it.
 - Pairs that are standing access (`standing` in `gw caps`) need no grant:
   `gw add` prints them as `standing <permission> <target>` and creates
   nothing. They stay usable after `gw rm`; the gateway checks them on each use.

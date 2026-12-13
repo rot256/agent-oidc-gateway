@@ -262,6 +262,12 @@ lifetimes:
   # maximum 2h.
   # derived_ttl: 2h
 
+# Approval window: a pending request expires undecided this long after the
+# agent created it; appending pairs does not extend it. A reload applies a new
+# value to later requests only. Go units or days, at most 365d. Default shown.
+# requests:
+#   expiry: 24h
+
 # GitHub credentials, commit identity, and repository PR policy.
 github:
   # GitHub personal access token used for the GitHub operations below.
