@@ -180,6 +180,11 @@ type RemoteAPIError struct {
 // ErrPendingRequestGone indicates that a selected pending request is no longer available.
 var ErrPendingRequestGone = errors.New("this pending request is no longer available; run \"gw wait\" to check the latest request")
 
+// ErrPendingRequestLost indicates that the gateway no longer knows the
+// pending request gw was waiting on: pending requests do not survive a
+// gateway restart.
+var ErrPendingRequestLost = errors.New("the gateway no longer has this request: pending requests do not survive a gateway restart; run \"gw add\" again")
+
 func (e *RemoteAPIError) isPendingRequestGone() bool {
 	return e != nil && e.Status == http.StatusGone && e.Code == codePendingRequestGone
 }

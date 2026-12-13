@@ -402,7 +402,12 @@ func (c *memoryCore) pendingStatus(ctx context.Context, identity Identity, id, g
 		return requestView{}, err
 	}
 	pr := c.findPendingUnitLocked(owner, id, now)
-	if pr == nil || pr.generation != generation {
+	if pr == nil {
+		// Not a request this gateway knows: pending requests live in
+		// memory, and this one was lost (a restart) or is long gone.
+		return requestView{}, ErrRequestNotFound
+	}
+	if pr.generation != generation {
 		return requestView{}, errPendingGone
 	}
 	if err := gwcompat.Check(ctx); err != nil {

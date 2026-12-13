@@ -51,6 +51,11 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
+	// A gateway restarting under a wait: gw keeps polling for this long
+	// in all before it reports the gateway unreachable.
+	defaultOutageInitBackoff = time.Second
+	defaultOutageMaxBackoff  = 5 * time.Second
+	defaultMaxOutageBudget   = 30 * time.Second
 )
 
 // RequestState represents the lifecycle state of a grant request.
@@ -578,6 +583,9 @@ type waitBackoffPolicy struct {
 	rateLimitInitBackoff time.Duration
 	rateLimitMaxBackoff  time.Duration
 	maxRateLimitBudget   time.Duration
+	outageInitBackoff    time.Duration
+	outageMaxBackoff     time.Duration
+	maxOutageBudget      time.Duration
 }
 
 func defaultWaitBackoffPolicy() waitBackoffPolicy {
@@ -591,6 +599,9 @@ func defaultWaitBackoffPolicy() waitBackoffPolicy {
 		rateLimitInitBackoff: defaultRateLimitInitBackoff,
 		rateLimitMaxBackoff:  defaultRateLimitMaxBackoff,
 		maxRateLimitBudget:   defaultMaxRateLimitBudget,
+		outageInitBackoff:    defaultOutageInitBackoff,
+		outageMaxBackoff:     defaultOutageMaxBackoff,
+		maxOutageBudget:      defaultMaxOutageBudget,
 	}
 }
 
@@ -630,6 +641,9 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
+	outageBackoff := pol.outageInitBackoff
+	var outageWaited time.Duration
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return RequestView{}, err
@@ -644,6 +658,8 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			consecutiveRateLimits = 0
 			rateLimitBackoff = pol.rateLimitInitBackoff
 			rateLimitWaited = 0
+			outageBackoff = pol.outageInitBackoff
+			outageWaited = 0
 
 			if view.Status != RequestStatePending {
 				return view, nil
@@ -669,8 +685,30 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			return RequestView{}, ctx.Err()
 		}
 
+		// The gateway stopping (shutting down, or its connection lost) may
+		// be a restart: keep polling for a while, so the wait reports
+		// what the restarted gateway says about the request.
+		var transportErr *TransportError
+		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
+			if outageBackoff > 0 && outageWaited+outageBackoff <= pol.maxOutageBudget {
+				outageWaited += outageBackoff
+				if sErr := sleepContext(ctx, outageBackoff); sErr != nil {
+					return RequestView{}, sErr
+				}
+				outageBackoff = min(outageBackoff*2, pol.outageMaxBackoff)
+				continue
+			}
+			return RequestView{}, err
+		}
+
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
+			// Pending requests live in the gateway's memory: one it no
+			// longer knows, while gw waits on it, was lost when the
+			// gateway restarted.
+			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == "request_not_found" {
+				return RequestView{}, ErrPendingRequestLost
+			}
 			// An unrelated server config reload wakes active long-polls with
 			// 409 access_changed; back off briefly and re-poll under the new version.
 			if apiErr.Status == http.StatusConflict && apiErr.Code == "access_changed" && consecutiveConflicts < maxConsecutiveWaitConflicts {
