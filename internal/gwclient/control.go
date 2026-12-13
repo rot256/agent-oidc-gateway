@@ -698,6 +698,13 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		if ctx.Err() != nil {
 			return RequestView{}, ctx.Err()
 		}
+		// A poll cut off at the outage deadline ends the retries with the
+		// outage that started them: what it returned came from the
+		// cut-off (the deadline, or whatever was in flight), not from a
+		// gateway answering.
+		if pollCutOff {
+			return RequestView{}, outageErr
+		}
 
 		// The gateway stopping (shutting down, or its connection lost) may
 		// be a restart: keep polling for a while, so the wait reports
@@ -710,11 +717,7 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 				}
 				outageDeadline = callStart.Add(pol.maxOutageBudget)
 			}
-			// A poll cut off by the deadline reports the outage that
-			// started the retries, not the deadline.
-			if outageErr == nil || !pollCutOff {
-				outageErr = err
-			}
+			outageErr = err
 			remaining := time.Until(outageDeadline)
 			if remaining <= 0 {
 				return RequestView{}, outageErr
