@@ -1373,8 +1373,14 @@ func startIntegrationSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	if err := agentCmd.Start(); err != nil {
 		t.Skipf("start ssh-agent: %v", err)
 	}
-	agentDone := make(chan error, 1)
-	go func() { agentDone <- agentCmd.Wait() }()
+	// agentDone is closed when ssh-agent has exited, so the cleanup and
+	// the early-exit check below can both wait for it.
+	agentDone := make(chan struct{})
+	var agentWaitErr error
+	go func() {
+		agentWaitErr = agentCmd.Wait()
+		close(agentDone)
+	}()
 	t.Cleanup(func() {
 		if agentCmd.Process != nil {
 			_ = agentCmd.Process.Kill()
@@ -1388,8 +1394,8 @@ func startIntegrationSSHAgentWithKey(t *testing.T, keyPEM string) string {
 			break
 		}
 		select {
-		case err := <-agentDone:
-			t.Skipf("ssh-agent exited early (%v): %s", err, agentErr.String())
+		case <-agentDone:
+			t.Skipf("ssh-agent exited early (%v): %s", agentWaitErr, agentErr.String())
 		default:
 			time.Sleep(20 * time.Millisecond)
 		}
