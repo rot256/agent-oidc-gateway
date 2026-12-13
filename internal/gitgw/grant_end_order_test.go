@@ -124,6 +124,7 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 		{"session revoked", func(mgr *credservice.Manager, sessionID, _ string) error {
 			return mgr.RevokeSession(context.Background(), sessionID, "approver", nil)
 		}},
+		{"server closed", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -266,7 +267,9 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 				close(agentEnded)
 			}()
 
-			if err := tc.end(mgr, req.SessionID, granted.GrantID); err != nil {
+			if tc.end == nil {
+				go func() { _ = srv.Close() }()
+			} else if err := tc.end(mgr, req.SessionID, granted.GrantID); err != nil {
 				t.Fatal(err)
 			}
 			select {

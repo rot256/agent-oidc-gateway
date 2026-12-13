@@ -73,6 +73,7 @@ func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 		{"session revoked", func(svc *credservice.Manager, s concSession) error {
 			return svc.RevokeSession(context.Background(), s.id, "approver-1", nil)
 		}},
+		{"server closed", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
@@ -148,7 +149,9 @@ func TestGrantEndDropsAgentConnectionFirst(t *testing.T) {
 				close(sessionEnded)
 			}()
 
-			if err := tc.end(svc, sess); err != nil {
+			if tc.end == nil {
+				go func() { _ = srv.Close() }()
+			} else if err := tc.end(svc, sess); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -230,12 +233,31 @@ func (l wrappingListener) Accept() (net.Conn, error) {
 }
 
 // TestGitSessionEndDropsAgentConnectionFirst checks that when the session
-// ends during a git exec, the gateway closes the agent's connection before
+// ends or the server shuts down during a git exec, the gateway closes the agent's connection before
 // it cancels the git operation, as for box sessions: a cancelled relay
 // would otherwise end the agent's session with an exit status over a live
 // connection, which git's SSH client takes for the command ending instead
 // of the connection being dropped.
 func TestGitSessionEndDropsAgentConnectionFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(svc *credservice.Manager, srv *sshgw.Server, s concSession) error
+	}{
+		{"session revoked", func(svc *credservice.Manager, _ *sshgw.Server, s concSession) error {
+			return svc.RevokeSession(context.Background(), s.id, "approver-1", nil)
+		}},
+		{"server closed", func(_ *credservice.Manager, srv *sshgw.Server, _ concSession) error {
+			go func() { _ = srv.Close() }()
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testGitEndDropsAgentConnectionFirst(t, tc.end)
+		})
+	}
+}
+
+func testGitEndDropsAgentConnectionFirst(t *testing.T, end func(*credservice.Manager, *sshgw.Server, concSession) error) {
 	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
@@ -302,7 +324,7 @@ func TestGitSessionEndDropsAgentConnectionFirst(t *testing.T) {
 		close(agentEnded)
 	}()
 
-	if err := svc.RevokeSession(context.Background(), sess.id, "approver-1", nil); err != nil {
+	if err := end(svc, srv, sess); err != nil {
 		t.Fatal(err)
 	}
 	select {

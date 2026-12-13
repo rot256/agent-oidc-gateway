@@ -317,14 +317,20 @@ func (s *Server) Close() error {
 	}
 	s.mu.Unlock()
 
-	s.cancelBase()
 	var lnErr error
 	if ln != nil {
 		lnErr = ln.Close()
 	}
+	// Close the active connections before cancelling the base context
+	// their operations derive from: each closeAll drops the agent's
+	// connection before cancelling, and cancelling first would let a
+	// cancelled git relay end the agent's session with an exit status
+	// over a connection that is still open. Cancelling then stops what is
+	// not yet registered (handshakes in progress).
 	for _, c := range active {
 		c.closeAll()
 	}
+	s.cancelBase()
 	s.wg.Wait()
 	return lnErr
 }
