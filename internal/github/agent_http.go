@@ -266,6 +266,10 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusNotFound, errcode.RepositoryMoved, "GitHub reports that the repository was renamed or transferred. Use its current name.")
 	case errors.Is(err, errIssueTransferred):
 		return problem(http.StatusNotFound, errcode.IssueTransferred, "GitHub reports that the issue was transferred to another repository.")
+	case errors.Is(err, githubpolicy.ErrRepoLookupRefused):
+		// GitHub refused the lookup itself (not for a rate limit, which
+		// is handled above): a refusal, not an outage.
+		return upstreamForbiddenProblem()
 	case errors.Is(err, credservice.ErrRepositoryLookup):
 		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.As(err, &missing):

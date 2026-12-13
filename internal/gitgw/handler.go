@@ -1195,6 +1195,8 @@ func repoLookupRefusal(err error) (code auditlog.DenialCode, message string, ok 
 		return "rate_limited", "gateway: GitHub is rate limiting the gateway's GitHub credential; retry after " + limited.RetryAfter.String(), true
 	case errors.Is(err, githubpolicy.ErrRepoMoved):
 		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name", true
+	case errors.Is(err, githubpolicy.ErrRepoLookupRefused):
+		return "upstream_forbidden", "gateway: GitHub refused the repository lookup: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help", true
 	case errors.Is(err, credservice.ErrRepositoryLookup):
 		return "upstream_unavailable", "gateway: GitHub could not confirm the repository; retry", true
 	}

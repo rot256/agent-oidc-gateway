@@ -49,6 +49,17 @@ func (e *RepoLookupStatusError) Unwrap() error {
 	return ErrRepoLookupFailed
 }
 
+// ErrRepoLookupRefused marks a repository lookup GitHub refused with 403
+// for a reason other than a rate limit: the gateway's credential lacks
+// access, or GitHub applies a secondary limit it signals without headers.
+// Retrying at once does not help. A RepoLookupStatusError for status 403
+// matches it.
+var ErrRepoLookupRefused = errors.New("GitHub refused the repository lookup")
+
+func (e *RepoLookupStatusError) Is(target error) bool {
+	return target == ErrRepoLookupRefused && e.StatusCode == http.StatusForbidden
+}
+
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
 

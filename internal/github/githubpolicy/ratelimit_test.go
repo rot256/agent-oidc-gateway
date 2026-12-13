@@ -85,8 +85,11 @@ func TestRepoResolverRateLimitAndMove(t *testing.T) {
 				t.Fatalf("resolve error = %v, want a failed lookup", err)
 			}
 			var status *RepoLookupStatusError
-			if tc.name == "plain 403" && (!errors.As(err, &status) || status.StatusCode != http.StatusForbidden) {
-				t.Fatalf("plain 403 = %v, want a status error", err)
+			if tc.name == "plain 403" && (!errors.As(err, &status) || status.StatusCode != http.StatusForbidden || !errors.Is(err, ErrRepoLookupRefused)) {
+				t.Fatalf("plain 403 = %v, want a refused lookup", err)
+			}
+			if tc.name != "plain 403" && errors.Is(err, ErrRepoLookupRefused) {
+				t.Fatalf("%s = %v, not a refused lookup", tc.name, err)
 			}
 		})
 	}
