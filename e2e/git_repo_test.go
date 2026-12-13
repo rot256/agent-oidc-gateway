@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -11,9 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -29,6 +32,10 @@ type repoGateway struct {
 	env    []string
 	upGit  *integrationUpstreamGit
 	gwLogs func() string
+	// rotateCA rotates the gateway's client CA to a new key, with the same
+	// subject name (the default) or, with newName, a new one, and reloads
+	// it, as an operator does; existing enrollments stop being accepted.
+	rotateCA func(t *testing.T, newName bool)
 }
 
 // startRepoGateway starts a gateway whose fake GitHub serves owner/repo,
@@ -73,7 +80,8 @@ func startRepoGateway(t *testing.T, owner, repo, access string, rules ...string)
 	for _, r := range rules {
 		fmt.Fprintf(&group, "    - %q\n", r)
 	}
-	plain := fmt.Sprintf(`# gateway-bootstrap
+	configYAML := func(ca *config.AgentIdentityConfig) string {
+		return fmt.Sprintf(`# gateway-bootstrap
 instance: git-repo-e2e
 # gateway-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
@@ -114,16 +122,22 @@ clients:
   test-agent:
     token_hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
-		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
-		f.agentOrigin, sshPort, knownHosts,
-		sshAddr, gwHost.privPEM, gwCA.privPEM,
-		ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
-		issuer, group.String(), access, config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
-	if _, err := config.ParseStrict([]byte(plain)); err != nil {
-		t.Fatalf("ParseStrict: %v", err)
+			strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
+			f.agentOrigin, sshPort, knownHosts,
+			sshAddr, gwHost.privPEM, gwCA.privPEM,
+			ghToken, ghAPI, upGit.owner.privPEM, upGit.addr, upGit.host.pubAuth,
+			issuer, group.String(), access, config.HashClientToken(enrolled.Token)) + enrolled.YAML(ca)
 	}
 	cfgPath := filepath.Join(root, "gateway.yaml")
-	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
+	writeConfig := func(t *testing.T, ca *config.AgentIdentityConfig) {
+		t.Helper()
+		plain := configYAML(ca)
+		if _, err := config.ParseStrict([]byte(plain)); err != nil {
+			t.Fatalf("ParseStrict: %v", err)
+		}
+		enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plain), []string{recipient}, nil))
+	}
+	writeConfig(t, ca)
 	proc := startGatewayProcess(t, gatewayBin, f, cfgPath, []string{recipient}, keyPath)
 	f.wait(t)
 	waitForSSHListener(t, sshAddr)
@@ -136,6 +150,30 @@ clients:
 		"GIT_AUTHOR_NAME=Fixture Owner", "GIT_AUTHOR_EMAIL=owner@example.com",
 		"GIT_COMMITTER_NAME=Fixture Owner", "GIT_COMMITTER_EMAIL=owner@example.com")
 	g := &repoGateway{f: f, ui: ui, gwBin: gwBin, work: work, env: env, upGit: upGit, gwLogs: proc.logs.String}
+	g.rotateCA = func(t *testing.T, newName bool) {
+		t.Helper()
+		rotated, err := agentCAWithNewKey(t, ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if newName {
+			renamed, err := agentpki.GenerateCA("Rotated Client CA", time.Now().AddDate(-1, 0, 0), 5*365*24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rotated.CACert, rotated.CAKey = string(renamed.CertPEM), string(renamed.KeyPEM)
+			if err := rotated.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeConfig(t, rotated)
+		if err := proc.signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		bootstrap := pki.httpClient(t, "localhost")
+		waitForCheck(t, f, bootstrap, enrolled.Token, rotated.SPKIDigest())
+		ca = rotated
+	}
 	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", "gitter"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
@@ -283,5 +321,112 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 				t.Fatalf("GitHub has agent/gitter/note at %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestIntegrationGWStaleEnrollment covers a workspace whose enrollment the
+// gateway or gw no longer accepts: after the operator rotates the client CA,
+// and when the enrollment was written by another gw version. Every command
+// says so and points to gw init, and gw init replaces the enrollment.
+func TestIntegrationGWStaleEnrollment(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale func(t *testing.T, g *repoGateway)
+		want  string
+	}{
+		{
+			name:  "client CA rotated under the same name",
+			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, false) },
+			want:  "the gateway no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"gw init\" to enroll again",
+		},
+		{
+			// The gateway then no longer lists the enrollment's issuer
+			// among the CAs it accepts.
+			name:  "client CA rotated under a new name",
+			stale: func(t *testing.T, g *repoGateway) { g.rotateCA(t, true) },
+			want:  "the gateway no longer accepts this workspace's enrollment (tls: unknown certificate authority); run \"gw init\" to enroll again",
+		},
+		{
+			name: "written by another gw version",
+			stale: func(t *testing.T, g *repoGateway) {
+				// gw v0.2 kept enrollment_expires_at in the record.
+				state := filepath.Join(g.work, ".gw")
+				current, err := os.ReadFile(filepath.Join(state, "current"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				record := filepath.Join(state, "gens", strings.TrimSpace(string(current)), "record.json")
+				raw, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := bytes.Replace(raw, []byte("{"), []byte(`{"enrollment_expires_at":"2027-01-01T00:00:00Z",`), 1)
+				if err := os.WriteFile(record, old, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "this workspace's enrollment cannot be read (written by another gw version, or damaged); run \"gw init\" to enroll again",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
+			tc.stale(t, g)
+			for _, cmd := range []string{"caps", "status", "docs"} {
+				requireCommandResult(t, g.gw(t, cmd), commandResult{code: 1, err: "gw " + cmd + ": " + tc.want + "\n"})
+			}
+			// gw gh exits as gh does for an authentication failure.
+			requireCommandResult(t, g.gw(t, "gh", "issue", "view", "1", "-R", "acme/widgets"), commandResult{code: 4, err: "gw gh: " + tc.want + "\n"})
+			if got := g.gw(t, "git", "ls-remote", "git@github.com:acme/widgets.git"); got.code == 0 || !strings.Contains(got.err, tc.want) {
+				t.Fatalf("gw git over the stale enrollment: %+v", got)
+			}
+			init := runSSHBoxCommand(t, g.work, append(slices.Clone(g.env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, g.gwBin, "init", "--name", "again")
+			if init.code != 0 || init.err != "" || !strings.HasPrefix(init.out, "name: again\n") {
+				t.Fatalf("gw init over the stale enrollment: %+v", init)
+			}
+			if got := g.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: again") {
+				t.Fatalf("gw caps after gw init: %+v", got)
+			}
+		})
+	}
+}
+
+// TestIntegrationGWInitGuards: gw init checks before it enrolls. A
+// workspace already enrolled with this gateway is left as it is; an
+// enrollment with another gateway, or one in a parent directory's
+// workspace, is replaced only with gw init --replace. The second case is
+// how a gw init aimed at a test gateway, run below a workspace without
+// GW_DIR, overwrote that workspace's real enrollment.
+func TestIntegrationGWInitGuards(t *testing.T) {
+	prod := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
+	test := startRepoGateway(t, "acme", "widgets", "none", "github:read acme/*")
+	withToken := func(env []string) []string { return append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token) }
+	gwState := filepath.Join(prod.work, ".gw")
+	sub := filepath.Join(prod.work, "nested")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	again := runSSHBoxCommand(t, prod.work, withToken(prod.env), nil, prod.gwBin, "init", "--name", "other")
+	if again.code != 0 || again.err != "" || !strings.HasPrefix(again.out, "status: already enrolled with this gateway; nothing changed\nname: gitter\n") {
+		t.Fatalf("gw init in an enrolled workspace: %+v", again)
+	}
+
+	// The test gateway's gw, run below the workspace without GW_DIR.
+	refused := runSSHBoxCommand(t, sub, withToken(test.env), nil, test.gwBin, "init", "--name", "probe")
+	requireCommandResult(t, refused, commandResult{code: 1, err: "gw init: workspace " + gwState +
+		" is enrolled with another gateway (" + prod.f.agentOrigin + ") as gitter; gw init does not replace it unless you run \"gw init --replace\". To keep it, set GW_DIR to a separate directory for this gateway\n"})
+	if got := prod.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: gitter") {
+		t.Fatalf("the real enrollment after the refused gw init: %+v", got)
+	}
+
+	// The real gateway rotates its client CA: its own gw init, still run
+	// from the subdirectory, does not replace the parent's enrollment.
+	prod.rotateCA(t, false)
+	parent := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--name", "probe")
+	requireCommandResult(t, parent, commandResult{code: 1, err: "gw init: the gw workspace " + gwState +
+		" is in a parent directory, not in GW_DIR or the current directory; gw init does not replace its enrollment unless you run \"gw init --replace\". To enroll this directory on its own, set GW_DIR to a directory for it\n"})
+	replaced := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--replace", "--name", "again")
+	if replaced.code != 0 || !strings.HasPrefix(replaced.out, "name: again\n") || !strings.Contains(replaced.out, "workspace: "+gwState+"\n") {
+		t.Fatalf("gw init --replace from the subdirectory: %+v", replaced)
 	}
 }

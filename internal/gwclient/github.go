@@ -62,7 +62,12 @@ func IsAuthenticationError(err error) bool {
 		errors.Is(err, ErrNotEnrolled) ||
 		errors.Is(err, ErrCertificateExpired) ||
 		errors.Is(err, ErrCertificateNotYetValid) ||
-		errors.Is(err, ErrGenerationRetired) {
+		errors.Is(err, ErrGenerationRetired) ||
+		errors.Is(err, ErrEnrollmentRejected) {
+		return true
+	}
+	var unreadable *UnreadableEnrollmentError
+	if errors.As(err, &unreadable) {
 		return true
 	}
 	var apiErr *RemoteAPIError

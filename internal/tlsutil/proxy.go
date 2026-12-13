@@ -398,6 +398,9 @@ type PinnedHTTPClientOptions struct {
 type originBoundTransport struct {
 	origin CanonicalOrigin
 	base   *http.Transport
+	// probeClientCert, when set, runs after a request fails: see
+	// probeClientCertificate.
+	probeClientCert func(context.Context) error
 }
 
 func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -420,7 +423,15 @@ func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, err
 			return nil, errors.New("tlsutil: request Host header does not match pinned gateway origin")
 		}
 	}
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil && t.probeClientCert != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if _, ok := PeerAlert(err); !ok {
+			if alertErr := t.probeClientCert(req.Context()); alertErr != nil {
+				return nil, &ClientCertProbeError{Alert: alertErr, Err: err}
+			}
+		}
+	}
+	return resp, err
 }
 
 func (t *originBoundTransport) CloseIdleConnections() {
@@ -465,35 +476,90 @@ func NewPinnedGatewayHTTPClient(origin CanonicalOrigin, pins []PinnedSPKI, proxy
 	}
 
 	targetAddr := origin.DialAddr()
+	dialTLS := func(ctx context.Context, network string) (*tls.Conn, error) {
+		dialCtx, cancel := capContextDeadline(ctx, handshakeTimeout)
+		defer cancel()
+		rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
+		if err != nil {
+			return nil, err
+		}
+		innerTLS := tls.Client(rawConn, tlsCfg.Clone())
+		if err := innerTLS.HandshakeContext(dialCtx); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		return innerTLS, nil
+	}
 	base := &http.Transport{
 		Proxy: nil, // never reuse gateway TLS config for HTTPS proxies
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, errors.New("tlsutil: plaintext HTTP dials are forbidden on pinned gateway client")
 		},
 		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			dialCtx, cancel := capContextDeadline(ctx, handshakeTimeout)
-			defer cancel()
-			rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
-			if err != nil {
-				return nil, err
-			}
-			innerTLS := tls.Client(rawConn, tlsCfg.Clone())
-			if err := innerTLS.HandshakeContext(dialCtx); err != nil {
-				_ = rawConn.Close()
-				return nil, err
-			}
-			return innerTLS, nil
+			return dialTLS(ctx, network)
 		},
 		TLSHandshakeTimeout:   handshakeTimeout,
 		ResponseHeaderTimeout: respHeaderTimeout,
 		IdleConnTimeout:       idleTimeout,
 	}
 
+	transport := &originBoundTransport{origin: origin, base: base}
+	if opts.ClientCert != nil {
+		transport.probeClientCert = func(ctx context.Context) error {
+			return probeClientCertificate(ctx, func(ctx context.Context) (*tls.Conn, error) { return dialTLS(ctx, "tcp") }, clientCertProbeWait)
+		}
+	}
 	return &http.Client{
-		Transport: &originBoundTransport{origin: origin, base: base},
+		Transport: transport,
 		Timeout:   requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("tlsutil: redirects are disallowed for gateway requests")
 		},
 	}, nil
 }
+
+// ClientCertProbeError reports a request that failed because the gateway
+// does not accept the client certificate: Alert is the alert the gateway
+// sent on a probe connection, Err the request's own failure.
+type ClientCertProbeError struct {
+	Alert error
+	Err   error
+}
+
+func (e *ClientCertProbeError) Error() string { return e.Alert.Error() }
+
+func (e *ClientCertProbeError) Unwrap() []error { return []error{e.Alert, e.Err} }
+
+// probeClientCertificate tells a request that failed because the server
+// rejected the client certificate from other failures. In TLS 1.3 the
+// client finishes its handshake before the server checks the certificate,
+// so the server's alert arrives after the request was sent, and a server
+// that closes with the request unread resets the connection, which can
+// discard the alert. The probe completes a handshake and sends nothing, so
+// the alert, if the server sends one, is read intact. It returns that alert
+// as a PeerAlert error, or nil when the server sent none in time.
+func probeClientCertificate(ctx context.Context, dial func(context.Context) (*tls.Conn, error), wait time.Duration) error {
+	conn, err := dial(ctx)
+	if err != nil {
+		if alert, ok := PeerAlert(err); ok && IsClientCertificateAlert(alert) {
+			return err
+		}
+		return nil
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(wait)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetReadDeadline(deadline)
+	var b [1]byte
+	_, err = conn.Read(b[:])
+	if alert, ok := PeerAlert(err); ok && IsClientCertificateAlert(alert) {
+		return err
+	}
+	return nil
+}
+
+// clientCertProbeWait bounds how long probeClientCertificate waits for the
+// server's alert; a server that accepted the certificate sends nothing.
+const clientCertProbeWait = 2 * time.Second

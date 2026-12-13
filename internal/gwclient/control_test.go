@@ -341,12 +341,12 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 	// Duplicate Init exercises probeActiveIdentityMTLS decoding CapabilitiesResponse with unknown fields.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || !res.Unchanged {
 		t.Fatalf("duplicate Init failed to decode forward-compatible capabilities: %v", err)
 	}
 
@@ -989,12 +989,12 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || !res.Unchanged {
 		t.Fatalf("expected duplicate Init to refuse via real GET /gw/v1/capabilities, got %v", err)
 	}
 

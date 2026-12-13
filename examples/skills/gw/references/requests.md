@@ -103,7 +103,7 @@ request).
 
 | Command | Flags | Notes |
 | --- | --- | --- |
-| `gw init [--name <slug>]` | `--name` | Enroll this workspace once. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
+| `gw init [--name <slug>] [--replace]` | `--name`, `--replace` (replace an enrollment with another gateway, or one found in a parent directory; ask the human first) | Enroll this workspace once; a workspace already enrolled with this gateway is left as it is. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
 | `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |

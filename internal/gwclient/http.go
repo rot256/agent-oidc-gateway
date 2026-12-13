@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 func postEnroll(ctx context.Context, client *http.Client, origin, bearerToken string, reqBody enrollproto.EnrollRequest) (enrollproto.EnrollResponse, error) {
@@ -84,8 +85,22 @@ func wrapTransportError(fallback string, err error) error {
 	if msg, ok := proxyConfigErrorMessage(err); ok {
 		return &TransportError{message: msg, cause: err}
 	}
+	if alert, ok := tlsutil.PeerAlert(err); ok {
+		// The gateway answered, and refused the connection.
+		if tlsutil.IsClientCertificateAlert(alert) {
+			return &TransportError{
+				message: "the gateway no longer accepts this workspace's enrollment (" + alert.Error() + "); run \"gw init\" to enroll again",
+				cause:   fmt.Errorf("%w: %w", ErrEnrollmentRejected, err),
+			}
+		}
+		return &TransportError{message: "the gateway refused the TLS connection (" + alert.Error() + ")", cause: err}
+	}
 	return &TransportError{message: fallback, cause: err}
 }
+
+// ErrEnrollmentRejected marks a gateway that refuses the workspace's client
+// certificate during the TLS handshake, as after its client CA was rotated.
+var ErrEnrollmentRejected = errors.New("gateway rejected the workspace's client certificate")
 
 func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))

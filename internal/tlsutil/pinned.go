@@ -128,7 +128,16 @@ func PinnedGatewayTLSConfig(origin CanonicalOrigin, pins []PinnedSPKI, opts Pinn
 		},
 	}
 	if opts.ClientCert != nil {
-		cfg.Certificates = []tls.Certificate{*opts.ClientCert}
+		// Present the enrollment's certificate whenever the gateway asks
+		// for one, even when its issuer is not among the CAs the gateway
+		// lists (a rotated client CA under a new name). Selecting from
+		// Certificates would send none then, and the gateway would answer
+		// as for a caller without any enrollment; presented, it is refused
+		// with a certificate alert gw reports as a stale enrollment.
+		cert := *opts.ClientCert
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &cert, nil
+		}
 	}
 	return cfg, nil
 }

@@ -399,13 +399,17 @@ func printUsage(w io.Writer) {
 }
 
 func printInitUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw init [--name <slug>]")
+	fmt.Fprintln(w, "Usage: gw init [--name <slug>] [--replace]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Enroll the current workspace with the gateway using GW_ORIGIN, GW_SERVER_CERT,")
 	fmt.Fprintln(w, "and either GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --name <slug>   Agent name (e.g. my-app; cannot end in -<digits>; default: workspace directory name)")
+	fmt.Fprintln(w, "  --replace       Replace an enrollment with another gateway, or one in a workspace")
+	fmt.Fprintln(w, "                  found in a parent directory")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "A workspace already enrolled with this gateway is left as it is.")
 }
 
 // newInitFlagSet returns the gw init flag set and its --name value.
@@ -414,6 +418,7 @@ func newInitFlagSet() (*flag.FlagSet, *string) {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	name := fs.String("name", "", "workspace slug")
+	fs.Bool("replace", false, "replace an enrollment with another gateway or in a parent directory")
 	return fs, name
 }
 
@@ -451,10 +456,13 @@ func runInit(
 		return exitUsage
 	}
 
-	nameProvided := false
+	nameProvided, replace := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "name" {
+		switch f.Name {
+		case "name":
 			nameProvided = true
+		case "replace":
+			replace = f.Value.String() == "true"
 		}
 	})
 	if nameProvided {
@@ -470,6 +478,7 @@ func runInit(
 		Getenv:   getenv,
 		Now:      nowFn,
 		Warnings: stderr,
+		Replace:  replace,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -481,6 +490,9 @@ func runInit(
 	}
 
 	var outBuf bytes.Buffer
+	if res.Unchanged {
+		outBuf.WriteString("status: already enrolled with this gateway; nothing changed\n")
+	}
 	fmt.Fprintf(&outBuf, "name: %s\n", gwclient.SanitizeDisplayText(res.Name))
 	fmt.Fprintf(&outBuf, "client: %s\n", gwclient.SanitizeDisplayText(res.Client))
 	fmt.Fprintf(&outBuf, "origin: %s\n", gwclient.SanitizeDisplayText(res.Origin))
