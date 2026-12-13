@@ -12,7 +12,7 @@ Decrypted provider credentials and the client CA private key are held by the gat
 
 ## TLS certificates
 
-Configure an ECDSA certificate and key for each HTTPS listener. The UI always uses file paths. With non-interactive startup the agent listener also supports an encrypted inline PEM key in `listen.key`. Locked startup uses a file path for that key. File-backed certificates reload on SIGHUP or file changes. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
+Configure an ECDSA certificate and key for each HTTPS listener. The UI always uses file paths. The agent listener's `listen.key` can also be an inline PEM key. Locked startup reads it before unlock, so there it must be a file path or a cleartext inline PEM; an encrypted inline PEM key works only with non-interactive startup, which decrypts the config first. Whether a key is encrypted is the operator's choice (the gateway forces no encryption), but keeping private keys in files or encrypted is safer. File-backed certificates reload on SIGHUP or file changes. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
 
 ```bash
 umask 077
