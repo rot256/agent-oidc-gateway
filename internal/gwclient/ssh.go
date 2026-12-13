@@ -404,7 +404,13 @@ func DialGatewaySSH(
 // when the gateway drops the connection because the grant ended while it
 // was starting the command; OpenSSH reports that as a closed connection.
 func (c *SSHClient) closedByServer() bool {
-	return errors.Is(c.conn.readFailure(), io.EOF)
+	return c.conn.closedByServer()
+}
+
+// closedByServer reports whether reading from the connection ended at end
+// of file: the server closed it.
+func (c *sshTransportConn) closedByServer() bool {
+	return errors.Is(c.readFailure(), io.EOF)
 }
 
 // RunSSHExec opens a single SSH session channel on client, optionally sends
@@ -436,6 +442,12 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 		return sshExitTransportError, fmt.Errorf("open SSH session channel: %w", err)
 	}
 
+	return runSSHSession(ctx, client.conn, ch, chReqs, req)
+}
+
+// runSSHSession runs req on the session channel ch, opened on the
+// connection whose transport is conn.
+func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, chReqs <-chan *ssh.Request, req SSHExecRequest) (int, error) {
 	var pr *io.PipeReader
 	var pw *io.PipeWriter
 	if req.Stdin != nil {
@@ -476,7 +488,7 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 				if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 					return sshExitTransportError, fmt.Errorf("send SSH env request: %w (%w)", ctxErr, err)
 				}
-				if client.closedByServer() {
+				if conn.closedByServer() {
 					return sshExitTransportError, ErrSSHConnectionClosed
 				}
 				return sshExitTransportError, fmt.Errorf("send SSH env request: %w", err)
@@ -491,7 +503,7 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 			return sshExitTransportError, fmt.Errorf("send SSH exec request: %w (%w)", ctxErr, err)
 		}
-		if client.closedByServer() {
+		if conn.closedByServer() {
 			return sshExitTransportError, ErrSSHConnectionClosed
 		}
 		return sshExitTransportError, fmt.Errorf("send SSH exec request: %w", err)
@@ -553,6 +565,9 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 				_, _ = io.Copy(io.Discard, ch)
 				return
 			}
+			if transportEndedMidPacket(conn, err) {
+				return
+			}
 			stdoutErr = err
 			_ = ch.Close()
 		}
@@ -563,6 +578,9 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 		if _, err := io.Copy(stderr, ch.Stderr()); err != nil {
 			if isBrokenPipeErr(err) {
 				_, _ = io.Copy(io.Discard, ch.Stderr())
+				return
+			}
+			if transportEndedMidPacket(conn, err) {
 				return
 			}
 			stderrErr = err
@@ -595,7 +613,7 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 				}
 			}
 		}
-		readFailed = client.conn.readFailure()
+		readFailed = conn.readFailure()
 		if pw != nil {
 			_ = pw.Close()
 		}
@@ -648,6 +666,18 @@ func RunSSHExec(ctx context.Context, client *SSHClient, req SSHExecRequest) (int
 		return code, fmt.Errorf("read from SSH connection: %w", readFailed)
 	}
 	return code, nil
+}
+
+// transportEndedMidPacket reports whether reading output failed because
+// the server closed the connection in the middle of an SSH packet: the
+// transport's read ended at end of file, and x/crypto/ssh reports the
+// truncated packet as io.ErrUnexpectedEOF (to a read of output already
+// received, through the window adjustment it triggers). OpenSSH reports a
+// read of end of file as the connection closed by the remote host whatever
+// the packet state, so the session's end is classified from the transport
+// (ErrSSHConnectionClosed), not as a failed read.
+func transportEndedMidPacket(conn *sshTransportConn, err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) && conn.closedByServer()
 }
 
 func isBrokenPipeErr(err error) bool {

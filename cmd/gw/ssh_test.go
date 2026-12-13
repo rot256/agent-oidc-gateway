@@ -274,6 +274,18 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									conn.closeSending()
 									return
 								}
+								if ep.Command == "drop-midpacket" || ep.Command == "git-upload-pack 'octo/drop-midpacket.git'" {
+									// The connection ends in the middle of
+									// a packet after the command started.
+									if r.WantReply {
+										_ = r.Reply(true, nil)
+									}
+									_, _ = io.WriteString(c, "before-drop\n")
+									time.Sleep(50 * time.Millisecond)
+									conn.truncate.Store(true)
+									_, _ = io.WriteString(c, strings.Repeat("cut ", 256))
+									return
+								}
 								if ep.Command == "drop-conn" || ep.Command == "git-upload-pack 'octo/drop-conn.git'" {
 									// Like the gateway when the grant ends mid-command.
 									if r.WantReply {
@@ -361,6 +373,10 @@ while True:
 type halfClosingConn struct {
 	*net.TCPConn
 	closed atomic.Bool
+	// truncate, when set, makes the next write send only part of its bytes
+	// and then close the sending side: the connection ends in the middle of
+	// an SSH packet.
+	truncate atomic.Bool
 }
 
 func (c *halfClosingConn) closeSending() {
@@ -370,6 +386,11 @@ func (c *halfClosingConn) closeSending() {
 
 func (c *halfClosingConn) Write(p []byte) (int, error) {
 	if c.closed.Load() {
+		return len(p), nil
+	}
+	if len(p) > 1 && c.truncate.CompareAndSwap(true, false) {
+		_, _ = c.TCPConn.Write(p[:len(p)/2])
+		c.closeSending()
 		return len(p), nil
 	}
 	return c.TCPConn.Write(p)
@@ -1181,6 +1202,12 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				name:         "connection closed by the server",
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
+				strictStderr: true,
+			},
+			{
+				name:         "connection closed in the middle of a packet",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket"},
 				strictStderr: true,
 			},
 			{
