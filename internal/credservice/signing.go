@@ -24,6 +24,15 @@ func (c *memoryCore) SigningPublicKey() string {
 	return c.signingPubKey
 }
 
+func (c *memoryCore) CommitIdentity() *sshpolicy.CommitIdentityCapability {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg == nil {
+		return nil
+	}
+	return sshpolicy.NewCommitIdentityCapability(c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email)
+}
+
 func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
 	c.mu.Lock()
 	cfg, signer := c.cfg, c.signingSigner

@@ -609,6 +609,14 @@ func (m *Manager) SigningPublicKey() string {
 	return c.SigningPublicKey()
 }
 
+func (m *Manager) CommitIdentity() *sshpolicy.CommitIdentityCapability {
+	c, err := m.getCore()
+	if err != nil {
+		return nil
+	}
+	return c.CommitIdentity()
+}
+
 func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
 	c, err := m.getCore()
 	if err != nil {

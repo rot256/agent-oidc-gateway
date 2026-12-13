@@ -103,6 +103,7 @@ type Authority interface {
 	AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error)
 	BoxCredentials(string, string) (*sshpolicy.BoxCredentials, error)
 	SigningPublicKey() string
+	CommitIdentity() *sshpolicy.CommitIdentityCapability
 	SignCommit(context.Context, string, []byte) (*credservice.SignResult, error)
 	SignTag(context.Context, string, []byte) (*credservice.SignResult, error)
 }
@@ -777,9 +778,14 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 		ctx = credservice.WithoutGrantActivity(ctx)
 	}
 	if bc.mode == connModeSign {
-		pair := signCommitPair()
-		if mode == sshpolicy.PermSignTag {
+		var pair grants.Pair
+		switch mode {
+		case sshpolicy.PermSignCommit:
+			pair = signCommitPair()
+		case sshpolicy.PermSignTag:
 			pair = signTagPair()
+		default:
+			return nil, credservice.ErrAccessDenied
 		}
 		return bc.srv.authorizeSign(ctx, bc.sessionID, pair)
 	}
@@ -927,17 +933,19 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		case <-bc.ctx.Done():
 		}
 	}()
-	// If the identity already holds a matching grant when connecting, watch it
-	// so revocation or expiry closes this connection promptly. A valid identity
-	// with zero grants still stays connected so exec can return a grant hint.
-	if bc.mode == connModeSign {
-		for _, perm := range []string{sshpolicy.PermSignCommit, sshpolicy.PermSignTag} {
-			if initAuth, err := bc.checkGrant(perm, false); err == nil {
-				bc.watchGrant(initAuth, perm)
-			}
+	// For box connections, if the identity already holds a matching grant when
+	// connecting, watch it so revocation or expiry closes this connection
+	// promptly. A valid identity with zero grants still stays connected so exec
+	// can return a grant hint.
+	//
+	// Signing connections defer grant checks and watches until handleSignChannel
+	// receives the exec command ("sign" vs "sign-tag"), so each signing operation
+	// depends on, watches, and activates standing access for only the permission
+	// it actually uses.
+	if bc.mode != connModeSign {
+		if initAuth, err := bc.checkGrant("", false); err == nil {
+			bc.watchGrant(initAuth, "")
 		}
-	} else if initAuth, err := bc.checkGrant("", false); err == nil {
-		bc.watchGrant(initAuth, "")
 	}
 
 	// Close upstream if the client disconnects.

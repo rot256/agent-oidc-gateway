@@ -16,7 +16,9 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
@@ -255,21 +257,23 @@ func startPipeBox(t *testing.T, hostPrivPEM, acctPubAuth string) (*pipeListener,
 // TestTimingGrantExpiryClosesBastionConnection checks the per-connection and
 // active-exec grant watchers on fake time for idle bastion (`box+acct@`),
 // active bastion exec (`box+acct@` running a blocking remote command), and
-// commit-signing (`sign@`) connections: periodic rechecks keep an open
-// connection or running command alive for the grant's whole lifetime, expiry
-// closes the connection and interrupts the running command at the exact instant
-// the grant expires (not a recheck interval later), and a subsequent sign
-// request after expiry is refused with the request hint.
+// commit-signing / tag-signing (`sign@`) connections: periodic rechecks keep an
+// open connection or running command alive for the grant's whole lifetime,
+// expiry closes the connection and interrupts the running command at the exact
+// instant the grant expires (not a recheck interval later), and a subsequent
+// sign request after expiry is refused with the request hint.
 func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		user string
-		exec bool
-		sign bool
+		name    string
+		user    string
+		exec    bool
+		sign    bool
+		signTag bool
 	}{
 		{name: "bastion_idle", user: concBox + "+" + concAccount},
 		{name: "bastion_exec", user: concBox + "+" + concAccount, exec: true},
 		{name: "sign", user: "sign", sign: true},
+		{name: "sign_tag", user: "sign", sign: true, signTag: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -283,6 +287,9 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 				acctPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
 				signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 				cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, access)
+				if tc.signTag {
+					cfg.CredentialGroups["box1"] = append(cfg.CredentialGroups["box1"], sshpolicy.PermSignTag)
+				}
 
 				svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
 				if err != nil {
@@ -315,7 +322,58 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					<-serveDone
 				}()
 
-				sess, expiresAt := newConcSession(t, svc)
+				var signer ssh.Signer
+				var expiresAt time.Time
+				if tc.signTag {
+					ctx := context.Background()
+					hard := false
+					identity := newEnrolledIdentity(t, svc)
+					req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+						Identity: identity,
+						Refresh:  &hard,
+						Pairs:    []credservice.PairInput{{Permission: sshpolicy.PermSignTag}},
+					})
+					if err != nil || req.Status != credservice.RequestPending {
+						t.Fatalf("sign:tag grant request failed: res=%+v err=%v", req, err)
+					}
+					view, err := svc.ApprovePageView(ctx, req.RequestID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					approveCtx := credservice.WithApprovalTerms(credservice.WithRequestNonce(ctx, view.RequestNonce), view.Terms)
+					if res, err := svc.ApproveRequest(approveCtx, req.RequestID, "approver-1", nil); err != nil || res.Status != credservice.RequestApproved {
+						t.Fatalf("approve sign:tag grant: res=%+v err=%v", res, err)
+					}
+					agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
+					agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
+					if err != nil {
+						t.Fatal(err)
+					}
+					certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certRes.Certificate))
+					if err != nil {
+						t.Fatal(err)
+					}
+					signer, err = ssh.NewCertSigner(pub.(*ssh.Certificate), agentSigner)
+					if err != nil {
+						t.Fatal(err)
+					}
+					auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), req.SessionID, grants.Pair{
+						Permission: sshpolicy.PermSignTag,
+						Target:     grants.Target{Kind: grants.TargetNone},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					expiresAt = auth.ExpiresAt
+				} else {
+					var sess concSession
+					sess, expiresAt = newConcSession(t, svc)
+					signer = sess.signer
+				}
 				if got := time.Until(expiresAt); got != access {
 					t.Fatalf("grant lifetime = %s, want %s", got, access)
 				}
@@ -328,7 +386,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					c, chans, reqs, err := ssh.NewClientConn(conn, "pipe", &ssh.ClientConfig{
 						Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
 						User:            tc.user,
-						Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
+						Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 						HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
 					})
 					if err != nil {
@@ -362,6 +420,30 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					<-execStarted
 					execDone = make(chan error, 1)
 					go func() { execDone <- s.Wait() }()
+				}
+				if tc.sign {
+					// Signing connections watch only the permission exercised by
+					// their exec command, so warm the connection with that command.
+					s, err := client.NewSession()
+					if err != nil {
+						t.Fatalf("warm NewSession: %v", err)
+					}
+					cmd := "sign"
+					payload := "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+						"author Example Owner <owner@example.com> 1700000000 +0000\n" +
+						"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmsg\n"
+					if tc.signTag {
+						cmd = "sign-tag"
+						payload = "object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+							"type commit\ntag v1.0.0\n" +
+							"tagger Example Owner <owner@example.com> 1700000000 +0000\n\nmsg\n"
+					}
+					s.Stdin = strings.NewReader(payload)
+					out, err := s.Output(cmd)
+					_ = s.Close()
+					if err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
+						t.Fatalf("warm %s failed: err=%v out=%q", cmd, err, string(out))
+					}
 				}
 
 				isClosed := func() bool {
@@ -422,13 +504,20 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 						t.Fatalf("NewSession after grant expiry: %v", err)
 					}
 					var stdout, stderr bytes.Buffer
+					cmd := "sign"
+					wantHint := "gw add 'sign:commit'"
 					s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+					if tc.signTag {
+						cmd = "sign-tag"
+						wantHint = "gw add 'sign:tag'"
+						s.Stdin = strings.NewReader("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+					}
 					s.Stdout = &stdout
 					s.Stderr = &stderr
-					err = s.Run("sign")
+					err = s.Run(cmd)
 					_ = s.Close()
-					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
-						t.Fatalf("sign after grant expiry: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), wantHint) {
+						t.Fatalf("%s after grant expiry: err=%v stdout=%q stderr=%q", cmd, err, stdout.String(), stderr.String())
 					}
 				}
 			})
