@@ -19,16 +19,22 @@ From the gateway operator:
 | Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
 | Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
-And the `gw` binary. It builds and runs on Linux only (`amd64`, `arm64`):
+And the `gw` binary with its agent skill. `gw` builds and runs on Linux only
+(`amd64`, `arm64`):
 
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
 install -m 0755 gw /usr/local/bin/gw
 gw --version
+gw skill install "$HOME/.claude/skills/gw"
 ```
 
-Release binaries are named `gw_<tag>_linux_<arch>`; see
-[deploy.md](deploy.md#install-the-gw-cli-and-wrapper-symlinks).
+`gw skill install <dir>` writes the skill (`SKILL.md` and `references/`) that
+tells agents how to use `gw` as the directory `<dir>`, wherever your agents read
+skills, replacing an earlier copy completely; `gw skill` prints `SKILL.md`.
+From v0.4.0 each release ships `gw_<tag>_linux_<arch>.tar.gz` with the `gw`
+binary and the skill; [deploy.md](deploy.md#install-the-gw-cli-and-wrapper-symlinks)
+has the command that checks its signature and installs or updates both.
 
 ## 2. Environment variables
 

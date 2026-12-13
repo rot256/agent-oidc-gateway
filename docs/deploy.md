@@ -33,11 +33,12 @@ Check the installed build with `gateway -version`. It prints the version without
 Releases from v0.4.0 on also carry the following assets; check a downloaded
 binary with them before installing it. Earlier releases are not signed.
 
-- `SHA256SUMS`: SHA-256 checksums of the four binaries;
-- `gw_<tag>_SHA256SUMS`: checksums of the two `gw` binaries;
+- `SHA256SUMS`: SHA-256 checksums of the two gateway binaries and the two
+  `gw` tarballs;
+- `gw_<tag>_SHA256SUMS`: checksums of the two `gw` tarballs;
 - `agent-oidc-gateway_<tag>.sigstore.json`: a Sigstore bundle with one signed
-  build provenance attestation covering the four binaries and both checksum
-  files.
+  build provenance attestation covering the gateway binaries, the `gw`
+  tarballs and both checksum files.
 
 The release workflow signs without a stored key: Sigstore's certificate
 authority (Fulcio) issues a short-lived certificate to the workflow's GitHub
@@ -88,18 +89,19 @@ binary replaced on the release page fails both. These commands authenticate
 `$FILE` only, not `SHA256SUMS`: the `sha256sum -c` line compares against a list
 that nothing here has checked. The attestation checks also match `$FILE` by the
 SHA-256 digest of its content, not by its name: one attestation covers every
-binary of the release, so they pass for any of them and do not confirm that the
-downloaded file is the binary its name says (for example the `amd64` gateway
-rather than the `arm64` `gw`). Use the `gw` binary name for `FILE` to check
-`gw`.
+asset of the release, so they pass for any of them and do not confirm that the
+downloaded file is the asset its name says (for example the `amd64` gateway
+rather than the `arm64` one). The `gw` install below avoids this by checking
+the signed `gw_<tag>_SHA256SUMS` instead.
 
 To also authenticate both checksum files, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
-this repository. It needs every asset of the release: the four binaries, both
-checksum files and the bundle, and fails if any is missing. It checks that each
-checksum file lists exactly its binaries and that every checksum matches, then
-runs both attestation checks above on each binary and both checksum files. The
-release workflow runs the same script before it publishes a release.
+this repository. It needs every asset of the release: the two gateway binaries,
+the two `gw` tarballs, both checksum files and the bundle, and fails if any is
+missing. It checks that each checksum file lists exactly its assets and that
+every checksum matches, then runs both attestation checks above on each of
+them and on both checksum files. The release workflow runs the same script
+before it publishes a release.
 
 ```sh
 gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
@@ -108,23 +110,62 @@ gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
 
 ### Install the `gw` CLI and wrapper symlinks
 
-The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`). Install `gw` on Linux agent hosts from source or from a release:
+The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`).
+`gw` carries its agent skill (`SKILL.md` and `references/`, the instructions an
+agent reads to use `gw`): `gw skill` prints it and `gw skill install <dir>`
+writes it as the directory `<dir>`. Install the skill where your agents read
+skills, for example `~/.claude/skills/gw`; installing or updating `gw` as below
+updates the skill with it.
+
+Each release from v0.4.0 on ships `gw` as `gw_<tag>_linux_<arch>.tar.gz`, which
+holds the `gw` binary and the same skill in `skill/`. This installs or updates
+both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and `ARCH` set
+as for the gateway, and `SKILL_DIR` the skill directory):
+
+```sh
+SKILL_DIR="$HOME/.claude/skills/gw"
+(
+  set -eu
+  tgz="gw_${TAG}_linux_${ARCH}.tar.gz"
+  sums="gw_${TAG}_SHA256SUMS"
+  bundle="agent-oidc-gateway_${TAG}.sigstore.json"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  gh release download "$TAG" --repo "$REPO" --dir "$tmp" \
+    -p "$tgz" -p "$sums" -p "$bundle"
+  cosign verify-blob-attestation --bundle "$tmp/$bundle" \
+    --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --type slsaprovenance1 "$tmp/$sums"
+  (cd "$tmp" && sha256sum -c --strict --ignore-missing "$sums")
+  tar -xzf "$tmp/$tgz" -C "$tmp" gw
+  install -m 0755 "$tmp/gw" /usr/local/bin/gw
+  /usr/local/bin/gw skill install "$SKILL_DIR"
+)
+```
+
+- `cosign` checks that `gw_<tag>_SHA256SUMS` was signed by this repository's
+  release workflow for `$TAG` (see [Verify a release download](#verify-a-release-download)).
+  `sha256sum -c` then checks the tarball against that signed list, which also
+  confirms it is the tarball for `$ARCH`.
+- Nothing is installed unless both checks pass, and the commands exit non-zero
+  on any failure, so they can run unattended.
+- `gw skill install` replaces `SKILL_DIR` in one step: the new skill is written
+  next to it and swapped in, so no file of an older version remains. It
+  refuses a directory that is neither empty nor an earlier skill install (one
+  with a `SKILL.md`). The tarball's `skill/` holds the same files, for hosts
+  that copy them with their own tooling.
+
+Run the same commands with a newer `TAG` to update. Releases before v0.4.0
+ship a bare `gw_<tag>_linux_<arch>` binary without the skill and are not signed.
+
+From source, build `gw` and install its skill the same way:
 
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
 install -m 0755 gw /usr/local/bin/gw
+/usr/local/bin/gw skill install "$HOME/.claude/skills/gw"
 ```
-
-Or download a static Linux release binary:
-
-```sh
-gh release download "$TAG" \
-  --repo "$REPO" \
-  -p "gw_${TAG}_linux_${ARCH}"
-install -m 0755 "gw_${TAG}_linux_${ARCH}" /usr/local/bin/gw
-```
-
-Verify it as described in [Verify a release download](#verify-a-release-download).
 
 Check the installed build with `gw --version`.
 
