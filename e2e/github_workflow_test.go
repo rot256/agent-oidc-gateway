@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -311,10 +312,19 @@ clients:
 		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "gateway: GitHub is rate limiting the gateway's GitHub credential; retry after ") {
 			t.Fatalf("gw git fetch: %+v, want a rate limit with GitHub's retry time", got)
 		}
-		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 ||
-			!strings.Contains(got.out+got.err, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository") ||
-			!strings.Contains(got.out+got.err, "Run the same gw add again after ") {
-			t.Fatalf("gw add: %+v, want the pair refused for GitHub's rate limit", got)
+		// The batch is refused for the rate limit (429 with GitHub's wait),
+		// not as invalid input.
+		add := gw(t, work, "add", "github:pull-requests:write="+slug)
+		first, _, _ := strings.Cut(add.err, "\n")
+		if add.code == 0 || !strings.HasPrefix(first, "gw add: request rejected; nothing was changed (retry after ") ||
+			!strings.Contains(add.err, "pair[0] (rate_limited): GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository") ||
+			!strings.Contains(add.err, "Run the same gw add again after ") {
+			t.Fatalf("gw add: %+v, want the batch refused for GitHub's rate limit with its wait", add)
+		}
+		if m := regexp.MustCompile(`\(retry after (\d+)s\)`).FindStringSubmatch(first); m == nil {
+			t.Fatalf("gw add: %q names no retry time", first)
+		} else if wait, _ := strconv.Atoi(m[1]); wait < 140 || wait > 151 {
+			t.Fatalf("gw add: retry after %ds, want GitHub's reset in about 150s", wait)
 		}
 		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(429 rate_limited)") || !strings.Contains(got.err, "(retry after ") {
 			t.Fatalf("gw gh repo view: %+v, want 429 rate_limited with GitHub's retry time", got)

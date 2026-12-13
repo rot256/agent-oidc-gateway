@@ -67,6 +67,9 @@ type PairIssue struct {
 
 type batchError struct {
 	issues []PairIssue
+	// retryAfter is the longest wait an upstream rate limit asked for,
+	// for the pairs refused with errcode.RateLimited.
+	retryAfter time.Duration
 }
 
 func (e *batchError) Error() string { return "The batch was rejected. See the listed pairs." }
@@ -456,6 +459,7 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 					// the name may well be right.
 					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.",
 						fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter))
+					bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
 				case errors.Is(failure, githubpolicy.ErrRepoMoved):
 					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
 				case errors.Is(failure, githubpolicy.ErrRepoNotFound):

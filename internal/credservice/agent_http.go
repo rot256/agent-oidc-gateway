@@ -476,17 +476,27 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		}
 		return writeControlError(w, auth.Status, auth.Code, auth.Message, nil)
 	case errors.As(err, &batch):
+		// The batch's status is its most actionable refusal: invalid
+		// input, then an upstream rate limit (retry after its wait), then
+		// an unavailable upstream, then policy.
 		status, code := http.StatusForbidden, errcode.PermissionDenied
 		for _, issue := range batch.issues {
 			switch issue.Code {
-			case errcode.UpstreamUnavailable:
+			case errcode.RateLimited:
 				if status != http.StatusBadRequest {
+					status, code = http.StatusTooManyRequests, errcode.RateLimited
+				}
+			case errcode.UpstreamUnavailable:
+				if status != http.StatusBadRequest && status != http.StatusTooManyRequests {
 					status, code = http.StatusBadGateway, errcode.UpstreamUnavailable
 				}
 			case errcode.PermissionDenied, errcode.NoBatchApprover:
 			default:
 				status, code = http.StatusBadRequest, errcode.InvalidPairs
 			}
+		}
+		if status == http.StatusTooManyRequests && batch.retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(int64((batch.retryAfter+time.Second-1)/time.Second), 10))
 		}
 		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
