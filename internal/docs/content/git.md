@@ -67,12 +67,14 @@ Your existing signing setups work unchanged while fetching or pushing through
 ## Grants, identity, tags, and caveats
 
 - **Missing `sign:commit` grant**: commit signing fails naming
-  `gw add sign:commit` and committing unsigned (`--no-gpg-sign` or
+  `gw add sign:commit` (or advising to ask the human when gateway policy
+  refuses `sign:commit`) and committing unsigned (`--no-gpg-sign` or
   `commit.gpgSign=false`). If the gateway has no signing key configured,
   signing fails suggesting `--no-gpg-sign`.
 - **Missing `sign:tag` grant**: tag signing (`git tag -s`, `tag.gpgSign=true`)
   is separate from `sign:commit`. Without `sign:tag`, signing fails naming
-  `gw add sign:tag` and tagging unsigned (`--no-sign` or `tag.gpgSign=false`).
+  `gw add sign:tag` (or advising to ask the human when gateway policy refuses
+  `sign:tag`) and tagging unsigned (`--no-sign` or `tag.gpgSign=false`).
   Lightweight tags and unsigned annotated tags never contact the gateway.
 - **Mismatched identity**: both commit author and committer (for commits) or
   tagger (for tags) must match the gateway's `commit_identity` (shown by
