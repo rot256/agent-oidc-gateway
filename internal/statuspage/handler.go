@@ -666,7 +666,14 @@ func (h *Handler) commitLogin(session *uiSession, attempt loginAttempt, loginErr
 	session.createdAt = now
 	session.lastUsed = now
 	h.sessions[session.key] = session
-	return int(h.sessionLifetime.Max / time.Second), nil
+	return cookieSeconds(h.sessionLifetime.Max), nil
+}
+
+// cookieSeconds is d as a cookie Max-Age, rounded up to whole seconds so the
+// browser never drops the cookie before the session's maximum (a sub-second
+// d truncated to 0 would omit Max-Age altogether).
+func cookieSeconds(d time.Duration) int {
+	return int((d + time.Second - 1) / time.Second)
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
