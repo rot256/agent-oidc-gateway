@@ -84,8 +84,9 @@ jobs:
   # identity at the tag and recorded in the Rekor transparency log. The
   # Sigstore bundle is uploaded as a release asset, then the uploaded
   # assets are downloaded again and checked with scripts/verify-release.sh
-  # (through GitHub's attestation API and offline with cosign). If any
-  # check fails, the release stays a draft.
+  # (through GitHub's attestation API and offline with cosign), which
+  # fails unless all four binaries, both checksum files and the bundle are
+  # present and verify. If any check fails, the release stays a draft.
   publish:
     needs: build
     runs-on: ubuntu-latest
