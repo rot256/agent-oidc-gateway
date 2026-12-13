@@ -26,24 +26,25 @@ type halfCloser interface {
 // then is the socket closed. Closing a socket with unread data instead
 // sends a reset, which an SSH client uploading at that moment reports as a
 // failure to reach the server rather than the connection being closed.
-// Before enable, and for connections that cannot half-close, Close closes
-// at once.
+// When the agent has already closed its side (a read ended), there is
+// nothing to drain and Close closes the socket at once. Before enable,
+// Close also closes at once. Done is closed once the socket is closed;
+// forceClose closes it without draining.
+//
+// Only the socket lingers: everything that depends on the connection is
+// ended by its owner when it closes it, not when the drain finishes.
 type gracefulConn struct {
 	halfCloser
 	enabled   atomic.Bool
 	closing   atomic.Bool
+	peerDone  atomic.Bool
 	startOnce sync.Once
 	closeOnce sync.Once
-	timer     *time.Timer
+	done      chan struct{}
 }
 
-// newGracefulConn wraps c when it can half-close, else returns c.
-func newGracefulConn(c net.Conn) net.Conn {
-	hc, ok := c.(halfCloser)
-	if !ok {
-		return c
-	}
-	return &gracefulConn{halfCloser: hc}
+func newGracefulConn(c halfCloser) *gracefulConn {
+	return &gracefulConn{halfCloser: c, done: make(chan struct{})}
 }
 
 // enableGracefulClose makes later closes of c graceful, if c is a
@@ -56,34 +57,43 @@ func enableGracefulClose(c net.Conn) {
 
 func (c *gracefulConn) Read(p []byte) (int, error) {
 	n, err := c.halfCloser.Read(p)
-	if err != nil && c.closing.Load() {
-		// The agent closed its side, or the drain time is up.
-		c.closeNow()
+	if err != nil {
+		// The agent closed its side, the connection failed, or the
+		// drain time is up: nothing more to read.
+		c.peerDone.Store(true)
+		if c.closing.Load() {
+			c.forceClose()
+		}
 	}
 	return n, err
 }
 
 func (c *gracefulConn) Close() error {
-	if !c.enabled.Load() {
-		c.closeNow()
+	c.closing.Store(true)
+	if !c.enabled.Load() || c.peerDone.Load() {
+		c.forceClose()
 		return nil
 	}
 	c.startOnce.Do(func() {
-		c.closing.Store(true)
 		if err := c.halfCloser.CloseWrite(); err != nil {
-			c.closeNow()
+			c.forceClose()
 			return
 		}
 		// Bound the drain: a reader blocked in Read gets a timeout, and
 		// the timer closes the socket even if nothing reads any more.
 		_ = c.halfCloser.SetReadDeadline(time.Now().Add(closeDrainTimeout))
-		c.timer = time.AfterFunc(closeDrainTimeout, c.closeNow)
+		time.AfterFunc(closeDrainTimeout, c.forceClose)
 	})
 	return nil
 }
 
-func (c *gracefulConn) closeNow() {
+// forceClose closes the socket now.
+func (c *gracefulConn) forceClose() {
 	c.closeOnce.Do(func() {
 		_ = c.halfCloser.Close()
+		close(c.done)
 	})
 }
+
+// Done is closed once the socket is closed.
+func (c *gracefulConn) Done() <-chan struct{} { return c.done }

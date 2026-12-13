@@ -137,6 +137,7 @@ type Server struct {
 	closed            bool
 	ln                net.Listener
 	conns             map[closableConn]struct{}
+	sockets           map[*gracefulConn]struct{}
 	connsBySession    map[string]int
 	activeChannels    int
 	channelsBySession map[string]int
@@ -237,6 +238,7 @@ func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error)
 		baseCtx:               baseCtx,
 		cancelBase:            cancel,
 		conns:                 make(map[closableConn]struct{}),
+		sockets:               make(map[*gracefulConn]struct{}),
 		connsBySession:        make(map[string]int),
 		channelsBySession:     make(map[string]int),
 		channelsByConn:        make(map[closableConn]int),
@@ -313,12 +315,28 @@ func (s *Server) Serve(ln net.Listener) error {
 			release()
 			return nil
 		}
+		// The socket counts against the limit, and Close waits for it,
+		// until it is closed: a connection whose close is still draining
+		// what the agent sends is still open.
+		var socket *gracefulConn
+		if hc, ok := conn.(halfCloser); ok {
+			socket = newGracefulConn(hc)
+			conn = socket
+			s.sockets[socket] = struct{}{}
+		}
 		s.wg.Add(1)
 		s.mu.Unlock()
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			defer release()
 			s.handleConn(c)
+			if socket != nil {
+				_ = socket.Close()
+				<-socket.Done()
+				s.mu.Lock()
+				delete(s.sockets, socket)
+				s.mu.Unlock()
+			}
 		}(conn)
 	}
 }
@@ -355,6 +373,16 @@ func (s *Server) closeServer() error {
 		c.closeAll()
 	}
 	s.cancelBase()
+	// Shutting down: do not wait for the agents to close their side.
+	s.mu.Lock()
+	sockets := make([]*gracefulConn, 0, len(s.sockets))
+	for c := range s.sockets {
+		sockets = append(sockets, c)
+	}
+	s.mu.Unlock()
+	for _, c := range sockets {
+		c.forceClose()
+	}
 	s.wg.Wait()
 	return lnErr
 }
@@ -726,7 +754,6 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 }
 
 func (s *Server) handleConn(rawConn net.Conn) {
-	rawConn = newGracefulConn(rawConn)
 	stopHandshakeCancel := context.AfterFunc(s.baseCtx, func() { _ = rawConn.Close() })
 	_ = rawConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
 	sconn, chans, reqs, err := ssh.NewServerConn(rawConn, s.sshConfig)
