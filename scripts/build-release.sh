@@ -67,9 +67,9 @@ if [[ "$mode" == "checksums" ]]; then
   (
     cd "$out_dir"
     gw_srv="agent-oidc-gateway_${tag}_linux"
-    gw_cli="gw_${tag}_linux"
-    sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_cli}_amd64" "${gw_cli}_arm64" > SHA256SUMS
-    sha256sum "${gw_cli}_amd64" "${gw_cli}_arm64" > "gw_${tag}_SHA256SUMS"
+    gw_tgz="gw_${tag}_linux"
+    sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > SHA256SUMS
+    sha256sum "${gw_tgz}_amd64.tar.gz" "${gw_tgz}_arm64.tar.gz" > "gw_${tag}_SHA256SUMS"
     sha256sum -c --strict SHA256SUMS >/dev/null
     sha256sum -c --strict "gw_${tag}_SHA256SUMS" >/dev/null
   )
@@ -92,9 +92,15 @@ esac
 
 mkdir -p "$out_dir"
 
+# gw ships as gw_<tag>_linux_<arch>.tar.gz: the gw binary and its agent
+# skill (skill/SKILL.md and skill/references/), staged here first.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+
 ldflags="-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${tag}"
 srv_bin="${out_dir}/agent-oidc-gateway_${tag}_linux_${arch}"
-cli_bin="${out_dir}/gw_${tag}_linux_${arch}"
+cli_bin="${stage}/gw"
+cli_tgz="${out_dir}/gw_${tag}_linux_${arch}.tar.gz"
 
 CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${srv_bin}" ./cmd/gateway
 CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "${cli_bin}" ./cmd/gw
@@ -126,3 +132,15 @@ if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "${host_uname_arch}" ]]; then
     exit 1
   fi
 fi
+
+# The skill files are the ones package skill embeds into gw, written by gw
+# itself (built for this host), so the tarball and gw skill ship the same set.
+CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go run ./cmd/gw skill install "${stage}/skill"
+chmod 0755 "${cli_bin}"
+find "${stage}/skill" -type d -exec chmod 0755 {} +
+find "${stage}/skill" -type f -exec chmod 0644 {} +
+
+# Reproducible: entries sorted by name, fixed mtime, owner and modes, and a
+# gzip header without name or timestamp.
+tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@0 \
+  -C "${stage}" -cf - gw skill | gzip -n -9 > "${cli_tgz}"
