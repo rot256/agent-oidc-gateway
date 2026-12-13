@@ -43,6 +43,7 @@ type Config struct {
 	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
+	Requests         RequestsConfig                       `yaml:"requests,omitempty"`
 	GitHub           githubpolicy.GitHubConfig            `yaml:"github"`
 	Signing          sshpolicy.SigningConfig              `yaml:"signing,omitempty"`
 	Boxes            map[string]sshpolicy.BoxConfig       `yaml:"boxes"`
