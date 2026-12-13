@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2150,4 +2151,21 @@ func TestApprovalPageInvalidatesWhenRawBudgetSpent(t *testing.T) {
 	freshForm := statusform.Approval(t, conflict.Body.String())
 	ok := request(http.MethodPost, path+"/continue", freshForm)
 	expectPage(t, ok, http.StatusOK, []string{"<h1>Access Approved</h1>"}, nil)
+}
+
+func TestReviewAgentsProjects(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	id := testReviewIdentity()
+	id.Name, id.Client = "worker-01", "dev-laptop"
+	var gs []credservice.GrantView
+	for i, perm := range []string{"github:projects:read", "github:projects:write"} {
+		pair, err := grants.ParsePair(perm, fmt.Sprintf("Acme/%d", i+1), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gs = append(gs, credservice.GrantView{ID: fmt.Sprintf("gr-%d", i), ApprovedAt: base, ExpiresAt: base.Add(12 * time.Hour), ApprovedBy: "approver-1", AccessDuration: 12 * time.Hour, OwnedByActor: true, ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AccessDuration: 12 * time.Hour}}})
+	}
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{ID: "auth-1", PrincipalID: "pid-1", Identity: id, AuthorityExpires: base.Add(12 * time.Hour), Grants: gs}}}}
+	page := renderTestUI(t, svc, nil)(http.MethodGet, "/", nil)
+	expectPage(t, page, http.StatusOK, []string{"GitHub Project Read", "GitHub Project Write", "acme/1", "acme/2", "Revoke GitHub Project Read acme/1", "Revoke GitHub Project Write acme/2"}, nil)
 }
