@@ -15,7 +15,7 @@ From the gateway operator:
 | --- | --- | --- |
 | Agent HTTPS origin | `GW_ORIGIN` | `https://host[:port]` of the agent listener (example port `8443`), not the owner UI. |
 | Pinned server leaf certificate (PEM) | `GW_SERVER_CERT` | `gw` pins this certificate's public key; it does not use the system trust store for the gateway. |
-| Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only by `gw init`. See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
+| Bootstrap token | `GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN` | 47 characters, `gwc_` prefix. One per client; used only to enroll (by `gw init`, or by the first command that needs the gateway). See [deploy.md §2](deploy.md#2-generate-keys-and-client-tokens). |
 | Gateway SSH host-key pin (`known_hosts`) | `GW_KNOWN_HOSTS_FILE` or gateway-advertised path | OpenSSH `known_hosts` file pinning the gateway SSH host key directly (no `@cert-authority`). Required on the agent host for gateway SSH connections: `gw git` to GitHub remotes through the gateway, gateway commit signing, and `gw ssh` to configured boxes (not needed for foreign Git remotes, local/file remotes, or native `ssh`). `gw` reads `GW_KNOWN_HOSTS_FILE`, falling back to `known_hosts_path` advertised in `gw caps`. Without a readable file matching the gateway host and port, those gateway SSH operations fail before connecting. |
 | Gateway service CA (optional) | `GW_CA_FILE` | Only for bearer tools (`gw hcloud`, bearers in `gw run`). |
 
@@ -34,8 +34,8 @@ Release binaries are named `gw_<tag>_linux_<arch>`; see
 
 `gw` reads its configuration from the environment on every invocation; there
 are no equivalent flags. Only the canonical gateway origin is persisted in the
-workspace enrollment record on `gw init` (and checked against `GW_ORIGIN` on
-later commands).
+workspace enrollment record when `gw` enrolls (and checked against `GW_ORIGIN`
+on later commands).
 
 ### Connection and enrollment
 
@@ -43,8 +43,8 @@ later commands).
 | --- | --- | --- | --- |
 | `GW_ORIGIN` | yes | — | Gateway agent origin, `https://host[:port]`. |
 | `GW_SERVER_CERT` | yes | — | Clean absolute path to the pinned server leaf certificate PEM. |
-| `GW_CLIENT_TOKEN` | `gw init` only | — | Bootstrap token inline. Set exactly one of this or `GW_CLIENT_TOKEN_FILE`. |
-| `GW_CLIENT_TOKEN_FILE` | `gw init` only | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
+| `GW_CLIENT_TOKEN` | to enroll | — | Bootstrap token inline. Set exactly one of this or `GW_CLIENT_TOKEN_FILE`. With either set, `gw` enrolls on its own when a command needs the gateway. |
+| `GW_CLIENT_TOKEN_FILE` | to enroll | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
 | `GW_DIR` | no | upward `.gw` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.gw`). Set-but-empty is an error. |
 | `GW_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.gw` search. |
 
@@ -125,37 +125,47 @@ link comes first in `PATH`, so it would hide Cloud Foundry's `cf`.
 ## 4. Enroll a workspace
 
 ```sh
-GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init --name my-app
+export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
+gw init     # optional: the first command that needs the gateway enrolls too
 gw caps     # identity, permission catalog, live grants
 gw status   # grants and requests
 ```
 
-- `--name` (optional) sets the agent name slug (1–40 lowercase ASCII letters,
-  digits, and single internal hyphens; leading, trailing, or consecutive
-  hyphens and trailing `-<digits>` are rejected). The first enrollment of a
-  slug gets the bare slug; later enrollments get `<slug>-2`, `<slug>-3`, and so
-  on, never reused. Default: the current directory's name with `GW_DIR`, or the
-  directory holding `.gw` (with trailing `-<digits>` segments stripped).
+- **Names.** The gateway names every agent; no one picks a name. It hands out
+  an adjective-noun pair from word lists built into the gateway (for example
+  `brisk-otter`), with a numeric suffix (`brisk-otter-2`) only when it cannot
+  find an unused pair, and never hands out a name twice. The name identifies
+  the agent in the audit log and on the approval and Agents pages, and gives
+  it the branch namespace `agent/<name>/`.
+- **Automatic enrollment.** With a bootstrap token set, any `gw` command that
+  needs the gateway and finds no enrollment enrolls first, prints
+  `gw: enrolled with the gateway as <name>` once on stderr, and continues.
+  Without a token it fails with the usual "not enrolled" error.
 - `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until
   `enrollment_expires_at` (shown by `gw caps` and `gw status`). Renewal only
   runs when `gw` contacts the gateway, so an idle workspace whose certificate
-  passes `not_after` without being renewed cannot authenticate and must re-run
-  `gw init` even before `enrollment_expires_at`.
+  passes `not_after` without being renewed cannot authenticate; its next
+  command enrolls a new identity (with a bootstrap token set) even before
+  `enrollment_expires_at`.
 - **State location.** With `GW_DIR` set, `gw` uses that exact path and creates
-  it `0700` on `gw init`; the parent directory of `GW_DIR` must already exist,
+  it `0700` when it enrolls; the parent directory of `GW_DIR` must already exist,
   pass ownership and permission checks, and be writable by the agent. With
   `GW_DIR` unset, `gw` searches upward from the working directory for `.gw`
-  (stopping at `GW_CEILING_DIRECTORIES`); `gw init` reuses an existing ancestor
-  `.gw` if one is found, and creates `.gw` in the current directory only when
-  no ancestor `.gw` exists.
+  (stopping at `GW_CEILING_DIRECTORIES`) and uses the nearest `.gw` it finds.
+  A new enrollment always goes to `.gw` in the current directory, never into
+  an ancestor `.gw` that holds none.
 - **Do not commit `.gw`.** `gw` does not write `.gitignore` files or check Git
   tracking. Prefer `GW_DIR` outside the workspace; otherwise add `.gw/` to
   your ignore file. Sandboxed or shared setups should always use `GW_DIR`
   (see [deploy.md](deploy.md#sandboxed-agents)).
-- Re-run `gw init` when the client certificate expires while idle, the
-  enrollment expires or is disabled, or the origin or client CA changes.
+- **Never replaced while valid.** `gw init` on an identity the gateway accepts
+  reports it (`status: unchanged`) and changes nothing. An identity the gateway
+  rejects (expired, client CA rotated, client cut off or removed) is replaced
+  by `gw init`, or by the next command when its certificate expired or its
+  renewal is refused. An enrollment for a different origin, or a rejected one
+  found in a parent directory, is replaced only by `gw init --replace`.
 
 ## 5. Git
 
@@ -256,11 +266,12 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | Message | Fix |
 | --- | --- |
 | `GW_ORIGIN is not set` / `GW_SERVER_CERT is not set` | Export both (section 2). `GW_SERVER_CERT` must be a clean absolute path. |
-| `set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll` | `gw init` needs exactly one of them. |
+| `no bootstrap token; set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll` | Enrolling needs exactly one of them. |
 | `bootstrap token must be 47 characters with prefix "gwc_" ...` | Wrong or truncated token; get a fresh one from the operator. |
 | `GW_DIR is set but empty; ...` | Unset `GW_DIR` or give it an absolute path. |
-| `workspace not found; run "gw init" to enroll` | The explicitly set `GW_DIR` does not exist yet, or (when `GW_DIR` is unset) no `.gw` exists above the working directory. Run `gw init`, or point `GW_DIR` at the existing state directory. |
-| `client certificate expired; ...` / `enrollment has expired; run "gw init"` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Re-enroll with `gw init` (needs the bootstrap token again). An idle workspace whose certificate expired without renewal needs this even before `enrollment_expires_at`. |
+| `workspace not found; run "gw init" to enroll` | No bootstrap token is set and the explicitly set `GW_DIR` does not exist yet, or (when `GW_DIR` is unset) no `.gw` exists above the working directory. Set the bootstrap token (then any command enrolls), or point `GW_DIR` at the existing state directory. |
+| `client certificate expired; ...` / `enrollment has expired; run "gw init" ...` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Run `gw init` (needs the bootstrap token) to replace the identity; the new identity has a new name and no grants. |
+| `... holds the enrollment <name> for <origin>, not for <GW_ORIGIN> ...` / `the gateway no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `gw` does not replace these on its own. Run `gw init --replace` to replace that enrollment, or set `GW_DIR` to a different directory to keep it. |
 | `the gateway is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock the gateway. Offline `gw git` commands still work. |
 | `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (gateway returned HTTP 426). |
 | `missing sign:commit grant` | `gw add sign:commit` then `gw wait`, or commit with `--no-gpg-sign`. |
