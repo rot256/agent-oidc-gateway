@@ -695,9 +695,11 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 
-	// 4. `stash`, `notes`, and `tag -a` (with tag.gpgSign unset) succeed locally
-	// with ZERO gateway contact. `tag.gpgSign=true` is never silently disabled;
-	// it fails locally with a clear error and 0 gateway contact.
+	// 4. `stash`, `notes`, `tag -a` (with tag.gpgSign unset), and `tag -a --no-sign`
+	// (with tag.gpgSign=true) succeed locally with ZERO gateway contact.
+	// `tag.gpgSign=true` is never silently disabled; without a `sign:tag` grant it
+	// fails with a clear error naming `gw add sign:tag` and `--no-sign` / `tag.gpgSign=false`
+	// without minting a signing ticket or dialing SSH.
 	sg.resetCounts()
 	if err := os.WriteFile(filepath.Join(repo, "alias.txt"), []byte("dirty for stash\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -715,7 +717,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-a", "v1.0", "-m", "annotated release"); code != 0 {
 		t.Fatalf("gw git tag -a failed: code=%d err=%s", code, errOut)
 	}
-	// tag.gpgSign=true must fail locally with tag-signing message (not silently forced false).
+	// tag.gpgSign=true with --no-sign stays completely offline.
 	tagSignCfg := filepath.Join(homeDir, "tagsign.gitconfig")
 	if err := os.WriteFile(tagSignCfg, []byte(
 		"[user]\n\tname = Gateway Signer\n\temail = signer@example.com\n\tsigningKey = "+gwclient.GitSigningKeySentinel+"\n"+
@@ -726,16 +728,22 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "v1.1", "-m", "signed tag"); code == 0 {
-		t.Fatal("gw git tag -a with tag.gpgSign=true unexpectedly succeeded")
-	} else if !strings.Contains(string(errOut), "tag signing") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
-		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
-	}
 	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "--no-sign", "v1.1", "-m", "unsigned tag opt-out"); code != 0 {
 		t.Fatalf("gw git tag -a --no-sign with tag.gpgSign=true failed: code=%d err=%s", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
-		t.Fatalf("local ops / tag rejection contacted gateway: caps=%d mints=%d dials=%d",
+		t.Fatalf("local ops contacted gateway: caps=%d mints=%d dials=%d",
+			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+	// tag.gpgSign=true without sign:tag (even while sign:commit is held) fails with missing sign:tag grant
+	// (policy refuses sign:tag here, so it must not suggest `gw add sign:tag`), without minting a ticket or dialing SSH.
+	if code, _, errOut := runSubprocess(t, repo, tagSignEnv, nil, gwBin, "git", "tag", "-a", "v1.2", "-m", "signed tag"); code == 0 {
+		t.Fatal("gw git tag -a with tag.gpgSign=true unexpectedly succeeded without sign:tag")
+	} else if !strings.Contains(string(errOut), "missing sign:tag grant") || !strings.Contains(string(errOut), "gateway policy does not allow it: ask the human") || !strings.Contains(string(errOut), "--no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") || strings.Contains(string(errOut), "gw add sign:tag") {
+		t.Fatalf("tag.gpgSign=true failure missing clear diagnostic:\n%s", errOut)
+	}
+	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("missing sign:tag grant minted ticket or dialed SSH: caps=%d mints=%d dials=%d",
 			sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
 	}
 
@@ -1184,7 +1192,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		payload []byte
 		wantErr string
 	}{
-		{"tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Gateway Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n"), "tag signing is not supported"},
+		{"presigned-tag", []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger Gateway Signer <signer@example.com> 1700000000 +0000\n\ntag msg\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"), "not an unsigned git tag"},
 		{"mergetag", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\nmergetag object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\nmsg\n"), "not an unsigned git commit"},
 		{"existing-gpgsig", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Gateway Signer <signer@example.com> 1700000000 +0000\ncommitter Gateway Signer <signer@example.com> 1700000000 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n\nmsg\n"), "not an unsigned git commit"},
 		{"oversized", bytes.Repeat([]byte("x"), sshpolicy.MaxSignPayloadBytes+1), "maximum size"},
@@ -2643,11 +2651,232 @@ func extractCommitSigParts(t *testing.T, raw string) (payload, sig string) {
 // grantSign requests sign:commit with gw add and approves the request.
 func (sg *signTestGateway) grantSign(t *testing.T, wsDir string, env []string, gwBin string) {
 	t.Helper()
-	code, out, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add", "sign:commit")
+	sg.grantPermission(t, wsDir, env, gwBin, sshpolicy.PermSignCommit)
+}
+
+func (sg *signTestGateway) grantPermission(t *testing.T, wsDir string, env []string, gwBin, perm string) {
+	t.Helper()
+	code, out, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add", perm)
 	_, rest, _ := strings.Cut(string(out), "request_id: ")
 	id, _, _ := strings.Cut(rest, "\n")
 	if code != exitPending || id == "" {
-		t.Fatalf("gw add sign:commit: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw add %s: code=%d out=%q err=%q", perm, code, out, errOut)
 	}
 	approvePending(t, sg.mgr, id, "approver")
+}
+
+func TestGitTagSigningConformance(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	toolPATH := oracleToolPATH(t, gitBin, sshKeygen)
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	home := filepath.Join(root, "home")
+	wsDir := filepath.Join(root, "ws")
+	repo := filepath.Join(wsDir, "repo")
+	globalCfg := filepath.Join(root, "gitconfig")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sg := startSignTestGateway(t, root)
+	baseEnv := signBaseEnv(home, toolPATH, globalCfg,
+		gwclient.EnvOrigin+"="+sg.origin,
+		gwclient.EnvServerCert+"="+sg.pinFile,
+		gwclient.EnvKnownHostsFile+"="+sg.khFile,
+	)
+	initEnv := append(append([]string(nil), baseEnv...), gwclient.EnvClientToken+"="+sg.token)
+
+	// Enroll workspace.
+	code, out, errOut := runSubprocess(t, wsDir, initEnv, nil, gwBin, "init")
+	if code != 0 {
+		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Initialize repository and configure gateway signing opt-in.
+	mustRunGitBin(t, gitBin, repo, baseEnv, "init", "-q", "-b", "main")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.name", sg.signName)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.email", sg.signEmail)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "gpg.format", "ssh")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "add", "file.txt")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "commit", "--no-gpg-sign", "-q", "-m", "initial")
+
+	allowedSigners := filepath.Join(root, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte(sg.signEmail+" "+sg.signPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Policy refuses sign:tag initially -> gw caps reports sign_tag_refused,
+	//    and git tag -s says to ask the human without naming gw add.
+	code, out, errOut = runSubprocess(t, wsDir, baseEnv, nil, gwBin, "caps")
+	if code != 0 || !strings.Contains(string(out), "\nsign_tag_refused: true\n") {
+		t.Fatalf("gw caps without sign:tag policy: code=%d out=%q err=%q", code, out, errOut)
+	}
+	sg.resetCounts()
+	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-s", "v0.0.1", "-m", "refused")
+	if code == 0 {
+		t.Fatal("git tag -s unexpectedly succeeded when policy refuses sign:tag")
+	}
+	if strings.Contains(string(errOut), "gw add") || !strings.Contains(string(errOut), "gateway policy does not allow it: ask the human") ||
+		!strings.Contains(string(errOut), "git tag --no-sign") || !strings.Contains(string(errOut), "tag.gpgSign=false") {
+		t.Fatalf("refused sign:tag stderr = %q", errOut)
+	}
+	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("refused sign:tag should not mint cert or dial SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 2. Enable manual sign:tag rule in policy.
+	sg.restartWithConfig(t, func(cfg *config.Config) {
+		groups := make(map[string][]string, len(cfg.CredentialGroups)+1)
+		for k, v := range cfg.CredentialGroups {
+			groups[k] = v
+		}
+		groups["sign-tag"] = []string{sshpolicy.PermSignTag}
+		cfg.CredentialGroups = groups
+		access := make(map[string]*config.AccessEntry, len(cfg.Access)+1)
+		for k, v := range cfg.Access {
+			access[k] = v
+		}
+		access["sign-tag"] = &config.AccessEntry{Principals: []string{"user:approver"}}
+		cfg.Access = access
+	})
+
+	// 3. Lightweight and unsigned annotated tags make ZERO gateway calls.
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "v-light"); code != 0 {
+		t.Fatalf("lightweight tag failed: code=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-a", "v-annot-unsigned", "-m", "unsigned"); code != 0 {
+		t.Fatalf("unsigned annotated tag failed: code=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "--no-sign", "-a", "v-nosign", "-m", "no-sign"); code != 0 {
+		t.Fatalf("tag --no-sign failed: code=%d err=%s", code, errOut)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("unsigned tags contacted gateway: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 4. Missing sign:tag grant (even when holding sign:commit!) names gw add sign:tag and --no-sign.
+	sg.grantPermission(t, wsDir, baseEnv, gwBin, sshpolicy.PermSignCommit)
+	sg.resetCounts()
+	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-s", "v0.1.0", "-m", "missing grant")
+	if code == 0 {
+		t.Fatal("git tag -s unexpectedly succeeded with only sign:commit grant")
+	}
+	for _, want := range []string{"tag signing", `gw add sign:tag`, `git tag --no-sign`, `tag.gpgSign=false`} {
+		if !strings.Contains(string(errOut), want) {
+			t.Errorf("missing sign:tag stderr = %q, want %q", errOut, want)
+		}
+	}
+	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("missing sign:tag should fail before cert mint / SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// Release sign:commit and grant ONLY sign:tag.
+	if code, _, errOut := runSubprocess(t, wsDir, baseEnv, nil, gwBin, "rm", "--all"); code != 0 {
+		t.Fatalf("gw rm --all: code=%d err=%s", code, errOut)
+	}
+	sg.grantPermission(t, wsDir, baseEnv, gwBin, sshpolicy.PermSignTag)
+
+	// 5. Holding ONLY sign:tag cannot sign commits.
+	sg.resetCounts()
+	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "commit", "--allow-empty", "-S", "-m", "should fail")
+	if code == 0 {
+		t.Fatal("git commit -S unexpectedly succeeded with only sign:tag grant")
+	}
+	if !strings.Contains(string(errOut), "gw add sign:commit") {
+		t.Fatalf("commit -S with only sign:tag stderr = %q, want gw add sign:commit", errOut)
+	}
+	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("commit -S with only sign:tag should not mint cert / dial SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 6. Mismatched tagger fails naming required user.name / user.email and --no-sign.
+	sg.resetCounts()
+	code, _, errOut = runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "user.name=Wrong Tagger", "tag", "-s", "v-bad-name", "-m", "bad name")
+	if code == 0 {
+		t.Fatal("git tag -s with wrong user.name unexpectedly succeeded")
+	}
+	for _, want := range []string{"tagger does not match gateway commit identity", sg.signName, sg.signEmail, "user.name", "user.email", "--no-sign"} {
+		if !strings.Contains(string(errOut), want) {
+			t.Errorf("wrong tagger stderr = %q, want %q", errOut, want)
+		}
+	}
+	if sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("mismatched tagger should fail before cert mint / SSH: mint=%d ssh=%d", sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 7. gw git tag -s signs through the gateway and verifies with plain git verify-tag and gw git verify-tag.
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-s", "v1.0.0", "-m", "release v1.0.0"); code != 0 {
+		t.Fatalf("gw git tag -s failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.0.0")
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.0.0"); code != 0 {
+		t.Fatalf("gw git verify-tag failed: code=%d err=%s", code, errOut)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("gw git verify-tag must run offline: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 8. tag.gpgSign=true signs annotated tags automatically.
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "tag.gpgSign", "true")
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-a", "v1.1.0", "-m", "auto signed tag"); code != 0 {
+		t.Fatalf("tag.gpgSign=true failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.1.0")
+	mustRunGitBin(t, gitBin, repo, baseEnv, "config", "--unset", "tag.gpgSign")
+
+	// 9. -u gw:gateway routes to gateway; -u <personal key> signs locally with zero gateway calls.
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-u", gwclient.GitSigningKeySentinel, "v1.2.0", "-m", "explicit sentinel"); code != 0 {
+		t.Fatalf("git tag -u gw:gateway failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.2.0")
+
+	_, personalPEM, personalPub := sshTestKeyPair(t)
+	personalKey := filepath.Join(root, "personal.key")
+	if err := os.WriteFile(personalKey, []byte(personalPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	personalAllowed := filepath.Join(root, "personal_allowed")
+	if err := os.WriteFile(personalAllowed, []byte(sg.signEmail+" "+personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sg.resetCounts()
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-u", personalKey, "v1.3.0", "-m", "personal signed"); code != 0 {
+		t.Fatalf("git tag -u personal key failed: code=%d err=%s", code, errOut)
+	}
+	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
+		t.Fatalf("git tag -u personal key contacted gateway: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+personalAllowed, "verify-tag", "v1.3.0")
+
+	// 10. Standing sign:tag rule allows tag signing without gw add.
+	sg.restartWithConfig(t, func(cfg *config.Config) {
+		access := make(map[string]*config.AccessEntry, len(cfg.Access))
+		for k, v := range cfg.Access {
+			access[k] = v
+		}
+		access["sign-tag"] = &config.AccessEntry{None: true}
+		cfg.Access = access
+	})
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "tag", "-s", "v2.0.0", "-m", "standing tag"); code != 0 {
+		t.Fatalf("standing sign:tag failed: code=%d err=%s", code, errOut)
+	}
+	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v2.0.0")
+
+	// 11. Signed pushes remain unsupported (bare local remote does not advertise push cert).
+	bare := filepath.Join(root, "bare.git")
+	mustRunGitBin(t, gitBin, "", baseEnv, "init", "--bare", "-q", bare)
+	mustRunGitBin(t, gitBin, repo, baseEnv, "remote", "add", "local", bare)
+	if code, _, _ := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "push", "--signed", "local", "main"); code == 0 {
+		t.Fatal("git push --signed unexpectedly succeeded")
+	}
 }

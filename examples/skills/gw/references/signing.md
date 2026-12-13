@@ -1,7 +1,8 @@
-# Commit signing
+# Commit and tag signing
 
 The gateway holds the signing key. `gw git` sends signing requests to it when
-your git config names the key `gw:gateway`.
+your git config names the key `gw:gateway`. Commit signing (`sign:commit`) and
+tag signing (`sign:tag`) are separate permissions; neither implies the other.
 
 ## Examples
 
@@ -28,6 +29,20 @@ Sign a single commit without `commit.gpgSign`:
 gw git commit -S -m "fix: handle empty input"
 ```
 
+Sign an annotated tag (needs `sign:tag`, separate from `sign:commit`; the usual
+policy has no `sign:tag` rule, so there `gw add` refuses it):
+
+```sh
+gw add sign:tag   # refused
+```
+
+When your gateway's policy allows `sign:tag` and the grant is approved:
+
+```sh
+gw git tag -s v1.0.0 -m "Release v1.0.0"
+gw git verify-tag v1.0.0
+```
+
 You committed before the grant arrived; sign the last commit afterwards:
 
 ```sh
@@ -36,17 +51,18 @@ gw wait
 gw git commit --amend --no-edit -S
 ```
 
-Use `--global` instead of the repo-local `config` to opt in everywhere.
+Use `--global` instead of the repo-local `config` to opt in everywhere. Add
+`tag.gpgSign true` to sign annotated tags automatically.
 
 ## Reference
 
 | Item | Value |
 | --- | --- |
-| Permission | `sign:commit` (no target) |
-| Opt-in | `gpg.format ssh` and `user.signingKey gw:gateway` in your own git config; `commit.gpgSign true` to sign by default |
-| Identity | Author and committer must both equal `commit_identity` from `gw caps` |
+| Permissions | `sign:commit` (commits, no target) and `sign:tag` (annotated tags, no target); neither implies the other |
+| Opt-in | `gpg.format ssh` and `user.signingKey gw:gateway` in your own git config; `commit.gpgSign true` / `tag.gpgSign true` to sign by default |
+| Identity | Commit author and committer, or tagger, must equal `commit_identity` from `gw caps` |
 | Public key | `signing_public_key` in `gw caps` (for GitHub or `gpg.ssh.allowedSignersFile`) |
-| Signs | Commits only. Tag signing fails: use `git tag --no-sign` or `tag.gpgSign=false`. Signed pushes are not supported. |
+| Signs | Commits (`sign:commit`) and annotated tags (`sign:tag`). Lightweight tags and `--no-sign` do not sign. Signed pushes are not supported. |
 
 - `gw git` only adds routing for the run (`url.*.insteadOf` for GitHub,
   `GIT_SSH_COMMAND`, `gpg.ssh.program`). It never sets `gpg.format`,
@@ -63,7 +79,8 @@ Use `--global` instead of the repo-local `config` to opt in everywhere.
 | Message starts with | What to do |
 | --- | --- |
 | `commit signing failed: missing sign:commit grant` | `gw add sign:commit`, `gw wait`, retry; or commit with `--no-gpg-sign`. If it says `gateway policy does not allow it: ask the human`, ask the human or commit with `--no-gpg-sign`. |
+| `tag signing failed: missing sign:tag grant` | `gw add sign:tag`, `gw wait`, retry; or tag with `git tag --no-sign` (or `tag.gpgSign=false`). If it says `gateway policy does not allow it: ask the human`, ask the human or tag with `--no-sign`. |
 | `commit author/committer does not match gateway commit identity` | Set `user.name`/`user.email` to the printed identity; for amend, rebase or cherry-pick of others' commits add `--reset-author`; or `--no-gpg-sign`. |
-| `commit signing is not configured on this gateway` | No signing key on this gateway. Commit with `--no-gpg-sign` and tell the human. |
-| `tag signing is not supported by the gateway` | `git tag --no-sign`. |
-| `commit signing refused: payload is not an unsigned git commit` | Merge tags and already-signed payloads cannot be signed. |
+| `tagger does not match gateway commit identity` | Set `user.name`/`user.email` to the printed identity (and clear `GIT_COMMITTER_*` overrides), or tag with `--no-sign`. |
+| `commit signing is not configured on this gateway` / `tag signing is not configured on this gateway` | No signing key on this gateway. Commit with `--no-gpg-sign` or tag with `--no-sign` and tell the human. |
+| `signing refused: payload is not an unsigned git commit or tag` / `tag signing refused: payload is not an unsigned git tag` | Merge tags and already-signed payloads cannot be signed. |

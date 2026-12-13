@@ -288,10 +288,10 @@ func TestInspectSignCommitGrant(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.rawJSON), &caps); err != nil {
 				t.Fatalf("json.Unmarshal: %v", err)
 			}
-			got, err := inspectSignCommitGrant(caps.LiveGrants)
+			got, err := inspectSignGrant(caps.LiveGrants, sshpolicy.PermSignCommit)
 			if tc.wantErr != "" {
 				if err == nil {
-					t.Fatalf("inspectSignCommitGrant = (%v, nil), want error containing %q", got, tc.wantErr)
+					t.Fatalf("inspectSignGrant = (%v, nil), want error containing %q", got, tc.wantErr)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), tc.wantRemed) {
 					t.Fatalf("err = %q, want %q and %q", err.Error(), tc.wantErr, tc.wantRemed)
@@ -299,12 +299,30 @@ func TestInspectSignCommitGrant(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("inspectSignCommitGrant unexpected err: %v", err)
+				t.Fatalf("inspectSignGrant unexpected err: %v", err)
 			}
 			if got != tc.wantSign {
-				t.Fatalf("inspectSignCommitGrant = %v, want %v", got, tc.wantSign)
+				t.Fatalf("inspectSignGrant = %v, want %v", got, tc.wantSign)
 			}
 		})
+	}
+}
+
+func TestInspectSignGrantSeparation(t *testing.T) {
+	commitOnly := []RequestPairResult{{Permission: sshpolicy.PermSignCommit}}
+	tagOnly := []RequestPairResult{{Permission: sshpolicy.PermSignTag}}
+
+	if got, err := inspectSignGrant(commitOnly, sshpolicy.PermSignTag); err != nil || got {
+		t.Fatalf("commit grant inspected for sign:tag = (%v, %v), want (false, nil)", got, err)
+	}
+	if got, err := inspectSignGrant(tagOnly, sshpolicy.PermSignCommit); err != nil || got {
+		t.Fatalf("tag grant inspected for sign:commit = (%v, %v), want (false, nil)", got, err)
+	}
+	if got, err := inspectSignGrant(tagOnly, sshpolicy.PermSignTag); err != nil || !got {
+		t.Fatalf("tag grant inspected for sign:tag = (%v, %v), want (true, nil)", got, err)
+	}
+	if _, err := inspectSignGrant([]RequestPairResult{{Permission: sshpolicy.PermSignTag, Target: "v1"}}, sshpolicy.PermSignTag); err == nil {
+		t.Fatal("sign:tag live grant with target unexpectedly accepted")
 	}
 }
 
@@ -656,10 +674,13 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
 		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
 		{name: "MissingSignCommitGrantError", err: &MissingSignCommitGrantError{Operation: "commit signing"}, want: true},
-		{name: "UnsupportedSignPayloadError tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadTag}, want: true},
+		{name: "MissingSignTagGrantError", err: &MissingSignTagGrantError{Operation: "tag signing"}, want: true},
+		{name: "UnsupportedSignPayloadError invalid tag", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalidTag}, want: false},
 		{name: "UnsupportedSignPayloadError invalid", err: &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}, want: false},
 		{name: "CommitIdentityMismatchError", err: &CommitIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
+		{name: "TagIdentityMismatchError", err: &TagIdentityMismatchError{WantName: "A", WantEmail: "a@example.com"}, want: true},
 		{name: "SigningNotConfiguredError", err: &SigningNotConfiguredError{}, want: true},
+		{name: "SigningNotConfiguredError tag", err: &SigningNotConfiguredError{Tag: true}, want: true},
 		{name: "InvalidGatewaySigningKeyError", err: &InvalidGatewaySigningKeyError{Cause: errors.New("bad key")}, want: true},
 	}
 	for _, tc := range cases {
@@ -909,14 +930,14 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 		wantSubstrs []string
 	}{
 		{
-			name: "signed-tag",
+			name: "presigned-tag",
 			payload: []byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
 				"type commit\n" +
 				"tag v1.0.0\n" +
 				"tagger Gateway Signer <signer@example.com> 1700000000 +0000\n\n" +
-				"release v1.0.0\n"),
-			wantTarget:  ErrTagSigningUnsupported,
-			wantSubstrs: []string{"tag signing", "--no-sign", "tag.gpgSign=false"},
+				"release v1.0.0\n-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n"),
+			wantTarget:  sshpolicy.ErrInvalidTag,
+			wantSubstrs: []string{"not an unsigned git tag"},
 		},
 		{
 			name: "mergetag",
@@ -964,9 +985,6 @@ func TestRunSignHelperPayloadClassificationTypedErrors(t *testing.T) {
 				}
 				if !errors.Is(err, tc.wantTarget) {
 					t.Fatalf("err = %v, want errors.Is(_, %v)", err, tc.wantTarget)
-				}
-				if !errors.Is(err, sshpolicy.ErrInvalidCommit) {
-					t.Fatalf("err = %v, want errors.Is(_, sshpolicy.ErrInvalidCommit)", err)
 				}
 				for _, sub := range tc.wantSubstrs {
 					if !strings.Contains(err.Error(), sub) {

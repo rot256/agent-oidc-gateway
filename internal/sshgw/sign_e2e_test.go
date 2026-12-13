@@ -624,3 +624,463 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 		t.Fatalf("expected sign@ to be refused when signing.key is not configured")
 	}
 }
+
+func TestSSHTagSigningEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Fatalf("ssh-keygen binary is required: %v", err)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git binary is required: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		generate func() (crypto.Signer, error)
+	}{
+		{"ed25519", func() (crypto.Signer, error) {
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			return key, err
+		}},
+		{"ecdsa-p256", func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }},
+		{"rsa-3072", func() (crypto.Signer, error) { return ownerTestRSA() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ownerKey, err := tc.generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			testSSHTagSigningEndToEnd(t, ownerKey)
+		})
+	}
+}
+
+func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
+	t.Helper()
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	ownerBlock, err := ssh.MarshalPrivateKey(ownerKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := ssh.NewPublicKey(ownerKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerSignPrivPEM := string(pem.EncodeToMemory(ownerBlock))
+	ownerSignPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ownerPub)))
+
+	var logBuf sshtest.SyncBuffer
+	log := auditlog.New(&logBuf, 500)
+	uiAuth := &statusui.Auth{}
+
+	cfg := &config.Config{
+		Instance: "gw1",
+		SSH: sshpolicy.SSHConfig{
+			Addr:    "127.0.0.1:0",
+			HostKey: secret.New(gwHostPrivPEM),
+			CAKey:   secret.New(gwCAPrivPEM),
+		},
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			Cert:    "/tmp/status.crt",
+			Key:     "/tmp/status.key",
+			BaseURL: "https://ui.example.internal",
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-gw1",
+		},
+		Clients: map[string]config.ClientConfig{
+			"test-agent": {TokenHash: config.HashClientToken("gwc_sshgw_sign_tag_e2e_token_0123456789abc")},
+		},
+		CredentialGroups: map[string][]string{
+			"sign-commit": {"sign:commit"},
+			"sign-tag":    {"sign:tag"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
+			"sign-commit":              {Principals: []string{"user:approver-1"}},
+			"sign-tag":                 {Principals: []string{"user:approver-1"}},
+		},
+		Lifetimes: config.LifetimesConfig{
+			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},
+		},
+		Signing: sshpolicy.SigningConfig{
+			Key: secret.New(ownerSignPrivPEM),
+		},
+		GitHub: githubpolicy.GitHubConfig{
+			Identity: githubpolicy.GitIdentity{Name: "Alice Example", Email: "alice@example.com"},
+		},
+		LoadedAt: time.Now().UTC(),
+	}
+
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	defer svc.Close()
+
+	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
+	defer statusTS.Close()
+
+	sshSrv, err := sshgw.NewServer(sshgw.Config{
+		HostKeyPEM: gwHostPrivPEM,
+		CAKeyPEM:   gwCAPrivPEM,
+	}, svc, log)
+	if err != nil {
+		t.Fatalf("sshgw.NewServer: %v", err)
+	}
+	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ssh: %v", err)
+	}
+	sshAddr := sshLn.Addr().String()
+	go func() { _ = sshSrv.Serve(sshLn) }()
+	defer sshSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	httpClient := statusTS.Client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
+
+	issueCert := func(identity credservice.Identity) ssh.Signer {
+		t.Helper()
+		agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
+		agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
+		if err != nil {
+			t.Fatal(err)
+		}
+		certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
+		if err != nil {
+			t.Fatalf("parse cert: %v", err)
+		}
+		certSigner, err := ssh.NewCertSigner(parsedPub.(*ssh.Certificate), agentSigner)
+		if err != nil {
+			t.Fatalf("NewCertSigner: %v", err)
+		}
+		return certSigner
+	}
+
+	dialSign := func(certSigner ssh.Signer) (*ssh.Client, error) {
+		return ssh.Dial("tcp", sshAddr, &ssh.ClientConfig{
+			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+			User:            "sign",
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+			HostKeyCallback: ssh.FixedHostKey(sshSrv.HostPublicKey()),
+			Timeout:         5 * time.Second,
+		})
+	}
+
+	// Build a real git repository so we can verify the resulting signed tag with `git verify-tag`.
+	tmpDir := t.TempDir()
+	repoDir := filepath.Join(tmpDir, "repo")
+	allowedSigners := filepath.Join(tmpDir, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte("alice@example.com "+ownerSignPubAuth+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(stdin []byte, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + tmpDir,
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Alice Example",
+			"GIT_AUTHOR_EMAIL=alice@example.com",
+			"GIT_COMMITTER_NAME=Alice Example",
+			"GIT_COMMITTER_EMAIL=alice@example.com",
+		}
+		if stdin != nil {
+			cmd.Stdin = bytes.NewReader(stdin)
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.Mkdir(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(nil, "init", "-q")
+	runGit(nil, "commit", "--allow-empty", "--no-gpg-sign", "-q", "-m", "initial commit")
+	headOID := runGit(nil, "rev-parse", "HEAD")
+
+	const canaryTagName = "v1.0.0-canary-tag"
+	const canaryMessage = "SENSITIVE_TAG_PAYLOAD_CANARY_DO_NOT_LOG_4a5b6c"
+	tagPayload := []byte("object " + headOID + "\n" +
+		"type commit\n" +
+		"tag " + canaryTagName + "\n" +
+		"tagger Alice Example <alice@example.com> 1700000000 +0000\n\n" +
+		canaryMessage + "\n")
+	commitPayload := []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+		"author Alice Example <alice@example.com> 1700000000 +0000\n" +
+		"committer Alice Example <alice@example.com> 1700000000 +0000\n\n" +
+		"commit msg\n")
+	payloadSum := sha256.Sum256(tagPayload)
+	wantPayloadSHA256 := hex.EncodeToString(payloadSum[:])
+
+	// 1. Identity with ONLY sign:commit cannot sign a tag via sign-tag or sign.
+	t.Run("commit_grant_cannot_sign_tag", func(t *testing.T) {
+		id := newEnrolledIdentity(t, svc)
+		reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+			Identity: id,
+			Pairs:    []credservice.PairInput{{Permission: "sign:commit"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		statusui.Approve(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
+		c, err := dialSign(issueCert(id))
+		if err != nil {
+			t.Fatalf("dial sign@: %v", err)
+		}
+		defer c.Close()
+
+		// sign-tag fails missing sign:tag grant.
+		s1, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out1, err1 bytes.Buffer
+		s1.Stdin = bytes.NewReader(tagPayload)
+		s1.Stdout = &out1
+		s1.Stderr = &err1
+		err = s1.Run("sign-tag")
+		_ = s1.Close()
+		if err == nil || out1.Len() != 0 || !strings.Contains(err1.String(), "gw add 'sign:tag'") {
+			t.Fatalf("sign-tag with sign:commit only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
+		}
+
+		// sign rejects tag payload.
+		s2, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out2, err2 bytes.Buffer
+		s2.Stdin = bytes.NewReader(tagPayload)
+		s2.Stdout = &out2
+		s2.Stderr = &err2
+		err = s2.Run("sign")
+		_ = s2.Close()
+		if err == nil || out2.Len() != 0 || !strings.Contains(err2.String(), "invalid unsigned git commit payload") {
+			t.Fatalf("sign(tagPayload) with sign:commit: err=%v out=%q stderr=%q", err, out2.String(), err2.String())
+		}
+	})
+
+	// 2. Identity with ONLY sign:tag signs tags verifiable with git verify-tag,
+	//    and cannot sign commits.
+	tagIdentity := newEnrolledIdentity(t, svc)
+	reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: tagIdentity,
+		Pairs:    []credservice.PairInput{{Permission: "sign:tag"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusui.Approve(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
+	tagCert := issueCert(tagIdentity)
+	client, err := dialSign(tagCert)
+	if err != nil {
+		t.Fatalf("dial sign@: %v", err)
+	}
+	defer client.Close()
+
+	t.Run("tag_grant_cannot_sign_commit", func(t *testing.T) {
+		// sign fails missing sign:commit grant.
+		s1, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out1, err1 bytes.Buffer
+		s1.Stdin = bytes.NewReader(commitPayload)
+		s1.Stdout = &out1
+		s1.Stderr = &err1
+		err = s1.Run("sign")
+		_ = s1.Close()
+		if err == nil || out1.Len() != 0 || !strings.Contains(err1.String(), "gw add 'sign:commit'") {
+			t.Fatalf("sign with sign:tag only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
+		}
+
+		// sign-tag rejects commit payload.
+		s2, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out2, err2 bytes.Buffer
+		s2.Stdin = bytes.NewReader(commitPayload)
+		s2.Stdout = &out2
+		s2.Stderr = &err2
+		err = s2.Run("sign-tag")
+		_ = s2.Close()
+		if err == nil || out2.Len() != 0 || !strings.Contains(err2.String(), "invalid unsigned git tag payload") {
+			t.Fatalf("sign-tag(commitPayload) with sign:tag: err=%v out=%q stderr=%q", err, out2.String(), err2.String())
+		}
+	})
+
+	t.Run("sign_tag_and_verify_with_git_verify_tag", func(t *testing.T) {
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		var stdout, stderr bytes.Buffer
+		sess.Stdin = bytes.NewReader(tagPayload)
+		sess.Stdout = &stdout
+		sess.Stderr = &stderr
+		if err := sess.Run("sign-tag"); err != nil {
+			t.Fatalf("exec sign-tag failed: %v (stderr=%q)", err, stderr.String())
+		}
+		sig := stdout.String()
+		if !strings.HasPrefix(sig, "-----BEGIN SSH SIGNATURE-----\n") || !strings.HasSuffix(sig, "-----END SSH SIGNATURE-----\n") {
+			t.Fatalf("unexpected SSHSIG armor:\n%s", sig)
+		}
+
+		// Verify with ssh-keygen -Y verify -n git.
+		sigFile := filepath.Join(tmpDir, "tag.sig")
+		if err := os.WriteFile(sigFile, []byte(sig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("ssh-keygen", "-Y", "verify",
+			"-f", allowedSigners,
+			"-I", "alice@example.com",
+			"-n", "git",
+			"-s", sigFile,
+		)
+		cmd.Stdin = bytes.NewReader(tagPayload)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen -Y verify failed: %v\n%s", err, string(out))
+		}
+
+		// Materialize the signed tag object in git and verify with `git verify-tag`.
+		signedObj := append(bytes.Clone(tagPayload), []byte(sig)...)
+		tagOID := runGit(signedObj, "mktag")
+		runGit(nil, "update-ref", "refs/tags/"+canaryTagName, tagOID)
+		verifyOut := runGit(nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", canaryTagName)
+		if !strings.Contains(verifyOut, `Good "git" signature for alice@example.com`) {
+			t.Fatalf("git verify-tag output = %q, want Good \"git\" signature", verifyOut)
+		}
+	})
+
+	t.Run("wrong_tagger_refused", func(t *testing.T) {
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		var stdout, stderr bytes.Buffer
+		sess.Stdin = bytes.NewReader(bytes.Replace(tagPayload, []byte("tagger Alice Example"), []byte("tagger Another Person"), 1))
+		sess.Stdout = &stdout
+		sess.Stderr = &stderr
+		err = sess.Run("sign-tag")
+		if err == nil || stdout.Len() != 0 {
+			t.Fatalf("wrong tagger: stdout=%d err=%v", stdout.Len(), err)
+		}
+		if !strings.Contains(stderr.String(), "tagger does not match configured commit identity") {
+			t.Fatalf("wrong tagger stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("revoked_tag_grant_closes_connection", func(t *testing.T) {
+		snap, err := svc.StatusSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var signSessID, signGrantID string
+		for _, sv := range snap.Sessions {
+			for _, g := range sv.Grants {
+				for _, p := range g.Pairs {
+					if p.Permission == sshpolicy.PermSignTag {
+						signSessID = sv.ID
+						signGrantID = g.ID
+					}
+				}
+			}
+		}
+		if signSessID == "" || signGrantID == "" {
+			t.Fatal("could not find sign:tag grant in status snapshot")
+		}
+		liveClient, err := dialSign(tagCert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer liveClient.Close()
+		warm, err := liveClient.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		warm.Stdin = bytes.NewReader(tagPayload)
+		if out, err := warm.Output("sign-tag"); err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
+			_ = warm.Close()
+			t.Fatalf("warm sign-tag failed: err=%v len=%d", err, len(out))
+		}
+		_ = warm.Close()
+
+		connClosed := make(chan error, 1)
+		go func() { connClosed <- liveClient.Wait() }()
+		if err := svc.RevokeGrant(ctx, signSessID, signGrantID, "approver-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-connClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("live sign@ connection was not closed after sign:tag grant revocation")
+		}
+
+		c, err := dialSign(tagCert)
+		if err != nil {
+			t.Fatalf("dial sign@ after revoke: %v", err)
+		}
+		defer c.Close()
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var stdout, stderr bytes.Buffer
+		s.Stdin = bytes.NewReader(tagPayload)
+		s.Stdout = &stdout
+		s.Stderr = &stderr
+		if err := s.Run("sign-tag"); err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:tag'") {
+			t.Fatalf("sign-tag after revoke: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+	})
+
+	_ = sshSrv.Close()
+
+	logs := logBuf.String()
+	for _, want := range []string{
+		`"msg":"tag_signed"`,
+		`"object_type":"commit"`,
+		fmt.Sprintf(`"payload_bytes":%d`, len(tagPayload)),
+		`"payload_sha256":"` + wantPayloadSHA256 + `"`,
+		`"grant":"gr_`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("audit log missing %s", want)
+		}
+	}
+	for _, forbidden := range []string{
+		canaryTagName,
+		canaryMessage,
+		headOID,
+		"BEGIN OPENSSH PRIVATE KEY",
+		"BEGIN SSH SIGNATURE",
+		ownerSignPrivPEM,
+		gwHostPrivPEM,
+		gwCAPrivPEM,
+	} {
+		if strings.Contains(logs, forbidden) {
+			t.Errorf("audit log leaked sensitive or unconfirmed caller content: %q", forbidden)
+		}
+	}
+}

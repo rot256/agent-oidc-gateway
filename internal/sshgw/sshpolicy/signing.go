@@ -16,14 +16,18 @@ import (
 )
 
 var (
-	// ErrSigningNotConfigured indicates the gateway has no SSH commit-signing key configured.
+	// ErrSigningNotConfigured indicates the gateway has no SSH signing key configured.
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
-	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
+	// ErrPayloadTooLarge indicates a signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
 	// ErrInvalidCommit is deliberately independent of the rejected payload bytes.
 	ErrInvalidCommit = errors.New("invalid unsigned git commit payload")
 	// ErrCommitIdentityMismatch means the author or committer differs from the configured identity.
 	ErrCommitIdentityMismatch = errors.New("commit identity does not match configured identity")
+	// ErrInvalidTag is deliberately independent of the rejected payload bytes.
+	ErrInvalidTag = errors.New("invalid unsigned git tag payload")
+	// ErrTagIdentityMismatch means the tagger differs from the configured identity.
+	ErrTagIdentityMismatch = errors.New("tagger identity does not match configured identity")
 )
 
 // SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
@@ -31,6 +35,14 @@ type SignedCommit struct {
 	Signature     string
 	PayloadSHA256 string
 	ParentCount   int
+}
+
+// SignedTag holds an armored SSHSIG signature and bounded audit metadata for an
+// annotated Git tag. ObjectType is one of "commit", "tree", "blob", or "tag".
+type SignedTag struct {
+	Signature     string
+	PayloadSHA256 string
+	ObjectType    string
 }
 
 // ParseSigningKey returns the configured signer and its authorized-key line.
@@ -154,10 +166,10 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 	}
 }
 
-// CheckSignCommit reports ErrSigningNotConfigured without a signing key and
+// CheckSignPayload reports ErrSigningNotConfigured without a signing key and
 // ErrPayloadTooLarge for a payload over MaxSignPayloadBytes; credservice
 // checks these before authorizing the session.
-func CheckSignCommit(signer ssh.Signer, payload []byte) error {
+func CheckSignPayload(signer ssh.Signer, payload []byte) error {
 	if signer == nil {
 		return ErrSigningNotConfigured
 	}
@@ -170,7 +182,7 @@ func CheckSignCommit(signer ssh.Signer, payload []byte) error {
 // SignCommit validates and signs the exact unsigned commit bytes in the SSHSIG
 // "git" namespace. It never signs tag objects or rewrites any payload bytes.
 func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedCommit, error) {
-	if err := CheckSignCommit(signer, payload); err != nil {
+	if err := CheckSignPayload(signer, payload); err != nil {
 		return nil, err
 	}
 	parentCount, err := parseCommit(payload, name, email)
@@ -187,5 +199,29 @@ func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedC
 		Signature:     sig,
 		PayloadSHA256: hex.EncodeToString(sum[:]),
 		ParentCount:   parentCount,
+	}, nil
+}
+
+// SignTag validates and signs the exact unsigned annotated tag bytes in the
+// SSHSIG "git" namespace. It never signs commit objects or rewrites any payload
+// bytes.
+func SignTag(signer ssh.Signer, name, email string, payload []byte) (*SignedTag, error) {
+	if err := CheckSignPayload(signer, payload); err != nil {
+		return nil, err
+	}
+	objectType, err := parseTag(payload, name, email)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := SignSSHSIG(signer, sshSigNamespaceGit, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	sum := sha256.Sum256(payload)
+	return &SignedTag{
+		Signature:     sig,
+		PayloadSHA256: hex.EncodeToString(sum[:]),
+		ObjectType:    objectType,
 	}, nil
 }

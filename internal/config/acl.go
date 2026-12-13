@@ -457,8 +457,8 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == sshpolicy.PermSignCommit:
-		if err := sshpolicy.ValidateSignRule(target); err != nil {
+	case sshpolicy.IsSignPermission(perm):
+		if err := sshpolicy.ValidateSignRule(perm, target); err != nil {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
@@ -533,8 +533,8 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 		return aws.IsPermission(pair.Permission) && pair.Target.Kind == grants.TargetAWS &&
 			aws.MatchesTarget(r.Target, pair.Target.AWS)
 
-	case r.Permission == sshpolicy.PermSignCommit:
-		return pair.Permission == sshpolicy.PermSignCommit
+	case sshpolicy.IsSignPermission(r.Permission):
+		return pair.Permission == r.Permission
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs

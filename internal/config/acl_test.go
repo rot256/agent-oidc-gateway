@@ -588,9 +588,13 @@ var matchesPairTable = []matchesPairCase{
 	{"token:use empty secret and dest rejected", "token:use *", tokPair("", ""), false},
 	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:read", "acme", "app"), false},
 
-	// --- sign:commit ---
+	// --- sign:commit & sign:tag ---
 	{"sign:commit matches", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, true},
+	{"sign:commit rejects sign:tag", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, false},
 	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:read", "acme", "app"), false},
+	{"sign:tag matches", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignTag, Target: grants.Target{Kind: grants.TargetNone}}, true},
+	{"sign:tag rejects sign:commit", "sign:tag", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, false},
+	{"sign:tag rejects github", "sign:tag", ghRepoPair("github:read", "acme", "app"), false},
 }
 
 func TestCredentialRule_MatchesPairTable(t *testing.T) {
@@ -654,8 +658,8 @@ func FuzzMatchesPair(f *testing.F) {
 		// (accounting for wildcard permissions, github:read covering all reads, and 3-part ssh:box:account covering :exec).
 		if matched {
 			switch {
-			case rule.Permission == sshpolicy.PermSignCommit:
-				if pair.Permission != sshpolicy.PermSignCommit {
+			case sshpolicy.IsSignPermission(rule.Permission):
+				if pair.Permission != rule.Permission {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case rule.Permission == secretpolicy.PermTokenUse:

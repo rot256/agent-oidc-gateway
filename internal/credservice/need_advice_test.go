@@ -204,3 +204,36 @@ func TestCapabilitiesMarkRefusedSignCommit(t *testing.T) {
 		})
 	}
 }
+
+// The capabilities listing says when policy refuses the agent sign:tag,
+// independently of sign:commit.
+func TestCapabilitiesMarkRefusedSignTag(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+	}{{"allowed", true}, {"refused", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := concConfig(t)
+			if tc.allowed {
+				cfg.CredentialGroups["tag-signing"] = []string{"sign:tag"}
+				cfg.Access["tag-signing"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+			}
+			m := newConcManager(t, cfg)
+			p, _ := enrollTestPeer(t, m)
+			r := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
+			var caps struct {
+				SignCommitRefused bool `json:"sign_commit_refused"`
+				SignTagRefused    bool `json:"sign_tag_refused"`
+			}
+			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &caps) != nil {
+				t.Fatalf("capabilities = %d %s", r.Code, r.Body)
+			}
+			if caps.SignCommitRefused {
+				t.Fatalf("sign_commit_refused = true when sign:commit is allowed")
+			}
+			if caps.SignTagRefused == tc.allowed {
+				t.Fatalf("sign_tag_refused = %t with sign:tag allowed %t", caps.SignTagRefused, tc.allowed)
+			}
+		})
+	}
+}

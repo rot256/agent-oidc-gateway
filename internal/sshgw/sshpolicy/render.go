@@ -7,6 +7,7 @@ package sshpolicy
 // in the core list.
 var UILogFields = map[string][]string{
 	"commit_signed":                 {"session", "grant"},
+	"tag_signed":                    {"session", "grant"},
 	"ssh_auth_rejected":             {"session", "reason"},
 	"ssh_bastion_channel":           {"session", "grant", "operation", "exit_status"},
 	"ssh_certificate_issued":        {"session", "valid_before"},

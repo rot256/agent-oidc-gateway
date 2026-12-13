@@ -399,7 +399,8 @@ var permissionActions = map[string]string{
 	"hetzner:storage:dangerous":        "Hetzner Storage Dangerous Actions",
 	secretpolicy.PermTokenUse:          "API Secret",
 	secretpolicy.PermTokenRaw:          "Raw Secret",
-	"sign:commit":                      "Sign Commits",
+	sshpolicy.PermSignCommit:           "Sign Commits",
+	sshpolicy.PermSignTag:              "Sign Tags",
 	logpolicy.PermLogs:                 "Read Gateway Logs",
 }
 
@@ -432,7 +433,7 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 		Scoped:    scope != nil,
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit && pair.Permission != logpolicy.PermLogs) ||
+		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}

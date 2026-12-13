@@ -87,6 +87,7 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 	}{
 		grants.TargetNone: {
 			{"sign:commit", grants.Target{}, []string{"Sign Commits"}},
+			{"sign:tag", grants.Target{}, []string{"Sign Tags"}},
 			{"gateway:logs", grants.Target{}, []string{"Read Gateway Logs"}},
 		},
 		grants.TargetRepo:        {{"github:contents:read", grants.Target{Owner: "acme", Repo: "infra"}, []string{"acme/infra", "Contents Read"}}},

@@ -37,9 +37,9 @@ var (
 	// active workspace does not hold a live sign:commit grant.
 	ErrMissingSignCommitGrant = errors.New("missing sign:commit grant")
 
-	// ErrTagSigningUnsupported indicates Git asked to sign a tag
-	// (tag.gpgSign / git tag -s), which the gateway does not support.
-	ErrTagSigningUnsupported = errors.New("tag signing is not supported")
+	// ErrMissingSignTagGrant indicates Git asked to sign a tag but the
+	// active workspace does not hold a live sign:tag grant.
+	ErrMissingSignTagGrant = errors.New("missing sign:tag grant")
 
 	// ErrInvalidGatewaySigningKey indicates the gateway advertised a signing
 	// public key that failed to parse.
@@ -117,15 +117,15 @@ func (e *UnexpectedSignHelperArgsError) Unwrap() error { return ErrUnexpectedSig
 type SignPayloadKind int
 
 const (
-	// SignPayloadInvalid is any non-commit payload not classified below
-	// (such as mergetags, preexisting signatures, or malformed objects).
+	// SignPayloadInvalid is any non-commit, non-tag payload (such as
+	// mergetags, preexisting commit signatures, or malformed objects).
 	SignPayloadInvalid SignPayloadKind = iota
-	// SignPayloadTag is a Git tag object (tag.gpgSign / git tag -s).
-	SignPayloadTag
+	// SignPayloadInvalidTag is a malformed or already-signed Git tag payload.
+	SignPayloadInvalidTag
 )
 
 // UnsupportedSignPayloadError is returned when Git invokes the signing helper
-// with a payload type the gateway does not sign (tags, mergetags, or
+// with a payload the gateway does not sign (malformed objects, mergetags, or
 // preexisting signatures).
 type UnsupportedSignPayloadError struct {
 	Kind SignPayloadKind
@@ -133,24 +133,24 @@ type UnsupportedSignPayloadError struct {
 
 func (e *UnsupportedSignPayloadError) Error() string {
 	switch e.Kind {
-	case SignPayloadTag:
-		return "tag signing is not supported by the gateway (only commits can be signed); create an unsigned tag with \"git tag --no-sign\" or set tag.gpgSign=false"
+	case SignPayloadInvalidTag:
+		return "tag signing refused: payload is not an unsigned git tag (preexisting signatures are not supported)"
 	default:
-		return "commit signing refused: payload is not an unsigned git commit (mergetags and preexisting signatures are not supported)"
+		return "signing refused: payload is not an unsigned git commit or tag (mergetags and preexisting signatures are not supported)"
 	}
 }
 
 func (e *UnsupportedSignPayloadError) Unwrap() []error {
 	switch e.Kind {
-	case SignPayloadTag:
-		return []error{ErrTagSigningUnsupported, sshpolicy.ErrInvalidCommit}
+	case SignPayloadInvalidTag:
+		return []error{sshpolicy.ErrInvalidTag}
 	default:
 		return []error{sshpolicy.ErrInvalidCommit}
 	}
 }
 
 func (e *UnsupportedSignPayloadError) hasRemediationHint() bool {
-	return e.Kind == SignPayloadTag
+	return false
 }
 
 // MissingSignCommitGrantError is returned when Git requests commit signing and
@@ -178,6 +178,31 @@ func (e *MissingSignCommitGrantError) Error() string {
 func (e *MissingSignCommitGrantError) Unwrap() error            { return ErrMissingSignCommitGrant }
 func (e *MissingSignCommitGrantError) hasRemediationHint() bool { return true }
 
+// MissingSignTagGrantError is returned when Git requests tag signing and
+// the workspace does not hold a live sign:tag grant.
+type MissingSignTagGrantError struct {
+	Operation string
+	// Refused is set when gateway policy refuses the agent sign:tag, so
+	// the message says to ask the human instead of naming gw add.
+	Refused bool
+}
+
+func (e *MissingSignTagGrantError) Error() string {
+	op := e.Operation
+	if op == "" {
+		op = "tag signing"
+	}
+	request := fmt.Sprintf("run \"gw add %s\" to request it", sshpolicy.PermSignTag)
+	if e.Refused {
+		request = "gateway policy does not allow it: ask the human"
+	}
+	return fmt.Sprintf("%s failed: missing %s grant; %s, or tag without signing with \"git tag --no-sign\" (or set tag.gpgSign=false)",
+		op, sshpolicy.PermSignTag, request)
+}
+
+func (e *MissingSignTagGrantError) Unwrap() error            { return ErrMissingSignTagGrant }
+func (e *MissingSignTagGrantError) hasRemediationHint() bool { return true }
+
 // CommitIdentityMismatchError is returned when a commit's author or committer
 // differs from the gateway's configured commit identity.
 type CommitIdentityMismatchError struct {
@@ -197,11 +222,35 @@ func (e *CommitIdentityMismatchError) Error() string {
 func (e *CommitIdentityMismatchError) Unwrap() error            { return sshpolicy.ErrCommitIdentityMismatch }
 func (e *CommitIdentityMismatchError) hasRemediationHint() bool { return true }
 
-// SigningNotConfiguredError is returned when Git asks gw to sign a commit
-// but the gateway has no signing key configured.
-type SigningNotConfiguredError struct{}
+// TagIdentityMismatchError is returned when a tag's tagger differs from the
+// gateway's configured commit identity.
+type TagIdentityMismatchError struct {
+	WantName  string
+	WantEmail string
+}
+
+func (e *TagIdentityMismatchError) Error() string {
+	name := SanitizeDisplayText(e.WantName)
+	email := SanitizeDisplayText(e.WantEmail)
+	return fmt.Sprintf(
+		"tagger does not match gateway commit identity: tagger must be %s <%s>; set git config user.name %q and git config user.email %q (or -c user.name=... -c user.email=..., remove GIT_COMMITTER_* overrides), or tag unsigned with --no-sign",
+		name, email, name, email,
+	)
+}
+
+func (e *TagIdentityMismatchError) Unwrap() error            { return sshpolicy.ErrTagIdentityMismatch }
+func (e *TagIdentityMismatchError) hasRemediationHint() bool { return true }
+
+// SigningNotConfiguredError is returned when Git asks gw to sign a commit or
+// tag but the gateway has no signing key configured.
+type SigningNotConfiguredError struct {
+	Tag bool
+}
 
 func (e *SigningNotConfiguredError) Error() string {
+	if e.Tag {
+		return "tag signing is not configured on this gateway (no signing key); ask the gateway operator to configure signing.key, or tag without signing with --no-sign"
+	}
 	return "commit signing is not configured on this gateway (no signing key); ask the gateway operator to configure signing.key, or commit without signing with --no-gpg-sign"
 }
 
@@ -297,14 +346,15 @@ func parseGitConfigIndexedVar(key string) (prefix string, idx int, ok bool) {
 	return prefix, int(n), true
 }
 
-// inspectSignCommitGrant checks caps.LiveGrants for a live sign:commit grant.
-// It rejects a missing/null live_grants field, any malformed entry (such as
-// null, {}, or an empty/whitespace permission), and any sign:commit entry
-// carrying a target (contradicting the targetless sign:commit protocol rule) so
-// malformed or indeterminate capabilities responses are reported as gateway
-// protocol errors rather than a missing grant. Well-formed unfamiliar
-// permissions are accepted for forward compatibility.
-func inspectSignCommitGrant(liveGrants []RequestPairResult) (bool, error) {
+// inspectSignGrant checks caps.LiveGrants for a live signing grant matching
+// permission (sign:commit or sign:tag). It rejects a missing/null live_grants
+// field, any malformed entry (such as null, {}, or an empty/whitespace
+// permission), and any signing entry carrying a target (contradicting the
+// targetless signing protocol rule) so malformed or indeterminate capabilities
+// responses are reported as gateway protocol errors rather than a missing
+// grant. Well-formed unfamiliar permissions are accepted for forward
+// compatibility.
+func inspectSignGrant(liveGrants []RequestPairResult, permission string) (bool, error) {
 	if liveGrants == nil {
 		return false, withHint(errors.New("gateway capabilities response omitted live_grants; check gateway version or contact the gateway operator"))
 	}
@@ -313,10 +363,10 @@ func inspectSignCommitGrant(liveGrants []RequestPairResult) (bool, error) {
 		if g.Permission == "" || strings.TrimSpace(g.Permission) != g.Permission {
 			return false, withHint(errors.New("gateway capabilities response contained a malformed live_grants entry; check gateway version or contact the gateway operator"))
 		}
-		if g.Permission == sshpolicy.PermSignCommit {
-			if g.Target != "" {
-				return false, withHint(errors.New("gateway capabilities response contained a malformed sign:commit live_grants entry with a target; check gateway version or contact the gateway operator"))
-			}
+		if sshpolicy.IsSignPermission(g.Permission) && g.Target != "" {
+			return false, withHint(fmt.Errorf("gateway capabilities response contained a malformed %s live_grants entry with a target; check gateway version or contact the gateway operator", g.Permission))
+		}
+		if g.Permission == permission {
 			hasSign = true
 		}
 	}
@@ -548,41 +598,44 @@ func ClassifySignHelperArgs(args []string) SignHelperInvocation {
 	return SignHelperInvocation{Action: SignHelperActionNative}
 }
 
-func classifyRejectedSignPayload(payload []byte) SignPayloadKind {
-	headers, _, hasBodySep := bytes.Cut(payload, []byte("\n\n"))
-	if !hasBodySep {
-		headers = payload
-	}
-	line1, rest, hasLine2 := bytes.Cut(headers, []byte("\n"))
-	if oid, ok := bytes.CutPrefix(line1, []byte("object ")); ok && isLowerHexOID(oid) && hasLine2 {
-		line2, rest2, hasLine3 := bytes.Cut(rest, []byte("\n"))
-		if objType, ok := bytes.CutPrefix(line2, []byte("type ")); ok && isGitObjectType(objType) && hasLine3 {
-			line3, _, _ := bytes.Cut(rest2, []byte("\n"))
-			if tagName, ok := bytes.CutPrefix(line3, []byte("tag ")); ok && len(tagName) > 0 {
-				return SignPayloadTag
+type parsedSignPayload struct {
+	isTag          bool
+	authorName     string
+	authorEmail    string
+	committerName  string
+	committerEmail string
+	taggerName     string
+	taggerEmail    string
+}
+
+func validateLocalSignPayload(payload []byte) (parsedSignPayload, error) {
+	if bytes.HasPrefix(payload, []byte("object ")) {
+		taggerName, taggerEmail, err := sshpolicy.ValidateTagStructure(payload)
+		if err != nil {
+			if errors.Is(err, sshpolicy.ErrInvalidTag) {
+				return parsedSignPayload{}, &UnsupportedSignPayloadError{Kind: SignPayloadInvalidTag}
 			}
+			return parsedSignPayload{}, err
 		}
+		return parsedSignPayload{
+			isTag:       true,
+			taggerName:  taggerName,
+			taggerEmail: taggerEmail,
+		}, nil
 	}
-	return SignPayloadInvalid
-}
-
-func isLowerHexOID(b []byte) bool {
-	if len(b) != 40 && len(b) != 64 {
-		return false
-	}
-	for _, c := range b {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
+	authorName, authorEmail, committerName, committerEmail, err := sshpolicy.ValidateCommitStructure(payload)
+	if err != nil {
+		if errors.Is(err, sshpolicy.ErrInvalidCommit) {
+			return parsedSignPayload{}, &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}
 		}
+		return parsedSignPayload{}, err
 	}
-	return true
-}
-
-func isGitObjectType(b []byte) bool {
-	return bytes.Equal(b, []byte("commit")) ||
-		bytes.Equal(b, []byte("tree")) ||
-		bytes.Equal(b, []byte("blob")) ||
-		bytes.Equal(b, []byte("tag"))
+	return parsedSignPayload{
+		authorName:     authorName,
+		authorEmail:    authorEmail,
+		committerName:  committerName,
+		committerEmail: committerEmail,
+	}, nil
 }
 
 // isGatewaySigningKey reports whether keyFile selects gateway signing: either
@@ -701,14 +754,10 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			fmt.Errorf("read commit payload file: %w", err)
 	}
 
-	// Validate unsigned Git commit structure locally BEFORE opening the
-	// workspace session or fetching capabilities over HTTPS.
-	authorName, authorEmail, committerName, committerEmail, err := sshpolicy.ValidateCommitStructure(payload)
+	// Validate unsigned Git commit or annotated tag structure locally BEFORE
+	// opening the workspace session or fetching capabilities over HTTPS.
+	parsed, err := validateLocalSignPayload(payload)
 	if err != nil {
-		if errors.Is(err, sshpolicy.ErrInvalidCommit) {
-			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-				&UnsupportedSignPayloadError{Kind: classifyRejectedSignPayload(payload)}
-		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}
 
@@ -775,12 +824,21 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 			withHint(safeWrap(fmt.Sprintf("could not fetch gateway signing capabilities: %s; check gateway connectivity or run \"gw status\"", FormatClientError(err)), err))
 	}
 
-	hasSignCommit, grantErr := inspectSignCommitGrant(caps.LiveGrants)
-	hasSignCommit = hasSignCommit || slices.ContainsFunc(caps.Standing, func(r RuleSummary) bool {
-		return r.Permission == sshpolicy.PermSignCommit
+	signPerm := sshpolicy.PermSignCommit
+	signCmd := "sign"
+	signRefused := caps.SignCommitRefused
+	if parsed.isTag {
+		signPerm = sshpolicy.PermSignTag
+		signCmd = "sign-tag"
+		signRefused = caps.SignTagRefused
+	}
+
+	hasSign, grantErr := inspectSignGrant(caps.LiveGrants, signPerm)
+	hasSign = hasSign || slices.ContainsFunc(caps.Standing, func(r RuleSummary) bool {
+		return r.Permission == signPerm
 	})
 	if caps.SigningPublicKey == "" {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningNotConfiguredError{}
+		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, &SigningNotConfiguredError{Tag: parsed.isTag}
 	}
 	gatewayPub, err := parseSigningPublicKey([]byte(caps.SigningPublicKey))
 	if err != nil {
@@ -794,16 +852,27 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	if grantErr != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, grantErr
 	}
-	if !hasSignCommit {
+	if !hasSign {
+		if parsed.isTag {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				&MissingSignTagGrantError{Operation: "tag signing", Refused: signRefused}
+		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			&MissingSignCommitGrantError{Operation: "commit signing", Refused: caps.SignCommitRefused}
+			&MissingSignCommitGrantError{Operation: "commit signing", Refused: signRefused}
 	}
 
 	wantName := caps.CommitIdentity.Name
 	wantEmail := caps.CommitIdentity.Email
-	if authorName != wantName || authorEmail != wantEmail || committerName != wantName || committerEmail != wantEmail {
-		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
-			&CommitIdentityMismatchError{WantName: wantName, WantEmail: wantEmail}
+	if parsed.isTag {
+		if parsed.taggerName != wantName || parsed.taggerEmail != wantEmail {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				&TagIdentityMismatchError{WantName: wantName, WantEmail: wantEmail}
+		}
+	} else {
+		if parsed.authorName != wantName || parsed.authorEmail != wantEmail || parsed.committerName != wantName || parsed.committerEmail != wantEmail {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},
+				&CommitIdentityMismatchError{WantName: wantName, WantEmail: wantEmail}
+		}
 	}
 
 	ep, err := ResolveSSHEndpoint(caps, "", 0, sessOpts.Getenv)
@@ -824,7 +893,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	sigOut := &boundedBuffer{limit: sshpolicy.MaxSSHSIGArmorBytes}
 	errOut := &boundedBuffer{limit: maxSignStderrBytes}
 	code, err := RunSSHExec(ctx, client, SSHExecRequest{
-		Command: "sign",
+		Command: signCmd,
 		Stdin:   bytes.NewReader(payload),
 		Stdout:  sigOut,
 		Stderr:  errOut,
@@ -838,6 +907,10 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 				fmt.Fprintln(opts.Stderr, SanitizeDisplayText(line))
 			}
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code}, nil
+		}
+		if parsed.isTag {
+			return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
+				safeError("gateway refused tag signing")
 		}
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: code},
 			safeError("gateway refused commit signing")

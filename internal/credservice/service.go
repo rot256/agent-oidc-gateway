@@ -1489,6 +1489,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		HetznerProjects:     hetznerProjects,
 		SigningPublicKey:    c.signingPubKey,
 		SignCommitRefused:   c.refusedLocked(p, sshpolicy.PermSignCommit, ""),
+		SignTagRefused:      c.refusedLocked(p, sshpolicy.PermSignTag, ""),
 		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
 			c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email),
 		Lifetimes: lifetimesCapability(c.cfg),

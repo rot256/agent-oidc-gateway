@@ -13,11 +13,13 @@ func BoxPermissionCapabilities() []grantval.PermissionCapability {
 	}
 }
 
-// SigningPermissionCapabilities describes the sign:commit permission for
-// the capabilities permission list. Each call returns a new slice.
+// SigningPermissionCapabilities describes the sign:commit and sign:tag
+// permissions for the capabilities permission list. Each call returns a new
+// slice.
 func SigningPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
+		{Permission: PermSignCommit, Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
+		{Permission: PermSignTag, Description: "Sign git tags as the owner", TargetFormat: `"" (empty)`},
 	}
 }
 
