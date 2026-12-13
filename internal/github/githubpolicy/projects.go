@@ -150,3 +150,14 @@ func coversProject(held, req grantval.Pair) bool {
 		return false
 	}
 }
+
+// ProjectRuleCoversOwner reports whether a project credential group rule
+// with canonical target ruleTarget (as ParseRule returns it) can cover a
+// project of the lowercased owner login.
+func ProjectRuleCoversOwner(ruleTarget, owner string) bool {
+	if ruleTarget == "" || ruleTarget == "*" {
+		return true
+	}
+	ownerPattern, _, ok := strings.Cut(ruleTarget, "/")
+	return ok && grantval.MatchGlobNoSep(ownerPattern, owner)
+}

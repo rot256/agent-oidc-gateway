@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -141,12 +142,40 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 					StepLogs:   i.StepLogs,
 				})
 			}),
+		api.Prefix + api.ProjectList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login and a limit of 1 to 1000.",
+			func(i api.ProjectListInput) string { return i.Owner }, s.ProjectList),
+		api.Prefix + api.ProjectView: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login and a project number.",
+			func(i api.ProjectViewInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectView),
+		api.Prefix + api.ProjectFieldList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and a limit of 1 to 1000.",
+			func(i api.ProjectListPageInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectFieldList),
+		api.Prefix + api.ProjectItemList: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and a limit of 1 to 1000.",
+			func(i api.ProjectListPageInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemList),
+		api.Prefix + api.ProjectItemFind: agentOperation(githubpolicy.PermProjectsRead, "Supply an owner login, a project number and an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/N or /pull/N.",
+			func(i api.ProjectItemFindInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemFind),
+		api.Prefix + api.ProjectItemAdd: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an issue or pull request URL of the form https://github.com/OWNER/REPO/issues/N or /pull/N.",
+			func(i api.ProjectItemAddInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemAdd),
+		api.Prefix + api.ProjectItemCreate: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and a title.",
+			func(i api.ProjectItemCreateInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemCreate),
+		api.Prefix + api.ProjectItemArchive: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an item ID.",
+			func(i api.ProjectItemInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemArchive),
+		api.Prefix + api.ProjectItemDelete: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and an item ID.",
+			func(i api.ProjectItemInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectItemDelete),
+		api.Prefix + api.ProjectItemEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply project, item and field IDs and exactly one value (text, number, YYYY-MM-DD date, option or iteration ID), or clear.",
+			func(i api.ProjectItemEditInput) string { return "" }, s.ProjectItemEdit),
+		api.Prefix + api.ProjectDraftEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply a draft issue ID (DI_...) and a title or body.",
+			func(i api.ProjectDraftEditInput) string { return "" }, s.ProjectDraftEdit),
+		api.Prefix + api.ProjectEdit: agentOperation(githubpolicy.PermProjectsWrite, "Supply an owner login, a project number and a change: a nonempty title, description or readme, a visibility, or a closed state.",
+			func(i api.ProjectEditInput) string { return projectTarget(i.Owner, i.Number) }, s.ProjectEdit),
 		api.Prefix + api.CIRerun: agentOperation(githubpolicy.PermActionsWrite, "Supply a repository and a positive run ID.",
 			func(i api.CIRerunInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CIRerunInput) (*api.CIRerunResult, error) {
 				return s.CIRerun(ctx, CIRerunInput{Identity: id, Repo: i.Repo, RunID: i.RunID, FailedOnly: i.FailedOnly})
 			}),
 	}
+}
+
+func projectTarget(owner string, number int) string {
+	return owner + "/" + strconv.Itoa(number)
 }
 
 func validNumber(n int) bool { return n > 0 && n <= 2147483647 }
@@ -227,6 +256,12 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadRequest, errcode.LabelNotFound, "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
 		return problem(http.StatusBadGateway, errcode.LabelsRefused, "GitHub did not accept the requested issue labels.")
+	case errors.Is(err, errProjectsNoneReadable):
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "gw gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
+	case errors.Is(err, errProjectNoCoverage):
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "You hold no GitHub project grant that covers this. Ask the human for the project's owner and number and add github:projects:read=OWNER/NUMBER (or github:projects:write=OWNER/NUMBER to change it).")
+	case errors.Is(err, errProjectOwnerUnknown):
+		return problem(http.StatusBadGateway, errcode.UpstreamUnavailable, "GitHub could not complete the request.")
 	case errors.Is(err, errWorkflowAmbiguous):
 		return problem(http.StatusConflict, errcode.WorkflowAmbiguous, "More than one workflow matches. Use its ID or file name.")
 	case errors.Is(err, errChecksForbidden):

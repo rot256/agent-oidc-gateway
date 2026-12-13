@@ -126,6 +126,42 @@ Each entry in `credential_groups:` has the form `<permission>`, `<permission> <t
 | `token:use https://api.openai.com` | Every secret registered for `https://api.openai.com` | Other origins |
 | `token:raw signing-key` | Direct redemption of raw secret `signing-key` | Other secrets or forwarded `token:use` |
 
+### GitHub projects
+
+The gateway serves GitHub Projects (v2) through typed `project-*` operations
+with fixed GraphQL selections, resolving whether the owner login is a user or
+an organization as gh does (one query for both, the type GitHub does not find
+answering `NOT_FOUND`). Every read and write is authorized against
+`github:projects:read` or `github:projects:write` on `OWNER/NUMBER` before
+GitHub is called, with two exceptions where the agent cannot name the project
+first: `project-list` (the gateway lists the owner's projects only when the
+identity holds a live project grant or standing project rule that can cover
+one of them, and returns only the projects it may read, counting only those;
+an owner with projects of which none are readable is refused with
+`permission_denied`), and the node-ID routes `project-item-edit` and
+`project-draft-edit` (the gateway looks the node up only for an identity
+holding some project write, then authorizes `github:projects:write` on the
+project the node belongs to).
+
+A project can hold issues and pull requests from any repository the gateway's
+token sees, so project reads and item mutations never pass on content from a
+repository the identity may not read. An item whose issue (pull request) is in
+a repository without `github:issues:read` (`github:pull-requests:read`) is
+redacted: its content is dropped, as GitHub drops content its viewer may not
+see (gh then shows the item with an empty type, title, number and repository,
+and `"content": null` in JSON), together with every field value derived from
+the content (title, labels, milestone, repository, assignees, reviewers, linked
+pull requests). The project's own field values (single select, text, number,
+date, iteration) and the item ID stay, so the item can still be moved, archived
+or deleted. Redaction was chosen over omitting the items because it matches
+what gh shows for items GitHub itself hides and keeps the item counts and
+positions gh reports; the project's item count is project metadata the grant
+covers. `gh project item-list --query` is not served: GitHub evaluates the
+filter against every item's content, so the result (rows, placeholders or
+counts) would reveal content of repositories the identity may not read.
+Adding an issue or pull request to a project, or finding its item by URL, needs
+read of it (by the kind GitHub resolves the URL to).
+
 ## Grant lifetime and revocation
 
 A finite lifetime can be fixed from approval or refreshed by authorized use. A `never` grant has no independent expiry and ends when its enrollment authority ends.

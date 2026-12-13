@@ -93,6 +93,31 @@ type viewQuery struct {
 // Only fixed, provider-owned GraphQL selections reach GitHub. All selectors
 // and cursors are data variables, and a partial GraphQL response is an error.
 func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo, query string, vars map[string]any, out any) error {
+	notFound, err := s.graphQLNotFound(ctx, auth, tool, query, vars, out)
+	if err != nil {
+		return err
+	}
+	if notFound != nil {
+		// Not found is an expected outcome, answered with 404 like a REST
+		// read; the github_tool_call line already records the request.
+		return &APIError{StatusCode: http.StatusNotFound}
+	}
+	return nil
+}
+
+// graphQLNotFound is graphQL for a query where some selections may not
+// resolve: when every error GitHub returned is NOT_FOUND, it returns them
+// (the paths say which selections) with the data that did resolve, and no
+// error.
+func (s *Service) graphQLNotFound(ctx context.Context, auth *credservice.AuthorizationResult, tool, query string, vars map[string]any, out any) (*GraphQLError, error) {
+	return s.graphQLWith(auth.Client, auth.SessionID, auth.GrantID, tool, query, vars, out,
+		func(payload, envelope any) error {
+			_, err := s.doJSON(ctx, auth, tool, "", "", http.MethodPost, []string{"graphql"}, nil, payload, envelope)
+			return err
+		})
+}
+
+func (s *Service) graphQLWith(client, session, grant, tool, query string, vars map[string]any, out any, send func(payload, envelope any) error) (*GraphQLError, error) {
 	envelope := struct {
 		Data   any `json:"data"`
 		Errors []struct {
@@ -104,9 +129,8 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
 	}{query, vars}
-	_, err := s.doJSON(ctx, auth, tool, owner, repo, http.MethodPost, []string{"graphql"}, nil, payload, &envelope)
-	if err != nil {
-		return err
+	if err := send(payload, &envelope); err != nil {
+		return nil, err
 	}
 	if len(envelope.Errors) > 0 {
 		names := queryNames(query)
@@ -114,26 +138,24 @@ func (s *Service) graphQL(ctx context.Context, auth *credservice.AuthorizationRe
 		for _, e := range envelope.Errors {
 			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names)})
 		}
-		// Not found is an expected outcome, answered with 404 like a REST
-		// read; the github_tool_call line already records the request.
 		if gqlErr.allOfType("NOT_FOUND") {
-			return &APIError{StatusCode: http.StatusNotFound}
+			return gqlErr, nil
 		}
 		types, paths, omitted := gqlErr.logValues()
-		s.logWarn(auth.Client, "github_graphql_error",
-			"session", auth.SessionID,
-			"grant", auth.GrantID,
+		s.logWarn(client, "github_graphql_error",
+			"session", session,
+			"grant", grant,
 			"tool", tool,
 			"types", types,
 			"paths", paths,
 			"omitted", omitted,
 		)
-		return gqlErr
+		return nil, gqlErr
 	}
 	if envelope.Data == nil {
-		return ErrUpstream
+		return nil, ErrUpstream
 	}
-	return nil
+	return nil, nil
 }
 
 // issueRelationshipFields selects what cli/cli v2.107.0 api/query_builder.go
