@@ -27,6 +27,8 @@ const (
 	RuleReasonInvalidOwnerPattern   RuleReason = "invalid_owner_pattern"
 	RuleReasonInvalidNamePattern    RuleReason = "invalid_name_pattern"
 	RuleReasonEmptyPattern          RuleReason = "empty_pattern"
+	RuleReasonProjectPatternFormat  RuleReason = "project_pattern_format"
+	RuleReasonInvalidProjectPattern RuleReason = "invalid_project_pattern"
 )
 
 // ErrInvalidRule is unwrapped by all *RuleError validation failures.
@@ -59,6 +61,10 @@ func (e *RuleError) Error() string {
 		return fmt.Sprintf("invalid repository name pattern %q", e.Value)
 	case RuleReasonEmptyPattern:
 		return "empty repo or ref pattern"
+	case RuleReasonProjectPatternFormat:
+		return fmt.Sprintf("invalid project pattern %q: expected * or owner/number", e.Value)
+	case RuleReasonInvalidProjectPattern:
+		return fmt.Sprintf("invalid project pattern %q: the number must be * or a project number", e.Value)
 	default:
 		return fmt.Sprintf("invalid repository pattern %q", e.Value)
 	}
@@ -115,6 +121,9 @@ type RepoRule struct {
 // ParseRule parses a `github:<perm> [target] [options...]` credential group
 // rule into its canonical target+options string and RepoRule.
 func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
+	if IsProjectPermission(perm) {
+		return parseProjectRule(perm, target, opts)
+	}
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, &RuleError{Reason: RuleReasonUnknownPermission, Value: perm}
 	}
@@ -241,6 +250,9 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 	if !strings.HasPrefix(pair.Permission, PermissionPrefix) {
 		return false
 	}
+	if IsProjectPermission(rulePerm) || IsProjectPermission(pair.Permission) {
+		return r.matchesProject(rulePerm, pair)
+	}
 	switch rulePerm {
 	case ruleWildcard:
 		if !IsPermission(pair.Permission) {
@@ -321,6 +333,19 @@ func (r RepoRule) MatchesRepo(rulePerm, agentName string, pair grantval.Pair) bo
 // As on GitHub, write implies read: a read pair is also covered by the
 // standing pair of a matching write rule.
 func (r RepoRule) StandingPair(rulePerm, agentName string, pair grantval.Pair) (grantval.Pair, bool) {
+	if IsProjectPermission(pair.Permission) {
+		if r.MatchesRepo(rulePerm, agentName, pair) {
+			return pair, true
+		}
+		if pair.Permission != PermProjectsRead {
+			return grantval.Pair{}, false
+		}
+		write := grantval.Pair{Permission: PermProjectsWrite, Target: pair.Target}
+		if r.MatchesRepo(rulePerm, agentName, write) {
+			return write, true
+		}
+		return grantval.Pair{}, false
+	}
 	if !IsConcretePermission(pair.Permission) {
 		return grantval.Pair{}, false
 	}

@@ -9,9 +9,9 @@ import (
 
 // Scope describes which repositories GitHub targets may name, for the
 // capabilities listing.
-const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns)"
+const Scope = "any repository the owner can reach (exact owner/name; trailing * allowed in github:contents:write branch/tag patterns); projects by owner/number"
 
-// PermissionCapabilities describes the repo-scoped github:* permissions for
+// PermissionCapabilities describes the github:* permissions for
 // the capabilities permission list, in listing order. Each call returns a
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
@@ -25,6 +25,8 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		{Permission: PermIssuesWrite, Description: "Create, comment on, close, and reopen issues; implies issues read", TargetFormat: "owner/name"},
 		{Permission: PermActionsRead, Description: "List and view workflow runs, jobs, and CI logs", TargetFormat: "owner/name"},
 		{Permission: PermActionsWrite, Description: "Rerun workflow runs and failed jobs; implies actions read", TargetFormat: "owner/name"},
+		{Permission: PermProjectsRead, Description: "List, view, and list the fields and items of a GitHub project (items from repositories without a read grant are redacted)", TargetFormat: "owner/number"},
+		{Permission: PermProjectsWrite, Description: "Add, create, edit, archive, and delete project items, edit and close the project, and add issues and pull requests to it with --project; implies projects read", TargetFormat: "owner/number"},
 	}
 }
 
@@ -53,5 +55,5 @@ func Capabilities(repos map[string]RepoPolicy) []RepoPolicyCapability {
 // IsPrivateRead reports whether perm reads private repository content; the
 // approve page marks such requests private.
 func IsPrivateRead(perm string) bool {
-	return perm == PermRead || IsReadPermission(perm)
+	return perm == PermRead || IsReadPermission(perm) || perm == PermProjectsRead
 }

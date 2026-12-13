@@ -389,6 +389,8 @@ var permissionActions = map[string]string{
 	githubpolicy.PermIssuesWrite:       "GitHub Issues Write",
 	githubpolicy.PermActionsRead:       "GitHub Actions Read",
 	githubpolicy.PermActionsWrite:      "GitHub Actions Write",
+	githubpolicy.PermProjectsRead:      "GitHub Project Read",
+	githubpolicy.PermProjectsWrite:     "GitHub Project Write",
 	"aws:assume":                       "AWS Role",
 	"hcloud:read":                      "Hetzner Cloud Read",
 	"hcloud:write":                     "Hetzner Cloud Write",

@@ -1188,6 +1188,11 @@ func wideIndexKey(p grants.Pair) (string, bool) {
 		wide, ok = sshpolicy.WidePair(p)
 	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
 		wide, ok = hetznerpolicy.WidePair(p)
+	case grants.TargetProject:
+		// A project write grant covers project read.
+		if p.Permission == githubpolicy.PermProjectsRead {
+			wide, ok = grants.Pair{Permission: githubpolicy.PermProjectsWrite, Target: p.Target}, true
+		}
 	}
 	if !ok {
 		return "", false

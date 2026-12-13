@@ -59,7 +59,7 @@ var permissionIcons = map[string]template.HTML{
 
 func permissionIconKind(permission string) string {
 	switch {
-	case githubpolicy.IsPermission(permission):
+	case githubpolicy.IsPermission(permission), githubpolicy.IsProjectPermission(permission):
 		return "github"
 	case strings.HasPrefix(permission, "aws:"):
 		return "aws"
