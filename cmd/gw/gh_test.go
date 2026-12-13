@@ -2699,6 +2699,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			},
 		},
 		CredentialGroups: map[string][]string{
+			"standing-projects": {"github:projects:read largeorg/*"},
 			"auto-github": {"github:* acme/widgets", "github:contents:write acme/widgets@main", "github:issues:read acme/docs",
 				"github:projects:read acme/*", "github:projects:write acme/*", "github:projects:read octo/*", "github:projects:write octo/*"},
 		},
@@ -2707,7 +2708,8 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 			config.BuiltinPermRevoke:   {Principals: []string{"user:admin"}},
 			// Approved grants, not standing access: tests cover refusals
 			// before a grant exists and after it ends.
-			"auto-github": {Principals: []string{"user:admin"}},
+			"standing-projects": {None: true},
+			"auto-github":       {Principals: []string{"user:admin"}},
 		},
 		Clients: map[string]config.ClientConfig{
 			"dev": {TokenHash: config.HashClientToken(token)},

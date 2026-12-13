@@ -23,8 +23,9 @@ import (
 // gh follows the message of a flag error (cmdutil.FlagError) with a blank
 // line and the command's usage, or its full help when it detects an
 // agent from the environment (internal/agents). gw gh prints only the
-// message: the trailer depends on gh's agent detection and help text, which
-// gw gh does not mirror. An unknown --json field (cmdutil.JSONFlagError) has
+// message here: the trailer depends on gh's agent detection and help text,
+// which gw gh mirrors only for the project subcommands
+// (gh_project_ghhelp.go). An unknown --json field (cmdutil.JSONFlagError) has
 // no trailer, so that refusal is gh's output byte for byte.
 //
 // Errors gh raises while parsing flags or checking the argument count
