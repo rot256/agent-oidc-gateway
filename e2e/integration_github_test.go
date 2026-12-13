@@ -52,6 +52,8 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
+	// projects answers the gateway's project queries.
+	projects integrationProjects
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
@@ -355,6 +357,11 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
+	raw, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if resp, ok := gh.projects.graphQL(raw); ok {
+		return resp
+	}
 	var input struct {
 		Query     string
 		Variables struct {
@@ -533,7 +540,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	gh, origin := startTypedGitHub(t, pki)
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture\n  ssh_key: enrollment-fixture", fmt.Sprintf("  token: %q\n  api_base_url: %q\n  ssh_key: enrollment-fixture", githubToken, origin), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:read acme/1\"]\n", 1)
+	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:write acme/1\"]\n", 1)
 	// Approved grants, not standing access: the test covers refusals before
 	// each grant exists.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: [\"idp:ops\"]\n", 1)
@@ -542,7 +549,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	}
 	// Verify unknown GitHub permission names fail normal config validation.
 	for _, unknownRule := range []string{"github:write acme/widgets", "github:workflows:write acme/widgets"} {
-		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main", "github:projects:read acme/1"]`,
+		badYAML := strings.Replace(plain, `fixture-github: ["github:* acme/widgets", "github:contents:write acme/widgets@main", "github:projects:write acme/1"]`,
 			fmt.Sprintf(`fixture-github: [%q]`, unknownRule), 1)
 		if _, err := config.ParseStrict([]byte(badYAML)); err == nil {
 			t.Fatalf("ParseStrict(%q) unexpectedly succeeded, want validation error", unknownRule)
@@ -666,8 +673,10 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		pair("github:contents:write", githubRepo+"@main"),
 		pair("github:issues:write", githubRepo),
 		pair("github:actions:write", githubRepo),
-		pair("github:projects:read", "acme/1"),
+		pair("github:projects:write", "acme/1"),
 	)
+
+	runIntegrationGitHubProjects(t, gh, call)
 
 	t.Run("typed operations", func(t *testing.T) {
 		before := gh.calls.Load()
