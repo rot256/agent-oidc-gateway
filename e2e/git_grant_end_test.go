@@ -186,12 +186,10 @@ clients:
 			_ = cmd.Wait()
 			close(done)
 		}()
+		// stop kills the whole group, even when gw (the leader) has
+		// exited: a descendant may still be running and holding the
+		// output pipes, which WaitDelay lets Wait give up on.
 		stop := func() {
-			select {
-			case <-done:
-				return
-			default:
-			}
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			select {
 			case <-done:
