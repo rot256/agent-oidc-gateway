@@ -102,7 +102,12 @@ type runningGateway struct {
 	sshMu          sync.Mutex
 	sshClosed      bool
 	sshServer      *sshgw.Server
+	sshListener    net.Listener
 	gitHandler     *gitgw.Handler
+	// statusListener and agentListener are closed by shutdown too, in
+	// case their server's Serve has not taken them over yet.
+	statusListener net.Listener
+	agentListener  net.Listener
 	maxSSHConns    int
 	inheritedSSH   net.Listener
 	doneCh         chan struct{}
@@ -160,6 +165,7 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		return nil
 	}
 	g.sshServer = sshSrv
+	g.sshListener = sshLn
 	g.gitHandler = gitHandler
 	addr := addrString(sshLn)
 	g.sshMu.Unlock()
@@ -169,7 +175,9 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
 	)
 	go func() {
-		if err := sshSrv.Serve(sshLn); err != nil {
+		// net.ErrClosed is the server shutting down (Serve called after
+		// Close), not a failure.
+		if err := sshSrv.Serve(sshLn); err != nil && !errors.Is(err, net.ErrClosed) {
 			g.errCh <- fmt.Errorf("ssh listener: %w", err)
 		}
 	}()
@@ -211,12 +219,19 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.sshMu.Lock()
 	g.sshClosed = true
 	sshSrv := g.sshServer
+	sshLn := g.sshListener
 	gitHandler := g.gitHandler
 	g.sshServer = nil
+	g.sshListener = nil
 	g.gitHandler = nil
 	g.sshMu.Unlock()
 	if sshSrv != nil {
 		_ = sshSrv.Close()
+	}
+	// Release the listener before returning, also when Serve has not
+	// started yet (and so Close did not close it).
+	if sshLn != nil {
+		_ = sshLn.Close()
 	}
 	closeGitHandler(gitHandler)
 	var closeErr error
@@ -231,6 +246,11 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	}
 	if g.agentHandler != nil {
 		g.agentHandler.CloseIdleConnections()
+	}
+	for _, ln := range []net.Listener{g.statusListener, g.agentListener} {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	return closeErr
 }
@@ -600,6 +620,8 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentHandler:   agentHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
+		statusListener: statusLn,
+		agentListener:  agentLn,
 		maxSSHConns:    opts.maxSSHConns,
 		inheritedSSH:   opts.inherited.ssh,
 		doneCh:         make(chan struct{}),
