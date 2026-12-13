@@ -52,6 +52,7 @@ type realGitHubWrites struct {
 	root            string
 	wsDir           string
 	cloneDir        string
+	allowedSigners  string
 	probeTip        string
 	api             *http.Client
 	token           string
@@ -463,11 +464,20 @@ func (w realGitHubWrites) gitShapes(t *testing.T) {
 		t.Fatalf("step %s: partial checkout README.md = (%q, %v)", step, b, err)
 	}
 
-	// Tag push and delete in the canary tag namespace.
+	// Signed annotated tag push, GitHub verification, and delete in the canary tag namespace.
 	tag := canaryTagPrefix + w.nonce
-	w.git(t, step, w.cloneDir, "tag", tag, w.pushedOID)
+	w.gw(t, step, w.cloneDir, "git", "tag", "-s", tag, "-m", "gw-canary signed tag "+w.nonce, w.pushedOID)
+	tagOID := w.plain(t, step, w.cloneDir, "rev-parse", "refs/tags/"+tag)
+	if len(tagOID) < 40 || tagOID == w.pushedOID {
+		t.Fatalf("step %s: unexpected signed tag object SHA %q (commit %s)", step, tagOID, w.pushedOID)
+	}
+	w.git(t, step, w.cloneDir, "-c", "gpg.ssh.allowedSignersFile="+w.allowedSigners, "verify-tag", tag)
+	w.gw(t, step, w.cloneDir, "git", "-c", "gpg.ssh.allowedSignersFile="+w.allowedSigners, "verify-tag", tag)
 	w.gw(t, step, w.cloneDir, "git", "push", "origin", "refs/tags/"+tag)
-	eventually(t, step, "pushed tag is not on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == w.pushedOID })
+	eventually(t, step, "pushed signed tag is not on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == tagOID })
+	if err := verifyGitHubTagSignature(t.Context(), w.api, githubpolicy.DefaultGitHubAPIBaseURL, w.token, w.repoSlug, tagOID, w.pushedOID, 15*time.Second, 1*time.Second); err != nil {
+		t.Fatalf("step %s: verify signed tag on GitHub: %v", step, err)
+	}
 	w.gw(t, step, w.cloneDir, "git", "push", "origin", "--delete", "refs/tags/"+tag)
 	eventually(t, step, "deleted tag is still on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == "" })
 

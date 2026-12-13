@@ -793,10 +793,13 @@ idp:
 credential_groups:
   sign-only:
     - "sign:commit"
+  sign-tag-only:
+    - "sign:tag"
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   sign-only: ["idp:ops"]
+  sign-tag-only: ["idp:ops"]
 # gateway-bootstrap
 unlock: ["idp:ops"]
 clients:
@@ -1056,10 +1059,83 @@ clients:
 		}
 	}
 
-	// tag.gpgSign=true fails with tag signing diagnostic.
+	// Without sign:tag (even while sign:commit is held), tag signing fails
+	// naming gw add sign:tag, git tag --no-sign, and tag.gpgSign=false.
 	tagRes := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "-a", "v1", "-m", "signed tag")
-	if tagRes.code == 0 || !strings.Contains(tagRes.err, "tag signing") || !strings.Contains(tagRes.err, "tag.gpgSign=false") {
-		t.Fatalf("tag.gpgSign=true: code=%d err=%q", tagRes.code, tagRes.err)
+	if tagRes.code == 0 {
+		t.Fatalf("tag.gpgSign=true without sign:tag unexpectedly succeeded")
+	}
+	for _, want := range []string{"tag signing", "gw add sign:tag", "git tag --no-sign", "tag.gpgSign=false"} {
+		if !strings.Contains(tagRes.err, want) {
+			t.Fatalf("tag.gpgSign=true without sign:tag stderr missing %q:\n%s", want, tagRes.err)
+		}
+	}
+
+	// Request and approve sign:tag, then verify tag -s and tag.gpgSign=true
+	// produce gateway signatures verified by plain git verify-tag.
+	tagReqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:tag")
+	_, tagRest, _ := strings.Cut(tagReqRes.out, "request_id: ")
+	tagReqID, _, _ := strings.Cut(tagRest, "\n")
+	if tagReqRes.code != 10 || tagReqID == "" {
+		t.Fatalf("gw add sign:tag failed: code=%d out=%q err=%q", tagReqRes.code, tagReqRes.out, tagReqRes.err)
+	}
+	tagApproveForm := loadForm(t, ui, f.uiOrigin+"/approve/"+tagReqID, "/approve/"+tagReqID+"/continue")
+	if body := submitForm(t, ui, f.uiOrigin, tagApproveForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
+		t.Fatal("tag approval page did not confirm approval")
+	}
+
+	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "tag", "-s", "v1", "-m", "signed tag"); r.code != 0 {
+		t.Fatalf("gw git tag -s failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+	}
+	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1")
+
+	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "-c", "tag.gpgSign=true", "tag", "-a", "v2", "-m", "auto signed tag"); r.code != 0 {
+		t.Fatalf("gw git -c tag.gpgSign=true tag -a failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+	}
+	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v2")
+
+	// Mismatched tagger identity fails with typed identity-mismatch error naming
+	// user.name, user.email, and --no-sign.
+	badTag := runCommand(t, repoDir, append(slices.Clone(baseEnv), "GIT_COMMITTER_NAME=Other Person", "GIT_COMMITTER_EMAIL=other@example.com"), gwBin, "git", "tag", "-s", "v-bad", "-m", "bad tagger")
+	if badTag.code == 0 {
+		t.Fatal("tag -s with mismatched tagger unexpectedly succeeded")
+	}
+	for _, want := range []string{
+		"tagger does not match gateway commit identity",
+		"tagger must be Fixture Owner <owner@example.com>",
+		`git config user.name "Fixture Owner"`,
+		`git config user.email "owner@example.com"`,
+		"--no-sign",
+	} {
+		if !strings.Contains(badTag.err, want) {
+			t.Fatalf("mismatched tagger stderr missing %q:\n%s", want, badTag.err)
+		}
+	}
+
+	// Releasing sign:commit leaves sign:tag active: commits fail missing
+	// sign:commit while tag signing still succeeds.
+	if r := runCommand(t, wsDir, baseEnv, gwBin, "rm", "sign:commit"); r.code != 0 {
+		t.Fatalf("gw rm sign:commit failed: code=%d err=%q", r.code, r.err)
+	}
+	commitWithTagOnly := runCommand(t, repoDir, baseEnv, gwBin, "git", "commit", "-S", "--allow-empty", "-m", "commit with sign:tag only")
+	if commitWithTagOnly.code == 0 || !strings.Contains(commitWithTagOnly.err, "gw add sign:commit") {
+		t.Fatalf("commit -S with only sign:tag: code=%d err=%q", commitWithTagOnly.code, commitWithTagOnly.err)
+	}
+	if r := runCommand(t, repoDir, baseEnv, gwBin, "git", "tag", "-s", "v3", "-m", "tag with sign:tag only"); r.code != 0 {
+		t.Fatalf("gw git tag -s with only sign:tag failed: code=%d out=%q err=%q", r.code, r.out, r.err)
+	}
+	mustIntegrationGit(t, repoDir, nil, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v3")
+
+	// Re-approve sign:commit for the remaining commit-identity checks below.
+	reReqRes := runCommand(t, wsDir, baseEnv, gwBin, "add", "sign:commit")
+	_, reRest, _ := strings.Cut(reReqRes.out, "request_id: ")
+	reReqID, _, _ := strings.Cut(reRest, "\n")
+	if reReqRes.code != 10 || reReqID == "" {
+		t.Fatalf("re-add sign:commit failed: code=%d out=%q err=%q", reReqRes.code, reReqRes.out, reReqRes.err)
+	}
+	reApproveForm := loadForm(t, ui, f.uiOrigin+"/approve/"+reReqID, "/approve/"+reReqID+"/continue")
+	if body := submitForm(t, ui, f.uiOrigin, reApproveForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
+		t.Fatal("re-approval page did not confirm approval")
 	}
 
 	// Mismatched identity (via git config user.name/user.email, GIT_AUTHOR_*,
