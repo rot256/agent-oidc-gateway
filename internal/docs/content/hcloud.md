@@ -12,8 +12,9 @@ gw hcloud server list
 gw hcloud storage-box list
 ```
 
-When exactly one project has a live grant, `gw hcloud` selects it
-automatically. Set `GW_HCLOUD_PROJECT` to choose among several.
+When exactly one project has a live grant or standing access, `gw hcloud`
+selects it automatically. Set `GW_HCLOUD_PROJECT` to choose among several
+(including when a live grant competes with standing access on another project).
 To resolve raw secret references, use `gw run hcloud`.
 
 `gw hcloud` gives the native CLI an empty config and isolated home, and clears

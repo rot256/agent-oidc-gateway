@@ -31,7 +31,7 @@ gw cf workers list
 gw cf deploy
 ```
 
-With several Cloudflare grants, choose one:
+With several Cloudflare candidates (live grants or standing rules), choose one:
 
 ```sh
 GW_CLOUDFLARE_GRANT=workers@account gw cf workers list
@@ -50,7 +50,7 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 | --- | --- |
 | Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
-| `gw cf` | Picks the only live Cloudflare grant or standing rule naming one scope and target, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account` (a live grant or standing access must cover it). Sets `CLOUDFLARE_API_TOKEN` (the grant's bearer, or the placeholder `gw-no-cloudflare-grant` without one), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus the gateway CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
+| `gw cf` | Picks the sole candidate when live Cloudflare grants and exact standing rules together name one `<scope>@<target>`, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account` (a live grant or standing access must cover it). Sets `CLOUDFLARE_API_TOKEN` (the grant's bearer, or the placeholder `gw-no-cloudflare-grant` without one), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus the gateway CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
 | Reference | `gwref:cloudflare/<scope>@<zone>` or `gwref:cloudflare/<scope>@account` in an environment variable for `gw run` |
 | Program gets | `<NAME>` = bearer (send as `Authorization: Bearer`), `<NAME>_GW_URL` = gateway URL for the Cloudflare API base (`api_base_url`), `<NAME>_GW_CA_FILE` = CA bundle when `GW_CA_FILE` is a file |
 

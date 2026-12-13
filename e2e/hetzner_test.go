@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -292,5 +294,117 @@ func TestHetznerProxyPaginationRateLimitAndDNSCase(t *testing.T) {
 	}
 	if seen != 60 {
 		t.Fatalf("forwarded paginated reads returned %d zones, want 60", seen)
+	}
+}
+
+// TestHetznerSkillProdExampleWithStandingStaging verifies the Hetzner skill's
+// production workflow when staging has standing read access: bare gw hcloud
+// refuses because prod and staging compete, whereas setting GW_HCLOUD_PROJECT
+// launches hcloud targeting the selected project.
+func TestHetznerSkillProdExampleWithStandingStaging(t *testing.T) {
+	root := t.TempDir()
+	gwBin := buildRunGW(t, root)
+	now := time.Now()
+	ttl := config.Duration(10 * time.Minute)
+	cfg := enrolled.Config(t, &config.Config{
+		Instance:  "hetzner-skill-e2e",
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}, DerivedTTL: &ttl},
+		Hetzner: hetznerpolicy.HetznerConfig{
+			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
+				"staging": {Token: secret.New("staging-token")},
+				"prod":    {Token: secret.New("prod-token")},
+			},
+		},
+		CredentialGroups: map[string][]string{
+			"staging-read": {"hcloud:read staging"},
+			"prod-read":    {"hcloud:read prod"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"staging-read":           {None: true},
+			"prod-read":              {Principals: []string{"user:approver"}},
+			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
+		},
+	}, now)
+	log := auditlog.New(&syncBuffer{}, 50)
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := agenthttp.New(svc, log)
+	t.Cleanup(func() {
+		_ = svc.Close()
+		h.CloseIdleConnections()
+	})
+	pki := newE2EPKI(t, t.TempDir())
+	ln, err := tlsutil.WrapAgent(tcptest.Listen(t), pki.leafCert, svc.AgentTLSOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := agenthttp.NewServer(h)
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	origin := "https://" + ln.Addr().String()
+	work := filepath.Join(root, "work")
+	gwDir := filepath.Join(root, "gwdir")
+	binDir := filepath.Join(root, "bin")
+	for _, dir := range []string{work, gwDir, binDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeHCloud := filepath.Join(binDir, "hcloud")
+	if err := os.WriteFile(fakeHCloud, []byte("#!/bin/sh\nprintf 'launched:%s\\n' \"$HCLOUD_ENDPOINT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseEnv := []string{
+		"PATH=" + binDir + ":/usr/bin:/bin",
+		"HOME=" + root,
+		"GW_DIR=" + gwDir,
+		"GW_ORIGIN=" + origin,
+		"GW_SERVER_CERT=" + pki.leafCertFn,
+		"GW_CA_FILE=" + pki.caFile,
+	}
+
+	initRes := runCommand(t, work, append(append([]string(nil), baseEnv...), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init")
+	if initRes.code != 0 {
+		t.Fatalf("gw init failed: %d %q %q", initRes.code, initRes.out, initRes.err)
+	}
+	addRes := runCommand(t, work, baseEnv, gwBin, "add", "hcloud:read=prod")
+	if addRes.code != 10 {
+		t.Fatalf("gw add failed: %d %q %q", addRes.code, addRes.out, addRes.err)
+	}
+	var reqID string
+	for line := range strings.SplitSeq(addRes.out, "\n") {
+		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "request_id: "); ok {
+			reqID = id
+		}
+	}
+	if reqID == "" {
+		t.Fatalf("gw add output missing request_id: %q", addRes.out)
+	}
+	view, err := svc.ApprovePageView(t.Context(), reqID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := credservice.WithApprovalTerms(credservice.WithRequestNonce(t.Context(), view.RequestNonce), view.Terms)
+	if _, err := svc.ApproveRequest(ctx, reqID, "approver", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRes := runCommand(t, work, baseEnv, gwBin, "wait")
+	if waitRes.code != 0 {
+		t.Fatalf("gw wait failed: %d %q %q", waitRes.code, waitRes.out, waitRes.err)
+	}
+
+	// Without GW_HCLOUD_PROJECT, staging (standing) and prod (approved) compete.
+	bare := runCommand(t, work, baseEnv, gwBin, "hcloud", "server", "list")
+	if bare.code != 2 || !strings.Contains(bare.err, "GW_HCLOUD_PROJECT") || !strings.Contains(bare.err, "prod, staging") || strings.Contains(bare.out, "launched:") {
+		t.Fatalf("expected exit 2 naming GW_HCLOUD_PROJECT (prod, staging), got code=%d out=%q err=%q", bare.code, bare.out, bare.err)
+	}
+
+	// With GW_HCLOUD_PROJECT=prod (as documented in hetzner.md), hcloud runs against prod.
+	selected := runCommand(t, work, append(append([]string(nil), baseEnv...), "GW_HCLOUD_PROJECT=prod"), gwBin, "hcloud", "server", "list")
+	if selected.code != 0 || !strings.Contains(selected.out, "launched:"+origin+"/hcloud/prod/v1") {
+		t.Fatalf("expected hcloud launch against prod, got code=%d out=%q err=%q", selected.code, selected.out, selected.err)
 	}
 }
