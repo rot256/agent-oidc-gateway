@@ -752,6 +752,11 @@ clients:
 		return fmt.Sprintf("/tmp/gw-ssh-e2e-%d-%d.pid", os.Getpid(), time.Now().UnixNano())
 	}
 	nativeUploadPID := uploadFile()
+	t.Cleanup(func() {
+		cmd := exec.Command(nativeSSH, append(slices.Clone(nativePrefix), nativeArgs("rm -f "+nativeUploadPID)...)...)
+		cmd.Env = nativeEnv
+		_ = cmd.Run()
+	})
 	nativeUpload := startSSHBoxRunStdin(t, work, nativeEnv, zeros{}, nativeSSH, append(slices.Clone(nativePrefix), "-p", uploadRelayPort, acct+"@127.0.0.1", remoteUpload(nativeUploadPID))...)
 	nativeUpload.ready(t)
 	uploadRelay.drop()
