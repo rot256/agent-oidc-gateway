@@ -81,6 +81,9 @@ func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
 	if res.Status == gwclient.RequestStatePending && res.ApprovalURL != "" {
 		fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
 	}
+	if res.Status == gwclient.RequestStatePending && !res.ExpiresAt.IsZero() {
+		fmt.Fprintf(w, "expires_at: %s\n", res.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	for _, p := range res.Pairs {
 		fmt.Fprintln(w, formatPairOutcomeLine(p, res.Status))
 	}

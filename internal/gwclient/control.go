@@ -148,6 +148,8 @@ type RequestSubmission struct {
 	RequestID   string              `json:"request_id,omitempty"`
 	PendingID   string              `json:"pending_id,omitempty"`
 	ApprovalURL string              `json:"approval_url,omitempty"`
+	// ExpiresAt is when a pending request expires undecided.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 // RequestView describes a pending or recent terminal request returned by

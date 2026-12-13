@@ -1818,6 +1818,18 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if approvalURL != "https://approve.example.internal/approve/"+reqID {
 		t.Fatalf("unexpected approval_url=%q for reqID=%q", approvalURL, reqID)
 	}
+	// gw add prints when the pending request expires: the default 24h
+	// approval window after creation, as gw status reports it.
+	addExpires := extractField(t, out, "expires_at: ")
+	code, statusOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID)
+	if code != exitPending {
+		t.Fatalf("gw status of pending request: code=%d out=%q err=%q", code, statusOut, errOut)
+	}
+	created, cerr := time.Parse(time.RFC3339, extractField(t, statusOut, "created_at: "))
+	expires, eerr := time.Parse(time.RFC3339, addExpires)
+	if cerr != nil || eerr != nil || extractField(t, statusOut, "expires_at: ") != addExpires || expires.Sub(created) != 24*time.Hour {
+		t.Fatalf("gw add expires_at %q, gw status %q: want both 24h after created_at", addExpires, statusOut)
+	}
 	if !strings.Contains(out, "new github:contents:read example/auto-repo grant_id=gr_") ||
 		!strings.Contains(out, "new github:contents:write example/manual-repo@* pending ") {
 		t.Fatalf("unexpected mixed pending output:\n%s", out)
