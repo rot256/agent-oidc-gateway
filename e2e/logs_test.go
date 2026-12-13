@@ -89,7 +89,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 			t.Helper()
 			return runCommand(t, dir, append(slices.Clone(env), extra...), gwBin, args...)
 		}
-		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", name); got.code != 0 || got.err != "" {
+		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
 			t.Fatalf("gw init %s: %+v", name, got)
 		}
 		return func(args ...string) commandResult {

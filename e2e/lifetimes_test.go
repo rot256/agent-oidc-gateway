@@ -70,7 +70,7 @@ func TestIntegrationLifetimeMaximum(t *testing.T) {
 		t.Helper()
 		return runCommand(t, dir, append(env, extra...), gwBin, args...)
 	}
-	if got := gw([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "capped"); got.code != 0 || got.err != "" {
+	if got := gw([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
 

@@ -220,7 +220,7 @@ func testPushGrantEndOrder(t *testing.T, phase pushEndPhase) {
 	e := newConcEnvWithAuthorizer(t, authz)
 
 	ctx := t.Context()
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "pusher")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)

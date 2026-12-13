@@ -1,8 +1,13 @@
 // Package namestore implements the durable, atomic namespace store for agent
 // enrollment names, durable enrollment records (client, enrolled_at, nonce,
-// leaf SPKI, issuer SPKI), per-client introduced-slug quotas, watermarks,
-// cutoffs, client removals, write-ahead uncertain-I/O fencing, and
-// checkpoint-gated restore recovery.
+// leaf SPKI, issuer SPKI), watermarks, cutoffs, client removals, write-ahead
+// uncertain-I/O fencing, and checkpoint-gated restore recovery.
+//
+// The store chooses every name itself (see Reserve): agents never propose
+// one. A name is a slug from the name picker (by default an adjective-noun
+// pair from package agentname) with a sequence suffix when the slug was
+// already used. Slug counters only grow, so a name is never handed out twice,
+// not even after its enrollment record is compacted.
 //
 // Ordinary Open is for uninterrupted local storage only and cannot detect an
 // out-of-band storage rollback. Restoring a volume or clearing a dirty/fenced
@@ -33,6 +38,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentname"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
@@ -50,11 +56,9 @@ const (
 	// NamespaceIDPrefix is the required prefix for generated namespace IDs.
 	NamespaceIDPrefix = "ns_"
 
-	// DefaultMaxGlobalSlugs caps distinct slugs across a namespace.
+	// DefaultMaxGlobalSlugs caps distinct slugs across a namespace. Once it
+	// is reached, new names reuse a known slug with the next suffix.
 	DefaultMaxGlobalSlugs = 65536
-	// DefaultMaxClientLiveSlugs caps distinct slugs with live (uncompacted)
-	// enrollments per client.
-	DefaultMaxClientLiveSlugs = 2048
 	// DefaultMaxSnapshotBytes bounds snapshot.json reads and writes (16 MiB).
 	DefaultMaxSnapshotBytes = 16 << 20
 	// DefaultCompactThreshold is the enrollment count above which Reserve
@@ -65,28 +69,29 @@ const (
 	// upper bound on agent_identity.max_identity_age. Records older than this
 	// can never authenticate again under any valid configuration.
 	maxPossibleIdentityAge = 365 * 24 * time.Hour
+	// freshNameAttempts is how many picked slugs Reserve tries before it
+	// settles for a used one with a suffix. With half of the agentname pairs
+	// used, all attempts collide with probability 2^-16.
+	freshNameAttempts = 16
 )
 
 var (
-	ErrFenced                = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
-	ErrWriteRefused          = errors.New("namestore: write refused before snapshot mutation")
-	ErrClosed                = errors.New("namestore: store is closed")
-	ErrLockedByOther         = errors.New("namestore: state directory is locked by another writer")
-	ErrNamespaceMismatch     = errors.New("namestore: namespace_id does not match snapshot")
-	ErrCheckpointMismatch    = errors.New("namestore: snapshot does not match expected checkpoint")
-	ErrClockOutOfRange       = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
-	ErrClockNotAdvanced      = errors.New("namestore: clock has not advanced past durable watermark")
-	ErrCutoffActive          = errors.New("namestore: clock has not advanced past client cutoff")
-	ErrClientRemoved         = errors.New("namestore: client is marked removed")
-	ErrCutoffDecrease        = errors.New("namestore: client cutoff cannot decrease or be cleared")
-	ErrStaleCutoff           = errors.New("namestore: cutoff must be at least the client durable watermark")
-	ErrReaddCutoff           = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
-	ErrNamespaceSlugCap      = errors.New("namestore: namespace distinct slug limit reached")
-	ErrClientSlugCap         = errors.New("namestore: client live slug limit reached")
-	ErrClientLifetimeSlugCap = errors.New("namestore: client lifetime introduced slug cap reached")
-	ErrClientEnrollmentCap   = errors.New("namestore: client active enrollment quota exceeded")
-	ErrSlugExhausted         = errors.New("namestore: slug counter exhausted")
-	ErrSnapshotTooLarge      = errors.New("namestore: encoded snapshot exceeds maximum size")
+	ErrFenced              = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
+	ErrWriteRefused        = errors.New("namestore: write refused before snapshot mutation")
+	ErrClosed              = errors.New("namestore: store is closed")
+	ErrLockedByOther       = errors.New("namestore: state directory is locked by another writer")
+	ErrNamespaceMismatch   = errors.New("namestore: namespace_id does not match snapshot")
+	ErrCheckpointMismatch  = errors.New("namestore: snapshot does not match expected checkpoint")
+	ErrClockOutOfRange     = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
+	ErrClockNotAdvanced    = errors.New("namestore: clock has not advanced past durable watermark")
+	ErrCutoffActive        = errors.New("namestore: clock has not advanced past client cutoff")
+	ErrClientRemoved       = errors.New("namestore: client is marked removed")
+	ErrCutoffDecrease      = errors.New("namestore: client cutoff cannot decrease or be cleared")
+	ErrStaleCutoff         = errors.New("namestore: cutoff must be at least the client durable watermark")
+	ErrReaddCutoff         = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
+	ErrClientEnrollmentCap = errors.New("namestore: client active enrollment quota exceeded")
+	ErrNamesExhausted      = errors.New("namestore: no name left to allocate")
+	ErrSnapshotTooLarge    = errors.New("namestore: encoded snapshot exceeds maximum size")
 )
 
 // ClientRecord holds the durable per-client quota, watermark, cutoff, and
@@ -168,7 +173,6 @@ type VerificationReport struct {
 // name and timestamp reservation before signing.
 type ReserveParams struct {
 	Client         string
-	Slug           string
 	LeafSPKI       string
 	IssuerSPKI     string
 	Nonce          [16]byte
@@ -295,14 +299,20 @@ func syncDirectory(dir string) error {
 // Option configures Store behavior (primarily for testing quotas and size limits).
 type Option func(*Store)
 
+// WithNamePicker replaces the source of candidate slugs (agentname.Random by
+// default). Reserve validates every candidate as a slug.
+func WithNamePicker(pick func() (string, error)) Option {
+	return func(s *Store) { s.pickName = pick }
+}
+
 // Store owns the process-lifetime lock and allocator mutex for one namespace.
 type Store struct {
 	dir              string
 	lockFile         *os.File
 	maxGlobalSlugs   int
-	maxClientSlugs   int
 	maxSnapshotBytes int
 	ops              fsOps
+	pickName         func() (string, error)
 
 	readSnapshot atomic.Pointer[Snapshot]
 	fenced       atomic.Bool // wait-free latch
@@ -874,7 +884,7 @@ func openStore(dir, expectedNamespaceID string, recoveryCP *Checkpoint, opts ...
 	s := &Store{
 		dir:              dir,
 		maxGlobalSlugs:   DefaultMaxGlobalSlugs,
-		maxClientSlugs:   DefaultMaxClientLiveSlugs,
+		pickName:         agentname.Random,
 		maxSnapshotBytes: DefaultMaxSnapshotBytes,
 		ops:              defaultFSOps(),
 	}
@@ -1136,22 +1146,6 @@ func activeClientCountWith(clients map[string]ClientRecord, include string) int 
 	return max(1, n)
 }
 
-func clientLiveSlugStats(enrollments map[string]EnrollmentRecord, client, candidateSlug string) (count int, hasCandidate bool) {
-	live := make(map[string]struct{})
-	for enrName, enr := range enrollments {
-		if enr.Client != client {
-			continue
-		}
-		if slug, _, err := agentpki.ValidateName(enrName); err == nil {
-			if slug == candidateSlug {
-				hasCandidate = true
-			}
-			live[slug] = struct{}{}
-		}
-	}
-	return len(live), hasCandidate
-}
-
 // compactRetiredEnrollments drops enrollment records that are irreversibly
 // unable to authenticate under any future configuration (removed clients,
 // records at or before a durable client cutoff, or records past the 365-day
@@ -1236,14 +1230,12 @@ func (s *Store) checkEnrollmentCapacityLocked(nextSnap *Snapshot, client string)
 
 // Reserve atomically samples trusted UTC time, compacts expired or retired
 // enrollment records (keeping monotonic slug counters so names are never
-// reused), enforces watermark, cutoff, slug/client quotas, per-client fair
-// enrollment shares, and reserved revocation headroom, records the immutable
-// durable enrollment entry, and persists the snapshot before signing.
+// reused), enforces watermark, cutoff, per-client fair enrollment shares, and
+// reserved revocation headroom, chooses the name (see chooseSlug), records
+// the immutable durable enrollment entry, and persists the snapshot before
+// signing.
 func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservation, error) {
 	if err := validateClientName(params.Client); err != nil {
-		return Reservation{}, err
-	}
-	if err := agentpki.ValidateSlug(params.Slug); err != nil {
 		return Reservation{}, err
 	}
 	if _, err := agentpki.ValidateSPKIDigest(params.LeafSPKI); err != nil {
@@ -1294,45 +1286,19 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 		}
 	}
 
-	nextCounter, exists := nextSnap.Slugs[params.Slug]
-	var allocatedSeq uint32
-	if exists {
-		if nextCounter > agentpki.MaxNameSeq {
-			return Reservation{}, ErrSlugExhausted
-		}
-		allocatedSeq = nextCounter
-	} else {
-		if len(nextSnap.Slugs) >= s.maxGlobalSlugs {
-			return Reservation{}, ErrNamespaceSlugCap
-		}
-		globalSlugShare := max(1, s.maxGlobalSlugs/activeClientCountWith(nextSnap.Clients, params.Client))
-		if rec.IntroducedSlugs >= globalSlugShare {
-			return Reservation{}, ErrClientLifetimeSlugCap
-		}
-		allocatedSeq = 0
+	slug, err := s.chooseSlug(nextSnap)
+	if err != nil {
+		return Reservation{}, err
 	}
-
-	// Enforce the per-client live-slug cap independently of whether params.Slug
-	// already has a global counter (e.g. introduced by another client or expired
-	// from an earlier window), while allowing same-client reuse of a slug that
-	// already has a live enrollment for params.Client.
-	if liveCount, hasCandidate := clientLiveSlugStats(nextSnap.Enrollments, params.Client, params.Slug); !hasCandidate && liveCount >= s.maxClientSlugs {
-		if params.MaxIdentityAge > 0 {
-			compactExpiredEnrollments(nextSnap, now, params.MaxIdentityAge)
-		}
-		if liveCount, hasCandidate := clientLiveSlugStats(nextSnap.Enrollments, params.Client, params.Slug); !hasCandidate && liveCount >= s.maxClientSlugs {
-			return Reservation{}, ErrClientSlugCap
-		}
-	}
-
+	allocatedSeq, exists := nextSnap.Slugs[slug]
 	if exists {
-		nextSnap.Slugs[params.Slug] = nextCounter + 1
+		nextSnap.Slugs[slug] = allocatedSeq + 1
 	} else {
-		nextSnap.Slugs[params.Slug] = 1
+		nextSnap.Slugs[slug] = 1
 		rec.IntroducedSlugs++
 	}
 
-	name, err := agentpki.FormatName(params.Slug, allocatedSeq)
+	name, err := agentpki.FormatName(slug, allocatedSeq)
 	if err != nil {
 		return Reservation{}, err
 	}
@@ -1366,11 +1332,54 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 
 	return Reservation{
 		Name:               name,
-		Slug:               params.Slug,
+		Slug:               slug,
 		Seq:                allocatedSeq,
 		EnrolledAtUnixNano: nowNs,
 		Revision:           nextSnap.Revision,
 	}, nil
+}
+
+// chooseSlug picks the slug for the next name. It prefers a slug that has
+// never been allocated, so the name carries no suffix, and tries
+// freshNameAttempts picks for one. When every pick was used before, or the
+// namespace holds DefaultMaxGlobalSlugs slugs, it takes a used slug whose
+// counter has room, and the name gets the next suffix.
+func (s *Store) chooseSlug(snap *Snapshot) (string, error) {
+	canIntroduce := len(snap.Slugs) < s.maxGlobalSlugs
+	reuse := ""
+	for range freshNameAttempts {
+		slug, err := s.pickName()
+		if err != nil {
+			return "", err
+		}
+		if err := agentpki.ValidateSlug(slug); err != nil {
+			return "", fmt.Errorf("namestore: name picker: %w", err)
+		}
+		next, used := snap.Slugs[slug]
+		if !used {
+			if canIntroduce {
+				return slug, nil
+			}
+			continue
+		}
+		if reuse == "" && next <= agentpki.MaxNameSeq {
+			reuse = slug
+		}
+	}
+	if reuse != "" {
+		return reuse, nil
+	}
+	used := make([]string, 0, len(snap.Slugs))
+	for slug, next := range snap.Slugs {
+		if next <= agentpki.MaxNameSeq {
+			used = append(used, slug)
+		}
+	}
+	if len(used) == 0 {
+		return "", ErrNamesExhausted
+	}
+	sort.Strings(used)
+	return used[0], nil
 }
 
 // CommitConfigState validates client cutoff advances, monotonic non-decrease,

@@ -334,19 +334,17 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	// Duplicate Init exercises probeActiveIdentityMTLS decoding CapabilitiesResponse with unknown fields.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || res.Outcome != InitKept {
 		t.Fatalf("duplicate Init failed to decode forward-compatible capabilities: %v", err)
 	}
 
@@ -453,7 +451,6 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "paging",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -581,7 +578,6 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "wait-retry",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -982,19 +978,17 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 	// on the real credservice.AgentHandler() and refuses replacement.
 	initRes, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
 	})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || res.Outcome != InitKept {
 		t.Fatalf("expected duplicate Init to refuse via real GET /gw/v1/capabilities, got %v", err)
 	}
 
@@ -1352,7 +1346,6 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "probe-wrap",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	}); err != nil {
@@ -1364,7 +1357,6 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 
 	_, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "probe-wrap",
 		Getenv: makeMapGetenv(env),
 		Now:    gw.Now,
 	})
@@ -1415,7 +1407,7 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now})
@@ -1464,7 +1456,7 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	})
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
-	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "logs", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	saved := defaultControlTimeout

@@ -498,7 +498,7 @@ func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
 			t.Cleanup(front.Close)
 
 			agentHandler := h.svc.AgentHandler()
-			peer, _ := enrolled.Request(t, agentHandler, enrolled.Origin, enrolled.Token, "hetzner")
+			peer, _ := enrolled.Request(t, agentHandler, enrolled.Origin, enrolled.Token)
 			identity, err := h.svc.Admit(peer)
 			if err != nil {
 				t.Fatal(err)

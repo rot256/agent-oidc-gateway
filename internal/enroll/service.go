@@ -142,6 +142,7 @@ type Service struct {
 	auditDrain   func()
 	now          func() time.Time
 	log          *auditlog.Logger
+	namePicker   func() (string, error)
 
 	published atomic.Pointer[publishedAuthority]
 
@@ -199,6 +200,12 @@ func WithBootstrapCACert(cert *x509.Certificate) Option {
 		s.lastIssuerCert = cert
 		s.bootstrapCACert = cert
 	}
+}
+
+// WithNamePicker replaces the source of candidate agent names the namespace
+// store draws from (agentname.Random by default); see namestore.Reserve.
+func WithNamePicker(pick func() (string, error)) Option {
+	return func(s *Service) { s.namePicker = pick }
 }
 
 // NewService constructs a Service starting in the locked state. Its ClientCAs
@@ -553,10 +560,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 				opened *namestore.Store
 				err    error
 			)
+			var storeOpts []namestore.Option
+			if s.namePicker != nil {
+				storeOpts = append(storeOpts, namestore.WithNamePicker(s.namePicker))
+			}
 			if recoveryCP != nil {
-				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP)
+				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP, storeOpts...)
 			} else {
-				opened, err = namestore.Open(stateDir, nsID)
+				opened, err = namestore.Open(stateDir, nsID, storeOpts...)
 			}
 			if err != nil {
 				return fmt.Errorf("enroll: open namespace store: %w", err)

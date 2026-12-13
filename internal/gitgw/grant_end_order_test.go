@@ -195,7 +195,7 @@ func TestGitGrantEndDropsAgentConnectionFirst(t *testing.T) {
 			})
 
 			ctx := t.Context()
-			request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "reader")
+			request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 			identity, err := mgr.Admit(request)
 			if err != nil {
 				t.Fatal(err)

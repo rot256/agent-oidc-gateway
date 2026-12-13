@@ -736,7 +736,7 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
 	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
 	dir := t.TempDir()
-	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
 
@@ -763,7 +763,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "jsonapp")
+	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
@@ -901,7 +901,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "clean")
+	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
@@ -1171,7 +1171,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "locksig"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -1361,7 +1361,7 @@ func TestCLIAutoSourceIPLookupOrderAndRejectionOutput(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if initCode, _, initErr := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "autoip"); initCode != exitOK || initErr != "" {
+	if initCode, _, initErr := cg.execCLI(t, context.Background(), workDir, true, "", "init"); initCode != exitOK || initErr != "" {
 		t.Fatalf("gw init: code=%d err=%q", initCode, initErr)
 	}
 
@@ -1392,7 +1392,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "awsdef"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -1498,10 +1498,11 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	// 1. gw init
-	code, out, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "app")
-	if code != exitOK || errOut != "" || !strings.Contains(out, "name: app\n") {
+	code, out, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "status: enrolled\n") {
 		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
 	}
+	name := initOutputName(t, out)
 
 	// 2. gw caps (plain text and --json) & gw docs
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
@@ -1509,9 +1510,9 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("gw caps: code=%d err=%q", code, errOut)
 	}
 	for _, want := range []string{
-		"name: app\n",
+		"name: " + name + "\n",
 		"client: cli-client",
-		"branch_prefix: agent/app/",
+		"branch_prefix: agent/" + name + "/",
 		"commit_identity: CLI Signer <cli-signer@example.com>",
 		"permissions:",
 		"aws_templates: 2",
@@ -1532,7 +1533,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
 	}
 	var parsedCaps gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != "app" {
+	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != name {
 		t.Fatalf("gw caps --json invalid: err=%v parsed=%+v", err, parsedCaps)
 	}
 	if !strings.Contains(out, `"source_ip_from_agent": true`) || !strings.Contains(out, `"source_ip_from_agent": false`) {
@@ -1738,10 +1739,11 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "pending")
+	code, initOut, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
+	name := initOutputName(t, initOut)
 
 	// 0. gw wait with no pending request says so and exits 1; gw clear says no pending request and exits 0.
 	code, out, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "wait")
@@ -1971,7 +1973,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
-	if code != exitOK || !strings.Contains(out, "name: pending\n") {
+	if code != exitOK || !strings.Contains(out, "name: "+name+"\n") {
 		t.Fatalf("gw caps near expiry failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
@@ -1990,7 +1992,7 @@ func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "warnhdr"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -2039,7 +2041,7 @@ func TestCLIWaitReportsNewestAddAcrossPendingAndAutoOrHeld(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "waitseq"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -2157,7 +2159,7 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 	}
 
 	// Enroll a workspace and create a pending request so we can test both forms of gw status.
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "lockcli"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 	code, reqOut, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit")
@@ -2474,7 +2476,7 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "disp"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -2512,7 +2514,7 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "capsjson"); code != exitOK || errOut != "" {
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init"); code != exitOK || errOut != "" {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
@@ -2559,7 +2561,7 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 func TestCLIWaitReportsGone(t *testing.T) {
 	cg := startCLIRealGateway(t, time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC), 30*24*time.Hour)
 	workDir := t.TempDir()
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "waitgone"); code != exitOK {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "add", "sign:commit"); code != exitPending {
@@ -2576,7 +2578,7 @@ func TestCLIWaitReportsGone(t *testing.T) {
 func TestCLIWaitRequiresPendingID(t *testing.T) {
 	cg := startCLIRealGateway(t, time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC), 30*24*time.Hour)
 	workDir := t.TempDir()
-	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "missingpending"); code != exitOK {
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init"); code != exitOK {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 	cg.mu.Lock()

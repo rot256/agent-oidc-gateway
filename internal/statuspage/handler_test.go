@@ -857,10 +857,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	}
 
 	// 2. Mixed request: reviewer-2 can approve github:read, NOT ssh:box1:agent.
-	mixedReqIdentity, mixedAgentName := newUIIdentityWithSlug(t, svc, "mixed-private-agent")
-	if mixedAgentName != "mixed-private-agent" {
-		t.Fatalf("mixedAgentName = %q, want mixed-private-agent", mixedAgentName)
-	}
+	mixedReqIdentity, mixedAgentName := newUIIdentityNamed(t, svc)
 	mixedReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: mixedReqIdentity,
 		Pairs: []credservice.PairInput{
 			{Permission: "github:read", Target: "acme/infra"},
@@ -2336,9 +2333,9 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	checkRevoke(owner, true, http.StatusSeeOther)
 }
 
-func newUIIdentityWithSlug(t *testing.T, svc *credservice.Manager, slug string) (credservice.Identity, string) {
+func newUIIdentityNamed(t *testing.T, svc *credservice.Manager) (credservice.Identity, string) {
 	t.Helper()
-	req, resp := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, slug)
+	req, resp := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(req)
 	if err != nil {
 		t.Fatal(err)
@@ -2348,7 +2345,7 @@ func newUIIdentityWithSlug(t *testing.T, svc *credservice.Manager, slug string) 
 
 func newUIIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
 	t.Helper()
-	identity, _ := newUIIdentityWithSlug(t, svc, "ui")
+	identity, _ := newUIIdentityNamed(t, svc)
 	return identity
 }
 
@@ -2398,7 +2395,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	}
 
 	// Case 1: Session removed between page render and click.
-	p1, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui-removed")
+	p1, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	id1, err := svc.Admit(p1)
 	if err != nil {
 		t.Fatal(err)
@@ -2438,7 +2435,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	agentPost(p1, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID1+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
 
 	// Case 2: Session added between page render and click.
-	p2, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui-added")
+	p2, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
 	id2, err := svc.Admit(p2)
 	if err != nil {
 		t.Fatal(err)

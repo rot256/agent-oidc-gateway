@@ -62,7 +62,7 @@ func TestCFOracle(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 	}
-	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf"); got.code != 0 {
+	if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 
@@ -248,7 +248,7 @@ func TestCFOracle(t *testing.T) {
 			t.Helper()
 			return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 		}
-		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf-standing"); got.code != 0 {
+		if got := run([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 			t.Fatalf("init: %+v", got)
 		}
 		if got := run(nil, gw, "caps"); got.code != 0 || !strings.Contains(got.out, "cloudflare:dns example.com") {
@@ -337,7 +337,7 @@ func TestCFOracleUnusableGateway(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), name, args...)
 	}
-	if got := run(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init", "--name", "cf"); got.code != 0 {
+	if got := run(t, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, gw, "init"); got.code != 0 {
 		t.Fatalf("init: %+v", got)
 	}
 	for _, pair := range []string{"cloudflare:dns=example.com", "cloudflare:workers=account"} {

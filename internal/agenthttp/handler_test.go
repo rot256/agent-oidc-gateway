@@ -202,7 +202,7 @@ func TestHetznerChunkedBodyCapThroughAgentServer(t *testing.T) {
 
 	// Enroll a peer and issue a real Hetzner project bearer bound to 127.0.0.1.
 	ctrl := svc.AgentHandler()
-	peer, _ := enrolled.Request(t, ctrl, enrolled.Origin, enrolled.Token, "hetzner")
+	peer, _ := enrolled.Request(t, ctrl, enrolled.Origin, enrolled.Token)
 	identity, err := svc.Admit(peer)
 	if err != nil {
 		t.Fatalf("Admit: %v", err)

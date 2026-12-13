@@ -33,8 +33,11 @@ the one-time opt-in in [Commit signing](references/signing.md)
 (`gpg.format ssh`, `user.signingKey gw:gateway` and `commit.gpgSign true`);
 without it git commits unsigned.
 
-`<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
-prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
+`<name>` is your agent name. You never pick it: the gateway hands it out (an
+adjective and a noun such as `brisk-otter`) when `gw` enrolls, which happens on
+its own the first time a command needs the gateway, with one line on stderr:
+`gw: enrolled with the gateway as <name>`. `gw caps` prints it as `name:` and
+your own branch prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
 links to `gw` earlier in `PATH`, the bare command is the same as the `gw` form.
 
 Each `gw add` in these pages ends with what the usual policy does with it:

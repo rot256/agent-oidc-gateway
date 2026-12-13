@@ -105,7 +105,7 @@ func newConfiguredAWSFixture(t *testing.T, before func(*http.Request, stsfake.Ca
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.m.Close() })
-	f.peer, _ = enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws")
+	f.peer, _ = enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	return f
 }
 
@@ -244,7 +244,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 		t.Fatalf("unscoped grant used for scoped target: %+v", p)
 	}
 	f.elapsed.Add(1)
-	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "second")
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	otherGrant := f.grant(t, second, scoped, "", "5m")
 	controlProblem(t, f.vend(second, awsFixed, ""), http.StatusForbidden)
 	controlProblem(t, f.vend(second, scoped+"-sibling", ""), http.StatusForbidden)

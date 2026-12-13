@@ -251,7 +251,7 @@ func TestReloadNoopAndRotatedBootstrap(t *testing.T) {
 	if err := svc.Reload(f.encrypted(t, f.plaintext)); err != nil || svc.Config() != old {
 		t.Fatalf("reencrypting unchanged config replaced the snapshot: %v", err)
 	}
-	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, testBootstrapToken, "rotation")
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, testBootstrapToken)
 	before, err := svc.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func TestReloadNoopAndRotatedBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap rotation retired enrollment: %v", err)
 	}
 	checkEnrollment(t, f.gateway, f.caPEM, http.StatusUnauthorized)
-	enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, newBearer, "rotation")
+	enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, newBearer)
 }
 
 func TestReloadUnchangedConfigAfterNamespaceWriteFailure(t *testing.T) {
@@ -669,7 +669,7 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 
 func reloadIdentity(t *testing.T, svc *credservice.Manager, token, slug string) (*http.Request, credservice.Identity) {
 	t.Helper()
-	peer, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, token, slug)
+	peer, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, token)
 	return peer, readmitReloadIdentity(t, svc, peer)
 }
 

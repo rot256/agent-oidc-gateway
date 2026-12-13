@@ -582,14 +582,11 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	)
 
 	// 1. gw init
-	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init", "--name", "scenario")
+	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	agentName := "scenario"
-	if !strings.Contains(string(initOut), "name: "+agentName+"\n") {
-		t.Fatalf("unexpected gw init output:\n%s", initOut)
-	}
+	agentName := initOutputName(t, string(initOut))
 
 	// 2. gw add of approval-free pairs reports standing access: no grant.
 	code, addOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",

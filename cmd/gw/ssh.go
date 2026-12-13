@@ -53,9 +53,10 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 		}
 		code, err := gwclient.ExecGatewaySSH(ctx, gwclient.SSHExecOptions{
 			SessionOptions: gwclient.SessionOptions{
-				Cwd:    opts.cwd,
-				Getenv: opts.getenv,
-				Now:    opts.nowFn,
+				Cwd:     opts.cwd,
+				Getenv:  opts.getenv,
+				Now:     opts.nowFn,
+				Notices: opts.stderr,
 			},
 			User:    inv.User,
 			Host:    inv.Host,

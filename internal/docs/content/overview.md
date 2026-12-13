@@ -4,7 +4,7 @@ Use `gw` to enroll a workspace, request access, and run tools with gateway
 credentials:
 
 ```sh
-gw init
+gw init   # optional: the first command that needs the gateway enrolls
 gw caps
 gw add github:read=OWNER/REPO
 gw wait
@@ -16,7 +16,7 @@ gw rm --all
 
 Run `gw docs <topic>` to read any topic below:
 
-- `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — enroll a workspace identity with `gw init` (stores state in `GW_DIR` or `.gw/`; authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
+- `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — how `gw` enrolls a workspace identity with a gateway-chosen name, on first use or with `gw init` (stores state in `GW_DIR` or `.gw/`; authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
 - `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, cancel, and release access with `gw caps`, `gw add`, `gw wait`, `gw clear`, `gw status`, and `gw rm`.
 - `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
 - `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.

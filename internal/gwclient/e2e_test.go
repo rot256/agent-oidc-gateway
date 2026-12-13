@@ -408,18 +408,17 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	}
 	gwDir := filepath.Join(workDir, ".gw")
 
-	// 1. Explicit gw init --name my-slug.
+	// 1. gw init: the gateway chooses the name.
 	initRes, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "my-slug",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if initRes.Name != "my-slug" {
-		t.Fatalf("unexpected enrolled name: %q, want my-slug", initRes.Name)
+	if slug, seq, err := agentpki.ValidateName(initRes.Name); err != nil || slug != initRes.Name || seq != 0 {
+		t.Fatalf("unexpected enrolled name: %q", initRes.Name)
 	}
 	if initRes.Client != "ci-agent" || initRes.Origin != gw.origin {
 		t.Fatalf("unexpected init result: %+v", initRes)
@@ -636,7 +635,6 @@ func TestE2EAdvisoryRenewalFailureSilencedForWrapperWarnedForControl(t *testing.
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "advisory",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -690,7 +688,6 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -712,40 +709,37 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Active same-origin identity: gw init refuses replacement.
-	if _, err := Init(context.Background(), InitOptions{
+	// 1. Active same-origin identity: gw init keeps it.
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil {
-		t.Fatal("expected Init to refuse replacing active same-origin identity")
+	}); err != nil || res.Outcome != InitKept || res.Generation != first.Generation || res.Name != first.Name {
+		t.Fatalf("Init over an active same-origin identity = %+v, %v; want it kept", res, err)
 	}
 	if gw.checkHits.Load() != 0 {
 		t.Fatalf("expected 0 /enroll/check calls for active identity, got %d", gw.checkHits.Load())
 	}
 
-	// 2. Same-key CA certificate renewal: existing leaf remains valid; Init refuses.
+	// 2. Same-key CA certificate renewal: existing leaf remains valid; Init keeps it.
 	gw.Advance(time.Hour)
 	renewedSameKeyCA, err := agentpki.RenewCACertSameKey(gw.ca, gw.Now(), 365*24*time.Hour)
 	if err != nil {
 		t.Fatalf("RenewCACertSameKey: %v", err)
 	}
 	gw.reload(renewedSameKeyCA, nil, 7*24*time.Hour, 30*24*time.Hour)
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil {
-		t.Fatal("expected Init to refuse replacement after same-key CA renewal")
+	}); err != nil || res.Outcome != InitKept || res.Generation != first.Generation {
+		t.Fatalf("Init after same-key CA renewal = %+v, %v; want the identity kept", res, err)
 	}
 
 	// 3. Locked gateway: Init refuses replacement and preserves active generation.
 	gw.svc.Lock()
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err == nil {
@@ -761,8 +755,7 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	wrongPin := writeTestServerCertPEM(t, t.TempDir(), "wrong.pem", false)
 	checksBeforeWrongPin := gw.checkHits.Load()
 	if _, err := Init(context.Background(), InitOptions{
-		Cwd:  workDir,
-		Slug: "rot",
+		Cwd: workDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvOrigin:      gw.origin,
 			EnvServerCert:  wrongPin,
@@ -789,7 +782,6 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	checksBefore := gw.checkHits.Load()
 	second, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -799,7 +791,8 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	if gw.checkHits.Load() <= checksBefore {
 		t.Fatal("expected /enroll/check to run for CA rotation recovery")
 	}
-	if !second.Replaced || second.Generation == first.Generation || second.Name == first.Name {
+	if second.Outcome != InitReplaced || second.Generation == first.Generation || second.Name == first.Name ||
+		second.PreviousName != first.Name || !errors.Is(second.ReplacedBecause, ErrIssuerRotated) {
 		t.Fatalf("expected fresh generation & name after rotation: first=%+v second=%+v", first, second)
 	}
 
@@ -833,7 +826,6 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 
 	third, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -854,7 +846,6 @@ func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "no-rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -894,7 +885,6 @@ func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
 	checksBefore := gw.checkHits.Load()
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "no-rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err == nil {
@@ -917,7 +907,6 @@ func TestE2ENonRotationHandshakeFailureDoesNotReenroll(t *testing.T) {
 	enrollsBefore = gw.enrollHits.Load()
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "no-rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err == nil {
@@ -944,7 +933,7 @@ func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
 		hookErr <- err
 	})
 	var warnings bytes.Buffer
-	opts := InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now, Warnings: &warnings}
+	opts := InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now, Warnings: &warnings}
 	enroll := func() InitResult {
 		t.Helper()
 		res, err := Init(t.Context(), opts)
@@ -1107,24 +1096,19 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 			defer wg.Done()
 			_, errs[idx] = Init(context.Background(), InitOptions{
 				Cwd:    workDir,
-				Slug:   "race",
 				Getenv: gw.env(gwDir),
 				Now:    gw.Now,
 			})
 		}(i)
 	}
 	wg.Wait()
-	succeeded := 0
-	activeErrs := 0
 	for _, err := range errs {
-		if err == nil {
-			succeeded++
-		} else if errors.Is(err, ErrActiveEnrollment) {
-			activeErrs++
+		if err != nil {
+			t.Fatalf("concurrent Init: %v", err)
 		}
 	}
-	if succeeded != 1 || activeErrs != 1 {
-		t.Fatalf("expected 1 concurrent Init success and 1 active-enrollment refusal, got succeeded=%d activeErrs=%d (errs=%v)", succeeded, activeErrs, errs)
+	if hits := gw.enrollHits.Load(); hits != 1 {
+		t.Fatalf("concurrent Init enrolled %d times, want once (the other keeps that identity)", hits)
 	}
 
 	// Advance +25h and run 4 concurrent OpenGatewaySession renewals: all succeed
@@ -1171,7 +1155,6 @@ func TestE2ECopiedWorkspaceRejected(t *testing.T) {
 	}
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    filepath.Dir(origDir),
-		Slug:   "orig",
 		Getenv: gw.env(origDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -1205,7 +1188,6 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "age",
 		Getenv: gwA.env(gwDir),
 		Now:    gwA.Now,
 	})
@@ -1238,18 +1220,40 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// gw init against a different origin (gwB) replaces cleanly and retires gen A.
+	// gw init against a different origin (gwB) refuses without --replace,
+	// leaving gen A in place and never contacting gwB's bootstrap endpoints.
 	gwB.Advance(25 * time.Hour)
-	second, err := Init(context.Background(), InitOptions{
+	_, err = Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "age-b",
 		Getenv: gwB.env(gwDir),
 		Now:    gwB.Now,
+	})
+	var replaceErr *ReplaceRequiredError
+	if !errors.As(err, &replaceErr) || replaceErr.Reason != ReplaceOtherOrigin || replaceErr.Name != first.Name {
+		t.Fatalf("Init on different origin without --replace = %v, want ReplaceRequiredError(other origin)", err)
+	}
+	if !strings.Contains(FormatClientError(err), "gw init --replace") {
+		t.Fatalf("refusal does not name gw init --replace: %q", FormatClientError(err))
+	}
+	if gwB.enrollHits.Load() != 0 || gwB.checkHits.Load() != 0 {
+		t.Fatal("refused Init contacted the other gateway")
+	}
+	if id, err := currentGenerationID(t, workDir, gwB.envNoToken(gwDir)); err != nil || id != first.Generation {
+		t.Fatalf("refused Init changed the current generation: %q, %v", id, err)
+	}
+
+	// With --replace it replaces cleanly and retires gen A.
+	second, err := Init(context.Background(), InitOptions{
+		Cwd:     workDir,
+		Replace: true,
+		Getenv:  gwB.env(gwDir),
+		Now:     gwB.Now,
 	})
 	if err != nil {
 		t.Fatalf("Init on different origin gwB: %v", err)
 	}
-	if !second.Replaced || second.Origin != gwB.origin || second.Generation == first.Generation {
+	if second.Outcome != InitReplaced || second.Origin != gwB.origin || second.Generation == first.Generation ||
+		second.PreviousOrigin != gwA.origin || !errors.Is(second.ReplacedBecause, ErrOriginMismatch) {
 		t.Fatalf("unexpected replacement result: %+v", second)
 	}
 
@@ -1276,7 +1280,6 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "stale-advisory",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1333,12 +1336,11 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	_ = s2.Close()
 
 	// gw init MUST probe the gateway and REFUSE replacing this live identity.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "stale-advisory",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || res.Outcome != InitKept {
 		t.Fatalf("expected Init to refuse replacing live identity despite stale advisory deadline, got %v", err)
 	}
 
@@ -1376,7 +1378,6 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "srv503",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1387,7 +1388,6 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 	inject503.Store(true)
 	_, err = Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "srv503",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1429,7 +1429,6 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ambig403",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1443,7 +1442,6 @@ func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
 
 	_, err = Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "ambig403",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1501,83 +1499,168 @@ func TestWorkspaceLockContextCancellation(t *testing.T) {
 	}
 }
 
-func TestE2EDefaultSlugUsesWorkspaceBasenameFromNestedSubdir(t *testing.T) {
+// envAt is the gateway environment for a working directory without GW_DIR,
+// so gw discovers .gw from cwd upward. tokenOK selects whether a bootstrap
+// token is set.
+func (g *testGateway) envAt(tokenOK bool) GetenvFunc {
+	env := map[string]string{
+		EnvOrigin:     g.origin,
+		EnvServerCert: g.pinFile,
+	}
+	if tokenOK {
+		env[EnvClientToken] = g.token
+	}
+	return makeMapGetenv(env)
+}
+
+func TestE2EInitParentDirectoryEnrollmentNeedsReplace(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	base := t.TempDir()
-	projectRoot := filepath.Join(base, "my-workspace")
+	projectRoot := filepath.Join(t.TempDir(), "project")
 	nested := filepath.Join(projectRoot, "sub", "deep")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-create empty initialized workspace at projectRoot/.gw (without GW_DIR).
-	ws := createValidTestWorkspace(t, filepath.Join(projectRoot, ".gw"))
-	_ = ws.Close()
-
-	res, err := Init(context.Background(), InitOptions{
-		Cwd: nested,
-		Getenv: makeMapGetenv(map[string]string{
-			EnvOrigin:      gw.origin,
-			EnvServerCert:  gw.pinFile,
-			EnvClientToken: gw.token,
-		}),
-		Now: gw.Now,
-	})
+	parentState := filepath.Join(projectRoot, ".gw")
+	first, err := Init(context.Background(), InitOptions{Cwd: projectRoot, Getenv: gw.envAt(true), Now: gw.Now})
 	if err != nil {
-		t.Fatalf("Init from nested subdir: %v", err)
+		t.Fatalf("Init in project root: %v", err)
 	}
-	if res.Name != "my-workspace" {
-		t.Fatalf("default slug from nested dir = %q, want my-workspace", res.Name)
+
+	// Accepted: gw init in a subdirectory reports the parent's identity and
+	// changes nothing.
+	kept, err := Init(context.Background(), InitOptions{Cwd: nested, Getenv: gw.envAt(true), Now: gw.Now})
+	if err != nil || kept.Outcome != InitKept || kept.Name != first.Name || kept.WorkspacePath != parentState {
+		t.Fatalf("Init in subdirectory = %+v, %v; want the parent identity kept", kept, err)
+	}
+
+	// Rejected (the leaf expired): neither gw init nor automatic enrollment
+	// in the subdirectory replaces the parent's enrollment.
+	gw.Advance(8 * 24 * time.Hour)
+	enrolls := gw.enrollHits.Load()
+	_, err = Init(context.Background(), InitOptions{Cwd: nested, Getenv: gw.envAt(true), Now: gw.Now})
+	var replaceErr *ReplaceRequiredError
+	if !errors.As(err, &replaceErr) || replaceErr.Reason != ReplaceInherited || replaceErr.WorkspacePath != parentState ||
+		!errors.Is(replaceErr.Rejection, ErrCertificateExpired) {
+		t.Fatalf("Init over a rejected parent enrollment = %v, want ReplaceRequiredError(inherited)", err)
+	}
+	if msg := FormatClientError(err); !strings.Contains(msg, "gw init --replace") || !strings.Contains(msg, parentState) {
+		t.Fatalf("refusal = %q, want the parent path and gw init --replace", msg)
+	}
+	var notices bytes.Buffer
+	if _, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd: nested, Getenv: gw.envAt(true), Now: gw.Now, Notices: &notices,
+	}); !errors.As(err, &replaceErr) {
+		t.Fatalf("session over a rejected parent enrollment = %v, want ReplaceRequiredError", err)
+	}
+	if gw.enrollHits.Load() != enrolls || notices.Len() != 0 {
+		t.Fatalf("refusals enrolled (%d new) or printed %q", gw.enrollHits.Load()-enrolls, notices.String())
+	}
+	if id, err := currentGenerationID(t, projectRoot, gw.envAt(false)); err != nil || id != first.Generation {
+		t.Fatalf("refusal changed the parent's generation: %q, %v", id, err)
+	}
+	if _, err := os.Lstat(filepath.Join(nested, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal created state in the subdirectory: %v", err)
+	}
+
+	// --replace replaces it in place.
+	replaced, err := Init(context.Background(), InitOptions{Cwd: nested, Replace: true, Getenv: gw.envAt(true), Now: gw.Now})
+	if err != nil || replaced.Outcome != InitReplaced || replaced.WorkspacePath != parentState ||
+		replaced.PreviousName != first.Name || replaced.Name == first.Name || !errors.Is(replaced.ReplacedBecause, ErrIdentityRejected) {
+		t.Fatalf("Init --replace = %+v, %v", replaced, err)
+	}
+
+	// In the directory that holds .gw, a rejected enrollment is replaced
+	// without --replace.
+	gw.Advance(8 * 24 * time.Hour)
+	again, err := Init(context.Background(), InitOptions{Cwd: projectRoot, Getenv: gw.envAt(true), Now: gw.Now})
+	if err != nil || again.Outcome != InitReplaced || again.PreviousName != replaced.Name ||
+		!errors.Is(again.ReplacedBecause, ErrCertificateExpired) {
+		t.Fatalf("Init over a rejected enrollment in cwd = %+v, %v; want it replaced", again, err)
+	}
+	if want := "gw: the gateway no longer accepts " + replaced.Name + " (its certificate expired); enrolled as " + again.Name; EnrollmentNotice(again) != want {
+		t.Fatalf("notice = %q, want %q", EnrollmentNotice(again), want)
 	}
 }
 
-func TestE2EInitDigitSuffixedSlugRefusedAndSecondGetsSuffix2(t *testing.T) {
+func TestE2EAutoEnrollOnFirstUse(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	ws1 := t.TempDir()
-	// Digit-suffixed slug is refused with ErrInvalidSlug before touching disk.
-	if _, err := Init(context.Background(), InitOptions{
-		Cwd:    ws1,
-		Slug:   "topic-2",
-		Getenv: gw.env(filepath.Join(ws1, ".gw")),
-		Now:    gw.Now,
-	}); !errors.Is(err, agentpki.ErrInvalidSlug) {
-		t.Fatalf("Init(topic-2) = %v, want agentpki.ErrInvalidSlug", err)
+	// No token: the command fails as "not enrolled" and writes nothing.
+	bare := t.TempDir()
+	if _, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envAt(false), Now: gw.Now}); !errors.Is(err, ErrWorkspaceNotFound) {
+		t.Fatalf("session without enrollment or token = %v, want ErrWorkspaceNotFound", err)
 	}
-	// RemoteAPIError with invalid_slug unwraps to ErrInvalidSlug.
-	remoteErr := &RemoteAPIError{Status: http.StatusBadRequest, Code: "invalid_slug"}
-	if !errors.Is(remoteErr, agentpki.ErrInvalidSlug) {
-		t.Fatalf("RemoteAPIError(invalid_slug) did not match agentpki.ErrInvalidSlug")
+	gwDir := filepath.Join(t.TempDir(), "state")
+	if _, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envNoToken(gwDir), Now: gw.Now}); !errors.Is(err, ErrWorkspaceNotFound) {
+		t.Fatalf("session with an empty GW_DIR and no token = %v, want ErrWorkspaceNotFound", err)
+	}
+	if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session without a token created GW_DIR: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(bare, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session without a token created .gw: %v", err)
+	}
+	if gw.enrollHits.Load() != 0 {
+		t.Fatal("session without a token enrolled")
 	}
 
-	first, err := Init(context.Background(), InitOptions{
-		Cwd:    ws1,
-		Slug:   "topic",
-		Getenv: gw.env(filepath.Join(ws1, ".gw")),
-		Now:    gw.Now,
-	})
+	// With a token: the first command enrolls into GW_DIR, says so once, and
+	// carries on with the new identity.
+	var notices bytes.Buffer
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.env(gwDir), Now: gw.Now, Notices: &notices})
 	if err != nil {
-		t.Fatalf("first Init: %v", err)
+		t.Fatalf("first session: %v", err)
 	}
-	if first.Name != "topic" {
-		t.Fatalf("first.Name = %q, want topic", first.Name)
+	caps, err := sess.GetCapabilities(context.Background())
+	_ = sess.Close()
+	if err != nil {
+		t.Fatalf("GetCapabilities after automatic enrollment: %v", err)
 	}
+	if want := "gw: enrolled with the gateway as " + caps.Name + "\n"; notices.String() != want {
+		t.Fatalf("notices = %q, want %q", notices.String(), want)
+	}
+	if sess.Workspace.Path != gwDir {
+		t.Fatalf("automatic enrollment went to %s, want GW_DIR %s", sess.Workspace.Path, gwDir)
+	}
+	notices.Reset()
+	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.env(gwDir), Now: gw.Now, Notices: &notices})
+	if err != nil {
+		t.Fatalf("second session: %v", err)
+	}
+	if sess.Generation.Record.Name != caps.Name || notices.Len() != 0 || gw.enrollHits.Load() != 1 {
+		t.Fatalf("second session re-enrolled: name %q, notices %q, enrollments %d", sess.Generation.Record.Name, notices.String(), gw.enrollHits.Load())
+	}
+	_ = sess.Close()
 
+	// Without GW_DIR the state goes to .gw in the working directory.
 	gw.Advance(time.Second)
-	ws2 := t.TempDir()
-	second, err := Init(context.Background(), InitOptions{
-		Cwd:    ws2,
-		Slug:   "topic",
-		Getenv: gw.env(filepath.Join(ws2, ".gw")),
-		Now:    gw.Now,
-	})
+	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envAt(true), Now: gw.Now, Notices: &notices})
 	if err != nil {
-		t.Fatalf("second Init: %v", err)
+		t.Fatalf("session without GW_DIR: %v", err)
 	}
-	if second.Name != "topic-2" || second.PrincipalID == first.PrincipalID {
-		t.Fatalf("second = (%q, %s), want (topic-2, distinct principal)", second.Name, second.PrincipalID)
+	if want := filepath.Join(bare, ".gw"); sess.Workspace.Path != want {
+		t.Fatalf("automatic enrollment went to %s, want %s", sess.Workspace.Path, want)
+	}
+	_ = sess.Close()
+
+	// An identity the gateway rejects at session open (here: the leaf
+	// expired) is replaced, with a notice naming both identities.
+	gw.Advance(8 * 24 * time.Hour)
+	if _, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.envNoToken(gwDir), Now: gw.Now}); !errors.Is(err, ErrCertificateExpired) {
+		t.Fatalf("expired identity without a token = %v, want ErrCertificateExpired", err)
+	}
+	notices.Reset()
+	sess, err = OpenGatewaySession(context.Background(), SessionOptions{Cwd: bare, Getenv: gw.env(gwDir), Now: gw.Now, Notices: &notices})
+	if err != nil {
+		t.Fatalf("session over an expired identity: %v", err)
+	}
+	newName := sess.Generation.Record.Name
+	_ = sess.Close()
+	if want := "gw: the gateway no longer accepts " + caps.Name + " (its certificate expired); enrolled as " + newName + "\n"; newName == caps.Name || notices.String() != want {
+		t.Fatalf("notices = %q, want %q", notices.String(), want)
 	}
 }
 
@@ -1590,7 +1673,6 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 
 	first, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "near-exp",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
@@ -1603,14 +1685,13 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 
 	// Duplicate gw init probes read-only GET /gw/v1/capabilities (never
 	// POST /gw/v1/renew), so it does not charge the hourly renewal throttle.
-	_, err = Init(context.Background(), InitOptions{
+	kept, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "near-exp",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
-	if !errors.Is(err, ErrActiveEnrollment) {
-		t.Fatalf("expected active-enrollment refusal, got %v", err)
+	if err != nil || kept.Outcome != InitKept {
+		t.Fatalf("expected the active enrollment to be kept, got %+v, %v", kept, err)
 	}
 	if gw.capsHits.Load() != 1 {
 		t.Fatalf("expected 1 GET /gw/v1/capabilities probe, got %d", gw.capsHits.Load())
@@ -1675,7 +1756,6 @@ func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "lockmtls",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
@@ -1802,6 +1882,17 @@ func TestRemoteAPIErrorUnknownCodeShown(t *testing.T) {
 	if strings.Contains(got, "\x1b") || len(got) > len("gateway error (400 )")+64 {
 		t.Fatalf("unknown code was not sanitized and bounded: %q", got)
 	}
+}
+
+// currentGenerationID reads the workspace's current generation ID.
+func currentGenerationID(t *testing.T, cwd string, getenv GetenvFunc) (string, error) {
+	t.Helper()
+	ws, err := DiscoverExisting(context.Background(), cwd, getenv)
+	if err != nil {
+		return "", err
+	}
+	defer ws.Close()
+	return ws.CurrentGenerationID()
 }
 
 func copyTreePrivate(src, dst string) error {

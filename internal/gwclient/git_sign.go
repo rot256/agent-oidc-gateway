@@ -717,7 +717,7 @@ func RunSignHelper(ctx context.Context, args []string, opts SignHelperOptions) (
 	sessCtx, cancelSess := context.WithTimeout(ctx, defaultControlTimeout)
 	defer cancelSess()
 
-	ws, err := DiscoverExisting(sessCtx, sessOpts.Cwd, sessOpts.Getenv)
+	ws, err := discoverOrEnroll(sessCtx, sessOpts)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1},

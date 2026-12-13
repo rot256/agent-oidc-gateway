@@ -2727,8 +2727,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 func (h *ghGatewayHarness) enrollWorkspace(t *testing.T, wsDir, slug string) gwclient.InitResult {
 	t.Helper()
 	res, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  wsDir,
-		Slug: slug,
+		Cwd: wsDir,
 		Getenv: func(k string) string {
 			env := map[string]string{
 				gwclient.EnvOrigin:      h.origin,
@@ -4451,7 +4450,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    root,
-		Slug:   "agent",
 		Getenv: enrollEnv,
 		Now:    h.Now,
 	}); err != nil {

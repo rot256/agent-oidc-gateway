@@ -73,8 +73,7 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndPathOpen(t *testing.T) {
 
 	// Full Init through the search-only ancestor.
 	res, err := Init(context.Background(), InitOptions{
-		Cwd:  work,
-		Slug: "hidden-parent",
+		Cwd: work,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvOrigin:      gw.origin,
 			EnvServerCert:  gw.pinFile,

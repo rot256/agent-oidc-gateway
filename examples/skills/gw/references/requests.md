@@ -91,7 +91,7 @@ request).
 | `config_changed` | expired | A gateway config reload left no approver for the pairs or changed what they refer to. Check `gw caps`, then `gw add` again. |
 | `internal_error` | expired | The gateway failed while approving. `gw add` again; tell the human if it repeats. |
 | `identity_authority_ended` | expired | Your session had ended when the human approved. `gw add` again. |
-| `identity_authority_expired` | expired | Your certificate or enrollment ran out. Run any `gw` command; if it reports an enrollment error, `gw init` again. |
+| `identity_authority_expired` | expired | Your certificate or enrollment ran out. Run any `gw` command; if it reports an enrollment error, run `gw init` (you get a new name and no grants). |
 | `identity_retired` | expired | A config reload ended your enrollment (client removed or disabled, or enrolled before its cutoff). Ask the human. |
 | `released_by_identity` | expired | Your identity released all its access. `gw add` again. |
 | `revoked_by_owner` | expired | A human revoked your access. Ask them before adding pairs again. |
@@ -103,7 +103,7 @@ request).
 
 | Command | Flags | Notes |
 | --- | --- | --- |
-| `gw init [--name <slug>]` | `--name` | Enroll this workspace once. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
+| `gw init [--replace]` | `--replace` | Optional: any command that needs the gateway enrolls on its own. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. The gateway chooses the name. Prints `status: enrolled`, `unchanged` (the gateway accepts the existing identity; nothing changes) or `replaced` (the gateway rejected it). `--replace` also replaces an enrollment for another origin, or a rejected one in a parent directory: only when the human says so. |
 | `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
@@ -203,10 +203,10 @@ command rather than guess one. Examples:
 | `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
 | `locked` | Gateway is locked. Ask the operator to unlock it, then retry. |
 | `unauthorized`, `certificate_invalid` | Workspace is not enrolled or the certificate is wrong. Ask the human; `gw init` if told to. |
-| `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired`, `invalid_key` | Enrollment ended or its key is not one the gateway accepts. Run `gw init` again. (A 503 `certificate_expired` is a gateway hiccup: retry.) |
+| `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired`, `invalid_key` | Enrollment ended or its key is not one the gateway accepts. Run `gw init`: it replaces the identity, and you get a new name and no grants. (A 503 `certificate_expired` is a gateway hiccup: retry.) |
 | `identity_inactive` | Access for this identity was ended. Ask the human. |
 | `cutoff_active` | Gateway clock is behind. Retry later. |
-| `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
+| `quota_exceeded` | The gateway cannot enroll more agents for now. Tell the human. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
 | `repository_identity_changed` | A repository was deleted, recreated or transferred since it was granted or requested. `gw rm` its grants (or `gw clear`), then `gw add` again. |
 | `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
@@ -256,7 +256,6 @@ the human to upgrade `gw`.
 
 | Code | What to do |
 | --- | --- |
-| `invalid_slug` | Fix `--name` (see `gw init`). |
 | `invalid_origin` | `GW_ORIGIN` is not a valid `https://host[:port]` origin. Ask the human for the right value. |
 | `client_cert_forbidden` | `gw init` presented a client certificate, which enrollment refuses. Upgrade `gw`. |
 | `invalid_issuer_spki` | `gw` sent a malformed issuer pin. Upgrade `gw`. |

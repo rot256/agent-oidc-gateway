@@ -108,7 +108,7 @@ func TestAWSNeedMarksRefusedPair(t *testing.T) {
 		}},
 	}
 	m := newConcManager(t, cfg)
-	p, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws")
+	p, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	r := control(m, t.Context(), p, http.MethodPost, routeAWSCredentials, `{"target":"unruled","source_ip":"93.184.216.10"}`)
 	if r.Code != http.StatusForbidden {
 		t.Fatalf("AWS credentials without grant = %d %s, want 403", r.Code, r.Body)

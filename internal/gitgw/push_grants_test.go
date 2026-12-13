@@ -36,7 +36,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	e := newConcEnvWithAuthorizer(t, mgr)
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func TestNonAgentBranchPushPolicy(t *testing.T) {
 	releaseBase := e.commit(e.mainOID, "release base")
 	concGitMust(t, e.local, "push", "--quiet", e.upRepo, releaseBase+":refs/heads/release")
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +292,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +363,7 @@ func TestRevokingBranchGrantBeforeForwardCancelsPush(t *testing.T) {
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
 
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)

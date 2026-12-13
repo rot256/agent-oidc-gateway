@@ -423,9 +423,8 @@ func TestGWDirSemantics(t *testing.T) {
 		t.Fatalf("DiscoverExisting under symlink parent: got %v, want ErrPathRejected", err)
 	}
 
-	// 5. Full Init with GW_DIR: default slug comes from cwd basename, --name
-	//    overrides it, duplicate init in same GW_DIR is rejected as active, and
-	//    a second GW_DIR gets a distinct identity.
+	// 5. Full Init with GW_DIR: duplicate init in the same GW_DIR keeps the
+	//    active identity, and a second GW_DIR gets a distinct identity.
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
@@ -446,12 +445,9 @@ func TestGWDirSemantics(t *testing.T) {
 	if res1.WorkspacePath != agentDir1 {
 		t.Fatalf("res1.WorkspacePath = %s, want %s", res1.WorkspacePath, agentDir1)
 	}
-	if res1.Name != "my-project" {
-		t.Fatalf("res1.Name = %q, want my-project (from cwd basename)", res1.Name)
-	}
 
 	// Re-running Init with the same active GW_DIR refuses replacement.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd: projectDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvDir:         agentDir1,
@@ -460,16 +456,15 @@ func TestGWDirSemantics(t *testing.T) {
 			EnvClientToken: gw.token,
 		}),
 		Now: gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
-		t.Fatalf("second Init in active GW_DIR: got %v, want active enrollment error", err)
+	}); err != nil || res.Outcome != InitKept {
+		t.Fatalf("second Init in active GW_DIR: got %+v, %v; want the identity kept", res, err)
 	}
 
-	// Separate GW_DIR with explicit --name gets a separate identity.
+	// A separate GW_DIR gets a separate identity with its own name.
 	gw.Advance(time.Second)
 	agentDir2 := filepath.Join(privateParent, "opaque-dir-2")
 	res2, err := Init(context.Background(), InitOptions{
-		Cwd:  projectDir,
-		Slug: "custom-agent",
+		Cwd: projectDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvDir:         agentDir2,
 			EnvOrigin:      gw.origin,
@@ -479,10 +474,10 @@ func TestGWDirSemantics(t *testing.T) {
 		Now: gw.Now,
 	})
 	if err != nil {
-		t.Fatalf("Init with second GW_DIR and explicit slug: %v", err)
+		t.Fatalf("Init with second GW_DIR: %v", err)
 	}
-	if res2.Name != "custom-agent" {
-		t.Fatalf("res2.Name = %q, want custom-agent", res2.Name)
+	if res2.Name == res1.Name {
+		t.Fatalf("distinct GW_DIR enrollments share the name %q", res1.Name)
 	}
 	if res2.PrincipalID == res1.PrincipalID {
 		t.Fatalf("distinct GW_DIR enrollments reused principal ID %s", res1.PrincipalID)
@@ -789,7 +784,6 @@ func TestRecordOmitsAndRejectsEnrollmentExpiresAt(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 	res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "schema-check",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})

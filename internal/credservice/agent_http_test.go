@@ -71,7 +71,7 @@ func controlProblem(t *testing.T, r *httptest.ResponseRecorder, status int) apiP
 func TestAgentGWVersion(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
 	handler := m.AgentHandler()
-	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "wire")
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token)
 	for _, tc := range []struct {
 		ua       string
 		rejected bool
@@ -113,7 +113,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	cfg := concConfig(t)
 	m := newConcManager(t, cfg)
 	h := m.AgentHandler()
-	peer, _ := enrolled.Request(t, h, enrolled.Origin, enrolled.Token, "wire")
+	peer, _ := enrolled.Request(t, h, enrolled.Origin, enrolled.Token)
 
 	send := func(method, path, body, token string, authenticated bool, version string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -146,25 +146,25 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	denial(http.MethodPost, routeRawRedeem, `{"items":[{"secret":"absent","max_value_bytes":128}],"available_value_bytes":128}`, "", true, http.StatusForbidden)
 
 	_, csr := enrolled.CSR(t)
-	enrollment, err := json.Marshal(enrollproto.EnrollRequest{Origin: enrolled.Origin, Slug: "old", CSR: csr})
+	enrollment, err := json.Marshal(enrollproto.EnrollRequest{Origin: enrolled.Origin, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Rejected enrollments must not consume the bootstrap rate budget or reserve the slug.
+	// Rejected enrollments must not consume the bootstrap rate budget or reserve a name.
 	for range cfg.AgentIdentity.EffectiveEnrollRateLimit() + 1 {
 		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.2.3")
 		if out.Code != http.StatusUpgradeRequired {
 			t.Fatalf("authorized old enrollment: HTTP %d %q", out.Code, out.Body.String())
 		}
 	}
-	// A subsequent current client enrolling the same slug still receives the bare slug.
+	// A subsequent current client still enrolls, within the same rate budget.
 	okEnroll := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/"+gwcompat.Minimum)
 	if okEnroll.Code != http.StatusOK {
 		t.Fatalf("current enrollment after old rejection: HTTP %d %q", okEnroll.Code, okEnroll.Body.String())
 	}
 	var enrolledResp enrollproto.EnrollResponse
-	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name != "old" {
-		t.Fatalf("current enrollment name = (%q, %v), want \"old\"", enrolledResp.Name, err)
+	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name == "" {
+		t.Fatalf("current enrollment name = (%q, %v), want a name", enrolledResp.Name, err)
 	}
 	out := send(http.MethodPost, enroll.RouteRenew, "{}", "", true, "gw/v0.1.0")
 	if out.Code != http.StatusUpgradeRequired {
@@ -182,7 +182,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 
 func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
-	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "wire")
+	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	ctx := t.Context()
 	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/aaaaaaaa"} {
 		rec := control(m, ctx, nil, http.MethodGet, path, "")

@@ -275,15 +275,6 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := agentpki.ValidateSlug(req.Slug); err != nil {
-		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_slug", start)
-		writeAPIError(w, &APIError{
-			Status:  http.StatusBadRequest,
-			Code:    errcode.InvalidSlug,
-			Message: "invalid workspace slug (" + agentpki.SlugFormatHint + ")",
-		})
-		return
-	}
 	pubKey, err := agentpki.ParseAndVerifyCSR([]byte(req.CSR))
 	if err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_csr", start)
@@ -385,7 +376,6 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 
 		res, err := s.store.Reserve(namestore.ReserveParams{
 			Client:         client,
-			Slug:           req.Slug,
 			LeafSPKI:       leafSPKIDigest,
 			IssuerSPKI:     s.state.ca.SPKIDigest,
 			Nonce:          nonce,
@@ -483,14 +473,10 @@ func mapReserveError(err error) *APIError {
 		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "gateway clock is not valid for enrollment"}
 	case errors.Is(err, namestore.ErrClientEnrollmentCap):
 		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
-	case errors.Is(err, namestore.ErrClientLifetimeSlugCap):
-		return &APIError{Status: http.StatusConflict, Code: errcode.LifetimeSlugQuotaExceeded, Message: "client lifetime workspace slug cap reached; reuse an existing slug with --name"}
-	case errors.Is(err, namestore.ErrClientSlugCap):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client live workspace slug limit reached; reuse a stable slug with --name or wait for old enrollments to expire"}
 	case errors.Is(err, namestore.ErrSnapshotTooLarge):
 		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
-	case errors.Is(err, namestore.ErrNamespaceSlugCap), errors.Is(err, namestore.ErrSlugExhausted):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "name allocation quota exceeded"}
+	case errors.Is(err, namestore.ErrNamesExhausted):
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "the gateway has no agent names left to hand out"}
 	default:
 		return &APIError{Status: http.StatusInternalServerError, Code: errcode.ReservationFailed, Message: "name reservation failed"}
 	}

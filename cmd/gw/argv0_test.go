@@ -319,7 +319,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "argv0-sign")
+	code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}

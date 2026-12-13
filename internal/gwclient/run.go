@@ -131,6 +131,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		ws = nil
 		err = nil
 		wantHCloudBearer = false
+	} else if errors.Is(err, ErrWorkspaceNotFound) {
+		// The command needs the gateway: enroll first when a token is set.
+		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
+			return nil, err
+		}
 	} else if err != nil {
 		return nil, err
 	}

@@ -131,7 +131,7 @@ clients:
 		t.Helper()
 		return runSSHBoxCommand(t, work, env, nil, gwBin, args...)
 	}
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", "gitter"); got.code != 0 || got.err != "" {
+	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
 	grant := func(t *testing.T) {

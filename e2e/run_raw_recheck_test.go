@@ -86,7 +86,7 @@ func TestIntegrationRunRawAWSRecheckNotice(t *testing.T) {
 		}
 		return got.out
 	}
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-recheck")
+	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	must(nil, "add", "token:raw=deploy-key", "--max-redemptions", "2")
 	f.approveAdd(t, run(nil, "add", "aws:assume=fixture", "--lifetime", "3s", "--refresh=false"))
 	var caps gwclient.CapabilitiesResponse

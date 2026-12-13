@@ -39,7 +39,7 @@ func TestRefusedPushNamesAllowedAlternative(t *testing.T) {
 	repo := concOwner + "/" + concRepo
 	e := newConcEnvWithAuthorizer(t, mgr)
 	ctx := t.Context()
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	identity, err := mgr.Admit(request)
 	if err != nil {
 		t.Fatal(err)

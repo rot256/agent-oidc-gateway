@@ -183,6 +183,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 		Getenv:   opts.getenv,
 		Now:      opts.nowFn,
 		Warnings: opts.stderr,
+		Notices:  opts.stderr,
 	})
 	if err != nil {
 		printTokenizeError(opts.stderr, err)

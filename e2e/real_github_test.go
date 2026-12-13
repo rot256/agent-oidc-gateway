@@ -105,12 +105,15 @@ import (
 
 const (
 	defaultRealGitHubRepo = "gw-test-user/gw-canary"
-	realGitHubCanarySlug  = "canary"
 
-	// Literal expected first-enrollment identity and heartbeat destination.
-	expectedCanaryAgentName       = "canary"
+	// Literal heartbeat destination. The gateway chooses the canary agent's
+	// name, so the canary config grants the fixed agent/canary/ prefix by a
+	// literal rule rather than through {agent}.
 	expectedCanaryBranchPrefix    = "agent/canary/"
 	expectedCanaryHeartbeatBranch = "agent/canary/heartbeat"
+	// canaryRuleAgentName stands in for whatever name the gateway hands out
+	// when checking that the canary rules do not depend on it.
+	canaryRuleAgentName = "brisk-otter"
 )
 
 // realGitHubHostKeys pins GitHub's published SSH host keys from
@@ -1027,10 +1030,9 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	if !slices.Equal(realGitHubHostKeys, gitgw.DefaultGitHubHostKeys) {
 		t.Fatalf("realGitHubHostKeys diverged from gitgw.DefaultGitHubHostKeys")
 	}
-	if expectedCanaryBranchPrefix != "agent/"+expectedCanaryAgentName+"/" ||
-		expectedCanaryHeartbeatBranch != expectedCanaryBranchPrefix+"heartbeat" {
-		t.Fatalf("inconsistent literal canary constants: name=%q prefix=%q heartbeat=%q",
-			expectedCanaryAgentName, expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch)
+	if expectedCanaryHeartbeatBranch != expectedCanaryBranchPrefix+"heartbeat" {
+		t.Fatalf("inconsistent literal canary constants: prefix=%q heartbeat=%q",
+			expectedCanaryBranchPrefix, expectedCanaryHeartbeatBranch)
 	}
 
 	root := t.TempDir()
@@ -1098,7 +1100,7 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, standing := cfg.StandingAccess(config.ApprovalPair{Pair: readPair, AgentName: expectedCanaryAgentName}); !standing {
+		if _, standing := cfg.StandingAccess(config.ApprovalPair{Pair: readPair, AgentName: canaryRuleAgentName}); !standing {
 			t.Fatalf("expected %s to be standing access", perm)
 		}
 	}
@@ -1342,7 +1344,7 @@ func canaryTestConfig(t *testing.T) *config.Config {
 func TestCanaryRefusalAdvice(t *testing.T) {
 	cfg := canaryTestConfig(t)
 	terms := func(p grants.Pair) config.ApprovalPair {
-		return config.ApprovalPair{Pair: p, AgentName: expectedCanaryAgentName}
+		return config.ApprovalPair{Pair: p, AgentName: canaryRuleAgentName}
 	}
 	mustRefusal := func(r canaryRefusal, err error) canaryRefusal {
 		t.Helper()
@@ -1664,27 +1666,21 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	repoSlug := envCfg.repoSlug
 
-	// Step 1: Enroll agent named "canary" and assert exact literal expected name,
-	// prefix, and heartbeat destination before any write.
-	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", realGitHubCanarySlug)
+	// Step 1: Enroll (the gateway chooses the name) and check the literal
+	// heartbeat destination before any write.
+	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
 	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--json")
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(capsRes.out), &caps); err != nil {
 		t.Fatalf("step capabilities: decode gw caps --json: %v\n%s", err, capsRes.out)
 	}
-	if caps.Name != expectedCanaryAgentName {
-		t.Fatalf("step capabilities: enrolled name = %q, want %q", caps.Name, expectedCanaryAgentName)
-	}
-	if caps.BranchPrefix != expectedCanaryBranchPrefix {
-		t.Fatalf("step capabilities: branch_prefix = %q, want %q", caps.BranchPrefix, expectedCanaryBranchPrefix)
+	if caps.Name == "" || caps.BranchPrefix != "agent/"+caps.Name+"/" {
+		t.Fatalf("step capabilities: name = %q, branch_prefix = %q", caps.Name, caps.BranchPrefix)
 	}
 	if caps.SigningPublicKey == "" || caps.CommitIdentity == nil {
 		t.Fatalf("step capabilities: gateway did not advertise signing key and commit identity")
 	}
-	heartbeatBranch := caps.BranchPrefix + "heartbeat"
-	if heartbeatBranch != expectedCanaryHeartbeatBranch {
-		t.Fatalf("step capabilities: heartbeat branch = %q, want %q", heartbeatBranch, expectedCanaryHeartbeatBranch)
-	}
+	heartbeatBranch := expectedCanaryHeartbeatBranch
 	t.Logf("enrolled agent=%s branch=%s", caps.Name, heartbeatBranch)
 
 	// Step 2: Add grants for everything the test uses. The canary rule makes

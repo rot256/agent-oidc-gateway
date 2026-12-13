@@ -1553,14 +1553,11 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		"GW_ORIGIN="+origin,
 		"GW_SERVER_CERT="+pinFile,
 	)
-	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init", "--name", "demo")
+	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	agentName := "demo"
-	if !strings.Contains(string(initOut), "name: "+agentName+"\n") {
-		t.Fatalf("unexpected init output:\n%s", initOut)
-	}
+	agentName := initOutputName(t, string(initOut))
 
 	code, _, errOut = runSubprocess(t, wsDir, env, nil, gwBin, "add", "github:read=octo/widgets", "github:contents:write=octo/widgets@agent/"+agentName+"/*")
 	if code != 0 {
@@ -1644,14 +1641,14 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	// access: no gw add.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
 		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
-	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead (standing access: no gw add needed)"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead (standing access: no gw add needed)"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to refs/heads/main missing alternative %q:\n%s", wantHint, errOut)
 	}
 
 	// Push to another agent's prefix without a matching grant MUST be refused.
 	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if wantHint := "missing github:contents:write octo/widgets@agent/other/feature; gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/demo/* instead"; !strings.Contains(string(errOut), wantHint) {
+	} else if wantHint := "missing github:contents:write octo/widgets@agent/other/feature; gateway policy does not allow it: ask the human, or use github:contents:write octo/widgets@agent/" + agentName + "/* instead"; !strings.Contains(string(errOut), wantHint) {
 		t.Fatalf("refused push to foreign agent prefix missing alternative %q:\n%s", wantHint, errOut)
 	}
 
@@ -1879,8 +1876,7 @@ func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 		gwclient.EnvServerCert: mg.pinFile,
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
-		Cwd:  work,
-		Slug: "dropped",
+		Cwd: work,
 		Getenv: func(k string) string {
 			if k == gwclient.EnvClientToken {
 				return mg.token

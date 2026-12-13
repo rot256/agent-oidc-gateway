@@ -316,7 +316,7 @@ clients:
 	gwDest := "box+" + acct + "@127.0.0.1"
 	certsIssued := func() int { return strings.Count(gateway.logs.String(), "ssh_certificate_issued") }
 
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", "boxer"); got.code != 0 || got.err != "" {
+	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
 

@@ -266,7 +266,7 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 		t.Fatalf("NewUnlocked(examples/gateway.yaml): %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, skillAgentName)
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	return &skillGateway{mgr: mgr, peer: peer}
 }
 

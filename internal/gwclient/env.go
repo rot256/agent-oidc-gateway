@@ -6,6 +6,7 @@
 package gwclient
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,9 +133,14 @@ func newProxyDialer(getenv GetenvFunc, dialTimeout time.Duration) (*tlsutil.Prox
 	})
 }
 
+// ErrNoBootstrapToken reports that neither GW_CLIENT_TOKEN nor
+// GW_CLIENT_TOKEN_FILE is set, so gw cannot enroll.
+var ErrNoBootstrapToken = errors.New("no bootstrap token")
+
 // LoadBootstrapToken reads the operator-provisioned gwc_ bootstrap token from
-// exactly one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE. It is consulted only
-// by gw init and never echoes token material in errors.
+// exactly one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE. It is consulted
+// only to enroll (gw init, or a command that finds no usable enrollment) and
+// never echoes token material in errors.
 func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 	getenv = defaultGetenv(getenv)
 	inline := getenv(EnvClientToken)
@@ -143,7 +149,7 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 		return "", safeError(fmt.Sprintf("set only one of %s or %s, not both", EnvClientToken, EnvClientTokenFile))
 	}
 	if inline == "" && filePath == "" {
-		return "", safeError(fmt.Sprintf("set %s or %s to enroll", EnvClientToken, EnvClientTokenFile))
+		return "", safeSentinel(ErrNoBootstrapToken, fmt.Sprintf("; set %s or %s to enroll", EnvClientToken, EnvClientTokenFile))
 	}
 
 	var token string

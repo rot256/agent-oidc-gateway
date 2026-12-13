@@ -95,10 +95,10 @@ func Certificate(t testing.TB, certificate string) *x509.Certificate {
 	return cert
 }
 
-func Request(t testing.TB, h http.Handler, origin, token, slug string) (*http.Request, enrollproto.EnrollResponse) {
+func Request(t testing.TB, h http.Handler, origin, token string) (*http.Request, enrollproto.EnrollResponse) {
 	t.Helper()
 	_, csr := CSR(t)
-	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, Slug: slug, CSR: csr})
+	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -468,8 +468,8 @@ clients:
 
 	bootstrap := f.agent(t, nil)
 	issued, cert := f.enroll(t, bootstrap, token)
-	if issued.Name != "workspace" {
-		t.Fatalf("enrolled name = %q, want workspace", issued.Name)
+	if issued.Name == "" {
+		t.Fatal("enrollment returned no name")
 	}
 	agentClient := f.agent(t, cert)
 
@@ -885,7 +885,7 @@ clients:
 	unlockGatewayUI(t, f, lifecyclePassphrase)
 	waitForSSHListener(t, sshAddr)
 
-	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+token), gwBin, "init", "--name", "lazy")
+	initRes := runCommand(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+token), gwBin, "init")
 	if initRes.code != 0 {
 		t.Fatalf("gw init failed: code=%d out=%q err=%q", initRes.code, initRes.out, initRes.err)
 	}
