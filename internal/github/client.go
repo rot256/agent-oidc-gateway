@@ -82,9 +82,8 @@ var (
 	// ErrNotConfigured indicates GitHub credentials are not available.
 	ErrNotConfigured = errors.New("github: not configured")
 
-	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	reSHA   = regexp.MustCompile(`^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$`)
+	reRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reSHA  = regexp.MustCompile(`^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$`)
 )
 
 // APIError represents a non-2xx HTTP status returned by GitHub's REST API.
@@ -298,7 +297,7 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 	if err != nil || target.Kind != grants.TargetRepo {
 		return "", "", fmt.Errorf("%w: repository must be owner/repo", ErrInvalidInput)
 	}
-	if !reOwner.MatchString(target.Owner) || !reRepo.MatchString(target.Repo) ||
+	if !githubpolicy.ValidOwner(target.Owner) || !reRepo.MatchString(target.Repo) ||
 		target.Repo == "." || target.Repo == ".." {
 		return "", "", fmt.Errorf("%w: invalid repository", ErrInvalidInput)
 	}

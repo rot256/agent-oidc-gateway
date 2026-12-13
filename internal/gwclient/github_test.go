@@ -54,6 +54,10 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"ssh://git@github.com:22/Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@ssh.github.com:443/Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@SSH.GITHUB.COM:443/Acme/widgets", "Acme/widgets"},
+		// An Enterprise Managed User owner: "<handle>_<shortcode>".
+		{"mona-cat_octo/widgets", "mona-cat_octo/widgets"},
+		{"git@github.com:Mona-Cat_octo/widgets.git", "Mona-Cat_octo/widgets"},
+		{"https://github.com/mona-cat_octo/widgets", "mona-cat_octo/widgets"},
 	}
 	for _, tc := range valid {
 		got, err := ParseGitHubRepoSpec(tc.in)
