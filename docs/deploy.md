@@ -130,6 +130,15 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstra
 
 **OIDC client.** Register a public PKCE client at your IdP with the redirect URI formed by appending `/login/callback` to `status_page.base_url`. For example, use `https://ui.example.internal:8444/login/callback` for direct access to the UI on port 8444. Set `idp.issuer` and `idp.client_id` and omit `idp.client_secret`. See [identity provider requirements](identity-providers.md).
 
+**Sign-in sessions.** A sign-in to the owner UI lasts until it goes unused for `status_page.session.idle` or until `status_page.session.max` after sign-in, whichever comes first; each page load or form submission restarts the idle timeout. Without `status_page.session` the defaults are `idle: 24h` and `max: 30d`. Values are Go durations or days (`7d`), positive and at most 365d, and `idle` must not exceed `max`; with only `max` below 24h, sessions last exactly `max`. The section stays in cleartext with the rest of `status_page`, so a locked gateway uses it too, and a config reload applies new values to existing sessions at once: sessions older than a shorter `max`, or unused for longer than a shorter `idle`, end immediately. Longer sessions keep a stolen session cookie usable for longer and delay IdP group changes until the next sign-in, so shorten `max` where browsers are shared or group removals must take effect quickly.
+
+```yaml
+status_page:
+  session:
+    idle: 24h
+    max: 30d
+```
+
 ## 3. Encrypt the config with SOPS
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
