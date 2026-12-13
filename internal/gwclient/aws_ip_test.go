@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 func TestPublicIPv4Responses(t *testing.T) {
@@ -406,8 +408,8 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 		}), publicIPv4Options{
 			rootCAs: checkRoots,
 		})
-		if err == nil || !strings.HasSuffix(err.Error(), "could not reach checkip.amazonaws.com through the HTTPS proxy") {
-			t.Fatalf("oversized CONNECT headers err = %v, want the proxy named", err)
+		if !errors.Is(err, tlsutil.ErrProxyConnectHeadersTooLarge) || !strings.HasSuffix(err.Error(), "could not reach checkip.amazonaws.com through the HTTPS proxy") {
+			t.Fatalf("oversized CONNECT headers err = %v, want the CONNECT header limit, shown as the proxy failing", err)
 		}
 	})
 }

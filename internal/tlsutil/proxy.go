@@ -40,6 +40,9 @@ var (
 	// ErrInvalidProxyCAFile indicates GW_PROXY_CA_FILE could not be read or
 	// contained no valid PEM certificates.
 	ErrInvalidProxyCAFile = errors.New("invalid or unreadable GW_PROXY_CA_FILE")
+	// ErrProxyConnectHeadersTooLarge indicates a proxy's CONNECT response
+	// headers exceed maxConnectResponseHeaderBytes.
+	ErrProxyConnectHeadersTooLarge = errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")
 )
 
 // ProxyConnectRefusedError is a proxy that answered CONNECT with a status
@@ -310,14 +313,14 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	if err != nil {
 		_ = conn.Close()
 		if lr.N == 0 {
-			return nil, errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")
+			return nil, ErrProxyConnectHeadersTooLarge
 		}
 		return nil, fmt.Errorf("tlsutil: read CONNECT response: %w", err)
 	}
 	headerBytes := initialLimit - lr.N - int64(br.Buffered())
 	if headerBytes > maxConnectResponseHeaderBytes {
 		_ = conn.Close()
-		return nil, errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")
+		return nil, ErrProxyConnectHeadersTooLarge
 	}
 
 	// Do not follow CONNECT redirects; accept any 2xx status per RFC 9110 §9.3.6.
