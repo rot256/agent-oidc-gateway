@@ -254,6 +254,7 @@ credential_groups:
     - "github:issues:write %s"
     - "github:actions:write %s"
     - "sign:commit"
+    - "sign:tag"
 access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
@@ -938,6 +939,57 @@ func verifyGitHubCommitSignature(ctx context.Context, client *http.Client, apiBa
 	}
 }
 
+type githubTagVerificationResp struct {
+	SHA    string `json:"sha"`
+	Tag    string `json:"tag"`
+	Object struct {
+		SHA  string `json:"sha"`
+		Type string `json:"type"`
+	} `json:"object"`
+	Verification struct {
+		Verified bool   `json:"verified"`
+		Reason   string `json:"reason"`
+	} `json:"verification"`
+}
+
+func verifyGitHubTagSignature(ctx context.Context, client *http.Client, apiBaseURL, token, repoSlug, tagOID, targetOID string, maxWait, interval time.Duration) error {
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" {
+		return fmt.Errorf("invalid repo slug %q", repoSlug)
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/git/tags/" + url.PathEscape(tagOID)
+	deadline := time.Now().Add(maxWait)
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		var resp githubTagVerificationResp
+		status, err := githubAPIGetJSON(ctx, client, apiBaseURL, token, path, &resp)
+		switch {
+		case err != nil:
+			lastErr = fmt.Errorf("GET git tag %s failed (status %d): %w", tagOID, status, err)
+		case resp.SHA != tagOID:
+			lastErr = fmt.Errorf("GitHub tag SHA = %q, want %q", resp.SHA, tagOID)
+		case targetOID != "" && resp.Object.SHA != targetOID:
+			lastErr = fmt.Errorf("GitHub tag target SHA = %q, want %q", resp.Object.SHA, targetOID)
+		case !resp.Verification.Verified:
+			reason := resp.Verification.Reason
+			if reason == "" {
+				reason = "unknown"
+			}
+			lastErr = fmt.Errorf("tag %s not verified on GitHub (verification.verified=false, verification.reason=%q)", tagOID, reason)
+		default:
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
 // canaryRefusal is a pair the canary agent lacks together with the policy
 // advice the canary gateway config gives for it. TestCanaryRefusalAdvice
 // checks each advice against the config; the gateway's own formatter turns
@@ -1118,6 +1170,10 @@ func TestRealGitHubConfigHelper(t *testing.T) {
 	signPair, err := grants.ParsePair("sign:commit", "", nil)
 	if err != nil || !cfg.IsAutoApprovedPair(signPair) {
 		t.Fatalf("expected sign:commit to be auto-approved (err=%v)", err)
+	}
+	signTagPair, err := grants.ParsePair("sign:tag", "", nil)
+	if err != nil || !cfg.IsAutoApprovedPair(signTagPair) {
+		t.Fatalf("expected sign:tag to be auto-approved (err=%v)", err)
 	}
 	mainWrite, err := grants.ParsePair("github:contents:write", defaultRealGitHubRepo+"@main", nil)
 	if err != nil || cfg.IsAutoApprovedPair(mainWrite) {
@@ -1315,6 +1371,65 @@ func TestRealGitHubAPIVerifiers(t *testing.T) {
 	}
 }
 
+func TestVerifyGitHubTagSignature(t *testing.T) {
+	const (
+		token     = "ghp_secret_tag_verify_token_should_not_leak"
+		repo      = "gw-test-user/gw-canary"
+		tagOID    = "1111111111111111111111111111111111111111"
+		targetOID = "2222222222222222222222222222222222222222"
+	)
+	var (
+		mu       sync.Mutex
+		attempts = 0
+		verified = true
+		reason   = "valid"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/repos/"+repo+"/git/tags/"+tagOID {
+			http.NotFound(w, r)
+			return
+		}
+		attempts++
+		if attempts == 1 && verified {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sha": tagOID,
+			"tag": "canary-probe/test",
+			"object": map[string]any{
+				"sha":  targetOID,
+				"type": "commit",
+			},
+			"verification": map[string]any{
+				"verified": verified,
+				"reason":   reason,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	if err := verifyGitHubTagSignature(t.Context(), srv.Client(), srv.URL, token, repo, tagOID, targetOID, time.Second, 5*time.Millisecond); err != nil {
+		t.Fatalf("verifyGitHubTagSignature verified = %v", err)
+	}
+
+	mu.Lock()
+	verified = false
+	reason = "unsigned"
+	mu.Unlock()
+	err := verifyGitHubTagSignature(t.Context(), srv.Client(), srv.URL, token, repo, tagOID, targetOID, 10*time.Millisecond, 5*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "unsigned") || strings.Contains(err.Error(), token) {
+		t.Fatalf("unverified tag error = %v, want reason unsigned without token", err)
+	}
+}
+
 // canaryTestConfig parses the real-GitHub gateway config the test renders,
 // with offline stand-ins for every secret.
 func canaryTestConfig(t *testing.T) *config.Config {
@@ -1408,6 +1523,7 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		"github:issues:write=" + defaultRealGitHubRepo,
 		"github:actions:write=" + defaultRealGitHubRepo,
 		"sign:commit",
+		"sign:tag",
 	} {
 		perm, target, _ := strings.Cut(s, "=")
 		pair, err := grants.ParsePair(perm, target, nil)
@@ -1712,6 +1828,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		"github:issues:write="+repoSlug,
 		"github:actions:write="+repoSlug,
 		"sign:commit",
+		"sign:tag",
 	)
 
 	// Step 3: Confirm via gw gh (through the gateway) that the target repo is
@@ -2119,6 +2236,7 @@ func TestRealGitHubE2E(t *testing.T) {
 		root:            root,
 		wsDir:           wsDir,
 		cloneDir:        cloneDir,
+		allowedSigners:  allowedSigners,
 		probeTip:        probeTip,
 		api:             ghAPIClient,
 		token:           envCfg.githubToken,
