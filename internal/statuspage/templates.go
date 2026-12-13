@@ -78,13 +78,8 @@ func parsePage(name, body string) *template.Template {
 			}
 			return attr.Value
 		},
-		"remaining": func(d time.Duration) string {
-			if d < time.Minute {
-				return fmt.Sprintf("%d s", (d+time.Second-1)/time.Second)
-			}
-			return fmt.Sprintf("%d min", (d+time.Minute-1)/time.Minute)
-		},
-		"soon": func(d time.Duration) bool { return d < 2*time.Minute },
+		"remaining": formatRemaining,
+		"soon":      func(d time.Duration) bool { return d < 2*time.Minute },
 		"levelClass": func(level string) string {
 			switch level {
 			case "WARN":
@@ -639,3 +634,21 @@ const errorPageHTML = `
 </body>
 </html>
 `
+
+// formatRemaining renders the time left on a pending request, rounded up:
+// seconds under a minute, minutes under an hour, otherwise hours and
+// minutes (the approval window can be a day or longer).
+func formatRemaining(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d s", (d+time.Second-1)/time.Second)
+	}
+	minutes := int64((d + time.Minute - 1) / time.Minute)
+	if minutes < 60 {
+		return fmt.Sprintf("%d min", minutes)
+	}
+	h, m := minutes/60, minutes%60
+	if m == 0 {
+		return fmt.Sprintf("%d h", h)
+	}
+	return fmt.Sprintf("%d h %d min", h, m)
+}
