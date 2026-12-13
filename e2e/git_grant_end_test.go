@@ -3,7 +3,6 @@
 package e2e_test
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -161,9 +161,14 @@ clients:
 		t.Helper()
 		upGit.hold.Store(true)
 		defer upGit.hold.Store(false)
-		cmd := exec.CommandContext(t.Context(), gwBin, "git", "ls-remote", remote)
-		var stdout, stderr bytes.Buffer
+		// gw git runs git, which runs gw's SSH helper: run them as a process
+		// group, so a stuck run can be killed whole, and bound the wait for
+		// the output pipes, which a leftover descendant could hold open.
+		cmd := exec.Command(gwBin, "git", "ls-remote", remote)
+		var stdout, stderr syncBuffer
 		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, env, &stdout, &stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.WaitDelay = 5 * time.Second
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -172,19 +177,27 @@ clients:
 			_ = cmd.Wait()
 			close(done)
 		}()
+		stop := func() {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("gw git ls-remote still running 10s after SIGKILL")
+			}
+		}
 		select {
 		case <-upGit.held:
 		case <-done:
 			t.Fatalf("gw git ls-remote ended before GitHub was reached: %q", stderr.String())
 		case <-time.After(20 * time.Second):
+			stop()
 			t.Fatalf("gw git ls-remote did not reach GitHub: %q", stderr.String())
 		}
 		end()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
+			stop()
 			t.Fatalf("gw git ls-remote survived the grant ending: %q", stderr.String())
 		}
 		got := commandResult{out: stdout.String(), err: stderr.String(), code: cmd.ProcessState.ExitCode()}
