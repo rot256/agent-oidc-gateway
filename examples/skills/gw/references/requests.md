@@ -110,12 +110,13 @@ request).
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
 | `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
 | `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, grant idle timeout and maximum lifetime (`lifetimes`, `rule_lifetimes`), permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
-| `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
+| `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `cloudflare`, `bearers`, `raw`, `tokenize`, `run`, `logs`. |
 | `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
 | `gw git`, `gw gh` | native | See [GitHub and git](github.md). |
 | `gw ssh` | `-4`, `-6`, `-T`, `-p`, `-o SendEnv=GIT_PROTOCOL` | See [SSH](ssh.md). |
 | `gw aws` | native | See [AWS](aws.md). |
+| `gw cf` | native | See [Cloudflare](cloudflare.md). |
 | `gw hcloud` | native | See [Hetzner](hetzner.md). |
 | `gw --version`, `gw --help`, `gw help <command>` | | |
 
