@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// maxRateLimitWait bounds the wait read from GitHub's headers. GitHub's
-// primary limits reset within an hour; a larger value is not believed.
-const maxRateLimitWait = time.Hour
+// maxRateLimitWait bounds a wait read from GitHub's headers, which are
+// not believed beyond a day.
+const maxRateLimitWait = 24 * time.Hour
 
 // defaultRateLimitWait is the wait GitHub asks for when a rate limit
 // response carries neither Retry-After nor a reset time: "wait for at
@@ -32,14 +32,18 @@ func (e *RateLimitError) Unwrap() error { return ErrRepoLookupFailed }
 
 // RateLimitWait reports whether a GitHub response refused the request for a
 // rate limit and, if so, how long to wait before retrying. It follows
-// GitHub's documented signals
+// GitHub's documented rules
 // (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit):
-// a primary limit answers 403 or 429 with x-ratelimit-remaining 0, and the
-// client waits until x-ratelimit-reset (UTC epoch seconds); a secondary
-// limit answers 403 or 429, with retry-after (seconds) when GitHub says how
-// long to wait. A 429 is always a rate limit. Without either header the
-// wait is GitHub's "at least one minute". The wait is whole seconds, at
-// least one and at most an hour. The message is never consulted.
+// a rate limit answers 403 or 429 (a 429 always is one); "if the
+// retry-after response header is present, you should not retry your
+// request until after that many seconds has elapsed"; "if the
+// x-ratelimit-remaining header is 0, you should not retry your request
+// until after the time, in UTC epoch seconds, specified by the
+// x-ratelimit-reset header"; "otherwise, wait for at least one minute".
+// When both apply, the wait ends after both: an exhausted primary quota
+// is not retried before its reset because a secondary limit allows it
+// sooner. The wait is whole seconds, at least one and at most
+// maxRateLimitWait. The message is never consulted.
 func RateLimitWait(status int, header http.Header, now time.Time) (time.Duration, bool) {
 	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
 	exhausted := strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0"
@@ -52,11 +56,16 @@ func RateLimitWait(status int, header http.Header, now time.Time) (time.Duration
 	default:
 		return 0, false
 	}
-	wait := defaultRateLimitWait
+	var wait time.Duration
+	known := false
 	if n, err := strconv.ParseInt(retryAfter, 10, 64); err == nil && n >= 0 {
-		wait = time.Duration(min(n, int64(maxRateLimitWait/time.Second))) * time.Second
-	} else if reset, err := strconv.ParseInt(strings.TrimSpace(header.Get("X-RateLimit-Reset")), 10, 64); exhausted && err == nil {
-		wait = time.Unix(reset, 0).Sub(now)
+		wait, known = time.Duration(min(n, int64(maxRateLimitWait/time.Second)))*time.Second, true
+	}
+	if reset, err := strconv.ParseInt(strings.TrimSpace(header.Get("X-RateLimit-Reset")), 10, 64); exhausted && err == nil {
+		wait, known = max(wait, time.Unix(reset, 0).Sub(now)), true
+	}
+	if !known {
+		wait = defaultRateLimitWait
 	}
 	wait = (wait + time.Second - 1).Truncate(time.Second)
 	return min(max(wait, time.Second), maxRateLimitWait), true
