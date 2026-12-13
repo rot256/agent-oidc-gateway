@@ -33,6 +33,9 @@ type policyError struct {
 	// dnsZone is the canonical zone a grantDNS denial needs, when the
 	// request names it; a request naming a zone by ID leaves it empty.
 	dnsZone string
+	// headers carries selected upstream response headers (such as RateLimit-*)
+	// to forward to the caller when surfacing an upstream 429.
+	headers http.Header
 }
 
 // grantKind is the kind of Hetzner permission a missing-grant denial needs.
@@ -96,6 +99,14 @@ var (
 	errUpstreamNotFound = errors.New("upstream resource not found")
 	errUpstreamFailed   = errors.New("upstream resource fetch failed")
 )
+
+// upstreamRateLimitError carries an upstream HTTP 429 response from a
+// pre-flight lookup along with Hetzner's RateLimit-* headers.
+type upstreamRateLimitError struct {
+	headers http.Header
+}
+
+func (*upstreamRateLimitError) Error() string { return "upstream rate limit exceeded" }
 
 type grantCapabilities struct {
 	canRead         bool

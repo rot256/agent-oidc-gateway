@@ -54,16 +54,35 @@ type fakeHetznerAPI struct {
 	caPEM   string
 	matcher *routeMatcher
 
-	mu           sync.Mutex
-	tokens       map[string]string                             // bearer token -> project name
-	resources    map[string]map[string]map[int64]*fakeResource // project -> collectionPath -> id -> resource
-	nextID       int64
-	recorded     []recordedUpstreamReq
-	onRequest    func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
-	omitPageMeta bool                                         // list responses without meta.pagination
-	listMangle   string                                       // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
-	getMangle    string                                       // "wrong_id" or "trailing": corrupt single-resource responses
-	keepOnDelete bool                                         // DELETE succeeds but the resource stays (asynchronous deletion)
+	mu            sync.Mutex
+	tokens        map[string]string                             // bearer token -> project name
+	resources     map[string]map[string]map[int64]*fakeResource // project -> collectionPath -> id -> resource
+	nextID        int64
+	recorded      []recordedUpstreamReq
+	onRequest     func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
+	omitPageMeta  bool                                         // list responses without meta.pagination
+	listMangle    string                                       // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
+	getMangle     string                                       // "wrong_id" or "trailing": corrupt single-resource responses
+	keepOnDelete  bool                                         // DELETE succeeds but the resource stays (asynchronous deletion)
+	rateLimitNext int
+	rateLimitHdrs http.Header
+}
+
+func (f *fakeHetznerAPI) setRateLimit(n int, limit, remaining, reset string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rateLimitNext = n
+	hdrs := make(http.Header, 3)
+	if limit != "" {
+		hdrs.Set("RateLimit-Limit", limit)
+	}
+	if remaining != "" {
+		hdrs.Set("RateLimit-Remaining", remaining)
+	}
+	if reset != "" {
+		hdrs.Set("RateLimit-Reset", reset)
+	}
+	f.rateLimitHdrs = hdrs
 }
 
 func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
@@ -284,6 +303,22 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 
+	f.mu.Lock()
+	if f.rateLimitNext > 0 {
+		f.rateLimitNext--
+		hdrs := f.rateLimitHdrs.Clone()
+		f.mu.Unlock()
+		for k, vals := range hdrs {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"rate limit exceeded"}}`))
+		return
+	}
+	f.mu.Unlock()
+
 	if !found {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"unknown route"}}`))
@@ -301,16 +336,28 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		colPath = "/" + segs[0]
 	}
 
+	// Reject uppercase DNS RRSet names in path to match Hetzner Cloud API.
+	if rrName := matched.Params["rr_name"]; rrName != "" && hasASCIIUpper(rrName) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_input","message":"RRSet name must be in lower case"}}`))
+		return
+	}
+
 	// RRSet GET.
 	if rt.Method == http.MethodGet && rt.Template == "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}" {
 		zoneID, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
 		if zoneID == 0 {
 			for id, zone := range f.resources[proj]["/zones"] {
-				if strings.EqualFold(zone.Name, matched.PrimaryID) {
+				if zone.Name == matched.PrimaryID {
 					zoneID = id
 					break
 				}
 			}
+		}
+		if zoneID == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"zone not found"}}`))
+			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{
 			"id": matched.Params["rr_name"] + "/" + matched.Params["rr_type"], "name": matched.Params["rr_name"],
@@ -349,7 +396,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				res = col[id]
 			} else if colPath == "/zones" {
 				for _, cand := range col {
-					if strings.EqualFold(cand.Name, matched.PrimaryID) {
+					if cand.Name == matched.PrimaryID {
 						res = cand
 						break
 					}
@@ -383,8 +430,14 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
 			page = p
 		}
-		perPage := 50
-		if pp, err := strconv.Atoi(q.Get("per_page")); err == nil && pp > 0 {
+		perPage := 25
+		if rawPP := q.Get("per_page"); rawPP != "" {
+			pp, err := strconv.Atoi(rawPP)
+			if err != nil || pp < 1 || pp > 50 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":"invalid_input","message":"per_page must be between 1 and 50"}}`))
+				return
+			}
 			perPage = pp
 		}
 
@@ -468,9 +521,44 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Create POST
 	if rt.ResourceType == "zone_rrset" && rt.Method == http.MethodPost && rt.Action == "" {
+		var body map[string]any
+		_ = json.Unmarshal(bodyBytes, &body)
+		if name, ok := body["name"].(string); ok && hasASCIIUpper(name) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_input","message":"RRSet name must be in lower case"}}`))
+			return
+		}
+		name, _ := body["name"].(string)
+		if name == "" {
+			name = "created"
+		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{"name": "created"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{"name": name}})
 		return
+	}
+	if rt.Class == ClassCreate || (rt.ResourceType == "zone" && rt.Method == http.MethodPost && rt.Action == "") {
+		if rt.ResourceType == "zone" && rt.Method == http.MethodPost && rt.Action == "" {
+			var body map[string]any
+			_ = json.Unmarshal(bodyBytes, &body)
+			if name, ok := body["name"].(string); ok && hasASCIIUpper(name) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":"invalid_input","message":"zone name must be in lower case"}}`))
+				return
+			}
+			if rrsets, ok := body["rrsets"].([]any); ok {
+				for _, elem := range rrsets {
+					rr, ok := elem.(map[string]any)
+					if !ok {
+						continue
+					}
+					if name, ok := rr["name"].(string); ok && hasASCIIUpper(name) {
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						_, _ = w.Write([]byte(`{"error":{"code":"invalid_input","message":"RRSet name must be in lower case"}}`))
+						return
+					}
+				}
+			}
+		}
 	}
 	if rt.Class == ClassCreate {
 		if rt.ResourceType == "storage_box_snapshot" || rt.ResourceType == "storage_box_subaccount" {
@@ -527,7 +615,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				res = col[id]
 			} else if colPath == "/zones" {
 				for _, cand := range col {
-					if strings.EqualFold(cand.Name, matched.PrimaryID) {
+					if cand.Name == matched.PrimaryID {
 						res = cand
 						break
 					}

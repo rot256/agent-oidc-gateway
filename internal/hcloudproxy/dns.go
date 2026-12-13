@@ -89,6 +89,17 @@ func isZoneWideDNSWriteRoute(template, method string) bool {
 	}
 }
 
+// hasASCIIUpper reports whether s contains an uppercase ASCII letter.
+// Hetzner Cloud's DNS API requires lowercase zone and RRSet names.
+func hasASCIIUpper(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
 // isForbiddenRecordScopedRRType reports whether rrType is refused for
 // record-scoped DNS grants to prevent subtree delegation (NS, DS) or zone
 // authority tampering (SOA) (F11).
@@ -311,12 +322,19 @@ func evaluateDNSRead(
 		}
 		return nil
 	case "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}":
+		if hasASCIIUpper(matched.Params["rr_name"]) {
+			return &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "invalid_dns_record",
+				message: "DNS record name must be lowercase",
+			}
+		}
 		zoneName, _, pErr := resolveCanonicalZone(ctx, caps, matched.Params["id_or_name"], resolver)
 		if pErr != nil {
 			return pErr
 		}
 		matched.Params[resolvedZoneParam] = zoneName
-		rrName := strings.ToLower(matched.Params["rr_name"])
+		rrName := matched.Params["rr_name"]
 		if !caps.allowsDNSRecord(zoneName, rrName) {
 			return &policyError{
 				status:  http.StatusForbidden,
@@ -405,6 +423,13 @@ func evaluateDNSWrite(
 				message: "create zone requires string name",
 			}
 		}
+		if hasASCIIUpper(rawName) {
+			return nil, &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "invalid_dns_zone",
+				message: "DNS zone name must be lowercase",
+			}
+		}
 		zoneName, err := hetznerpolicy.CanonicalDNSZoneName(rawName)
 		if err != nil {
 			return nil, &policyError{
@@ -415,6 +440,48 @@ func evaluateDNSWrite(
 		}
 		if !caps.allowsDNSZoneWide(zoneName) {
 			return nil, dnsZoneDenied(zoneName, "DNS zone is outside grant scope")
+		}
+		if rawRRSets, hasRRSets := bodyObj["rrsets"]; hasRRSets && rawRRSets != nil {
+			rrList, ok := rawRRSets.([]any)
+			if !ok {
+				return nil, &policyError{
+					status:  http.StatusBadRequest,
+					reason:  "invalid_dns_record",
+					message: "zone rrsets must be an array",
+				}
+			}
+			for _, elem := range rrList {
+				rrObj, ok := elem.(map[string]any)
+				if !ok {
+					return nil, &policyError{
+						status:  http.StatusBadRequest,
+						reason:  "invalid_dns_record",
+						message: "zone rrset entry must be an object",
+					}
+				}
+				rawRRName, ok, err := extractOptionalString(rrObj, "name")
+				if err != nil || !ok {
+					return nil, &policyError{
+						status:  http.StatusBadRequest,
+						reason:  "invalid_dns_record",
+						message: "zone rrset requires string name",
+					}
+				}
+				if hasASCIIUpper(rawRRName) {
+					return nil, &policyError{
+						status:  http.StatusBadRequest,
+						reason:  "invalid_dns_record",
+						message: "DNS record name must be lowercase",
+					}
+				}
+				if !isValidRRNameParam(rawRRName) {
+					return nil, &policyError{
+						status:  http.StatusBadRequest,
+						reason:  "invalid_dns_record",
+						message: "invalid DNS record name in body",
+					}
+				}
+			}
 		}
 		if rt.Class == ClassDangerous && !dangerAll {
 			if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
@@ -480,6 +547,13 @@ func evaluateDNSWrite(
 				message: "create RRSet requires string name",
 			}
 		}
+		if hasASCIIUpper(rawRRName) {
+			return nil, &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "invalid_dns_record",
+				message: "DNS record name must be lowercase",
+			}
+		}
 		if !caps.allowsDNSZoneWide(zoneName) {
 			recName, err := hetznerpolicy.CanonicalDNSRecordName(rawRRName)
 			if err != nil {
@@ -529,11 +603,18 @@ func evaluateDNSWrite(
 		"/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}/actions/update_records",
 		"/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}/actions/change_ttl",
 		"/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}/actions/change_protection":
+		pathRRName := matched.Params["rr_name"]
+		if hasASCIIUpper(pathRRName) {
+			return nil, &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "invalid_dns_record",
+				message: "DNS record name must be lowercase",
+			}
+		}
 		zoneName, zoneObj, pErr := resolveCanonicalZone(ctx, caps, matched.Params["id_or_name"], resolver)
 		if pErr != nil {
 			return nil, pErr
 		}
-		pathRRName := matched.Params["rr_name"]
 		pathRRType := matched.Params["rr_type"]
 		if !caps.allowsDNSZoneWide(zoneName) {
 			recName, err := hetznerpolicy.CanonicalDNSRecordName(pathRRName)
@@ -611,7 +692,15 @@ func evaluateZoneLabelUpdate(
 			message: "modify operation requires a JSON body",
 		}
 	}
-	zoneObj, err := resolver.getSingle(ctx, "/zones", matched.Params["id_or_name"], "zone")
+	idOrName := matched.Params["id_or_name"]
+	if !isPositiveInt64(idOrName) && hasASCIIUpper(idOrName) {
+		return nil, &policyError{
+			status:  http.StatusBadRequest,
+			reason:  "invalid_dns_zone",
+			message: "DNS zone name must be lowercase",
+		}
+	}
+	zoneObj, err := resolver.getSingle(ctx, "/zones", idOrName, "zone")
 	if err != nil {
 		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "DNS zone not found or outside grant scope")
 	}
@@ -729,6 +818,13 @@ func resolveCanonicalZone(
 	}
 
 	if !isPositiveInt64(idOrName) {
+		if hasASCIIUpper(idOrName) {
+			return "", nil, &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "invalid_dns_zone",
+				message: "DNS zone name must be lowercase",
+			}
+		}
 		canonPathZone, err := hetznerpolicy.CanonicalDNSZoneName(idOrName)
 		if err != nil {
 			return "", nil, dnsZoneDenied("", "DNS zone is outside grant scope")
