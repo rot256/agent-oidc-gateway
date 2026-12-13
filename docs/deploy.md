@@ -30,8 +30,8 @@ Check the installed build with `gateway -version`. It prints the version without
 
 ### Verify a release download
 
-Releases after v0.3.0 also carry the following assets; check a downloaded
-binary with them before installing it.
+Releases from v0.4.0 on also carry the following assets; check a downloaded
+binary with them before installing it. Earlier releases are not signed.
 
 - `SHA256SUMS`: SHA-256 checksums of the four binaries;
 - `gw_<tag>_SHA256SUMS`: checksums of the two `gw` binaries;
@@ -82,16 +82,20 @@ cosign verify-blob-attestation \
   needs cosign v3 or newer, and fetches Sigstore's public trust root on first
   use.
 
-Either attestation check passing means the file was built by this repository's
-release workflow for that tag and that the signature is publicly logged. A file
-or checksum list replaced on the release page fails both, because the checksum
-files are signed too. Use the `gw` binary name for `FILE` to check `gw`.
+Either attestation check passing means `$FILE` was built by this repository's
+release workflow for that tag and that the signature is publicly logged; a
+binary replaced on the release page fails both. These commands authenticate
+`$FILE` only, not `SHA256SUMS`: the `sha256sum -c` line compares against a list
+that nothing here has checked. Use the `gw` binary name for `FILE` to check
+`gw`.
 
-To check every asset of a release at once, download them all and run
+To also authenticate both checksum files, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
-this repository. It runs the three checks above for each downloaded binary and
-both checksum files; the release workflow runs the same script before it
-publishes a release.
+this repository. It needs every asset of the release: the four binaries, both
+checksum files and the bundle, and fails if any is missing. It checks that each
+checksum file lists exactly its binaries and that every checksum matches, then
+runs both attestation checks above on each binary and both checksum files. The
+release workflow runs the same script before it publishes a release.
 
 ```sh
 gh release download "$TAG" --repo "$REPO" --dir "release-$TAG"
