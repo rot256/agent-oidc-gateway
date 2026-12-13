@@ -166,8 +166,13 @@ func (s *Service) failedJobs(ctx context.Context, auth *credservice.Authorizatio
 			return nil, false, ErrUpstream
 		}
 		for _, job := range payload.Jobs {
-			if job.ID <= 0 || job.RunID != runID || job.Name == "" || seen[job.ID] {
+			if job.ID <= 0 || job.RunID != runID || job.Name == "" {
 				return nil, false, ErrUpstream
+			}
+			// Offset paging repeats a job when the list shifts while the
+			// pages are read; each job is considered once.
+			if seen[job.ID] {
+				continue
 			}
 			seen[job.ID] = true
 			switch job.Conclusion {

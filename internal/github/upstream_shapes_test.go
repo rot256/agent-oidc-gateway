@@ -16,7 +16,8 @@ import (
 
 // These tests answer the gateway with responses shaped as GitHub sends
 // them in situations the other fixtures never produce: rate limits (REST
-// and GraphQL) and a transferred issue.
+// and GraphQL), a transferred issue and offset pages that shift while they
+// are read.
 
 type agentAnswer struct {
 	status     int
@@ -125,4 +126,113 @@ func TestTransferredIssueIsTyped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub pages runs, workflows and jobs by offset. An item created while
+// the pages are read shifts the list, so the next page repeats the last
+// item of the one before. gh tolerates that; so does the gateway, listing
+// each item once.
+func TestOffsetPagesThatShift(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	base := fmt.Sprintf("/repositories/%d/actions", repoID)
+	repo := map[string]any{"id": repoID, "full_name": "acme/widgets"}
+	run := func(id int64, branch string) map[string]any {
+		return map[string]any{"id": id, "name": "CI", "display_title": "CI", "workflow_id": 88, "run_number": id, "event": "push",
+			"status": "completed", "conclusion": "success", "head_branch": branch, "head_sha": strings.Repeat("a", 40),
+			"html_url":   "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(id, 10),
+			"created_at": fixtureDate, "updated_at": fixtureDate, "repository": repo, "head_repository": repo}
+	}
+	next := func(resp *http.Response) *http.Response {
+		return withHeaders(resp, "Link", `<`+liveAPIBase+`/next>; rel="next"`)
+	}
+	pageOf := func(r *http.Request) string { return r.URL.Query().Get("page") }
+
+	t.Run("ci_runs", func(t *testing.T) {
+		got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case base + "/runs":
+				// Run 6 was created after page 1 was read: page 2 starts
+				// with run 4 again.
+				if pageOf(r) == "1" {
+					return next(jsonResponse(r, http.StatusOK, map[string]any{"total_count": 4, "workflow_runs": []any{run(5, "other"), run(4, "main")}})), nil
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{"total_count": 5, "workflow_runs": []any{run(4, "main"), run(3, "main")}}), nil
+			case base + "/workflows":
+				return jsonResponse(r, http.StatusOK, map[string]any{"total_count": 1, "workflows": []any{map[string]any{"id": 88, "name": "CI", "state": "active"}}}), nil
+			}
+			return jsonResponse(r, http.StatusNotFound, map[string]any{}), nil
+		}, api.CIRuns, `{"repo":"acme/widgets","branch":"main","limit":2}`, [2]string{"github:actions:read", "acme/widgets"})
+		var out api.CIRunsResult
+		if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &out) != nil || len(out.Runs) != 2 || out.Runs[0].ID != 4 || out.Runs[1].ID != 3 {
+			t.Fatalf("HTTP %d %s, want runs 4 and 3", got.status, got.body)
+		}
+	})
+
+	t.Run("workflows", func(t *testing.T) {
+		wf := func(id int64, name string) map[string]any {
+			return map[string]any{"id": id, "name": name, "state": "active"}
+		}
+		got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case base + "/workflows":
+				if pageOf(r) == "1" {
+					return next(jsonResponse(r, http.StatusOK, map[string]any{"total_count": 2, "workflows": []any{wf(87, "Lint"), wf(88, "CI")}})), nil
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{"total_count": 3, "workflows": []any{wf(88, "CI"), wf(89, "Deploy")}}), nil
+			case base + "/workflows/89/runs":
+				deploy := run(9, "main")
+				deploy["workflow_id"] = 89
+				return jsonResponse(r, http.StatusOK, map[string]any{"total_count": 1, "workflow_runs": []any{deploy}}), nil
+			}
+			return jsonResponse(r, http.StatusNotFound, map[string]any{}), nil
+		}, api.CIRuns, `{"repo":"acme/widgets","workflow":"Deploy"}`, [2]string{"github:actions:read", "acme/widgets"})
+		if got.status != http.StatusOK || !strings.Contains(got.body, `"id":9`) {
+			t.Fatalf("HTTP %d %s, want run 9 of workflow Deploy", got.status, got.body)
+		}
+	})
+
+	t.Run("review comments", func(t *testing.T) {
+		comment := func(id int64) map[string]any {
+			return map[string]any{"id": id, "node_id": "RC" + strconv.FormatInt(id, 10), "body": "note", "path": "main.go",
+				"html_url": "https://github.com/acme/widgets/pull/42#discussion_r" + strconv.FormatInt(id, 10), "created_at": fixtureDate, "updated_at": fixtureDate}
+		}
+		got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == fmt.Sprintf("/repositories/%d/pulls/42/comments", repoID) {
+				if pageOf(r) == "1" {
+					return next(jsonResponse(r, http.StatusOK, []any{comment(1), comment(2)})), nil
+				}
+				return jsonResponse(r, http.StatusOK, []any{comment(2), comment(3)}), nil
+			}
+			return jsonResponse(r, http.StatusOK, graphViewResponse(testGraphRequest(r), repoID)), nil
+		}, api.PRView, `{"repo":"acme/widgets","number":42,"include_comments":true}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+		var out struct {
+			ReviewComments []struct{ ID int64 } `json:"reviewComments"`
+		}
+		if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &out) != nil || len(out.ReviewComments) != 3 {
+			t.Fatalf("HTTP %d %s, want review comments 1, 2 and 3 once each", got.status, got.body)
+		}
+	})
+
+	t.Run("failed jobs", func(t *testing.T) {
+		job := func(id int64, conclusion string) map[string]any {
+			return map[string]any{"id": id, "run_id": 100, "name": "job-" + strconv.FormatInt(id, 10), "status": "completed", "conclusion": conclusion}
+		}
+		var logs atomic.Int32
+		got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.URL.Path == base+"/runs/100/jobs":
+				if pageOf(r) == "1" {
+					return next(jsonResponse(r, http.StatusOK, map[string]any{"total_count": 2, "jobs": []any{job(1, "success"), job(2, "failure")}})), nil
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{"total_count": 3, "jobs": []any{job(2, "failure"), job(3, "failure")}}), nil
+			case strings.HasPrefix(r.URL.Path, base+"/jobs/") && strings.HasSuffix(r.URL.Path, "/logs"):
+				logs.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+			}
+			return jsonResponse(r, http.StatusNotFound, map[string]any{}), nil
+		}, api.CILog, `{"repo":"acme/widgets","run_id":100}`, [2]string{"github:actions:read", "acme/widgets"})
+		if got.status != http.StatusOK || logs.Load() != 2 {
+			t.Fatalf("HTTP %d %s with %d job logs read, want the logs of jobs 2 and 3 once each", got.status, got.body, logs.Load())
+		}
+	})
 }
