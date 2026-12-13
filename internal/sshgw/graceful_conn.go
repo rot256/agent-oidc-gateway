@@ -11,6 +11,11 @@ import (
 // reading what the agent still sends before the socket is closed.
 const closeDrainTimeout = 5 * time.Second
 
+// shutdownDrainTimeout bounds the drain when the server shuts down: the
+// agents get this long to close their side before the remaining sockets
+// are closed.
+const shutdownDrainTimeout = 500 * time.Millisecond
+
 // halfCloser is a connection whose sending side can be closed alone, such
 // as a TCP connection.
 type halfCloser interface {

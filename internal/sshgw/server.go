@@ -379,7 +379,11 @@ func (s *Server) closeServer() error {
 		c.closeAll()
 	}
 	s.cancelBase()
-	// Shutting down: do not wait for the agents to close their side.
+	// Shutting down: the agent sockets get the same graceful close, but
+	// only shutdownDrainTimeout for the agents to close their side; then
+	// the rest are closed. Closing a socket that still holds unread agent
+	// data at once would send a reset instead of the end of file the
+	// agent reads as the connection closing.
 	s.mu.Lock()
 	sockets := make([]*gracefulConn, 0, len(s.sockets))
 	for c := range s.sockets {
@@ -387,7 +391,18 @@ func (s *Server) closeServer() error {
 	}
 	s.mu.Unlock()
 	for _, c := range sockets {
-		c.forceClose()
+		_ = c.Close()
+	}
+	deadline := time.NewTimer(shutdownDrainTimeout)
+	defer deadline.Stop()
+	for _, c := range sockets {
+		select {
+		case <-c.Done():
+		case <-deadline.C:
+			for _, c := range sockets {
+				c.forceClose()
+			}
+		}
 	}
 	s.wg.Wait()
 	return lnErr
