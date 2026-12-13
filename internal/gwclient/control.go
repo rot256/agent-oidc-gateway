@@ -341,6 +341,7 @@ type CapabilitiesResponse struct {
 	Instant                []RuleSummary              `json:"instant,omitempty"`
 	SigningPublicKey       string                     `json:"signing_public_key,omitempty"`
 	SignCommitRefused      bool                       `json:"sign_commit_refused,omitempty"`
+	SignTagRefused         bool                       `json:"sign_tag_refused,omitempty"`
 	CommitIdentity         *CommitIdentityCapability  `json:"commit_identity,omitzero"`
 	Lifetimes              LifetimesCapability        `json:"lifetimes"`
 	Agent                  *AgentCapability           `json:"agent,omitzero"`

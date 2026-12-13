@@ -281,3 +281,32 @@ func TestCloudflarePairs(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSignTagPairAndSeparation(t *testing.T) {
+	if err := ValidateScope("sign:tag", nil); err != nil {
+		t.Fatalf("ValidateScope(sign:tag): %v", err)
+	}
+	commitPair, err := ParsePair("sign:commit", "", nil)
+	if err != nil {
+		t.Fatalf("ParsePair(sign:commit): %v", err)
+	}
+	tagPair, err := ParsePair("sign:tag", "", nil)
+	if err != nil {
+		t.Fatalf("ParsePair(sign:tag): %v", err)
+	}
+	if tagPair.Target.Kind != TargetNone || tagPair.String() != "sign:tag" {
+		t.Fatalf("tagPair = %+v (%q)", tagPair, tagPair.String())
+	}
+	if _, err := ParsePair("sign:tag", "v1.0.0", nil); err == nil {
+		t.Fatal("ParsePair(sign:tag, v1.0.0) unexpectedly succeeded")
+	}
+	if Covers(commitPair, tagPair) {
+		t.Fatal("sign:commit must never cover sign:tag")
+	}
+	if Covers(tagPair, commitPair) {
+		t.Fatal("sign:tag must never cover sign:commit")
+	}
+	if !Covers(tagPair, tagPair) {
+		t.Fatal("sign:tag must cover sign:tag")
+	}
+}

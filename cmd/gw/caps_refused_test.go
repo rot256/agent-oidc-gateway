@@ -18,6 +18,7 @@ func TestCapsPrintsRefusedMarks(t *testing.T) {
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(`{
 		"sign_commit_refused": true,
+		"sign_tag_refused": true,
 		"aws_templates": [{"name": "scoped", "source_ip_from_agent": false, "refused": true,
 			"allowed_targets": ["scoped@arn:aws:s3:::bucket/obj"]}],
 		"hetzner_projects": [{"name": "dnsonly", "refused_permissions": ["hcloud:read", "hetzner:storage:read"],
@@ -29,6 +30,7 @@ func TestCapsPrintsRefusedMarks(t *testing.T) {
 	printCapabilities(&out, caps)
 	for _, want := range []string{
 		"\nsign_commit_refused: true\n",
+		"\nsign_tag_refused: true\n",
 		"\n  scoped source_ip_from_agent=false refused=true allowed_targets=scoped@arn:aws:s3:::bucket/obj\n",
 		"\n  dnsonly refused=hcloud:read,hetzner:storage:read allowed=hcloud:dns=dnsonly/example.com\n",
 	} {

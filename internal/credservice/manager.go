@@ -609,12 +609,20 @@ func (m *Manager) SigningPublicKey() string {
 	return c.SigningPublicKey()
 }
 
-func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
+func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
 	return c.SignCommit(ctx, sessionID, payload)
+}
+
+func (m *Manager) SignTag(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.SignTag(ctx, sessionID, payload)
 }
 
 func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {

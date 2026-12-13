@@ -15,7 +15,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
-const signExecCommand = "sign"
+const (
+	signExecCommand    = "sign"
+	signTagExecCommand = "sign-tag"
+)
 
 func signCommitPair() grants.Pair {
 	return grants.Pair{
@@ -24,11 +27,29 @@ func signCommitPair() grants.Pair {
 	}
 }
 
-func (s *Server) authorizeSign(ctx context.Context, sessionID string) (*credservice.AuthorizationResult, error) {
+func signTagPair() grants.Pair {
+	return grants.Pair{
+		Permission: sshpolicy.PermSignTag,
+		Target:     grants.Target{Kind: grants.TargetNone},
+	}
+}
+
+func signCommandPair(cmd string) (grants.Pair, bool) {
+	switch cmd {
+	case signExecCommand:
+		return signCommitPair(), true
+	case signTagExecCommand:
+		return signTagPair(), true
+	default:
+		return grants.Pair{}, false
+	}
+}
+
+func (s *Server) authorizeSign(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	if s.svc.SigningPublicKey() == "" {
 		return nil, sshpolicy.ErrSigningNotConfigured
 	}
-	return s.svc.AuthorizeSession(ctx, sessionID, signCommitPair())
+	return s.svc.AuthorizeSession(ctx, sessionID, pair)
 }
 
 func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, error) {
@@ -94,7 +115,16 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		var payload struct {
 			Command string
 		}
-		if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Command != signExecCommand {
+		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+			bc.logWarn("ssh_sign_command_refused",
+				"session", bc.sessionID,
+				"reason", "invalid_command",
+			)
+			replyRequest(req, false)
+			return
+		}
+		pair, ok := signCommandPair(payload.Command)
+		if !ok {
 			bc.logWarn("ssh_sign_command_refused",
 				"session", bc.sessionID,
 				"reason", "invalid_command",
@@ -104,7 +134,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		}
 		idleTimer.Stop()
 
-		authRes, err := bc.checkGrant("", true)
+		authRes, err := bc.checkGrant(pair.Permission, true)
 		if err != nil {
 			bc.logWarn("ssh_sign_denied",
 				"session", bc.sessionID,
@@ -112,17 +142,21 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			)
 			replyRequest(req, true)
 			if errors.Is(err, sshpolicy.ErrSigningNotConfigured) {
-				finishChannelError(ch, "gateway: commit signing is not configured\n")
+				if pair.Permission == sshpolicy.PermSignTag {
+					finishChannelError(ch, "gateway: tag signing is not configured\n")
+				} else {
+					finishChannelError(ch, "gateway: commit signing is not configured\n")
+				}
 				return
 			}
-			msg, ended := authFailureStderr(err, signCommitPair())
+			msg, ended := authFailureStderr(err, pair)
 			finishChannelError(ch, msg)
 			if ended {
 				bc.closeAll()
 			}
 			return
 		}
-		bc.watchGrant(authRes, "")
+		bc.watchGrant(authRes, pair.Permission)
 
 		replyRequest(req, true)
 
@@ -140,12 +174,12 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			}
 		}()
 
-		bc.executeSign(ch)
+		bc.executeSign(ch, pair)
 		return
 	}
 }
 
-func (bc *bastionConn) executeSign(ch ssh.Channel) {
+func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 	readTimer := time.AfterFunc(bc.srv.signTimeout, func() { _ = ch.Close() })
 	data, err := io.ReadAll(io.LimitReader(ch, sshpolicy.MaxSignPayloadBytes+1))
 	readTimer.Stop()
@@ -166,7 +200,12 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 	signCtx, cancel := context.WithTimeout(bc.ctx, bc.srv.signTimeout)
 	defer cancel()
 
-	res, err := bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	var res *credservice.SignResult
+	if pair.Permission == sshpolicy.PermSignTag {
+		res, err = bc.srv.svc.SignTag(signCtx, bc.sessionID, data)
+	} else {
+		res, err = bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	}
 	if err == nil {
 		var unguard func()
 		unguard, err = res.GuardDelivery(signCtx, bc.sconn)
@@ -188,18 +227,26 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 		)
 		switch {
 		case errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession):
-			msg, _ := authFailureStderr(err, signCommitPair())
+			msg, _ := authFailureStderr(err, pair)
 			finishChannelError(ch, msg)
 			bc.closeAll()
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
 			finishChannelError(ch, "gateway: commit author/committer does not match configured commit identity\n")
+		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+			finishChannelError(ch, "gateway: tagger does not match configured commit identity\n")
 		case errors.Is(err, sshpolicy.ErrInvalidCommit):
 			finishChannelError(ch, "gateway: commit signing refused: invalid unsigned git commit payload\n")
+		case errors.Is(err, sshpolicy.ErrInvalidTag):
+			finishChannelError(ch, "gateway: tag signing refused: invalid unsigned git tag payload\n")
 		case isAuthFailure(err):
-			msg, _ := authFailureStderr(err, signCommitPair())
+			msg, _ := authFailureStderr(err, pair)
 			finishChannelError(ch, msg)
 		default:
-			finishChannelError(ch, "commit signing refused\n")
+			if pair.Permission == sshpolicy.PermSignTag {
+				finishChannelError(ch, "tag signing refused\n")
+			} else {
+				finishChannelError(ch, "commit signing refused\n")
+			}
 		}
 		return
 	}
@@ -327,8 +374,12 @@ func signErrorReason(err error) string {
 		return "payload_too_large"
 	case errors.Is(err, sshpolicy.ErrInvalidCommit):
 		return "invalid_commit"
+	case errors.Is(err, sshpolicy.ErrInvalidTag):
+		return "invalid_tag"
 	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
 		return "commit_identity_mismatch"
+	case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
+		return "tag_identity_mismatch"
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return "session_not_live"
 	case errors.Is(err, credservice.ErrStandingLimit), errors.Is(err, credservice.ErrActiveIdentityLimit):

@@ -71,7 +71,7 @@ func permissionIconKind(permission string) string {
 		return "secret-raw"
 	case permission == secretpolicy.PermTokenUse:
 		return "secret-api"
-	case permission == sshpolicy.PermSignCommit:
+	case sshpolicy.IsSignPermission(permission):
 		return "sign"
 	case strings.HasPrefix(permission, sshpolicy.PermissionPrefix):
 		return "ssh"

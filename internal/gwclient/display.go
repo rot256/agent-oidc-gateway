@@ -317,8 +317,8 @@ var safeClientSentinels = []error{
 	ErrPendingRequestGone,
 	ErrPendingRequestLost,
 	ErrSignatureFileExists,
-	ErrTagSigningUnsupported,
 	ErrMissingSignCommitGrant,
+	ErrMissingSignTagGrant,
 	ErrInvalidGatewaySigningKey,
 	ErrUnexpectedSignHelperArgs,
 	ErrSignProgramLookup,
@@ -351,9 +351,17 @@ func gitSigningMessage(err error) (string, bool) {
 	if errors.As(err, &grantErr) {
 		return grantErr.Error(), true
 	}
+	var tagGrantErr *MissingSignTagGrantError
+	if errors.As(err, &tagGrantErr) {
+		return tagGrantErr.Error(), true
+	}
 	var identErr *CommitIdentityMismatchError
 	if errors.As(err, &identErr) {
 		return identErr.Error(), true
+	}
+	var tagIdentErr *TagIdentityMismatchError
+	if errors.As(err, &tagIdentErr) {
+		return tagIdentErr.Error(), true
 	}
 	var notCfgErr *SigningNotConfiguredError
 	if errors.As(err, &notCfgErr) {

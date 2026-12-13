@@ -17,10 +17,13 @@ func TestFormatClientErrorShowsGitSigningErrors(t *testing.T) {
 		err  error
 	}{
 		{"missing_grant", &MissingSignCommitGrantError{Operation: "commit signing"}},
+		{"missing_tag_grant", &MissingSignTagGrantError{Operation: "tag signing"}},
 		{"identity_mismatch", &CommitIdentityMismatchError{WantName: "Gateway Signer", WantEmail: "signer@example.com"}},
+		{"tag_identity_mismatch", &TagIdentityMismatchError{WantName: "Gateway Signer", WantEmail: "signer@example.com"}},
 		{"not_configured", &SigningNotConfiguredError{}},
+		{"not_configured_tag", &SigningNotConfiguredError{Tag: true}},
 		{"invalid_key", &InvalidGatewaySigningKeyError{}},
-		{"tag_payload", &UnsupportedSignPayloadError{Kind: SignPayloadTag}},
+		{"invalid_tag_payload", &UnsupportedSignPayloadError{Kind: SignPayloadInvalidTag}},
 		{"invalid_payload", &UnsupportedSignPayloadError{Kind: SignPayloadInvalid}},
 		{"unexpected_args", &UnexpectedSignHelperArgsError{Args: []string{"-Y", "verify"}}},
 		{"program_lookup_not_found", &SignProgramLookupError{Cause: &exec.Error{Name: "git", Err: exec.ErrNotFound}}},
@@ -45,8 +48,8 @@ func TestFormatClientErrorShowsGitSigningErrors(t *testing.T) {
 func TestFormatClientErrorShowsGitSigningSentinels(t *testing.T) {
 	for _, sentinel := range []error{
 		ErrSignatureFileExists,
-		ErrTagSigningUnsupported,
 		ErrMissingSignCommitGrant,
+		ErrMissingSignTagGrant,
 		ErrInvalidGatewaySigningKey,
 		ErrUnexpectedSignHelperArgs,
 		ErrSignProgramLookup,

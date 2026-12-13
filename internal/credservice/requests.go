@@ -236,6 +236,8 @@ func pairUsage(permission string) string {
 		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (empty target)"
+	case permission == sshpolicy.PermSignTag:
+		return "sign:tag (empty target)"
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):
@@ -310,6 +312,10 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
 			bad.add(i, pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
+			continue
+		}
+		if req.public && pair.Permission == sshpolicy.PermSignTag && !signingConfigured {
+			bad.add(i, pair.Permission, errcode.PermissionDenied, "Tag signing is not configured.", "Ask the human to configure tag signing, or tag without signing.")
 			continue
 		}
 		item := requestPair{

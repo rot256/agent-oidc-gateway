@@ -67,7 +67,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
+	case sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
 		secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete, logpolicy.PermLogs:
 		return nil
 	}
@@ -110,8 +110,8 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
 	}
 
-	if permission == sshpolicy.PermSignCommit {
-		return sshpolicy.ParseSignCommitPair(permission, rawTarget)
+	if sshpolicy.IsSignPermission(permission) {
+		return sshpolicy.ParseSignPair(permission, rawTarget)
 	}
 
 	if permission == logpolicy.PermLogs {

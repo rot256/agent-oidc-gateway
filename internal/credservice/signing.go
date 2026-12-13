@@ -8,9 +8,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
-// SignCommitResult is an armored SSHSIG and its authorizing grant.
+// SignResult is an armored SSHSIG and its authorizing grant.
 // SSH callers must guard delivery so revocation can interrupt the write.
-type SignCommitResult struct {
+type SignResult struct {
 	Signature string
 	GrantID   string
 
@@ -24,11 +24,11 @@ func (c *memoryCore) SigningPublicKey() string {
 	return c.signingPubKey
 }
 
-func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
+func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
 	c.mu.Lock()
 	cfg, signer := c.cfg, c.signingSigner
 	c.mu.Unlock()
-	if err := sshpolicy.CheckSignCommit(signer, payload); err != nil {
+	if err := sshpolicy.CheckSignPayload(signer, payload); err != nil {
 		return nil, err
 	}
 	auth, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
@@ -74,7 +74,60 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 	if err != nil {
 		return nil, err
 	}
-	return &SignCommitResult{Signature: signed.Signature, GrantID: auth.GrantID, core: c, auth: auth}, nil
+	return &SignResult{Signature: signed.Signature, GrantID: auth.GrantID, core: c, auth: auth}, nil
+}
+
+func (c *memoryCore) SignTag(ctx context.Context, sessionID string, payload []byte) (*SignResult, error) {
+	c.mu.Lock()
+	cfg, signer := c.cfg, c.signingSigner
+	c.mu.Unlock()
+	if err := sshpolicy.CheckSignPayload(signer, payload); err != nil {
+		return nil, err
+	}
+	auth, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
+		Permission: sshpolicy.PermSignTag,
+		Target:     grants.Target{Kind: grants.TargetNone},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	identity := cfg.GitHub.Identity
+	signed, err := sshpolicy.SignTag(signer, identity.Name, identity.Email, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	// Signing runs outside the service lock. Do not release the result if its
+	// grant was revoked, expired, or replaced while signing.
+	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if cfg != c.cfg {
+		c.mu.Unlock()
+		return nil, ErrConfigChanged
+	}
+	_, err = c.signingGrantLocked(ctx, auth)
+	if err == nil {
+		c.queueInfoLocked("tag_signed",
+			"session", auth.SessionID,
+			"grant", auth.GrantID,
+			"client", auth.Client,
+			"payload_bytes", len(payload),
+			"payload_sha256", signed.PayloadSHA256,
+			"object_type", signed.ObjectType,
+		)
+	}
+	c.unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &SignResult{Signature: signed.Signature, GrantID: auth.GrantID, core: c, auth: auth}, nil
 }
 
 func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *AuthorizationResult) (*grantState, error) {
@@ -99,7 +152,7 @@ func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *Authorization
 // protocol handshake or waiting on this service. Call cleanup only once the
 // transport is closed: a successful SSH channel write can still be queued
 // during rekey. Revocation cannot recall bytes already sent.
-func (r *SignCommitResult) GuardDelivery(ctx context.Context, transport io.Closer) (func(), error) {
+func (r *SignResult) GuardDelivery(ctx context.Context, transport io.Closer) (func(), error) {
 	c := r.core
 	c.mu.Lock()
 	defer c.unlock()

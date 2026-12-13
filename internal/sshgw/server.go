@@ -95,7 +95,7 @@ type Config struct {
 }
 
 // Server serves direct SSH connections for authorized box bastion channels
-// (exec only), commit signing (`sign@`, exec `sign` only), and
+// (exec only), commit and tag signing (`sign@`, exec `sign` and `sign-tag`), and
 // `git@` exec channels when a GitHandler is configured.
 // Authority supplies the grant checks used by the SSH transport.
 type Authority interface {
@@ -103,7 +103,8 @@ type Authority interface {
 	AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error)
 	BoxCredentials(string, string) (*sshpolicy.BoxCredentials, error)
 	SigningPublicKey() string
-	SignCommit(context.Context, string, []byte) (*credservice.SignCommitResult, error)
+	SignCommit(context.Context, string, []byte) (*credservice.SignResult, error)
+	SignTag(context.Context, string, []byte) (*credservice.SignResult, error)
 }
 
 type Server struct {
@@ -776,7 +777,11 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 		ctx = credservice.WithoutGrantActivity(ctx)
 	}
 	if bc.mode == connModeSign {
-		return bc.srv.authorizeSign(ctx, bc.sessionID)
+		pair := signCommitPair()
+		if mode == sshpolicy.PermSignTag {
+			pair = signTagPair()
+		}
+		return bc.srv.authorizeSign(ctx, bc.sessionID, pair)
 	}
 	if mode == "" {
 		mode = "exec"
@@ -925,7 +930,13 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	// If the identity already holds a matching grant when connecting, watch it
 	// so revocation or expiry closes this connection promptly. A valid identity
 	// with zero grants still stays connected so exec can return a grant hint.
-	if initAuth, err := bc.checkGrant("", false); err == nil {
+	if bc.mode == connModeSign {
+		for _, perm := range []string{sshpolicy.PermSignCommit, sshpolicy.PermSignTag} {
+			if initAuth, err := bc.checkGrant(perm, false); err == nil {
+				bc.watchGrant(initAuth, perm)
+			}
+		}
+	} else if initAuth, err := bc.checkGrant("", false); err == nil {
 		bc.watchGrant(initAuth, "")
 	}
 

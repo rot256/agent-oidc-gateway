@@ -21,7 +21,7 @@ type pauseSignService struct {
 	release <-chan struct{}
 }
 
-func (s pauseSignService) SignCommit(ctx context.Context, sessionID string, payload []byte) (*credservice.SignCommitResult, error) {
+func (s pauseSignService) SignCommit(ctx context.Context, sessionID string, payload []byte) (*credservice.SignResult, error) {
 	res, err := s.Manager.SignCommit(ctx, sessionID, payload)
 	if err == nil {
 		close(s.signed)

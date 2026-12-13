@@ -300,6 +300,9 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	if caps.SignCommitRefused {
 		fmt.Fprintln(w, "sign_commit_refused: true")
 	}
+	if caps.SignTagRefused {
+		fmt.Fprintln(w, "sign_tag_refused: true")
+	}
 
 	fmt.Fprintf(w, "lifetimes: %s\n", lifetimeTerms(caps.Lifetimes.Idle, caps.Lifetimes.Max))
 	if len(caps.Lifetimes.Rules) > 0 {

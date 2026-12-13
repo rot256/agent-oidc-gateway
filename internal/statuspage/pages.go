@@ -410,7 +410,8 @@ var permissionActions = map[string]string{
 	secretpolicy.PermTokenRaw:          "Secret:Raw",
 	secretpolicy.PermTokenRedeem:       "Secret:Redeem",
 	secretpolicy.PermTokenDelete:       "Secret:Delete",
-	"sign:commit":                      "Signing:Commit",
+	sshpolicy.PermSignCommit:           "Signing:Commit",
+	sshpolicy.PermSignTag:              "Signing:Tag",
 	logpolicy.PermLogs:                 "Gateway Logs:Read",
 }
 
@@ -443,7 +444,7 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 		Scoped:    scope != nil,
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
-		(pair.Target.Kind == grants.TargetNone && pair.Permission != sshpolicy.PermSignCommit && pair.Permission != logpolicy.PermLogs) ||
+		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs) ||
 		(pair.Target.Kind != grants.TargetNone && strings.TrimSpace(row.Target) == "") {
 		return row, false
 	}

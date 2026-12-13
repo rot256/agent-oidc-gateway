@@ -324,7 +324,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		}
 		return false
 	case grants.TargetNone:
-		return pair.Permission == sshpolicy.PermSignCommit &&
+		return sshpolicy.IsSignPermission(pair.Permission) &&
 			(!reflect.DeepEqual(old.Signing, next.Signing) || old.GitHub.Identity != next.GitHub.Identity)
 	case grants.TargetBox:
 		box, account, _, err := sshpolicy.ParsePermission(pair.Permission, nil)

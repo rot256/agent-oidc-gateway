@@ -206,6 +206,9 @@ type CapabilitiesResult struct {
 	// SignCommitRefused is set when gateway policy refuses the agent a
 	// request for sign:commit.
 	SignCommitRefused bool `json:"sign_commit_refused,omitempty"`
+	// SignTagRefused is set when gateway policy refuses the agent a
+	// request for sign:tag.
+	SignTagRefused bool `json:"sign_tag_refused,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// gateway signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitzero"`

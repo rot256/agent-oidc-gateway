@@ -74,7 +74,7 @@ Rules of thumb:
 Read the page for the area you need; each starts with copy-paste examples.
 
 - [GitHub and git](references/github.md): clone, branch, push, PRs, issues, CI.
-- [Commit signing](references/signing.md): signed commits through the gateway.
+- [Commit and tag signing](references/signing.md): signed commits and annotated tags through the gateway.
 - [SSH](references/ssh.md): run commands on a configured box.
 - [Secrets and `gw run`](references/secrets.md): raw secrets, stored secrets, forwarded API tokens.
 - [AWS](references/aws.md): `aws:assume`, `gw aws`, SDKs and Terraform.
