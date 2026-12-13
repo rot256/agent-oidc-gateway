@@ -66,6 +66,13 @@ func TestParseUnsignedTag(t *testing.T) {
 	wrongEmail := bytes.Replace(commitTag, []byte(testAuthorEmail), []byte("other@example.com"), 1)
 	withExtraHeader := bytes.Replace(commitTag, []byte("\n\n"), []byte("\nextra header\n\n"), 1)
 
+	headersOnly := bytes.SplitAfterN(commitTag, []byte("\n\n"), 2)[0]
+	crlfMessage := append(bytes.Clone(headersOnly), []byte("Release notes\r\n\r\nFirst release\r\n")...)
+	latin1Message := append(bytes.Clone(headersOnly), []byte("Release: caf\xe9\n")...)
+	withEncodingHeader := bytes.Replace(latin1Message, []byte("\n\n"), []byte("\nencoding ISO-8859-1\n\n"), 1)
+	withUTF8EncodingHeader := bytes.Replace(commitTag, []byte("\n\n"), []byte("\nencoding UTF-8\n\n"), 1)
+	nulMessage := append(bytes.Clone(headersOnly), 'a', 0, 'b', '\n')
+
 	tests := []struct {
 		name     string
 		payload  []byte
@@ -77,14 +84,22 @@ func TestParseUnsignedTag(t *testing.T) {
 		{"blob tag", blobTag, "blob", nil},
 		{"tag of tag", tagTag, "tag", nil},
 		{"sha256 tag", commitTag256, "commit", nil},
-		{"empty message", bytes.SplitAfterN(commitTag, []byte("\n\n"), 2)[0], "commit", nil},
+		{"empty message", headersOnly, "commit", nil},
+		{"CRLF message body", crlfMessage, "commit", nil},
+		{"Latin-1 message body", latin1Message, "commit", nil},
+		{"Latin-1 with encoding header", withEncodingHeader, "commit", nil},
+		{"UTF-8 encoding header", withUTF8EncodingHeader, "commit", nil},
+		{"NUL in message body", nulMessage, "commit", nil},
 		{"wrong tagger name", wrongTagger, "", ErrTagIdentityMismatch},
 		{"wrong tagger email", wrongEmail, "", ErrTagIdentityMismatch},
 		{"commit object rejected", commitObj, "", ErrInvalidTag},
 		{"garbage rejected", []byte("not a git object\n"), "", ErrInvalidTag},
 		{"extra header", withExtraHeader, "", ErrInvalidTag},
-		{"encoding header rejected", bytes.Replace(commitTag, []byte("\n\n"), []byte("\nencoding UTF-8\n\n"), 1), "", ErrInvalidTag},
+		{"duplicate encoding header", bytes.Replace(withEncodingHeader, []byte("\n\n"), []byte("\nencoding UTF-8\n\n"), 1), "", ErrInvalidTag},
+		{"invalid encoding header space", bytes.Replace(commitTag, []byte("\n\n"), []byte("\nencoding ISO 8859-1\n\n"), 1), "", ErrInvalidTag},
+		{"empty encoding header", bytes.Replace(commitTag, []byte("\n\n"), []byte("\nencoding \n\n"), 1), "", ErrInvalidTag},
 		{"presigned ssh signature", append(bytes.Clone(commitTag), []byte("-----BEGIN SSH SIGNATURE-----\nfake\n-----END SSH SIGNATURE-----\n")...), "", ErrInvalidTag},
+		{"presigned ssh signature CRLF", append(bytes.Clone(crlfMessage), []byte("-----BEGIN SSH SIGNATURE-----\r\nfake\r\n-----END SSH SIGNATURE-----\r\n")...), "", ErrInvalidTag},
 		{"presigned pgp signature", append(bytes.Clone(commitTag), []byte("-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----\n")...), "", ErrInvalidTag},
 		{"presigned x509 signature", append(bytes.Clone(commitTag), []byte("-----BEGIN SIGNED MESSAGE-----\nfake\n")...), "", ErrInvalidTag},
 		{"invalid object type", bytes.Replace(commitTag, []byte("type commit\n"), []byte("type bogus\n"), 1), "", ErrInvalidTag},
@@ -96,9 +111,9 @@ func TestParseUnsignedTag(t *testing.T) {
 		{"empty tag name", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag \n"), 1), "", ErrInvalidTag},
 		{"wrong header order", []byte("type commit\nobject " + strings.Repeat("a", 40) + "\ntag v1\ntagger " + testAuthorName + " <" + testAuthorEmail + "> 1700000000 +0000\n\nmsg\n"), "", ErrInvalidTag},
 		{"missing tagger", []byte("object " + strings.Repeat("a", 40) + "\ntype commit\ntag v1\n\nmsg\n"), "", ErrInvalidTag},
-		{"CRLF", bytes.ReplaceAll(commitTag, []byte("\n"), []byte("\r\n")), "", ErrInvalidTag},
-		{"NUL", append(bytes.Clone(commitTag), 0, '\n'), "", ErrInvalidTag},
-		{"invalid UTF-8", append(bytes.Clone(commitTag), 0xff, '\n'), "", ErrInvalidTag},
+		{"CRLF in headers", bytes.ReplaceAll(commitTag, []byte("\n"), []byte("\r\n")), "", ErrInvalidTag},
+		{"NUL in headers", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag v1\x00.0\n"), 1), "", ErrInvalidTag},
+		{"invalid UTF-8 in headers", bytes.Replace(commitTag, []byte("tag v1.0.0\n"), []byte("tag v1\xff\n"), 1), "", ErrInvalidTag},
 		{"trailing data without newline", append(bytes.Clone(commitTag), []byte("incomplete")...), "", ErrInvalidTag},
 	}
 

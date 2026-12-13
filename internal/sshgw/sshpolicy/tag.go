@@ -1,13 +1,14 @@
 package sshpolicy
 
 import (
+	"bytes"
 	"strings"
 	"unicode/utf8"
 )
 
 // ValidateTagStructure verifies that payload is within MaxSignPayloadBytes and
-// matches the narrow unsigned Git annotated tag object grammar, returning its
-// parsed tagger name/email without checking them against a specific configured
+// matches the unsigned Git annotated tag object grammar, returning its parsed
+// tagger name/email without checking them against a specific configured
 // identity.
 func ValidateTagStructure(payload []byte) (taggerName, taggerEmail string, err error) {
 	if len(payload) > MaxSignPayloadBytes {
@@ -28,9 +29,9 @@ func ValidateTagPayload(payload []byte, name, email string) error {
 	return err
 }
 
-// parseTag accepts a deliberately narrow subset of Git's annotated tag object
-// grammar: object, type, tag, tagger, blank line, and an unsigned UTF-8
-// message.
+// parseTag validates the strict Git annotated tag headers (object, type, tag,
+// tagger, optional encoding), checks the tagger against (name, email), and
+// preserves arbitrary unsigned message bytes after the header separator.
 func parseTag(payload []byte, name, email string) (objectType string, err error) {
 	objectType, taggerName, taggerEmail, err := parseTagHeaders(payload)
 	if err != nil {
@@ -43,17 +44,21 @@ func parseTag(payload []byte, name, email string) (objectType string, err error)
 }
 
 func parseTagHeaders(payload []byte) (objectType, taggerName, taggerEmail string, err error) {
-	text := string(payload)
-	if strings.ContainsAny(text, "\x00\r") || !utf8.ValidString(text) {
+	headerBytes, message, ok := bytes.Cut(payload, []byte("\n\n"))
+	if !ok {
 		return "", "", "", ErrInvalidTag
 	}
-	headers, message, ok := strings.Cut(text, "\n\n")
-	if !ok || (message != "" && !strings.HasSuffix(message, "\n")) {
+	if bytes.ContainsAny(headerBytes, "\x00\r") || !utf8.Valid(headerBytes) {
+		return "", "", "", ErrInvalidTag
+	}
+	if len(message) != 0 && !bytes.HasSuffix(message, []byte("\n")) {
 		return "", "", "", ErrInvalidTag
 	}
 	if hasTagSignatureMarker(message) {
 		return "", "", "", ErrInvalidTag
 	}
+
+	headers := string(headerBytes)
 	next := func() string {
 		line, rest, _ := strings.Cut(headers, "\n")
 		headers = rest
@@ -81,7 +86,10 @@ func parseTagHeaders(payload []byte) (objectType, taggerName, taggerEmail string
 	}
 
 	if headers != "" {
-		return "", "", "", ErrInvalidTag
+		enc, ok := strings.CutPrefix(next(), "encoding ")
+		if !ok || !validTagEncoding(enc) || headers != "" {
+			return "", "", "", ErrInvalidTag
+		}
 	}
 
 	taggerName, taggerEmail, err = parseCommitIdentity(tagger)
@@ -89,6 +97,23 @@ func parseTagHeaders(payload []byte) (objectType, taggerName, taggerEmail string
 		return "", "", "", ErrInvalidTag
 	}
 	return strings.Clone(objType), taggerName, taggerEmail, nil
+}
+
+func validTagEncoding(enc string) bool {
+	if enc == "" || len(enc) > 64 {
+		return false
+	}
+	for i := range len(enc) {
+		c := enc[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if i > 0 && (c == '-' || c == '_' || c == '.' || c == '+' || c == ':') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validTagObjectType(s string) bool {
@@ -134,9 +159,10 @@ func validTagName(tag string) bool {
 	return true
 }
 
-func hasTagSignatureMarker(message string) bool {
-	for line := range strings.SplitSeq(message, "\n") {
-		switch line {
+func hasTagSignatureMarker(message []byte) bool {
+	for line := range bytes.SplitSeq(message, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		switch string(line) {
 		case "-----BEGIN PGP SIGNATURE-----",
 			"-----BEGIN PGP MESSAGE-----",
 			"-----BEGIN SIGNED MESSAGE-----",

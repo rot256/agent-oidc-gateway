@@ -2819,11 +2819,48 @@ func TestGitTagSigningConformance(t *testing.T) {
 	}
 	mustRunGitBin(t, gitBin, repo, baseEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.0.0")
 	sg.resetCounts()
-	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", "v1.0.0"); code != 0 {
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "config", "gpg.ssh.allowedSignersFile", allowedSigners); code != 0 {
+		t.Fatalf("gw git config gpg.ssh.allowedSignersFile failed: code=%d err=%s", code, errOut)
+	}
+	if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, "git", "verify-tag", "v1.0.0"); code != 0 {
 		t.Fatalf("gw git verify-tag failed: code=%d err=%s", code, errOut)
 	}
 	if sg.capsHits.Load() != 0 || sg.mintHits.Load() != 0 || sg.sshAccepts.Load() != 0 {
 		t.Fatalf("gw git verify-tag must run offline: caps=%d mint=%d ssh=%d", sg.capsHits.Load(), sg.mintHits.Load(), sg.sshAccepts.Load())
+	}
+
+	// 7b. Real git CRLF (--cleanup=verbatim) and Latin-1 (non-UTF-8) release notes
+	// sign, verify, and preserve exact message bytes.
+	for _, tc := range []struct {
+		tag     string
+		notes   []byte
+		gitArgs []string
+	}{
+		{
+			tag:     "v1.0.1-crlf",
+			notes:   []byte("Release notes\r\n\r\nFirst release\r\n"),
+			gitArgs: []string{"tag", "-s", "v1.0.1-crlf", "--cleanup=verbatim"},
+		},
+		{
+			tag:     "v1.0.2-latin1",
+			notes:   []byte("Release: caf\xe9\n"),
+			gitArgs: []string{"-c", "i18n.commitEncoding=ISO-8859-1", "tag", "-s", "v1.0.2-latin1", "--cleanup=verbatim"},
+		},
+	} {
+		notesFile := filepath.Join(root, tc.tag+".notes")
+		if err := os.WriteFile(notesFile, tc.notes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"git"}, tc.gitArgs...)
+		args = append(args, "-F", notesFile)
+		if code, _, errOut := runSubprocess(t, repo, baseEnv, nil, gwBin, args...); code != 0 {
+			t.Fatalf("%s signing failed: code=%d err=%s", tc.tag, code, errOut)
+		}
+		mustRunGitBin(t, gitBin, repo, baseEnv, "verify-tag", tc.tag)
+		rawTag := mustRunGitBin(t, gitBin, repo, baseEnv, "cat-file", "tag", tc.tag)
+		if !strings.Contains(rawTag, string(tc.notes)) {
+			t.Fatalf("%s message bytes were not preserved in git tag object", tc.tag)
+		}
 	}
 
 	// 8. tag.gpgSign=true signs annotated tags automatically.
