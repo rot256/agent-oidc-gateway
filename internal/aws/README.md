@@ -45,11 +45,12 @@ duration in seconds, and a public description.
    existing source identity across role chaining.
 2. Trust that principal in each role's trust policy with `sts:AssumeRole` and
    `sts:SetSourceIdentity`. Require `sts:RoleSessionName` to match `grant-gr_*`
-   and `sts:SourceIdentity` to match `gateway-gr_*` using `StringLike`. The
-   session name includes the first 58 characters of the grant ID. A combined
-   credential uses an ID of the form `gr_union-<hash>`, so its session name
-   starts with `grant-gr_union-`. The source identity contains the full ID,
-   for example `gateway-gr_union-<hash>`.
+   and `sts:SourceIdentity` to match `gateway-gr_*` using `StringLike`. Both
+   parameters are capped at 64 characters: the session name includes the first
+   58 characters of the grant ID (`grant-<prefix>`) and the source identity
+   includes the first 56 characters (`gateway-<prefix>`). A combined credential
+   uses an ID of the form `gr_union-<hash>`, so its session name starts with
+   `grant-gr_union-` and its source identity starts with `gateway-gr_union-`.
    If configured, require the template's external ID in the trust policy.
    Set each role's IAM `MaxSessionDuration` to one hour.
 3. Allow the task's permissions and `sts:GetScopedCredentials` on `*` in both
@@ -120,8 +121,9 @@ load/reload with an error naming the template and the fix (shorten the policy or
 set `source_ip_from_agent: false`). Only templates that explicitly set
 `source_ip_from_agent: false` without `source_ips` log a startup/reload warning
 instead of failing config load. Issuance and upstream failure events log
-the session's `grant` ID, every member ID under `grants`, and the full
-`source_identity`. Successful issuance also logs the expiration.
+the session's `grant` ID, every member ID under `grants`, and the exact
+64-character `source_identity` sent to STS. Successful issuance also logs the
+expiration.
 
 ## Source-IP locking
 
@@ -270,8 +272,8 @@ Derived access can have a separate lifetime:
    audit events whose `grants` list contains the affected grant ID. On the
    template's IAM role, attach an explicit `Deny` on `Action: "*"` and
    `Resource: "*"` with `StringEquals` on `aws:SourceIdentity` for the
-   exact source identities in those events. Include both the individual
-   `gateway-<grant-id>` and any `gateway-gr_union-<hash>` values. A deny on
+   exact `source_identity` values logged in those events (both single
+   `gateway-gr_<prefix>` and combined `gateway-gr_union-<prefix>` values). A deny on
    a union source identity blocks the entire combined credential. To revoke
    older sessions role-wide, use IAM's
    **Revoke active sessions** on each affected role. This adds an

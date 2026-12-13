@@ -363,7 +363,20 @@ func (v *Vendor) stsClient(ctx context.Context) (*sts.Client, error) {
 	return v.client, nil
 }
 
-func sourceIdentity(grantID string) string { return "gateway-" + grantID }
+const (
+	sourceIdentityPrefix  = "gateway-"
+	maxSourceIdentityLen  = 64
+	roleSessionNamePrefix = "grant-"
+	maxRoleSessionNameLen = 64
+)
+
+func sourceIdentity(grantID string) string {
+	return sourceIdentityPrefix + grantID[:min(len(grantID), maxSourceIdentityLen-len(sourceIdentityPrefix))]
+}
+
+func roleSessionName(grantID string) string {
+	return roleSessionNamePrefix + grantID[:min(len(grantID), maxRoleSessionNameLen-len(roleSessionNamePrefix))]
+}
 
 func scopedDuration(now, bound time.Time) int {
 	return min(maxScopeSeconds, int((bound.Sub(now)-scopeHeadroom)/time.Second))
@@ -401,7 +414,7 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 		return Credentials{}, "load_config"
 	}
 	duration := min(template.durationLimit(), max(minDurationSeconds, int(policyEnd.Sub(v.now())/time.Second)))
-	name := "grant-" + grantID[:min(len(grantID), 58)]
+	name := roleSessionName(grantID)
 	input := &sts.AssumeRoleInput{
 		RoleArn: sdk.String(template.RoleARN), RoleSessionName: sdk.String(name),
 		SourceIdentity: sdk.String(sourceIdentity(grantID)), Policy: sdk.String(template.SessionPolicy),
