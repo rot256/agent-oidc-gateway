@@ -251,11 +251,18 @@ func (h *Handler) logWarn(client, msg string, args ...any) {
 	h.log.Warn(msg, appendClientAttr(client, args)...)
 }
 
-func closeTransport(req sshgw.GitExecRequest) {
-	if req.Transport != nil {
-		_ = req.Transport.Close()
-	} else {
-		_ = req.Channel.Close()
+// agentCloser returns a function that closes the agent's connection (or,
+// without one, its channel). It captures both when called, so the function
+// can run from a cancellation callback while the caller goes on changing
+// its copy of req (such as req.Client).
+func agentCloser(req sshgw.GitExecRequest) func() {
+	transport, channel := req.Transport, req.Channel
+	return func() {
+		if transport != nil {
+			_ = transport.Close()
+		} else {
+			_ = channel.Close()
+		}
 	}
 }
 
@@ -297,8 +304,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	// lets the relay end the agent's session with an exit status over a
 	// connection that is still open, which an SSH client takes for the
 	// command ending instead of the connection being dropped.
+	closeAgent := agentCloser(req)
 	endOp := func() {
-		closeTransport(req)
+		closeAgent()
 		cancelOp()
 	}
 	stopBase := context.AfterFunc(h.baseCtx, endOp)
@@ -307,9 +315,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	// Closing an SSH channel performs protocol I/O and does not reliably
 	// unblock a writer waiting for the peer's receive window. Close the
 	// underlying connection when the operation is canceled.
-	stopTransport := context.AfterFunc(opCtx, func() {
-		closeTransport(req)
-	})
+	stopTransport := context.AfterFunc(opCtx, closeAgent)
 	defer stopTransport()
 
 	// Close the channel before wg.Done, so Close returning implies every
@@ -855,9 +861,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
+	closeAgent := agentCloser(req)
 	stopPushCancel := context.AfterFunc(pushCtx, func() {
 		up.Abort()
-		closeTransport(req)
+		closeAgent()
 	})
 	defer stopPushCancel()
 
