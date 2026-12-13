@@ -107,11 +107,25 @@ const cleartextPolicyRegex = "^(instance|listen|status_page|idp|unlock|age_ident
 // that reads it: locked startup (metadata and bootstrap parsing),
 // unattended load, and reload.
 func TestCleartextConfigLoads(t *testing.T) {
+	testCleartextConfigLoads(t, sops.Metadata{UnencryptedRegex: cleartextPolicyRegex})
+}
+
+// TestMACOnlyEncryptedConfigLoads is TestCleartextConfigLoads with SOPS's
+// mac_only_encrypted, which the gateway supports (rule 81): the MAC then
+// covers only the encrypted values.
+func TestMACOnlyEncryptedConfigLoads(t *testing.T) {
+	testCleartextConfigLoads(t, sops.Metadata{UnencryptedRegex: cleartextPolicyRegex, MACOnlyEncrypted: true})
+}
+
+func testCleartextConfigLoads(t *testing.T, meta sops.Metadata) {
 	k := generateTestAgeKey(t)
 	policy := LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{k.recipient}}
 	opts := LoadOptions{Policy: policy, AgeIdentities: []string{k.identity}}
 	plain := loadFilledExampleWithArmoredAgeIdentity(t, k, "cleartext-pass")
-	enc := encryptWithMetadata(t, plain, k.recipient, sops.Metadata{UnencryptedRegex: cleartextPolicyRegex})
+	enc := encryptWithMetadata(t, plain, k.recipient, meta)
+	if meta.MACOnlyEncrypted && !bytes.Contains(enc, []byte("mac_only_encrypted: true")) {
+		t.Fatal("encrypted config does not set mac_only_encrypted")
+	}
 	for _, cleartext := range []string{"\nlifetimes:\n", "\naccess:\n", "\ncredential_groups:\n", "  ca_key: |"} {
 		i := bytes.Index(enc, []byte(cleartext))
 		if i < 0 {
