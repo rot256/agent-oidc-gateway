@@ -1062,18 +1062,16 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 
 	stopDialCancel := context.AfterFunc(bc.ctx, func() { _ = tcpConn.Close() })
 	_ = tcpConn.SetDeadline(time.Now().Add(bc.srv.dialTimeout))
-	recorded := NewHandshakeConn(tcpConn)
-	c, chans, reqs, err := ssh.NewClientConn(recorded, creds.Addr, clientCfg)
+	c, chans, reqs, err := ssh.NewClientConn(tcpConn, creds.Addr, clientCfg)
 	stopDialCancel()
 	if err != nil {
 		stage := HandshakeStage(HandshakeFailure{
 			Err:               err,
 			HostKeyAlgorithms: clientCfg.HostKeyAlgorithms,
 			HostKeyRejected:   hostKeyMismatch.Load(),
-			TransportFailed:   recorded.Failed(),
 			AuthAttempted:     authAttempted.Load(),
 		})
-		_ = recorded.Close()
+		_ = tcpConn.Close()
 		return nil, NewUpstreamConnectError(stage, fmt.Errorf("upstream ssh handshake: %w", err))
 	}
 	_ = tcpConn.SetDeadline(time.Time{})
