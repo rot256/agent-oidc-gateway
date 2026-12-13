@@ -229,18 +229,19 @@ func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, *trackedSSH
 		_ = tracked.Close()
 	})
 	_ = tracked.SetDeadline(time.Now().Add(h.dialTimeout))
-	c, chans, reqs, err := ssh.NewClientConn(tracked, h.upstreamAddr, clientCfg)
+	recorded := sshgw.NewHandshakeConn(tracked)
+	c, chans, reqs, err := ssh.NewClientConn(recorded, h.upstreamAddr, clientCfg)
 	stopCancel()
 	if err != nil {
-		tracked.markClosing()
-		_ = tracked.Close()
 		stage := sshgw.HandshakeStage(sshgw.HandshakeFailure{
 			Err:               err,
 			HostKeyAlgorithms: h.hostKeyAlgos,
 			HostKeyRejected:   hostKeyMismatch.Load() || errors.Is(err, errUpstreamHostKeyMismatch),
-			TransportFailed:   tracked.abortedBeforeChannelClose(),
+			TransportFailed:   recorded.Failed(),
 			AuthAttempted:     authAttempted.Load(),
 		})
+		tracked.markClosing()
+		_ = recorded.Close()
 		return nil, nil, stage, fmt.Errorf("upstream ssh handshake: %w", err)
 	}
 	_ = tracked.SetDeadline(time.Time{})

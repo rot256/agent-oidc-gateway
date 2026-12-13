@@ -720,6 +720,26 @@ func TestExecRejectionPaths(t *testing.T) {
 			},
 		},
 		{
+			name: "upstream_refuses_login",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				otherKey, _ := sshtest.GenerateEd25519KeyPair(t)
+				h, buf := newHandler(t, newLiveAuth(), func(cfg *Config) {
+					cfg.SSHKeyPEM = otherKey
+				})
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not connect to GitHub (log ",
+			checkLog: func(t *testing.T, _ rawExecResult, logText string) {
+				if !strings.Contains(logText, `"stage":"auth"`) {
+					t.Errorf("audit log missing stage auth:\n%s", logText)
+				}
+			},
+		},
+		{
 			name: "upstream_host_key_of_another_type",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				// GitHub presents an Ed25519 key; pin only an ECDSA one, so

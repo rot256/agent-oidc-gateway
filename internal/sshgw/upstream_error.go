@@ -149,15 +149,23 @@ func HandshakeStage(f HandshakeFailure) UpstreamConnectStage {
 	return ConnectStageHandshake
 }
 
-// failureRecordingConn records whether a read from or write to the
-// connection has failed.
-type failureRecordingConn struct {
+// HandshakeConn records whether reading from or writing to the connection
+// failed while it was open, for HandshakeFailure.TransportFailed. Failures
+// after it was closed (x/crypto/ssh closes it when the handshake fails, and
+// its reader then fails) are the close's doing and not recorded.
+type HandshakeConn struct {
 	net.Conn
-	mu     sync.Mutex
-	failed bool
+	mu      sync.Mutex
+	closing bool
+	failed  bool
 }
 
-func (c *failureRecordingConn) Read(p []byte) (int, error) {
+// NewHandshakeConn wraps conn for an SSH client handshake.
+func NewHandshakeConn(conn net.Conn) *HandshakeConn {
+	return &HandshakeConn{Conn: conn}
+}
+
+func (c *HandshakeConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if err != nil {
 		c.markFailed()
@@ -165,7 +173,7 @@ func (c *failureRecordingConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *failureRecordingConn) Write(p []byte) (int, error) {
+func (c *HandshakeConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if err != nil {
 		c.markFailed()
@@ -173,13 +181,25 @@ func (c *failureRecordingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *failureRecordingConn) markFailed() {
+// Close marks the connection closing, then closes it.
+func (c *HandshakeConn) Close() error {
 	c.mu.Lock()
-	c.failed = true
+	c.closing = true
+	c.mu.Unlock()
+	return c.Conn.Close()
+}
+
+func (c *HandshakeConn) markFailed() {
+	c.mu.Lock()
+	if !c.closing {
+		c.failed = true
+	}
 	c.mu.Unlock()
 }
 
-func (c *failureRecordingConn) hasFailed() bool {
+// Failed reports whether a read or write failed while the connection was
+// open.
+func (c *HandshakeConn) Failed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.failed
