@@ -89,3 +89,26 @@ func TestSessionLifetimeRejectsNonPositive(t *testing.T) {
 		}()
 	}
 }
+
+// TestUISessionCookieRoundsUpToWholeSeconds checks that the cookie never
+// expires before the session's maximum: a sub-second or fractional max
+// rounds up, where truncation gave no Max-Age (500ms) or one too short
+// (1.5s gave 1).
+func TestUISessionCookieRoundsUpToWholeSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		max  time.Duration
+		want int
+	}{
+		{time.Nanosecond, 1},
+		{500 * time.Millisecond, 1},
+		{time.Second, 1},
+		{1500 * time.Millisecond, 2},
+		{2 * time.Second, 2},
+		{time.Hour + time.Millisecond, 3601},
+	} {
+		c := newSessionClock(t, WithSessionLifetime(config.UISessionLifetime{Idle: tc.max, Max: tc.max}))
+		if c.cookie.MaxAge != tc.want {
+			t.Errorf("max %v: cookie MaxAge = %d, want %d", tc.max, c.cookie.MaxAge, tc.want)
+		}
+	}
+}
