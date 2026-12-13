@@ -13,7 +13,7 @@ import (
 // access token, which cannot have Checks read access: a query that selects
 // the head commit's statusCheckRollup gets its data with the rollup null
 // plus a FORBIDDEN error at that path (captured from the real API on
-// gw-test-user/gw-canary). Other queries succeed.
+// gw-test-user/GW-Canary). Other queries succeed.
 func forbiddenChecksGitHub(t *testing.T, queries *[]string) roundTripFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		req := testGraphRequest(r)

@@ -23,7 +23,7 @@ package e2e_test
 //                                 signing.key; registered as an SSH signing
 //                                 key on gw-test-user).
 //   - GW_E2E_GITHUB_TOKEN         Fine-grained GitHub token on gw-test-user
-//                                 scoped to gw-canary (Contents, Pull
+//                                 scoped to GW-Canary (Contents, Pull
 //                                 requests, Issues, Actions read/write).
 //                                 Required for gateway repository-ID pinning,
 //                                 gw gh verification, and GitHub commit
@@ -31,7 +31,7 @@ package e2e_test
 //
 // Optional environment variables:
 //   - GW_E2E_GITHUB_REPO          Target private repo in owner/repo form
-//                                 (defaults to gw-test-user/gw-canary).
+//                                 (defaults to gw-test-user/GW-Canary).
 //   - GW_E2E_COMMIT_NAME          Commit author/committer name (defaults to
 //                                 the repository owner, e.g. gw-test-user).
 //   - GW_E2E_COMMIT_EMAIL         Commit author/committer email (defaults to
@@ -104,7 +104,10 @@ import (
 )
 
 const (
-	defaultRealGitHubRepo = "gw-test-user/gw-canary"
+	// The canary repository's name has capitals on purpose: GitHub matches
+	// owner and repository names case-insensitively, while the gateway
+	// lowercases grant targets, so every run exercises that path.
+	defaultRealGitHubRepo = "gw-test-user/GW-Canary"
 	realGitHubCanarySlug  = "canary"
 
 	// Literal expected first-enrollment identity and heartbeat destination.
@@ -962,7 +965,17 @@ func canaryRefusedBranchWrite(repoSlug, branch string) (canaryRefusal, error) {
 	if err != nil {
 		return canaryRefusal{}, err
 	}
-	return canaryRefusal{pair: pair, advice: credservice.PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true}}, nil
+	return spelledRefusal(repoSlug, pair, credservice.PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true}), nil
+}
+
+// spelledRefusal names the repository as the agent spelled it (target is
+// owner/repo, optionally followed by @...), as the gateway does in its
+// diagnostics; parsed pairs are lowercased.
+func spelledRefusal(target string, pair grants.Pair, advice credservice.PairAdvice) canaryRefusal {
+	slug, _, _ := strings.Cut(target, "@")
+	owner, repo, _ := strings.Cut(slug, "/")
+	pair, advice = credservice.WithRepoSpelling(pair, advice, owner, repo)
+	return canaryRefusal{pair: pair, advice: advice}
 }
 
 // canaryRefusedPair is a pair policy refuses with no alternative: a tag
@@ -972,7 +985,7 @@ func canaryRefusedPair(permission, target string) (canaryRefusal, error) {
 	if err != nil {
 		return canaryRefusal{}, err
 	}
-	return canaryRefusal{pair: pair, advice: credservice.PairAdvice{Refused: true}}, nil
+	return spelledRefusal(target, pair, credservice.PairAdvice{Refused: true}), nil
 }
 
 // canaryUnconfiguredRepo names a repository next to the canary that the
@@ -1209,7 +1222,7 @@ func TestRealGitHubEnvValidation(t *testing.T) {
 func TestRealGitHubAPIVerifiers(t *testing.T) {
 	const (
 		token = "ghp_secret_unit_test_token_do_not_echo"
-		repo  = "gw-test-user/gw-canary"
+		repo  = "gw-test-user/GW-Canary"
 		oid   = "0123456789abcdef0123456789abcdef01234567"
 	)
 
@@ -1357,13 +1370,13 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 		want    string
 	}{
 		{"default_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "main")),
-			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
 		{"foreign_branch", mustRefusal(canaryRefusedBranchWrite(defaultRealGitHubRepo, "agent/other/heartbeat")),
-			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@agent/other/heartbeat; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"},
+			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@agent/other/heartbeat; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"},
 		{"tag", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsWrite, defaultRealGitHubRepo+"@tag:canary-refused-abcd")),
-			"gateway: access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"},
+			"gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"},
 		{"unconfigured_repo_read", mustRefusal(canaryRefusedPair(githubpolicy.PermContentsRead, canaryUnconfiguredRepo(defaultRealGitHubRepo))),
-			"gateway: access denied: missing github:contents:read gw-test-user/gw-canary-unconfigured; gateway policy does not allow it: ask the human"},
+			"gateway: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; gateway policy does not allow it: ask the human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := terms(tc.refusal.pair)
@@ -1420,8 +1433,8 @@ func TestCanaryRefusalAdvice(t *testing.T) {
 
 func TestMatchRemoteRejectedLine(t *testing.T) {
 	const mainOID = "0123456789abcdef0123456789abcdef01234567"
-	const mainReason = "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/gw-canary@agent/canary/* instead (standing access: no gw add needed)"
-	mainOut := "To ssh://git@gw.invalid/gw-test-user/gw-canary.git\n" +
+	const mainReason = "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main; gateway policy does not allow it: ask the human, or use github:contents:write gw-test-user/GW-Canary@agent/canary/* instead (standing access: no gw add needed)"
+	mainOut := "To ssh://git@gw.invalid/gw-test-user/GW-Canary.git\n" +
 		" ! [remote rejected] " + mainOID + " -> main (" + mainReason + ")\n" +
 		"error: failed to push some refs\n"
 	if !matchRemoteRejectedLine(mainOut, mainOID, "main", mainReason) {
@@ -1438,14 +1451,14 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 	if matchRemoteRejectedLine(mainOut, "HEAD", "main", mainReason) {
 		t.Fatal("matched wrong source ref")
 	}
-	if matchRemoteRejectedLine(mainOut, mainOID, "main", "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@main") {
+	if matchRemoteRejectedLine(mainOut, mainOID, "main", "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@main") {
 		t.Fatal("matched partial reason instead of exact complete reason")
 	}
 	if matchRemoteRejectedLine(mainOut+" ! [remote rejected] "+mainOID+" -> main ("+mainReason+") extra\n", mainOID, "main", mainReason+" extra") {
 		t.Fatal("matched trailing text outside parentheses")
 	}
 
-	const tagReason = "gateway: access denied: missing github:contents:write gw-test-user/gw-canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"
+	const tagReason = "gateway: access denied: missing github:contents:write gw-test-user/GW-Canary@tag:canary-refused-abcd; gateway policy does not allow it: ask the human"
 	tagOut := " ! [remote rejected] " + mainOID + " -> canary-refused-abcd (" + tagReason + ")\n"
 	if !matchRemoteRejectedLine(tagOut, mainOID, "canary-refused-abcd", tagReason) {
 		t.Fatalf("expected tag refusal line to match:\n%s", tagOut)
@@ -1461,7 +1474,7 @@ func TestMatchRemoteRejectedLine(t *testing.T) {
 		t.Fatal("matched local non-fast-forward rejection as remote gateway refusal")
 	}
 
-	const readReason = "gateway: access denied: missing github:contents:read gw-test-user/gw-canary-unconfigured; gateway policy does not allow it: ask the human"
+	const readReason = "gateway: access denied: missing github:contents:read gw-test-user/GW-Canary-unconfigured; gateway policy does not allow it: ask the human"
 	if !containsExactLine("remote: hello\n"+readReason+"\nfatal: Could not read\n", readReason) {
 		t.Fatal("containsExactLine failed to match exact diagnostic line")
 	}
@@ -1718,6 +1731,15 @@ func TestRealGitHubE2E(t *testing.T) {
 	}
 	if repoMeta.DefaultBranchRef.Name != defaultBranch || !strings.EqualFold(repoMeta.URL, "https://github.com/"+repoSlug) {
 		t.Fatalf("step repo-view: defaultBranchRef %q url %q, want %q https://github.com/%s", repoMeta.DefaultBranchRef.Name, repoMeta.URL, defaultBranch, repoSlug)
+	}
+	// The repository spelled in lowercase, as gw git and the gateway's
+	// grant targets name it, is the same repository on GitHub.
+	var lowerMeta struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	}
+	mustGWJSON(t, "repo-view-lowercase", wsDir, &lowerMeta, "gh", "repo", "view", strings.ToLower(repoSlug), "--json", "nameWithOwner")
+	if !strings.EqualFold(lowerMeta.NameWithOwner, repoSlug) {
+		t.Fatalf("step repo-view-lowercase: nameWithOwner %q, want %q", lowerMeta.NameWithOwner, repoSlug)
 	}
 	repoText := mustGW(t, "repo-view", wsDir, nil, "gh", "repo", "view", repoSlug)
 	if !strings.HasPrefix(repoText.out, "name:\t"+repoSlug+"\ndescription:\t") {
@@ -2214,7 +2236,7 @@ func TestRealGitHubE2E(t *testing.T) {
 func TestEnsureCanaryIssue(t *testing.T) {
 	const (
 		token = "ghp_secret_unit_test_token_do_not_echo"
-		repo  = "gw-test-user/gw-canary"
+		repo  = "gw-test-user/GW-Canary"
 	)
 	var (
 		mu      sync.Mutex
@@ -2354,12 +2376,12 @@ func TestGHOutputHelpers(t *testing.T) {
 		out  string
 		want int
 	}{
-		{"https://github.com/gw-test-user/gw-canary/pull/5\n", 5},
+		{"https://github.com/gw-test-user/GW-Canary/pull/5\n", 5},
 		{"Creating pull request for agent/canary/probe into main\n\nhttps://github.com/GW-Test-User/gw-canary/pull/17\n", 17},
-		{"https://github.com/gw-test-user/gw-canary/issues/5\n", 0},
-		{"https://github.com/gw-test-user/gw-canary-other/pull/5\n", 0},
-		{"https://github.com/gw-test-user/gw-canary/pull/\n", 0},
-		{"https://github.com/gw-test-user/gw-canary/pull/0\n", 0},
+		{"https://github.com/gw-test-user/GW-Canary/issues/5\n", 0},
+		{"https://github.com/gw-test-user/GW-Canary-other/pull/5\n", 0},
+		{"https://github.com/gw-test-user/GW-Canary/pull/\n", 0},
+		{"https://github.com/gw-test-user/GW-Canary/pull/0\n", 0},
 		{"", 0},
 	} {
 		n, err := parsePRURLNumber(tc.out, defaultRealGitHubRepo)
@@ -2380,7 +2402,7 @@ func TestGHOutputHelpers(t *testing.T) {
 func TestWaitForProbeRun(t *testing.T) {
 	const (
 		token  = "ghp_secret_unit_test_token_do_not_echo"
-		repo   = "gw-test-user/gw-canary"
+		repo   = "gw-test-user/GW-Canary"
 		sha    = "0123456789abcdef0123456789abcdef01234567"
 		branch = realGitHubProbeBranch
 	)
@@ -2444,7 +2466,7 @@ func TestWaitForProbeRun(t *testing.T) {
 func TestTokenReadsChecks(t *testing.T) {
 	const (
 		token = "ghp_secret_unit_test_token_do_not_echo"
-		repo  = "gw-test-user/gw-canary"
+		repo  = "gw-test-user/GW-Canary"
 		sha   = "0123456789abcdef0123456789abcdef01234567"
 	)
 	for _, tc := range []struct {
