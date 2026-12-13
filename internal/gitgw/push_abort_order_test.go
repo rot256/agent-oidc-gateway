@@ -150,30 +150,44 @@ func (p pushEndPhase) String() string {
 // onSessionCheck before each liveness check (numbered from 1).
 type revokeOnAuth struct {
 	Authorizer
+	mu                    sync.Mutex
 	beforeRefs, afterRefs func()
 	onSessionCheck        func(n int)
 	hideSessionEnd        bool
 	checks                int
 }
 
+// set changes the hooks under the lock the handler's calls take.
+func (a *revokeOnAuth) set(fn func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn()
+}
+
 func (a *revokeOnAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, refs ...grants.Target) (*credservice.AuthorizationResult, error) {
-	if len(refs) > 0 && a.beforeRefs != nil {
-		a.beforeRefs()
+	a.mu.Lock()
+	before, after := a.beforeRefs, a.afterRefs
+	a.mu.Unlock()
+	if len(refs) > 0 && before != nil {
+		before()
 	}
 	res, err := a.Authorizer.AuthorizeGitPush(ctx, id, owner, repo, refs...)
-	if len(refs) > 0 && a.afterRefs != nil {
-		a.afterRefs()
+	if len(refs) > 0 && after != nil {
+		after()
 	}
 	return res, err
 }
 
 func (a *revokeOnAuth) SessionLive(id string) (<-chan struct{}, bool) {
+	a.mu.Lock()
 	a.checks++
-	if a.onSessionCheck != nil {
-		a.onSessionCheck(a.checks)
+	n, onCheck, hide := a.checks, a.onSessionCheck, a.hideSessionEnd
+	a.mu.Unlock()
+	if onCheck != nil {
+		onCheck(n)
 	}
 	done, live := a.Authorizer.SessionLive(id)
-	if a.hideSessionEnd {
+	if hide {
 		// The relay's watcher must not be what drops the connection.
 		return nil, live
 	}
@@ -272,34 +286,38 @@ func testPushGrantEndOrder(t *testing.T, phase pushEndPhase) {
 	}
 	switch phase {
 	case pushEndBeforeBinding:
-		authz.afterRefs = revokeOther
+		authz.set(func() { authz.afterRefs = revokeOther })
 	case pushEndSessionAtFinalCheck:
 		// Neither the relay's watcher nor the end of the operation's
 		// context (which the session's end also cancels) must be what
 		// drops the connection: hide the one, and with one processor
 		// the handler refuses the push before the other runs.
-		authz.hideSessionEnd = true
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 		// The first liveness check is the operation's admission, the
 		// second the push's final check before forwarding.
-		authz.onSessionCheck = func(n int) {
-			if n == 2 {
-				if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver", nil); err != nil {
-					t.Error(err)
+		authz.set(func() {
+			authz.hideSessionEnd = true
+			authz.onSessionCheck = func(n int) {
+				if n == 2 {
+					if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver", nil); err != nil {
+						t.Error(err)
+					}
 				}
 			}
-		}
+		})
 	case pushEndAdmittingGrantBeforeRefs:
 		// The handler goes on to refuse the push in the goroutine that
 		// revoked the grant; with one processor the relay's watcher,
 		// woken by the revocation, does not get to drop the connection
 		// first.
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-		authz.beforeRefs = func() {
-			if err := mgr.RevokeGrant(context.Background(), req.SessionID, admitted.GrantID, "approver", nil); err != nil {
-				t.Error(err)
+		authz.set(func() {
+			authz.beforeRefs = func() {
+				if err := mgr.RevokeGrant(context.Background(), req.SessionID, admitted.GrantID, "approver", nil); err != nil {
+					t.Error(err)
+				}
 			}
-		}
+		})
 	default:
 		// Once the commands reach GitHub, end the other grant and hold
 		// the push there until the gateway closes the upstream.
