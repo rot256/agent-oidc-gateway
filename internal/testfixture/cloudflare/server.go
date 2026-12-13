@@ -46,8 +46,12 @@ type Fake struct {
 	gzipEchoes int
 
 	mu                    sync.Mutex
-	zones                 map[string]string // name -> id
+	zones                 map[string]string // canonical lowercase name -> id
 	zoneLookupUnavailable bool
+	groups                []map[string]any
+	permGroupPageSize     int // 0 disables pagination; >0 paginates permission_groups
+	rateLimitFailures     int
+	rateLimitRetryAfter   string
 	tokens                map[string]*Token
 	order                 []string
 	deleteFailures        int // fail this many deletes with HTTP 500
@@ -121,8 +125,10 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 			"example.org":      "9a7806061c88ada191ed06f989cc3dac",
 			"auto.example.com": "5f2a6d4b3c1e0f9a8b7c6d5e4f3a2b1c",
 		},
-		tokens:     make(map[string]*Token),
-		createGate: make(map[string]*createGate),
+		groups:            slices.Clone(fakeGroups),
+		permGroupPageSize: 5,
+		tokens:            make(map[string]*Token),
+		createGate:        make(map[string]*createGate),
 	}
 	// The operator's minting token: Account API Tokens Write and Zone Read on
 	// the account. The fake authorizes every call by the caller's policy.
@@ -145,17 +151,46 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 
 func (f *Fake) BaseURL() string { return f.Server.URL + "/client/v4" }
 
+func canonicalZoneName(name string) string {
+	return strings.ToLower(strings.TrimSuffix(name, "."))
+}
+
 func (f *Fake) ZoneID(name string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.zones[name]
+	return f.zones[canonicalZoneName(name)]
 }
 
 // SetZone changes the ID returned by a subsequent zone lookup.
 func (f *Fake) SetZone(name, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.zones[name] = id
+	f.zones[canonicalZoneName(name)] = id
+}
+
+// SetPermissionGroupPageSize configures how many permission groups are returned
+// per page from GET /accounts/{id}/tokens/permission_groups. 0 returns all
+// groups in one unpaginated page.
+func (f *Fake) SetPermissionGroupPageSize(n int) {
+	f.mu.Lock()
+	f.permGroupPageSize = n
+	f.mu.Unlock()
+}
+
+// SetPermissionGroups replaces the fake's permission group catalog.
+func (f *Fake) SetPermissionGroups(groups []map[string]any) {
+	f.mu.Lock()
+	f.groups = slices.Clone(groups)
+	f.mu.Unlock()
+}
+
+// SetRateLimitFailures makes the next n API requests return HTTP 429 with
+// Retry-After set to retryAfter (if non-empty).
+func (f *Fake) SetRateLimitFailures(n int, retryAfter string) {
+	f.mu.Lock()
+	f.rateLimitFailures = n
+	f.rateLimitRetryAfter = retryAfter
+	f.mu.Unlock()
 }
 
 // SetZoneLookupUnavailable controls whether zone lookups return HTTP 503.
@@ -279,6 +314,19 @@ func bearer(r *http.Request) string {
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if f.rateLimitFailures > 0 {
+		f.rateLimitFailures--
+		retryAfter := f.rateLimitRetryAfter
+		f.mu.Unlock()
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		writeErr(w, http.StatusTooManyRequests, 971, "Rate limit exceeded")
+		return
+	}
+	f.mu.Unlock()
+
 	path := strings.TrimPrefix(r.URL.Path, "/client/v4")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	tokensBase := "accounts/" + AccountID + "/tokens"
@@ -295,7 +343,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case path == "/"+tokensBase+"/permission_groups" && r.Method == http.MethodGet:
-			writeJSON(w, 200, fakeGroups, nil)
+			f.listPermissionGroups(w, r)
 		case path == "/"+tokensBase && r.Method == http.MethodPost:
 			f.create(w, r)
 		case path == "/"+tokensBase && r.Method == http.MethodGet:
@@ -325,10 +373,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, 1001, "unexpected account.id")
 			return
 		}
-		name := r.URL.Query().Get("name")
+		canon := canonicalZoneName(r.URL.Query().Get("name"))
 		var out []map[string]any
-		if id := f.ZoneID(name); id != "" && covers(caller, ZoneReadID, "com.cloudflare.api.account.zone."+id) {
-			out = append(out, map[string]any{"id": id, "name": name, "account": map[string]string{"id": AccountID}})
+		if id := f.ZoneID(canon); id != "" && covers(caller, ZoneReadID, "com.cloudflare.api.account.zone."+id) {
+			out = append(out, map[string]any{"id": id, "name": canon, "account": map[string]string{"id": AccountID}})
 		}
 		writeJSON(w, 200, out, nil)
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "dns_records":
@@ -354,9 +402,45 @@ func covers(tok Token, group, resource string) bool {
 	return false
 }
 
+func (f *Fake) listPermissionGroups(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	all := slices.Clone(f.groups)
+	defaultPerPage := f.permGroupPageSize
+	f.mu.Unlock()
+
+	if defaultPerPage <= 0 {
+		writeJSON(w, 200, all, nil)
+		return
+	}
+	q := r.URL.Query()
+	page := 1
+	if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
+		page = p
+	}
+	perPage := defaultPerPage
+	if pp, err := strconv.Atoi(q.Get("per_page")); err == nil && pp > 0 {
+		perPage = pp
+	}
+	start := min((page-1)*perPage, len(all))
+	end := min(start+perPage, len(all))
+	totalPages := (len(all) + perPage - 1) / perPage
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	writeJSON(w, 200, all[start:end], map[string]any{
+		"result_info": map[string]int{
+			"page":        page,
+			"per_page":    perPage,
+			"count":       end - start,
+			"total_count": len(all),
+			"total_pages": totalPages,
+		},
+	})
+}
+
 // lookup returns a copy of the live token presented by r, checking its time
 // window and IP condition the way Cloudflare does.
-func (f *Fake) lookup(r *http.Request) (Token, int, string) {
+func (f *Fake) lookup(r *http.Request) (Token, int, int, string) {
 	presented := bearer(r)
 	f.mu.Lock()
 	var tok *Token
@@ -373,10 +457,10 @@ func (f *Fake) lookup(r *http.Request) (Token, int, string) {
 	now := time.Now()
 	switch {
 	case tok == nil || cp.Status != "active":
-		return cp, 401, "Invalid API Token"
+		return cp, 401, 1000, "Invalid API Token"
 	case !cp.NotBefore.IsZero() && now.Add(2*time.Second).Before(cp.NotBefore),
 		!cp.ExpiresOn.IsZero() && !now.Before(cp.ExpiresOn):
-		return cp, 401, "Invalid API Token"
+		return cp, 401, 1000, "Invalid API Token"
 	}
 	if cp.Condition != nil && len(cp.Condition.RequestIP.In) > 0 {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -388,16 +472,16 @@ func (f *Fake) lookup(r *http.Request) (Token, int, string) {
 			}
 		}
 		if !allowed {
-			return cp, 403, "Cannot use the access token from location"
+			return cp, 403, 9109, "Cannot use the access token from location"
 		}
 	}
-	return cp, 0, ""
+	return cp, 0, 0, ""
 }
 
 func (f *Fake) authorize(w http.ResponseWriter, r *http.Request, group, resource string) (Token, bool) {
-	tok, status, msg := f.lookup(r)
+	tok, status, code, msg := f.lookup(r)
 	if status != 0 {
-		writeErr(w, status, 1000, msg)
+		writeErr(w, status, code, msg)
 		return tok, false
 	}
 	if !covers(tok, group, resource) {
@@ -424,8 +508,11 @@ func (f *Fake) decodeBody(w http.ResponseWriter, r *http.Request) (fakeTokenBody
 			writeErr(w, 400, 6003, "bad effect")
 			return body, false
 		}
+		f.mu.Lock()
+		groups := slices.Clone(f.groups)
+		f.mu.Unlock()
 		for _, g := range p.PermissionGroups {
-			if !slices.ContainsFunc(fakeGroups, func(m map[string]any) bool { return m["id"] == g.ID }) {
+			if !slices.ContainsFunc(groups, func(m map[string]any) bool { return m["id"] == g.ID }) {
 				writeErr(w, 400, 1001, "unknown permission group "+g.ID)
 				return body, false
 			}
@@ -605,9 +692,9 @@ func (f *Fake) protected(w http.ResponseWriter, r *http.Request, resource string
 	f.mu.Lock()
 	f.protectedAuth = append(f.protectedAuth, presented)
 	f.mu.Unlock()
-	tok, status, msg := f.lookup(r)
+	tok, status, code, msg := f.lookup(r)
 	if status != 0 {
-		writeErr(w, status, 1000, msg)
+		writeErr(w, status, code, msg)
 		return
 	}
 	covered := false

@@ -111,20 +111,39 @@ func isTransient(err error) bool {
 	return err != nil
 }
 
+type resultInfo struct {
+	Page       int `json:"page"`
+	PerPage    int `json:"per_page"`
+	Count      int `json:"count"`
+	TotalCount int `json:"total_count"`
+	TotalPages int `json:"total_pages"`
+}
+
 type envelope struct {
 	Success bool `json:"success"`
 	Errors  []struct {
 		Code int `json:"code"`
 	} `json:"errors"`
-	Result json.RawMessage `json:"result"`
+	Result     json.RawMessage `json:"result"`
+	ResultInfo *resultInfo     `json:"result_info,omitempty"`
 }
 
 func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
-	return c.doAs(ctx, c.token.Reveal(), method, path, query, body, out)
+	_, err := c.doAsPage(ctx, c.token.Reveal(), method, path, query, body, out)
+	return err
+}
+
+func (c *client) doPage(ctx context.Context, method, path string, query url.Values, body, out any) (*resultInfo, error) {
+	return c.doAsPage(ctx, c.token.Reveal(), method, path, query, body, out)
 }
 
 // doAs makes the call with bearer instead of the minting token.
 func (c *client) doAs(ctx context.Context, bearer, method, path string, query url.Values, body, out any) error {
+	_, err := c.doAsPage(ctx, bearer, method, path, query, body, out)
+	return err
+}
+
+func (c *client) doAsPage(ctx context.Context, bearer, method, path string, query url.Values, body, out any) (*resultInfo, error) {
 	u := c.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -133,13 +152,13 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Never log request headers or credentials injected here.
 	req.Header.Set("Authorization", "Bearer "+bearer)
@@ -155,12 +174,12 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return fmt.Errorf("cloudflare API %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("cloudflare API %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, errors.New(errSummary(err)))
+		return nil, fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, errors.New(errSummary(err)))
 	}
 	var env envelope
 	jsonErr := json.Unmarshal(raw, &env)
@@ -169,14 +188,14 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 		for _, e := range env.Errors {
 			apiErr.Codes = append(apiErr.Codes, e.Code)
 		}
-		return apiErr
+		return nil, apiErr
 	}
 	if out != nil {
 		if err := json.Unmarshal(env.Result, out); err != nil {
-			return localErrorf("cloudflare API %s %s: malformed result", method, path)
+			return nil, localErrorf("cloudflare API %s %s: malformed result", method, path)
 		}
 	}
-	return nil
+	return env.ResultInfo, nil
 }
 
 // tokenPolicy is one entry of a token's `policies`.
@@ -190,8 +209,9 @@ type permissionRef struct {
 	ID string `json:"id"`
 }
 
-// tokenCondition limits where a token may be used from. The API reference
-// for account tokens spells the key `request_ip`.
+// tokenCondition limits where a token may be used from. Cloudflare's OpenAPI
+// schema (iam_condition), cloudflare-go v7, and terraform-provider-cloudflare
+// v5 spell the key `request_ip`.
 type tokenCondition struct {
 	RequestIP ipCondition `json:"request_ip"`
 }
@@ -284,11 +304,71 @@ type permissionGroup struct {
 }
 
 func (c *client) permissionGroups(ctx context.Context) ([]permissionGroup, error) {
-	var out []permissionGroup
-	if err := c.do(ctx, http.MethodGet, c.tokensPath()+"/permission_groups", nil, nil, &out); err != nil {
-		return nil, err
+	path := c.tokensPath() + "/permission_groups"
+	var all []permissionGroup
+	seen := make(map[string]struct{})
+	var q url.Values
+	var expectedPages, expectedTotal, perPage int
+	for page := 1; page <= 1000; page++ {
+		var batch []permissionGroup
+		info, err := c.doPage(ctx, http.MethodGet, path, q, nil, &batch)
+		if err != nil {
+			return nil, err
+		}
+		added := 0
+		for _, g := range batch {
+			if g.ID != "" {
+				if _, dup := seen[g.ID]; dup {
+					continue
+				}
+				seen[g.ID] = struct{}{}
+			}
+			all = append(all, g)
+			added++
+		}
+		if info == nil {
+			if page > 1 {
+				return nil, localErrorf("cloudflare API GET %s: missing result_info on page %d", path, page)
+			}
+			return all, nil
+		}
+		if info.TotalPages > 0 {
+			expectedPages = info.TotalPages
+		}
+		if info.TotalCount > 0 {
+			expectedTotal = info.TotalCount
+		}
+		if info.PerPage > 0 {
+			perPage = info.PerPage
+		}
+		if expectedPages == 0 && expectedTotal == 0 {
+			if page > 1 {
+				return nil, localErrorf("cloudflare API GET %s: incomplete pagination metadata on page %d", path, page)
+			}
+			return all, nil
+		}
+		more := false
+		switch {
+		case expectedPages > 0:
+			more = page < expectedPages
+		case expectedTotal > 0:
+			more = len(all) < expectedTotal
+		}
+		if !more {
+			if expectedTotal > 0 && len(all) < expectedTotal {
+				return nil, localErrorf("cloudflare API GET %s: incomplete paginated result (%d of %d)", path, len(all), expectedTotal)
+			}
+			return all, nil
+		}
+		if len(batch) == 0 || added == 0 {
+			return nil, localErrorf("cloudflare API GET %s: pagination did not advance at page %d", path, page)
+		}
+		q = url.Values{"page": {strconv.Itoa(page + 1)}}
+		if perPage > 0 {
+			q.Set("per_page", strconv.Itoa(perPage))
+		}
 	}
-	return out, nil
+	return nil, localErrorf("cloudflare API GET %s: exceeded page limit", path)
 }
 
 // errZoneNotFound means the account has no zone with that exact name.
