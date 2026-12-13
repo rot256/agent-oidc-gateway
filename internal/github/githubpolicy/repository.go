@@ -33,6 +33,31 @@ var ErrRepoLookupUnconfigured = errors.New("GitHub repository lookup is not conf
 // repository lookup.
 var ErrRepoLookupFailed = errors.New("GitHub repository lookup failed")
 
+// LookupFailure classifies a repository lookup failure for logs: a closed
+// kind and, for an unexpected HTTP status, the status. Nothing of the
+// requested name or of the response body is returned.
+func LookupFailure(err error) (kind string, status int) {
+	var statusErr *RepoLookupStatusError
+	switch {
+	case err == nil:
+		return "none", 0
+	case errors.Is(err, ErrRepoNotFound):
+		return "not_found", 0
+	case errors.As(err, &statusErr):
+		return "status", statusErr.StatusCode
+	case errors.Is(err, ErrRepoLookupUnconfigured):
+		return "unconfigured", 0
+	case errors.Is(err, ErrInvalidRepoResponse):
+		return "invalid_response", 0
+	case errors.Is(err, ErrRepoLookupFailed):
+		return "transport", 0
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "interrupted", 0
+	default:
+		return "other", 0
+	}
+}
+
 // RepoLookupStatusError reports a non-200 HTTP status returned by GitHub during
 // repository identity resolution.
 type RepoLookupStatusError struct {

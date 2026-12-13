@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -15,9 +16,66 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// ErrRepositoryIdentity means GitHub could not confirm the repository identity
-// bound to the grant or pending request.
-var ErrRepositoryIdentity = errors.New("GitHub repository identity not verified")
+// RepositoryCause is the closed set of reasons the gateway cannot use a
+// GitHub repository. Its values are safe to log.
+type RepositoryCause string
+
+const (
+	// RepositoryNotFound: GitHub does not show the repository under the
+	// name to the gateway's credential. It does not exist, the credential
+	// cannot see it, or it moved to another name.
+	RepositoryNotFound RepositoryCause = "not_found"
+	// RepositoryLookupFailed: the gateway could not ask GitHub (transport
+	// failure, unexpected status or response). Retrying may help.
+	RepositoryLookupFailed RepositoryCause = "lookup_failed"
+	// RepositoryIdentityChanged: the name now leads to a different
+	// repository than the one the grant was approved for (deleted and
+	// recreated, or another repository took the name).
+	RepositoryIdentityChanged RepositoryCause = "identity_changed"
+)
+
+func (c RepositoryCause) LogValue() slog.Value { return slog.StringValue(string(c)) }
+
+// RepositoryError reports why the gateway could not use a GitHub repository.
+type RepositoryError struct {
+	Repository string // owner/repository as it was named
+	Cause      RepositoryCause
+	Err        error // the upstream failure, if any
+}
+
+func (e *RepositoryError) Error() string {
+	var msg string
+	switch e.Cause {
+	case RepositoryNotFound:
+		msg = "GitHub repository " + e.Repository + " not found"
+	case RepositoryLookupFailed:
+		msg = "GitHub repository " + e.Repository + " could not be checked"
+	default:
+		msg = "GitHub repository " + e.Repository + " is not the repository the grant was approved for"
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *RepositoryError) Unwrap() error { return e.Err }
+
+// Is matches a *RepositoryError target with the same cause, and the same
+// repository when the target names one.
+func (e *RepositoryError) Is(target error) bool {
+	t, ok := target.(*RepositoryError)
+	return ok && t.Cause == e.Cause && (t.Repository == "" || t.Repository == e.Repository)
+}
+
+// RepositoryCauseOf returns the cause of a RepositoryError in err's chain.
+func RepositoryCauseOf(err error) (RepositoryCause, bool) {
+	var repoErr *RepositoryError
+	if errors.As(err, &repoErr) {
+		return repoErr.Cause, true
+	}
+	return "", false
+}
 
 // RepositoryIdentityChangedError reports that a GitHub repository resolved to a
 // different repository ID than the one already bound to a live grant or pending request.
@@ -30,13 +88,6 @@ type RepositoryIdentityChangedError struct {
 func (e *RepositoryIdentityChangedError) Error() string {
 	return fmt.Sprintf("GitHub repository %s identity changed (bound to %d, now resolves to %d)", e.Repository, e.ExpectedID, e.ActualID)
 }
-
-func (e *RepositoryIdentityChangedError) Unwrap() error {
-	return ErrRepositoryIdentity
-}
-
-// ErrRepositoryLookup marks a provider failure while resolving a GitHub repository.
-var ErrRepositoryLookup = errors.New("GitHub repository lookup failed")
 
 // ApprovalEvidenceError identifies the binding that failed a decision-time check.
 type ApprovalEvidenceError struct {
@@ -159,15 +210,27 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver gith
 	defer cancel()
 	resolved, err := resolver(ctx, slug)
 	if err != nil {
+		cause := RepositoryLookupFailed
 		if errors.Is(err, githubpolicy.ErrRepoNotFound) {
-			return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepositoryIdentity, err)
+			cause = RepositoryNotFound
 		}
-		return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w: %w", ErrRepositoryIdentity, ErrRepositoryLookup, err)
+		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: cause, Err: err}
 	}
 	if resolved.ID <= 0 {
-		return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w: missing repository ID", ErrRepositoryIdentity, ErrRepositoryLookup)
+		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: RepositoryLookupFailed, Err: githubpolicy.ErrInvalidRepoResponse}
 	}
 	return resolved, nil
+}
+
+// queueRepoCheckFailedLocked logs why a repository lookup refused an
+// operation: the closed cause as reason, and the upstream failure's closed
+// kind and HTTP status (0 for none). The repository name is the caller's
+// and stays out.
+func (c *memoryCore) queueRepoCheckFailedLocked(principal agentpki.SealedPrincipal, err error) {
+	cause, _ := RepositoryCauseOf(err)
+	kind, status := githubpolicy.LookupFailure(err)
+	c.queueWarnLocked("github_repo_check_failed", "principal_id", principal.ID(), "client", principal.Client(),
+		"reason", cause, "upstream", kind, "upstream_status", status)
 }
 
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
@@ -187,11 +250,16 @@ func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[strin
 	var defaults map[string]string
 	for key, b := range bindings {
 		if b.id <= 0 {
-			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
+			// Not resolved when requested; requests refuse that, so
+			// only a lookup failure gets here.
+			return nil, &ApprovalEvidenceError{Repository: key, Cause: &RepositoryError{Repository: b.slug, Cause: RepositoryLookupFailed}}
 		}
 		resolved, err := c.resolveRepo(ctx, b.slug, resolver)
-		if err != nil || resolved.ID != b.id {
-			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
+		if err != nil {
+			return nil, &ApprovalEvidenceError{Repository: key, Cause: err}
+		}
+		if resolved.ID != b.id {
+			return nil, &ApprovalEvidenceError{Repository: key, Cause: &RepositoryError{Repository: b.slug, Cause: RepositoryIdentityChanged}}
 		}
 		if branch := strings.TrimSpace(resolved.DefaultBranch); branch != "" {
 			if defaults == nil {
@@ -318,6 +386,9 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 
 	resolved, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
+		c.mu.Lock()
+		c.queueRepoCheckFailedLocked(principal, err)
+		c.unlock()
 		return nil, err
 	}
 	id := resolved.ID
@@ -347,7 +418,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 			if findGrant(s, pair, now, 0) != nil {
 				c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
 				// A new grant for the same pair pins the repository as it is now.
-				return nil, fmt.Errorf("%w: %s no longer matches the grant: %w", ErrRepositoryIdentity, slug, c.missingGrantLocked(s, []grants.Pair{pair}))
+				return nil, fmt.Errorf("%w: %w", &RepositoryError{Repository: slug, Cause: RepositoryIdentityChanged}, c.missingGrantLocked(s, []grants.Pair{pair}))
 			}
 			if matched, err = c.standingGrantLocked(s, pair, repoBinding{slug: slug, id: id}, now); err != nil {
 				return nil, err

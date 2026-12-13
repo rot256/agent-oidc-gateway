@@ -418,10 +418,14 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		var reason auditlog.DenialCode
 		var message string
 		var missing *credservice.MissingGrantError
+		cause, repoFailed := credservice.RepositoryCauseOf(err)
+		if err == nil {
+			// Authorized without a repository ID: not confirmed.
+			cause, repoFailed = credservice.RepositoryLookupFailed, true
+		}
 		switch {
-		case err == nil || errors.Is(err, credservice.ErrRepositoryIdentity):
-			reason = "repo_identity_unverified"
-			message = "gateway: GitHub repository identity does not match the grant"
+		case repoFailed:
+			reason, message = repoFailure(cause, parsed.Owner, parsed.Repo, true)
 		case errors.As(err, &missing):
 			hintPair, advice := pair, credservice.PairAdvice{}
 			if missing.Pair.Permission != "" {
@@ -604,14 +608,34 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	if err == nil && current.RepoID == auth.RepoID {
 		return true
 	}
+	var reason auditlog.DenialCode
+	var message string
+	var missing *credservice.MissingGrantError
+	cause, repoFailed := credservice.RepositoryCauseOf(err)
+	switch {
+	case err == nil:
+		// The name now resolves to another repository ID.
+		reason, message = repoFailure(credservice.RepositoryIdentityChanged, parsed.Owner, parsed.Repo, true)
+	case repoFailed:
+		reason, message = repoFailure(cause, parsed.Owner, parsed.Repo, true)
+	case errors.As(err, &missing):
+		hintPair, advice := pair, credservice.PairAdvice{}
+		if missing.Pair.Permission != "" {
+			hintPair, advice = missing.Pair, missing.AdviceFor(0)
+		}
+		hintPair, advice = credservice.WithRepoSpelling(hintPair, advice, parsed.Owner, parsed.Repo)
+		reason, message = "access_denied", credservice.MissingGrantMessage(hintPair, advice)
+	default:
+		reason, message = authFailure(err)
+	}
 	h.logWarn(req.Client, "git_op",
 		"session", req.SessionID,
 		"grant", auth.GrantID,
 		"direction", parsed.Direction,
 		"result", "denied",
-		"reason", auditlog.DenialCode("repo_identity_unverified"),
+		"reason", reason,
 	)
-	h.failOp(req, auth, "gateway: GitHub repository identity does not match the grant\n")
+	h.failOp(req, auth, message+"\n")
 	return false
 }
 
@@ -1196,6 +1220,27 @@ func authFailure(err error) (auditlog.DenialCode, string) {
 	}
 }
 
+// repoFailure is the log reason and the agent's message for a repository
+// the gateway could not use. exec is set when the message ends the exec
+// before git says anything: a repository GitHub does not show then gets
+// GitHub's own words, so git prints exactly what it prints for GitHub
+// itself. Inside a push, where the message is a per-ref "ng" reason, it
+// is the gateway's.
+func repoFailure(cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
+	slug := owner + "/" + repo
+	switch cause {
+	case credservice.RepositoryNotFound:
+		if exec {
+			return "repo_not_found", "ERROR: Repository not found."
+		}
+		return "repo_not_found", "gateway: GitHub repository " + slug + " was not found, or the gateway's GitHub credential cannot access it"
+	case credservice.RepositoryLookupFailed:
+		return "repo_lookup_failed", "gateway: could not check GitHub repository " + slug + " with GitHub; retry"
+	default:
+		return "repo_identity_changed", "gateway: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
+	}
+}
+
 func firstDeniedMessage(decisions []pushRefDecision) string {
 	for _, d := range decisions {
 		if !d.Allowed && d.Message != "" {
@@ -1211,9 +1256,14 @@ func gitPushAuthFailure(
 	repoVerified bool,
 	updates []RefUpdate,
 ) (reason string, decisions []pushRefDecision, msg string) {
-	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && !repoVerified) {
-		msg = "gateway: GitHub repository identity does not match the grant"
-		return "repo_identity_unverified", denyAllUpdates(updates, "repo_identity_unverified", msg), msg
+	cause, repoFailed := credservice.RepositoryCauseOf(err)
+	if err == nil && !repoVerified {
+		// The name now resolves to another repository ID.
+		cause, repoFailed = credservice.RepositoryIdentityChanged, true
+	}
+	if repoFailed {
+		code, msg := repoFailure(cause, owner, repo, false)
+		return string(code), denyAllUpdates(updates, string(code), msg), msg
 	}
 	if err != nil {
 		var missing *credservice.MissingGrantError

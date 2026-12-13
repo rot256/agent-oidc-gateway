@@ -98,7 +98,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult
 		}
 		for _, r := range raw.WorkflowRuns {
 			if !matchesRunRepo(r.Repository, auth.RepoID, slug) {
-				return nil, credservice.ErrRepositoryIdentity
+				return nil, repositoryChanged(slug)
 			}
 			if r.ID <= 0 || seen[r.ID] || r.WorkflowID <= 0 || r.Number <= 0 || r.CreatedAt == "" || r.UpdatedAt == "" {
 				return nil, ErrUpstream

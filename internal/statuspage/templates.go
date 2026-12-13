@@ -267,7 +267,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
 {{end}}
 {{if .Unverified}}
-<span class="term danger-text">{{.EvidenceKind}} identity could not be verified.</span>
+<span class="term danger-text">{{if .RepoProblem}}{{.RepoProblem}}{{else}}{{.EvidenceKind}} identity could not be verified.{{end}}</span>
 {{end}}
 {{if .AllowedIPs}}
 <span class="term">{{if .ReportedIP}}Configured IP Ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
@@ -300,7 +300,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
     <div class="repo-heading">
       <div class="repo-title">{{icon "github"}}<strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code>{{if and $repo.ShowRepoID $repo.RepoID}} <span class="term-inline">(ID {{$repo.RepoID}})</span>{{end}}</div>
       {{if $repo.Unverified}}
-      <span class="term danger-text">Repository identity could not be verified.</span>
+      <span class="term danger-text">{{if $repo.RepoProblem}}{{$repo.RepoProblem}}{{else}}Repository identity could not be verified.{{end}}</span>
       {{end}}
     </div>
     {{if $repo.RepoRights}}

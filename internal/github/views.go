@@ -204,7 +204,7 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 	}
 	if response.Repository == nil || !repoIDEquals(response.Repository.DatabaseID, r.auth.RepoID) ||
 		!strings.EqualFold(response.Repository.Name, r.owner+"/"+r.repo) {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, repositoryChanged(r.owner + "/" + r.repo)
 	}
 	if response.Repository.Item == nil {
 		return nil, &APIError{StatusCode: http.StatusNotFound}

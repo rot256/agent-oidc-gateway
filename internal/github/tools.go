@@ -272,23 +272,42 @@ func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Ide
 		if choice == fixedTarget {
 			missing = missing.WithoutAlternatives()
 		}
-		for _, cause := range []error{credservice.ErrRepositoryIdentity, credservice.ErrInvalidSession} {
-			if errors.Is(err, cause) {
-				return nil, fmt.Errorf("%w: %w", cause, missing)
-			}
+		var repoErr *credservice.RepositoryError
+		if errors.As(err, &repoErr) {
+			return nil, fmt.Errorf("%w: %w", withRepoSpelling(repoErr, pair), missing)
+		}
+		if errors.Is(err, credservice.ErrInvalidSession) {
+			return nil, fmt.Errorf("%w: %w", credservice.ErrInvalidSession, missing)
 		}
 		return nil, missing
+	}
+	var repoErr *credservice.RepositoryError
+	if errors.As(err, &repoErr) {
+		return nil, withRepoSpelling(repoErr, pair)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if id, ok := ctx.Value(toolRepositoryKey{}).(*int64); ok {
 		if *id != 0 && *id != auth.RepoID {
-			return nil, credservice.ErrRepositoryIdentity
+			return nil, repositoryChanged(pair.Target.Owner + "/" + pair.Target.Repo)
 		}
 		*id = auth.RepoID
 	}
 	return auth, nil
+}
+
+// repositoryChanged reports that GitHub answered for a different
+// repository than the one the operation was authorized for.
+func repositoryChanged(slug string) error {
+	return &credservice.RepositoryError{Repository: slug, Cause: credservice.RepositoryIdentityChanged}
+}
+
+// withRepoSpelling names the repository as the agent wrote it.
+func withRepoSpelling(e *credservice.RepositoryError, pair grants.Pair) *credservice.RepositoryError {
+	named := *e
+	named.Repository = pair.Target.Owner + "/" + pair.Target.Repo
+	return &named
 }
 
 func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
@@ -572,7 +591,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 			return nil, err
 		}
 		if auth.RepoID != repoInfo.ID {
-			return nil, credservice.ErrRepositoryIdentity
+			return nil, repositoryChanged(owner + "/" + repo)
 		}
 		defaultBranch := repoInfo.DefaultBranch
 		if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {

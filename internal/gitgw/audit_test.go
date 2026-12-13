@@ -36,7 +36,7 @@ func TestGitExecDenialsOmitUnconfirmedRepo(t *testing.T) {
 		{name: "invalid protocol", session: session, repo: unknownRepo, protocol: "invalid protocol", reason: "invalid_git_protocol"},
 		{name: "ended session", session: "ended", repo: unknownRepo, reason: "session_not_live"},
 		{name: "missing grant", session: session, repo: unknownRepo, reason: "access_denied"},
-		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repo_identity_unverified", replaced: true},
+		{name: "repository identity changed", session: session, repo: concOwner + "/" + concRepo, reason: "repo_identity_changed", replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := newConcAuth(t, session)
@@ -98,14 +98,14 @@ func TestGitRepoRecheckDenialOmitsUnconfirmedRepo(t *testing.T) {
 		t.Fatal("repo recheck unexpectedly succeeded")
 	}
 	if got := out.String(); strings.Contains(got, `"repo"`) ||
-		!strings.Contains(got, `"reason":"repo_identity_unverified"`) {
+		!strings.Contains(got, `"reason":"repo_identity_changed"`) {
 		t.Fatalf("repository recheck audit = %s", got)
 	}
 }
 
 func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	const session = "alice"
-	const reason = "repo_identity_unverified"
+	const reason = "repo_identity_changed"
 	const refCount = 2*maxLoggedRefs + 1
 	e := newConcEnv(t, session)
 
@@ -124,7 +124,7 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 	}, true, []byte(push.String()), func() {
 		e.auth.replacement.Store(true)
 	})
-	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" gateway: GitHub repository identity does not match the grant") {
+	if !strings.Contains(res.stdout, "ng "+concRef(session, "topic-0")+" gateway: GitHub repository "+concOwner+"/"+concRepo+" is no longer the repository the grant was approved for") {
 		t.Fatalf("push did not report the repository identity refusal: %+v", res)
 	}
 

@@ -1057,14 +1057,14 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	// Repository identity changes on GitHub for the same slug.
 	repoID = 22
 
-	// Go API returns typed *RepositoryIdentityChangedError wrapping ErrRepositoryIdentity.
+	// Go API returns typed *RepositoryIdentityChangedError.
 	_, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
-	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
-		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError wrapping ErrRepositoryIdentity", err)
+	if !errors.As(err, &changed) {
+		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError", err)
 	}
 	if changed.Repository != concRepo || changed.ExpectedID != 11 || changed.ActualID != 22 {
 		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22", changed, concRepo)
@@ -1118,7 +1118,7 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concAutoRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
-	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
+	if !errors.As(err, &changed) {
 		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError", err)
 	}
 	if changed.Repository != concAutoRepo || changed.ExpectedID != 11 || changed.ActualID != 22 {

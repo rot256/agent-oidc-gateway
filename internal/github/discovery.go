@@ -152,7 +152,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 	repository := response.Repository
 	if repository == nil || !repoIDEquals(repository.DatabaseID, r.auth.RepoID) ||
 		!strings.EqualFold(repository.NameWithOwner, in.Repo) {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, repositoryChanged(in.Repo)
 	}
 	if repository.ID == "" || repository.Name == "" || repository.Owner.Login == "" ||
 		repository.URL == "" || repository.SSHURL == "" || repository.Visibility == "" ||

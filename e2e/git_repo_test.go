@@ -171,6 +171,63 @@ func (g *repoGateway) approve(t *testing.T, add commandResult) {
 	}
 }
 
+// nativeGitHubMissingRepo runs plain git against an SSH "server" that
+// answers as GitHub does for a repository it does not show the key: it
+// prints "ERROR: Repository not found." and closes. gw git must print
+// exactly what git prints then.
+func nativeGitHubMissingRepo(t *testing.T, g *repoGateway, dir string, args ...string) commandResult {
+	t.Helper()
+	ssh := filepath.Join(t.TempDir(), "github-ssh")
+	enrolled.WritePrivateFile(t, ssh, []byte("#!/bin/sh\nprintf 'ERROR: Repository not found.\\n' >&2\nexit 1\n"))
+	if err := os.Chmod(ssh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return runSSHBoxCommand(t, dir, append(slices.Clone(g.env), "GIT_SSH_COMMAND="+ssh), nil, "git", args...)
+}
+
+// TestIntegrationGWGitMissingRepository: a repository GitHub does not show
+// the gateway's credential (the fake answers 404) is refused by gw add as
+// repo_not_found, and under standing access gw git clone, fetch and push
+// print what git prints for GitHub's own answer, and gw gh names it.
+func TestIntegrationGWGitMissingRepository(t *testing.T) {
+	const (
+		owner   = "acme"
+		missing = owner + "/ghost"
+	)
+	g := startRepoGateway(t, owner, "widgets", "none",
+		"github:read "+owner+"/*", "github:contents:write "+owner+"/*@agent/{agent}/*")
+
+	add := g.gw(t, "add", "github:read="+missing)
+	if add.code != 1 || !strings.Contains(add.err, "(repo_not_found): GitHub repository "+missing+" was not found, or the gateway's GitHub credential cannot access it.") {
+		t.Fatalf("gw add of a missing repository: %+v", add)
+	}
+
+	clone := g.gw(t, "git", "clone", "https://github.com/"+missing)
+	requireCommandResult(t, clone, nativeGitHubMissingRepo(t, g, t.TempDir(), "clone", "git@github.com:"+missing+".git"))
+	requireCommandResult(t, clone, commandResult{code: 128, err: "Cloning into 'ghost'...\nERROR: Repository not found.\n" +
+		"fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n"})
+
+	if got := g.gw(t, "git", "clone", "-q", "https://github.com/"+owner+"/widgets"); got.code != 0 {
+		t.Fatalf("gw git clone of the known repository: %+v", got)
+	}
+	dir := filepath.Join(g.work, "widgets")
+	remote := "git@github.com:" + missing + ".git"
+	fetch := g.gwIn(t, dir, "git", "fetch", remote)
+	requireCommandResult(t, fetch, nativeGitHubMissingRepo(t, g, dir, "fetch", remote))
+	push := g.gwIn(t, dir, "git", "push", remote, "HEAD:refs/heads/agent/gitter/x")
+	requireCommandResult(t, push, nativeGitHubMissingRepo(t, g, dir, "push", remote, "HEAD:refs/heads/agent/gitter/x"))
+	if fetch.code != 128 || push.code != 128 {
+		t.Fatalf("fetch %+v, push %+v: want exit 128", fetch, push)
+	}
+
+	view := g.gw(t, "gh", "issue", "view", "1", "-R", missing)
+	requireCommandResult(t, view, commandResult{code: 1,
+		err: "gw gh: gateway error (404 repo_not_found): GitHub repository not found, or the gateway's GitHub credential cannot access it; check OWNER/REPO\n"})
+	if logs := g.gwLogs(); !strings.Contains(logs, `"reason":"repo_not_found"`) || !strings.Contains(logs, `"msg":"github_repo_check_failed"`) {
+		t.Fatalf("gateway log lacks the repo_not_found cause:\n%s", logs)
+	}
+}
+
 // TestIntegrationGWGitMixedCaseRepository follows the owner's report: a
 // repository with capitals in its owner and name, granted under GitHub's
 // spelling, then cloned, fetched and pushed through gw git. GitHub matches

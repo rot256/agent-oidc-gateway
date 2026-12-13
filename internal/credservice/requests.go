@@ -448,11 +448,14 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				bindings[key] = b
 			}
 			if b.id <= 0 {
-				code := errcode.UpstreamUnavailable
-				if errors.Is(failures[key], githubpolicy.ErrRepoNotFound) {
-					code = errcode.InvalidRepository
+				if cause, _ := RepositoryCauseOf(failures[key]); cause == RepositoryNotFound {
+					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
+						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
+						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
+				} else {
+					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
+						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}
-				bad.add(item.index, item.pair.Permission, code, "The gateway could not verify the repository.", "Check the exact GitHub repository name and try again.")
 			}
 		case item.pair.Target.Kind == grants.TargetCloudflare:
 			resource, err := cf.ResolveGrantTarget(ctx, item.pair)

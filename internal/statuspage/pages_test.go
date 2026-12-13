@@ -185,12 +185,12 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
-		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: credservice.ErrRepositoryIdentity}
+		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: &credservice.RepositoryError{Repository: "example/changes", Cause: credservice.RepositoryIdentityChanged}}
 		conflict := request(http.MethodPost, path+"/continue", url.Values{
 			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms}, "request_nonce": {view.RequestNonce},
 		})
 		expectPage(t, conflict, http.StatusConflict, []string{
-			"Repository identity could not be verified.", "Approval is blocked", "Decline",
+			"This name now leads to a different repository than the one requested.", "Approval is blocked", "Decline",
 		}, []string{"approval_terms", path + "/continue"})
 		result := request(http.MethodPost, path+"/decline", url.Values{
 			"csrf_token": {extractCSRF(t, conflict.Body.String())}, "request_nonce": {view.RequestNonce},
@@ -440,7 +440,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 		present string
 		absent  string
 	}{
-		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: credservice.ErrRepositoryIdentity}, "Repository identity could not be verified.", "Cloudflare zone identity could not be verified."},
+		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: &credservice.RepositoryError{Repository: "acme/one", Cause: credservice.RepositoryLookupFailed}}, "The gateway could not check this repository with GitHub. Try again.", "Cloudflare zone identity could not be verified."},
 		{&credservice.ApprovalEvidenceError{Pair: zone, Cause: credservice.ErrApprovalTermsChanged}, "Cloudflare zone identity could not be verified.", "Repository identity could not be verified."},
 	} {
 		svc.approveErr = tc.err
@@ -450,7 +450,7 @@ func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
 		posted := request(http.MethodPost, path+"/continue", url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}, "request_nonce": {svc.view.RequestNonce}})
 		expectPage(t, posted, http.StatusConflict, []string{tc.present, "Approval is blocked", "acme/two", path + "/decline"},
 			[]string{tc.absent, "Repository ID", "Cloudflare zone ID", "approval_terms", path + "/continue"})
-		if strings.Count(posted.Body.String(), "identity could not be verified.") != 1 {
+		if strings.Count(posted.Body.String(), tc.present) != 1 {
 			t.Fatal("verification failure marked more than one binding")
 		}
 	}

@@ -177,7 +177,7 @@ command rather than guess one. Examples:
 | --- | --- |
 | `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps`. |
 | `permission_denied` | Policy does not allow this pair (or signing is not configured). Use the printed `alternative` if there is one; otherwise ask the human. |
-| `invalid_repository` | GitHub repository not found. Use the exact `OWNER/REPO`. |
+| `repo_not_found` | GitHub does not show this repository to the gateway's GitHub credential: it does not exist (check `OWNER/REPO`), or it is private and the credential has no access (ask the human). |
 | `upstream_unavailable` | Gateway could not verify the target with GitHub or Cloudflare. Retry. |
 | `conflicting_repo` | Same repository spelled two ways. Use one exact spelling. |
 | `conflicting_pair` | Same pair with different terms, here or in the pending request. Match the terms or `gw clear`. |
@@ -208,7 +208,8 @@ command rather than guess one. Examples:
 | `cutoff_active` | Gateway clock is behind. Retry later. |
 | `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
-| `repository_identity_changed` | A repository was deleted, recreated or transferred since it was granted or requested. `gw rm` its grants (or `gw clear`), then `gw add` again. |
+| `repository_identity_changed` | The repository name now leads to a different repository than the one granted or requested (deleted and recreated, or another repository took the name). `gw rm` its grants (or `gw clear`), then `gw add` again. |
+| `repo_not_found` | `gw gh`: GitHub does not show this repository to the gateway's GitHub credential. Check `OWNER/REPO`; for a private repository, ask the human. (`gw git` prints GitHub's own `ERROR: Repository not found.`) |
 | `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
