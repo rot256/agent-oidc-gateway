@@ -3,14 +3,15 @@ set -euo pipefail
 
 # Verify a complete downloaded release of agent-oidc-gateway.
 #
-# DIR must hold every asset of release <tag>: the four binaries
-# (agent-oidc-gateway_<tag>_linux_{amd64,arm64}, gw_<tag>_linux_{amd64,arm64}),
-# SHA256SUMS, gw_<tag>_SHA256SUMS and the Sigstore bundle
+# DIR must hold every asset of release <tag>: the gateway binaries
+# agent-oidc-gateway_<tag>_linux_{amd64,arm64}, the gw tarballs
+# gw_<tag>_linux_{amd64,arm64}.tar.gz (gw and its agent skill), SHA256SUMS,
+# gw_<tag>_SHA256SUMS and the Sigstore bundle
 # agent-oidc-gateway_<tag>.sigstore.json. Any missing asset fails. Then:
-#   1. each checksum file lists exactly its expected binaries, and every
+#   1. each checksum file lists exactly its expected assets, and every
 #      listed checksum matches (sha256sum -c --strict);
-#   2. each binary and both checksum files have a build provenance
-#      attestation stored by GitHub (gh attestation verify);
+#   2. each gateway binary, gw tarball and checksum file has a build
+#      provenance attestation stored by GitHub (gh attestation verify);
 #   3. the same attestation in the bundle verifies without GitHub's API
 #      (cosign verify-blob-attestation).
 # Checks 2 and 3 accept only a signing certificate issued to this
@@ -49,10 +50,10 @@ bundle="agent-oidc-gateway_${tag}.sigstore.json"
 gw_sums="gw_${tag}_SHA256SUMS"
 
 srv="agent-oidc-gateway_${tag}_linux"
-cli="gw_${tag}_linux"
-binaries=("${srv}_amd64" "${srv}_arm64" "${cli}_amd64" "${cli}_arm64")
-gw_binaries=("${cli}_amd64" "${cli}_arm64")
-subjects=("${binaries[@]}" SHA256SUMS "$gw_sums")
+tgz="gw_${tag}_linux"
+gw_assets=("${tgz}_amd64.tar.gz" "${tgz}_arm64.tar.gz")
+assets=("${srv}_amd64" "${srv}_arm64" "${gw_assets[@]}")
+subjects=("${assets[@]}" SHA256SUMS "$gw_sums")
 
 cd "$dir"
 missing=()
@@ -73,8 +74,8 @@ check_manifest() {
     die "$file does not list exactly: $*"
   fi
 }
-check_manifest SHA256SUMS "${binaries[@]}"
-check_manifest "$gw_sums" "${gw_binaries[@]}"
+check_manifest SHA256SUMS "${assets[@]}"
+check_manifest "$gw_sums" "${gw_assets[@]}"
 sha256sum -c --strict SHA256SUMS
 sha256sum -c --strict "$gw_sums"
 
