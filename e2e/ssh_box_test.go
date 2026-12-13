@@ -1074,9 +1074,37 @@ type halfCloseRelay struct {
 	dropped chan struct{}
 	once    sync.Once
 	wg      sync.WaitGroup
+	// stuck is set once stopped has reported goroutines still running.
+	stuck atomic.Bool
+
+	mu    sync.Mutex
+	conns []net.Conn
 }
 
 func (r *halfCloseRelay) drop() { r.once.Do(func() { close(r.dropped) }) }
+
+func (r *halfCloseRelay) track(c net.Conn) {
+	r.mu.Lock()
+	r.conns = append(r.conns, c)
+	r.mu.Unlock()
+}
+
+// stopped reports whether every relay goroutine has ended within d. A relay
+// goroutine that never ends must fail the test, not hang it.
+func (r *halfCloseRelay) stopped(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		r.stuck.Store(true)
+		return false
+	}
+}
 
 func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 	t.Helper()
@@ -1094,11 +1122,13 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 			return
 		}
 		defer client.Close()
+		r.track(client)
 		up, err := net.Dial("tcp", target)
 		if err != nil {
 			return
 		}
 		defer up.Close()
+		r.track(up)
 		// Target to client, until dropped or the client cannot be written.
 		toClient := make(chan []byte)
 		writerDone := make(chan struct{})
@@ -1146,7 +1176,16 @@ func startHalfCloseRelay(t *testing.T, target string) *halfCloseRelay {
 	t.Cleanup(func() {
 		r.drop()
 		_ = ln.Close()
-		r.wg.Wait()
+		r.mu.Lock()
+		for _, c := range r.conns {
+			_ = c.Close()
+		}
+		r.mu.Unlock()
+		// A test that already found the relay stuck has failed; waiting
+		// again would only delay that.
+		if !r.stuck.Load() && !r.stopped(10*time.Second) {
+			t.Error("half-close relay goroutines still running 10s after the test")
+		}
 	})
 	return r
 }
@@ -1239,14 +1278,7 @@ func TestHalfCloseRelayStopsWhenClientFails(t *testing.T) {
 	_ = c.(*net.TCPConn).SetLinger(0)
 	_ = c.Close()
 
-	stopped := make(chan struct{})
-	go func() {
-		r.wg.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
+	if !r.stopped(10 * time.Second) {
 		t.Fatal("relay goroutines still running after the client failed")
 	}
 	<-targetDone
