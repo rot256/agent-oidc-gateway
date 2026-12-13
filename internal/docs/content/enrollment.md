@@ -31,9 +31,9 @@ exactly that path, creating it with mode `0700` when it enrolls and its parent
 passes ownership and mode checks, and never searches for or falls back to a
 workspace `.gw`. A `GW_DIR` that is set but empty is an error.
 When `GW_DIR` is unset, `gw` walks upward from the working directory to find
-`.gw` (stopping at `GW_CEILING_DIRECTORIES`) and, when there is none, creates
-`.gw` in the current directory when it enrolls. `gw` does not write `.gitignore` files or check Git
-tracking, so state stored in a workspace `.gw` is not protected from being
+`.gw` (stopping at `GW_CEILING_DIRECTORIES`). A new enrollment always goes to
+`.gw` in the current directory, never into a `.gw` in a parent directory that
+holds none. `gw` does not write `.gitignore` files or check Git tracking, so state stored in a workspace `.gw` is not protected from being
 committed, and it shows up as untracked in `git status`. Sandboxed or shared
 setups should set `GW_DIR` to a private directory outside the workspace.
 

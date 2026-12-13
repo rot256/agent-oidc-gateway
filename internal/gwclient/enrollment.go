@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -193,25 +194,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, tokenErr
 	}
 
-	ws, err := ResolveForInit(ctx, opts.Cwd, getenv)
+	ws, lock, existing, err := openInitWorkspace(ctx, opts.Cwd, getenv)
 	if err != nil {
 		return InitResult{}, err
 	}
 	defer ws.Close()
-
-	lock, err := ws.LockExclusiveContext(ctx)
-	if err != nil {
-		return InitResult{}, err
-	}
 	defer lock.Unlock()
-
-	existing, loadErr := ws.loadCurrentGenerationLocked()
-	if loadErr != nil && !errors.Is(loadErr, ErrNotEnrolled) {
-		return InitResult{}, fmt.Errorf("existing workspace state is invalid: %w", loadErr)
-	}
-	if loadErr != nil {
-		existing = nil
-	}
 
 	// Leave room for only one new stage. Refuse before contacting the
 	// gateway if prior cleanup still cannot remove retired generations.
@@ -343,6 +331,57 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		res.ReplacedBecause = replacedBecause
 	}
 	return res, nil
+}
+
+// openInitWorkspace resolves and exclusively locks the workspace Init works
+// on, and loads its enrollment (nil when it has none). New enrollments go
+// only to GW_DIR or .gw in the working directory: a .gw found in a parent
+// directory is used when it holds an enrollment, and otherwise left alone in
+// favor of a new .gw in the working directory.
+func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
+	ws, err := ResolveForInit(ctx, cwd, getenv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+	if err != nil {
+		_ = ws.Close()
+		return nil, nil, nil, err
+	}
+	if existing != nil || !ws.Inherited {
+		return ws, lock, existing, nil
+	}
+	_ = lock.Unlock()
+	_ = ws.Close()
+	startDir, err := resolveWorkingDir(cwd)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if ws, err = openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName)); err != nil {
+		return nil, nil, nil, err
+	}
+	if lock, existing, err = lockAndLoadEnrollment(ctx, ws); err != nil {
+		_ = ws.Close()
+		return nil, nil, nil, err
+	}
+	return ws, lock, existing, nil
+}
+
+func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, *LoadedGeneration, error) {
+	lock, err := ws.LockExclusiveContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	existing, err := ws.loadCurrentGenerationLocked()
+	switch {
+	case err == nil:
+		return lock, existing, nil
+	case errors.Is(err, ErrNotEnrolled):
+		return lock, nil, nil
+	default:
+		_ = lock.Unlock()
+		return nil, nil, fmt.Errorf("existing workspace state is invalid: %w", err)
+	}
 }
 
 // identityStatus is what the configured gateway says about an existing
