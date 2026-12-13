@@ -715,7 +715,10 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 				if outageBackoff <= 0 || pol.maxOutageBudget <= 0 {
 					return RequestView{}, err
 				}
-				outageDeadline = callStart.Add(pol.maxOutageBudget)
+				// The outage starts at the failure, not when the poll
+				// began: a healthy long poll may have waited up to its
+				// full duration before the gateway went away.
+				outageDeadline = time.Now().Add(pol.maxOutageBudget)
 			}
 			outageErr = err
 			remaining := time.Until(outageDeadline)

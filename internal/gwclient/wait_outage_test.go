@@ -130,3 +130,60 @@ func TestWaitCutOffPollReportsOutage(t *testing.T) {
 		t.Fatalf("wait = %v after %d polls, want the gateway shutting down after 2", err, transport.polls.Load())
 	}
 }
+
+// A restart late in a healthy long poll is an outage that starts when the
+// poll fails, not when it began: gw wait retries it within its budget and
+// reports what the restarted gateway says about the request.
+func TestWaitRetriesRestartLateInLongPoll(t *testing.T) {
+	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+	const reqID = "aaaaaaaa"
+	var polls atomic.Int32
+	orig := gw.server.Handler
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != RoutePendingRequests+"/"+reqID {
+			orig.ServeHTTP(w, r)
+			return
+		}
+		if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
+			w.WriteHeader(apiErr.Status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if polls.Add(1) > 1 {
+			// The restarted gateway no longer knows the request.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"request_not_found","message":"Request not found."}}`))
+			return
+		}
+		// A healthy long poll, longer than the outage budget, ended by
+		// the gateway shutting down.
+		select {
+		case <-time.After(350 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`))
+	})
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "wait-late-restart", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession: %v", err)
+	}
+	defer sess.Close()
+
+	policy := defaultWaitBackoffPolicy()
+	policy.outageInitBackoff = 20 * time.Millisecond
+	policy.outageMaxBackoff = 40 * time.Millisecond
+	policy.maxOutageBudget = 300 * time.Millisecond
+	_, err = sess.waitStatusWithPolicy(t.Context(), RoutePendingRequests, reqID, strings.Repeat("a", 64), MaxWaitPollSeconds, policy)
+	if !errors.Is(err, ErrPendingRequestLost) || polls.Load() != 2 {
+		t.Fatalf("wait = %v after %d polls, want the restarted gateway's lost request after 2", err, polls.Load())
+	}
+}
