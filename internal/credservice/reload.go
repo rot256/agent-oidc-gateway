@@ -266,7 +266,7 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("instance change requires restart")
 	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
-	case !reflect.DeepEqual(old.StatusPage, next.StatusPage):
+	case !reflect.DeepEqual(statusPageListener(old.StatusPage), statusPageListener(next.StatusPage)):
 		return errors.New("status_page configuration change requires restart")
 	case !reflect.DeepEqual(old.IDP, next.IDP):
 		return errors.New("idp configuration change requires restart")
@@ -282,6 +282,13 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("unlock principals change requires restart")
 	}
 	return nil
+}
+
+// statusPageListener is s without the UI sign-in session lifetime, which the
+// owner UI applies on reload; every other status_page field needs a restart.
+func statusPageListener(s config.StatusPageConfig) config.StatusPageConfig {
+	s.Session = config.UISessionConfig{}
+	return s
 }
 
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {

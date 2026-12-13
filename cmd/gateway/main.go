@@ -462,6 +462,8 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 				return cfgval.Diagnostic(err, "bootstrap agent_identity.ca_cert validation failed")
 			}
 		}
+		// The UI session lifetime applies on reload (see OnReload below).
+		candidate.Session = statusBS.Session
 		if !reflect.DeepEqual(candidate, statusBS) {
 			return errors.New("effective listener or login bootstrap configuration change requires restart")
 		}
@@ -607,7 +609,21 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, err
 	}
 
-	statusHandler := recoverHTTPMiddleware(log, "status", statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)))
+	ui := statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance,
+		statuspage.WithBaseURL(effectiveBaseURL), statuspage.WithSessionLifetime(statusBS.Session))
+	// Unlock and each reload apply the current config's session lifetime.
+	// The mutex orders reading the config with applying it, so a slower
+	// caller never applies an older config over a newer one.
+	var uiSessionMu sync.Mutex
+	applyUISession := func() {
+		uiSessionMu.Lock()
+		defer uiSessionMu.Unlock()
+		if cfg := svc.Config(); cfg != nil {
+			ui.SetSessionLifetime(cfg.StatusPage.Session.Effective())
+		}
+	}
+	svc.OnReload(applyUISession)
+	statusHandler := recoverHTTPMiddleware(log, "status", ui)
 	statusSrv := &http.Server{
 		Handler:           statusHandler,
 		ErrorLog:          log.HTTPServerErrorLogger("status"),
@@ -655,6 +671,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		go func() {
 			select {
 			case cfg := <-unlockCh:
+				applyUISession()
 				if err := gw.startSSH(cfg, log); err != nil {
 					errCh <- err
 				}
@@ -778,6 +795,9 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		if statusBS.Instance == "" {
 			statusBS.Instance = cfg.Instance
 		}
+		if statusBS.Session == (config.UISessionLifetime{}) {
+			statusBS.Session = cfg.StatusPage.Session.Effective()
+		}
 		if statusBS.ListenAddr == "" {
 			statusBS.ListenAddr = cfg.Listen.Addr
 		}
@@ -808,6 +828,13 @@ func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, 
 		}
 	}
 
+	// Startup flags that override status_page.addr, cert and key let a
+	// locked gateway start without a readable status_page section; its
+	// sign-in sessions have the default lifetime until unlock applies the
+	// decrypted one.
+	if statusBS.Session == (config.UISessionLifetime{}) {
+		statusBS.Session = config.UISessionConfig{}.Effective()
+	}
 	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey.IsEmpty() {
 		return statusBS, errors.New("listen.addr, listen.cert, and listen.key must be configured")
 	}
