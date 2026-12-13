@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"reflect"
 	"sort"
@@ -30,15 +31,16 @@ import (
 // gw gh project reimplements the GitHub Projects (v2) commands of gh
 // 2.107.0 (cli/cli pkg/cmd/project) on the gateway's project operations.
 // Flags are parsed with gh's pflag definitions; output is gh's, byte for
-// byte, for the table, --format json, --jq and --template modes.
+// byte, for the table, Markdown (project view), --format json (colored on a
+// color terminal), --jq and --template modes, and for gh's refusals.
 //
 // Not routed (native gh, which without gh credentials of its own refuses):
 // create, delete, copy, link, unlink, mark-template, field-create and
 // field-delete; --web; an owner of "@me" or none (the gateway's own account,
 // which grants do not name); interactive prompts; item-list --query (GitHub
 // filters on item content the agent may not be allowed to read); limits
-// above 1000; and --format json without --jq or --template on a color
-// terminal.
+// above 1000; and environment overrides of gh's terminal output
+// (hasGHTerminalOverrideEnv), as for every gw gh command.
 
 // ghProjectRouted maps each gateway-routed project subcommand, aliases
 // included, to its canonical name.
@@ -90,95 +92,108 @@ func (pf *ghProjectFlags) changed(name string) bool { return pf.fs.Changed(name)
 // addGHFormatFlags is cli/cli v2.107.0 pkg/cmdutil/json_flags.go
 // AddFormatFlags.
 func addGHFormatFlags(fs *pflag.FlagSet, pf *ghProjectFlags) {
-	ghStringEnumFlag(fs, &pf.format, "format", "", "", []string{"json"})
-	fs.StringVarP(&pf.jq, "jq", "q", "", "")
-	fs.StringVarP(&pf.template, "template", "t", "", "")
+	ghProjectEnumFlag(fs, &pf.format, "format", []string{"json"}, "Output format")
+	fs.StringVarP(&pf.jq, "jq", "q", "", "Filter JSON output using a jq `expression`")
+	fs.StringVarP(&pf.template, "template", "t", "", "Format JSON output using a Go template; see \"gh help formatting\"")
 }
 
+// ghProjectEnumFlag is cli/cli v2.107.0 pkg/cmdutil/flags.go StringEnumFlag
+// with its usage text.
+func ghProjectEnumFlag(fs *pflag.FlagSet, p *string, name string, options []string, usage string) {
+	ghStringEnumFlag(fs, p, name, "", "", options)
+	fs.Lookup(name).Usage = fmt.Sprintf("%s: {%s}", usage, strings.Join(options, "|"))
+}
+
+// ghProjectOwnerUsage is the --owner usage of most project subcommands.
+const ghProjectOwnerUsage = "Login of the owner. Use \"@me\" for the current user."
+
 // newGHProjectFlagSet registers the flags of cli/cli v2.107.0
-// pkg/cmd/project/<sub>.
+// pkg/cmd/project/<sub>, with gh's usage texts, which gh's usage and help
+// list. --help is gh's root persistent flag, so it is hidden from the
+// subcommand's own flags.
 func newGHProjectFlagSet(sub string) *ghProjectFlags {
 	fs := newSilentGHFlagSet("project " + sub)
 	pf := &ghProjectFlags{fs: fs}
-	fs.BoolVar(&pf.help, "help", false, "")
+	fs.BoolVar(&pf.help, "help", false, "Show help for command")
+	_ = fs.MarkHidden("help")
 	switch sub {
 	case "list":
 		// pkg/cmd/project/list/list.go NewCmdList
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.BoolVar(&pf.closed, "closed", false, "")
-		fs.BoolVarP(&pf.web, "web", "w", false, "")
+		fs.StringVar(&pf.owner, "owner", "", "Login of the owner")
+		fs.BoolVar(&pf.closed, "closed", false, "Include closed projects")
+		fs.BoolVarP(&pf.web, "web", "w", false, "Open projects list in the browser")
 		addGHFormatFlags(fs, pf)
-		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "Maximum number of projects to fetch")
 	case "view":
 		// pkg/cmd/project/view/view.go NewCmdView
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.BoolVarP(&pf.web, "web", "w", false, "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.BoolVarP(&pf.web, "web", "w", false, "Open a project in the browser")
 		addGHFormatFlags(fs, pf)
 	case "field-list":
 		// pkg/cmd/project/field-list/field_list.go NewCmdList
-		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
 		addGHFormatFlags(fs, pf)
-		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "Maximum number of fields to fetch")
 	case "item-list":
 		// pkg/cmd/project/item-list/item_list.go NewCmdList
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.query, "query", "", "")
-		fs.StringArrayVar(&pf.fields, "field", nil, "")
-		fs.StringArrayVar(&pf.fieldIDs, "field-id", nil, "")
+		fs.StringVar(&pf.owner, "owner", "", "Login of the owner. Use \"@me\" for the current user")
+		fs.StringVar(&pf.query, "query", "", `Filter items using the Projects filter syntax, e.g. "assignee:octocat -status:Done"`)
+		fs.StringArrayVar(&pf.fields, "field", nil, "Name of a field to show as an extra column")
+		fs.StringArrayVar(&pf.fieldIDs, "field-id", nil, "ID of a field to show as an extra column")
 		addGHFormatFlags(fs, pf)
-		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "Maximum number of items to fetch")
 	case "item-add":
 		// pkg/cmd/project/item-add/item_add.go NewCmdAddItem
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.url, "url", "", "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.StringVar(&pf.url, "url", "", "URL of the issue or pull request to add to the project")
 		addGHFormatFlags(fs, pf)
 	case "item-create":
 		// pkg/cmd/project/item-create/item_create.go NewCmdCreateItem
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.title, "title", "", "")
-		fs.StringVar(&pf.body, "body", "", "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.StringVar(&pf.title, "title", "", "Title for the draft issue")
+		fs.StringVar(&pf.body, "body", "", "Body for the draft issue")
 		addGHFormatFlags(fs, pf)
 	case "item-edit":
 		// pkg/cmd/project/item-edit/item_edit.go NewCmdEditItem
-		fs.StringVar(&pf.itemID, "id", "", "")
+		fs.StringVar(&pf.itemID, "id", "", "ID of the item to edit")
 		addGHFormatFlags(fs, pf)
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.url, "url", "", "")
-		fs.StringVar(&pf.field, "field", "", "")
-		fs.StringVar(&pf.value, "value", "", "")
-		fs.StringVar(&pf.title, "title", "", "")
-		fs.StringVar(&pf.body, "body", "", "")
-		fs.StringVar(&pf.fieldID, "field-id", "", "")
-		fs.StringVar(&pf.projectID, "project-id", "", "")
-		fs.StringVar(&pf.text, "text", "", "")
-		fs.Float64Var(&pf.number, "number", 0, "")
-		fs.StringVar(&pf.date, "date", "", "")
-		fs.StringVar(&pf.optionID, "single-select-option-id", "", "")
-		fs.StringVar(&pf.iteration, "iteration-id", "", "")
-		fs.BoolVar(&pf.clear, "clear", false, "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.StringVar(&pf.url, "url", "", "URL of the issue or pull request whose project item to edit")
+		fs.StringVar(&pf.field, "field", "", "Name of the field to update")
+		fs.StringVar(&pf.value, "value", "", "Value to set on the field named by `--field`")
+		fs.StringVar(&pf.title, "title", "", "Title of the draft issue item")
+		fs.StringVar(&pf.body, "body", "", "Body of the draft issue item")
+		fs.StringVar(&pf.fieldID, "field-id", "", "ID of the field to update")
+		fs.StringVar(&pf.projectID, "project-id", "", "ID of the project to which the field belongs to")
+		fs.StringVar(&pf.text, "text", "", "Text value for the field")
+		fs.Float64Var(&pf.number, "number", 0, "Number value for the field")
+		fs.StringVar(&pf.date, "date", "", "Date value for the field (YYYY-MM-DD)")
+		fs.StringVar(&pf.optionID, "single-select-option-id", "", "ID of the single select option value to set on the field")
+		fs.StringVar(&pf.iteration, "iteration-id", "", "ID of the iteration value to set on the field")
+		fs.BoolVar(&pf.clear, "clear", false, "Remove field value")
 	case "item-archive":
 		// pkg/cmd/project/item-archive/item_archive.go NewCmdArchiveItem
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.itemID, "id", "", "")
-		fs.BoolVar(&pf.undo, "undo", false, "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.StringVar(&pf.itemID, "id", "", "ID of the item to archive")
+		fs.BoolVar(&pf.undo, "undo", false, "Unarchive an item")
 		addGHFormatFlags(fs, pf)
 	case "item-delete":
 		// pkg/cmd/project/item-delete/item_delete.go NewCmdDeleteItem
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.StringVar(&pf.itemID, "id", "", "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.StringVar(&pf.itemID, "id", "", "ID of the item to delete")
 		addGHFormatFlags(fs, pf)
 	case "edit":
 		// pkg/cmd/project/edit/edit.go NewCmdEdit
-		fs.StringVar(&pf.owner, "owner", "", "")
-		ghStringEnumFlag(fs, &pf.visibility, "visibility", "", "", []string{"PUBLIC", "PRIVATE"})
-		fs.StringVar(&pf.title, "title", "", "")
-		fs.StringVar(&pf.readme, "readme", "", "")
-		fs.StringVarP(&pf.desc, "description", "d", "", "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		ghProjectEnumFlag(fs, &pf.visibility, "visibility", []string{"PUBLIC", "PRIVATE"}, "Change project visibility")
+		fs.StringVar(&pf.title, "title", "", "New title for the project")
+		fs.StringVar(&pf.readme, "readme", "", "New readme for the project")
+		fs.StringVarP(&pf.desc, "description", "d", "", "New description of the project")
 		addGHFormatFlags(fs, pf)
 	case "close":
 		// pkg/cmd/project/close/close.go NewCmdClose
-		fs.StringVar(&pf.owner, "owner", "", "")
-		fs.BoolVar(&pf.undo, "undo", false, "")
+		fs.StringVar(&pf.owner, "owner", "", ghProjectOwnerUsage)
+		fs.BoolVar(&pf.undo, "undo", false, "Reopen a closed project")
 		addGHFormatFlags(fs, pf)
 	}
 	return pf
@@ -242,9 +257,10 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 	if nonGHHost != "" {
 		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
 	}
-	// cobra checks the argument count (MaximumNArgs(1)) and required flags
-	// before gh's credential check: native gh prints those errors.
-	if len(pf.positional) > 1 {
+	// cobra checks the argument count (MaximumNArgs(1); list has no Args
+	// check and ignores its arguments) and required flags before gh's
+	// credential check: native gh prints those errors.
+	if len(pf.positional) > 1 && sub != "list" {
 		return execNativeGH(args, opts)
 	}
 	if req := ghRequiredProjectFlag(sub); req != "" && !pf.changed(req) {
@@ -252,21 +268,6 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 	}
 
 	ioState := detectGHIO(opts)
-	if code, handled := checkGHProjectUsage(sub, pf, opts, ioState); handled {
-		return code
-	}
-	if hasGHTerminalOverrideEnv(opts, ioState) || pf.web || pf.query != "" {
-		return execNativeGH(args, opts)
-	}
-	// jsoncolor (cli/cli pkg/jsoncolor) on a color terminal is not ported.
-	if pf.changed("format") && pf.jq == "" && pf.template == "" && ioState.cs.enabled {
-		return execNativeGH(args, opts)
-	}
-	// project view renders Markdown with the terminal's theme on a terminal.
-	if sub == "view" && !pf.changed("format") && (ioState.stdoutTTY || opts.envPresent("GLAMOUR_STYLE")) {
-		return execNativeGH(args, opts)
-	}
-
 	routedOpts := opts
 	if ioState.cs.enabled {
 		if f, ok := opts.stdout.(fdProvider); ok {
@@ -281,7 +282,15 @@ func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOption
 			ioState.cs.theme = probe
 		}
 	}
-	p := &ghProjectRun{pf: pf, opts: routedOpts, io: ioState}
+	// gh asks a color terminal for its theme at startup, before any
+	// refusal: the probe runs on gw's first write.
+	if code, handled := checkGHProjectUsage(sub, pf, routedOpts, ioState); handled {
+		return code
+	}
+	if hasGHTerminalOverrideEnv(opts, ioState) || pf.web || pf.query != "" {
+		return execNativeGH(args, opts)
+	}
+	p := &ghProjectRun{sub: sub, pf: pf, opts: routedOpts, io: ioState}
 	var code int
 	switch sub {
 	case "list":
@@ -318,6 +327,10 @@ func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioStat
 		fmt.Fprintln(opts.stderr, msg)
 		return exitGHError, true
 	}
+	refuseFlag := func(msg string) (int, bool) {
+		printGHProjectError(opts, ioState.cs, sub, pf, &ghProjectFlagErr{msg})
+		return exitGHError, true
+	}
 	// pkg/cmdutil/json_flags.go checkFormatFlags.
 	switch {
 	case pf.changed("format"):
@@ -329,46 +342,47 @@ func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioStat
 	case pf.changed("template") && pf.format != "json":
 		return refuse("cannot use `--template` without specifying `--format json`")
 	}
-	if len(pf.positional) == 1 {
+	// list takes no number: gh ignores its positional arguments.
+	if sub != "list" && len(pf.positional) == 1 {
 		if _, err := strconv.ParseInt(pf.positional[0], 10, 32); err != nil {
-			return refuse(fmt.Sprintf("invalid number: %v", pf.positional[0]))
+			return refuseFlag(fmt.Sprintf("invalid number: %v", pf.positional[0]))
 		}
 	}
 	switch sub {
 	case "item-list":
 		if len(pf.fields) > 0 && len(pf.fieldIDs) > 0 {
-			return refuse("only one of `--field` or `--field-id` may be used")
+			return refuseFlag("only one of `--field` or `--field-id` may be used")
 		}
 		if pf.changed("format") && (len(pf.fields) > 0 || len(pf.fieldIDs) > 0) {
-			return refuse("cannot use `--format` with `--field` or `--field-id`")
+			return refuseFlag("cannot use `--format` with `--field` or `--field-id`")
 		}
 	case "item-edit":
 		if countTrue(pf.text != "", pf.changed("number"), pf.date != "", pf.optionID != "", pf.iteration != "", pf.changed("value")) > 1 {
-			return refuse("only one of `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` may be used")
+			return refuseFlag("only one of `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` may be used")
 		}
 		if pf.field != "" && pf.fieldID != "" {
-			return refuse("only one of `--field` or `--field-id` may be used")
+			return refuseFlag("only one of `--field` or `--field-id` may be used")
 		}
 		if pf.url != "" && pf.itemID != "" {
-			return refuse("only one of `--url` or `--id` may be used")
+			return refuseFlag("only one of `--url` or `--id` may be used")
 		}
 		if (pf.text != "" || pf.changed("number") || pf.date != "" || pf.optionID != "" || pf.iteration != "" || pf.changed("value")) && pf.clear {
-			return refuse("cannot use `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` in conjunction with `--clear`")
+			return refuseFlag("cannot use `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` in conjunction with `--clear`")
 		}
 		if pf.changed("value") && pf.fieldID != "" {
-			return refuse("`--value` cannot be used with `--field-id`; name the field with `--field` to use `--value`")
+			return refuseFlag("`--value` cannot be used with `--field-id`; name the field with `--field` to use `--value`")
 		}
 		if pf.field != "" && pf.itemID != "" {
-			return refuse("`--field` cannot be used with `--id`; use `--url` to address the item when editing by name")
+			return refuseFlag("`--field` cannot be used with `--id`; use `--url` to address the item when editing by name")
 		}
 		if pf.changed("value") && pf.field == "" {
-			return refuse("`--value` requires `--field`")
+			return refuseFlag("`--value` requires `--field`")
 		}
 		if pf.itemID == "" && pf.url == "" {
-			return refuse("specify the item to edit with `--id` or `--url`")
+			return refuseFlag("specify the item to edit with `--id` or `--url`")
 		}
 		if (pf.url != "" || pf.field != "" || pf.changed("value")) && len(pf.positional) == 0 {
-			return refuse("provide the project number as an argument when using `--url`, `--field`, or `--value`")
+			return refuseFlag("provide the project number as an argument when using `--url`, `--field`, or `--value`")
 		}
 	case "edit":
 		if pf.title == "" && pf.desc == "" && pf.readme == "" && pf.visibility == "" {
@@ -379,6 +393,7 @@ func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioStat
 }
 
 type ghProjectRun struct {
+	sub  string
 	pf   *ghProjectFlags
 	opts cliOptions
 	io   ghIO
@@ -386,6 +401,12 @@ type ghProjectRun struct {
 
 func (p *ghProjectRun) refuse(msg string) int {
 	fmt.Fprintln(p.opts.stderr, msg)
+	return exitGHError
+}
+
+// refuseFlag refuses with what gh raises as a cmdutil.FlagError.
+func (p *ghProjectRun) refuseFlag(msg string) int {
+	printGHProjectError(p.opts, p.io.cs, p.sub, p.pf, &ghProjectFlagErr{msg})
 	return exitGHError
 }
 
@@ -451,7 +472,28 @@ func (p *ghProjectRun) limit() (int, bool) {
 }
 
 func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
-	return callGHGateway(ctx, p.opts, op, in, out)
+	err := callGHGatewayErr(ctx, p.opts, op, in, out)
+	if err == nil {
+		return exitOK
+	}
+	// GitHub resolves no project with the number: gh prints the GraphQL
+	// error (cli/cli v2.107.0 api.GraphQLError), whose message GitHub words
+	// as below, at the owner field gh queried.
+	var apiErr *gwclient.RemoteAPIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		field := ""
+		switch apiErr.Code {
+		case "org_project_not_found":
+			field = "organization"
+		case "user_project_not_found":
+			field = "user"
+		}
+		if field != "" {
+			fmt.Fprintf(p.opts.stderr, "GraphQL: Could not resolve to a ProjectV2 with the number %d. (%s.projectV2)\n", p.projectNumber(), field)
+			return exitGHError
+		}
+	}
+	return reportGHError(p.opts.stderr, err)
 }
 
 func (p *ghProjectRun) write(data []byte, committed string) int {
@@ -521,6 +563,10 @@ func (p *ghProjectRun) export(data any, committed string) int {
 		}
 		if err := t.Flush(); err != nil {
 			p.write(out.Bytes(), committed)
+			return p.refuse(err.Error())
+		}
+	case p.io.cs.enabled:
+		if err := writeGHJSONColor(&out, &buf, "  "); err != nil {
 			return p.refuse(err.Error())
 		}
 	default:
@@ -880,14 +926,20 @@ func (p *ghProjectRun) view(ctx context.Context) int {
 		fmt.Fprintf(&sb, "%s (%s)\n\n", f.Name, f.Type)
 	}
 	// cli/cli v2.107.0 pkg/markdown WithWrap: at most GH_MDWIDTH (120 by
-	// default) columns. Off a terminal the theme is "none".
+	// default) columns. The theme is IOStreams.TerminalTheme: the terminal
+	// background on a color terminal, else "none" (a GLAMOUR_STYLE other
+	// than "auto", which also makes it "none", is native gh's).
+	theme := "none"
+	if p.io.cs.theme != nil {
+		theme = p.io.cs.theme.resolve()
+	}
 	width := ghTerminalWidth(p.io)
 	maxWidth, err := strconv.Atoi(p.getenv("GH_MDWIDTH"))
 	if err != nil {
 		maxWidth = 120
 	}
 	width = min(width, maxWidth)
-	out, err := ghmarkdown.Render(sb.String(), ghmarkdown.WithTheme("none"), ghmarkdown.WithWrap(width))
+	out, err := ghmarkdown.Render(sb.String(), ghmarkdown.WithTheme(theme), ghmarkdown.WithWrap(width))
 	if err != nil {
 		return p.refuse(err.Error())
 	}
@@ -1275,26 +1327,26 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 			case "NUMBER":
 				n, err := strconv.ParseFloat(pf.value, 64)
 				if err != nil {
-					return p.refuse(fmt.Sprintf("invalid number value %q for field %q", pf.value, field.Name))
+					return p.refuseFlag(fmt.Sprintf("invalid number value %q for field %q", pf.value, field.Name))
 				}
 				number, numberChanged = n, true
 			case "DATE":
 				date = pf.value
 			case "ITERATION":
-				return p.refuse("setting an iteration field by name is not supported; use `--iteration-id`")
+				return p.refuseFlag("setting an iteration field by name is not supported; use `--iteration-id`")
 			default:
-				return p.refuse(fmt.Sprintf("field %q has data type %q which is not supported with `--value`", field.Name, field.DataType))
+				return p.refuseFlag(fmt.Sprintf("field %q has data type %q which is not supported with `--value`", field.Name, field.DataType))
 			}
 		}
 	}
 	presence := func() (int, bool) {
 		switch {
 		case fieldID == "" && projectID == "":
-			return p.refuse("field-id and project-id must be provided"), false
+			return p.refuseFlag("field-id and project-id must be provided"), false
 		case fieldID == "":
-			return p.refuse("field-id must be provided"), false
+			return p.refuseFlag("field-id must be provided"), false
 		case projectID == "":
-			return p.refuse("project-id must be provided"), false
+			return p.refuseFlag("project-id must be provided"), false
 		}
 		return 0, true
 	}
@@ -1322,7 +1374,7 @@ func (p *ghProjectRun) itemEdit(ctx context.Context) int {
 		return editItem(githubapi.ProjectItemEditInput{Clear: true})
 	case pf.changed("title") || pf.changed("body"):
 		if !strings.HasPrefix(itemID, "DI_") {
-			return p.refuse("ID must be the ID of the draft issue content which is prefixed with `DI_`")
+			return p.refuseFlag("ID must be the ID of the draft issue content which is prefixed with `DI_`")
 		}
 		in := githubapi.ProjectDraftEditInput{DraftID: itemID}
 		if pf.changed("title") {

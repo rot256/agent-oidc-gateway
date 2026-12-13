@@ -508,6 +508,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -d, --draft                    Mark pull request as a draft")
 		fmt.Fprintln(w, "  -H, --head branch              Head branch (default: current branch)")
 		fmt.Fprintln(w, "  -B, --base branch              Base branch (default: repository default branch)")
+		fmt.Fprintln(w, "  -p, --project title            Add the pull request to projects by title")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
@@ -586,6 +587,8 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -t, --title string             Set the new title")
 		fmt.Fprintln(w, "  -b, --body string              Set the new body (empty string clears body)")
 		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
+		fmt.Fprintln(w, "      --add-project title        Add the pull request to projects by title")
+		fmt.Fprintln(w, "      --remove-project title     Remove the pull request from projects by title")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 	case "issue edit":
@@ -721,6 +724,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -b, --body string              Supply a body (empty string allowed)")
 		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
 		fmt.Fprintln(w, "  -l, --label name               Add labels by name (repeatable or comma-separated)")
+		fmt.Fprintln(w, "  -p, --project title            Add the issue to projects by title")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 	case "issue comment":
