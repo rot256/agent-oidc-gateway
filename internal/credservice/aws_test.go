@@ -913,3 +913,35 @@ func TestAgentAWSVendWritesResponseBeforeIssuanceAudit(t *testing.T) {
 	}
 	controlProblem(t, f.vend(f.peer, awsFixed, ""), http.StatusForbidden)
 }
+
+func TestAgentAWSVendWithClockSkew(t *testing.T) {
+	var skew atomic.Int64
+	f := newAWSFixture(t, nil)
+	sts := stsfake.NewServer(t, func() time.Time {
+		return f.now().Add(time.Duration(skew.Load()))
+	}, func(_ *http.Request, _ stsfake.Call) bool { return true })
+	f.m.core.mu.Lock()
+	cfg := f.m.core.cfg.AWS
+	cfg.STSEndpointURL = sts.URL
+	f.m.core.awsVendor = aws.NewVendor(cfg, f.m.core.log, f.now)
+	f.m.core.mu.Unlock()
+
+	// Gateway clock 15 seconds behind AWS: a 10-minute grant still vends.
+	skew.Store(int64(15 * time.Second))
+	short := f.grant(t, f.peer, awsFixed, "", "10m")
+	creds := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
+	if creds.Expiration.After(*short.ExpiresAt) || !f.now().Add(15*time.Second).Before(creds.Expiration) {
+		t.Fatalf("unexpected expiration %s for 10m grant ending %s with +15s skew", creds.Expiration, short.ExpiresAt)
+	}
+
+	// Gateway clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
+	// returns 409 grant_expiring mentioning clock skew instead of 502.
+	skew.Store(int64(2 * time.Minute))
+	f.elapsed.Add(1)
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws-skew")
+	f.grant(t, second, awsFixed, "", "1m")
+	p := controlProblem(t, f.vend(second, awsFixed, ""), http.StatusConflict)
+	if p.Code != errcode.GrantExpiring || !strings.Contains(p.Message, "clock") {
+		t.Fatalf("unmeetable skew response = %+v, want 409 grant_expiring naming clock skew", p)
+	}
+}
