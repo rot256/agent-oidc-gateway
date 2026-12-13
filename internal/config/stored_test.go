@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,9 +31,10 @@ func storedTestConfig(t *testing.T, groups, access, extra string) string {
 	return base
 }
 
-// token:redeem and token:delete rules cover every stored secret and need
-// an approver: an approval-free entry naming either is refused, so neither
-// permission is ever standing access or approved without a human.
+// token:redeem and token:delete rules cover every stored secret. With
+// approvers a human approves; with "none" (the operator's choice) gw add
+// grants the pair at once. Neither is ever standing access: only a request
+// can name the reference.
 func TestStoredSecretRules(t *testing.T) {
 	cfg, err := ParseStrict([]byte(storedTestConfig(t,
 		"  share: [\"token:redeem\", \"token:delete\"]\n", "  share: [\"user:alice\"]\n", "")))
@@ -66,10 +68,21 @@ func TestStoredSecretRules(t *testing.T) {
 		{"delete", "  share: [\"token:delete\"]\n", "  share: none\n"},
 		{"mixed group", "  share: [\"token:delete\", \"github:read acme/*\"]\n", "  share: {approvers: none, lifetimes: {max: 1h}}\n"},
 	} {
-		_, err := ParseStrict([]byte(storedTestConfig(t, tc.groups, tc.access, "")))
-		var ae *ACLError
-		if !errors.As(err, &ae) || ae.Reason != ACLAutoApprovalOnly || ae.Group != "share" {
-			t.Fatalf("%s: err = %v, want auto_approval_only", tc.name, err)
+		cfg, err := ParseStrict([]byte(storedTestConfig(t, tc.groups, tc.access, "")))
+		if err != nil {
+			t.Fatalf("%s: approval-free rule refused: %v", tc.name, err)
+		}
+		perm := secretpolicy.PermTokenDelete
+		if tc.name == "redeem" {
+			perm = secretpolicy.PermTokenRedeem
+		}
+		terms := ApprovalPair{Pair: secretpolicy.StoredPair(perm, storedTestID), AgentName: "bob"}
+		if _, ok := cfg.StandingAccess(terms); ok || !cfg.IsAutoApproved(terms) {
+			t.Fatalf("%s: want an instant grant, never standing access", tc.name)
+		}
+		standing, instant := cfg.StandingRules()
+		if !slices.Contains(instant, RuleSummary{Permission: perm}) || slices.ContainsFunc(standing, func(r RuleSummary) bool { return r.Permission == perm }) {
+			t.Fatalf("%s: standing %v instant %v, want %s instant", tc.name, standing, instant, perm)
 		}
 	}
 	for _, rule := range []string{"token:redeem gwref:stored/" + storedTestID, "token:delete *"} {

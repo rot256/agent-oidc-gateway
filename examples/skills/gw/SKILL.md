@@ -64,8 +64,8 @@ Rules of thumb:
   allowed alternative with its `gw add` (or says it is standing access) if
   there is one; otherwise ask the human.
 - `gw rm --all` also ends your grants on secrets you stored with
-  `gw tokenize`; the secrets stay, and using them again needs a human's
-  approval. Delete secrets you no longer need first (`gw tokenize --delete`).
+  `gw tokenize`; the secrets stay, and using them again needs a new grant
+  (usually a human's approval). Delete secrets you no longer need first (`gw tokenize --delete`).
 - Never print, copy or commit the gateway state directory (`GW_DIR` or `.gw/`),
   bearer values or raw secret values.
 

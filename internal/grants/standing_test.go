@@ -25,12 +25,13 @@ func TestStandingEligibleDefaultsFalse(t *testing.T) {
 	}
 }
 
-// Redeeming or deleting a stored secret always needs a grant a human
-// approved: no approval-free rule may name either permission.
+// Redeeming or deleting a stored secret always needs a grant: only a
+// request can name the reference, so an approval-free rule grants it at
+// once through gw add and is never standing access.
 func TestStoredSecretPermissionsAreApprovalOnly(t *testing.T) {
 	for _, perm := range []string{"token:redeem", "token:delete"} {
-		if got := ClassifyStanding(perm); got != StandingApprovalOnly {
-			t.Errorf("ClassifyStanding(%q) = %v, want approval only", perm, got)
+		if got := ClassifyStanding(perm); got != StandingInstantOnly {
+			t.Errorf("ClassifyStanding(%q) = %v, want instant only", perm, got)
 		}
 		if StandingEligible(perm) {
 			t.Errorf("StandingEligible(%q) = true", perm)

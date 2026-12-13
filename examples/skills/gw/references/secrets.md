@@ -79,8 +79,8 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | --- | --- | --- |
 | `token:raw` | `<secret>` (marked `raw=true` in `gw caps`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
 | `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through the gateway's forwarding proxy for that destination. |
-| `token:redeem` | `gwref:stored/<id>` | Receive a stored secret's value via `gw run`. Always needs a human's approval, except the grant you get when you store it. |
-| `token:delete` | `gwref:stored/<id>` | Delete a stored secret. Same approval rule. Neither of the two implies the other. |
+| `token:redeem` | `gwref:stored/<id>` | Receive a stored secret's value via `gw run`. Usually needs a human's approval (policy may grant it at once; never standing), except the grant you get when you store it. |
+| `token:delete` | `gwref:stored/<id>` | Delete a stored secret. Same policy. Neither of the two implies the other. |
 
 ## `gw tokenize`
 
@@ -92,7 +92,7 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 | `gw tokenize --delete --all` | Delete every stored secret you hold a `token:delete` grant on. |
 
 - The reference is the only handle; anyone who has it can ask for access, and
-  a human decides.
+  gateway policy decides (usually a human).
 - Your own grants have the gateway's `tokenize.lifetimes` terms (by default
   an idle timeout of 30 days, restarted by each use). When they end
   (expiry, `gw rm`, the human revoking them) the secret stays, and you ask

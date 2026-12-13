@@ -188,8 +188,9 @@ credential_groups:
     - "gateway:logs"
   # Sharing secrets agents stored with gw tokenize: redeeming one (gw run)
   # or deleting one, named by its gwref:stored/<id> reference in the request.
-  # These rules take no target and cover every stored secret. They always
-  # need approvers; "none" is refused.
+  # These rules take no target and cover every stored secret. With "none",
+  # gw add grants them at once (never standing access: only a request can
+  # name the reference).
   stored-secrets:
     - "token:redeem"
     - "token:delete"

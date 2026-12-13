@@ -55,7 +55,10 @@ granted.
 ## Share a secret, or get access back
 
 Another agent can redeem a stored secret only by presenting its reference with
-`gw add` and getting a human's approval:
+`gw add` and getting a grant on it. Usually a human approves it; a gateway
+whose policy makes `token:redeem` approval-free grants it at once (`gw caps`
+lists such rules under `instant`; they are never standing access, since only
+a request can name the reference):
 
 ```sh
 gw add "token:redeem=$REF"
@@ -67,12 +70,11 @@ The gateway refuses a request for a reference that names no stored secret
 (`stored_missing`) and says nothing else about it. The approval page shows the
 agent that stored the secret and its description. An approved grant has the
 usual terms: lifetimes from `lifetimes` and the access entry that covers it,
-`--lifetime` and `--refresh`, `gw rm`, revoke and reload. Approval-free rules
-never cover `token:redeem` or `token:delete`: a human always approves them.
+`--lifetime` and `--refresh`, `gw rm`, revoke and reload.
 
 The same applies to the agent that stored the secret once its own grants end
 (they expire, it runs `gw rm`, or the human revokes them): it asks again with
-`gw add` and a human approves.
+`gw add`, under the same policy as anyone else.
 
 ## List and delete
 
