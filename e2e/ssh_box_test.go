@@ -1369,5 +1369,12 @@ func TestHalfCloseRelayStopsWhenClientFails(t *testing.T) {
 	if !r.stopped(10 * time.Second) {
 		t.Fatal("relay goroutines still running after the client failed")
 	}
-	<-targetDone
+	// The target may never have been reached (the relay's dial failed):
+	// stop its Accept, and bound the wait for it.
+	_ = target.Close()
+	select {
+	case <-targetDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("target still running 10s after the relay stopped")
+	}
 }
