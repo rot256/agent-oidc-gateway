@@ -1991,7 +1991,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("expected pending sign:commit, got code=%d", code)
 	}
 	expReqID := extractField(t, out, "request_id: ")
-	cg.Advance(16 * time.Minute)
+	cg.Advance(24*time.Hour + time.Minute)
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", expReqID)
 	if code != exitExpired || !strings.Contains(out, "status: expired") {
 		t.Fatalf("expected exit 12 expired, got code=%d out=%q err=%q", code, out, errOut)

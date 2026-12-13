@@ -1609,7 +1609,11 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 	for _, action := range []string{"clear", "decline", "expire"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				m := newConcManager(t, concConfig(t))
+				// The request must expire while the extended grant is live.
+				cfg := concConfig(t)
+				window := config.Lifetime(15 * time.Minute)
+				cfg.Requests.Expiry = &window
+				m := newConcManager(t, cfg)
 				peer, _ := enrollTestPeer(t, m)
 				ctx := t.Context()
 
@@ -1636,7 +1640,7 @@ func TestPendingExtensionOutcomePreservedOnTerminalTransitions(t *testing.T) {
 					}
 				case "expire":
 					wantState = RequestExpired
-					time.Sleep(requestExpiryDuration + time.Second)
+					time.Sleep(window.Std() + time.Second)
 					synctest.Wait()
 				}
 

@@ -950,7 +950,7 @@ func TestSweeperReclaimsExpiredRequestAndEmptySlot(t *testing.T) {
 		if st, ok := pendingState(t, mgr, req.RequestID); !ok || st != RequestExpired {
 			t.Fatalf("terminal summary missing: %s, %v", st, ok)
 		}
-		sleepUntil(t, start.Add(17*time.Minute))
+		sleepUntil(t, start.Add(requestExpiryDuration+2*time.Minute))
 		if _, ok := pendingState(t, mgr, req.RequestID); ok {
 			t.Fatal("sweeper retained expired terminal summary")
 		}

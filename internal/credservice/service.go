@@ -37,7 +37,6 @@ import (
 
 const (
 	sshCertificateTTL           = 15 * time.Minute
-	requestExpiryDuration       = 15 * time.Minute // §5.2 step 8
 	defaultTerminalRequestGrace = 5 * time.Minute
 	defaultSweeperInterval      = 1 * time.Minute
 
