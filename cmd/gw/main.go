@@ -259,6 +259,7 @@ var gwCommands = map[string]gwCommand{
 	"logs":     {run: runLogs},
 	"tokenize": {run: runTokenize, flags: tokenizeFlagNames},
 	"run":      {run: runProgram},
+	"skill":    {run: runSkill},
 	"aws": {run: func(ctx context.Context, args []string, opts cliOptions) int {
 		return runAWS(ctx, args, opts.sessionOptions(), opts.stderr)
 	}},
@@ -304,6 +305,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "tokenize":
 		printTokenizeUsage(w)
+		return true
+	case "skill":
+		printSkillUsage(w)
 		return true
 	case "run":
 		fmt.Fprintln(w, runUsage)
@@ -360,6 +364,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets from gateway memory")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")
+	fmt.Fprintln(w, "  skill [install <dir>]                  Print the gw agent skill, or install it as <dir>")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
