@@ -10,7 +10,7 @@ gw caps                               # boxes: <box> accounts=... and ssh_host
 gw add ssh:<box>:<account>:exec       # needs approval
 gw wait
 gw ssh <box>+<account>@<ssh_host> uptime
-gw ssh <box>+<account>@<ssh_host> sh -c 'df -h && free -m'
+gw ssh <box>+<account>@<ssh_host> 'df -h && free -m'
 gw ssh -p 2222 <box>+<account>@<ssh_host> journalctl -u app --since today
 ```
 
