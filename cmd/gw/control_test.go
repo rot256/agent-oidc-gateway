@@ -706,6 +706,9 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 	env := map[string]string{
 		gwclient.EnvOrigin:     cg.origin,
 		gwclient.EnvServerCert: cg.pinFile,
+		// The workspace search stops just above the test's working
+		// directory: it never reaches a workspace of the caller's.
+		gwclient.EnvCeilingDirs: filepath.Dir(workDir),
 	}
 	if withBootstrapToken {
 		env[gwclient.EnvClientToken] = cg.token
@@ -752,6 +755,31 @@ func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
 	want := "gw run: gw v0.1.0 is too old. Upgrade gw to " + gwcompat.Minimum + " or later.\n"
 	if got.code != exitError || got.stdout != "" || got.stderr != want {
 		t.Fatalf("got %+v, want exit %d, empty stdout and %q", got, exitError, want)
+	}
+}
+
+// TestExecCLIStaysInTestWorkspace: the CLI tests run gw with GW_DIR unset,
+// so gw searches upward from the working directory. A caller's empty
+// private .gw above the test's directory is never enrolled: the search
+// stops at the test's working directory.
+func TestExecCLIStaysInTestWorkspace(t *testing.T) {
+	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
+	caller := t.TempDir()
+	if err := os.Mkdir(filepath.Join(caller, ".gw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(caller, "work")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+		t.Fatalf("enrollment failed: %s", stderr)
+	}
+	if entries, err := os.ReadDir(filepath.Join(caller, ".gw")); err != nil || len(entries) != 0 {
+		t.Fatalf("caller's .gw = %v, %v, want it untouched and empty", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gw", "current")); err != nil {
+		t.Fatalf("test workspace not enrolled: %v", err)
 	}
 }
 
@@ -1175,7 +1203,14 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
-	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, nil)
+	// Discover the workspace the fixture enrolled, never the caller's
+	// GW_DIR or a workspace above the test's directory.
+	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, func(k string) string {
+		if k == gwclient.EnvCeilingDirs {
+			return filepath.Dir(workDir)
+		}
+		return ""
+	})
 	if err != nil {
 		t.Fatalf("DiscoverWorkspace: %v", err)
 	}
