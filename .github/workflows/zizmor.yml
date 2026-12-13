@@ -1,0 +1,39 @@
+name: zizmor
+
+# Static analysis of the workflows and the Dependabot configuration on
+# every pull request (Dependabot's included, whatever the base branch)
+# and on every push to dev and main. Fails on any finding at zizmor's
+# default persona, including the online audits (impostor commits, ref
+# confusion, known-vulnerable actions).
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+
+permissions: {}
+
+# A newer push to the same PR or branch cancels the older run.
+concurrency:
+  group: zizmor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # advanced-security: false makes a finding fail the job instead of
+      # going to code scanning, and needs no security-events permission.
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
