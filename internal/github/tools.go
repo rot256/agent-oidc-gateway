@@ -389,11 +389,22 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
+// errIssueTransferred: GitHub redirected an issue call because the issue
+// was transferred to another repository. The redirect is not followed:
+// the grant covers the repository the agent named.
+var errIssueTransferred = errors.New("github: issue transferred to another repository")
+
 // issueCallError classifies a failed issue REST call. GitHub answers 410
 // Gone both for an issue it deleted and for any issue call in a
 // repository with issues disabled; the repository's has_issues tells
-// them apart. Any other error is returned as is.
+// them apart. GitHub answers 301 Moved Permanently for an issue that was
+// transferred to another repository
+// (https://docs.github.com/en/rest/issues/issues#get-an-issue). Any other
+// error is returned as is.
 func (s *Service) issueCallError(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo string, err error) error {
+	if errors.Is(err, ErrRedirectBlocked) {
+		return errIssueTransferred
+	}
 	if !isGitHubStatus(err, http.StatusGone) {
 		return err
 	}

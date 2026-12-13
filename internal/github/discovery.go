@@ -78,7 +78,7 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 	var raw rawAPIResponse
 	status, err := s.doAPI(ctx, r.auth, r.tool, http.MethodGet,
 		append(repositoryPath(r.auth.RepoID), "pulls", strconv.Itoa(in.Number)), nil, nil, &raw, nil,
-		"application/vnd.github.diff", api.MaxResultBytes)
+		"application/vnd.github.diff", api.MaxResultBytes, nil)
 	if status == http.StatusNotAcceptable || status == http.StatusPartialContent {
 		return nil, errResultLimit
 	}
@@ -173,7 +173,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 	}
 	var raw rawAPIResponse
 	status, err := s.doAPI(ctx, r.auth, r.tool, http.MethodGet, append(repositoryPath(r.auth.RepoID), "readme"), q,
-		nil, &raw, nil, "application/vnd.github.raw+json", api.MaxResultBytes)
+		nil, &raw, nil, "application/vnd.github.raw+json", api.MaxResultBytes, nil)
 	if isGitHubNotFound(err) {
 		return out, nil
 	}

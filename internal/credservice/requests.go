@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -448,11 +449,24 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				bindings[key] = b
 			}
 			if b.id <= 0 {
-				if cause, _ := RepositoryCauseOf(failures[key]); cause == RepositoryNotFound {
+				failure := failures[key]
+				var limited *githubpolicy.RateLimitError
+				switch cause, _ := RepositoryCauseOf(failure); cause {
+				case RepositoryRateLimited:
+					// GitHub refused the lookup for a rate limit:
+					// the name may well be right.
+					hint := "Run the same gw add again later."
+					if errors.As(failure, &limited) {
+						hint = fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter)
+					}
+					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.", hint)
+				case RepositoryMoved:
+					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
+				case RepositoryNotFound:
 					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
 						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
 						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
-				} else {
+				default:
 					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
 						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}

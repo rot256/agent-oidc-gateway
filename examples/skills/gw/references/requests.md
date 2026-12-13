@@ -210,7 +210,8 @@ command rather than guess one. Examples:
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
 | `repository_identity_changed` | The repository name now leads to a different repository than the one granted or requested (deleted and recreated, or another repository took the name). `gw rm` its grants (or `gw clear`), then `gw add` again. |
 | `repo_not_found` | `gw gh`: GitHub does not show this repository to the gateway's GitHub credential. Check `OWNER/REPO`; for a private repository, ask the human. (`gw git` prints GitHub's own `ERROR: Repository not found.`) |
-| `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
+| `repository_moved` | GitHub redirects the repository: it was renamed or transferred. Find its current name (ask the human if needed) and `gw add` that name; grants for the old name do not carry over. |
+| `rate_limited`, `limit_reached` | Wait (honour `retry after`; for GitHub it is GitHub's reset time) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
 | `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |
@@ -229,6 +230,7 @@ command rather than guess one. Examples:
 | `pr_closed` | The PR is closed. |
 | `pr_revision_changed` | PR changed while loading. Retry. |
 | `issues_disabled` | Issues are off for this repository. |
+| `issue_transferred` | The issue was moved to another repository. Find it there (ask the human if needed); acting on it needs a grant for that repository. |
 | `workflow_ambiguous` | Several workflows match `--workflow`. Use the ID or file name. |
 | `run_in_progress`, `job_in_progress` | Logs come when the run or job finishes. Use `gw gh run watch`. |
 | `upstream_gone` | GitHub no longer has the CI logs, e.g. they are past their retention period. Retrying will not help. |

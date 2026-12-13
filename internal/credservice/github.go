@@ -32,6 +32,13 @@ const (
 	// repository than the one the grant was approved for (deleted and
 	// recreated, or another repository took the name).
 	RepositoryIdentityChanged RepositoryCause = "identity_changed"
+	// RepositoryRateLimited: GitHub refused the lookup for a rate limit.
+	// The name may well be right; the error chain carries GitHub's wait
+	// as a *githubpolicy.RateLimitError.
+	RepositoryRateLimited RepositoryCause = "rate_limited"
+	// RepositoryMoved: GitHub redirects the name to the repository's new
+	// location (renamed or transferred). The redirect is not followed.
+	RepositoryMoved RepositoryCause = "moved"
 )
 
 func (c RepositoryCause) LogValue() slog.Value { return slog.StringValue(string(c)) }
@@ -50,6 +57,10 @@ func (e *RepositoryError) Error() string {
 		msg = "GitHub repository " + e.Repository + " not found"
 	case RepositoryLookupFailed:
 		msg = "GitHub repository " + e.Repository + " could not be checked"
+	case RepositoryRateLimited:
+		msg = "GitHub repository " + e.Repository + " could not be checked: rate limited"
+	case RepositoryMoved:
+		msg = "GitHub repository " + e.Repository + " was renamed or transferred"
 	default:
 		msg = "GitHub repository " + e.Repository + " is not the repository the grant was approved for"
 	}
@@ -210,16 +221,29 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver gith
 	defer cancel()
 	resolved, err := resolver(ctx, slug)
 	if err != nil {
-		cause := RepositoryLookupFailed
-		if errors.Is(err, githubpolicy.ErrRepoNotFound) {
-			cause = RepositoryNotFound
-		}
-		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: cause, Err: err}
+		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: lookupCause(err), Err: err}
 	}
 	if resolved.ID <= 0 {
 		return githubpolicy.RepoIdentity{}, &RepositoryError{Repository: slug, Cause: RepositoryLookupFailed, Err: githubpolicy.ErrInvalidRepoResponse}
 	}
 	return resolved, nil
+}
+
+// lookupCause classifies a failed repository lookup. A rate limit comes
+// first: it is also a failed lookup. A move comes before not found: GitHub's
+// redirect is wrapped as not found under the requested name.
+func lookupCause(err error) RepositoryCause {
+	var limited *githubpolicy.RateLimitError
+	switch {
+	case errors.As(err, &limited):
+		return RepositoryRateLimited
+	case errors.Is(err, githubpolicy.ErrRepoMoved):
+		return RepositoryMoved
+	case errors.Is(err, githubpolicy.ErrRepoNotFound):
+		return RepositoryNotFound
+	default:
+		return RepositoryLookupFailed
+	}
 }
 
 // queueRepoCheckFailedLocked logs why a repository lookup refused an

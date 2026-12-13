@@ -22,6 +22,10 @@ import (
 // moved to another name.
 var ErrRepoNotFound = errors.New("repository not found under the requested name")
 
+// ErrRepoMoved marks a repository GitHub redirects to a new location: it
+// was renamed or transferred. It comes wrapped with ErrRepoNotFound.
+var ErrRepoMoved = errors.New("GitHub reports the repository was renamed or transferred")
+
 // ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
 var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
 
@@ -38,9 +42,14 @@ var ErrRepoLookupFailed = errors.New("GitHub repository lookup failed")
 // requested name or of the response body is returned.
 func LookupFailure(err error) (kind string, status int) {
 	var statusErr *RepoLookupStatusError
+	var limited *RateLimitError
 	switch {
 	case err == nil:
 		return "none", 0
+	case errors.As(err, &limited):
+		return "rate_limited", 0
+	case errors.Is(err, ErrRepoMoved):
+		return "moved", 0
 	case errors.Is(err, ErrRepoNotFound):
 		return "not_found", 0
 	case errors.As(err, &statusErr):
@@ -152,9 +161,17 @@ func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTrip
 		}
 		defer resp.Body.Close()
 		switch resp.StatusCode {
-		case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound,
-			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		case http.StatusNotFound, http.StatusGone:
 			return RepoIdentity{}, ErrRepoNotFound
+		case http.StatusMovedPermanently, http.StatusFound,
+			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			// GitHub redirects a renamed or transferred repository to
+			// its new location. The redirect is not followed: the new
+			// name is not the requested resource.
+			return RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepoNotFound, ErrRepoMoved)
+		}
+		if wait, limited := RateLimitWait(resp.StatusCode, resp.Header, time.Now()); limited {
+			return RepoIdentity{}, &RateLimitError{RetryAfter: wait}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return RepoIdentity{}, &RepoLookupStatusError{StatusCode: resp.StatusCode}

@@ -425,7 +425,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		}
 		switch {
 		case repoFailed:
-			reason, message = repoFailure(cause, parsed.Owner, parsed.Repo, true)
+			reason, message = repoFailure(err, cause, parsed.Owner, parsed.Repo, true)
 		case errors.As(err, &missing):
 			hintPair, advice := pair, credservice.PairAdvice{}
 			if missing.Pair.Permission != "" {
@@ -615,9 +615,9 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	switch {
 	case err == nil:
 		// The name now resolves to another repository ID.
-		reason, message = repoFailure(credservice.RepositoryIdentityChanged, parsed.Owner, parsed.Repo, true)
+		reason, message = repoFailure(err, credservice.RepositoryIdentityChanged, parsed.Owner, parsed.Repo, true)
 	case repoFailed:
-		reason, message = repoFailure(cause, parsed.Owner, parsed.Repo, true)
+		reason, message = repoFailure(err, cause, parsed.Owner, parsed.Repo, true)
 	case errors.As(err, &missing):
 		hintPair, advice := pair, credservice.PairAdvice{}
 		if missing.Pair.Permission != "" {
@@ -1226,7 +1226,7 @@ func authFailure(err error) (auditlog.DenialCode, string) {
 // GitHub's own words, so git prints exactly what it prints for GitHub
 // itself. Inside a push, where the message is a per-ref "ng" reason, it
 // is the gateway's.
-func repoFailure(cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
+func repoFailure(err error, cause credservice.RepositoryCause, owner, repo string, exec bool) (auditlog.DenialCode, string) {
 	slug := owner + "/" + repo
 	switch cause {
 	case credservice.RepositoryNotFound:
@@ -1236,6 +1236,15 @@ func repoFailure(cause credservice.RepositoryCause, owner, repo string, exec boo
 		return "repo_not_found", "gateway: GitHub repository " + slug + " was not found, or the gateway's GitHub credential cannot access it"
 	case credservice.RepositoryLookupFailed:
 		return "repo_lookup_failed", "gateway: could not check GitHub repository " + slug + " with GitHub; retry"
+	case credservice.RepositoryRateLimited:
+		msg := "gateway: GitHub is rate limiting the gateway's GitHub credential"
+		var limited *githubpolicy.RateLimitError
+		if errors.As(err, &limited) {
+			msg += "; retry after " + limited.RetryAfter.String()
+		}
+		return "rate_limited", msg
+	case credservice.RepositoryMoved:
+		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name"
 	default:
 		return "repo_identity_changed", "gateway: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
 	}
@@ -1262,7 +1271,7 @@ func gitPushAuthFailure(
 		cause, repoFailed = credservice.RepositoryIdentityChanged, true
 	}
 	if repoFailed {
-		code, msg := repoFailure(cause, owner, repo, false)
+		code, msg := repoFailure(err, cause, owner, repo, false)
 		return string(code), denyAllUpdates(updates, string(code), msg), msg
 	}
 	if err != nil {
