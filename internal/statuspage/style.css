@@ -224,6 +224,7 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .notice.warning { border-inline-start-color: var(--warning); background: var(--warning-bg); }
 .notice.danger { border-inline-start-color: var(--danger); background: var(--danger-bg); }
 .notice.success { border-inline-start-color: var(--success); }
+.page-heading.approved h1 { color: var(--success); }
 
 .login { width: min(100% - 2rem, 380px); margin: 4.5rem auto 2rem; padding: 1.625rem; }
 .login h1 + p { margin-top: .375rem; }
