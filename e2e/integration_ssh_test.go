@@ -872,6 +872,8 @@ clients:
 			"GIT_TERMINAL_PROMPT=0",
 			"GW_ORIGIN=" + f.agentOrigin,
 			"GW_SERVER_CERT=" + f.pki.leafCertFn,
+			// Never find a .gw enclosing the test's directory.
+			"GW_CEILING_DIRECTORIES=" + root,
 		}
 	}
 	baseEnv := makeEnv(gwIdentCfg)

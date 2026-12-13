@@ -32,11 +32,17 @@ func buildRunGW(t *testing.T, root string) string {
 	return gw
 }
 
+// runTestEnv is gw's environment for a test gateway. home is in the
+// test's temporary directory; gw's upward search for a workspace stops at
+// home's parent, so a gw run against the test gateway never finds the .gw
+// of a directory enclosing the test's temporary directory (such as the
+// caller's own workspace when TMPDIR lies inside it).
 func runTestEnv(home string, gateway lifecycle) []string {
 	return []string{
 		"PATH=/usr/bin:/bin", "LC_ALL=C", "TZ=UTC", "TERM=dumb", "COLUMNS=80", "HOME=" + home,
 		"CHECKPOINT_DISABLE=1", "GW_ORIGIN=" + gateway.agentOrigin,
 		"GW_SERVER_CERT=" + gateway.pki.leafCertFn, "GW_CA_FILE=" + gateway.pki.caFile,
+		"GW_CEILING_DIRECTORIES=" + filepath.Dir(home),
 	}
 }
 
@@ -341,5 +347,34 @@ func assertNoRunCredentialsOnDisk(t *testing.T, work string, secrets ...string) 
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRunTestEnvKeepsGWInsideTheTest: with runTestEnv, gw run below a
+// directory that holds an enrolled .gw (the caller's workspace, when
+// TMPDIR lies inside it) does not find it: the upward search stops at the
+// test's directory.
+func TestRunTestEnvKeepsGWInsideTheTest(t *testing.T) {
+	outer := t.TempDir()
+	callerState := filepath.Join(outer, ".gw")
+	if err := os.Mkdir(callerState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enrolled.WritePrivateFile(t, filepath.Join(callerState, "current"), []byte("caller-generation\n"))
+	root := filepath.Join(outer, "test")
+	home, work := filepath.Join(root, "home"), filepath.Join(root, "work")
+	for _, dir := range []string{home, work} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gw := buildRunGW(t, root)
+	pki := newE2EPKI(t, t.TempDir())
+	got := runCommand(t, work, runTestEnv(home, newLifecycle(t, pki)), gw, "status")
+	if got.code == 0 || !strings.Contains(got.err, "workspace not found") {
+		t.Fatalf("gw status below an enrolled .gw: %+v", got)
+	}
+	if raw, err := os.ReadFile(filepath.Join(callerState, "current")); err != nil || string(raw) != "caller-generation\n" {
+		t.Fatalf("caller's .gw changed: %q, %v", raw, err)
 	}
 }

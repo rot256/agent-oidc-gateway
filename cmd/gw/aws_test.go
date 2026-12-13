@@ -41,6 +41,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,7 +95,7 @@ func TestMain(m *testing.M) {
 		_, _ = io.WriteString(os.Stderr, "native stderr")
 		os.Exit(42)
 	}
-	code := m.Run()
+	code := wsguard.Run(m)
 	if cachedFixtureGW.dir != "" {
 		_ = os.RemoveAll(cachedFixtureGW.dir)
 	}

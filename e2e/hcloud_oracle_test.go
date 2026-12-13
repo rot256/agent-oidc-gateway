@@ -494,7 +494,11 @@ func TestHCloudOracle(t *testing.T) {
 	gateway, cloud, storage, mints := &f.data, &f.cloud, &f.storage, &f.mints
 	origin, pki := f.gateway.agentOrigin, f.gateway.pki
 	cloudEndpoint, storageEndpoint := origin+"/hcloud/fixture/v1", origin+"/hetzner/fixture/v1"
-	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile)
+	// The workspace is named explicitly: without GW_DIR, gw searched upward
+	// from work and, with TMPDIR inside a workspace, enrolled this test's
+	// gateway into that workspace's .gw.
+	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile,
+		"GW_DIR="+filepath.Join(work, ".gw"))
 	ambientCA := newE2EPKI(t, t.TempDir())
 	poisoned := filepath.Join(root, "hostile.toml")
 	hostileConfig := `active_context = "poisoned"
