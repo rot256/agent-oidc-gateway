@@ -162,7 +162,8 @@ Because the Git gateway relays packs without unpacking objects or keeping reposi
 | Non-fast-forward / force pushes | None | Repository ruleset: **Block force pushes** on protected branch patterns (for example everything except `agent/**`) |
 | Protected files and `.github/` edits | None (pushes use the configured SSH key) | Push ruleset: **Restrict file paths** (private/internal repos and their fork network) |
 | Stale-ref race safety, `--atomic`, commit-only branches, connectivity, pack size limits | None | Enforced natively by GitHub `git-receive-pack` |
-| Signed commits and tags | None on push (`sign:commit` and `sign:tag` only govern signing through `sign@`) | Repository ruleset: **Require signed commits** |
+| Signed commits | None on push (`sign:commit` only governs signing through `sign@`) | Repository ruleset: **Require signed commits** (checks commit signatures on branches; does not enforce annotated tag-object signatures) |
+| Signed tags | None on push (`sign:tag` only governs signing through `sign@`) | GitHub has no ruleset rule requiring signed tag objects (**Require signed commits** does not enforce them); restrict tag creation/updates with tag rulesets and verify tag signatures in CI or release tooling |
 | PR merge target base | Enforces configured `allowed_bases` (exact list; the default branch is not implicitly added; any valid base when unset) and `github:contents:write` on the base, re-reading the PR immediately before calling GitHub merge | GitHub's merge API can only pin the head SHA, so the gateway cannot prevent a retarget between its final base read and GitHub's merge; GitHub rulesets on protected bases are the defence. |
 
 Keep the gateway's SSH identity off every ruleset bypass list; an admin key or deploy key on a bypass list skips GitHub's rulesets. Workflows triggered on `push` will still execute agent-modified code on pushed branches.

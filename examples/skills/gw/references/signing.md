@@ -40,6 +40,16 @@ When your gateway's policy allows `sign:tag` and the grant is approved:
 
 ```sh
 gw git tag -s v1.0.0 -m "Release v1.0.0"
+```
+
+To verify signatures locally with `git verify-tag` or `git verify-commit`,
+write `<email> <signing_public_key>` from `gw caps` to an allowed-signers file
+and point `gpg.ssh.allowedSignersFile` at it:
+
+```sh
+gw caps | grep -E '^(commit_identity|signing_public_key):'
+printf '%s %s\n' "<email from commit_identity>" "<signing_public_key>" > ~/.config/git/allowed_signers
+gw git config gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
 gw git verify-tag v1.0.0
 ```
 
