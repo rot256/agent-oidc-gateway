@@ -254,7 +254,9 @@ clients:
 		t.Helper()
 		return gw(stdin, append([]string{"ssh"}, args...)...)
 	}
-	approve := func(add commandResult) {
+	// approve approves the request gw add printed; it takes the calling
+	// (sub)test's t, so a failure fails that test.
+	approve := func(t *testing.T, add commandResult) {
 		t.Helper()
 		if add.code != 10 || add.err != "" {
 			t.Fatalf("gw add: %+v", add)
@@ -265,9 +267,19 @@ clients:
 		if body := submitForm(t, ui, f.uiOrigin, form, http.StatusOK); !strings.Contains(body, "Access Approved") {
 			t.Fatal("approval page did not confirm approval")
 		}
-		if got := gw(nil, "wait"); got.code != 0 || got.err != "" || !strings.Contains(got.out, "status: approved") {
+		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "wait"); got.code != 0 || got.err != "" || !strings.Contains(got.out, "status: approved") {
 			t.Fatalf("gw wait: %+v", got)
 		}
+	}
+	// freshGrant removes every grant, then adds and approves the box exec
+	// grant (with gw add's extra args), so a subtest does not depend on
+	// what earlier subtests left.
+	freshGrant := func(t *testing.T, args ...string) {
+		t.Helper()
+		if got := runSSHBoxCommand(t, work, env, nil, gwBin, "rm", "--all"); got.code != 0 {
+			t.Fatalf("gw rm --all: %+v", got)
+		}
+		approve(t, runSSHBoxCommand(t, work, env, nil, gwBin, append(append([]string{"add"}, args...), "ssh:box:"+acct+":exec")...))
 	}
 
 	// The oracle: native OpenSSH logged in directly to the box as acct.
@@ -354,7 +366,7 @@ clients:
 		}
 	})
 
-	approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"))
+	approve(t, runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec", "ssh:moved:"+acct+":exec", "ssh:down:"+acct+":exec", "ssh:box:stranger:exec"))
 
 	t.Run("remote output and status match native ssh", func(t *testing.T) {
 		binary := make([]byte, 256*1024)
@@ -755,7 +767,7 @@ clients:
 	})
 
 	t.Run("human revokes the grant during an upload", func(t *testing.T) {
-		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec"))
+		freshGrant(t)
 		pidFile := uploadFile()
 		t.Cleanup(func() {
 			cmd := exec.Command(nativeSSH, append(slices.Clone(nativePrefix), nativeArgs("rm -f "+pidFile)...)...)
@@ -770,7 +782,7 @@ clients:
 	})
 
 	t.Run("agent removes the grant during a session", func(t *testing.T) {
-		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "ssh:box:"+acct+":exec"))
+		freshGrant(t)
 		r, pidFile := live(t)
 		if got := gw(nil, "rm", "--all"); got.code != 0 {
 			t.Fatalf("gw rm --all: %+v", got)
@@ -780,7 +792,7 @@ clients:
 
 	t.Run("grant expires during a session", func(t *testing.T) {
 		const lifetime = 8 * time.Second
-		approve(runSSHBoxCommand(t, work, env, nil, gwBin, "add", "--lifetime", lifetime.String(), "--refresh=false", "ssh:box:"+acct+":exec"))
+		freshGrant(t, "--lifetime", lifetime.String(), "--refresh=false")
 		approved := time.Now()
 		r, pidFile := live(t)
 		requireClosed(t, r, pidFile, lifetime+20*time.Second)
