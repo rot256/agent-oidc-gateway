@@ -1209,7 +1209,7 @@ func TestConnectProxyResponseHeaderLimitAndBufferedTunnelBytes(t *testing.T) {
 		if conn, err := dBad.DialContext(t.Context(), "tcp", "target.example:443"); err == nil {
 			_ = conn.Close()
 			t.Fatalf("extra=%d: accepted oversized CONNECT headers", extra)
-		} else if !strings.Contains(err.Error(), "exceed maximum size") {
+		} else if !errors.Is(err, ErrProxyConnectHeadersTooLarge) {
 			t.Fatalf("extra=%d: unexpected error %v", extra, err)
 		}
 	}
