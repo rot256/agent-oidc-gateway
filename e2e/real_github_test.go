@@ -203,6 +203,9 @@ type realGitHubGatewayParams struct {
 	issuerURL      string
 	clientToken    string
 	ca             *config.AgentIdentityConfig
+	// extraRules are further canary rules (approval-free), such as the
+	// project rules of TestRealGitHubProjectsE2E.
+	extraRules []string
 }
 
 func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
@@ -251,7 +254,7 @@ credential_groups:
     - "github:issues:write %s"
     - "github:actions:write %s"
     - "sign:commit"
-access:
+%saccess:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   canary: none
@@ -268,8 +271,17 @@ clients:
 		hostKeysYAML.String(), p.commitName, p.commitEmail,
 		p.issuerURL,
 		p.repoSlug, p.repoSlug, p.branchPrefix, p.repoSlug, canaryWriteBranchPrefix, p.repoSlug, canaryTagPrefix, p.repoSlug, p.repoSlug, p.repoSlug,
+		extraRulesYAML(p.extraRules),
 		config.HashClientToken(p.clientToken),
 	) + enrolled.YAML(p.ca)
+}
+
+func extraRulesYAML(rules []string) string {
+	var b strings.Builder
+	for _, r := range rules {
+		fmt.Fprintf(&b, "    - %q\n", r)
+	}
+	return b.String()
 }
 
 var systemCABundleCandidates = []string{
