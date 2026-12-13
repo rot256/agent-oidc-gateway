@@ -190,7 +190,11 @@ func (c *trackedSSHConn) hasTransportErr() bool {
 
 func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, *trackedSSHConn, sshgw.UpstreamConnectStage, error) {
 	dialer := &net.Dialer{Timeout: h.dialTimeout}
-	tcpConn, err := dialer.DialContext(ctx, "tcp", h.upstreamAddr)
+	dial := dialer.DialContext
+	if h.dialContext != nil {
+		dial = h.dialContext
+	}
+	tcpConn, err := dial(ctx, "tcp", h.upstreamAddr)
 	if err != nil {
 		return nil, nil, sshgw.ConnectStageDial, fmt.Errorf("dial upstream ssh: %w", err)
 	}

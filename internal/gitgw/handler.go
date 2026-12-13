@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -61,6 +62,9 @@ type Handler struct {
 	dialTimeout         time.Duration
 	recheckInterval     time.Duration
 	maxPushCommandBytes int
+
+	// dialContext, when set by tests, replaces dialing the upstream.
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	ownerSigner  ssh.Signer
 	upstreamAddr string
@@ -861,10 +865,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
+	// A grant backing one of the pushed refs ended: drop the agent's
+	// connection before aborting the upstream, so the relay's exit status
+	// for the aborted upstream never reaches the agent over a live
+	// connection (as for the whole operation, see endOp).
 	closeAgent := agentCloser(req)
 	stopPushCancel := context.AfterFunc(pushCtx, func() {
-		up.Abort()
 		closeAgent()
+		up.Abort()
 	})
 	defer stopPushCancel()
 

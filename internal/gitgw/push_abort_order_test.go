@@ -1,0 +1,218 @@
+package gitgw
+
+import (
+	"context"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+)
+
+// closeMarkConn is the gateway's connection to the upstream; closed is
+// closed when the gateway first closes it.
+type closeMarkConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeMarkConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// orderTransport is the agent's transport. A close that comes after the
+// upstream was closed (the order the test rejects) is held until the
+// relay has sent the agent its exit status, or 10 s, so that exit status
+// goes out over the live connection. A close that comes first goes through
+// at once.
+type orderTransport struct {
+	net.Conn
+	upstreamClosed <-chan struct{}
+	exitSent       chan struct{}
+	exitOnce       sync.Once
+
+	mu     sync.Mutex
+	closed bool
+	once   sync.Once
+}
+
+func (c *orderTransport) Close() error {
+	c.once.Do(func() {
+		select {
+		case <-c.upstreamClosed:
+			select {
+			case <-c.exitSent:
+			case <-time.After(10 * time.Second):
+			}
+		default:
+		}
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+func (c *orderTransport) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// exitRecordingChannel records whether an exit status was sent while the
+// agent's transport was still open.
+type exitRecordingChannel struct {
+	ssh.Channel
+	transport *orderTransport
+	mu        sync.Mutex
+	liveExit  bool
+}
+
+func (c *exitRecordingChannel) SendRequest(name string, wantReply bool, payload []byte) (bool, error) {
+	if name == "exit-status" {
+		if !c.transport.isClosed() {
+			c.mu.Lock()
+			c.liveExit = true
+			c.mu.Unlock()
+		}
+		defer c.transport.exitOnce.Do(func() { close(c.transport.exitSent) })
+	}
+	return c.Channel.SendRequest(name, wantReply, payload)
+}
+
+func (c *exitRecordingChannel) sentLiveExit() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.liveExit
+}
+
+// TestPushGrantEndDropsAgentConnectionFirst revokes a grant that backs one
+// of the pushed refs (not the grant the operation was admitted under) after
+// the push has started reaching GitHub. The relay must drop the agent's
+// connection before aborting the upstream: aborting first lets it send the
+// agent exit status 255 over the live connection, which git's SSH client
+// takes for the command ending.
+func TestPushGrantEndDropsAgentConnectionFirst(t *testing.T) {
+	repo := concOwner + "/" + concRepo
+	cfg := &config.Config{
+		Instance:  "git-push-abort-order-test",
+		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
+		CredentialGroups: map[string][]string{
+			"write": {
+				"github:contents:write " + repo + "@agent/{agent}/*",
+				"github:contents:write " + repo + "@feat/*",
+			},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
+			"write":                    {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	e := newConcEnvWithAuthorizer(t, mgr)
+
+	ctx := t.Context()
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "pusher")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := repo + "@" + identity.BranchPrefix().String() + "*"
+	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		{Permission: "github:contents:write", Target: own},
+		{Permission: "github:contents:write", Target: repo + "@feat/*"},
+	}})
+	if err != nil || req.Status != credservice.RequestPending {
+		t.Fatalf("request access: %+v, %v", req, err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ApproveRequest(credservice.WithRequestNonce(credservice.WithApprovalTerms(ctx, view.Terms), view.RequestNonce), req.RequestID, "approver", nil); err != nil {
+		t.Fatal(err)
+	}
+	ownRef := "refs/heads/" + identity.BranchPrefix().String() + "x"
+	featRef := "refs/heads/feat/x"
+	// The grant the operation is admitted under, and the one backing only
+	// the other ref.
+	admitted, err := mgr.AuthorizeGitPush(credservice.WithoutGrantActivity(ctx), req.SessionID, concOwner, concRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var other string
+	for _, ref := range []string{ownRef, featRef} {
+		target := grants.Target{Kind: grants.TargetRepoBranch, Branch: strings.TrimPrefix(ref, "refs/heads/")}
+		res, err := mgr.AuthorizeGitPush(credservice.WithoutGrantActivity(ctx), req.SessionID, concOwner, concRepo, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.GrantID != admitted.GrantID {
+			other = res.GrantID
+		}
+	}
+	if other == "" {
+		t.Fatal("both refs are backed by the grant the operation is admitted under")
+	}
+
+	upstreamClosed := make(chan struct{})
+	e.h.dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &closeMarkConn{Conn: c, closed: upstreamClosed}, nil
+	}
+	var recording *exitRecordingChannel
+	e.bridge.mu.Lock()
+	e.bridge.wrapExec = func(r *sshgw.GitExecRequest) {
+		transport := &orderTransport{Conn: r.Transport.(net.Conn), upstreamClosed: upstreamClosed, exitSent: make(chan struct{})}
+		recording = &exitRecordingChannel{Channel: r.Channel, transport: transport}
+		r.Transport, r.Channel = transport, recording
+	}
+	e.bridge.mu.Unlock()
+	// Once the commands reach GitHub, end the other grant and hold the
+	// push there until the gateway closes the upstream.
+	e.up.setBeforeReceiveCommand(func() {
+		if err := mgr.RevokeGrant(context.Background(), req.SessionID, other, "approver", nil); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-upstreamClosed:
+		case <-time.After(10 * time.Second):
+			t.Error("the gateway kept the push going after a grant backing it ended")
+		}
+	})
+
+	a := e.commit(e.mainOID, "own")
+	b := e.commit(e.mainOID, "feat")
+	out, err := concGit(e.local, e.clientEnv(req.SessionID), "push", e.url(), a+":"+ownRef, b+":"+featRef)
+	if err == nil {
+		t.Fatalf("push survived the grant ending:\n%s", out)
+	}
+	e.assertHandlersReturned()
+	if recording == nil {
+		t.Fatal("the push never reached the gateway")
+	}
+	if recording.sentLiveExit() {
+		t.Fatalf("the relay sent an exit status over the agent's live connection after a grant backing the push ended; want the connection dropped first\n%s", out)
+	}
+}
