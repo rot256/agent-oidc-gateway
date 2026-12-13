@@ -86,7 +86,11 @@ Either attestation check passing means `$FILE` was built by this repository's
 release workflow for that tag and that the signature is publicly logged; a
 binary replaced on the release page fails both. These commands authenticate
 `$FILE` only, not `SHA256SUMS`: the `sha256sum -c` line compares against a list
-that nothing here has checked. Use the `gw` binary name for `FILE` to check
+that nothing here has checked. The attestation checks also match `$FILE` by the
+SHA-256 digest of its content, not by its name: one attestation covers every
+binary of the release, so they pass for any of them and do not confirm that the
+downloaded file is the binary its name says (for example the `amd64` gateway
+rather than the `arm64` `gw`). Use the `gw` binary name for `FILE` to check
 `gw`.
 
 To also authenticate both checksum files, check a whole release with
