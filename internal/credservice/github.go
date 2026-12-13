@@ -101,6 +101,9 @@ type RepositoryIdentityChangedError struct {
 	Repository string
 	ExpectedID int64
 	ActualID   int64
+	// Pending is set when the binding is the pending request's, not a
+	// live grant's: clearing the request releases it.
+	Pending bool
 }
 
 func (e *RepositoryIdentityChangedError) Error() string {

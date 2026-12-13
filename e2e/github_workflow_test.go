@@ -418,4 +418,30 @@ clients:
 			t.Fatalf("gw gh repo view: %+v, want 404 repository_moved", got)
 		}
 	})
+
+	// The repository is replaced while only a pending request names it:
+	// gw add says to clear the pending request (there is no grant to
+	// remove), and after gw clear the same add starts a new request.
+	t.Run("repository replaced while pending", func(t *testing.T) {
+		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code != 10 {
+			t.Fatalf("gw add: %+v, want a pending request", got)
+		}
+		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/repos/") {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID + 1, "full_name": canonical, "default_branch": "main"})
+			return true
+		})
+		got := gw(t, work, "add", "github:pull-requests:write="+slug)
+		if got.code == 0 || !strings.Contains(got.err, `clear the pending request with "gw clear" and run "gw add" again`) || strings.Contains(got.err, `"gw rm"`) {
+			t.Fatalf("gw add after the replacement: %+v, want advice to clear the pending request", got)
+		}
+		must(t, work, "clear")
+		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code != 10 {
+			t.Fatalf("gw add after gw clear: %+v, want a new pending request", got)
+		}
+		must(t, work, "clear")
+	})
 }

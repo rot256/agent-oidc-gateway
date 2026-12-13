@@ -332,6 +332,7 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request", false},
 	{http.StatusNotFound, "repo_not_found", "GitHub repository not found, or the gateway's GitHub credential cannot access it; check OWNER/REPO", true},
 	{http.StatusConflict, "repository_identity_changed", "the repository is no longer the one the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with \"gw rm\" and request it again with \"gw add\"", true},
+	{http.StatusConflict, "pending_repository_identity_changed", "the repository is no longer the one the pending request named (deleted and recreated, or another repository took its name); clear the pending request with \"gw clear\" and run \"gw add\" again", true},
 	{http.StatusConflict, "workflow_ambiguous", "more than one workflow matches; use its ID or file name", true},
 	{http.StatusConflict, "pr_closed", "the pull request is closed", false},
 	{http.StatusConflict, "pr_revision_changed", "the pull request changed while loading the result; retry the request", true},

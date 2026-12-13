@@ -520,9 +520,12 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusNotFound, errcode.RequestNotFound, "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.GrantNotFound, "No live grant matches that ID.", nil)
+	case errors.As(err, &repoChanged) && repoChanged.Pending:
+		return writeControlError(w, http.StatusConflict, errcode.PendingRepoChanged,
+			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"gw clear\", then run \"gw add\" again.", nil)
 	case errors.As(err, &repoChanged):
 		return writeControlError(w, http.StatusConflict, errcode.RepositoryIdentityChanged,
-			"A GitHub repository's identity changed since it was bound to a live grant or pending request. Release matching grants with \"gw rm\" or clear the pending request with \"gw clear\" and try again.", nil)
+			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"gw rm\", then run \"gw add\" again.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):

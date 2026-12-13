@@ -138,3 +138,25 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 		t.Errorf("unconfirmed repo present in push audit:\n%s", logs)
 	}
 }
+
+// A repository whose name leads to a different repository partway through
+// an operation, while access not pinned by a grant still holds, is
+// refused without advice to remove a grant that does not exist.
+func TestGitRepoChangedDuringOperationAdvice(t *testing.T) {
+	const notGrant = "gw rm"
+	auth := newConcAuth(t, "alice")
+	h := &Handler{auth: auth, log: auditlog.New(&bytes.Buffer{}, 10)}
+	channel := &denialChannel{}
+	if h.verifyRepoIdentity(t.Context(), sshgw.GitExecRequest{SessionID: "alice", Channel: channel},
+		ParsedCommand{Owner: concOwner, Repo: concRepo, Direction: DirectionFetch},
+		&credservice.AuthorizationResult{RepoID: 1}) {
+		t.Fatal("repo recheck unexpectedly succeeded")
+	}
+	if got := channel.stderr.String(); !strings.Contains(got, "changed during this operation") || strings.Contains(got, notGrant) {
+		t.Fatalf("fetch recheck stderr = %q, want the change named without grant advice", got)
+	}
+	reason, _, msg := gitPushAuthFailure(nil, concOwner, concRepo, false, []RefUpdate{{Ref: "refs/heads/main"}})
+	if reason != "repo_identity_changed" || !strings.Contains(msg, "changed during this operation") || strings.Contains(msg, notGrant) {
+		t.Fatalf("push recheck = %s %q, want the change named without grant advice", reason, msg)
+	}
+}

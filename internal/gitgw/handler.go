@@ -614,8 +614,9 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	cause, repoFailed := credservice.RepositoryCauseOf(err)
 	switch {
 	case err == nil:
-		// The name now resolves to another repository ID.
-		reason, message = repoFailure(err, credservice.RepositoryIdentityChanged, parsed.Owner, parsed.Repo, true)
+		// Access still holds, but the name now resolves to another
+		// repository ID: no grant pins the old one.
+		reason, message = repoChangedDuringOp(parsed.Owner, parsed.Repo)
 	case repoFailed:
 		reason, message = repoFailure(err, cause, parsed.Owner, parsed.Repo, true)
 	case errors.As(err, &missing):
@@ -1252,6 +1253,15 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 	}
 }
 
+// repoChangedDuringOp is the log reason and the agent's message for a
+// repository whose name led to a different repository partway through an
+// operation, while access, not pinned to the old repository by a grant,
+// still holds. There is no grant to remove: the agent checks that the name
+// still means the repository it wants, and retries.
+func repoChangedDuringOp(owner, repo string) (auditlog.DenialCode, string) {
+	return "repo_identity_changed", "gateway: GitHub repository " + owner + "/" + repo + " changed during this operation (deleted and recreated, or another repository took its name); check that it is still the repository you mean, then retry"
+}
+
 func firstDeniedMessage(decisions []pushRefDecision) string {
 	for _, d := range decisions {
 		if !d.Allowed && d.Message != "" {
@@ -1267,11 +1277,13 @@ func gitPushAuthFailure(
 	repoVerified bool,
 	updates []RefUpdate,
 ) (reason string, decisions []pushRefDecision, msg string) {
-	cause, repoFailed := credservice.RepositoryCauseOf(err)
 	if err == nil && !repoVerified {
-		// The name now resolves to another repository ID.
-		cause, repoFailed = credservice.RepositoryIdentityChanged, true
+		// Access still holds, but the name now resolves to another
+		// repository ID: no grant pins the old one.
+		code, msg := repoChangedDuringOp(owner, repo)
+		return string(code), denyAllUpdates(updates, string(code), msg), msg
 	}
+	cause, repoFailed := credservice.RepositoryCauseOf(err)
 	if repoFailed {
 		code, msg := repoFailure(err, cause, owner, repo, false)
 		return string(code), denyAllUpdates(updates, string(code), msg), msg

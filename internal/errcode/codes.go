@@ -67,6 +67,7 @@ var (
 	NotFound                  = define("not_found")
 	OriginMismatch            = define("origin_mismatch")
 	OwnMissing                = define("own_missing")
+	PendingRepoChanged        = define("pending_repository_identity_changed")
 	PendingRequestGone        = define("pending_request_gone")
 	PermissionDenied          = define("permission_denied")
 	PRClosed                  = define("pr_closed")

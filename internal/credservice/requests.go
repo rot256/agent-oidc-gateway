@@ -641,7 +641,7 @@ func (c *memoryCore) checkRepoBindingsLocked(s *sessionState, existing *pendingR
 		}
 		if existing != nil {
 			if prev, ok := existing.repoBindings[key]; ok && prev.id > 0 && prev.id != b.id {
-				return &RepositoryIdentityChangedError{Repository: key, ExpectedID: prev.id, ActualID: b.id}
+				return &RepositoryIdentityChangedError{Repository: key, ExpectedID: prev.id, ActualID: b.id, Pending: true}
 			}
 		}
 	}

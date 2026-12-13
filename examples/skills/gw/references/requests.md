@@ -209,7 +209,8 @@ command rather than guess one. Examples:
 | `cutoff_active` | Gateway clock is behind. Retry later. |
 | `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
-| `repository_identity_changed` | The repository name now leads to a different repository than the one granted or requested (deleted and recreated, or another repository took the name). `gw rm` its grants (or `gw clear`), then `gw add` again. |
+| `repository_identity_changed` | The repository name now leads to a different repository than the one granted (deleted and recreated, or another repository took the name). `gw rm` its grants, then `gw add` again. |
+| `pending_repository_identity_changed` | The repository name now leads to a different repository than the one the pending request named. `gw clear`, then `gw add` again. |
 | `repo_not_found` | `gw gh`: GitHub does not show this repository to the gateway's GitHub credential. Check `OWNER/REPO`; for a private repository, ask the human. (`gw git` prints GitHub's own `ERROR: Repository not found.`) |
 | `repository_moved` | GitHub redirects the repository: it was renamed or transferred. Find its current name (ask the human if needed) and `gw add` that name; grants for the old name do not carry over. |
 | `rate_limited`, `limit_reached` | Wait (honour `retry after`; for GitHub it is the wait GitHub asked for, until its quota resets or its secondary limit lifts) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
