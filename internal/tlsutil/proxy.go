@@ -42,6 +42,16 @@ var (
 	ErrInvalidProxyCAFile = errors.New("invalid or unreadable GW_PROXY_CA_FILE")
 )
 
+// ProxyConnectRefusedError is a proxy that answered CONNECT with a status
+// other than 2xx.
+type ProxyConnectRefusedError struct {
+	StatusCode int
+}
+
+func (e *ProxyConnectRefusedError) Error() string {
+	return fmt.Sprintf("tlsutil: proxy CONNECT rejected with status %d", e.StatusCode)
+}
+
 // ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for gateway HTTPS
 // and SSH connections.
 type ProxyConfig struct {
@@ -313,7 +323,7 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	// Do not follow CONNECT redirects; accept any 2xx status per RFC 9110 §9.3.6.
 	if statusCode < 200 || statusCode > 299 {
 		_ = conn.Close()
-		return nil, fmt.Errorf("tlsutil: proxy CONNECT rejected with status %d", statusCode)
+		return nil, &ProxyConnectRefusedError{StatusCode: statusCode}
 	}
 
 	stopCancel()
