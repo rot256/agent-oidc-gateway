@@ -1,0 +1,1474 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	ghjq "github.com/cli/go-gh/v2/pkg/jq"
+	ghmarkdown "github.com/cli/go-gh/v2/pkg/markdown"
+	ghtemplate "github.com/cli/go-gh/v2/pkg/template"
+	"github.com/spf13/pflag"
+	"golang.org/x/sys/unix"
+
+	"github.com/rot256/agent-oidc-gateway/internal/ghtext"
+	ghsvc "github.com/rot256/agent-oidc-gateway/internal/github"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+)
+
+// gw gh project reimplements the GitHub Projects (v2) commands of gh
+// 2.107.0 (cli/cli pkg/cmd/project) on the gateway's project operations.
+// Flags are parsed with gh's pflag definitions; output is gh's, byte for
+// byte, for the table, --format json, --jq and --template modes.
+//
+// Not routed (native gh, which without gh credentials of its own refuses):
+// create, delete, copy, link, unlink, mark-template, field-create and
+// field-delete; --web; an owner of "@me" or none (the gateway's own account,
+// which grants do not name); interactive prompts; item-list --query (GitHub
+// filters on item content the agent may not be allowed to read); limits
+// above 1000; and --format json without --jq or --template on a color
+// terminal.
+
+// ghProjectRouted maps each gateway-routed project subcommand, aliases
+// included, to its canonical name.
+var ghProjectRouted = map[string]string{
+	"list": "list", "ls": "list",
+	"view": "view", "field-list": "field-list", "item-list": "item-list",
+	"item-add": "item-add", "item-create": "item-create", "item-edit": "item-edit",
+	"item-archive": "item-archive", "item-delete": "item-delete",
+	"edit": "edit", "close": "close",
+}
+
+// ghProjectFlags holds the gh 2.107.0 flags of one project subcommand.
+type ghProjectFlags struct {
+	fs         *pflag.FlagSet
+	help       bool
+	owner      string
+	closed     bool
+	web        bool
+	format     string
+	jq         string
+	template   string
+	limit      int
+	query      string
+	fields     []string
+	fieldIDs   []string
+	url        string
+	title      string
+	body       string
+	itemID     string
+	undo       bool
+	field      string
+	value      string
+	fieldID    string
+	projectID  string
+	text       string
+	number     float64
+	date       string
+	optionID   string
+	iteration  string
+	clear      bool
+	readme     string
+	visibility string
+	desc       string
+	positional []string
+}
+
+func (pf *ghProjectFlags) changed(name string) bool { return pf.fs.Changed(name) }
+
+// addGHFormatFlags is cli/cli v2.107.0 pkg/cmdutil/json_flags.go
+// AddFormatFlags.
+func addGHFormatFlags(fs *pflag.FlagSet, pf *ghProjectFlags) {
+	ghStringEnumFlag(fs, &pf.format, "format", "", "", []string{"json"})
+	fs.StringVarP(&pf.jq, "jq", "q", "", "")
+	fs.StringVarP(&pf.template, "template", "t", "", "")
+}
+
+// newGHProjectFlagSet registers the flags of cli/cli v2.107.0
+// pkg/cmd/project/<sub>.
+func newGHProjectFlagSet(sub string) *ghProjectFlags {
+	fs := newSilentGHFlagSet("project " + sub)
+	pf := &ghProjectFlags{fs: fs}
+	fs.BoolVar(&pf.help, "help", false, "")
+	switch sub {
+	case "list":
+		// pkg/cmd/project/list/list.go NewCmdList
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.BoolVar(&pf.closed, "closed", false, "")
+		fs.BoolVarP(&pf.web, "web", "w", false, "")
+		addGHFormatFlags(fs, pf)
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+	case "view":
+		// pkg/cmd/project/view/view.go NewCmdView
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.BoolVarP(&pf.web, "web", "w", false, "")
+		addGHFormatFlags(fs, pf)
+	case "field-list":
+		// pkg/cmd/project/field-list/field_list.go NewCmdList
+		fs.StringVar(&pf.owner, "owner", "", "")
+		addGHFormatFlags(fs, pf)
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+	case "item-list":
+		// pkg/cmd/project/item-list/item_list.go NewCmdList
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.query, "query", "", "")
+		fs.StringArrayVar(&pf.fields, "field", nil, "")
+		fs.StringArrayVar(&pf.fieldIDs, "field-id", nil, "")
+		addGHFormatFlags(fs, pf)
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+	case "item-add":
+		// pkg/cmd/project/item-add/item_add.go NewCmdAddItem
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.url, "url", "", "")
+		addGHFormatFlags(fs, pf)
+	case "item-create":
+		// pkg/cmd/project/item-create/item_create.go NewCmdCreateItem
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.title, "title", "", "")
+		fs.StringVar(&pf.body, "body", "", "")
+		addGHFormatFlags(fs, pf)
+	case "item-edit":
+		// pkg/cmd/project/item-edit/item_edit.go NewCmdEditItem
+		fs.StringVar(&pf.itemID, "id", "", "")
+		addGHFormatFlags(fs, pf)
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.url, "url", "", "")
+		fs.StringVar(&pf.field, "field", "", "")
+		fs.StringVar(&pf.value, "value", "", "")
+		fs.StringVar(&pf.title, "title", "", "")
+		fs.StringVar(&pf.body, "body", "", "")
+		fs.StringVar(&pf.fieldID, "field-id", "", "")
+		fs.StringVar(&pf.projectID, "project-id", "", "")
+		fs.StringVar(&pf.text, "text", "", "")
+		fs.Float64Var(&pf.number, "number", 0, "")
+		fs.StringVar(&pf.date, "date", "", "")
+		fs.StringVar(&pf.optionID, "single-select-option-id", "", "")
+		fs.StringVar(&pf.iteration, "iteration-id", "", "")
+		fs.BoolVar(&pf.clear, "clear", false, "")
+	case "item-archive":
+		// pkg/cmd/project/item-archive/item_archive.go NewCmdArchiveItem
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.itemID, "id", "", "")
+		fs.BoolVar(&pf.undo, "undo", false, "")
+		addGHFormatFlags(fs, pf)
+	case "item-delete":
+		// pkg/cmd/project/item-delete/item_delete.go NewCmdDeleteItem
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.StringVar(&pf.itemID, "id", "", "")
+		addGHFormatFlags(fs, pf)
+	case "edit":
+		// pkg/cmd/project/edit/edit.go NewCmdEdit
+		fs.StringVar(&pf.owner, "owner", "", "")
+		ghStringEnumFlag(fs, &pf.visibility, "visibility", "", "", []string{"PUBLIC", "PRIVATE"})
+		fs.StringVar(&pf.title, "title", "", "")
+		fs.StringVar(&pf.readme, "readme", "", "")
+		fs.StringVarP(&pf.desc, "description", "d", "", "")
+		addGHFormatFlags(fs, pf)
+	case "close":
+		// pkg/cmd/project/close/close.go NewCmdClose
+		fs.StringVar(&pf.owner, "owner", "", "")
+		fs.BoolVar(&pf.undo, "undo", false, "")
+		addGHFormatFlags(fs, pf)
+	}
+	return pf
+}
+
+// ghRequiredProjectFlag is the flag cobra requires (MarkFlagRequired) for
+// sub; cobra refuses its absence before gh's credential check, so native gh
+// prints that error itself.
+func ghRequiredProjectFlag(sub string) string {
+	switch sub {
+	case "item-add":
+		return "url"
+	case "item-create":
+		return "title"
+	case "item-archive", "item-delete":
+		return "id"
+	}
+	return ""
+}
+
+// runGHProject routes `gh project <sub>`. args is the full gh argv,
+// afterFirst the argv after "project".
+func runGHProject(ctx context.Context, args, afterFirst []string, opts cliOptions, nonGHHost string) int {
+	groupFS := newSilentGHFlagSet("project")
+	var groupHelp bool
+	groupFS.BoolVar(&groupHelp, "help", false, "")
+	groupCmds := stripGHFlags(afterFirst, groupFS)
+	if len(groupCmds) == 0 {
+		err := groupFS.Parse(afterFirst)
+		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
+			if opts.invokedAs == "gh" {
+				return execNativeGH(args, opts)
+			}
+			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, "project") })
+		}
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+	}
+	rawSub := groupCmds[0]
+	sub, ok := ghProjectRouted[rawSub]
+	if !ok {
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+	}
+	pf := newGHProjectFlagSet(sub)
+	if err := pf.fs.Parse(ghArgsMinusFirstX(afterFirst, rawSub, groupFS)); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			if opts.invokedAs == "gh" {
+				return execNativeGH(args, opts)
+			}
+			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, "project", sub) })
+		}
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
+	}
+	pf.positional = pf.fs.Args()
+	if pf.help {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
+		return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, "project", sub) })
+	}
+	// gh's project client talks to GH_HOST (pkg/cmd/project/shared/client).
+	if nonGHHost != "" {
+		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+	}
+	// cobra checks the argument count (MaximumNArgs(1)) and required flags
+	// before gh's credential check: native gh prints those errors.
+	if len(pf.positional) > 1 {
+		return execNativeGH(args, opts)
+	}
+	if req := ghRequiredProjectFlag(sub); req != "" && !pf.changed(req) {
+		return execNativeGH(args, opts)
+	}
+
+	ioState := detectGHIO(opts)
+	if code, handled := checkGHProjectUsage(sub, pf, opts, ioState); handled {
+		return code
+	}
+	if hasGHTerminalOverrideEnv(opts, ioState) || pf.web || pf.query != "" {
+		return execNativeGH(args, opts)
+	}
+	// jsoncolor (cli/cli pkg/jsoncolor) on a color terminal is not ported.
+	if pf.changed("format") && pf.jq == "" && pf.template == "" && ioState.cs.enabled {
+		return execNativeGH(args, opts)
+	}
+	// project view renders Markdown with the terminal's theme on a terminal.
+	if sub == "view" && !pf.changed("format") && (ioState.stdoutTTY || opts.envPresent("GLAMOUR_STYLE")) {
+		return execNativeGH(args, opts)
+	}
+
+	routedOpts := opts
+	if ioState.cs.enabled {
+		if f, ok := opts.stdout.(fdProvider); ok {
+			term := ""
+			if opts.getenv != nil {
+				term = opts.getenv("TERM")
+			}
+			probe := newGHThemeProbe(int(f.Fd()), term)
+			routedOpts.ghTheme = probe
+			routedOpts.stdout = ghThemeTriggerWriter{w: opts.stdout, probe: probe}
+			routedOpts.stderr = ghThemeTriggerWriter{w: opts.stderr, probe: probe}
+			ioState.cs.theme = probe
+		}
+	}
+	p := &ghProjectRun{pf: pf, opts: routedOpts, io: ioState}
+	var code int
+	switch sub {
+	case "list":
+		code = p.list(ctx)
+	case "view":
+		code = p.view(ctx)
+	case "field-list":
+		code = p.fieldList(ctx)
+	case "item-list":
+		code = p.itemList(ctx)
+	case "item-add":
+		code = p.itemAdd(ctx)
+	case "item-create":
+		code = p.itemCreate(ctx)
+	case "item-edit":
+		code = p.itemEdit(ctx)
+	case "item-archive":
+		code = p.itemArchive(ctx)
+	case "item-delete":
+		code = p.itemDelete(ctx)
+	case "edit", "close":
+		code = p.edit(ctx, sub == "close")
+	}
+	if code == ghFallbackNative {
+		return execNativeGH(args, opts)
+	}
+	return code
+}
+
+// checkGHProjectUsage refuses, with gh's message, what gh 2.107.0 refuses
+// in PreRunE (cmdutil.AddFormatFlags) and in RunE before any request.
+func checkGHProjectUsage(sub string, pf *ghProjectFlags, opts cliOptions, ioState ghIO) (int, bool) {
+	refuse := func(msg string) (int, bool) {
+		fmt.Fprintln(opts.stderr, msg)
+		return exitGHError, true
+	}
+	// pkg/cmdutil/json_flags.go checkFormatFlags.
+	switch {
+	case pf.changed("format"):
+		if pf.web {
+			return refuse("cannot use `--web` with `--format`")
+		}
+	case pf.changed("jq") && pf.format != "json":
+		return refuse("cannot use `--jq` without specifying `--format json`")
+	case pf.changed("template") && pf.format != "json":
+		return refuse("cannot use `--template` without specifying `--format json`")
+	}
+	if len(pf.positional) == 1 {
+		if _, err := strconv.ParseInt(pf.positional[0], 10, 32); err != nil {
+			return refuse(fmt.Sprintf("invalid number: %v", pf.positional[0]))
+		}
+	}
+	switch sub {
+	case "item-list":
+		if len(pf.fields) > 0 && len(pf.fieldIDs) > 0 {
+			return refuse("only one of `--field` or `--field-id` may be used")
+		}
+		if pf.changed("format") && (len(pf.fields) > 0 || len(pf.fieldIDs) > 0) {
+			return refuse("cannot use `--format` with `--field` or `--field-id`")
+		}
+	case "item-edit":
+		if countTrue(pf.text != "", pf.changed("number"), pf.date != "", pf.optionID != "", pf.iteration != "", pf.changed("value")) > 1 {
+			return refuse("only one of `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` may be used")
+		}
+		if pf.field != "" && pf.fieldID != "" {
+			return refuse("only one of `--field` or `--field-id` may be used")
+		}
+		if pf.url != "" && pf.itemID != "" {
+			return refuse("only one of `--url` or `--id` may be used")
+		}
+		if (pf.text != "" || pf.changed("number") || pf.date != "" || pf.optionID != "" || pf.iteration != "" || pf.changed("value")) && pf.clear {
+			return refuse("cannot use `--text`, `--number`, `--date`, `--single-select-option-id`, `--iteration-id` or `--value` in conjunction with `--clear`")
+		}
+		if pf.changed("value") && pf.fieldID != "" {
+			return refuse("`--value` cannot be used with `--field-id`; name the field with `--field` to use `--value`")
+		}
+		if pf.field != "" && pf.itemID != "" {
+			return refuse("`--field` cannot be used with `--id`; use `--url` to address the item when editing by name")
+		}
+		if pf.changed("value") && pf.field == "" {
+			return refuse("`--value` requires `--field`")
+		}
+		if pf.itemID == "" && pf.url == "" {
+			return refuse("specify the item to edit with `--id` or `--url`")
+		}
+		if (pf.url != "" || pf.field != "" || pf.changed("value")) && len(pf.positional) == 0 {
+			return refuse("provide the project number as an argument when using `--url`, `--field`, or `--value`")
+		}
+	case "edit":
+		if pf.title == "" && pf.desc == "" && pf.readme == "" && pf.visibility == "" {
+			return refuse("no fields to edit")
+		}
+	}
+	return 0, false
+}
+
+type ghProjectRun struct {
+	pf   *ghProjectFlags
+	opts cliOptions
+	io   ghIO
+}
+
+func (p *ghProjectRun) refuse(msg string) int {
+	fmt.Fprintln(p.opts.stderr, msg)
+	return exitGHError
+}
+
+// projectNumber is the positional project number, 0 when none was given.
+func (p *ghProjectRun) projectNumber() int {
+	if len(p.pf.positional) == 0 {
+		return 0
+	}
+	n, _ := strconv.ParseInt(p.pf.positional[0], 10, 32)
+	return int(n)
+}
+
+// owner applies cli/cli v2.107.0 pkg/cmd/project/shared/queries NewOwner:
+// it returns the owner login, or ok == false with the exit code. A viewer
+// owner ("@me", or none when gh may prompt) and a login gh would look up
+// but no GitHub account can have are native gh's.
+func (p *ghProjectRun) owner() (string, int, bool) {
+	login := p.pf.owner
+	switch {
+	case login == "@me":
+		return "", ghFallbackNative, false
+	case login == "":
+		if p.io.canPrompt {
+			return "", ghFallbackNative, false
+		}
+		return "", p.refuse("owner is required when not running interactively"), false
+	case !githubpolicy.ValidOwnerLogin(login):
+		return "", ghFallbackNative, false
+	}
+	return login, 0, true
+}
+
+// target applies NewOwner and NewProject's number checks for a command on
+// one project.
+func (p *ghProjectRun) target() (string, int, int, bool) {
+	login, code, ok := p.owner()
+	if !ok {
+		return "", 0, code, false
+	}
+	number := p.projectNumber()
+	switch {
+	case number == 0 && p.io.canPrompt:
+		return "", 0, ghFallbackNative, false
+	case number == 0:
+		return "", 0, p.refuse("project number is required when not running interactively"), false
+	case number < 0:
+		return "", 0, ghFallbackNative, false
+	}
+	return login, number, 0, true
+}
+
+// limit is gh's limit: 0 means the default. A negative limit (GitHub
+// refuses it) or one above the gateway's maximum is native gh's.
+func (p *ghProjectRun) limit() (int, bool) {
+	switch n := p.pf.limit; {
+	case n == 0:
+		return 30, true
+	case n < 0 || n > githubapi.MaxProjectLimit:
+		return 0, false
+	default:
+		return n, true
+	}
+}
+
+func (p *ghProjectRun) call(ctx context.Context, op string, in, out any) int {
+	return callGHGateway(ctx, p.opts, op, in, out)
+}
+
+func (p *ghProjectRun) write(data []byte, committed string) int {
+	if !writeCheckedGHOutput(p.opts.stdout, p.opts.stderr, "gw gh project", data, committed) {
+		return exitGHError
+	}
+	return exitOK
+}
+
+// noResults is gh's handling of a cmdutil.NoResultsError: the message on
+// stderr on a terminal, nothing otherwise, and exit status 0.
+func (p *ghProjectRun) noResults(msg string) int {
+	if p.io.stdoutTTY {
+		fmt.Fprintln(p.opts.stderr, msg)
+	}
+	return exitOK
+}
+
+// ghTerminalWidth is go-gh v2.17.1 pkg/term Term.Size as gh's
+// IOStreams.TerminalWidth uses it: stdout's width on a terminal, else the
+// controlling terminal's, else 80.
+func ghTerminalWidth(ioState ghIO) int {
+	if ioState.stdoutTTY {
+		return ioState.width
+	}
+	f, err := os.Open("/dev/tty")
+	if err != nil {
+		return 80
+	}
+	defer f.Close()
+	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
+	if err != nil || ws.Col == 0 {
+		return 80
+	}
+	return int(ws.Col)
+}
+
+// export is cli/cli v2.107.0 pkg/cmdutil/json_flags.go jsonExporter.Write
+// for the format flags: the data as JSON (HTML characters unescaped),
+// filtered with --jq or formatted with --template.
+func (p *ghProjectRun) export(data any, committed string) int {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(ghExportData(reflect.ValueOf(data))); err != nil {
+		return p.refuse(err.Error())
+	}
+	var out bytes.Buffer
+	switch {
+	case p.pf.jq != "":
+		indent := ""
+		if p.io.stdoutTTY {
+			indent = "  "
+		}
+		if err := ghjq.EvaluateFormatted(&buf, &out, p.pf.jq, indent, p.io.cs.enabled); err != nil {
+			p.write(out.Bytes(), committed)
+			return p.refuse(err.Error())
+		}
+	case p.pf.template != "":
+		t := ghtemplate.New(&out, ghTerminalWidth(p.io), p.io.cs.enabled)
+		if err := t.Parse(p.pf.template); err != nil {
+			return p.refuse(err.Error())
+		}
+		if err := t.Execute(&buf); err != nil {
+			p.write(out.Bytes(), committed)
+			return p.refuse(err.Error())
+		}
+		if err := t.Flush(); err != nil {
+			p.write(out.Bytes(), committed)
+			return p.refuse(err.Error())
+		}
+	default:
+		out = buf
+	}
+	return p.write(out.Bytes(), committed)
+}
+
+// ghExportData is cli/cli v2.107.0 pkg/cmdutil/json_flags.go
+// jsonExporter.exportData for plain values: maps and slices are copied
+// element by element, and a map entry whose value is a nil interface is
+// dropped (reflect's SetMapIndex with the zero Value deletes the key), so
+// an item without content has no "content" key.
+func ghExportData(v reflect.Value) any {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return ghExportData(v.Elem())
+		}
+	case reflect.Slice:
+		a := make([]any, v.Len())
+		for i := 0; i < v.Len(); i++ {
+			a[i] = ghExportData(v.Index(i))
+		}
+		return a
+	case reflect.Map:
+		t := reflect.MapOf(v.Type().Key(), reflect.TypeFor[[]any]().Elem())
+		m := reflect.MakeMapWithSize(t, v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			m.SetMapIndex(iter.Key(), reflect.ValueOf(ghExportData(iter.Value())))
+		}
+		return m.Interface()
+	}
+	if !v.IsValid() {
+		return nil
+	}
+	return v.Interface()
+}
+
+// The project data gw renders, read as gh reads it: go-gh's API transport
+// rewrites control characters in GitHub's JSON responses
+// (ghtext.APIString).
+
+func sanitizeGHProject(pr *githubapi.Project) {
+	for _, s := range []*string{&pr.URL, &pr.ShortDescription, &pr.Title, &pr.ID, &pr.Readme, &pr.OwnerType, &pr.OwnerLogin} {
+		*s = ghtext.APIString(*s)
+	}
+	for i := range pr.Fields {
+		sanitizeGHProjectField(&pr.Fields[i])
+	}
+	for i := range pr.Items {
+		sanitizeGHProjectItem(&pr.Items[i])
+	}
+}
+
+func sanitizeGHProjectField(f *githubapi.ProjectField) {
+	for _, s := range []*string{&f.Type, &f.ID, &f.Name, &f.DataType} {
+		*s = ghtext.APIString(*s)
+	}
+	for i := range f.Options {
+		f.Options[i].ID, f.Options[i].Name = ghtext.APIString(f.Options[i].ID), ghtext.APIString(f.Options[i].Name)
+	}
+}
+
+func sanitizeGHStrings(list []string) {
+	for i := range list {
+		list[i] = ghtext.APIString(list[i])
+	}
+}
+
+func sanitizeGHProjectItem(it *githubapi.ProjectV2Item) {
+	for _, s := range []*string{&it.ID, &it.ContentType, &it.Title, &it.Body, &it.URL, &it.Repository, &it.DraftID} {
+		*s = ghtext.APIString(*s)
+	}
+	for i := range it.FieldValues {
+		v := &it.FieldValues[i]
+		sanitizeGHProjectField(&v.Field)
+		for _, s := range []*string{&v.Type, &v.Date, &v.Text, &v.Name, &v.Title, &v.StartDate, &v.IterationID, &v.Repository} {
+			*s = ghtext.APIString(*s)
+		}
+		sanitizeGHStrings(v.Labels)
+		sanitizeGHStrings(v.PullRequests)
+		sanitizeGHStrings(v.Users)
+		if v.Milestone != nil {
+			v.Milestone.Title, v.Milestone.Description, v.Milestone.DueOn =
+				ghtext.APIString(v.Milestone.Title), ghtext.APIString(v.Milestone.Description), ghtext.APIString(v.Milestone.DueOn)
+		}
+		for j := range v.Reviewers {
+			v.Reviewers[j].Type, v.Reviewers[j].Name = ghtext.APIString(v.Reviewers[j].Type), ghtext.APIString(v.Reviewers[j].Name)
+		}
+	}
+}
+
+// exportGHProject is cli/cli v2.107.0 queries.Project.ExportData (and
+// ProjectMutationQuery.ExportData, which has the same keys).
+func exportGHProject(pr githubapi.Project) map[string]any {
+	return map[string]any{
+		"number":           pr.Number,
+		"url":              pr.URL,
+		"shortDescription": pr.ShortDescription,
+		"public":           pr.Public,
+		"closed":           pr.Closed,
+		"title":            pr.Title,
+		"id":               pr.ID,
+		"readme":           pr.Readme,
+		"items":            map[string]any{"totalCount": pr.ItemCount},
+		"fields":           map[string]any{"totalCount": pr.FieldCount},
+		"owner":            map[string]any{"type": pr.OwnerType, "login": pr.OwnerLogin},
+	}
+}
+
+// exportGHProjectField is queries.ProjectField.ExportData.
+func exportGHProjectField(f githubapi.ProjectField) map[string]any {
+	v := map[string]any{"id": f.ID, "name": f.Name, "type": f.Type}
+	if f.Type == "ProjectV2SingleSelectField" && len(f.Options) > 0 {
+		options := make([]map[string]any, len(f.Options))
+		for i, o := range f.Options {
+			options[i] = map[string]any{"id": o.ID, "name": o.Name}
+		}
+		v["options"] = options
+	}
+	return v
+}
+
+// exportGHProjectItem is queries.ProjectItem.ExportData.
+func exportGHProjectItem(it githubapi.ProjectV2Item) map[string]any {
+	v := map[string]any{"id": it.ID, "title": it.Title, "body": it.Body, "type": it.ContentType}
+	if it.URL != "" {
+		v["url"] = it.URL
+	}
+	return v
+}
+
+// exportGHProjectContent is queries.ProjectItem.DetailedItem().ExportData,
+// nil for an item without content gh knows.
+func exportGHProjectContent(it githubapi.ProjectV2Item) any {
+	switch it.ContentType {
+	case "DraftIssue":
+		v := map[string]any{"title": it.Title, "body": it.Body, "type": "DraftIssue"}
+		if it.DraftID != "" {
+			v["id"] = it.DraftID
+		}
+		return v
+	case "Issue", "PullRequest":
+		return map[string]any{"type": it.ContentType, "body": it.Body, "title": it.Title,
+			"number": it.Number, "repository": it.Repository, "url": it.URL}
+	}
+	return nil
+}
+
+// ghFieldValueID is queries.FieldValueNodes.ID: the value's field ID for
+// the value types gh reads, "" otherwise.
+func ghFieldValueID(v githubapi.ProjectFieldValue) string {
+	switch v.Type {
+	case "ProjectV2ItemFieldDateValue", "ProjectV2ItemFieldIterationValue", "ProjectV2ItemFieldNumberValue",
+		"ProjectV2ItemFieldSingleSelectValue", "ProjectV2ItemFieldTextValue", "ProjectV2ItemFieldMilestoneValue",
+		"ProjectV2ItemFieldLabelValue", "ProjectV2ItemFieldPullRequestValue", "ProjectV2ItemFieldRepositoryValue",
+		"ProjectV2ItemFieldUserValue", "ProjectV2ItemFieldReviewerValue":
+		return v.Field.ID
+	}
+	return ""
+}
+
+// ghFieldValueData is queries.projectFieldValueData.
+func ghFieldValueData(v githubapi.ProjectFieldValue) any {
+	nonNil := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	switch v.Type {
+	case "ProjectV2ItemFieldDateValue":
+		return v.Date
+	case "ProjectV2ItemFieldIterationValue":
+		return map[string]any{"title": v.Title, "startDate": v.StartDate, "duration": v.Duration, "iterationId": v.IterationID}
+	case "ProjectV2ItemFieldNumberValue":
+		return v.Number
+	case "ProjectV2ItemFieldSingleSelectValue":
+		return v.Name
+	case "ProjectV2ItemFieldTextValue":
+		return v.Text
+	case "ProjectV2ItemFieldMilestoneValue":
+		m := githubapi.ProjectMilestone{}
+		if v.Milestone != nil {
+			m = *v.Milestone
+		}
+		return map[string]any{"title": m.Title, "description": m.Description, "dueOn": m.DueOn}
+	case "ProjectV2ItemFieldLabelValue":
+		return nonNil(v.Labels)
+	case "ProjectV2ItemFieldPullRequestValue":
+		return nonNil(v.PullRequests)
+	case "ProjectV2ItemFieldRepositoryValue":
+		return v.Repository
+	case "ProjectV2ItemFieldUserValue":
+		return nonNil(v.Users)
+	case "ProjectV2ItemFieldReviewerValue":
+		names := make([]string, 0)
+		for _, r := range v.Reviewers {
+			if r.Type == "Team" || r.Type == "User" {
+				names = append(names, r.Name)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
+// ghFieldDisplayValue is queries.FieldValueNodes.DisplayValue.
+func ghFieldDisplayValue(v githubapi.ProjectFieldValue) string {
+	var value string
+	switch data := ghFieldValueData(v).(type) {
+	case nil:
+		return ""
+	case string:
+		value = data
+	case float64:
+		value = strconv.FormatFloat(data, 'f', -1, 64)
+	case []string:
+		value = strings.Join(data, ", ")
+	case map[string]any:
+		title, _ := data["title"].(string)
+		value = title
+	default:
+		value = fmt.Sprintf("%v", data)
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(value, "\r", ""), "\n", " ")
+}
+
+// ghCamelCase is queries.camelCase.
+func ghCamelCase(s string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	if len(s) == 1 {
+		return strings.ToLower(s)
+	}
+	return strings.ToLower(s[0:1]) + s[1:]
+}
+
+// exportGHProjectItems is queries.Project.DetailedItems.
+func exportGHProjectItems(pr githubapi.Project) map[string]any {
+	names := make(map[string]string, len(pr.Fields))
+	for _, f := range pr.Fields {
+		names[f.ID] = ghCamelCase(f.Name)
+	}
+	items := make([]map[string]any, 0, len(pr.Items))
+	for _, it := range pr.Items {
+		o := map[string]any{"id": it.ID, "content": exportGHProjectContent(it)}
+		for _, v := range it.FieldValues {
+			o[names[ghFieldValueID(v)]] = ghFieldValueData(v)
+		}
+		items = append(items, o)
+	}
+	return map[string]any{"items": items, "totalCount": pr.ItemCount}
+}
+
+func (p *ghProjectRun) list(ctx context.Context) int {
+	if p.pf.owner == "" {
+		// gh lists "@me": the gateway account's own projects.
+		return ghFallbackNative
+	}
+	login, code, ok := p.owner()
+	if !ok {
+		return code
+	}
+	limit, ok := p.limit()
+	if !ok {
+		return ghFallbackNative
+	}
+	var res githubapi.ProjectListResult
+	if code := p.call(ctx, githubapi.ProjectList, githubapi.ProjectListInput{Owner: login, Limit: limit}, &res); code != exitOK {
+		return code
+	}
+	// pkg/cmd/project/list/list.go filterProjects.
+	projects := make([]githubapi.Project, 0, len(res.Projects))
+	for _, pr := range res.Projects {
+		sanitizeGHProject(&pr)
+		if !p.pf.closed && pr.Closed {
+			continue
+		}
+		projects = append(projects, pr)
+	}
+	if p.pf.changed("format") {
+		nodes := make([]map[string]any, len(projects))
+		for i, pr := range projects {
+			nodes[i] = exportGHProject(pr)
+		}
+		return p.export(map[string]any{"projects": nodes, "totalCount": res.TotalCount}, "")
+	}
+	if len(projects) == 0 {
+		return p.noResults(fmt.Sprintf("No projects found for %s", login))
+	}
+	tbl := newGHTable(p.io, "Number", "Title", "State", "ID")
+	for _, pr := range projects {
+		state, color := "open", "green"
+		if pr.Closed {
+			state, color = "closed", "gray"
+		}
+		tbl.addFieldRaw(strconv.Itoa(pr.Number), nil, nil, nil)
+		tbl.addField(pr.Title, nil)
+		tbl.addField(state, p.io.cs.colorFromString(color))
+		tbl.addFieldRaw(pr.ID, nil, nil, nil)
+		tbl.endRow()
+	}
+	return p.write([]byte(tbl.render()), "")
+}
+
+func (p *ghProjectRun) view(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	var pr githubapi.Project
+	if code := p.call(ctx, githubapi.ProjectView, githubapi.ProjectViewInput{Owner: login, Number: number, IncludeFields: true}, &pr); code != exitOK {
+		return code
+	}
+	sanitizeGHProject(&pr)
+	if p.pf.changed("format") {
+		return p.export(exportGHProject(pr), "")
+	}
+	// pkg/cmd/project/view/view.go printResults.
+	var sb strings.Builder
+	sb.WriteString("# Title\n")
+	sb.WriteString(pr.Title)
+	sb.WriteString("\n")
+	sb.WriteString("## Description\n")
+	if pr.ShortDescription == "" {
+		sb.WriteString(" -- ")
+	} else {
+		sb.WriteString(pr.ShortDescription)
+	}
+	sb.WriteString("\n")
+	sb.WriteString("## Visibility\n")
+	if pr.Public {
+		sb.WriteString("Public")
+	} else {
+		sb.WriteString("Private")
+	}
+	sb.WriteString("\n")
+	sb.WriteString("## URL\n")
+	sb.WriteString(pr.URL)
+	sb.WriteString("\n")
+	sb.WriteString("## Item count\n")
+	fmt.Fprintf(&sb, "%d", pr.ItemCount)
+	sb.WriteString("\n")
+	sb.WriteString("## Readme\n")
+	if pr.Readme == "" {
+		sb.WriteString(" -- ")
+	} else {
+		sb.WriteString(pr.Readme)
+	}
+	sb.WriteString("\n")
+	sb.WriteString("## Field Name (Field Type)\n")
+	for _, f := range pr.Fields {
+		fmt.Fprintf(&sb, "%s (%s)\n\n", f.Name, f.Type)
+	}
+	// cli/cli v2.107.0 pkg/markdown WithWrap: at most GH_MDWIDTH (120 by
+	// default) columns. Off a terminal the theme is "none".
+	width := ghTerminalWidth(p.io)
+	maxWidth, err := strconv.Atoi(p.getenv("GH_MDWIDTH"))
+	if err != nil {
+		maxWidth = 120
+	}
+	width = min(width, maxWidth)
+	out, err := ghmarkdown.Render(sb.String(), ghmarkdown.WithTheme("none"), ghmarkdown.WithWrap(width))
+	if err != nil {
+		return p.refuse(err.Error())
+	}
+	return p.write([]byte(out), "")
+}
+
+func (p *ghProjectRun) getenv(key string) string {
+	if p.opts.getenv == nil {
+		return ""
+	}
+	return p.opts.getenv(key)
+}
+
+func (p *ghProjectRun) fieldList(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	limit, ok := p.limit()
+	if !ok {
+		return ghFallbackNative
+	}
+	var pr githubapi.Project
+	if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
+		return code
+	}
+	sanitizeGHProject(&pr)
+	if p.pf.changed("format") {
+		fields := make([]map[string]any, len(pr.Fields))
+		for i, f := range pr.Fields {
+			fields[i] = exportGHProjectField(f)
+		}
+		return p.export(map[string]any{"fields": fields, "totalCount": pr.FieldCount}, "")
+	}
+	if len(pr.Fields) == 0 {
+		return p.noResults(fmt.Sprintf("Project %d for owner %s has no fields", number, login))
+	}
+	tbl := newGHTable(p.io, "Name", "Data type", "ID")
+	for _, f := range pr.Fields {
+		tbl.addField(f.Name, nil)
+		tbl.addField(f.Type, nil)
+		tbl.addFieldRaw(f.ID, nil, nil, nil)
+		tbl.endRow()
+	}
+	return p.write([]byte(tbl.render()), "")
+}
+
+// ghFieldNotFoundError etc. are the errors of cli/cli v2.107.0
+// pkg/cmd/project/shared/queries/resolve_fields.go and resolve.go.
+
+func resolveGHFieldByName(fields []githubapi.ProjectField, name string) (githubapi.ProjectField, error) {
+	var matches []githubapi.ProjectField
+	for _, f := range fields {
+		if strings.EqualFold(f.Name, name) {
+			matches = append(matches, f)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		names := make([]string, 0, len(fields))
+		for _, f := range fields {
+			names = append(names, f.Name)
+		}
+		sort.Strings(names)
+		if len(names) == 0 {
+			return githubapi.ProjectField{}, fmt.Errorf("field %q not found in project; the project has no fields", name)
+		}
+		return githubapi.ProjectField{}, fmt.Errorf("field %q not found in project; available fields: %s", name, strings.Join(names, ", "))
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, f := range matches {
+			ids = append(ids, f.ID)
+		}
+		sort.Strings(ids)
+		return githubapi.ProjectField{}, fmt.Errorf("field %q is ambiguous; multiple fields share this name (use --field-id with one of: %s)", name, strings.Join(ids, ", "))
+	}
+}
+
+func resolveGHFieldByID(fields []githubapi.ProjectField, id string) (githubapi.ProjectField, error) {
+	for _, f := range fields {
+		if f.ID == id {
+			return f, nil
+		}
+	}
+	candidates := make([]string, 0, len(fields))
+	for _, f := range fields {
+		candidates = append(candidates, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+	}
+	sort.Strings(candidates)
+	if len(candidates) == 0 {
+		return githubapi.ProjectField{}, fmt.Errorf("field with ID %q not found in project; the project has no fields", id)
+	}
+	return githubapi.ProjectField{}, fmt.Errorf("field with ID %q not found in project; available fields: %s", id, strings.Join(candidates, ", "))
+}
+
+func resolveGHSingleSelectOption(field githubapi.ProjectField, name string) (string, error) {
+	if field.Type != "ProjectV2SingleSelectField" {
+		return "", fmt.Errorf("field %q has data type %q, but %q was expected", field.Name, field.DataType, "SINGLE_SELECT")
+	}
+	var matches []string
+	for _, o := range field.Options {
+		if strings.EqualFold(o.Name, name) {
+			matches = append(matches, o.ID)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		if len(field.Options) == 0 {
+			return "", fmt.Errorf("option %q not found on field %q; the field has no options", name, field.Name)
+		}
+		names := make([]string, 0, len(field.Options))
+		for _, o := range field.Options {
+			names = append(names, o.Name)
+		}
+		return "", fmt.Errorf("option %q not found on field %q; available options: %s", name, field.Name, strings.Join(names, ", "))
+	default:
+		return "", fmt.Errorf("option %q is ambiguous on field %q; multiple options share this name (use --single-select-option-id with one of: %s)", name, field.Name, strings.Join(matches, ", "))
+	}
+}
+
+func (p *ghProjectRun) itemList(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	limit, ok := p.limit()
+	if !ok {
+		return ghFallbackNative
+	}
+	var pr githubapi.Project
+	if code := p.call(ctx, githubapi.ProjectItemList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: limit}, &pr); code != exitOK {
+		return code
+	}
+	sanitizeGHProject(&pr)
+	if p.pf.changed("format") {
+		return p.export(exportGHProjectItems(pr), "")
+	}
+	fields := pr.Fields
+	if (len(p.pf.fields) > 0 || len(p.pf.fieldIDs) > 0) && pr.FieldsHasNextPage {
+		all := min(max(pr.FieldCount, 1), githubapi.MaxProjectLimit)
+		var withFields githubapi.Project
+		if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: number, Limit: all}, &withFields); code != exitOK {
+			return code
+		}
+		sanitizeGHProject(&withFields)
+		fields = withFields.Fields
+	}
+	type column struct{ header, fieldID string }
+	var columns []column
+	for _, name := range p.pf.fields {
+		f, err := resolveGHFieldByName(fields, name)
+		if err != nil {
+			return p.refuse(err.Error())
+		}
+		columns = append(columns, column{f.Name, f.ID})
+	}
+	for _, id := range p.pf.fieldIDs {
+		f, err := resolveGHFieldByID(fields, id)
+		if err != nil {
+			return p.refuse(err.Error())
+		}
+		columns = append(columns, column{f.Name, f.ID})
+	}
+	if len(pr.Items) == 0 {
+		return p.noResults(fmt.Sprintf("Project %d for owner %s has no items", number, login))
+	}
+	headers := []string{"Type", "Title", "Number", "Repository", "ID"}
+	for _, c := range columns {
+		headers = append(headers, c.header)
+	}
+	tbl := newGHTable(p.io, headers...)
+	for _, it := range pr.Items {
+		tbl.addField(it.ContentType, nil)
+		tbl.addField(it.Title, nil)
+		num := ""
+		if it.Number != 0 {
+			num = strconv.Itoa(it.Number)
+		}
+		tbl.addField(num, nil)
+		tbl.addField(it.Repository, nil)
+		tbl.addFieldRaw(it.ID, nil, nil, nil)
+		for _, c := range columns {
+			value := ""
+			for _, v := range it.FieldValues {
+				if ghFieldValueID(v) == c.fieldID {
+					value = ghFieldDisplayValue(v)
+					break
+				}
+			}
+			tbl.addField(value, nil)
+		}
+		tbl.endRow()
+	}
+	return p.write([]byte(tbl.render()), "")
+}
+
+// itemURL is the issue or pull request URL item-add and item-edit send;
+// another form (GitHub accepts several) is native gh's.
+func (p *ghProjectRun) itemURL() bool {
+	_, err := ghsvc.ParseItemURL(p.pf.url)
+	return err == nil
+}
+
+func (p *ghProjectRun) itemAdd(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	if !p.itemURL() {
+		return ghFallbackNative
+	}
+	var res githubapi.ProjectV2ItemResult
+	if code := p.call(ctx, githubapi.ProjectItemAdd, githubapi.ProjectItemAddInput{Owner: login, Number: number, URL: p.pf.url}, &res); code != exitOK {
+		return code
+	}
+	sanitizeGHProjectItem(&res.Item)
+	committed := "the item was added to the project"
+	if p.pf.changed("format") {
+		return p.export(exportGHProjectItem(res.Item), committed)
+	}
+	if p.io.stdoutTTY {
+		return p.write([]byte("Added item\n"), committed)
+	}
+	return p.write([]byte(res.Item.ID+"\n"), committed)
+}
+
+func (p *ghProjectRun) itemCreate(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	var res githubapi.ProjectV2ItemResult
+	if code := p.call(ctx, githubapi.ProjectItemCreate, githubapi.ProjectItemCreateInput{Owner: login, Number: number, Title: p.pf.title, Body: p.pf.body}, &res); code != exitOK {
+		return code
+	}
+	sanitizeGHProjectItem(&res.Item)
+	committed := "the draft issue was created"
+	if p.pf.changed("format") {
+		return p.export(exportGHProjectItem(res.Item), committed)
+	}
+	if !p.io.stdoutTTY {
+		return exitOK
+	}
+	return p.write([]byte("Created item\n"), committed)
+}
+
+func (p *ghProjectRun) itemArchive(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	var res githubapi.ProjectV2ItemResult
+	if code := p.call(ctx, githubapi.ProjectItemArchive, githubapi.ProjectItemInput{Owner: login, Number: number, ItemID: p.pf.itemID, Undo: p.pf.undo}, &res); code != exitOK {
+		return code
+	}
+	sanitizeGHProjectItem(&res.Item)
+	msg, committed := "Archived item\n", "the item was archived"
+	if p.pf.undo {
+		msg, committed = "Unarchived item\n", "the item was unarchived"
+	}
+	if p.pf.changed("format") {
+		return p.export(exportGHProjectItem(res.Item), committed)
+	}
+	if !p.io.stdoutTTY {
+		return exitOK
+	}
+	return p.write([]byte(msg), committed)
+}
+
+func (p *ghProjectRun) itemDelete(ctx context.Context) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	var res githubapi.ProjectItemDeleteResult
+	if code := p.call(ctx, githubapi.ProjectItemDelete, githubapi.ProjectItemInput{Owner: login, Number: number, ItemID: p.pf.itemID}, &res); code != exitOK {
+		return code
+	}
+	committed := "the item was deleted"
+	if p.pf.changed("format") {
+		return p.export(map[string]any{"id": ghtext.APIString(res.DeletedItemID)}, committed)
+	}
+	if !p.io.stdoutTTY {
+		return exitOK
+	}
+	return p.write([]byte("Deleted item\n"), committed)
+}
+
+func (p *ghProjectRun) edit(ctx context.Context, closeCmd bool) int {
+	login, number, code, ok := p.target()
+	if !ok {
+		return code
+	}
+	in := githubapi.ProjectEditInput{Owner: login, Number: number}
+	if closeCmd {
+		in.Closed = new(!p.pf.undo)
+	} else {
+		// pkg/cmd/project/edit/edit.go editArgs: empty values and a
+		// visibility in another case than PUBLIC or PRIVATE change nothing.
+		if p.pf.title != "" {
+			in.Title = &p.pf.title
+		}
+		if p.pf.desc != "" {
+			in.ShortDescription = &p.pf.desc
+		}
+		if p.pf.readme != "" {
+			in.Readme = &p.pf.readme
+		}
+		switch p.pf.visibility {
+		case "PUBLIC":
+			in.Public = new(true)
+		case "PRIVATE":
+			in.Public = new(false)
+		}
+	}
+	var pr githubapi.Project
+	if code := p.call(ctx, githubapi.ProjectEdit, in, &pr); code != exitOK {
+		return code
+	}
+	sanitizeGHProject(&pr)
+	committed := "the project was updated"
+	if p.pf.changed("format") {
+		return p.export(exportGHProject(pr), committed)
+	}
+	if !p.io.stdoutTTY {
+		return exitOK
+	}
+	return p.write([]byte(pr.URL+"\n"), committed)
+}
+
+// itemEdit is cli/cli v2.107.0 pkg/cmd/project/item-edit runEditItem.
+func (p *ghProjectRun) itemEdit(ctx context.Context) int {
+	pf := p.pf
+	projectID, itemID, fieldID := pf.projectID, pf.itemID, pf.fieldID
+	text, date, optionID := pf.text, pf.date, pf.optionID
+	number, numberChanged := pf.number, pf.changed("number")
+	if pf.url != "" || pf.field != "" {
+		login, code, ok := p.owner()
+		if !ok {
+			return code
+		}
+		projectNumber := p.projectNumber()
+		if projectNumber <= 0 {
+			return ghFallbackNative
+		}
+		if !p.itemURL() {
+			return ghFallbackNative
+		}
+		var project githubapi.Project
+		if code := p.call(ctx, githubapi.ProjectFieldList, githubapi.ProjectListPageInput{Owner: login, Number: projectNumber, Limit: 100}, &project); code != exitOK {
+			return code
+		}
+		sanitizeGHProject(&project)
+		projectID = project.ID
+		var field githubapi.ProjectField
+		if pf.field != "" {
+			f, err := resolveGHFieldByName(project.Fields, pf.field)
+			if err != nil {
+				return p.refuse(err.Error())
+			}
+			field, fieldID = f, f.ID
+		}
+		var found githubapi.ProjectItemFindResult
+		if code := p.call(ctx, githubapi.ProjectItemFind, githubapi.ProjectItemFindInput{Owner: login, Number: projectNumber, URL: pf.url}, &found); code != exitOK {
+			return code
+		}
+		if !found.InProject {
+			return p.refuse(fmt.Sprintf("%s is not an item in project %d; add it first with `gh project item-add`", pf.url, projectNumber))
+		}
+		itemID = ghtext.APIString(found.ItemID)
+		if pf.field != "" && pf.changed("value") {
+			switch field.DataType {
+			case "SINGLE_SELECT":
+				id, err := resolveGHSingleSelectOption(field, pf.value)
+				if err != nil {
+					return p.refuse(err.Error())
+				}
+				optionID = id
+			case "TEXT":
+				text = pf.value
+			case "NUMBER":
+				n, err := strconv.ParseFloat(pf.value, 64)
+				if err != nil {
+					return p.refuse(fmt.Sprintf("invalid number value %q for field %q", pf.value, field.Name))
+				}
+				number, numberChanged = n, true
+			case "DATE":
+				date = pf.value
+			case "ITERATION":
+				return p.refuse("setting an iteration field by name is not supported; use `--iteration-id`")
+			default:
+				return p.refuse(fmt.Sprintf("field %q has data type %q which is not supported with `--value`", field.Name, field.DataType))
+			}
+		}
+	}
+	presence := func() (int, bool) {
+		switch {
+		case fieldID == "" && projectID == "":
+			return p.refuse("field-id and project-id must be provided"), false
+		case fieldID == "":
+			return p.refuse("field-id must be provided"), false
+		case projectID == "":
+			return p.refuse("project-id must be provided"), false
+		}
+		return 0, true
+	}
+	editItem := func(in githubapi.ProjectItemEditInput) int {
+		if code, ok := presence(); !ok {
+			return code
+		}
+		in.ProjectID, in.ItemID, in.FieldID = projectID, itemID, fieldID
+		var res githubapi.ProjectV2ItemResult
+		if code := p.call(ctx, githubapi.ProjectItemEdit, in, &res); code != exitOK {
+			return code
+		}
+		sanitizeGHProjectItem(&res.Item)
+		committed := "the item was edited"
+		if pf.changed("format") {
+			return p.export(exportGHProjectItem(res.Item), committed)
+		}
+		if !p.io.stdoutTTY {
+			return exitOK
+		}
+		return p.write(fmt.Appendf(nil, "Edited item %q\n", res.Item.Title), committed)
+	}
+	switch {
+	case pf.clear:
+		return editItem(githubapi.ProjectItemEditInput{Clear: true})
+	case pf.changed("title") || pf.changed("body"):
+		if !strings.HasPrefix(itemID, "DI_") {
+			return p.refuse("ID must be the ID of the draft issue content which is prefixed with `DI_`")
+		}
+		in := githubapi.ProjectDraftEditInput{DraftID: itemID}
+		if pf.changed("title") {
+			in.Title = &pf.title
+		}
+		if pf.changed("body") {
+			in.Body = &pf.body
+		}
+		var res githubapi.ProjectDraftResult
+		if code := p.call(ctx, githubapi.ProjectDraftEdit, in, &res); code != exitOK {
+			return code
+		}
+		res.ID, res.Title, res.Body = ghtext.APIString(res.ID), ghtext.APIString(res.Title), ghtext.APIString(res.Body)
+		committed := "the draft issue was edited"
+		if pf.changed("format") {
+			v := map[string]any{"title": res.Title, "body": res.Body, "type": "DraftIssue"}
+			if res.ID != "" {
+				v["id"] = res.ID
+			}
+			return p.export(v, committed)
+		}
+		if !p.io.stdoutTTY {
+			return exitOK
+		}
+		return p.write(fmt.Appendf(nil, "Edited draft issue %q\n", res.Title), committed)
+	case text != "" || numberChanged || date != "" || optionID != "" || pf.iteration != "":
+		if code, ok := presence(); !ok {
+			return code
+		}
+		var in githubapi.ProjectItemEditInput
+		switch {
+		case text != "":
+			in.Text = &text
+		case numberChanged:
+			in.Number = &number
+		case date != "":
+			if _, err := time.Parse("2006-01-02", date); err != nil {
+				return p.refuse(err.Error())
+			}
+			in.Date = &date
+		case optionID != "":
+			in.SingleSelectOptionID = &optionID
+		default:
+			in.IterationID = &pf.iteration
+		}
+		return editItem(in)
+	}
+	fmt.Fprintln(p.opts.stderr, "error: no changes to make")
+	return exitGHError
+}
+
+// ghProjectHelp is the usage, summary and flags of each gateway-routed
+// project subcommand.
+var ghProjectHelp = map[string]struct {
+	summary, usage string
+	flags          []string
+}{
+	"list": {"List the projects of an owner that you may read.", "gw gh project list --owner <login> [flags]", []string{
+		"      --closed                   Include closed projects",
+		"  -L, --limit int                Maximum number of projects to fetch (default 30)",
+		"      --owner string             Login of the owner",
+	}},
+	"view": {"View a project.", "gw gh project view <number> --owner <login> [flags]", []string{
+		"      --owner string             Login of the owner",
+	}},
+	"field-list": {"List the fields in a project.", "gw gh project field-list <number> --owner <login> [flags]", []string{
+		"  -L, --limit int                Maximum number of fields to fetch (default 30)",
+		"      --owner string             Login of the owner",
+	}},
+	"item-list": {"List the items in a project.", "gw gh project item-list <number> --owner <login> [flags]", []string{
+		"      --field stringArray        Name of a field to show as an extra column",
+		"      --field-id stringArray     ID of a field to show as an extra column",
+		"  -L, --limit int                Maximum number of items to fetch (default 30)",
+		"      --owner string             Login of the owner",
+	}},
+	"item-add": {"Add a pull request or an issue to a project.", "gw gh project item-add <number> --owner <login> --url <url> [flags]", []string{
+		"      --owner string             Login of the owner",
+		"      --url string               URL of the issue or pull request to add to the project",
+	}},
+	"item-create": {"Create a draft issue item in a project.", "gw gh project item-create <number> --owner <login> --title <title> [flags]", []string{
+		"      --body string              Body for the draft issue",
+		"      --owner string             Login of the owner",
+		"      --title string             Title for the draft issue",
+	}},
+	"item-edit": {"Edit a draft issue or a project item.", "gw gh project item-edit [<number>] [flags]", []string{
+		"      --body string              Body of the draft issue item",
+		"      --clear                    Remove field value",
+		"      --date string              Date value for the field (YYYY-MM-DD)",
+		"      --field string             Name of the field to update",
+		"      --field-id string          ID of the field to update",
+		"      --id string                ID of the item to edit",
+		"      --iteration-id string      ID of the iteration value to set on the field",
+		"      --number float             Number value for the field",
+		"      --owner string             Login of the owner",
+		"      --project-id string        ID of the project to which the field belongs to",
+		"      --single-select-option-id string   ID of the single select option value to set on the field",
+		"      --text string              Text value for the field",
+		"      --title string             Title of the draft issue item",
+		"      --url string               URL of the issue or pull request whose project item to edit",
+		"      --value string             Value to set on the field named by --field",
+	}},
+	"item-archive": {"Archive an item in a project.", "gw gh project item-archive <number> --owner <login> --id <item-id> [flags]", []string{
+		"      --id string                ID of the item to archive",
+		"      --owner string             Login of the owner",
+		"      --undo                     Unarchive an item",
+	}},
+	"item-delete": {"Delete an item from a project by ID.", "gw gh project item-delete <number> --owner <login> --id <item-id> [flags]", []string{
+		"      --id string                ID of the item to delete",
+		"      --owner string             Login of the owner",
+	}},
+	"edit": {"Edit a project.", "gw gh project edit <number> --owner <login> [flags]", []string{
+		"  -d, --description string       New description of the project",
+		"      --owner string             Login of the owner",
+		"      --readme string            New readme for the project",
+		"      --title string             New title for the project",
+		"      --visibility string        Change project visibility: {PUBLIC|PRIVATE}",
+	}},
+	"close": {"Close a project.", "gw gh project close <number> --owner <login> [flags]", []string{
+		"      --owner string             Login of the owner",
+		"      --undo                     Reopen a closed project",
+	}},
+}
+
+func printGHProjectHelp(w io.Writer, sub string) {
+	h := ghProjectHelp[sub]
+	fmt.Fprintln(w, h.summary)
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "USAGE")
+	fmt.Fprintln(w, "  "+h.usage)
+	if sub == "list" {
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "ALIASES")
+		fmt.Fprintln(w, "  ls")
+	}
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "FLAGS")
+	for _, f := range h.flags {
+		fmt.Fprintln(w, f)
+	}
+	fmt.Fprintln(w, "      --format string            Output format: {json}")
+	fmt.Fprintln(w, "  -q, --jq expression            Filter JSON output using a jq expression")
+	fmt.Fprintln(w, "  -t, --template string          Format JSON output using a Go template")
+	fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "NOTES")
+	fmt.Fprintln(w, "  Needs github:projects:read=OWNER/NUMBER (or github:projects:write=OWNER/NUMBER")
+	fmt.Fprintln(w, "  to change the project). Items from repositories you may not read show without")
+	fmt.Fprintln(w, "  their content; adding an issue or pull request needs read of it.")
+}

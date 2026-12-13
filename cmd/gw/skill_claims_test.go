@@ -70,6 +70,7 @@ const (
 // skillPlaceholders are replaced by names from examples/gateway.yaml.
 var skillPlaceholders = strings.NewReplacer(
 	"OWNER/REPO", "acme/widgets",
+	"OWNER/NUMBER", "acme/7",
 	"<name>", skillAgentName,
 	"<template>", "example-role",
 	"<box>", "box1",

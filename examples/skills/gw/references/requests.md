@@ -218,6 +218,7 @@ command rather than guess one. Examples:
 | `bearer_not_found` | A bearer `gw` reused has expired or its grant ended. Run the command again. |
 | `invalid_input`, `invalid_json`, `invalid_query`, `invalid_request`, `body_too_large` | Bad input. Check the command and its arguments. |
 | `label_not_found`, `labels_refused` | Issue or PR label does not exist or GitHub refused it. Use existing labels. |
+| `project_not_found` | A `--project` title matches no open project linked to the repository or owned by its organization. Check the title (`gw gh project list --owner OWNER`). |
 | `upstream_rejected` | GitHub rejected the call (e.g. approving your own PR). Check the target and fields. |
 | `checks_forbidden` | The gateway's GitHub credential cannot read checks (`gw gh pr checks`, `--json statusCheckRollup`). Other PR reads work; ask the human if you need the checks. |
 | `upstream_forbidden` | GitHub refused the request. The gateway cannot tell why: the gateway's GitHub credential may lack the permission, GitHub may not allow this action on the target (for example re-running a workflow run more than 30 days old), or GitHub may be applying a secondary rate limit it signals without rate limit headers (with them, the refusal is `rate_limited`). Retrying immediately will not help: wait a few minutes and retry once; if GitHub refuses again, ask the human. |

@@ -426,6 +426,9 @@ type ghFixtureState struct {
 	lastRunsQuery    string
 	lastRunsStatus   string
 	lastHost         string
+	// projects answers GitHub Projects (v2) queries when set
+	// (gh_project_test.go).
+	projects *ghProjectFixture
 
 	// rerunMode places run 100 where GitHub refuses a re-run: "expired"
 	// (created more than 30 days before the re-run) or "attempt_limit"
@@ -965,6 +968,12 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == "/graphql" || r.URL.Path == "/api/graphql") {
+		st.mu.Lock()
+		projects := st.projects
+		st.mu.Unlock()
+		if projects != nil && projects.serveGraphQL(w, auth == "Bearer "+testGHGatewayToken, rawBody) {
+			return
+		}
 		st.serveGraphQL(w, rawBody)
 		return
 	}
@@ -2136,8 +2145,8 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	)
 	labelsConn := page(3, "", labelCatalog["Zeta"], labelCatalog["bug"], labelCatalog["Alpha"])
 	projectsConn := page(2, "",
-		map[string]any{"id": "PI_1", "project": map[string]any{"id": "P_1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
-		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": nil},
+		map[string]any{"id": "PI_1", "project": map[string]any{"id": "PVT_acme1", "title": "Roadmap", "number": 1, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
+		map[string]any{"id": "PI_2", "project": map[string]any{"id": "PVT_acme2", "title": "Backlog", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": nil},
 	)
 	milestoneVal := any(map[string]any{"number": 5, "title": "v1.0", "description": nil, "dueOn": nil})
 	r1Body := "Ship it"

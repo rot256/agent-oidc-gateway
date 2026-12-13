@@ -163,6 +163,15 @@ Adding an issue or pull request to a project, or finding its item by URL, needs
 read of it (by the kind GitHub resolves the URL to). The `projectItems` of
 issues and pull requests (`issue`/`pr view` and `list`) list only projects the
 identity may read: the titles and statuses of other projects are left out.
+Issue and pull request writes take project titles (`--project` on create,
+`--add-project`/`--remove-project` on edit, through `issue-create`,
+`issue-edit`, `pr-create` and `pr-edit`): the gateway matches them, as gh does,
+case-insensitively among the open projects linked to the repository or owned by
+its organization (gh also searches the viewer's own projects; the viewer here is
+the gateway's account, which grants do not name), and needs
+`github:projects:write` on each before it creates or changes anything. A title
+with no match is refused with `project_not_found`; one whose only matches the
+identity may not write names the missing pair of the first.
 
 ## Grant lifetime and revocation
 

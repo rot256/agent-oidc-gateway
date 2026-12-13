@@ -391,7 +391,11 @@ func longFlags(tokens []string) []string {
 
 func ghFlagNames(group, canon string) []string {
 	var names []string
-	newGHSubcommandFlagSet(group, canon).fs.VisitAll(func(f *pflag.Flag) {
+	fs := newGHSubcommandFlagSet(group, canon).fs
+	if group == "project" {
+		fs = newGHProjectFlagSet(canon).fs
+	}
+	fs.VisitAll(func(f *pflag.Flag) {
 		names = append(names, f.Name)
 	})
 	return names
