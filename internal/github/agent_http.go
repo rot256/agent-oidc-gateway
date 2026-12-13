@@ -227,6 +227,10 @@ func repositoryProblem(e *credservice.RepositoryError) credservice.AgentProblem 
 	case credservice.RepositoryMoved:
 		return credservice.AgentProblem{Status: http.StatusNotFound, Code: errcode.RepositoryMoved,
 			Message: "GitHub reports that the repository was renamed or transferred. Use its current name."}
+	case credservice.RepositoryLookupRefused:
+		// GitHub refused the lookup itself, not for a rate limit: a
+		// refusal, not an outage.
+		return upstreamForbiddenProblem()
 	default:
 		return credservice.AgentProblem{Status: http.StatusConflict, Code: errcode.RepositoryIdentityChanged,
 			Message: "GitHub repository " + e.Repository + " is no longer the repository the grant was approved for: it was deleted and recreated, or another repository took its name. Remove the grant with gw rm and request it again with gw add."}

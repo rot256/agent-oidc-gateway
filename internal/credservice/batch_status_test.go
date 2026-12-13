@@ -27,6 +27,8 @@ func TestRejectedBatchStatus(t *testing.T) {
 		{"rate limited and invalid", []errcode.Code{errcode.RateLimited, errcode.RepoNotFound}, http.StatusBadRequest, errcode.InvalidPairs, ""},
 		{"unavailable and policy", []errcode.Code{errcode.PermissionDenied, errcode.UpstreamUnavailable}, http.StatusBadGateway, errcode.UpstreamUnavailable, ""},
 		{"policy only", []errcode.Code{errcode.PermissionDenied}, http.StatusForbidden, errcode.PermissionDenied, ""},
+		{"upstream refusal", []errcode.Code{errcode.UpstreamForbidden}, http.StatusForbidden, errcode.UpstreamForbidden, ""},
+		{"upstream refusal and invalid", []errcode.Code{errcode.UpstreamForbidden, errcode.RepoNotFound}, http.StatusBadRequest, errcode.InvalidPairs, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := &batchError{}

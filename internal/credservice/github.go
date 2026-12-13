@@ -39,6 +39,11 @@ const (
 	// RepositoryMoved: GitHub redirects the name to the repository's new
 	// location (renamed or transferred). The redirect is not followed.
 	RepositoryMoved RepositoryCause = "moved"
+	// RepositoryLookupRefused: GitHub refused the lookup with 403 for a
+	// reason other than a rate limit (the credential lacks access, or a
+	// secondary limit GitHub signals without headers). Retrying at once
+	// does not help.
+	RepositoryLookupRefused RepositoryCause = "lookup_refused"
 )
 
 func (c RepositoryCause) LogValue() slog.Value { return slog.StringValue(string(c)) }
@@ -61,6 +66,8 @@ func (e *RepositoryError) Error() string {
 		msg = "GitHub repository " + e.Repository + " could not be checked: rate limited"
 	case RepositoryMoved:
 		msg = "GitHub repository " + e.Repository + " was renamed or transferred"
+	case RepositoryLookupRefused:
+		msg = "GitHub refused the lookup of repository " + e.Repository
 	default:
 		msg = "GitHub repository " + e.Repository + " is not the repository the grant was approved for"
 	}
@@ -241,6 +248,8 @@ func lookupCause(err error) RepositoryCause {
 		return RepositoryMoved
 	case errors.Is(err, githubpolicy.ErrRepoNotFound):
 		return RepositoryNotFound
+	case errors.Is(err, githubpolicy.ErrRepoLookupRefused):
+		return RepositoryLookupRefused
 	default:
 		return RepositoryLookupFailed
 	}

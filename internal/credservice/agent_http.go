@@ -490,6 +490,10 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 				if status != http.StatusBadRequest && status != http.StatusTooManyRequests {
 					status, code = http.StatusBadGateway, errcode.UpstreamUnavailable
 				}
+			case errcode.UpstreamForbidden:
+				if status == http.StatusForbidden {
+					code = errcode.UpstreamForbidden
+				}
 			case errcode.PermissionDenied, errcode.NoBatchApprover:
 			default:
 				status, code = http.StatusBadRequest, errcode.InvalidPairs

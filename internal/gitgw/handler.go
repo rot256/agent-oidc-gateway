@@ -1245,6 +1245,8 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 		return "rate_limited", msg
 	case credservice.RepositoryMoved:
 		return "repository_moved", "gateway: GitHub reports that this repository was renamed or transferred; use its current name"
+	case credservice.RepositoryLookupRefused:
+		return "upstream_forbidden", "gateway: GitHub refused the repository lookup: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
 	default:
 		return "repo_identity_changed", "gateway: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
 	}

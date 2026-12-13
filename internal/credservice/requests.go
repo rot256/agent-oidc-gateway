@@ -470,6 +470,9 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
 						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
 						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
+				case RepositoryLookupRefused:
+					bad.add(item.index, item.pair.Permission, errcode.UpstreamForbidden, "GitHub refused the gateway's lookup of the repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
+						"Retrying immediately will not help. Wait a few minutes and retry once; if GitHub refuses again, ask the human.")
 				default:
 					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
 						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")

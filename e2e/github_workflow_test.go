@@ -331,7 +331,33 @@ clients:
 		}
 	})
 
-	// 4. The repository was renamed or transferred: GitHub redirects the
+	// 4. GitHub refuses the lookup outright (403 with requests left: the
+	// credential lacks access). The agent learns it is a refusal that a
+	// retry will not fix, not an outage to retry.
+	t.Run("refused lookup", func(t *testing.T) {
+		gh.setFault(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/repos/") {
+				return false
+			}
+			w.Header().Set("X-RateLimit-Remaining", "4999")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Resource not accessible by integration",
+				"documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository", "status": "403"})
+			return true
+		})
+		if got := gw(t, clone, "git", "fetch", "origin"); got.code == 0 || !strings.Contains(got.err, "gateway: GitHub refused the repository lookup") || strings.Contains(got.err, "; retry\n") {
+			t.Fatalf("gw git fetch: %+v, want the refusal named without retry advice", got)
+		}
+		if got := gw(t, work, "add", "github:pull-requests:write="+slug); got.code == 0 || !strings.Contains(got.err, "pair[0] (upstream_forbidden): GitHub refused the gateway's lookup of the repository") {
+			t.Fatalf("gw add: %+v, want the pair refused as upstream_forbidden", got)
+		}
+		if got := gw(t, clone, "gh", "repo", "view", slug); got.code != 1 || !strings.Contains(got.err, "(403 upstream_forbidden)") {
+			t.Fatalf("gw gh repo view: %+v, want 403 upstream_forbidden", got)
+		}
+	})
+
+	// 5. The repository was renamed or transferred: GitHub redirects the
 	// lookup to the repository's new location. The gateway does not follow
 	// it, and says why.
 	t.Run("renamed repository", func(t *testing.T) {
