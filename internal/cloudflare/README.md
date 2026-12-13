@@ -30,11 +30,14 @@ one resource, either `com.cloudflare.api.account.zone.<zone id>` or
 Cloudflare to echo this condition and schedules deletion if it differs.
 
 Token validity starts at the current second and ends at the earlier of the
-grant deadline and 12 hours from the start of the current UTC hour. The
-manager reuses tokens for the same grant, scope and target. It can extend
-a token as its deadline approaches. Ending the grant context triggers deletion
-with retry and backoff. Audit events identify the grant and Cloudflare token
-ID. API errors retain the HTTP status and numeric error codes and discard
+grant deadline and `now + cloudflare.token_lifetime` (default `10m`, allowed
+`2m` to `12h`), rounded down to whole seconds. The manager reuses tokens for
+the same grant, scope and target, extending a live token on demand once less
+than half its lifetime remains and minting a fresh token after expiry or
+extension failure. Shorter lifetimes make more Cloudflare API calls but leave
+a smaller window for an orphaned token. Ending the grant context triggers
+deletion with retry and backoff. Audit events identify the grant and Cloudflare
+token ID. API errors retain the HTTP status and numeric error codes and discard
 upstream error text.
 
 ## Configuration
@@ -45,6 +48,7 @@ cloudflare:
   account_id: 0123456789abcdef0123456789abcdef
   api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
   egress_ips: [192.0.2.10, 2001:db8::/64]
+  token_lifetime: 10m # optional (default 10m, allowed 2m..12h)
   scopes:
     dns-edit:
       permission_groups: ["DNS Write", "Zone Read"]
