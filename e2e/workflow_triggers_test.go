@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -124,6 +125,190 @@ func TestWorkflowTriggers(t *testing.T) {
 	for _, u := range dependabot.Updates {
 		if u.TargetBranch != "dev" {
 			t.Errorf("dependabot.yml %s updates target %q, want dev", u.Ecosystem, u.TargetBranch)
+		}
+	}
+}
+
+// TestRealGitHubWorkflowWiring checks that real-github.yml declares all five
+// required secrets, serializes all callers without cancel-in-progress, wires
+// out-of-process manifest cleanup on always(), release.yml forwards all five
+// secrets using $/ self-repository syntax, GW_E2E_GITHUB_COLLAB_REPO has no
+// default value, and pinned gh is provisioned from oracle-tools.json.
+func TestRealGitHubWorkflowWiring(t *testing.T) {
+	wantSecrets := []string{
+		"GW_E2E_GITHUB_SSH_KEY",
+		"GW_E2E_SIGNING_KEY",
+		"GW_E2E_GITHUB_TOKEN",
+		"GW_E2E_GITHUB_PAT",
+		"GW_E2E_GITHUB_PAT_NOPROJECT",
+	}
+
+	rawRG, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "real-github.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rg struct {
+		On struct {
+			WorkflowCall struct {
+				Secrets map[string]struct {
+					Required bool `yaml:"required"`
+				} `yaml:"secrets"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+		Concurrency *struct {
+			Group            string `yaml:"group"`
+			CancelInProgress any    `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+		Jobs struct {
+			RealGitHub struct {
+				TimeoutMinutes int `yaml:"timeout-minutes"`
+				Concurrency    struct {
+					Group            string `yaml:"group"`
+					CancelInProgress bool   `yaml:"cancel-in-progress"`
+				} `yaml:"concurrency"`
+				Steps []struct {
+					Name           string            `yaml:"name"`
+					If             string            `yaml:"if"`
+					TimeoutMinutes int               `yaml:"timeout-minutes"`
+					Uses           string            `yaml:"uses"`
+					With           map[string]string `yaml:"with"`
+					Env            map[string]string `yaml:"env"`
+					Run            string            `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"real-github"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawRG, &rg); err != nil {
+		t.Fatalf("parse real-github.yml: %v", err)
+	}
+	if rg.Concurrency != nil {
+		t.Errorf("real-github.yml should not define top-level concurrency (found %+v); use single job-level serial group", *rg.Concurrency)
+	}
+	if got := rg.Jobs.RealGitHub.Concurrency; got.Group != "real-github-e2e-serial" || got.CancelInProgress {
+		t.Errorf("real-github.yml jobs.real-github.concurrency = %+v, want {Group:real-github-e2e-serial CancelInProgress:false}", got)
+	}
+	for _, s := range wantSecrets {
+		meta, ok := rg.On.WorkflowCall.Secrets[s]
+		if !ok || !meta.Required {
+			t.Errorf("real-github.yml workflow_call.secrets.%s: present=%v required=%v, want required=true", s, ok, meta.Required)
+		}
+	}
+
+	provisionedGH := false
+	checkedTestStep := false
+	checkedCleanupStep := false
+	checkedUploadStep := false
+	var testStepTimeout, cleanupStepTimeout, uploadStepTimeout int
+	var testManifestExpr string
+	for _, step := range rg.Jobs.RealGitHub.Steps {
+		if strings.Contains(step.Run, "provision-oracle-tools.py") && strings.Contains(step.Run, "--tool gh") {
+			provisionedGH = true
+		}
+		if step.Env["GW_E2E_REAL_GITHUB"] == "1" {
+			checkedTestStep = true
+			testStepTimeout = step.TimeoutMinutes
+			if testStepTimeout <= 0 {
+				t.Error("real-github.yml test step must bound its own timeout-minutes")
+			}
+			for _, s := range wantSecrets {
+				wantExpr := "${{ secrets." + s + " }}"
+				if step.Env[s] != wantExpr {
+					t.Errorf("real-github.yml test step env.%s = %q, want %q", s, step.Env[s], wantExpr)
+				}
+			}
+			if got := step.Env["GW_E2E_GITHUB_COLLAB_REPO"]; got != "${{ vars.GW_E2E_GITHUB_COLLAB_REPO }}" {
+				t.Errorf("real-github.yml env.GW_E2E_GITHUB_COLLAB_REPO = %q, want required variable with no default", got)
+			}
+			if !strings.HasSuffix(step.Env["GW_GH_ORACLE"], "/gw-oracle-tools/bin/gh") {
+				t.Errorf("real-github.yml env.GW_GH_ORACLE = %q, want provisioned gh path", step.Env["GW_GH_ORACLE"])
+			}
+			testManifestExpr = step.Env["GW_E2E_CLEANUP_MANIFEST"]
+			if !strings.Contains(testManifestExpr, "${{ github.run_id }}") || !strings.Contains(testManifestExpr, "${{ github.run_attempt }}") {
+				t.Errorf("real-github.yml env.GW_E2E_CLEANUP_MANIFEST = %q, want per-run and per-attempt path", testManifestExpr)
+			}
+		}
+		if strings.Contains(step.Run, "cleanup-real-github-e2e.py") {
+			checkedCleanupStep = true
+			cleanupStepTimeout = step.TimeoutMinutes
+			if step.If != "always()" {
+				t.Errorf("real-github.yml cleanup step if = %q, want always()", step.If)
+			}
+			if cleanupStepTimeout <= 0 {
+				t.Error("real-github.yml cleanup step must bound timeout-minutes")
+			}
+			if strings.Contains(step.Run, "trap") {
+				t.Error("real-github.yml cleanup step must not delete manifest on failure via EXIT trap")
+			}
+			if step.Env["GW_E2E_CLEANUP_MANIFEST"] != testManifestExpr {
+				t.Errorf("real-github.yml cleanup step manifest = %q, want %q", step.Env["GW_E2E_CLEANUP_MANIFEST"], testManifestExpr)
+			}
+			for _, s := range []string{"GW_E2E_GITHUB_TOKEN", "GW_E2E_GITHUB_PAT", "GW_E2E_GITHUB_PAT_NOPROJECT"} {
+				wantExpr := "${{ secrets." + s + " }}"
+				if step.Env[s] != wantExpr {
+					t.Errorf("real-github.yml cleanup step env.%s = %q, want %q", s, step.Env[s], wantExpr)
+				}
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			checkedUploadStep = true
+			uploadStepTimeout = step.TimeoutMinutes
+			if step.If != "always()" {
+				t.Errorf("real-github.yml manifest upload step if = %q, want always()", step.If)
+			}
+			if step.With["path"] != testManifestExpr {
+				t.Errorf("real-github.yml manifest upload path = %q, want %q", step.With["path"], testManifestExpr)
+			}
+			if step.With["if-no-files-found"] != "ignore" {
+				t.Errorf("real-github.yml manifest upload if-no-files-found = %q, want ignore", step.With["if-no-files-found"])
+			}
+		}
+	}
+	if !provisionedGH {
+		t.Error("real-github.yml does not provision pinned gh via scripts/provision-oracle-tools.py --tool gh")
+	}
+	if !checkedTestStep {
+		t.Error("real-github.yml test step with GW_E2E_REAL_GITHUB=1 not found")
+	}
+	if !checkedCleanupStep {
+		t.Error("real-github.yml if: always() cleanup step running scripts/cleanup-real-github-e2e.py not found")
+	}
+	if !checkedUploadStep {
+		t.Error("real-github.yml if: always() manifest upload-artifact step not found")
+	}
+	// Job timeout must reserve setup + cleanup + upload headroom beyond the test step timeout.
+	if rg.Jobs.RealGitHub.TimeoutMinutes < testStepTimeout+cleanupStepTimeout+uploadStepTimeout+3 {
+		t.Errorf("real-github.yml job timeout-minutes (%d) does not reserve headroom beyond test(%d)+cleanup(%d)+upload(%d)",
+			rg.Jobs.RealGitHub.TimeoutMinutes, testStepTimeout, cleanupStepTimeout, uploadStepTimeout)
+	}
+
+	rawRel, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rel struct {
+		Jobs struct {
+			RealGitHub struct {
+				Uses    string            `yaml:"uses"`
+				Secrets map[string]string `yaml:"secrets"`
+			} `yaml:"real-github"`
+			OracleLatest struct {
+				Uses string `yaml:"uses"`
+			} `yaml:"oracle-latest"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(rawRel, &rel); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+	if rel.Jobs.RealGitHub.Uses != "$/.github/workflows/real-github.yml" {
+		t.Errorf("release.yml jobs.real-github.uses = %q, want $/.github/workflows/real-github.yml", rel.Jobs.RealGitHub.Uses)
+	}
+	if rel.Jobs.OracleLatest.Uses != "$/.github/workflows/oracle-latest.yml" {
+		t.Errorf("release.yml jobs.oracle-latest.uses = %q, want $/.github/workflows/oracle-latest.yml", rel.Jobs.OracleLatest.Uses)
+	}
+	for _, s := range wantSecrets {
+		wantExpr := "${{ secrets." + s + " }}"
+		if rel.Jobs.RealGitHub.Secrets[s] != wantExpr {
+			t.Errorf("release.yml jobs.real-github.secrets.%s = %q, want %q", s, rel.Jobs.RealGitHub.Secrets[s], wantExpr)
 		}
 	}
 }

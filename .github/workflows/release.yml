@@ -11,7 +11,7 @@ jobs:
   # The real-GitHub test runs on the tagged commit; nothing is created,
   # built or published unless it passes.
   real-github:
-    uses: ./.github/workflows/real-github.yml
+    uses: $/.github/workflows/real-github.yml
     permissions:
       contents: read
     secrets:
@@ -22,7 +22,7 @@ jobs:
   # The oracle conformance suites run against the newest tools on the
   # tagged commit; nothing is released unless they pass either.
   oracle-latest:
-    uses: ./.github/workflows/oracle-latest.yml
+    uses: $/.github/workflows/oracle-latest.yml
     permissions:
       contents: read
 
