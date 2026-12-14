@@ -62,11 +62,13 @@ func gridPushInput(t *testing.T, mode gridMode, capability string) []byte {
 func TestRelayCompletionGrid(t *testing.T) {
 	for _, mode := range []gridMode{gridFetch, gridEmptyPush, gridPush} {
 		t.Run(string(mode), func(t *testing.T) {
+			var advertisement, stdin []byte
+			if mode != gridFetch {
+				advertisement = []byte(testPktLine("receive-pack advertisement\n") + "0000")
+				stdin = gridPushInput(t, mode, "")
+			}
 			for _, c := range relaygrid.Cases() {
-				if mode != gridFetch {
-					c.Prefix = []byte(testPktLine("receive-pack advertisement\n") + "0000")
-					c.Input = gridPushInput(t, mode, "")
-				}
+				c.Prefix, c.Input = advertisement, stdin
 				t.Run(c.Name(), func(t *testing.T) {
 					got := runGitGridCase(t, mode, c, gridFault{})
 					relaygrid.Judge(t, c, got)
