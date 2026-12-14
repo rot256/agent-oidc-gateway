@@ -150,18 +150,19 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 	}
 	proxyPassword, _ := u.User.Password()
 	for _, tc := range []struct {
-		name, connect, sni, authority, version string
-		password                               string
-		code                                   int
+		name, connect, connectHost, sni, authority, version string
+		password                                            string
+		code                                                int
 	}{
-		{"unauthenticated", "api.github.com:443", "", "", "1.1", "", 407},
-		{"API stand-in", "api.github.com:443", "", "", "1.1", p.Token, 407},
-		{"foreign host", "example.org:443", "", "", "1.1", proxyPassword, 403},
-		{"wrong port", "api.github.com:444", "", "", "1.1", proxyPassword, 403},
-		{"wrong SNI", "api.github.com:443", "github.com", "", "1.1", proxyPassword, 0},
-		{"wrong authority", "api.github.com:443", "api.github.com", "github.com", "1.1", proxyPassword, 403},
-		{"HTTP 1.0", "api.github.com:443", "api.github.com", "api.github.com", "1.0", proxyPassword, 505},
-		{"success", "api.github.com:443", "api.github.com", "api.github.com", "1.1", proxyPassword, 200},
+		{"unauthenticated", "api.github.com:443", "", "", "", "1.1", "", 407},
+		{"API stand-in", "api.github.com:443", "", "", "", "1.1", p.Token, 407},
+		{"foreign host", "example.org:443", "api.github.com:443", "", "", "1.1", proxyPassword, 403},
+		{"wrong port", "api.github.com:444", "", "", "", "1.1", proxyPassword, 403},
+		{"wrong SNI", "api.github.com:443", "", "github.com", "", "1.1", proxyPassword, 0},
+		{"wrong inner authority", "api.github.com:443", "example.org:443", "api.github.com", "example.org", "1.1", proxyPassword, 403},
+		{"HTTP 1.0", "api.github.com:443", "", "api.github.com", "api.github.com", "1.0", proxyPassword, 505},
+		{"success", "api.github.com:443", "", "api.github.com", "api.github.com", "1.1", proxyPassword, 200},
+		{"CONNECT uses its request target", "api.github.com:443", "example.org:443", "api.github.com", "api.github.com", "1.1", proxyPassword, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
@@ -176,7 +177,13 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 				req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
 				req.Header.Del("Authorization")
 			}
-			if err := req.Write(conn); err != nil {
+			if tc.connectHost != "" {
+				_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
+					tc.connect, tc.connectHost, req.Header.Get("Proxy-Authorization"))
+			} else {
+				err = req.Write(conn)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			reader := bufio.NewReader(conn)

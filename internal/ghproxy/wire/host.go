@@ -45,13 +45,14 @@ var hosts = []string{APIHost, GitHost, UploadHost}
 
 func AllowedHost(host string) bool { return slices.Contains(hosts, host) }
 
-// ConnectHost validates the original authority instead of a cleaned URL.
+// ConnectHost validates the raw CONNECT authority. Go takes r.Host from
+// that authority and discards the separate Host header on parsed requests.
 func ConnectHost(r *http.Request) (string, error) {
 	if r.Method != http.MethodConnect || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
 		r.URL == nil || r.URL.Scheme != "" || r.URL.Host == "" || r.URL.Path != "" ||
 		r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.User != nil ||
-		r.URL.Fragment != "" || r.RequestURI != r.URL.Host || !strings.EqualFold(r.Host, r.URL.Host) {
+		r.URL.Fragment != "" || r.RequestURI != r.URL.Host {
 		return "", ErrConnect
 	}
 	host, port, _ := strings.Cut(strings.ToLower(r.URL.Host), ":")
