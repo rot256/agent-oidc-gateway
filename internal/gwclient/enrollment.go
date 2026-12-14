@@ -2,12 +2,15 @@ package gwclient
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -181,7 +184,7 @@ type InitResult struct {
 // Two enrollments are only replaced with opts.Replace and otherwise fail with
 // a *ReplaceRequiredError: one for a different gateway origin, and a rejected
 // one found in a parent directory (Workspace.Inherited).
-func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
+func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -201,23 +204,250 @@ func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 
 	// Without a token Init can only report an identity that is already
 	// there, so it looks for one without creating any directory.
-	ws, lock, existing, err := openInitWorkspace(ctx, opts.Cwd, getenv, tokenErr == nil)
-	if errors.Is(err, ErrWorkspaceNotFound) && tokenErr != nil {
-		return InitResult{}, tokenErr
+	if tokenErr != nil {
+		ws, err := DiscoverExisting(ctx, opts.Cwd, getenv)
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+			return InitResult{}, tokenErr
+		}
+		if err != nil {
+			return InitResult{}, err
+		}
+		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+		if err != nil {
+			_ = ws.Close()
+			return InitResult{}, err
+		}
+		if existing == nil {
+			_ = lock.Unlock()
+			_ = ws.Close()
+			return InitResult{}, tokenErr
+		}
+		return initExistingWorkspace(ctx, ws, lock, existing, endpoint, token, tokenErr, opts, nowFn)
 	}
+
+	ws, lock, existing, createDir, err := resolveInitTarget(ctx, opts.Cwd, getenv)
 	if err != nil {
 		return InitResult{}, err
 	}
+	if createDir != "" {
+		return initNewWorkspace(ctx, createDir, endpoint, token, opts, nowFn)
+	}
+	return initExistingWorkspace(ctx, ws, lock, existing, endpoint, token, nil, opts, nowFn)
+}
+
+func enrollWithGateway(
+	ctx context.Context,
+	endpoint EndpointConfig,
+	token string,
+	expectedIssuerSPKI string,
+	nowFn func() time.Time,
+) (keyPEM []byte, rec GenerationRecord, enrollmentExpiresAt time.Time, err error) {
+	privKey, keyPEM, err := generateMLDSA65Key()
+	if err != nil {
+		return nil, GenerationRecord{}, time.Time{}, err
+	}
+	csrPEM, err := agentpki.CreateCSR(privKey)
+	if err != nil {
+		return nil, GenerationRecord{}, time.Time{}, fmt.Errorf("create enrollment CSR: %w", err)
+	}
+
+	// Server-only pinned HTTPS client (never presents a client cert on bootstrap).
+	bootstrapClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return nil, GenerationRecord{}, time.Time{}, fmt.Errorf("create pinned gateway client: %w", err)
+	}
+	defer bootstrapClient.CloseIdleConnections()
+
+	enrollResp, err := postEnroll(ctx, bootstrapClient, endpoint.Origin.Canonical, token, enrollproto.EnrollRequest{
+		Origin:             endpoint.Origin.Canonical,
+		CSR:                string(csrPEM),
+		ExpectedIssuerSPKI: expectedIssuerSPKI,
+	})
+	if err != nil {
+		return nil, GenerationRecord{}, time.Time{}, err
+	}
+
+	rec, enrollmentExpiresAt, err = verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
+	if err != nil {
+		return nil, GenerationRecord{}, time.Time{}, err
+	}
+	return keyPEM, rec, enrollmentExpiresAt, nil
+}
+
+// initNewWorkspace enrolls into a brand-new stateDir that did not exist yet by
+// staging the complete workspace (format, lock, generation, current) inside a
+// private sibling directory and publishing it atomically via RENAME_NOREPLACE
+// only after enrollment succeeds. stateDir is never created before enrollment
+// succeeds and never deleted on failure.
+func initNewWorkspace(
+	ctx context.Context,
+	stateDir string,
+	endpoint EndpointConfig,
+	token string,
+	opts InitOptions,
+	nowFn func() time.Time,
+) (InitResult, error) {
+	parentDir := filepath.Dir(stateDir)
+	baseName := filepath.Base(stateDir)
+	if err := validateSingleName(baseName); err != nil {
+		return InitResult{}, err
+	}
+	parentFD, parentSt, err := openDirNoFollow(parentDir, false)
+	if err != nil {
+		return InitResult{}, err
+	}
+	defer syscall.Close(parentFD)
+
+	createLock, err := acquireCreateLock(ctx, parentSt, baseName)
+	if err != nil {
+		return InitResult{}, err
+	}
+	createUnlocked := false
+	unlockCreate := func() {
+		if !createUnlocked {
+			createUnlocked = true
+			_ = createLock.Unlock()
+		}
+	}
+	defer unlockCreate()
+
+	// Recheck stateDir under the creation lock: another process may have
+	// published stateDir while we waited.
+	existingFD, _, openErr := openDirNoFollow(stateDir, true)
+	if openErr == nil {
+		unlockCreate()
+		ws, err := finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
+		if err != nil {
+			return InitResult{}, err
+		}
+		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+		if err != nil {
+			_ = ws.Close()
+			return InitResult{}, err
+		}
+		return initExistingWorkspace(ctx, ws, lock, existing, endpoint, token, nil, opts, nowFn)
+	}
+	if !errors.Is(openErr, os.ErrNotExist) {
+		return InitResult{}, openErr
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return InitResult{}, fmt.Errorf("random staging suffix: %w", err)
+	}
+	stageName := ".gw.init." + hex.EncodeToString(rnd[:])
+	cleanupStage := func() {
+		if cleanErr := removeStageDirFunc(parentFD, stageName); cleanErr != nil && opts.Warnings != nil {
+			fmt.Fprintf(opts.Warnings, "gw: warning: could not remove temporary enrollment directory (%s)\n", FormatClientError(cleanErr))
+		}
+	}
+	if err := stageInitialWorkspaceDir(parentFD, stageName); err != nil {
+		cleanupStage()
+		return InitResult{}, err
+	}
+
+	keyPEM, rec, enrollmentExpiresAt, err := enrollWithGateway(ctx, endpoint, token, "", nowFn)
+	if err != nil {
+		cleanupStage()
+		return InitResult{}, err
+	}
+
+	genID, err := newGenerationID()
+	if err != nil {
+		cleanupStage()
+		return InitResult{}, err
+	}
+	stageFD, err := openPrivateSubdir(parentFD, stageName)
+	if err != nil {
+		cleanupStage()
+		return InitResult{}, err
+	}
+	stageWS := &Workspace{Path: stateDir, dirFD: stageFD}
+	loaded, err := stageWS.stageAndPublishGenerationLocked(genID, keyPEM, rec)
+	if err != nil {
+		_ = stageWS.Close()
+		cleanupStage()
+		return InitResult{}, err
+	}
+	syncErr := syscall.Fsync(stageFD)
+	closeErr := stageWS.Close()
+	if syncErr != nil {
+		cleanupStage()
+		return InitResult{}, fmt.Errorf("fsync staging workspace: %w", syncErr)
+	}
+	if closeErr != nil {
+		cleanupStage()
+		return InitResult{}, fmt.Errorf("close staging workspace: %w", closeErr)
+	}
+
+	if pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName); pubErr != nil {
+		cleanupStage()
+		// When /tmp was read-only so no creation lock was held and another
+		// concurrent gw published a usable same-origin identity first, reuse it.
+		if createLock == nil && opts.keepLocalUsable && (errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY)) {
+			if ws, err := openValidatedExistingWorkspace(stateDir); err == nil {
+				lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+				if err == nil && existing != nil && existing.Record.Origin == endpoint.Origin.Canonical && nowFn().UTC().Before(existing.NotAfter) {
+					_ = lock.Unlock()
+					_ = ws.Close()
+					return InitResult{
+						Outcome:       InitKept,
+						WorkspacePath: ws.Path,
+						Generation:    existing.ID,
+						Origin:        existing.Record.Origin,
+						Name:          existing.Record.Name,
+						Client:        existing.Record.Client,
+						PrincipalID:   existing.Record.PrincipalID,
+						NotBefore:     existing.NotBefore,
+						NotAfter:      existing.NotAfter,
+					}, nil
+				}
+				_ = lock.Unlock()
+				_ = ws.Close()
+			}
+		}
+		return InitResult{}, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
+	}
+	if err := syscall.Fsync(parentFD); err != nil {
+		return InitResult{}, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
+	}
+
+	return InitResult{
+		Outcome:             InitEnrolled,
+		WorkspacePath:       stateDir,
+		Generation:          loaded.ID,
+		Origin:              loaded.Record.Origin,
+		Name:                loaded.Record.Name,
+		Client:              loaded.Record.Client,
+		PrincipalID:         loaded.Record.PrincipalID,
+		NotBefore:           loaded.NotBefore,
+		NotAfter:            loaded.NotAfter,
+		EnrollmentExpiresAt: enrollmentExpiresAt,
+	}, nil
+}
+
+// initExistingWorkspace owns ws and lock and closes/unlocks both before returning.
+func initExistingWorkspace(
+	ctx context.Context,
+	ws *Workspace,
+	lock *WorkspaceLock,
+	existing *LoadedGeneration,
+	endpoint EndpointConfig,
+	token string,
+	tokenErr error,
+	opts InitOptions,
+	nowFn func() time.Time,
+) (InitResult, error) {
 	defer ws.Close()
 	defer lock.Unlock()
-	defer func() {
-		// A workspace created for this enrollment goes away when it fails,
-		// so a failed first gw init (or automatic enrollment before git)
-		// leaves no empty .gw behind.
-		if err != nil {
-			_ = ws.removeCreatedLocked()
-		}
-	}()
 
 	// Leave room for only one new stage. Refuse before contacting the
 	// gateway if prior cleanup still cannot remove retired generations.
@@ -290,41 +520,7 @@ func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 		return InitResult{}, tokenErr
 	}
 
-	// Generate fresh ML-DSA-65 private key and PKCS#10 CSR.
-	privKey, keyPEM, err := generateMLDSA65Key()
-	if err != nil {
-		return InitResult{}, err
-	}
-	csrPEM, err := agentpki.CreateCSR(privKey)
-	if err != nil {
-		return InitResult{}, fmt.Errorf("create enrollment CSR: %w", err)
-	}
-
-	// Server-only pinned HTTPS client (never presents a client cert on bootstrap).
-	bootstrapClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
-		tlsutil.PinnedHTTPClientOptions{
-			Now:            nowFn,
-			RequestTimeout: defaultControlTimeout,
-		},
-	)
-	if err != nil {
-		return InitResult{}, fmt.Errorf("create pinned gateway client: %w", err)
-	}
-	defer bootstrapClient.CloseIdleConnections()
-
-	enrollResp, err := postEnroll(ctx, bootstrapClient, endpoint.Origin.Canonical, token, enrollproto.EnrollRequest{
-		Origin:             endpoint.Origin.Canonical,
-		CSR:                string(csrPEM),
-		ExpectedIssuerSPKI: expectedIssuerSPKI,
-	})
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	rec, enrollmentExpiresAt, err := verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
+	keyPEM, rec, enrollmentExpiresAt, err := enrollWithGateway(ctx, endpoint, token, expectedIssuerSPKI, nowFn)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -363,63 +559,99 @@ func Init(ctx context.Context, opts InitOptions) (_ InitResult, err error) {
 	return res, nil
 }
 
-// openInitWorkspace resolves and exclusively locks the workspace Init works
-// on, and loads its enrollment (nil when it has none). New enrollments go
-// only to GW_DIR or .gw in the working directory: a .gw found in a parent
-// directory is used when it holds an enrollment, and otherwise left alone in
-// favor of a new .gw in the working directory. With create false it never
-// creates a directory and returns ErrWorkspaceNotFound when no existing
-// workspace holds an enrollment.
-func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc, create bool) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, err
-		}
-		ws, lock, existing, err := openInitWorkspaceOnce(ctx, cwd, getenv, create)
-		if errors.Is(err, errWorkspaceRemoved) {
-			continue
-		}
-		return ws, lock, existing, err
+// resolveInitTarget locates an existing workspace (returning ws, lock, and
+// existing with createDir=="") or returns createDir!="" when Init should stage
+// and publish a brand-new workspace at createDir. A .gw in a parent directory
+// is never modified unless it already holds an enrollment: empty or partial
+// parent directories are passed over in favor of <cwd>/.gw.
+func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, *WorkspaceLock, *LoadedGeneration, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, "", err
 	}
-}
+	if envDir := getenv(EnvDir); envDir != "" {
+		if err := validateCleanAbsPath(envDir); err != nil {
+			return nil, nil, nil, "", safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
+		}
+		dirFD, _, err := openDirNoFollow(envDir, true)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil, envDir, nil
+		}
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		ws, err := finishExistingOrPartialWorkspace(ctx, envDir, dirFD)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+		if err != nil {
+			_ = ws.Close()
+			return nil, nil, nil, "", err
+		}
+		return ws, lock, existing, "", nil
+	}
 
-func openInitWorkspaceOnce(ctx context.Context, cwd string, getenv GetenvFunc, create bool) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
-	resolve := ResolveForInit
-	if !create {
-		resolve = DiscoverExisting
+	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
+	if err != nil {
+		return nil, nil, nil, "", err
 	}
-	ws, err := resolve(ctx, cwd, getenv)
-	if !create && errors.Is(err, ErrNotEnrolled) {
-		return nil, nil, nil, ErrWorkspaceNotFound
+	startDir, err := resolveWorkingDir(cwd)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	if ceilings[startDir] {
+		return nil, nil, nil, "", rejectPath("working directory %s is excluded by %s; set %s to enroll", startDir, EnvCeilingDirs, EnvDir)
+	}
+
+	cand, found, err := walkForStateDir(startDir, ceilings)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	own := filepath.Join(startDir, DefaultStateDirName)
+	if !found {
+		return nil, nil, nil, own, nil
+	}
+	if cand == own {
+		dirFD, _, err := openDirNoFollow(own, true)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil, own, nil
+		}
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		ws, err := finishExistingOrPartialWorkspace(ctx, own, dirFD)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		lock, existing, err := lockAndLoadEnrollment(ctx, ws)
+		if err != nil {
+			_ = ws.Close()
+			return nil, nil, nil, "", err
+		}
+		return ws, lock, existing, "", nil
+	}
+
+	// Candidate in a parent directory: inspect read-only without modifying it.
+	ws, err := openInheritedWorkspace(cand)
+	if errors.Is(err, errNoInheritedWorkspace) {
+		return nil, nil, nil, own, nil
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, "", err
 	}
 	lock, existing, err := lockAndLoadEnrollment(ctx, ws)
 	if err != nil {
 		_ = ws.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, "", err
 	}
-	if existing != nil || (!ws.Inherited && create) {
-		return ws, lock, existing, nil
+	if existing != nil {
+		return ws, lock, existing, "", nil
 	}
+	// Parent .gw is formatted but holds no enrollment: leave it alone and
+	// enroll into a new .gw in the working directory.
 	_ = lock.Unlock()
 	_ = ws.Close()
-	if !create {
-		return nil, nil, nil, ErrWorkspaceNotFound
-	}
-	startDir, err := resolveWorkingDir(cwd)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if ws, err = openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName)); err != nil {
-		return nil, nil, nil, err
-	}
-	if lock, existing, err = lockAndLoadEnrollment(ctx, ws); err != nil {
-		_ = ws.Close()
-		return nil, nil, nil, err
-	}
-	return ws, lock, existing, nil
+	return nil, nil, nil, own, nil
 }
 
 func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, *LoadedGeneration, error) {
@@ -659,8 +891,8 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 	}
 	defer ws.Close()
 	gen, err := ws.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) || errors.Is(err, errWorkspaceRemoved) {
-		return ErrNotEnrolled
+	if errors.Is(err, ErrNotEnrolled) {
+		return err
 	}
 	if err != nil || gen.Record.Origin != endpoint.Origin.Canonical {
 		return nil

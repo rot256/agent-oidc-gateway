@@ -53,16 +53,6 @@ func validateCleanAbsPath(p string) error {
 	return nil
 }
 
-// dirOpenFlags returns open flags for a directory on the walk: O_PATH when
-// only fstat and *at lookups are needed (ancestors, or search-only callers)
-// and O_RDONLY when the caller will read entries or fsync the directory.
-func dirOpenFlags(read bool) int {
-	if read {
-		return syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC
-	}
-	return unix.O_PATH | syscall.O_DIRECTORY | syscall.O_CLOEXEC
-}
-
 // splitAbsComponents splits a clean absolute path ("/a/b/c") into ["a","b","c"].
 // For "/", it returns nil.
 func splitAbsComponents(cleanAbs string) []string {
@@ -158,7 +148,7 @@ func openDirNoFollowMode(cleanAbs string, requireLeafPrivate, readLeaf bool) (in
 		nextPath := filepath.Join(curPath, part)
 		isLast := i == len(parts)-1
 
-		nextFD, openErr := syscall.Openat(curFD, part, dirOpenFlags(readLeaf && isLast)|syscall.O_NOFOLLOW, 0)
+		nextFD, openErr := unix.Openat(curFD, part, dirOpenFlags(readLeaf && isLast)|syscall.O_NOFOLLOW, 0)
 		if openErr != nil {
 			if errors.Is(openErr, syscall.ENOTDIR) {
 				// On Linux, O_DIRECTORY|O_NOFOLLOW returns ENOTDIR (not ELOOP) for
@@ -241,7 +231,7 @@ func validatePrivateFileMode(label string, st syscall.Stat_t, euid, mode uint32)
 	if st.Uid != euid {
 		return rejectPath("%s is owned by uid %d (expected %d)", label, st.Uid, euid)
 	}
-	if perm := st.Mode & modePermMask; perm != mode {
+	if perm := uint32(st.Mode) & modePermMask; perm != mode {
 		return rejectPath("%s permissions must be %04o (got %04o)", label, mode, perm)
 	}
 	if st.Nlink != 1 {
@@ -256,7 +246,7 @@ func openPrivateSubdir(parentFD int, name string) (int, error) {
 	if err := validateSingleName(name); err != nil {
 		return -1, err
 	}
-	fd, err := syscall.Openat(parentFD, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := unix.Openat(parentFD, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			return -1, os.ErrNotExist
@@ -287,7 +277,7 @@ func ensurePrivateSubdir(parentFD int, name string) (int, error) {
 	if err := validateSingleName(name); err != nil {
 		return -1, err
 	}
-	if err := syscall.Mkdirat(parentFD, name, dirModePrivate); err != nil && !errors.Is(err, syscall.EEXIST) {
+	if err := unix.Mkdirat(parentFD, name, dirModePrivate); err != nil && !errors.Is(err, syscall.EEXIST) {
 		return -1, fmt.Errorf("mkdir %s: %w", name, err)
 	}
 	fd, err := openPrivateSubdir(parentFD, name)
@@ -308,7 +298,7 @@ func readPrivateFileAtMode(dirFD int, name string, maxBytes int64, mode uint32) 
 	if err := validateSingleName(name); err != nil {
 		return nil, err
 	}
-	fd, err := syscall.Openat(dirFD, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	fd, err := unix.Openat(dirFD, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
 			return nil, os.ErrNotExist
@@ -353,8 +343,8 @@ func writeFileAtomicAtMode(dirFD int, name string, data []byte, mode uint32) err
 	if err != nil {
 		return err
 	}
-	if err := syscall.Renameat(dirFD, tmpName, dirFD, name); err != nil {
-		_ = syscall.Unlinkat(dirFD, tmpName)
+	if err := unix.Renameat(dirFD, tmpName, dirFD, name); err != nil {
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		return fmt.Errorf("rename %s: %w", name, err)
 	}
 	if err := syscall.Fsync(dirFD); err != nil {
@@ -369,18 +359,18 @@ func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
 	if err := validateSingleName(name); err != nil {
 		return err
 	}
-	fd, err := syscall.Openat(dirFD, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
+	fd, err := unix.Openat(dirFD, name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", name, err)
 	}
 	f := os.NewFile(uintptr(fd), name)
 	if err := writeFullAndSync(f, data); err != nil {
 		_ = f.Close()
-		_ = syscall.Unlinkat(dirFD, name)
+		_ = unix.Unlinkat(dirFD, name, 0)
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := f.Close(); err != nil {
-		_ = syscall.Unlinkat(dirFD, name)
+		_ = unix.Unlinkat(dirFD, name, 0)
 		return fmt.Errorf("close %s: %w", name, err)
 	}
 	if err := syscall.Fsync(dirFD); err != nil {
@@ -401,18 +391,18 @@ func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32
 		return "", fmt.Errorf("random temp suffix: %w", err)
 	}
 	tmpName := prefix + hex.EncodeToString(rnd[:])
-	fd, err := syscall.Openat(dirFD, tmpName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, mode)
+	fd, err := unix.Openat(dirFD, tmpName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, mode)
 	if err != nil {
 		return "", fmt.Errorf("create temp %s: %w", tmpName, err)
 	}
 	f := os.NewFile(uintptr(fd), tmpName)
 	if err := writeFullAndSync(f, data); err != nil {
 		_ = f.Close()
-		_ = syscall.Unlinkat(dirFD, tmpName)
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		return "", fmt.Errorf("write temp %s: %w", tmpName, err)
 	}
 	if err := f.Close(); err != nil {
-		_ = syscall.Unlinkat(dirFD, tmpName)
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		return "", fmt.Errorf("close temp %s: %w", tmpName, err)
 	}
 	return tmpName, nil
@@ -425,13 +415,6 @@ func writeFullAndSync(f *os.File, data []byte) error {
 		}
 	}
 	return f.Sync()
-}
-
-// renameNoReplaceAt invokes Linux renameat2(..., RENAME_NOREPLACE) for single-
-// syscall atomic no-clobber publication of files or directories (returns
-// syscall.EEXIST if newName already exists, never leaving Nlink == 2).
-func renameNoReplaceAt(oldDirFD int, oldName string, newDirFD int, newName string) error {
-	return unix.Renameat2(oldDirFD, oldName, newDirFD, newName, unix.RENAME_NOREPLACE)
 }
 
 func validateSingleName(name string) error {
@@ -462,15 +445,6 @@ func listDirNamesAt(dirFD int) ([]string, error) {
 		return nil, err
 	}
 	return entries, nil
-}
-
-// openPruneDirAt opens one directory component without following a symlink
-// or crossing a mount. RESOLVE_NO_XDEV also catches same-device bind mounts.
-func openPruneDirAt(parentFD int, name string) (int, error) {
-	return unix.Openat2(parentFD, name, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_XDEV,
-	})
 }
 
 // removeGenerationEntryAt removes a single entry relative to an open directory.

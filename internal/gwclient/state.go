@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -15,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -51,11 +51,6 @@ var (
 	// a different directory path than where it is being opened.
 	ErrWorkspaceRelocated = errors.New("workspace state path mismatch")
 
-	// errWorkspaceRemoved indicates a newly created workspace directory was
-	// removed by a failing concurrent creator while another process held a
-	// descriptor to it or waited on its lock.
-	errWorkspaceRemoved = errors.New("workspace directory was removed")
-
 	// errMissingFormatMarker distinguishes a missing format file from a
 	// corrupt, unreadable, or non-regular format entry.
 	errMissingFormatMarker = errors.New("missing format marker")
@@ -73,41 +68,6 @@ func (e *workspaceRelocatedError) Error() string {
 func (e *workspaceRelocatedError) Unwrap() error            { return ErrWorkspaceRelocated }
 func (e *workspaceRelocatedError) hasRemediationHint() bool { return true }
 
-type fileIdentity struct {
-	dev uint64
-	ino uint64
-}
-
-func fileIDFromStat(st syscall.Stat_t) fileIdentity {
-	return fileIdentity{dev: uint64(st.Dev), ino: uint64(st.Ino)}
-}
-
-func fileIDFromUnixStat(st unix.Stat_t) fileIdentity {
-	return fileIdentity{dev: uint64(st.Dev), ino: uint64(st.Ino)}
-}
-
-func sameFileID(st syscall.Stat_t, want fileIdentity) bool {
-	return uint64(st.Dev) == want.dev && uint64(st.Ino) == want.ino
-}
-
-func sameUnixFileID(st unix.Stat_t, want fileIdentity) bool {
-	return uint64(st.Dev) == want.dev && uint64(st.Ino) == want.ino
-}
-
-// createdWorkspace records the exact filesystem identities of a workspace
-// directory created by this process so a failed first enrollment only removes
-// entries it created itself.
-type createdWorkspace struct {
-	valid     bool
-	parentDir string
-	baseName  string
-	parent    fileIdentity
-	dir       fileIdentity
-	gens      fileIdentity
-	format    fileIdentity
-	lock      fileIdentity
-}
-
 // Workspace represents an open, security-validated .gw state directory held by
 // an O_DIRECTORY file descriptor.
 type Workspace struct {
@@ -117,101 +77,105 @@ type Workspace struct {
 	// directory itself. gw init never replaces such an enrollment without
 	// --replace.
 	Inherited bool
-	// created records the identities of a workspace directory this process
-	// created, so a failed gw init removes it safely (removeCreatedLocked).
-	created createdWorkspace
-	dirFD   int
+	dirFD     int
 }
 
-// removeCreatedLocked removes a workspace directory this process created
-// when it still holds the exact untouched initial layout at the exact
-// published path, so a failed first enrollment leaves nothing behind without
-// ever deleting caller-owned or replaced files/directories.
-func (w *Workspace) removeCreatedLocked() error {
-	if !w.created.valid || w.dirFD < 0 {
+// removeStageDirFunc is overridden only in tests to simulate staging cleanup
+// I/O errors.
+var removeStageDirFunc = removeStageDirAt
+
+// removeStageDirAt removes a private sibling staging directory created by this
+// process inside parentFD. Because stageName is random and never published to
+// stateDir, no other process holds locks or caller data inside it.
+func removeStageDirAt(parentFD int, stageName string) error {
+	stageFD, err := openPrivateSubdir(parentFD, stageName)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	var dirSt syscall.Stat_t
-	if err := syscall.Fstat(w.dirFD, &dirSt); err != nil {
-		return err
-	}
-	if !sameFileID(dirSt, w.created.dir) {
-		return nil
-	}
-	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
 		return err
 	}
-	if len(entries) != 3 {
-		return nil
-	}
-	slices.Sort(entries)
-	if entries[0] != formatFilename || entries[1] != gensDirName || entries[2] != lockFilename {
-		return nil
-	}
-
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return nil
-	}
-	var gensSt syscall.Stat_t
-	err = syscall.Fstat(gensFD, &gensSt)
-	var gensEntries []string
-	if err == nil {
-		gensEntries, err = listDirNamesAt(gensFD)
-	}
-	_ = syscall.Close(gensFD)
-	if err != nil || !sameFileID(gensSt, w.created.gens) || len(gensEntries) != 0 {
-		return nil
-	}
-
-	var fmtSt unix.Stat_t
-	if err := unix.Fstatat(w.dirFD, formatFilename, &fmtSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil
-	}
-	if !sameUnixFileID(fmtSt, w.created.format) || fmtSt.Nlink != 1 {
-		return nil
-	}
-	if raw, err := readPrivateFileAt(w.dirFD, formatFilename, 64); err != nil || string(raw) != formatMarker {
-		return nil
-	}
-
-	var lockSt unix.Stat_t
-	if err := unix.Fstatat(w.dirFD, lockFilename, &lockSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil
-	}
-	if !sameUnixFileID(lockSt, w.created.lock) || lockSt.Nlink != 1 || lockSt.Size != 0 {
-		return nil
-	}
-
-	parentFD, parentSt, err := openDirNoFollow(w.created.parentDir, false)
-	if err != nil {
-		return nil
-	}
-	defer syscall.Close(parentFD)
-	if !sameFileID(parentSt, w.created.parent) {
-		return nil
-	}
-	var entrySt unix.Stat_t
-	if err := unix.Fstatat(parentFD, w.created.baseName, &entrySt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil
-	}
-	if !sameUnixFileID(entrySt, w.created.dir) {
-		return nil
-	}
-
-	if err := unix.Unlinkat(w.dirFD, gensDirName, unix.AT_REMOVEDIR); err != nil {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(stageFD, &st); err != nil {
+		_ = syscall.Close(stageFD)
 		return err
 	}
-	for _, name := range []string{formatFilename, lockFilename} {
-		if err := unix.Unlinkat(w.dirFD, name, 0); err != nil {
-			return err
+	names, err := listDirNamesAt(stageFD)
+	if err != nil {
+		_ = syscall.Close(stageFD)
+		return err
+	}
+	var removeErr error
+	for _, child := range names {
+		if err := removeGenerationEntryAt(stageFD, child, uint64(st.Dev), false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErr = errors.Join(removeErr, fmt.Errorf("%s: %w", child, err))
 		}
 	}
-	if err := unix.Fstatat(parentFD, w.created.baseName, &entrySt, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameUnixFileID(entrySt, w.created.dir) {
-		return nil
+	_ = syscall.Close(stageFD)
+	if removeErr != nil {
+		return removeErr
 	}
-	return unix.Unlinkat(parentFD, w.created.baseName, unix.AT_REMOVEDIR)
+	if err := unix.Unlinkat(parentFD, stageName, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func createLockRootDir() (string, error) {
+	base := "/tmp"
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	return filepath.Join(base, fmt.Sprintf("gw-init-lock-%d", os.Geteuid())), nil
+}
+
+func createLockFilename(parentSt syscall.Stat_t, baseName string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s", parentSt.Dev, parentSt.Ino, baseName)))
+	return hex.EncodeToString(sum[:16]) + ".lock"
+}
+
+// acquireCreateLock serializes concurrent first-time creation of a
+// not-yet-existing workspace directory (parentSt + baseName) using a
+// persistent per-user lock file under /tmp/gw-init-lock-<euid>/. The lock file
+// is never unlinked, so waiters never wake on a deleted lock, and nothing is
+// written into the caller's working directory on failure. If /tmp is read-only
+// or unavailable (for example inside a read-only sandbox), it returns
+// (nil, nil) so staged atomic publication still proceeds safely.
+func acquireCreateLock(ctx context.Context, parentSt syscall.Stat_t, baseName string) (*WorkspaceLock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	lockDir, err := createLockRootDir()
+	if err != nil {
+		return nil, nil
+	}
+	tmpFD, _, err := openDirNoFollow(filepath.Dir(lockDir), false)
+	if err != nil {
+		return nil, nil
+	}
+	defer syscall.Close(tmpFD)
+
+	lockDirFD, err := ensurePrivateSubdir(tmpFD, filepath.Base(lockDir))
+	if err != nil {
+		return nil, nil
+	}
+	defer syscall.Close(lockDirFD)
+
+	name := createLockFilename(parentSt, baseName)
+	fd, err := unix.Openat(lockDirFD, name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, fileModePrivate)
+	if err != nil {
+		return nil, nil
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return nil, nil
+	}
+	if err := validatePrivateFileStat(name, st, uint32(os.Geteuid())); err != nil {
+		_ = syscall.Close(fd)
+		return nil, nil
+	}
+	return acquireFlockContext(ctx, fd, syscall.LOCK_EX)
 }
 
 // Close releases the workspace directory file descriptor.
@@ -277,11 +241,8 @@ func (w *Workspace) acquireLock(ctx context.Context, how int) (*WorkspaceLock, e
 		return nil, errors.New("workspace is closed")
 	}
 	// Open with O_NONBLOCK before fstat so a FIFO in place of lock cannot hang.
-	fd, err := syscall.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && w.isRemovedDir() {
-			return nil, errWorkspaceRemoved
-		}
 		return nil, fmt.Errorf("open workspace lock: %w", err)
 	}
 	var st syscall.Stat_t
@@ -294,49 +255,7 @@ func (w *Workspace) acquireLock(ctx context.Context, how int) (*WorkspaceLock, e
 		return nil, err
 	}
 
-	lock, err := acquireFlockContext(ctx, fd, how)
-	if err != nil {
-		return nil, err
-	}
-	if !w.isLockLive(lock.fd, st) {
-		_ = lock.Unlock()
-		return nil, errWorkspaceRemoved
-	}
-	return lock, nil
-}
-
-func (w *Workspace) isRemovedDir() bool {
-	if w == nil || w.dirFD < 0 {
-		return true
-	}
-	var st syscall.Stat_t
-	return syscall.Fstat(w.dirFD, &st) == nil && st.Nlink == 0
-}
-
-func (w *Workspace) isLockLive(lockFD int, openedSt syscall.Stat_t) bool {
-	var liveLockSt syscall.Stat_t
-	if err := syscall.Fstat(lockFD, &liveLockSt); err != nil || liveLockSt.Nlink == 0 {
-		return false
-	}
-	if !sameFileID(liveLockSt, fileIDFromStat(openedSt)) {
-		return false
-	}
-	var dirSt syscall.Stat_t
-	if err := syscall.Fstat(w.dirFD, &dirSt); err != nil || dirSt.Nlink == 0 {
-		return false
-	}
-	var atSt unix.Stat_t
-	if err := unix.Fstatat(w.dirFD, lockFilename, &atSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return false
-	}
-	if !sameUnixFileID(atSt, fileIDFromStat(liveLockSt)) {
-		return false
-	}
-	var pathSt syscall.Stat_t
-	if err := syscall.Lstat(w.Path, &pathSt); err != nil {
-		return false
-	}
-	return sameFileID(pathSt, fileIDFromStat(dirSt))
+	return acquireFlockContext(ctx, fd, how)
 }
 
 // acquireFlockContext takes ownership of fd on success and failure.
@@ -497,6 +416,44 @@ func (w *Workspace) validateRecoverablePartialLayout() error {
 	return nil
 }
 
+// afterVerifyMissingFormatHook is a package-internal test hook invoked after
+// observing a missing format marker and before scanning a partial layout,
+// allowing deterministic tests of concurrent pre-created dir completion.
+var afterVerifyMissingFormatHook func(path string)
+
+// classifyFormatAndEmpty checks whether w is a complete/usable workspace
+// (isEmpty=false, err=nil), a strictly validated empty or recoverable partial
+// directory holding no enrollment (isEmpty=true, err=nil), or an invalid /
+// unrecognized directory (err!=nil). If another process completes formatting
+// between the missing-marker check and the partial-layout scan, it rechecks
+// the format marker once instead of rejecting the completed workspace.
+func (w *Workspace) classifyFormatAndEmpty() (isEmpty bool, err error) {
+	for attempt := range 2 {
+		fmtErr := w.verifyFormatMarker()
+		if fmtErr == nil {
+			hasLock, lockErr := w.hasLockEntry()
+			if lockErr == nil && !hasLock && w.validateProvablyEmptyFormattedLayout() == nil {
+				return true, nil
+			}
+			return false, nil
+		}
+		if !errors.Is(fmtErr, errMissingFormatMarker) {
+			return false, fmtErr
+		}
+		if attempt == 0 && afterVerifyMissingFormatHook != nil {
+			afterVerifyMissingFormatHook(w.Path)
+		}
+		if w.validateRecoverablePartialLayout() == nil {
+			return true, nil
+		}
+		if attempt == 0 && w.verifyFormatMarker() == nil {
+			continue
+		}
+		return false, fmtErr
+	}
+	return false, rejectPath("%s is an unrecognized directory", w.Path)
+}
+
 func (w *Workspace) cleanInitTempsLocked() error {
 	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
@@ -507,7 +464,7 @@ func (w *Workspace) cleanInitTempsLocked() error {
 		if !isInitTempName(name) {
 			continue
 		}
-		if err := syscall.Unlinkat(w.dirFD, name); err != nil && !errors.Is(err, syscall.ENOENT) {
+		if err := unix.Unlinkat(w.dirFD, name, 0); err != nil && !errors.Is(err, syscall.ENOENT) {
 			return fmt.Errorf("remove abandoned init temp %s: %w", name, err)
 		}
 		cleaned = true
@@ -564,6 +521,31 @@ func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
 	}
 	defer lock.Unlock()
 
+	// Revalidate the format marker under the exclusive lock so we never treat
+	// an incomplete or missing-format directory as a complete workspace.
+	if fmtErr := w.verifyFormatMarker(); fmtErr != nil {
+		if !errors.Is(fmtErr, errMissingFormatMarker) {
+			return fmtErr
+		}
+		if err := w.validateRecoverablePartialLayout(); err != nil {
+			return rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", w.Path, EnvDir)
+		}
+		if err := w.cleanInitTempsLocked(); err != nil {
+			return err
+		}
+		gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
+		if err != nil {
+			return err
+		}
+		if err := syscall.Close(gensFD); err != nil {
+			return err
+		}
+		if err := w.ensureFormatMarkerLocked(); err != nil {
+			return err
+		}
+		return syscall.Fsync(w.dirFD)
+	}
+
 	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
 	if err != nil {
 		return err
@@ -572,7 +554,7 @@ func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
 }
 
 func (w *Workspace) ensureLockFile() error {
-	fd, err := syscall.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
+	fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
 	if err == nil {
 		syncErr := syscall.Fsync(fd)
 		closeErr := syscall.Close(fd)
@@ -585,13 +567,10 @@ func (w *Workspace) ensureLockFile() error {
 		return syscall.Fsync(w.dirFD)
 	}
 	if !errors.Is(err, syscall.EEXIST) {
-		if errors.Is(err, os.ErrNotExist) && w.isRemovedDir() {
-			return errWorkspaceRemoved
-		}
 		return fmt.Errorf("create workspace lock: %w", err)
 	}
 	// Verify existing lock file with O_NONBLOCK so a FIFO cannot hang.
-	fd, err = syscall.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	fd, err = unix.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("open workspace lock: %w", err)
 	}
@@ -944,7 +923,7 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	}
 	defer syscall.Close(gensFD)
 
-	if err := syscall.Mkdirat(gensFD, genID, dirModePrivate); err != nil {
+	if err := unix.Mkdirat(gensFD, genID, dirModePrivate); err != nil {
 		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
 	genFD, err := openPrivateSubdir(gensFD, genID)

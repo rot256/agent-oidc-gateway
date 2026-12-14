@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -683,6 +684,32 @@ func waitForOpenFDCount(t *testing.T, targetPath string, want int) {
 	t.Fatalf("timed out waiting for %d open fds on %s (got %d)", want, targetPath, countOpenFDsForPath(targetPath))
 }
 
+func createLockPathFor(t *testing.T, parentDir, baseName string) string {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Stat(parentDir, &st); err != nil {
+		t.Fatalf("stat(%s): %v", parentDir, err)
+	}
+	root, err := createLockRootDir()
+	if err != nil {
+		t.Fatalf("createLockRootDir: %v", err)
+	}
+	return filepath.Join(root, createLockFilename(st, baseName))
+}
+
+func assertNoStageDirs(t *testing.T, parentDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", parentDir, err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".gw.init.") {
+			t.Fatalf("leftover staging directory %q in %s", e.Name(), parentDir)
+		}
+	}
+}
+
 func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -696,7 +723,7 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		}
 	}
 
-	t.Run("dir_renamed_and_replaced", func(t *testing.T) {
+	t.Run("new_dir_caller_creates_dir_during_failed_init", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -707,7 +734,6 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		})
 		root := t.TempDir()
 		gwDir := filepath.Join(root, "state")
-		sibling := filepath.Join(root, "sibling")
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := Init(t.Context(), InitOptions{
@@ -718,11 +744,15 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 			errCh <- err
 		}()
 		waitEntered(t, entered, errCh)
-		if err := os.Rename(gwDir, sibling); err != nil {
+		if _, err := os.Lstat(gwDir); !errors.Is(err, os.ErrNotExist) {
+			close(release)
+			t.Fatalf("brand-new stateDir %s existed before enrollment succeeded: %v", gwDir, err)
+		}
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
 			close(release)
 			t.Fatal(err)
 		}
-		if err := os.Mkdir(gwDir, 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(gwDir, "keep"), []byte("mine"), 0o600); err != nil {
 			close(release)
 			t.Fatal(err)
 		}
@@ -730,24 +760,14 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		if err := <-errCh; err == nil {
 			t.Fatal("Init with bad token succeeded")
 		}
-		if _, err := os.Stat(gwDir); err != nil {
-			t.Fatalf("caller replacement directory at %s was deleted: %v", gwDir, err)
+		data, err := os.ReadFile(filepath.Join(gwDir, "keep"))
+		if err != nil || string(data) != "mine" {
+			t.Fatalf("caller file in %s was modified or deleted: %q, %v", gwDir, data, err)
 		}
-		entries, err := os.ReadDir(sibling)
-		if err != nil {
-			t.Fatalf("ReadDir(%s): %v", sibling, err)
-		}
-		names := make([]string, len(entries))
-		for i, e := range entries {
-			names[i] = e.Name()
-		}
-		slices.Sort(names)
-		if !slices.Equal(names, []string{formatFilename, gensDirName, lockFilename}) {
-			t.Fatalf("renamed sibling lost contents: got %v, want [format gens lock]", names)
-		}
+		assertNoStageDirs(t, root)
 	})
 
-	t.Run("format_renamed_and_replaced", func(t *testing.T) {
+	t.Run("new_dir_caller_creates_dir_during_successful_init", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -758,6 +778,49 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		})
 		root := t.TempDir()
 		gwDir := filepath.Join(root, "state")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
+				Now:    gw.Now,
+			})
+			errCh <- err
+		}()
+		waitEntered(t, entered, errCh)
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gwDir, "keep"), []byte("mine"), 0o600); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("Init overwrote caller-created directory")
+		}
+		data, err := os.ReadFile(filepath.Join(gwDir, "keep"))
+		if err != nil || string(data) != "mine" {
+			t.Fatalf("caller file in %s was modified or deleted: %q, %v", gwDir, data, err)
+		}
+		assertNoStageDirs(t, root)
+	})
+
+	t.Run("precreated_dir_format_renamed_and_replaced", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := Init(t.Context(), InitOptions{
@@ -789,7 +852,7 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("format_overwritten_in_place", func(t *testing.T) {
+	t.Run("precreated_dir_format_overwritten_in_place", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -800,6 +863,9 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		})
 		root := t.TempDir()
 		gwDir := filepath.Join(root, "state")
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := Init(t.Context(), InitOptions{
@@ -824,7 +890,7 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("extra_caller_file_added", func(t *testing.T) {
+	t.Run("precreated_dir_extra_caller_file_added", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
@@ -835,6 +901,9 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		})
 		root := t.TempDir()
 		gwDir := filepath.Join(root, "state")
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := Init(t.Context(), InitOptions{
@@ -863,7 +932,7 @@ func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
 		}
 		slices.Sort(names)
 		if !slices.Equal(names, []string{formatFilename, gensDirName, "keep", lockFilename}) {
-			t.Fatalf("cleanup partially stripped directory with caller file: got %v", names)
+			t.Fatalf("pre-created directory lost entries on failed init: got %v", names)
 		}
 	})
 }
@@ -881,7 +950,7 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 	})
 
 	work := t.TempDir()
-	lockPath := filepath.Join(work, ".gw", lockFilename)
+	lockPath := createLockPathFor(t, work, DefaultStateDirName)
 
 	errA := make(chan error, 1)
 	go func() {
@@ -898,7 +967,7 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 		t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
 	}
 
-	// Process B waits on the same .gw/lock with a valid bootstrap token.
+	// Process B waits on the persistent creation lock with a valid bootstrap token.
 	type initOut struct {
 		res InitResult
 		err error
@@ -914,7 +983,7 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 	}()
 	waitForOpenFDCount(t, lockPath, 2)
 
-	// Process C also waits on .gw/lock, then cancels its context.
+	// Process C also waits on the creation lock, then cancels its context.
 	ctxC, cancelC := context.WithCancel(t.Context())
 	errC := make(chan error, 1)
 	go func() {
@@ -932,34 +1001,121 @@ func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) 
 		t.Fatalf("canceled waiter = %v, want context.Canceled", err)
 	}
 
-	// Release A to receive 401 and remove the initial .gw; B must retry and succeed.
+	// Release A to receive 401 and clean up its private stage dir; B must enroll and publish .gw.
 	close(release)
 	if err := <-errA; err == nil {
 		t.Fatal("creator A with bad token succeeded")
 	}
 	gotB := <-resB
 	if gotB.err != nil || gotB.res.Outcome != InitEnrolled || gotB.res.Name == "" {
-		t.Fatalf("valid waiter B failed after creator A removed .gw: res=%+v err=%v", gotB.res, gotB.err)
+		t.Fatalf("valid waiter B failed after creator A failed: res=%+v err=%v", gotB.res, gotB.err)
 	}
 	if gw.enrollHits.Load() != 2 {
 		t.Fatalf("enroll POSTs = %d, want 2 (one rejected from A, one accepted from B)", gw.enrollHits.Load())
 	}
-	if gen := currentGen(t, work, gw); gen != gotB.res.Generation {
-		t.Fatalf("current generation = %q, want %q", gen, gotB.res.Generation)
+	// Immediate discovery must find and load the exact generation returned by B.
+	ws, err := DiscoverExisting(t.Context(), work, gw.wrapperEnv(false, nil))
+	if err != nil {
+		t.Fatalf("DiscoverExisting after concurrent Init: %v", err)
 	}
+	defer ws.Close()
+	loaded, err := ws.LoadCurrentGenerationContext(t.Context())
+	if err != nil {
+		t.Fatalf("LoadCurrentGenerationContext after concurrent Init: %v", err)
+	}
+	if loaded.ID != gotB.res.Generation {
+		t.Fatalf("discovered generation = %q, want %q", loaded.ID, gotB.res.Generation)
+	}
+	assertNoStageDirs(t, work)
 }
 
 func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
+	t.Run("aws_version", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		_, awsConfig, _ := prepareRunHelpers(t, gw)
+		work := t.TempDir()
+		lockPath := createLockPathFor(t, work, DefaultStateDirName)
+		badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
+
+		errA := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
+			errA <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-errA:
+			t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
+		}
+
+		type runOut struct {
+			env     []string
+			notices string
+			err     error
+		}
+		resB := make(chan runOut, 1)
+		go func() {
+			var notices bytes.Buffer
+			env, err := PrepareRun(t.Context(), SessionOptions{
+				Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
+			}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+			resB <- runOut{env, notices.String(), err}
+		}()
+		waitForOpenFDCount(t, lockPath, 2)
+		close(release)
+
+		if err := <-errA; err == nil {
+			t.Fatal("creator A with bad token succeeded")
+		}
+		gotB := <-resB
+		if gotB.err != nil {
+			t.Fatalf("PrepareRun aws --version failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
+		}
+		if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with the gateway (") {
+			t.Fatalf("PrepareRun aws --version notices = %q, want warning", gotB.notices)
+		}
+		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
+			t.Fatalf("PrepareRun aws --version AWS_CONFIG_FILE = %q, want /dev/null", cfg)
+		}
+		if gw.enrollHits.Load() != 2 {
+			t.Fatalf("enroll POSTs = %d, want 2", gw.enrollHits.Load())
+		}
+		if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
+		}
+		assertNoStageDirs(t, work)
+	})
+
 	for _, tc := range []struct {
-		name string
-		path string
-		argv []string
+		name   string
+		path   string
+		argv   []string
+		getenv func(*testGateway) GetenvFunc
 	}{
-		{"aws_version", "/usr/bin/aws", []string{"aws", "--version"}},
-		{"terraform_plan", "/usr/bin/terraform", []string{"terraform", "plan"}},
+		{
+			name:   "aws_version_no_token",
+			path:   "/usr/bin/aws",
+			argv:   []string{"aws", "--version"},
+			getenv: func(g *testGateway) GetenvFunc { return g.wrapperEnv(false, nil) },
+		},
+		{
+			name: "terraform_plan_unenrolled",
+			path: "/usr/bin/terraform",
+			argv: []string{"terraform", "plan"},
+			getenv: func(g *testGateway) GetenvFunc {
+				return g.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entered := make(chan struct{})
@@ -972,7 +1128,6 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 			})
 			_, awsConfig, _ := prepareRunHelpers(t, gw)
 			work := t.TempDir()
-			lockPath := filepath.Join(work, ".gw", lockFilename)
 			badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
 
 			errA := make(chan error, 1)
@@ -986,43 +1141,97 @@ func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
 				t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
 			}
 
-			type runOut struct {
-				env     []string
-				notices string
-				err     error
-			}
-			resB := make(chan runOut, 1)
-			go func() {
-				var notices bytes.Buffer
-				env, err := PrepareRun(t.Context(), SessionOptions{
-					Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
-				}, tc.path, tc.argv, []string{"PATH=/usr/bin:/bin"})
-				resB <- runOut{env, notices.String(), err}
-			}()
-			waitForOpenFDCount(t, lockPath, 2)
+			// Because A stages into a private sibling dir, B sees no .gw and
+			// proceeds offline immediately without waiting on or failing over A's lock.
+			var notices bytes.Buffer
+			env, err := PrepareRun(t.Context(), SessionOptions{
+				Cwd: work, Getenv: tc.getenv(gw), Now: gw.Now, Notices: &notices,
+			}, tc.path, tc.argv, []string{"PATH=/usr/bin:/bin"})
 			close(release)
-
-			if err := <-errA; err == nil {
+			if errAVal := <-errA; errAVal == nil {
 				t.Fatal("creator A with bad token succeeded")
 			}
-			gotB := <-resB
-			if gotB.err != nil {
-				t.Fatalf("PrepareRun %s failed under concurrent enrollment failure: %v (notices=%q)", tc.name, gotB.err, gotB.notices)
+			if err != nil {
+				t.Fatalf("PrepareRun %s failed during concurrent init: %v", tc.name, err)
 			}
-			if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with the gateway (") {
-				t.Fatalf("PrepareRun %s notices = %q, want warning", tc.name, gotB.notices)
+			if notices.Len() != 0 {
+				t.Fatalf("PrepareRun %s notices = %q, want empty", tc.name, notices.String())
 			}
-			if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
+			if cfg := awsConfig(env); cfg != "/dev/null" {
 				t.Fatalf("PrepareRun %s AWS_CONFIG_FILE = %q, want /dev/null", tc.name, cfg)
 			}
-			if gw.enrollHits.Load() != 2 {
-				t.Fatalf("enroll POSTs = %d, want 2", gw.enrollHits.Load())
+			if gw.enrollHits.Load() != 1 {
+				t.Fatalf("enroll POSTs = %d, want 1 (only creator A)", gw.enrollHits.Load())
 			}
 			if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
 			}
+			assertNoStageDirs(t, work)
 		})
 	}
+
+	t.Run("terraform_plan_precreated_dir", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		_, awsConfig, _ := prepareRunHelpers(t, gw)
+		work := t.TempDir()
+		dotGW := filepath.Join(work, DefaultStateDirName)
+		if err := os.Mkdir(dotGW, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lockPath := filepath.Join(dotGW, lockFilename)
+		badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
+
+		errA := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
+			errA <- err
+		}()
+		select {
+		case <-entered:
+		case err := <-errA:
+			t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
+		}
+
+		type runOut struct {
+			env     []string
+			notices string
+			err     error
+		}
+		resB := make(chan runOut, 1)
+		go func() {
+			var notices bytes.Buffer
+			env, err := PrepareRun(t.Context(), SessionOptions{
+				Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
+			}, "/usr/bin/terraform", []string{"terraform", "plan"}, []string{"PATH=/usr/bin:/bin"})
+			resB <- runOut{env, notices.String(), err}
+		}()
+		waitForOpenFDCount(t, lockPath, 2)
+		close(release)
+
+		if err := <-errA; err == nil {
+			t.Fatal("creator A with bad token succeeded")
+		}
+		gotB := <-resB
+		if gotB.err != nil {
+			t.Fatalf("PrepareRun terraform plan failed under concurrent enrollment failure: %v (notices=%q)", gotB.err, gotB.notices)
+		}
+		if strings.Count(gotB.notices, "gw: warning: could not enroll with the gateway (") != 1 {
+			t.Fatalf("PrepareRun terraform plan notices = %q, want exactly one warning", gotB.notices)
+		}
+		if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
+			t.Fatalf("PrepareRun terraform plan AWS_CONFIG_FILE = %q, want /dev/null", cfg)
+		}
+		if gw.enrollHits.Load() != 2 {
+			t.Fatalf("enroll POSTs = %d, want 2 (one from A, one from B)", gw.enrollHits.Load())
+		}
+	})
 }
 
 func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
@@ -1442,5 +1651,292 @@ func TestPrepareRunRewiresAWSWhenGenerationChangesAfterInitialWiring(t *testing.
 	}
 	if _, err := os.Stat(cfg); err != nil {
 		t.Fatalf("rewired AWS_CONFIG_FILE %s does not exist: %v", cfg, err)
+	}
+}
+
+func TestEnsureLayoutRevalidatesFormatUnderLock(t *testing.T) {
+	t.Run("recovers_partial_missing_format", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, gensDirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fd, _, err := openDirNoFollow(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := &Workspace{Path: dir, dirFD: fd}
+		defer ws.Close()
+		if err := ws.ensureLayoutLockedOrExisting(t.Context()); err != nil {
+			t.Fatalf("ensureLayoutLockedOrExisting on recoverable partial dir: %v", err)
+		}
+		if err := ws.verifyFormatMarker(); err != nil {
+			t.Fatalf("format marker missing after ensureLayoutLockedOrExisting: %v", err)
+		}
+	})
+
+	t.Run("refuses_damaged_dir_missing_format_with_current", func(t *testing.T) {
+		gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+		work := t.TempDir()
+		if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err != nil {
+			t.Fatal(err)
+		}
+		dotGW := filepath.Join(work, DefaultStateDirName)
+		if err := os.Remove(filepath.Join(dotGW, formatFilename)); err != nil {
+			t.Fatal(err)
+		}
+		fd, _, err := openDirNoFollow(dotGW, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := &Workspace{Path: dotGW, dirFD: fd}
+		defer ws.Close()
+		if err := ws.ensureLayoutLockedOrExisting(t.Context()); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("ensureLayoutLockedOrExisting on damaged dir without format = %v, want ErrPathRejected", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dotGW, formatFilename)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("damaged dir should not have format rewritten: %v", err)
+		}
+	})
+}
+
+func TestConcurrentPreCreatedDirCompletionNotRejected(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	setupInterleaving := func(t *testing.T) (*testGateway, string, string, *string) {
+		t.Helper()
+		gw := startTestGateway(t, baseNow)
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var winnerGen string
+		var fired atomic.Bool
+		afterVerifyMissingFormatHook = func(path string) {
+			if path != gwDir || !fired.CompareAndSwap(false, true) {
+				return
+			}
+			res, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
+				Now:    gw.Now,
+			})
+			if err != nil {
+				t.Errorf("concurrent winner Init failed: %v", err)
+				return
+			}
+			winnerGen = res.Generation
+		}
+		t.Cleanup(func() { afterVerifyMissingFormatHook = nil })
+		return gw, root, gwDir, &winnerGen
+	}
+
+	t.Run("discover_existing", func(t *testing.T) {
+		gw, root, gwDir, winnerGen := setupInterleaving(t)
+		ws, err := DiscoverExisting(t.Context(), root, gw.wrapperEnv(false, map[string]string{EnvDir: gwDir}))
+		if err != nil {
+			t.Fatalf("DiscoverExisting rejected concurrently completed dir: %v", err)
+		}
+		defer ws.Close()
+		got, err := ws.CurrentGenerationID()
+		if err != nil || got != *winnerGen || *winnerGen == "" {
+			t.Fatalf("CurrentGenerationID = (%q, %v), want %q", got, err, *winnerGen)
+		}
+		if gw.enrollHits.Load() != 1 {
+			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
+		}
+	})
+
+	t.Run("prepare_run_aws", func(t *testing.T) {
+		gw, root, gwDir, winnerGen := setupInterleaving(t)
+		_, awsConfig, _ := prepareRunHelpers(t, gw)
+		var notices bytes.Buffer
+		env, err := PrepareRun(t.Context(), SessionOptions{
+			Cwd: root, Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}), Now: gw.Now, Notices: &notices,
+		}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+		if err != nil {
+			t.Fatalf("PrepareRun aws rejected concurrently completed dir: %v", err)
+		}
+		if *winnerGen == "" || !strings.Contains(awsConfig(env), *winnerGen) {
+			t.Fatalf("AWS_CONFIG_FILE = %q, want generation %q", awsConfig(env), *winnerGen)
+		}
+		if gw.enrollHits.Load() != 1 {
+			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
+		}
+	})
+
+	t.Run("explicit_init", func(t *testing.T) {
+		gw, root, gwDir, winnerGen := setupInterleaving(t)
+		res, err := Init(t.Context(), InitOptions{
+			Cwd:    root,
+			Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("Init rejected concurrently completed dir: %v", err)
+		}
+		if res.Outcome != InitKept || res.Generation != *winnerGen || *winnerGen == "" {
+			t.Fatalf("Init = %+v, want InitKept with generation %q", res, *winnerGen)
+		}
+		if gw.enrollHits.Load() != 1 {
+			t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
+		}
+	})
+
+	t.Run("unrecognized_dir_still_rejected", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gwDir, "unrelated"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Init(t.Context(), InitOptions{
+			Cwd:    root,
+			Getenv: gw.wrapperEnv(true, map[string]string{EnvDir: gwDir}),
+			Now:    gw.Now,
+		}); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("Init on unrecognized dir = %v, want ErrPathRejected", err)
+		}
+	})
+}
+
+func TestPrepareRunPreCreatedDirFailedEnrollMakesOnePost(t *testing.T) {
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	layouts := []struct {
+		name  string
+		setup func(t *testing.T, work string) map[string]string
+	}{
+		{
+			name: "empty_gw_dir",
+			setup: func(t *testing.T, work string) map[string]string {
+				d := filepath.Join(work, "state")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]string{EnvDir: d, EnvClientToken: badToken}
+			},
+		},
+		{
+			name: "lock_only_gw_dir",
+			setup: func(t *testing.T, work string) map[string]string {
+				d := filepath.Join(work, "state")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, lockFilename), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]string{EnvDir: d, EnvClientToken: badToken}
+			},
+		},
+		{
+			name: "format_only_gw_dir",
+			setup: func(t *testing.T, work string) map[string]string {
+				d := filepath.Join(work, "state")
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, formatFilename), []byte(formatMarker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]string{EnvDir: d, EnvClientToken: badToken}
+			},
+		},
+		{
+			name: "empty_local_dot_gw",
+			setup: func(t *testing.T, work string) map[string]string {
+				if err := os.Mkdir(filepath.Join(work, DefaultStateDirName), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]string{EnvClientToken: badToken}
+			},
+		},
+	}
+
+	cmds := []struct {
+		name string
+		path string
+		argv []string
+	}{
+		{"aws_version", "/usr/bin/aws", []string{"aws", "--version"}},
+		{"terraform_plan", "/usr/bin/terraform", []string{"terraform", "plan"}},
+	}
+
+	for _, layout := range layouts {
+		for _, cmd := range cmds {
+			t.Run(layout.name+"_"+cmd.name, func(t *testing.T) {
+				gw := startTestGateway(t, baseNow)
+				_, awsConfig, _ := prepareRunHelpers(t, gw)
+				work := t.TempDir()
+				extra := layout.setup(t, work)
+				var notices bytes.Buffer
+				env, err := PrepareRun(t.Context(), SessionOptions{
+					Cwd: work, Getenv: gw.wrapperEnv(false, extra), Now: gw.Now, Notices: &notices,
+				}, cmd.path, cmd.argv, []string{"PATH=/usr/bin:/bin"})
+				if err != nil {
+					t.Fatalf("PrepareRun: %v", err)
+				}
+				if cfg := awsConfig(env); cfg != "/dev/null" {
+					t.Fatalf("AWS_CONFIG_FILE = %q, want /dev/null", cfg)
+				}
+				if got := gw.enrollHits.Load(); got != 1 {
+					t.Fatalf("enroll POSTs = %d, want 1", got)
+				}
+				if count := strings.Count(notices.String(), "gw: warning: could not enroll with the gateway ("); count != 1 {
+					t.Fatalf("warnings = %d (%q), want 1", count, notices.String())
+				}
+			})
+		}
+	}
+}
+
+func TestFailedNewInitStageCleanupErrorWarns(t *testing.T) {
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	work := t.TempDir()
+
+	origRemove := removeStageDirFunc
+	var leftoverStage string
+	removeStageDirFunc = func(parentFD int, stageName string) error {
+		leftoverStage = filepath.Join(work, stageName)
+		return syscall.EIO
+	}
+	t.Cleanup(func() {
+		removeStageDirFunc = origRemove
+		if leftoverStage != "" {
+			_ = os.RemoveAll(leftoverStage)
+		}
+	})
+
+	var warnings bytes.Buffer
+	_, err := Init(t.Context(), InitOptions{
+		Cwd:      work,
+		Getenv:   gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken}),
+		Now:      gw.Now,
+		Warnings: &warnings,
+	})
+	if err == nil {
+		t.Fatal("Init with bad token succeeded")
+	}
+	var apiErr *RemoteAPIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 401 {
+		t.Fatalf("primary error = %v, want 401 RemoteAPIError", err)
+	}
+	if !strings.Contains(warnings.String(), "gw: warning: could not remove temporary enrollment directory (") {
+		t.Fatalf("warnings = %q, want stage cleanup warning", warnings.String())
+	}
+	if _, statErr := os.Lstat(filepath.Join(work, DefaultStateDirName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("failed init created %s: %v", DefaultStateDirName, statErr)
 	}
 }

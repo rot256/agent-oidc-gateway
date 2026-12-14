@@ -223,24 +223,19 @@ func openInheritedWorkspace(stateDir string) (*Workspace, error) {
 		return nil, err
 	}
 	ws := &Workspace{Path: stateDir, Inherited: true, dirFD: dirFD}
-	fmtErr := ws.verifyFormatMarker()
-	if fmtErr == nil {
-		hasLock, lockErr := ws.hasLockEntry()
-		if lockErr == nil && !hasLock && ws.validateProvablyEmptyFormattedLayout() == nil {
-			_ = ws.Close()
-			return nil, errNoInheritedWorkspace
+	isEmpty, err := ws.classifyFormatAndEmpty()
+	if err != nil {
+		_ = ws.Close()
+		if errors.Is(err, errMissingFormatMarker) {
+			return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
 		}
-		return ws, nil
+		return nil, err
 	}
-	if errors.Is(fmtErr, errMissingFormatMarker) && ws.validateRecoverablePartialLayout() == nil {
+	if isEmpty {
 		_ = ws.Close()
 		return nil, errNoInheritedWorkspace
 	}
-	_ = ws.Close()
-	if errors.Is(fmtErr, errMissingFormatMarker) {
-		return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
-	}
-	return nil, fmtErr
+	return ws, nil
 }
 
 func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
@@ -255,37 +250,19 @@ func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
 		Path:  stateDir,
 		dirFD: dirFD,
 	}
-	fmtErr := ws.verifyFormatMarker()
-	if fmtErr == nil {
-		hasLock, lockErr := ws.hasLockEntry()
-		if lockErr == nil && !hasLock && ws.validateProvablyEmptyFormattedLayout() == nil {
-			_ = ws.Close()
-			return nil, ErrNotEnrolled
-		}
-		return ws, nil
+	isEmpty, err := ws.classifyFormatAndEmpty()
+	if err != nil {
+		_ = ws.Close()
+		return nil, err
 	}
-	if errors.Is(fmtErr, errMissingFormatMarker) && ws.validateRecoverablePartialLayout() == nil {
+	if isEmpty {
 		_ = ws.Close()
 		return nil, ErrNotEnrolled
 	}
-	_ = ws.Close()
-	return nil, fmtErr
+	return ws, nil
 }
 
 func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		ws, err := openOrInitWorkspaceOnce(ctx, stateDir)
-		if errors.Is(err, errWorkspaceRemoved) {
-			continue
-		}
-		return ws, err
-	}
-}
-
-func openOrInitWorkspaceOnce(ctx context.Context, stateDir string) (*Workspace, error) {
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if err == nil {
 		return finishExistingOrPartialWorkspace(ctx, stateDir, dirFD)
@@ -302,7 +279,7 @@ func openOrInitWorkspaceOnce(ctx context.Context, stateDir string) (*Workspace, 
 	if err := validateSingleName(baseName); err != nil {
 		return nil, err
 	}
-	parentFD, parentSt, err := openDirNoFollow(parentDir, false)
+	parentFD, _, err := openDirNoFollow(parentDir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -313,23 +290,18 @@ func openOrInitWorkspaceOnce(ctx context.Context, stateDir string) (*Workspace, 
 		return nil, fmt.Errorf("random staging suffix: %w", err)
 	}
 	stageName := ".gw.init." + hex.EncodeToString(rnd[:])
-	stagePath := filepath.Join(parentDir, stageName)
 
-	created, err := stageInitialWorkspaceDir(parentFD, parentSt, parentDir, stageName, baseName)
-	if err != nil {
-		_ = os.RemoveAll(stagePath)
+	if err := stageInitialWorkspaceDir(parentFD, stageName); err != nil {
+		_ = removeStageDirFunc(parentFD, stageName)
 		return nil, err
 	}
 
 	pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName)
 	if pubErr != nil {
-		_ = os.RemoveAll(stagePath)
+		_ = removeStageDirFunc(parentFD, stageName)
 		if errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY) {
 			// Another concurrent init published stateDir first; open and validate it.
 			existingFD, _, openErr := openDirNoFollow(stateDir, true)
-			if errors.Is(openErr, os.ErrNotExist) {
-				return nil, errWorkspaceRemoved
-			}
 			if openErr != nil {
 				return nil, openErr
 			}
@@ -341,79 +313,44 @@ func openOrInitWorkspaceOnce(ctx context.Context, stateDir string) (*Workspace, 
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
 	}
 
-	newFD, newSt, err := openDirNoFollow(stateDir, true)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, errWorkspaceRemoved
-	}
+	newFD, _, err := openDirNoFollow(stateDir, true)
 	if err != nil {
 		return nil, err
 	}
-	created.valid = sameFileID(newSt, created.dir)
 	return &Workspace{
-		Path:    stateDir,
-		created: created,
-		dirFD:   newFD,
+		Path:  stateDir,
+		dirFD: newFD,
 	}, nil
 }
 
-func stageInitialWorkspaceDir(parentFD int, parentSt syscall.Stat_t, parentDir, stageName, baseName string) (createdWorkspace, error) {
-	if err := syscall.Mkdirat(parentFD, stageName, dirModePrivate); err != nil {
-		return createdWorkspace{}, fmt.Errorf("create staging workspace directory: %w", err)
+func stageInitialWorkspaceDir(parentFD int, stageName string) error {
+	if err := unix.Mkdirat(parentFD, stageName, dirModePrivate); err != nil {
+		return fmt.Errorf("create staging workspace directory: %w", err)
 	}
 	stageFD, err := openPrivateSubdir(parentFD, stageName)
 	if err != nil {
-		return createdWorkspace{}, err
+		return err
 	}
 	defer syscall.Close(stageFD)
 
-	var dirSt syscall.Stat_t
-	if err := syscall.Fstat(stageFD, &dirSt); err != nil {
-		return createdWorkspace{}, fmt.Errorf("stat staging workspace directory: %w", err)
-	}
-
 	if err := writeFileExclusiveAt(stageFD, lockFilename, nil); err != nil {
-		return createdWorkspace{}, fmt.Errorf("create workspace lock: %w", err)
+		return fmt.Errorf("create workspace lock: %w", err)
 	}
-	var lockSt unix.Stat_t
-	if err := unix.Fstatat(stageFD, lockFilename, &lockSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return createdWorkspace{}, fmt.Errorf("stat workspace lock: %w", err)
-	}
-
 	gensFD, err := ensurePrivateSubdir(stageFD, gensDirName)
 	if err != nil {
-		return createdWorkspace{}, err
-	}
-	var gensSt syscall.Stat_t
-	if err := syscall.Fstat(gensFD, &gensSt); err != nil {
-		_ = syscall.Close(gensFD)
-		return createdWorkspace{}, fmt.Errorf("stat workspace gens directory: %w", err)
+		return err
 	}
 	if err := syscall.Fsync(gensFD); err != nil {
 		_ = syscall.Close(gensFD)
-		return createdWorkspace{}, err
+		return err
 	}
 	if err := syscall.Close(gensFD); err != nil {
-		return createdWorkspace{}, err
+		return err
 	}
 	if err := writeFileExclusiveAt(stageFD, formatFilename, []byte(formatMarker)); err != nil {
-		return createdWorkspace{}, fmt.Errorf("create workspace format marker: %w", err)
+		return fmt.Errorf("create workspace format marker: %w", err)
 	}
-	var fmtSt unix.Stat_t
-	if err := unix.Fstatat(stageFD, formatFilename, &fmtSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return createdWorkspace{}, fmt.Errorf("stat workspace format marker: %w", err)
-	}
-	if err := syscall.Fsync(stageFD); err != nil {
-		return createdWorkspace{}, err
-	}
-	return createdWorkspace{
-		parentDir: parentDir,
-		baseName:  baseName,
-		parent:    fileIDFromStat(parentSt),
-		dir:       fileIDFromStat(dirSt),
-		gens:      fileIDFromStat(gensSt),
-		format:    fileIDFromUnixStat(fmtSt),
-		lock:      fileIDFromUnixStat(lockSt),
-	}, nil
+	return syscall.Fsync(stageFD)
 }
 
 // finishExistingOrPartialWorkspace handles an existing 0700 uid-owned directory:
@@ -421,23 +358,41 @@ func stageInitialWorkspaceDir(parentFD int, parentSt syscall.Stat_t, parentDir, 
 //   - If it lacks a format marker: accepts ONLY a completely empty directory or
 //     a strictly validated interrupted-init partial layout (containing only
 //     valid private lock, gens, and/or init temp files), completing
-//     initialization under the lock. Any unrecognized file causes immediate
-//     refusal without deleting or modifying anything.
+//     initialization under the lock. If another concurrent init completed
+//     formatting between the missing-marker check and the partial scan, it
+//     rechecks the format marker once before refusing. Any unrecognized file
+//     causes immediate refusal without deleting or modifying anything.
 func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirFD int) (*Workspace, error) {
 	ws := &Workspace{
 		Path:  stateDir,
 		dirFD: dirFD,
 	}
 
-	if ws.verifyFormatMarker() == nil {
+	fmtErr := ws.verifyFormatMarker()
+	if fmtErr == nil {
 		if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
 			_ = ws.Close()
 			return nil, err
 		}
 		return ws, nil
 	}
-
+	if !errors.Is(fmtErr, errMissingFormatMarker) {
+		_ = ws.Close()
+		return nil, fmtErr
+	}
+	if afterVerifyMissingFormatHook != nil {
+		afterVerifyMissingFormatHook(ws.Path)
+	}
 	if err := ws.validateRecoverablePartialLayout(); err != nil {
+		// Another concurrent init may have finished formatting/enrolling this
+		// pre-created directory before our partial scan ran.
+		if ws.verifyFormatMarker() == nil {
+			if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
+				_ = ws.Close()
+				return nil, err
+			}
+			return ws, nil
+		}
 		_ = ws.Close()
 		return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
 	}
