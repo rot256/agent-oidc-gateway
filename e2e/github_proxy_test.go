@@ -37,6 +37,7 @@ import (
 )
 
 const proxyFixtureToken = "fixture-github-proxy-credential"
+const storedGHFixtureToken = "fixture-gh-hosts-credential"
 
 func TestNativeGitHubProxy(t *testing.T) {
 	gh := os.Getenv("GW_GH_ORACLE")
@@ -64,6 +65,51 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if err := os.Symlink(git, filepath.Join(native, "git")); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Run("configuration", func(t *testing.T) {
+		for _, nesting := range []struct{ name, variable, relativeConfig string }{
+			{"explicit", "GH_CONFIG_DIR", "config"},
+			{"xdg", "XDG_CONFIG_HOME", "config/gh"},
+		} {
+			t.Run(nesting.name, func(t *testing.T) {
+				check := func(wrapped bool) {
+					t.Helper()
+					home := t.TempDir()
+					cfg := filepath.Join(home, nesting.relativeConfig)
+					if err := os.MkdirAll(cfg, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(cfg, "config.yml"), []byte("git_protocol: ssh\neditor: nano\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					env := []string{"HOME=" + home, nesting.variable + "=" + filepath.Join(home, "config"), "PATH=" + native + ":/usr/bin:/bin", "TMPDIR=" + root}
+					invoke := func(args ...string) commandResult {
+						t.Helper()
+						if wrapped {
+							return runCommand(t, home, env, gw, append([]string{"run", "gh"}, args...)...)
+						}
+						return runCommand(t, home, env, gh, args...)
+					}
+					for _, probe := range []struct{ key, value string }{{"git_protocol", "ssh"}, {"editor", "nano"}} {
+						if got := invoke("config", "get", probe.key); got.code != 0 || got.out != probe.value+"\n" {
+							t.Fatalf("pre-existing %s, wrapped=%t: %+v", probe.key, wrapped, got)
+						}
+					}
+					if got := invoke("config", "set", "git_protocol", "https"); got.code != 0 {
+						t.Fatalf("set git_protocol, wrapped=%t: %+v", wrapped, got)
+					}
+					if got := invoke("config", "get", "git_protocol"); got.code != 0 || got.out != "https\n" {
+						t.Fatalf("fresh read of git_protocol, wrapped=%t: %+v", wrapped, got)
+					}
+					if got := runCommand(t, home, env, gh, "config", "get", "git_protocol"); got.code != 0 || got.out != "https\n" {
+						t.Fatalf("native read of persisted git_protocol, wrapped=%t: %+v", wrapped, got)
+					}
+				}
+				check(false)
+				check(true)
+			})
+		}
+	})
 
 	const slug, other = "Acme/widgets", "Acme/other"
 	seed := filepath.Join(work, "seed")
@@ -268,8 +314,8 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(extensionDir, "gh-fixture"), []byte("#!/bin/sh\necho fixture-extension\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(work, "run", "gh", "fixture"); got.code == 0 || strings.Contains(got.out, "fixture-extension") {
-		t.Errorf("an installed extension inherited the wrapper environment: %+v", got)
+	if got := run(work, "run", "gh", "fixture"); got.code != 0 || got.out != "fixture-extension\n" {
+		t.Errorf("gh did not see the caller's installed extension: %+v", got)
 	}
 	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
 	caps := run(work, "caps")
@@ -318,6 +364,30 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
+	t.Run("stored token precedence", func(t *testing.T) {
+		cfg := t.TempDir()
+		if err := os.WriteFile(filepath.Join(cfg, "hosts.yml"), []byte("github.com:\n    user: fixture\n    oauth_token: "+storedGHFixtureToken+"\n"), 0600); err != nil {
+			t.Fatal("could not write the synthetic hosts file")
+		}
+		configEnv := append(env, "GH_CONFIG_DIR="+cfg)
+		nativeToken := runCommand(t, work, configEnv, gh, "auth", "token", "--hostname", "github.com")
+		if nativeToken.code != 0 || strings.TrimSpace(nativeToken.out) != storedGHFixtureToken {
+			t.Fatal("native gh did not read the fixture token from hosts.yml")
+		}
+		wrappedToken := runCommand(t, work, configEnv, gw, "run", "gh", "auth", "token", "--hostname", "github.com")
+		token := strings.TrimSpace(wrappedToken.out)
+		if wrappedToken.code != 0 || token == "" || token == storedGHFixtureToken || token == proxyFixtureToken {
+			t.Fatal("wrapped gh did not select its invocation dummy")
+		}
+		before := calls.Load()
+		got := runCommand(t, work, configEnv, gw, "run", "gh", "api", "repos/"+slug, "--jq", ".full_name")
+		if got.code != 0 || strings.TrimSpace(got.out) != slug || calls.Load() != before+1 {
+			t.Fatal("wrapped gh did not read through the token-checking upstream fixture")
+		}
+		if strings.Contains(got.out+got.err+fixture.log.String(), storedGHFixtureToken) {
+			t.Fatal("the stored credential reached child output or the audit log")
+		}
+	})
 	for _, probe := range []struct {
 		args []string
 		repo string
@@ -354,14 +424,24 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if got := run(collision, "run", "git", "clone", "origin", "local-with-grant"); got.code != 0 {
 		t.Errorf("local clone named like an HTTPS remote, with a grant: %s", got.err)
 	}
+
+	// Configure the native reference independently. Reusing the wrapper's
+	// environment builder can make its configuration regressions match.
+	reference := func(program string, extra []string) []string {
+		base := append(append([]string(nil), env...), extra...)
+		if program == "git" {
+			return append(base, "GIT_CONFIG_COUNT=2",
+				"GIT_CONFIG_KEY_0=http.https://github.com/.proxy", "GIT_CONFIG_VALUE_0="+p.URL,
+				"GIT_CONFIG_KEY_1=http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_1="+p.CAPath)
+		}
+		return append(base, "HTTPS_PROXY="+p.URL, "HTTP_PROXY="+p.URL, "SSL_CERT_FILE="+p.CAPath, "SSL_CERT_DIR="+p.Dir, "GH_TOKEN="+p.Token)
+	}
+
 	t.Run("native routing parity", func(t *testing.T) {
 		counts := func() [3]int32 { return [3]int32{widgetsRequests.Load(), otherRequests.Load(), calls.Load()} }
 		compare := func(dir, program string, extra []string, args ...string) ([3]int32, commandResult) {
 			t.Helper()
-			base, err := gwclient.GitHubProxyEnvironment(p, program, append(append([]string(nil), env...), extra...))
-			if err != nil {
-				t.Fatal(err)
-			}
+			base := reference(program, extra)
 			path := git
 			if program == "gh" {
 				path = gh
@@ -384,6 +464,15 @@ func TestNativeGitHubProxy(t *testing.T) {
 			return via, got
 		}
 
+		cfg := t.TempDir()
+		if err := os.WriteFile(filepath.Join(cfg, "config.yml"), []byte("editor: nano\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		configEnv := []string{"GH_CONFIG_DIR=" + cfg}
+		delta, got := compare(checkout, "gh", configEnv, "config", "get", "editor")
+		if got.code != 0 || got.out != "nano\n" || delta[2] != 0 {
+			t.Fatal("native comparison did not preserve the caller's gh configuration")
+		}
 		for _, repo := range []string{
 			other, "github.com/" + other, "https://github.com/" + other,
 			"https://www.github.com/" + other + ".git/", "ssh://git@github.com/" + other + ".git",
@@ -519,10 +608,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 			{"-c", "url.https://github.com/.insteadOf=repo:", "clone", "repo:" + other + ".git"},
 		} {
 			target := filepath.Join(work, fmt.Sprintf("clone-parity-%d", i))
-			base, err := gwclient.GitHubProxyEnvironment(p, "git", env)
-			if err != nil {
-				t.Fatal(err)
-			}
+			base := reference("git", nil)
 			args = append(args, target)
 			before := counts()
 			want := runCommand(t, work, base, git, args...)

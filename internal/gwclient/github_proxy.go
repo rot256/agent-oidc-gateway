@@ -87,14 +87,12 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string)
 	if err != nil || program != "gh" {
 		return out, err
 	}
-	out = unsetEnvVars(out, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY",
-		"GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+	// Override only routing, trust and gh's GitHub.com token. The caller
+	// owns the configuration and files used by native gh commands.
+	out = unsetEnvVars(out, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY")
 	for key, val := range map[string]string{
 		"HTTPS_PROXY": p.URL, "HTTP_PROXY": p.URL, "SSL_CERT_FILE": p.CAPath, "SSL_CERT_DIR": p.Dir,
-		"GH_CONFIG_DIR": p.Dir, "XDG_DATA_HOME": p.Dir, "XDG_CACHE_HOME": p.Dir,
-		"GH_TOKEN":              p.Token,
-		"GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1",
-		"GH_PAGER": "cat", "GH_EDITOR": "false", "GIT_EDITOR": "false", "BROWSER": "false",
+		"GH_TOKEN": p.Token,
 	} {
 		out = setEnvVar(out, key, val)
 	}
