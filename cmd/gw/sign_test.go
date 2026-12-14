@@ -2229,6 +2229,23 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 	})
 }
 
+func TestSSHAgentEarlyExitCompletesCleanup(t *testing.T) {
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"ssh-agent": "#!/bin/sh\nexit 1\n",
+		"ssh-add":   "#!/bin/sh\nexit 2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	t.Run("agent exits before creating its socket", func(t *testing.T) {
+		startTestSSHAgentWithKey(t, "")
+		t.Fatal("expected the early agent exit to skip the test")
+	})
+}
+
 // startTestSSHAgentWithKey launches an isolated ssh-agent, loads keyPEM into it,
 // deletes the temporary private key file so the key lives only in the agent, and
 // returns the SSH_AUTH_SOCK path. Skips the test if ssh-agent or ssh-add is
@@ -2256,8 +2273,12 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	if err := agentCmd.Start(); err != nil {
 		t.Skipf("start ssh-agent: %v", err)
 	}
-	agentDone := make(chan error, 1)
-	go func() { agentDone <- agentCmd.Wait() }()
+	agentDone := make(chan struct{})
+	var agentWaitErr error
+	go func() {
+		agentWaitErr = agentCmd.Wait()
+		close(agentDone)
+	}()
 	t.Cleanup(func() {
 		if agentCmd.Process != nil {
 			_ = agentCmd.Process.Kill()
@@ -2271,14 +2292,14 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 			break
 		}
 		select {
-		case err := <-agentDone:
-			t.Skipf("ssh-agent exited early (%v): %s", err, agentErr.String())
+		case <-agentDone:
+			t.Skipf("ssh-agent exited early (%v): %s", agentWaitErr, agentErr.String())
 		default:
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	if _, err := os.Stat(sock); err != nil {
-		t.Skipf("ssh-agent socket not created: %v (%s)", err, agentErr.String())
+		t.Skipf("ssh-agent socket not created: %v", err)
 	}
 
 	tmpKey := filepath.Join(sockDir, "id")
