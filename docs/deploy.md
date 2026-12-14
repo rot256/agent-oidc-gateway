@@ -13,96 +13,61 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gateway ./cmd/gateway
 install -m 0755 gateway /usr/local/bin/gateway
 ```
 
-When a release is available, you can instead install its static Linux `amd64` or `arm64` binary with the GitHub CLI. Set `TAG` to the published tag.
+### Verify a release download
+
+From v0.4.0, releases include a static Linux `amd64` or `arm64` gateway
+binary, SHA-256 checksum files, and a Sigstore bundle. Set `TAG` to the
+published signed release you want. Use a recent GitHub CLI with
+`gh attestation verify`, sign in with `gh auth login`, and install cosign v3
+or newer.
+
+The release workflow signs with a short-lived certificate from Sigstore's
+certificate authority, Fulcio. The certificate identifies the GitHub Actions
+workflow at the release tag. The signature is recorded in Sigstore's public
+transparency log, Rekor. See [Releasing](releasing.md) for how the tag is created.
+
+The following commands authenticate `SHA256SUMS` with GitHub's attestation
+store and with the downloaded Sigstore bundle. They then verify the gateway
+binary against the checksum for the selected architecture and install it.
 
 ```sh
 REPO_URL=https://github.com/rot256/agent-oidc-gateway
 REPO=${REPO_URL#https://github.com/}
-TAG=v0.1.0
+TAG=vX.Y.Z # replace with a published signed release
 ARCH=amd64 # or arm64
-gh release download "$TAG" \
-  --repo "$REPO" \
-  -p "agent-oidc-gateway_${TAG}_linux_${ARCH}"
-install -m 0755 "agent-oidc-gateway_${TAG}_linux_${ARCH}" /usr/local/bin/gateway
+(
+  set -eu
+  FILE="agent-oidc-gateway_${TAG}_linux_${ARCH}"
+  BUNDLE="agent-oidc-gateway_${TAG}.sigstore.json"
+  gh release download "$TAG" --repo "$REPO" -p "$FILE" -p SHA256SUMS -p "$BUNDLE"
+
+  gh attestation verify SHA256SUMS \
+    --repo "$REPO" \
+    --signer-workflow "$REPO/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$TAG" \
+    --deny-self-hosted-runners
+
+  cosign verify-blob-attestation \
+    --bundle "$BUNDLE" \
+    --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --type slsaprovenance1 \
+    SHA256SUMS
+
+  awk -v file="$FILE" '$2 == file' SHA256SUMS | sha256sum -c --strict
+  install -m 0755 "$FILE" /usr/local/bin/gateway
+)
 ```
 
-Check the installed build with `gateway -version`. It prints the version without reading configuration.
+Check the installed build with `gateway -version`. It prints the version
+without reading configuration.
 
-### Verify a release download
-
-Releases from v0.4.0 on also carry the following assets; check a downloaded
-binary with them before installing it. Earlier releases are not signed.
-
-- `SHA256SUMS`: SHA-256 checksums of the two gateway binaries and the two
-  `gw` tarballs;
-- `gw_<tag>_SHA256SUMS`: checksums of the two `gw` tarballs;
-- `agent-oidc-gateway_<tag>.sigstore.json`: a Sigstore bundle with one signed
-  build provenance attestation covering the gateway binaries, the `gw`
-  tarballs and both checksum files.
-
-The release workflow signs without a stored key: Sigstore's certificate
-authority (Fulcio) issues a short-lived certificate to the workflow's GitHub
-Actions identity, and the signature is recorded in Sigstore's public
-transparency log (Rekor). The release's git tag itself is an unsigned
-annotated tag, created when the release pull request is merged (see
-[Releasing](releasing.md)): verify the files, as below, not the tag.
-
-Download the checksums and the bundle next to the binary, then check it.
-`REPO_URL`, `REPO`, `TAG` and `ARCH` are set as above, and `FILE` is the
-downloaded binary, here the gateway:
-
-```sh
-gh release download "$TAG" --repo "$REPO" \
-  -p SHA256SUMS -p "agent-oidc-gateway_${TAG}.sigstore.json"
-FILE="agent-oidc-gateway_${TAG}_linux_${ARCH}"
-
-sha256sum -c --ignore-missing SHA256SUMS
-
-gh attestation verify "$FILE" \
-  --repo "$REPO" \
-  --signer-workflow "$REPO/.github/workflows/release.yml" \
-  --source-ref "refs/tags/$TAG" \
-  --deny-self-hosted-runners
-
-cosign verify-blob-attestation \
-  --bundle "agent-oidc-gateway_${TAG}.sigstore.json" \
-  --certificate-identity "$REPO_URL/.github/workflows/release.yml@refs/tags/$TAG" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --type slsaprovenance1 \
-  "$FILE"
-```
-
-- `sha256sum -c` shows the file matches `SHA256SUMS`. On its own it proves
-  nothing about where either came from: whoever can replace a release asset can
-  replace both.
-- `gh attestation verify` looks up the file's attestation in GitHub's
-  attestation store and checks that it was signed for the release workflow
-  (`release.yml`) of this repository, running for the tag `$TAG` on a
-  GitHub-hosted runner, and that the signature is in Rekor. It needs `gh` to be
-  logged in.
-- `cosign verify-blob-attestation` checks the same signing identity and Rekor
-  entry against the bundle from the release, without GitHub's attestation API. It
-  needs cosign v3 or newer, and fetches Sigstore's public trust root on first
-  use.
-
-Either attestation check passing means `$FILE` was built by this repository's
-release workflow for that tag and that the signature is publicly logged; a
-binary replaced on the release page fails both. These commands authenticate
-`$FILE` only, not `SHA256SUMS`: the `sha256sum -c` line compares against a list
-that nothing here has checked. The attestation checks also match `$FILE` by the
-SHA-256 digest of its content, not by its name: one attestation covers every
-asset of the release, so they pass for any of them and do not confirm that the
-downloaded file is the asset its name says (for example the `amd64` gateway
-rather than the `arm64` one). The `gw` install below avoids this by checking
-the signed `gw_<tag>_SHA256SUMS` instead.
-
-To also authenticate both checksum files, check a whole release with
+To verify every asset, check a whole release with
 [scripts/verify-release.sh](../scripts/verify-release.sh) from a checkout of
 this repository. It needs every asset of the release: the two gateway binaries,
 the two `gw` tarballs, both checksum files and the bundle, and fails if any is
 missing. It checks that each checksum file lists exactly its assets and that
-every checksum matches, then runs both attestation checks above on each of
-them and on both checksum files. The release workflow runs the same script
+every checksum matches, then runs both attestation checks on all six subjects. The release workflow runs the same script
 before it publishes a release.
 
 ```sh
