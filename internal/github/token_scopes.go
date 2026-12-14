@@ -124,61 +124,99 @@ func (s *Service) checkTokenScopes(ctx context.Context, seq uint64) (*TokenScope
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		s.scopeMu.Lock()
-		defer s.scopeMu.Unlock()
-		if !s.scopeCheckStillActive(ctx, seq, baseURL, token) {
+		if !s.emitScopeEvents(ctx, seq, baseURL, token, []scopeLogEvent{
+			{warn: true, msg: "github_token_scopes_unchecked", args: []any{"reason", "transport"}},
+		}) {
 			return nil, context.Canceled
 		}
-		s.logWarn("", "github_token_scopes_unchecked", "reason", "transport")
 		return nil, errScopeLookup
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 
-	// Re-check under scopeMu before emitting any log lines so a late response
-	// from an older token cannot log after a rotation or shutdown, and two
-	// checks never interleave their log events.
-	s.scopeMu.Lock()
-	defer s.scopeMu.Unlock()
-	if !s.scopeCheckStillActive(ctx, seq, baseURL, token) {
-		return nil, context.Canceled
-	}
 	if resp.StatusCode != http.StatusOK {
-		s.logWarn("", "github_token_scopes_unchecked", "reason", "status", "status", resp.StatusCode)
+		if !s.emitScopeEvents(ctx, seq, baseURL, token, []scopeLogEvent{
+			{warn: true, msg: "github_token_scopes_unchecked", args: []any{"reason", "status", "status", resp.StatusCode}},
+		}) {
+			return nil, context.Canceled
+		}
 		return nil, errScopeLookup
 	}
 	header, classic := resp.Header[http.CanonicalHeaderKey("X-OAuth-Scopes")]
 	report := &TokenScopeReport{Classic: classic}
+	var events []scopeLogEvent
 	if !classic {
-		s.logInfo("", "github_token_scopes", "classic", false)
-		return report, nil
-	}
-	parsed := githubpolicy.ParseClassicScopesHeader(header)
-	report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
-	for _, ts := range tokenScopes {
-		if ts.covered(parsed) {
-			continue
+		events = append(events, scopeLogEvent{
+			msg:  "github_token_scopes",
+			args: []any{"classic", false},
+		})
+	} else {
+		parsed := githubpolicy.ParseClassicScopesHeader(header)
+		report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
+		for _, ts := range tokenScopes {
+			if ts.covered(parsed) {
+				continue
+			}
+			if ts.recommended {
+				report.MissingRecommended = append(report.MissingRecommended, ts.scope)
+				events = append(events, scopeLogEvent{
+					warn: true,
+					msg:  "github_token_scope_missing",
+					args: []any{"scope", ts.scope, "effect", ts.effect},
+				})
+			} else {
+				report.MissingOptional = append(report.MissingOptional, ts.scope)
+				events = append(events, scopeLogEvent{
+					msg:  "github_token_scope_missing",
+					args: []any{"scope", ts.scope, "optional", true, "effect", ts.effect},
+				})
+			}
 		}
-		if ts.recommended {
-			report.MissingRecommended = append(report.MissingRecommended, ts.scope)
-			s.logWarn("", "github_token_scope_missing", "scope", ts.scope, "effect", ts.effect)
-		} else {
-			report.MissingOptional = append(report.MissingOptional, ts.scope)
-			s.logInfo("", "github_token_scope_missing", "scope", ts.scope, "optional", true, "effect", ts.effect)
-		}
+		events = append(events, scopeLogEvent{
+			msg:  "github_token_scopes",
+			args: []any{"classic", true, "scopes", strings.Join(report.Scopes, ",")},
+		})
 	}
-	s.logInfo("", "github_token_scopes", "classic", true, "scopes", strings.Join(report.Scopes, ","))
+	if !s.emitScopeEvents(ctx, seq, baseURL, token, events) {
+		return nil, context.Canceled
+	}
 	return report, nil
 }
 
-// scopeCheckStillActive reports whether a check started for (seq, baseURL,
-// token) still matches the active gateway configuration and has not been
-// superseded or canceled. Caller must hold s.scopeMu.
-func (s *Service) scopeCheckStillActive(ctx context.Context, seq uint64, baseURL, token string) bool {
+type scopeLogEvent struct {
+	warn bool
+	msg  string
+	args []any
+}
+
+// emitScopeEvents writes each event only while the check is still active,
+// dropping obsolete events before dispatch and never holding s.scopeMu across
+// log sink I/O so reload and shutdown cannot block on a slow writer.
+func (s *Service) emitScopeEvents(ctx context.Context, seq uint64, baseURL, token string, events []scopeLogEvent) bool {
+	for _, ev := range events {
+		if !s.isScopeCheckActive(ctx, seq, baseURL, token) {
+			return false
+		}
+		if ev.warn {
+			s.logWarn("", ev.msg, ev.args...)
+		} else {
+			s.logInfo("", ev.msg, ev.args...)
+		}
+	}
+	return true
+}
+
+// isScopeCheckActive reports whether a check started for (seq, baseURL, token)
+// still matches the active gateway configuration and has not been superseded
+// or canceled.
+func (s *Service) isScopeCheckActive(ctx context.Context, seq uint64, baseURL, token string) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if seq != 0 && (s.scopeClosed || s.scopeSeq != seq) {
+	s.scopeMu.Lock()
+	stale := seq != 0 && (s.scopeClosed || s.scopeSeq != seq)
+	s.scopeMu.Unlock()
+	if stale {
 		return false
 	}
 	curCfg, curBase, err := s.githubConfig()
