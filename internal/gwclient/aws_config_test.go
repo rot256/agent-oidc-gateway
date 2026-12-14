@@ -100,7 +100,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	env1 := func(k string) string {
+	env1 := withStateDir(workDir, func(k string) string {
 		switch k {
 		case EnvOrigin:
 			return gw1.origin
@@ -111,8 +111,8 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		default:
 			return ""
 		}
-	}
-	env2 := func(k string) string {
+	})
+	env2 := withStateDir(workDir, func(k string) string {
 		switch k {
 		case EnvOrigin:
 			return gw2.origin
@@ -123,7 +123,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		default:
 			return ""
 		}
-	}
+	})
 
 	initRes1, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,

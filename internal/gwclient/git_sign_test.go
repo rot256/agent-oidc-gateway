@@ -364,8 +364,15 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create an outer workspace AND an inner workspace.
-	outerWS, err := ResolveForInit(context.Background(), outerDir, func(string) string { return "" })
+	// Create an outer workspace AND an inner workspace, each named, so
+	// neither reuses a workspace above the test.
+	outerGWPath := filepath.Join(outerDir, ".gw")
+	outerWS, err := ResolveForInit(context.Background(), outerDir, func(k string) string {
+		if k == EnvDir {
+			return outerGWPath
+		}
+		return ""
+	})
 	if err != nil {
 		t.Fatalf("ResolveForInit outer: %v", err)
 	}

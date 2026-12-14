@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,6 +141,7 @@ func TestRenewalWarningScrubsMultilineSecret(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
+		EnvDir:         filepath.Join(workDir, ".gw"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
@@ -205,6 +207,7 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
+		EnvDir:         filepath.Join(workDir, ".gw"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,

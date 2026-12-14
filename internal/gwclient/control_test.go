@@ -1349,6 +1349,7 @@ func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
 		EnvOrigin:      gw.origin,
 		EnvServerCert:  gw.pinFile,
 		EnvClientToken: gw.token,
+		EnvDir:         filepath.Join(workDir, ".gw"),
 	}
 	if _, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,

@@ -68,6 +68,7 @@ func (g *standingAWSGateway) trace() []AWSSelection {
 
 type standingAWSFixture struct {
 	gw        *testGateway
+	work      string // the workspace directory; its .gw is GW_DIR
 	gateway   *standingAWSGateway
 	workspace string
 	gen       string
@@ -87,6 +88,7 @@ func newStandingAWSFixture(t *testing.T, bind bool) *standingAWSFixture {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	f.work = work
 	res, err := Init(t.Context(), InitOptions{Cwd: work, Slug: "aws-standing", Getenv: f.env(""), Now: f.gw.Now})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +100,7 @@ func newStandingAWSFixture(t *testing.T, bind bool) *standingAWSFixture {
 }
 
 func (f *standingAWSFixture) env(sourceIP string) GetenvFunc {
-	return func(k string) string {
+	return withStateDir(f.work, func(k string) string {
 		switch k {
 		case EnvOrigin:
 			return f.gw.origin
@@ -113,7 +115,7 @@ func (f *standingAWSFixture) env(sourceIP string) GetenvFunc {
 		default:
 			return ""
 		}
-	}
+	})
 }
 
 func (f *standingAWSFixture) options(sourceIP string) SessionOptions {

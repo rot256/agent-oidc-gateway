@@ -282,7 +282,9 @@ func TestWritableAncestorRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(nil))
+	// The state directory is named, so the check is of this fixture's
+	// ancestors and never of a workspace found above the test.
+	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(map[string]string{EnvDir: filepath.Join(child, ".gw")}))
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("expected ErrPathRejected for group-writable ancestor, got %v", err)
 	}

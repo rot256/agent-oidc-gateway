@@ -938,6 +938,7 @@ func startMiniGatewayForSSH(t *testing.T, now time.Time, sshHost string, sshPort
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
+		gwclient.EnvDir:         filepath.Join(h.workDir, ".gw"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    h.workDir,
@@ -2135,6 +2136,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
+		gwclient.EnvDir:         filepath.Join(workDir, ".gw"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    workDir,
