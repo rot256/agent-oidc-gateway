@@ -800,15 +800,20 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 			}()
 		}
 
+		var writeErr error
 		if useReportStatus {
-			_ = writeReportStatus(req.Channel, caps, decisions)
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 0)
+			writeErr = writeReportStatus(req.Channel, caps, decisions)
 		} else {
-			writeChannelStderr(req.Channel, fallbackMsg+"\n")
-			_ = req.Channel.CloseWrite()
-			sendExitStatus(req.Channel, 1)
+			writeErr = writeRelayBytes(req.Channel.Stderr(), []byte(fallbackMsg+"\n"))
 		}
+		if writeErr != nil || !stderrRelay.delivered.Load() {
+			exitCode = 255
+			if ctx.Err() == nil {
+				h.reportRelayFailure(req, DirectionPush, verifiedRepo, auth.GrantID, failedRelay(relayOutputIncomplete))
+			}
+		}
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, exitCode)
 
 		if drainDone != nil {
 			select {
@@ -999,27 +1004,36 @@ func (h *Handler) finishRelay(ctx context.Context, req sshgw.GitExecRequest, par
 		return
 	}
 	if res.reason != "" {
-		logID := newOpID()
-		h.logWarn(req.Client, "git_relay_failed",
-			"session", req.SessionID,
-			"grant", grantID,
-			"repo", parsed.RepoSlug(),
-			"direction", parsed.Direction,
-			"exit_status", int(res.status),
-			"reason", res.reason,
-			"log_id", logID,
-		)
-		writeChannelStderr(req.Channel, gitRelayFailureMessage(res.reason, logID))
+		h.reportRelayFailure(req, parsed.Direction, parsed.RepoSlug(), grantID, res)
 	}
 	_ = req.Channel.CloseWrite()
 	sendExitStatus(req.Channel, res.status)
+}
+
+// reportRelayFailure records what reached the agent separately from the
+// upstream or policy outcome. A refused push can have no verified repo.
+func (h *Handler) reportRelayFailure(req sshgw.GitExecRequest, direction, verifiedRepo, grantID string, res relayResult) {
+	logID := newOpID()
+	fields := []any{
+		"session", req.SessionID,
+		"grant", grantID,
+		"direction", direction,
+		"exit_status", int(res.status),
+		"reason", res.reason,
+		"log_id", logID,
+	}
+	if verifiedRepo != "" {
+		fields = append(fields, "repo", verifiedRepo)
+	}
+	h.logWarn(req.Client, "git_relay_failed", fields...)
+	writeChannelStderr(req.Channel, gitRelayFailureMessage(res.reason, logID))
 }
 
 func gitRelayFailureMessage(reason, logID string) string {
 	var what string
 	switch reason {
 	case relayOutputIncomplete:
-		what = "GitHub's output could not be relayed in full"
+		what = "the Git response could not be relayed in full"
 	case relayNoExitStatus:
 		what = "GitHub did not report one exit status for the command"
 	default:
@@ -1164,17 +1178,10 @@ func startAsyncRelayWithLimit(dst io.Writer, src io.Reader, tap io.Writer, maxQu
 func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 	var lenBuf [4]byte
 	buf := make([]byte, 32*1024)
-	deliver := func(p []byte) error {
-		n, err := dst.Write(p)
-		if err == nil && n != len(p) {
-			return io.ErrShortWrite
-		}
-		return err
-	}
 	for {
 		n, err := io.ReadFull(src, lenBuf[:])
 		if n > 0 {
-			if werr := deliver(lenBuf[:n]); werr != nil {
+			if werr := writeRelayBytes(dst, lenBuf[:n]); werr != nil {
 				return false, werr
 			}
 		}
@@ -1203,7 +1210,7 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 			}
 			pn, perr := src.Read(chunk)
 			if pn > 0 {
-				if werr := deliver(chunk[:pn]); werr != nil {
+				if werr := writeRelayBytes(dst, chunk[:pn]); werr != nil {
 					return false, werr
 				}
 				rem -= pn
@@ -1213,6 +1220,14 @@ func relayAdvertisement(dst io.Writer, src io.Reader) (bool, error) {
 			}
 		}
 	}
+}
+
+func writeRelayBytes(dst io.Writer, p []byte) error {
+	n, err := dst.Write(p)
+	if err == nil && n != len(p) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func classifyPushParseError(err error) (reason, msg string) {

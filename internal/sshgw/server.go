@@ -1266,7 +1266,9 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		bc.failUpstream(ch, req, grantID, mode, command, AsUpstreamConnectError(err))
 		return
 	}
-	defer upCh.Close()
+	resetTransport := sync.OnceFunc(func() { bc.resetUpstream(upClient) })
+	endUpstream := sync.OnceFunc(func() { bc.closeExecChannel(upCh, resetTransport) })
+	defer endUpstream()
 
 	var ok bool
 	switch mode {
@@ -1302,15 +1304,6 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		defer close(clientClosed)
 		handleExecChannelRequests(inReqs, bc, upCh)
 	}()
-
-	// endUpstream closes the upstream session. When the close cannot be
-	// sent, the connection can no longer carry the box's close either, so
-	// the session would never end: the connection is closed instead.
-	endUpstream := func() {
-		if err := upCh.Close(); err != nil && !errors.Is(err, io.EOF) {
-			bc.resetUpstream(upClient)
-		}
-	}
 
 	// Tear down the upstream session when the client closes its channel.
 	// Stdin EOF is forwarded separately and does not end the session, so
@@ -1351,7 +1344,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	)
 	copyOut := func(dst io.Writer, src io.Reader, clean *atomic.Bool) {
 		defer outWG.Done()
-		if _, err := io.Copy(dst, UpstreamOutput(src)); err != nil {
+		if _, err := io.Copy(dst, UpstreamOutput(src, resetTransport)); err != nil {
 			endUpstream()
 			return
 		}
@@ -1397,7 +1390,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		case err != nil:
 			reason = boxReasonUnconfirmed
 			// A stalled keepalive write can hold up the channel close.
-			bc.resetUpstream(upClient)
+			resetTransport()
 		case !res.Valid():
 			reason = boxReasonNoExitStatus
 		}
@@ -1415,13 +1408,19 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 		status = int(res.Status)
 	}
 	fields := append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)
+	var diagnostic string
 	if reason != "" {
 		logID := newLogID()
 		fields = append(fields, "reason", reason, "log_id", logID)
 		if reason != boxReasonCancelled {
-			_, _ = io.WriteString(ch.Stderr(), boxIncompleteMessage(bc.box, reason, logID))
+			diagnostic = boxIncompleteMessage(bc.box, reason, logID)
 		}
 		reqType, payload = "exit-status", exitStatusPayload(sshExitConnectFailed)
+	}
+	bc.srv.log.Info("ssh_bastion_channel", fields...)
+
+	if diagnostic != "" {
+		_, _ = io.WriteString(ch.Stderr(), diagnostic)
 	}
 	_ = ch.CloseWrite()
 	if bc.ctx.Err() == nil {
@@ -1429,10 +1428,30 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	}
 
 	_ = ch.Close()
-	_ = upCh.Close()
+	endUpstream()
 	stdinWG.Wait()
+}
 
-	bc.srv.log.Info("ssh_bastion_channel", fields...)
+// Bound channel teardown independently from confirmation. A successful
+// close preserves the shared SSH connection. A failed or stalled write
+// leaves it unable to carry other channels or their keepalives.
+const upstreamCloseTimeout = 15 * time.Second
+
+func (bc *bastionConn) closeExecChannel(ch ssh.Channel, resetTransport func()) {
+	ctx, cancel := context.WithTimeout(bc.ctx, upstreamCloseTimeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- ch.Close() }()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, io.EOF) {
+			resetTransport()
+		}
+	case <-ctx.Done():
+		resetTransport()
+		<-done
+	}
 }
 
 // The reasons a box command's result is reported as 255, in the

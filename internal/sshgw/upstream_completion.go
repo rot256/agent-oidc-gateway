@@ -63,19 +63,24 @@ func confirmUpstreamAlive(ctx context.Context, conn ssh.Conn) error {
 	}
 }
 
-// UpstreamOutput reads an upstream exec's stdout or stderr for a relay.
-// x/crypto/ssh sends a window adjustment after each read and returns its
-// error with the data read (channel.go, ReadExtended): failing to send to
-// the upstream loses none of what it already sent, so the relay keeps
-// reading the buffered output to its end and delivers it. Whether that end
-// was the upstream's is for the keepalive to confirm.
-func UpstreamOutput(r io.Reader) io.Reader { return upstreamOutput{r} }
+// UpstreamOutput drains an exec's output. When x/crypto/ssh returns data
+// with an error from its window adjustment, abort releases the transport
+// before the peer can get stuck waiting for more window. The bytes are
+// valid, and closing the transport lets the SSH mux finish draining its
+// receive buffers before the reader reaches EOF.
+func UpstreamOutput(r io.Reader, abort func()) io.Reader {
+	return upstreamOutput{r, abort}
+}
 
-type upstreamOutput struct{ r io.Reader }
+type upstreamOutput struct {
+	r     io.Reader
+	abort func()
+}
 
 func (u upstreamOutput) Read(p []byte) (int, error) {
 	n, err := u.r.Read(p)
 	if n > 0 && err != nil && !errors.Is(err, io.EOF) {
+		u.abort()
 		return n, nil
 	}
 	return n, err

@@ -715,7 +715,7 @@ func (s *sideBandWriter) flush() error {
 	pktLen := 5 + s.n
 	hex4(s.buf[:4], pktLen)
 	s.buf[4] = 1 // side-band channel 1: pack/status data
-	_, err := s.w.Write(s.buf[:pktLen])
+	err := writeRelayBytes(s.w, s.buf[:pktLen])
 	s.n = 0
 	return err
 }
@@ -765,11 +765,10 @@ func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDe
 		pktBuf[n] = '\n'
 		n++
 		hex4(pktBuf[:4], n)
-		_, err := out.Write(pktBuf[:n])
-		return err
+		return writeRelayBytes(out, pktBuf[:n])
 	}
 
-	if _, err := io.WriteString(out, "000eunpack ok\n"); err != nil {
+	if err := writeRelayBytes(out, []byte("000eunpack ok\n")); err != nil {
 		return err
 	}
 	for _, d := range decisions {
@@ -781,15 +780,14 @@ func writeReportStatus(w io.Writer, caps pushCapabilities, decisions []pushRefDe
 			return err
 		}
 	}
-	if _, err := io.WriteString(out, "0000"); err != nil {
+	if err := writeRelayBytes(out, []byte("0000")); err != nil {
 		return err
 	}
 	if sb != nil {
 		if err := sb.flush(); err != nil {
 			return err
 		}
-		_, err := io.WriteString(w, "0000")
-		return err
+		return writeRelayBytes(w, []byte("0000"))
 	}
 	return nil
 }

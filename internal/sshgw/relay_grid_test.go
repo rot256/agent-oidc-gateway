@@ -76,6 +76,53 @@ func TestBoxKeepaliveTimeout(t *testing.T) {
 	}
 }
 
+func TestBoxConfirmedExit(t *testing.T) {
+	for _, event := range []relaygrid.Event{relaygrid.Exit, relaygrid.Signal} {
+		c := relaygrid.Case{End: relaygrid.Wait, Sink: relaygrid.Fast, ExitStatus: 255, ForwardSignal: true,
+			Events: []relaygrid.Event{event, relaygrid.EOF}}
+		t.Run(c.Name(), func(t *testing.T) {
+			var got relaygrid.Outcome
+			synctest.Test(t, func(t *testing.T) { got = runBoxGridCase(t, c) })
+			relaygrid.Judge(t, c, got)
+		})
+	}
+}
+
+func TestBoxRelayFailedWindowAdjustment(t *testing.T) {
+	for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.EarlyWriteFail} {
+		t.Run(string(end), func(t *testing.T) {
+			c := relaygrid.Case{End: end, Sink: relaygrid.Fast, Input: []byte{}, ExitStatus: 0,
+				Events:     []relaygrid.Event{relaygrid.Exit, relaygrid.Stderr, relaygrid.Stdout, relaygrid.EOF},
+				FirstChunk: bytes.Repeat([]byte("X"), 3<<20)}
+			var got relaygrid.Outcome
+			synctest.Test(t, func(t *testing.T) { got = runBoxGridCase(t, c) })
+			relaygrid.Judge(t, c, got)
+			if len(got.Stdout) < 32<<10 || !bytes.Equal(got.Stderr, relaygrid.StderrLine) ||
+				end == relaygrid.EarlyWriteFail && len(got.Stdout) >= len(c.Prefix)+len(c.FirstChunk) {
+				t.Fatalf("received %d stdout bytes and stderr %q after the write fault", len(got.Stdout), got.Stderr)
+			}
+		})
+	}
+}
+
+func TestBoxRelayFinalClose(t *testing.T) {
+	for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.CloseWriteFail, relaygrid.CloseWriteStall} {
+		t.Run(string(end), func(t *testing.T) {
+			c := relaygrid.Case{End: end, Sink: relaygrid.Fast, Input: []byte{}, ExitStatus: 0,
+				Events: []relaygrid.Event{relaygrid.Exit, relaygrid.EOF}}
+			var got relaygrid.Outcome
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				got = runBoxGridCase(t, c)
+				if end == relaygrid.CloseWriteStall && time.Since(start) != 15*time.Second {
+					t.Errorf("stalled close finished after %v, want 15s", time.Since(start))
+				}
+			})
+			relaygrid.Judge(t, c, got)
+		})
+	}
+}
+
 // gridAgentChannel is the agent's side of a box exec channel: it sends no
 // stdin, takes stdout and stderr into the case's sinks, and records the
 // exit requests the relay sends.
@@ -112,6 +159,15 @@ func (a *gridAgentChannel) status() (uint32, []string) {
 	case len(a.exits) > 1:
 		return 0, []string{fmt.Sprintf("the agent received %d exit requests, want one", len(a.exits))}
 	case a.exits[0].Type == "exit-signal":
+		var signal struct {
+			Name        string
+			CoreDumped  bool
+			Message     string
+			LanguageTag string
+		}
+		if err := ssh.Unmarshal(a.exits[0].Payload, &signal); err != nil || signal.Name != "TERM" {
+			return relaygrid.SignalOutcome, []string{fmt.Sprintf("agent received signal %q, decode error %v, want TERM", signal.Name, err)}
+		}
 		return relaygrid.SignalOutcome, nil
 	case len(a.exits[0].Payload) != 4:
 		return 0, []string{"malformed exit-status sent to the agent"}
@@ -178,6 +234,13 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 		defer close(done)
 		bc.proxyToUpstream(agent, &ssh.Request{Type: "exec"}, inReqs, "", "exec", "build")
 	}()
+	var closeProblems []string
+	if c.End == relaygrid.CloseWriteStall {
+		synctest.Wait()
+		if !strings.Contains(logBuf.String(), `"msg":"ssh_bastion_channel"`) {
+			closeProblems = append(closeProblems, "confirmed result did not reach the audit log before the stalled close")
+		}
+	}
 	if c.Sink == relaygrid.Slow {
 		// Everything the upstream and the transport do happens first.
 		synctest.Wait()
@@ -201,7 +264,14 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 		return relaygrid.Outcome{Status: relaygrid.Hung}
 	}
 	status, problems := agent.status()
-	errOut, more := checkBoxAudit(logBuf.String(), status, stderr.Bytes())
+	bc.mu.Lock()
+	cached := bc.upstream != nil
+	bc.mu.Unlock()
+	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall) {
+		problems = append(problems, "broken upstream connection is still cached")
+	}
+	errOut, more := checkBoxAudit(logBuf.String(), c.Oracle(), stderr.Bytes())
+	problems = append(problems, closeProblems...)
 	return relaygrid.Outcome{
 		Status:   status,
 		Stdout:   stdout.Bytes(),
@@ -212,10 +282,10 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 }
 
 // checkBoxAudit checks the relay's ssh_bastion_channel entry against the
-// exit status the agent received: one entry with that status; for a 255,
+// result predicted by the script: one entry with its status; for a relay failure,
 // a reason and a log id, and the stderr message naming them, which it
 // removes from stderr to return the box's own output.
-func checkBoxAudit(logs string, status uint32, stderr []byte) ([]byte, []string) {
+func checkBoxAudit(logs string, want relaygrid.Expectation, stderr []byte) ([]byte, []string) {
 	var entries []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
 		var e map[string]any
@@ -228,28 +298,41 @@ func checkBoxAudit(logs string, status uint32, stderr []byte) ([]byte, []string)
 	}
 	e := entries[0]
 	var problems []string
-	if got, ok := e["exit_status"].(float64); !ok || uint32(got) != status {
+	status := int(want.Status)
+	if want.Status == relaygrid.SignalOutcome {
+		status = -1
+	}
+	if e["exit_status"] != float64(status) {
 		problems = append(problems, fmt.Sprintf("audit exit_status %v, want %d", e["exit_status"], status))
 	}
 	reason, _ := e["reason"].(string)
 	logID, _ := e["log_id"].(string)
-	if status != 255 {
+	if !want.Failed {
 		if reason != "" || logID != "" {
 			problems = append(problems, fmt.Sprintf("audit reason %q for exit status %d", reason, status))
 		}
 		return stderr, problems
 	}
+	if want.Reason != "" && reason != want.Reason {
+		problems = append(problems, fmt.Sprintf("audit reason %q, want %q", reason, want.Reason))
+	}
+	var phrase string
 	switch reason {
-	case boxReasonOutputIncomplete, boxReasonNoExitStatus, boxReasonUnconfirmed:
+	case "output_incomplete":
+		phrase = "the command's output could not be relayed in full"
+	case "no_exit_status":
+		phrase = "the box did not report one exit status for the command"
+	case "upstream_unconfirmed":
+		phrase = "the gateway could not confirm the command's result with the box"
 	default:
-		problems = append(problems, fmt.Sprintf("audit reason %q for a 255", reason))
+		return stderr, append(problems, fmt.Sprintf("unexpected audit reason %q", reason))
 	}
 	if logID == "" {
-		return stderr, append(problems, "no log_id in the audit entry for a 255")
+		return stderr, append(problems, "no log_id in the relay failure audit")
 	}
-	msg := []byte(boxIncompleteMessage("web", reason, logID))
-	if !bytes.HasPrefix(msg, []byte("gateway: box web: ")) || !bytes.Contains(msg, []byte(logID)) || !bytes.HasSuffix(stderr, msg) {
-		return stderr, append(problems, fmt.Sprintf("the agent's stderr does not end with the gateway's message %q", msg))
+	msg := []byte("gateway: box web: " + phrase + " (log " + logID + ")\n")
+	if !bytes.HasSuffix(stderr, msg) {
+		return stderr, append(problems, fmt.Sprintf("the agent's stderr does not end with %q", msg))
 	}
-	return stderr[:len(stderr)-len(msg)], problems
+	return bytes.TrimSuffix(stderr, msg), problems
 }
