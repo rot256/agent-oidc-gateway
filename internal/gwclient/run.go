@@ -128,15 +128,24 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
-		ws = nil
-		err = nil
-		wantHCloudBearer = false
+		if program == "aws" {
+			if _, err := enrollBeforeExecOrWarn(ctx, opts, true); err != nil {
+				return nil, err
+			}
+			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+		}
+		if errors.Is(err, ErrWorkspaceNotFound) {
+			ws = nil
+			err = nil
+			wantHCloudBearer = false
+		}
 	} else if errors.Is(err, ErrWorkspaceNotFound) {
 		// The command needs the gateway: enroll first when a token is set.
 		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
 			return nil, err
 		}
-	} else if err != nil {
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -148,29 +157,24 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	// Always isolate ambient AWS credentials and wire the lazy credential_process
 	// without consulting gateway capabilities; only direct AWS CLI invocations
 	// replace HOME or fail on unsupported workspace/binary path characters.
-	wireAWS := func(w *Workspace) error {
+	// wireAWS returns the generation the wiring names ("" for none).
+	wireAWS := func(w *Workspace) (string, error) {
 		wiring, err := w.prepareAWSExec(ctx, isolateAWSHome)
 		if err != nil {
 			var pathErr awsConfigPathError
 			if isolateAWSHome || !errors.As(err, &pathErr) {
-				return err
+				return "", err
 			}
 			wiring = offlineAWSWiring(false)
 		}
 		env = wiring.Environ(env)
-		return nil
+		return wiring.generation, nil
 	}
-	if err := wireAWS(ws); err != nil {
-		return nil, err
-	}
-	wiredPath, wiredGen := "", ""
-	if ws != nil {
-		wiredPath = ws.Path
-		wiredGen, _ = ws.CurrentGenerationID()
-	}
+	var notEnrolled bool
 	if ws != nil {
 		_, genErr := ws.CurrentGenerationID()
 		if errors.Is(genErr, ErrNotEnrolled) {
+			notEnrolled = true
 			if !explicitHCloud {
 				wantHCloudBearer = false
 			}
@@ -181,10 +185,41 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
+		// No gateway session will be opened, so the AWS credential_process
+		// wired below runs without the bootstrap token. Replace an expired
+		// identity (or enroll an empty workspace, unless hcloud is staying
+		// native) before writing aws-config; on failure warn and continue.
+		if ws != nil && !(program == "hcloud" && notEnrolled) {
+			enrolled, err := enrollBeforeExecOrWarn(ctx, opts, false)
+			if err != nil {
+				return nil, err
+			}
+			if enrolled {
+				_ = ws.Close()
+				ws = nil
+				ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+				if errors.Is(err, ErrWorkspaceNotFound) {
+					ws = nil
+				} else if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if _, err := wireAWS(ws); err != nil {
+			return nil, err
+		}
 		if err = checkExecSize(path, argv, env); err != nil {
 			return nil, err
 		}
 		return env, nil
+	}
+	wiredGen, err := wireAWS(ws)
+	if err != nil {
+		return nil, err
+	}
+	wiredPath := ""
+	if ws != nil {
+		wiredPath = ws.Path
 	}
 
 	opts.Mode = CallModeWrapper
@@ -197,7 +232,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	// Opening the session may have enrolled or replaced the identity; the
 	// AWS wiring must point at the identity the session uses.
 	if s.Workspace.Path != wiredPath || s.Generation.ID != wiredGen {
-		if err := wireAWS(s.Workspace); err != nil {
+		if _, err := wireAWS(s.Workspace); err != nil {
 			return nil, err
 		}
 	}
