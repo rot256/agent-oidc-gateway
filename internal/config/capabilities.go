@@ -281,6 +281,7 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 	out := Capability{Name: name, Description: desc, Clients: slices.Clone(cc.Clients)}
 	cat := c.catalog
 	var seen [][3]grants.Pair
+	fixedRepos := make(map[string]string)
 	for i, raw := range cc.Pairs {
 		perm, target, hasEq := strings.Cut(raw, "=")
 		if hasEq && target == "" {
@@ -300,7 +301,27 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 			return Capability{}, &CapabilityError{Reason: reason, Name: name, Index: i}
 		}
 		out.UsesRepo = out.UsesRepo || usesRepo
-		key, err := parseCapabilityTemplateKey(perm, target, catalogForCapabilityPair(perm, target, cat))
+		if githubpolicy.IsPermission(perm) && !usesRepo {
+			slug := target
+			if j := strings.IndexAny(slug, "@# "); j >= 0 {
+				slug = slug[:j]
+			}
+			lower := strings.ToLower(slug)
+			if prev, exists := fixedRepos[lower]; exists && prev != slug {
+				return Capability{}, &CapabilityError{
+					Reason: CapabilityInvalidPair,
+					Name:   name,
+					Index:  i,
+					Err:    fmt.Errorf("conflicting repository spelling %q (previously %q)", slug, prev),
+				}
+			}
+			fixedRepos[lower] = slug
+		}
+		pairCat, err := validateCapabilityPairCatalog(perm, target, cat)
+		if err != nil {
+			return Capability{}, &CapabilityError{Reason: CapabilityInvalidPair, Name: name, Index: i, Err: err}
+		}
+		key, err := parseCapabilityTemplateKey(perm, target, pairCat)
 		if err != nil {
 			return Capability{}, &CapabilityError{Reason: CapabilityInvalidPair, Name: name, Index: i, Err: err}
 		}
@@ -313,38 +334,66 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 	return out, nil
 }
 
-// catalogForCapabilityPair returns cat for fixed resource references and
-// nil when the resource identifier itself contains {agent} so dynamic
-// templates (e.g. aws:assume={agent}-role or token:raw={agent}-key) pass
-// syntax validation at load and resolve against the catalog for the
-// enrolled agent at discovery and request time.
-func catalogForCapabilityPair(perm, target string, cat *grants.Catalog) *grants.Catalog {
+// validateCapabilityPairCatalog checks fixed resource references against cat
+// at load time and returns the catalog to pass to parseCapabilityTemplateKey.
+// Dynamic {agent} resource identifiers (and variable {agent} forwarding
+// origins) defer catalog lookup until expansion for the enrolled agent while
+// fixed secrets, AWS templates, and Hetzner projects (including hcloud:dns
+// projects split on '/') are validated immediately.
+func validateCapabilityPairCatalog(perm, target string, cat *grants.Catalog) (*grants.Catalog, error) {
 	if cat == nil || !strings.Contains(target, AgentPlaceholder) {
-		return cat
+		return cat, nil
 	}
 	switch {
 	case aws.IsPermission(perm):
 		tmpl, _, _ := strings.Cut(target, "@")
 		if strings.Contains(tmpl, AgentPlaceholder) {
-			return nil
+			return nil, nil
 		}
 	case perm == secretpolicy.PermTokenRaw:
-		return nil
+		return nil, nil
 	case perm == secretpolicy.PermTokenUse:
-		secret, _, hasAt := strings.Cut(target, "@")
-		if hasAt && strings.Contains(secret, AgentPlaceholder) {
-			return nil
+		if idx := strings.IndexByte(target, '@'); idx >= 0 && !strings.HasPrefix(target, "https://") {
+			secretName := target[:idx]
+			origin := target[idx+1:]
+			if strings.Contains(secretName, AgentPlaceholder) {
+				return nil, nil
+			}
+			if strings.Contains(origin, AgentPlaceholder) {
+				if _, ok := cat.Secrets[secretName]; !ok {
+					return nil, fmt.Errorf("unknown secret %q", secretName)
+				}
+				return nil, nil
+			}
+			return cat, nil
+		}
+		return nil, nil
+	case perm == hetznerpolicy.PermHCloudDNS:
+		proj, _, _ := strings.Cut(target, "/")
+		if strings.Contains(proj, AgentPlaceholder) {
+			return nil, nil
 		}
 	case hetznerpolicy.IsPermission(perm):
 		proj := target
-		if i := strings.IndexAny(proj, "[:"); i >= 0 {
+		if i := strings.IndexByte(proj, '['); i >= 0 {
+			labelPart := proj[i+1:]
 			proj = proj[:i]
+			if strings.Contains(proj, AgentPlaceholder) {
+				return nil, nil
+			}
+			if labelKey, _, ok := strings.Cut(labelPart, "="); ok && strings.Contains(labelKey, AgentPlaceholder) {
+				if _, ok := cat.HetznerProjects[proj]; !ok {
+					return nil, fmt.Errorf("unknown hetzner project %q", proj)
+				}
+				return nil, nil
+			}
+			return cat, nil
 		}
 		if strings.Contains(proj, AgentPlaceholder) {
-			return nil
+			return nil, nil
 		}
 	}
-	return cat
+	return cat, nil
 }
 
 // parseCapabilityTemplateKey validates a capability pair template against
@@ -462,38 +511,77 @@ func (c *Config) CheckPairPolicy(terms ApprovalPair, signingConfigured bool) Pai
 	return PairPolicyDenied
 }
 
+// CapabilityAvailability describes whether discovery proved a capability
+// requestable, proved it unrequestable, or hit a search limit and could not
+// verify unavailability (in which case it stays listed).
+type CapabilityAvailability int
+
+const (
+	CapabilityUnavailable CapabilityAvailability = iota
+	CapabilityAvailable
+	CapabilityUnverified
+)
+
+// VisibleCapability is a capability shown in discovery together with whether
+// availability could not be verified due to a search limit.
+type VisibleCapability struct {
+	Capability
+	AvailabilityUnverified bool
+}
+
 // VisibleCapabilitiesFor returns the capabilities an agent of client with
 // agentName sees in gw caps, sorted by name: those that apply to client
-// and can actually be requested by that agent (every expanded pair is
-// allowed for some target, provider prerequisites like signing are met,
-// and the manual subset shares a batch approver).
+// and are not provably unrequestable.
 func (c *Config) VisibleCapabilitiesFor(client, agentName string, signingConfigured bool) []Capability {
-	var out []Capability
+	detailed := c.VisibleCapabilitiesDetailedFor(client, agentName, signingConfigured)
+	out := make([]Capability, len(detailed))
+	for i, vc := range detailed {
+		out[i] = vc.Capability
+	}
+	return out
+}
+
+// VisibleCapabilitiesDetailedFor returns the capabilities visible in
+// discovery along with whether each entry's availability could not be
+// verified because a search limit was reached.
+func (c *Config) VisibleCapabilitiesDetailedFor(client, agentName string, signingConfigured bool) []VisibleCapability {
+	var out []VisibleCapability
 	for _, capability := range c.CapabilitiesFor(client) {
-		if c.CapabilityVisibleFor(capability, client, agentName, signingConfigured) {
-			out = append(out, capability)
+		switch c.CapabilityAvailabilityFor(capability, client, agentName, signingConfigured) {
+		case CapabilityAvailable:
+			out = append(out, VisibleCapability{Capability: capability})
+		case CapabilityUnverified:
+			out = append(out, VisibleCapability{Capability: capability, AvailabilityUnverified: true})
 		}
 	}
 	return out
 }
 
 // CapabilityVisibleFor reports whether an agent of client with agentName
-// can request capability for at least one target: every expanded pair is
-// allowed (standing, auto-approved, or manually approvable), provider
-// prerequisites like commit signing are satisfied, and any manual pairs
-// share at least one common approver.
+// should see capability in discovery: it is hidden only when provably
+// unrequestable.
 func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName string, signingConfigured bool) bool {
+	return c.CapabilityAvailabilityFor(capability, client, agentName, signingConfigured) != CapabilityUnavailable
+}
+
+// CapabilityAvailabilityFor determines whether capability is provably
+// available, provably unavailable, or unverified (a search limit was hit)
+// for an agent of client with agentName.
+func (c *Config) CapabilityAvailabilityFor(capability Capability, client, agentName string, signingConfigured bool) CapabilityAvailability {
 	if !capability.AppliesTo(client) {
-		return false
+		return CapabilityUnavailable
 	}
 	paths := c.activeClientPaths(client)
 	if len(paths) == 0 {
-		return false
+		return CapabilityUnavailable
 	}
 	agent := effectiveAgentName(agentName)
 	catalog := c.Catalog()
 	if !capability.UsesRepo {
-		return c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog)
+		if c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog) {
+			return CapabilityAvailable
+		}
+		return CapabilityUnavailable
 	}
 	return c.capabilityHasRequestableRepo(capability, client, agent, signingConfigured, paths, catalog)
 }
@@ -541,7 +629,8 @@ func (c *Config) CapabilityForRequest(name, client, agentName, rawTarget string,
 		return Capability{}, false
 	}
 	for _, cp := range capability.Pairs {
-		if len(c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)) > 0 {
+		pats, unverified := c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)
+		if len(pats) > 0 || unverified {
 			return capability, true
 		}
 	}
@@ -644,8 +733,9 @@ func splitRepoPattern(pat string) (repoPatternPair, bool) {
 	return repoPatternPair{ownerPat: strings.ToLower(o), repoPat: strings.ToLower(r)}, true
 }
 
-func (c *Config) matchingRepoPatternsForMember(capability Capability, cp CapabilityPair, client, agent string, paths []accessPath, catalog *grants.Catalog) []repoPatternPair {
+func (c *Config) matchingRepoPatternsForMember(capability Capability, cp CapabilityPair, client, agent string, paths []accessPath, catalog *grants.Catalog) ([]repoPatternPair, bool) {
 	var out []repoPatternPair
+	unverified := false
 	add := func(rp repoPatternPair) {
 		if !slices.Contains(out, rp) {
 			out = append(out, rp)
@@ -668,6 +758,10 @@ func (c *Config) matchingRepoPatternsForMember(capability Capability, cp Capabil
 			}
 			o, stO := intersectGlobs([]string{rp.ownerPat}, segmentOwner)
 			rn, stR := intersectGlobs([]string{rp.repoPat}, segmentRepo)
+			if stO == globBudgetExhausted || stR == globBudgetExhausted {
+				unverified = true
+				continue
+			}
 			if stO != globMatched || stR != globMatched {
 				continue
 			}
@@ -688,48 +782,90 @@ func (c *Config) matchingRepoPatternsForMember(capability Capability, cp Capabil
 			}
 		}
 	}
-	return out
+	return out, unverified
 }
 
-// capabilityHasRequestableRepo searches across all {repo}-using members of
-// capability simultaneously, intersecting all chosen owner and repository
-// patterns with the exact GitHub segment automata and validating the
-// resulting witness with capabilityRequestableForTarget (including the
-// shared batch-approver check).
-func (c *Config) capabilityHasRequestableRepo(capability Capability, client, agent string, signingConfigured bool, paths []accessPath, catalog *grants.Catalog) bool {
-	// First check non-{repo} members: if any is unrequestable (e.g.
+// capabilityHasRequestableRepo checks named capability rules directly first
+// (so group ordering never hides a covered capability), then searches across
+// all {repo}-using members simultaneously using the exact GitHub segment
+// automata. It returns CapabilityUnavailable only when no valid target can
+// exist; hitting any search limit returns CapabilityUnverified so discovery
+// never hides a requestable capability.
+func (c *Config) capabilityHasRequestableRepo(capability Capability, client, agent string, signingConfigured bool, paths []accessPath, catalog *grants.Catalog) CapabilityAvailability {
+	// First check non-{repo} members: if any is provably unrequestable (e.g.
 	// unconfigured signing or missing dynamic {agent} resource), fail fast.
-	var repoMemberPats [][]repoPatternPair
 	for _, cp := range capability.Pairs {
 		if strings.Contains(cp.Target, RepoPlaceholder) {
-			pats := c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)
-			if len(pats) == 0 {
-				return false
-			}
-			repoMemberPats = append(repoMemberPats, pats)
 			continue
 		}
 		expanded := strings.ReplaceAll(cp.Target, AgentPlaceholder, agent)
 		pair, err := grants.ParsePair(cp.Permission, expanded, catalog)
 		if err != nil {
-			return false
-		}
-		terms := ApprovalPair{
-			Pair:      pair,
-			AgentName: agent,
-			Client:    client,
-			// Capability rules may cover non-{repo} members too; if so,
-			// defer policy check to leaf when we have a concrete target.
-		}
-		if pair.Permission == secretpolicy.PermTokenRaw {
-			terms.MaxRedemptions = 1
+			return CapabilityUnavailable
 		}
 		if pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
-			return false
+			return CapabilityUnavailable
+		}
+	}
+
+	// Check named capability rules directly without enumerating per-member
+	// combinations so group names and combination caps never hide them.
+	sawLimit := false
+	for _, p := range paths {
+		for _, r := range c.rulesForGroup(p.group) {
+			if r.Capability != capability.Name {
+				continue
+			}
+			rp, ok := splitRepoPattern(r.RepoRule.RepoPattern)
+			if !ok {
+				continue
+			}
+			o, stO := intersectGlobs([]string{rp.ownerPat}, segmentOwner)
+			if stO == globBudgetExhausted {
+				sawLimit = true
+				continue
+			}
+			if stO != globMatched {
+				continue
+			}
+			rn, stR := intersectGlobs([]string{rp.repoPat}, segmentRepo)
+			if stR == globBudgetExhausted {
+				sawLimit = true
+				continue
+			}
+			if stR != globMatched {
+				continue
+			}
+			if c.capabilityRequestableForTarget(capability, client, agent, o+"/"+rn, signingConfigured, catalog) {
+				return CapabilityAvailable
+			}
+		}
+	}
+
+	var repoMemberPats [][]repoPatternPair
+	for _, cp := range capability.Pairs {
+		if !strings.Contains(cp.Target, RepoPlaceholder) {
+			continue
+		}
+		pats, unverified := c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)
+		if unverified {
+			sawLimit = true
+		}
+		if len(pats) == 0 && !unverified {
+			return CapabilityUnavailable
+		}
+		if len(pats) > 0 {
+			repoMemberPats = append(repoMemberPats, pats)
 		}
 	}
 	if len(repoMemberPats) == 0 {
-		return c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog)
+		if sawLimit {
+			return CapabilityUnverified
+		}
+		if c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog) {
+			return CapabilityAvailable
+		}
+		return CapabilityUnavailable
 	}
 	// Order members with fewest candidate patterns first to prune early.
 	slices.SortFunc(repoMemberPats, func(a, b []repoPatternPair) int {
@@ -744,13 +880,22 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 		if idx == len(repoMemberPats) {
 			leaves++
 			if leaves > maxLeafChecks {
+				sawLimit = true
 				return false
 			}
 			o, stO := intersectGlobs(ownerPats, segmentOwner)
+			if stO == globBudgetExhausted {
+				sawLimit = true
+				return false
+			}
 			if stO != globMatched {
 				return false
 			}
 			r, stR := intersectGlobs(repoPats, segmentRepo)
+			if stR == globBudgetExhausted {
+				sawLimit = true
+				return false
+			}
 			if stR != globMatched {
 				return false
 			}
@@ -758,6 +903,7 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 		}
 		for _, rp := range repoMemberPats[idx] {
 			if leaves >= maxLeafChecks {
+				sawLimit = true
 				return false
 			}
 			prevO, prevR := len(ownerPats), len(repoPats)
@@ -767,11 +913,17 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 			if rp.repoPat != "*" {
 				repoPats = append(repoPats, rp.repoPat)
 			}
-			// Prune as soon as the partial intersection is proven empty.
+			// Prune only when the partial intersection is proven empty.
 			_, stO := intersectGlobs(ownerPats, segmentOwner)
-			if stO == globMatched {
+			switch stO {
+			case globBudgetExhausted:
+				sawLimit = true
+			case globMatched:
 				_, stR := intersectGlobs(repoPats, segmentRepo)
-				if stR == globMatched {
+				switch stR {
+				case globBudgetExhausted:
+					sawLimit = true
+				case globMatched:
 					if dfs(idx + 1) {
 						return true
 					}
@@ -782,7 +934,13 @@ func (c *Config) capabilityHasRequestableRepo(capability Capability, client, age
 		}
 		return false
 	}
-	return dfs(0)
+	if dfs(0) {
+		return CapabilityAvailable
+	}
+	if sawLimit {
+		return CapabilityUnverified
+	}
+	return CapabilityUnavailable
 }
 
 func validOwnerSegment(s string) bool {

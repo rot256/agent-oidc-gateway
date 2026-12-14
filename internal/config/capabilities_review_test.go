@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -213,4 +214,308 @@ func TestCapabilitiesReviewCatalogDynamicAgent(t *testing.T) {
 	if _, err := ParseStrict([]byte(raw[:start] + raw[end:])); err != nil {
 		t.Fatalf("config without optional signing: %v", err)
 	}
+}
+
+var (
+	reviewOwnerRE = regexp.MustCompile("^[a-z0-9][a-z0-9-]*(_[a-z0-9]{3,8})?$")
+	reviewRepoRE  = regexp.MustCompile("^[a-z0-9._-]{1,100}$")
+)
+
+func reviewSegmentValid(s string, k globSegmentKind) bool {
+	if k == segmentOwner {
+		return len(s) <= 39 && reviewOwnerRE.MatchString(s)
+	}
+	return reviewRepoRE.MatchString(s) && s != "." && s != ".." && !strings.HasSuffix(s, ".git")
+}
+
+func reviewSegmentMatchesAll(s string, ps []string, k globSegmentKind) bool {
+	if !reviewSegmentValid(s, k) {
+		return false
+	}
+	for _, p := range ps {
+		if ok, _ := path.Match(strings.ToLower(p), s); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func reviewPermutations(ps []string, fn func([]string)) {
+	var walk func(int)
+	walk = func(i int) {
+		if i == len(ps) {
+			fn(ps)
+			return
+		}
+		for j := i; j < len(ps); j++ {
+			ps[i], ps[j] = ps[j], ps[i]
+			walk(i + 1)
+			ps[i], ps[j] = ps[j], ps[i]
+		}
+	}
+	walk(0)
+}
+
+func TestCapabilitiesReviewGlobExhaustive(t *testing.T) {
+	pool := []string{"*", "a", "b", "a*", "*b", "**a**", "*a*b", "a*b*", "*bb*", "ab", "b*a", "*ba", "aa*", "b**b"}
+	var words []string
+	var generate func(string)
+	generate = func(w string) {
+		if w != "" {
+			words = append(words, w)
+		}
+		if len(w) < 8 {
+			generate(w + "a")
+			generate(w + "b")
+		}
+	}
+	generate("")
+	matches := map[string]map[string]bool{}
+	for _, p := range pool {
+		matches[p] = map[string]bool{}
+		for _, w := range words {
+			matches[p][w], _ = path.Match(p, w)
+		}
+	}
+	sets, calls, yes := 0, 0, 0
+	var choose func(int, []string)
+	choose = func(i int, ps []string) {
+		if len(ps) >= 3 {
+			exists := slices.ContainsFunc(words, func(w string) bool {
+				for _, p := range ps {
+					if !matches[p][w] {
+						return false
+					}
+				}
+				return true
+			})
+			sets++
+			if exists {
+				yes++
+			}
+			for _, kind := range []globSegmentKind{segmentOwner, segmentRepo} {
+				first := ""
+				seen := false
+				reviewPermutations(ps, func(q []string) {
+					w, st := intersectGlobs(q, kind)
+					calls++
+					if st == globBudgetExhausted || exists != (st == globMatched) || exists && !reviewSegmentMatchesAll(w, q, kind) || seen && first != w {
+						t.Fatalf("%v kind=%d exists=%t got %q %v first %q", q, kind, exists, w, st, first)
+					}
+					first = w
+					seen = true
+				})
+			}
+		}
+		if len(ps) < 4 {
+			for j := i; j < len(pool); j++ {
+				choose(j+1, append(ps, pool[j]))
+			}
+		}
+	}
+	choose(0, nil)
+	t.Logf("sets=%d positive=%d words=%d ordered checks=%d", sets, yes, len(words), calls)
+}
+
+func TestCapabilitiesReviewGlobLimits(t *testing.T) {
+	rep := strings.Repeat
+	for _, x := range []struct {
+		name string
+		k    globSegmentKind
+		ps   []string
+		w    string
+	}{
+		{"dot", segmentRepo, []string{".", "*", "*."}, ""},
+		{"two-dots", segmentRepo, []string{"..", "*.", ".*"}, ""},
+		{"three-dots", segmentRepo, []string{"...", "*.", ".*"}, "..."},
+		{"git", segmentRepo, []string{"*.GIT", "*it", "a*"}, ""},
+		{"git-plus", segmentRepo, []string{"*.git*", "*t*", "a*"}, "a.gita"},
+		{"100", segmentRepo, []string{rep("a", 50) + "*", "*" + rep("b", 50), "*ab*"}, rep("a", 50) + rep("b", 50)},
+		{"101", segmentRepo, []string{rep("a", 51) + "*", "*" + rep("b", 50), "*ab*"}, ""},
+		{"100-plus-star", segmentRepo, []string{rep("a", 100) + "*", "*a", "a*"}, rep("a", 100)},
+		{"100-git", segmentRepo, []string{rep("a", 96) + ".git*", "*t*", "a*"}, ""},
+		{"39", segmentOwner, []string{rep("a", 35) + "_*", "*abc", "*_*"}, rep("a", 35) + "_abc"},
+		{"40", segmentOwner, []string{rep("a", 36) + "_*", "*abc", "*_*"}, ""},
+		{"dash", segmentOwner, []string{"-a*", "*a", "*"}, ""},
+		{"managed-short", segmentOwner, []string{"a_ab", "a*", "*b"}, ""},
+		{"managed-eight", segmentOwner, []string{"a_12345678", "a*", "*8"}, "a_12345678"},
+		{"managed-nine", segmentOwner, []string{"a_123456789", "a*", "*9"}, ""},
+		{"star-127", segmentRepo, []string{rep("a*", 63) + "a", "a*", "*a"}, rep("a", 64)},
+		{"star-128", segmentRepo, []string{rep("a*", 64), "a*", "*a"}, rep("a", 64)},
+		{"star-199", segmentRepo, []string{rep("a*", 99) + "a", "a*", "*a"}, rep("a", 100)},
+		{"star-201", segmentRepo, []string{"*" + rep("a*", 100), "a*", "*a"}, rep("a", 100)},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			if x.w != "" && !reviewSegmentMatchesAll(x.w, x.ps, x.k) {
+				t.Fatal("fixture")
+			}
+			var first string
+			reviewPermutations(x.ps, func(q []string) {
+				w, st := intersectGlobs(q, x.k)
+				if st == globBudgetExhausted || (st == globMatched) != (x.w != "") || st == globMatched && !reviewSegmentMatchesAll(w, q, x.k) || first != "" && w != first {
+					t.Fatalf("status=%d got %q example %q", st, w, x.w)
+				}
+				first = w
+			})
+		})
+	}
+}
+
+func TestCapabilitiesReviewGlobBudget(t *testing.T) {
+	for _, p := range [][]string{
+		{"team-*", "*api*", "*-prod"},
+		{"*payments*", "*web*", "*prod*", "*region*"},
+		{"*team*catalog*", "*deploy*prod*", "*service*app*", "*infra*eu*"},
+		{"*acme*api*v1*", "*svc*prod*eu*", "*go*team*dev*", "*data*ops*qa*"},
+	} {
+		for _, b := range []int{0, 1, maxGlobSearchStates} {
+			w, st := intersectGlobsWithBudget(p, segmentRepo, b)
+			if b <= 1 && st != globBudgetExhausted || b > 1 && (st != globMatched || !reviewSegmentMatchesAll(w, p, segmentRepo)) {
+				t.Errorf("budget=%d patterns=%v status=%d witness=%q", b, p, st, w)
+			}
+		}
+	}
+}
+
+func TestCapabilitiesReviewCoverageAndLimits(t *testing.T) {
+	allPerms := []string{
+		"github:contents:read", "github:issues:read", "github:actions:read", "github:pull-requests:read",
+		"github:issues:write", "github:actions:write", "github:pull-requests:write", "github:contents:write",
+	}
+	buildCfg := func(t *testing.T, groups map[string][]string, perms []string) *Config {
+		t.Helper()
+		var pairs []string
+		for _, p := range perms {
+			pairs = append(pairs, p+"={repo}")
+		}
+		cfg := &Config{
+			Capabilities:     map[string]CapabilityConfig{"work": {Description: "Work", Pairs: pairs}},
+			CredentialGroups: groups,
+			Access:           map[string]*AccessEntry{},
+		}
+		for g := range groups {
+			u := "alice"
+			if g == "bob" {
+				u = "bob"
+			}
+			cfg.Access[g] = &AccessEntry{Principals: []string{"user:" + u}}
+		}
+		if err := cfg.validateACL(); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	checkVisible := func(t *testing.T, c *Config, slug string) {
+		t.Helper()
+		cap, _ := c.CapabilityFor("work", "")
+		eligible := c.capabilityRequestableForTarget(cap, "", "worker", slug, true, c.Catalog())
+		visible := c.CapabilityVisibleFor(cap, "", "worker", true)
+		if !eligible || !visible {
+			t.Errorf("target=%s eligible=%t visible=%t, want both true", slug, eligible, visible)
+		}
+	}
+	t.Run("mask", func(t *testing.T) {
+		c := buildCfg(t, map[string][]string{"tools": {"github:contents:read acme/" + strings.Repeat("a*", 64)}}, allPerms[:1])
+		checkVisible(t, c, "acme/"+strings.Repeat("a", 64))
+	})
+	t.Run("states", func(t *testing.T) {
+		pats := []string{"*app*dev*", "*ops*eu*", "*web*qa*", "*api*prod*", "*team*db*", "*svc*go*", "*data*ci*"}
+		var rules []string
+		for i, p := range pats {
+			rules = append(rules, allPerms[i]+" acme/"+p)
+		}
+		w := "app-dev-ops-eu-web-qa-api-prod-team-db-svc-go-data-ci"
+		if !reviewSegmentMatchesAll(w, pats, segmentRepo) {
+			t.Fatal("fixture")
+		}
+		_, st := intersectGlobs(pats, segmentRepo)
+		if st == globEmpty {
+			t.Fatal("reported empty")
+		}
+		c := buildCfg(t, map[string][]string{"tools": rules}, allPerms[:len(pats)])
+		checkVisible(t, c, "acme/"+w)
+		cap, _ := c.CapabilityFor("work", "")
+		if got := c.CapabilityAvailabilityFor(cap, "", "worker", true); got != CapabilityUnverified {
+			t.Errorf("CapabilityAvailabilityFor(states) = %v, want CapabilityUnverified", got)
+		}
+	})
+	for _, extra := range []string{"aa-common", "zz-common"} {
+		t.Run(extra, func(t *testing.T) {
+			groups := map[string][]string{extra: {"work team/app"}}
+			for i, p := range allPerms[:6] {
+				name := "alice"
+				if i == 0 {
+					name = "bob"
+				}
+				for _, rp := range []string{"acme/*", "acme/a*", "acme/*b", "acme/*c*"} {
+					groups[name] = append(groups[name], p+" "+rp)
+				}
+			}
+			c := buildCfg(t, groups, allPerms[:6])
+			checkVisible(t, c, "team/app")
+		})
+	}
+}
+
+func TestCapabilitiesReviewTemplateCatalogValidation(t *testing.T) {
+	raw := string(loadFilledExampleGatewayYAML(t))
+	cfg, err := ParseStrict([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		pair, agent string
+		valid       bool
+	}{
+		{"token:use={agent}-api@https://search.example.com", "search", true},
+		{"token:use=search-api@https://{agent}.example.com", "search", true},
+		{"token:use=https://{agent}.example.com", "search", true},
+		{"token:use=absent@https://{agent}.example.com", "search", false},
+		{"hcloud:dns=staging/example.com/{agent}", "worker", true},
+		{"hcloud:dns=absent/example.com/{agent}", "worker", false},
+		{"hcloud:dns=absent/{agent}.example.com", "worker", false},
+		{"hcloud:dns={agent}/example.com", "staging", true},
+		{"aws:assume=example-role@arn:aws:s3:::{agent}", "worker", true},
+		{"aws:assume=absent@arn:aws:s3:::{agent}", "worker", false},
+	} {
+		t.Run(x.pair, func(t *testing.T) {
+			perm, target, _ := strings.Cut(strings.ReplaceAll(x.pair, "{agent}", x.agent), "=")
+			_, e := grants.ParsePair(perm, target, cfg.Catalog())
+			if (e == nil) != x.valid {
+				t.Fatalf("fixture %s: %v", x.pair, e)
+			}
+			changed := strings.Replace(raw, "github:contents:read={repo}", x.pair, 1)
+			_, e = ParseStrict([]byte(changed))
+			if (e == nil) != x.valid {
+				t.Errorf("%s for %s expected valid=%t got %v", x.pair, x.agent, x.valid, e)
+			}
+		})
+	}
+
+	// Conflicting fixed repository spellings (case-differing) in one capability
+	// definition are rejected at config load.
+	t.Run("conflicting_fixed_repo_case", func(t *testing.T) {
+		bad := &Config{
+			Capabilities: map[string]CapabilityConfig{
+				"work": {
+					Description: "Work",
+					Pairs:       []string{"github:contents:read=Acme/App", "github:issues:read=acme/app"},
+				},
+			},
+		}
+		if err := bad.validateACL(); err == nil {
+			t.Fatal("expected config error for case-conflicting fixed repo spellings")
+		}
+		good := &Config{
+			Capabilities: map[string]CapabilityConfig{
+				"work": {
+					Description: "Work",
+					Pairs:       []string{"github:contents:read=acme/app", "github:issues:read=acme/app"},
+				},
+			},
+		}
+		if err := good.validateACL(); err != nil {
+			t.Fatalf("same-case fixed repo spellings unexpectedly failed: %v", err)
+		}
+	})
 }

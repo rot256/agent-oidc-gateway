@@ -30,27 +30,28 @@ const (
 	maxGlobSearchStates = 32768
 )
 
-// globMask represents the active NFA positions of one glob pattern of
-// length <= 100 (at most 101 positions: 0..len(p)).
-type globMask [2]uint64
-
-func (m *globMask) set(pos int) {
-	if pos < 64 {
-		m[0] |= 1 << pos
-	} else {
-		m[1] |= 1 << (pos - 64)
-	}
+// globBitSet helpers operate on a dynamically-sized []uint64 bitset holding
+// NFA positions 0..len(p) for a normalized pattern of arbitrary length
+// (up to 202+ positions for 100 literals with alternating stars).
+func globWordCount(patLen int) int {
+	return (patLen + 64) / 64
 }
 
-func (m globMask) has(pos int) bool {
-	if pos < 64 {
-		return (m[0] & (1 << pos)) != 0
-	}
-	return (m[1] & (1 << (pos - 64))) != 0
+func globBitSet(words []uint64, pos int) {
+	words[pos>>6] |= 1 << (uint(pos) & 63)
 }
 
-func (m globMask) isZero() bool {
-	return m[0] == 0 && m[1] == 0
+func globBitHas(words []uint64, pos int) bool {
+	return (words[pos>>6] & (1 << (uint(pos) & 63))) != 0
+}
+
+func globBitsZero(words []uint64) bool {
+	for _, w := range words {
+		if w != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func collapseStars(p string) string {
@@ -72,28 +73,27 @@ func collapseStars(p string) string {
 	return b.String()
 }
 
-func globEpsClose(p string, m globMask) globMask {
+func globEpsClose(p string, words []uint64) {
 	for i := range len(p) {
-		if p[i] == '*' && m.has(i) {
-			m.set(i + 1)
+		if p[i] == '*' && globBitHas(words, i) {
+			globBitSet(words, i+1)
 		}
 	}
-	return m
 }
 
-func globStep(p string, m globMask, ch byte) globMask {
-	var next globMask
+func globStep(p string, src, dst []uint64, ch byte) bool {
 	for i := range len(p) {
-		if !m.has(i) {
+		if !globBitHas(src, i) {
 			continue
 		}
 		if p[i] == '*' {
-			next.set(i)
+			globBitSet(dst, i)
 		} else if p[i] == ch {
-			next.set(i + 1)
+			globBitSet(dst, i+1)
 		}
 	}
-	return globEpsClose(p, next)
+	globEpsClose(p, dst)
+	return !globBitsZero(dst)
 }
 
 // Segment grammar DFAs matching internal/github/githubpolicy/grammar.go:
@@ -223,14 +223,12 @@ func segmentMaxLen(kind globSegmentKind) int {
 	return maxRepoSegmentLen
 }
 
-func encodeGlobState(masks []globMask, gram uint8) string {
-	buf := make([]byte, len(masks)*16+1)
-	for i, m := range masks {
-		off := i * 16
-		v0, v1 := m[0], m[1]
+func encodeGlobState(words []uint64, gram uint8) string {
+	buf := make([]byte, len(words)*8+1)
+	for i, v := range words {
+		off := i * 8
 		for b := range 8 {
-			buf[off+b] = byte(v0 >> (b * 8))
-			buf[off+8+b] = byte(v1 >> (b * 8))
+			buf[off+b] = byte(v >> (b * 8))
 		}
 	}
 	buf[len(buf)-1] = gram
@@ -308,21 +306,30 @@ func intersectGlobsWithBudget(rawPatterns []string, kind globSegmentKind, budget
 	}
 	slices.Sort(alpha)
 
-	initMasks := make([]globMask, len(pats))
+	offsets := make([]int, len(pats))
+	counts := make([]int, len(pats))
+	totalWords := 0
 	for i, p := range pats {
-		var m globMask
-		m.set(0)
-		initMasks[i] = globEpsClose(p, m)
+		offsets[i] = totalWords
+		counts[i] = globWordCount(len(p))
+		totalWords += counts[i]
+	}
+
+	initWords := make([]uint64, totalWords)
+	for i, p := range pats {
+		w := initWords[offsets[i] : offsets[i]+counts[i]]
+		globBitSet(w, 0)
+		globEpsClose(p, w)
 	}
 
 	type node struct {
-		masks []globMask
+		words []uint64
 		gram  uint8
 		word  string
 	}
 	visited := make(map[string]struct{}, 256)
-	visited[encodeGlobState(initMasks, 0)] = struct{}{}
-	queue := []node{{masks: initMasks, gram: 0}}
+	visited[encodeGlobState(initWords, 0)] = struct{}{}
+	queue := []node{{words: initWords, gram: 0}}
 
 	expansions := 0
 	for len(queue) > 0 {
@@ -332,7 +339,7 @@ func intersectGlobsWithBudget(rawPatterns []string, kind globSegmentKind, budget
 		if segmentAccepts(kind, cur.gram) {
 			allMatch := true
 			for i, p := range pats {
-				if !cur.masks[i].has(len(p)) {
+				if !globBitHas(cur.words[offsets[i]:offsets[i]+counts[i]], len(p)) {
 					allMatch = false
 					break
 				}
@@ -353,25 +360,24 @@ func intersectGlobsWithBudget(rawPatterns []string, kind globSegmentKind, budget
 			if !ok {
 				continue
 			}
-			nextMasks := make([]globMask, len(pats))
+			nextWords := make([]uint64, totalWords)
 			alive := true
 			for i, p := range pats {
-				nm := globStep(p, cur.masks[i], ch)
-				if nm.isZero() {
+				off, cnt := offsets[i], counts[i]
+				if !globStep(p, cur.words[off:off+cnt], nextWords[off:off+cnt], ch) {
 					alive = false
 					break
 				}
-				nextMasks[i] = nm
 			}
 			if !alive {
 				continue
 			}
-			key := encodeGlobState(nextMasks, nextGram)
+			key := encodeGlobState(nextWords, nextGram)
 			if _, seen := visited[key]; seen {
 				continue
 			}
 			visited[key] = struct{}{}
-			queue = append(queue, node{masks: nextMasks, gram: nextGram, word: cur.word + string(ch)})
+			queue = append(queue, node{words: nextWords, gram: nextGram, word: cur.word + string(ch)})
 		}
 	}
 	return "", globEmpty
