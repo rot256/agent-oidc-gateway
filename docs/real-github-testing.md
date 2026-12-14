@@ -99,19 +99,25 @@ upload window.
      independent of `t.Context()`) and the `if: always()` workflow step
      (`scripts/cleanup-real-github-e2e.py --manifest "$GW_E2E_CLEANUP_MANIFEST"`)
      touch ONLY unretired entries from that run's own manifest:
-     - owned PRs are explicitly closed and verified BEFORE deleting refs; if a
-       PR lookup (including HTTP 404 on a recorded PR), close, verification, or
-       unrecorded-PR lookup with an ambiguous open PR on the exact head branch
-       fails, both linked refs are kept pending while unrelated fixtures
+     - owned PRs are explicitly closed and verified BEFORE deleting refs,
+       matching exact head branch, recorded base branch, author, and title
+       prefix, rechecking full identity immediately before closing and again
+       when confirming closure; if a PR lookup (including HTTP 404 on a
+       recorded PR), close, verification, or unnumbered lookup with an
+       ambiguous open PR or malformed/missing PR number on the exact head
+       branch fails, both linked refs are kept pending while unrelated fixtures
        continue to be cleaned;
-     - verified merged PR `merge_commit_sha` values are persisted onto linked
-       base refs in the manifest before retiring the PR so retries never lose
-       the expected merge tip;
-     - refs are deleted conditionally on expected tips (`--force-with-lease` on
-       the normal write paths; tip SHA check against recorded `expected_shas`
-       plus verified merge tips during recovery) only when
-       `absent_before_create` was confirmed (skipping changed or ambiguous
-       refs, confirming `422`/`404` DELETEs with follow-up `GET`);
+     - a `merge_commit_sha` expands the linked base ref's allowed tips ONLY
+       when the matching PR reports `merged: true` into that base, and is
+       persisted onto the linked base ref in the manifest before retiring the
+       PR so retries never lose the expected merge tip;
+     - refs are deleted ONLY when `absent_before_create` was confirmed and ONLY
+       via lease-checked `git push --force-with-lease=refs/<ref>:<sha> origin
+       :refs/<ref>` on EVERY path (normal writes, in-process `t.Cleanup`,
+       emergency refusal cleanup, and external `cleanup-real-github-e2e.py`),
+       never falling back to unconditional REST `DELETE`; if the tip changed or
+       lease-checked deletion is not possible, the entry stays pending for
+       manual action;
      - issues are verified by exact title, marker, author, and non-PR type,
        collecting candidates from a stable listing before mutating and failing
        on incomplete pagination;
@@ -119,22 +125,49 @@ upload window.
        retirement state is persisted atomically after each completed cleanup
        step;
      - any unretired GitHub Project draft entry in the manifest causes the
-       external REST cleanup script to exit non-zero rather than dropping the
+       external fallback script to exit non-zero rather than dropping the
        record;
      - on cleanup failure, the secret-free manifest is kept on disk and
        uploaded as a workflow artifact (`retention-days: 7`) so an operator can
        inspect pending records or rerun `scripts/cleanup-real-github-e2e.py`.
    - **Manual orphan removal (crashed runner):** Because canary fixtures live
      in disposable test repositories, an orphan left behind if a runner is lost
-     before uploading its manifest is harmless and can be removed manually:
-     1. List branches (`agent/canary/write-run-<runID>a<attempt>-*`), tags
-        (`canary-probe/run-<runID>a<attempt>-*`), open PRs, or open issues
-        matching the run's full generated identity (`runID`, `attempt`,
-        `token`, and `nonce`).
-     2. Confirm in GitHub Actions that workflow run `<runID>` attempt
-        `<attempt>` has finished (`completed`) and is no longer running.
-     3. Close any matching open PRs first, then delete the matching throwaway
-        branches/tags and close any matching open throwaway issues by hand.
+     before uploading its manifest is harmless and can be removed manually
+     after checking every identity field (never act on a wildcard listing
+     alone):
+     1. Confirm in GitHub Actions that workflow run `<runID>` attempt
+        `<attempt>` is `completed` and no longer running.
+     2. Verify the full exact identity of every candidate fixture for the tuple
+        `(<runID>a<attempt>, <token>, <nonce>)`:
+        - **Pull requests:** exact head branch and exact paired base branch
+          (`agent/canary/write-run-<runID>a<attempt>-<token>-<nonce>-head` ->
+          `...-base`, or `...-mergehead` -> `...-mergebase`), exact author
+          (`gw-test-user`), and exact title prefix
+          (`gw-canary write probe [run:<runID>a<attempt> token:<token> id:<nonce>]`,
+          with ` merge-no-sha` appended for the no-SHA merge pair).
+        - **Branches:** exact full branch name with one of the generated roles
+          (`head`, `base`, `mergehead`, `mergebase`, `collab`) under
+          `agent/canary/write-run-<runID>a<attempt>-<token>-<nonce>-<role>`,
+          and inspect the current remote tip commit SHA to confirm it belongs
+          to that run before deleting.
+        - **Tags:** exact tag name
+          `canary-probe/run-<runID>a<attempt>-<token>-<nonce>` and expected
+          target commit SHA.
+        - **Issues:** confirm non-PR issue type (`pull_request` absent), exact
+          author (`gw-test-user`), exact title
+          `gw-canary write probe [run:<runID>a<attempt> token:<token> id:<nonce>]`,
+          and exact body marker
+          `gw-canary-owner: run=<runID>a<attempt> token=<token> id=<nonce>`.
+        - **Projects drafts:** exact title
+          `gw canary draft [run:<runID>a<attempt> token:<token> id:<nonce>]`
+          and recorded item ID (if present in the uploaded manifest).
+     3. Close matching open pull requests first and re-read each PR to confirm
+        `state: closed` with matching identity before deleting either its head
+        or base branch. Delete each branch or tag with a lease-checked push
+        (`git push --force-with-lease=refs/<ref>:<observedSHA> origin :refs/<ref>`),
+        then close any matching open non-PR issue. **Stop immediately and leave
+        fixtures untouched if any identity check is uncertain, a current tip
+        SHA is unexpected, or a PR closure cannot be verified.**
 5. **Collaborator repository.** Both classic tokens run a focused read subset
    (`repo view` text/JSON/lowercase, `issue list`, `pr list`, optional `pr
    checks` comparing legitimate matching nonzero exits 0/1/8 when a PR is

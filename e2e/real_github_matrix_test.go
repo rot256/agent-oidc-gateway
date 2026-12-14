@@ -670,7 +670,7 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 		runID := strconv.FormatInt(run.ID, 10)
 
 		// Token-profile PR view, checks, and statusCheckRollup expectations.
-		checkTokenPRViewAndChecks(t, p.kind, oracle, wsDir, repoSlug, prNum, realGitHubProbeBranch, probePR)
+		checkTokenPRViewAndChecks(t, p.kind, oracle, wsDir, repoSlug, prNum, realGitHubProbeBranch, probeTip, probePR)
 
 		var runs []ghListedRun
 		oracle.compareJSON(t, "run-list-json", wsDir, &runs, "run", "list", "-R", repoSlug, "--branch", realGitHubProbeBranch, "--commit", probeTip, "--limit", "20",
@@ -746,6 +746,8 @@ func runRealGitHubTokenPass(t *testing.T, p realGitHubTokenPass) {
 	cleaner := canaryCleaner{
 		api:        p.ghAPIClient,
 		apiBaseURL: githubpolicy.DefaultGitHubAPIBaseURL,
+		gitBaseURL: defaultRealGitHubGitBaseURL,
+		gitBin:     p.gitBin,
 		token:      p.token,
 		tokenKind:  p.kind,
 		repoSlug:   repoSlug,
@@ -939,6 +941,8 @@ func runRealGitHubCollabRepo(
 	cleaner := canaryCleaner{
 		api:        p.ghAPIClient,
 		apiBaseURL: githubpolicy.DefaultGitHubAPIBaseURL,
+		gitBaseURL: defaultRealGitHubGitBaseURL,
+		gitBin:     p.gitBin,
 		token:      p.token,
 		tokenKind:  p.kind,
 		repoSlug:   collabSlug,
