@@ -3,10 +3,12 @@ package github
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // GraphQLError is a GraphQL response from GitHub that carried errors. It
@@ -22,6 +24,11 @@ import (
 // when GitHub refused it with INSUFFICIENT_SCOPES errors only.
 type GraphQLError struct {
 	Errors []GraphQLErrorEntry
+	// rateLimitWait records the retry wait parsed from the original GraphQL
+	// response headers (Retry-After / X-RateLimit-Reset) so a mixed response
+	// whose ignorable project errors are stripped still classifies surviving
+	// RATE_LIMITED errors with the original timing.
+	rateLimitWait time.Duration
 }
 
 // GraphQLErrorEntry is one error of a GraphQL response.
@@ -125,6 +132,25 @@ func isChecksRollupPath(path []string) bool {
 	_, err := strconv.Atoi(path[n-3])
 	return path[n-5] == checksAlias && path[n-4] == "nodes" && err == nil &&
 		path[n-2] == "commit" && path[n-1] == "statusCheckRollup"
+}
+
+// classify maps a GraphQLError to the same typed APIError used for unmixed
+// GraphQL responses when every error is NOT_FOUND (404) or RATE_LIMITED (429
+// with the original response's retry wait); otherwise it returns e unchanged.
+func (e *GraphQLError) classify() error {
+	if len(e.Errors) == 0 {
+		return e
+	}
+	// Not found is an expected outcome, answered with 404 like a REST read.
+	if e.allOfType("NOT_FOUND") {
+		return &APIError{StatusCode: http.StatusNotFound}
+	}
+	// GitHub answers an exhausted GraphQL primary rate limit with HTTP 200,
+	// a RATE_LIMITED error, and rate-limit headers.
+	if e.allOfType("RATE_LIMITED") {
+		return &APIError{StatusCode: http.StatusTooManyRequests, RateLimited: true, RetryAfter: e.rateLimitWait}
+	}
+	return e
 }
 
 // withoutIgnorableProjectErrors splits out errors that gh ignores when
