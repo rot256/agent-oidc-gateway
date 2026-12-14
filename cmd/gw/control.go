@@ -722,12 +722,13 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
 		printControlAPIError(opts.stderr, "gw status", err, false)
+		if errors.Is(err, gwclient.ErrWorkspaceNotFound) || errors.Is(err, gwclient.ErrNotEnrolled) {
+			gwclient.WarnLeftoverStageDirsForCwd(opts.stderr, opts.cwd, opts.getenv)
+		}
 		return exitError
 	}
 	defer sess.Close()
-	if sess.Workspace != nil {
-		gwclient.WarnLeftoverStageDirs(opts.stderr, sess.Workspace.Path)
-	}
+	sess.WarnLeftoverStageDirs(opts.stderr)
 
 	if len(pf.positional) == 1 {
 		view, err := sess.GetRequestStatus(ctx, pf.positional[0], 0)
