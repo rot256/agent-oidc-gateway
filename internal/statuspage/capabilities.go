@@ -221,8 +221,9 @@ func plainEntries(inputs []permissionInput) []permissionEntry {
 	return entries
 }
 
-// sessionCapability returns the agent's access matching key and its live
-// grant IDs, or the zero value when the snapshot has none.
+// sessionCapability returns the agent's access matching key by definition
+// identity or own GrantIDs first, falling back to borrowed pair coverage
+// only when neither matches.
 func sessionCapability(view credservice.SessionView, key capabilityGroupKey, groupInputs []permissionInput) credservice.CapabilityAccess {
 	grantIDs := make(map[string]struct{}, len(groupInputs))
 	for _, in := range groupInputs {
@@ -230,23 +231,37 @@ func sessionCapability(view credservice.SessionView, key capabilityGroupKey, gro
 			grantIDs[in.Row.Grant.GrantID] = struct{}{}
 		}
 	}
-	var fallback *credservice.CapabilityAccess
+	var byBorrowed, fallback *credservice.CapabilityAccess
 	for i := range view.Capabilities {
 		access := &view.Capabilities[i]
 		if access.Name != key.Ref.Name || access.Target != key.Ref.Target {
 			continue
 		}
+		if key.DefID != "" && access.DefID != "" && access.DefID == key.DefID {
+			return *access
+		}
 		if fallback == nil {
 			fallback = access
 		}
 		if len(grantIDs) == 0 {
-			return *access
+			continue
 		}
-		for _, p := range access.Pairs {
-			if _, ok := grantIDs[p.GrantID]; ok {
+		for _, gid := range access.GrantIDs {
+			if _, ok := grantIDs[gid]; ok {
 				return *access
 			}
 		}
+		if byBorrowed == nil {
+			for _, p := range access.Pairs {
+				if _, ok := grantIDs[p.GrantID]; ok {
+					byBorrowed = access
+					break
+				}
+			}
+		}
+	}
+	if byBorrowed != nil {
+		return *byBorrowed
 	}
 	if fallback != nil {
 		return *fallback

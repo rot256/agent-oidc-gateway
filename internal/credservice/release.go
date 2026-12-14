@@ -3,7 +3,6 @@ package credservice
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -112,21 +111,11 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 					matchedIssued = append(matchedIssued, g)
 				}
 			}
-			// If the agent omitted the target but holds live grants under this
-			// capability name for one or more targets, refuse with the live
-			// grant IDs and targets so the agent can choose explicitly.
+			// If the agent omitted the target and holds no targetless grants
+			// under this capability name, release every live grant issued under
+			// this capability name across all targets and definition generations.
 			if len(matchedIssued) == 0 && len(issuedByName) > 0 && raw.Target == "" {
-				var ids, targets []string
-				for _, g := range issuedByName {
-					ids = append(ids, g.id)
-					if g.capability.Target != "" && !slices.Contains(targets, raw.Permission+"="+g.capability.Target) {
-						targets = append(targets, raw.Permission+"="+g.capability.Target)
-					}
-				}
-				msg := fmt.Sprintf("Multiple targets or grants match capability %q (grant IDs: %s).", raw.Permission, strings.Join(ids, ", "))
-				suggestion := fmt.Sprintf("Specify %s or release by ID with \"gw rm --grant <grant_id>\".", strings.Join(targets, " / "))
-				bad.add(i, raw.Permission, errcode.InvalidPair, msg, suggestion)
-				continue
+				matchedIssued = issuedByName
 			}
 			for _, g := range matchedIssued {
 				for _, pair := range g.pairs {

@@ -256,3 +256,44 @@ func TestCapabilitiesReviewSeparateGenerationsAndPendingDescription(t *testing.T
 		}
 	})
 }
+
+func TestCapabilitiesReviewOverlapViewDescriptions(t *testing.T) {
+	ref := config.CapabilityRef{Name: "kit", Target: "acme/app"}
+	var v credservice.SessionView
+	v.Identity = testReviewIdentity()
+	v.ID = "auth_1"
+	for i, desc := range []string{"First dataset", "Second dataset"} {
+		perm := []string{"github:contents:read", "github:issues:read"}[i]
+		pair, e := grants.ParsePair(perm, "acme/app", nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		gid, def := []string{"gr_first", "gr_second"}[i], []string{"def-first", "def-second"}[i]
+		exp := time.Now().Add(time.Hour)
+		pv := credservice.ApprovePairView{
+			Pair: pair, RepoID: 42, RepoFullName: "acme/app",
+			Capability: ref, CapabilityDescription: desc, CapabilityDefID: def, AccessDuration: time.Hour,
+		}
+		v.Grants = append(v.Grants, credservice.GrantView{
+			ID: gid, Capability: ref, CapabilityDescription: desc, CapabilityDefID: def,
+			Lifetime: "1h", AccessDuration: time.Hour, ExpiresAt: exp,
+			ReviewPairs: []credservice.ApprovePairView{pv},
+		})
+		ap := credservice.CapabilityAccessPair{Permission: perm, Target: "acme/app", Live: true, GrantID: gid}
+		v.Capabilities = append(v.Capabilities, credservice.CapabilityAccess{
+			Name: "kit", Target: ref.Target, Description: desc, ExpiresAt: &exp,
+			GrantIDs: []string{gid}, Pairs: []credservice.CapabilityAccessPair{ap},
+		})
+	}
+	for _, overlap := range []bool{false, true} {
+		if overlap {
+			v.Capabilities[0].Pairs = append(v.Capabilities[0].Pairs, v.Capabilities[1].Pairs[0])
+		}
+		snap := credservice.StatusSnapshot{Sessions: []credservice.SessionView{v}}
+		html := renderTestUI(t, &reviewRenderService{snapshot: snap}, nil)("GET", "/", nil).Body.String()
+		a, b := strings.Count(html, "First dataset"), strings.Count(html, "Second dataset")
+		if a != 1 || b != 1 {
+			t.Errorf("overlap=%t first descriptions=%d second descriptions=%d", overlap, a, b)
+		}
+	}
+}
