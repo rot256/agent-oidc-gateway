@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 
@@ -1510,6 +1511,11 @@ func (m *canaryCleanupManifest) persistMergeTipForPR(repo, prID string, mergeSHA
 	if m == nil || prID == "" || len(mergeSHAs) == 0 {
 		return nil
 	}
+	for _, sha := range mergeSHAs {
+		if !isValidGitSHA(sha) {
+			return fmt.Errorf("refusing to persist invalid merge SHA %q for PR %s", sha, prID)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	changed := false
@@ -1517,7 +1523,7 @@ func (m *canaryCleanupManifest) persistMergeTipForPR(repo, prID string, mergeSHA
 		r := &m.data.Refs[i]
 		if r.Repo == repo && r.PRID == prID && r.AllowPRMergeTip {
 			for _, sha := range mergeSHAs {
-				if sha != "" && !slices.Contains(r.ExpectedSHAs, sha) {
+				if !slices.Contains(r.ExpectedSHAs, sha) {
 					r.ExpectedSHAs = append(r.ExpectedSHAs, sha)
 					changed = true
 				}
@@ -1767,25 +1773,132 @@ func (c canaryCleaner) repoOwner() string {
 	return owner
 }
 
-// getRefSHA inspects refs/<ref> via GET /git/ref/<ref>, returning (false, "", nil)
-// on 404, (true, sha, nil) on 200, and an error on any ambiguous status.
-func (c canaryCleaner) getRefSHA(ctx context.Context, ref string) (exists bool, sha string, err error) {
-	var body struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
+// Unified strict validators for cleanup API responses (identical rules in
+// Go here and Python in scripts/cleanup-real-github-e2e.py). Every API response
+// MUST pass its object validator before any field is read; any failure is
+// treated as ambiguous, keeping the object and any linked refs pending.
+
+func isValidGitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
 	}
-	status, err := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token, c.repoPath()+"/git/ref/"+ref, nil, http.StatusOK, &body)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidBranchName enforces the same branch-name rules as
+// `git check-ref-format --branch` plus no leading or trailing whitespace.
+func isValidBranchName(s string) bool {
+	if s == "" || strings.TrimSpace(s) != s || s == "@" || s == "HEAD" {
+		return false
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "-") || strings.HasPrefix(s, ".") ||
+		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock") {
+		return false
+	}
+	if strings.Contains(s, "//") || strings.Contains(s, "..") || strings.Contains(s, "@{") ||
+		strings.Contains(s, "/.") || strings.Contains(s, ".lock/") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+		switch r {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return false
+		}
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidGitHubState(s string) bool {
+	return s == "open" || s == "closed"
+}
+
+func isValidGitHubLogin(s string) bool {
+	return s != "" && strings.TrimSpace(s) == s
+}
+
+func decodeStrictJSONObject(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("expected JSON object")
+	}
+	return json.Unmarshal(trimmed, dst)
+}
+
+func decodeStrictJSONSlice(raw json.RawMessage) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, errors.New("expected JSON array")
+	}
+	var out []json.RawMessage
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("expected non-null JSON array")
+	}
+	return out, nil
+}
+
+func validateRefResponse(raw json.RawMessage, expectedRef string) (string, error) {
+	var doc struct {
+		Ref    json.RawMessage `json:"ref"`
+		Object json.RawMessage `json:"object"`
+	}
+	if err := decodeStrictJSONObject(raw, &doc); err != nil {
+		return "", fmt.Errorf("malformed ref payload: %w", err)
+	}
+	if rTrim := bytes.TrimSpace(doc.Ref); len(rTrim) > 0 && string(rTrim) != "null" {
+		var refStr string
+		if err := json.Unmarshal(rTrim, &refStr); err != nil {
+			return "", fmt.Errorf("malformed ref.ref field: %w", err)
+		}
+		if expectedRef != "" && refStr != "refs/"+expectedRef {
+			return "", fmt.Errorf("ref payload mismatch: got %q, want %q", refStr, "refs/"+expectedRef)
+		}
+	}
+	var obj struct {
+		SHA *string `json:"sha"`
+	}
+	if err := decodeStrictJSONObject(doc.Object, &obj); err != nil {
+		return "", fmt.Errorf("malformed ref.object: %w", err)
+	}
+	if obj.SHA == nil || !isValidGitSHA(*obj.SHA) {
+		return "", fmt.Errorf("malformed ref object.sha")
+	}
+	return *obj.SHA, nil
+}
+
+// getRefSHA inspects refs/<ref> via GET /git/ref/<ref>, returning (false, "", nil)
+// on 404, (true, sha, nil) on 200 with a valid 40-char lowercase hex SHA, and
+// an error on any ambiguous status or malformed payload.
+func (c canaryCleaner) getRefSHA(ctx context.Context, ref string) (exists bool, sha string, err error) {
+	var raw json.RawMessage
+	status, err := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token, c.repoPath()+"/git/ref/"+ref, nil, http.StatusOK, &raw)
 	if status == http.StatusNotFound {
 		return false, "", nil
 	}
 	if err != nil {
 		return false, "", fmt.Errorf("inspect ref %s refs/%s: %w", c.repoSlug, ref, err)
 	}
-	if body.Object.SHA == "" {
-		return false, "", fmt.Errorf("inspect ref %s refs/%s: empty object.sha", c.repoSlug, ref)
+	validatedSHA, err := validateRefResponse(raw, ref)
+	if err != nil {
+		return false, "", fmt.Errorf("inspect ref %s refs/%s: %w", c.repoSlug, ref, err)
 	}
-	return true, body.Object.SHA, nil
+	return true, validatedSHA, nil
 }
 
 func (c canaryCleaner) refExists(ctx context.Context, ref string) (bool, error) {
@@ -1930,27 +2043,104 @@ func (c canaryCleaner) cleanupRefEntry(ctx context.Context, e manifestRefEntry, 
 }
 
 type restPRIdentity struct {
-	Number         int    `json:"number"`
-	State          string `json:"state"`
-	Title          string `json:"title"`
-	Merged         bool   `json:"merged"`
-	MergeCommitSHA string `json:"merge_commit_sha"`
-	Head           struct {
-		Ref string `json:"ref"`
-	} `json:"head"`
-	Base struct {
-		Ref string `json:"ref"`
-	} `json:"base"`
-	User struct {
-		Login string `json:"login"`
-	} `json:"user"`
+	Number         int
+	State          string
+	Title          string
+	Merged         bool
+	MergeCommitSHA string
+	HeadRef        string
+	BaseRef        string
+	UserLogin      string
+}
+
+func validatePRResponse(raw json.RawMessage, expectedNum int, requireMerged bool) (restPRIdentity, error) {
+	var doc struct {
+		Number         *int            `json:"number"`
+		State          *string         `json:"state"`
+		Title          *string         `json:"title"`
+		Merged         json.RawMessage `json:"merged"`
+		MergeCommitSHA json.RawMessage `json:"merge_commit_sha"`
+		Head           json.RawMessage `json:"head"`
+		Base           json.RawMessage `json:"base"`
+		User           json.RawMessage `json:"user"`
+	}
+	if err := decodeStrictJSONObject(raw, &doc); err != nil {
+		return restPRIdentity{}, fmt.Errorf("malformed PR payload: %w", err)
+	}
+	if doc.Number == nil || *doc.Number <= 0 {
+		return restPRIdentity{}, errors.New("malformed PR: missing or nonpositive number")
+	}
+	if expectedNum > 0 && *doc.Number != expectedNum {
+		return restPRIdentity{}, fmt.Errorf("PR number mismatch: got %d, want %d", *doc.Number, expectedNum)
+	}
+	if doc.State == nil || !isValidGitHubState(*doc.State) {
+		return restPRIdentity{}, errors.New("malformed PR: state must be open or closed")
+	}
+	if doc.Title == nil {
+		return restPRIdentity{}, errors.New("malformed PR: missing title")
+	}
+	var head struct {
+		Ref *string `json:"ref"`
+	}
+	if err := decodeStrictJSONObject(doc.Head, &head); err != nil || head.Ref == nil || !isValidBranchName(*head.Ref) {
+		return restPRIdentity{}, errors.New("malformed PR: invalid head.ref")
+	}
+	var base struct {
+		Ref *string `json:"ref"`
+	}
+	if err := decodeStrictJSONObject(doc.Base, &base); err != nil || base.Ref == nil || !isValidBranchName(*base.Ref) {
+		return restPRIdentity{}, errors.New("malformed PR: invalid base.ref")
+	}
+	var user struct {
+		Login *string `json:"login"`
+	}
+	if err := decodeStrictJSONObject(doc.User, &user); err != nil || user.Login == nil || !isValidGitHubLogin(*user.Login) {
+		return restPRIdentity{}, errors.New("malformed PR: invalid user.login")
+	}
+	var merged bool
+	mTrim := bytes.TrimSpace(doc.Merged)
+	if requireMerged {
+		if len(mTrim) == 0 || string(mTrim) == "null" {
+			return restPRIdentity{}, errors.New("malformed PR: missing boolean merged")
+		}
+		if err := json.Unmarshal(mTrim, &merged); err != nil {
+			return restPRIdentity{}, fmt.Errorf("malformed PR: merged must be boolean: %w", err)
+		}
+	} else if len(mTrim) > 0 && string(mTrim) != "null" {
+		if err := json.Unmarshal(mTrim, &merged); err != nil {
+			return restPRIdentity{}, fmt.Errorf("malformed PR: merged must be boolean: %w", err)
+		}
+	}
+	var mergeSHA string
+	sTrim := bytes.TrimSpace(doc.MergeCommitSHA)
+	if len(sTrim) > 0 && string(sTrim) != "null" {
+		if err := json.Unmarshal(sTrim, &mergeSHA); err != nil {
+			return restPRIdentity{}, fmt.Errorf("malformed PR: merge_commit_sha must be string or null: %w", err)
+		}
+		if mergeSHA != "" && !isValidGitSHA(mergeSHA) {
+			return restPRIdentity{}, fmt.Errorf("malformed PR: invalid merge_commit_sha %q", mergeSHA)
+		}
+	}
+	if merged && !isValidGitSHA(mergeSHA) {
+		return restPRIdentity{}, errors.New("malformed PR: merged=true requires valid 40-char lowercase hex merge_commit_sha")
+	}
+	return restPRIdentity{
+		Number:         *doc.Number,
+		State:          *doc.State,
+		Title:          *doc.Title,
+		Merged:         merged,
+		MergeCommitSHA: mergeSHA,
+		HeadRef:        *head.Ref,
+		BaseRef:        *base.Ref,
+		UserLogin:      *user.Login,
+	}, nil
 }
 
 func (pr restPRIdentity) matches(headBranch, baseBranch, titlePrefix, author string) bool {
-	if pr.Head.Ref != headBranch || baseBranch == "" || pr.Base.Ref != baseBranch {
+	if pr.HeadRef != headBranch || baseBranch == "" || pr.BaseRef != baseBranch {
 		return false
 	}
-	if !strings.EqualFold(pr.User.Login, author) {
+	if !strings.EqualFold(pr.UserLogin, author) {
 		return false
 	}
 	return titlePrefix != "" && strings.HasPrefix(pr.Title, titlePrefix)
@@ -1962,16 +2152,19 @@ func (pr restPRIdentity) matchesNumbered(wantNum int, headBranch, baseBranch, ti
 
 // cleanupPREntry closes and verifies owned open pull requests matching e (head,
 // recorded base, author, and title prefix) before any associated branches may
-// be deleted. Rechecks full PR identity (including exact positive PR number)
+// be deleted. Every API response passes validatePRResponse before any field is
+// used. Rechecks full PR identity (including exact positive PR number)
 // immediately before closing and again when confirming closure. A 404 on a
-// recorded PR, a negative recorded PR number, any ambiguous open PR on the
-// exact head branch (including wrong base, unreadable head, or missing/invalid
-// number), or a failed verification fails loudly and keeps both linked refs
+// recorded PR, a negative recorded PR number, any malformed or ambiguous PR
+// payload, or a failed verification fails loudly and keeps both linked refs
 // pending. Only a matching PR confirmed with merged=true contributes a
-// merge_commit_sha, which is persisted to the manifest BEFORE retiring the PR.
+// validated merge_commit_sha, which is persisted BEFORE retiring the PR.
 func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (closed []int, mergeSHAs []string, err error) {
-	if e.BaseBranch == "" {
-		return nil, nil, fmt.Errorf("PR %s %s has empty recorded base_branch; keeping linked refs pending", c.repoSlug, e.HeadBranch)
+	if !isValidBranchName(e.HeadBranch) {
+		return nil, nil, fmt.Errorf("PR %s %q has invalid recorded head_branch; keeping linked refs pending", c.repoSlug, e.HeadBranch)
+	}
+	if !isValidBranchName(e.BaseBranch) {
+		return nil, nil, fmt.Errorf("PR %s %s has invalid or empty recorded base_branch %q; keeping linked refs pending", c.repoSlug, e.HeadBranch, e.BaseBranch)
 	}
 	if e.Number < 0 {
 		return nil, nil, fmt.Errorf("PR %s %s has invalid negative recorded number %d; keeping linked refs pending", c.repoSlug, e.HeadBranch, e.Number)
@@ -1982,27 +2175,28 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			return false, "", fmt.Errorf("refusing to close PR %s#%d: nonpositive PR number", c.repoSlug, num)
 		}
 		// Recheck full identity (including exact positive number) immediately before mutating.
-		var current restPRIdentity
+		var rawCurrent json.RawMessage
 		status, getErr := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/pulls/%d", c.repoPath(), num), nil, http.StatusOK, &current)
+			fmt.Sprintf("%s/pulls/%d", c.repoPath(), num), nil, http.StatusOK, &rawCurrent)
 		if status == http.StatusNotFound {
 			return false, "", fmt.Errorf("recheck PR %s#%d before close returned HTTP 404; keeping linked refs pending", c.repoSlug, num)
 		}
 		if getErr != nil {
 			return false, "", fmt.Errorf("recheck PR %s#%d before close: %w", c.repoSlug, num, getErr)
 		}
+		current, valErr := validatePRResponse(rawCurrent, num, true)
+		if valErr != nil {
+			return false, "", fmt.Errorf("recheck PR %s#%d before close: %w; keeping linked refs pending", c.repoSlug, num, valErr)
+		}
 		if !current.matchesNumbered(num, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
 			return false, "", fmt.Errorf("refusing to close PR %s#%d: identity mismatch before PATCH (number=%d head=%q base=%q title=%q author=%q)",
-				c.repoSlug, num, current.Number, current.Head.Ref, current.Base.Ref, current.Title, current.User.Login)
+				c.repoSlug, num, current.Number, current.HeadRef, current.BaseRef, current.Title, current.UserLogin)
 		}
 		if current.State == "closed" {
-			if current.Merged && current.MergeCommitSHA != "" {
+			if current.Merged {
 				return false, current.MergeCommitSHA, nil
 			}
 			return false, "", nil
-		}
-		if current.State != "open" {
-			return false, "", fmt.Errorf("PR %s#%d has unexpected state %q before close; keeping linked refs pending", c.repoSlug, num, current.State)
 		}
 
 		if _, err := githubAPIJSON(ctx, c.api, http.MethodPatch, c.apiBaseURL, c.token,
@@ -2010,39 +2204,47 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			map[string]string{"state": "closed"}, http.StatusOK, nil); err != nil {
 			return false, "", fmt.Errorf("close PR %s#%d: %w", c.repoSlug, num, err)
 		}
-		var verified restPRIdentity
+		var rawVerified json.RawMessage
 		if _, err := githubAPIGetJSON(ctx, c.api, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/pulls/%d", c.repoPath(), num), &verified); err != nil {
+			fmt.Sprintf("%s/pulls/%d", c.repoPath(), num), &rawVerified); err != nil {
 			return false, "", fmt.Errorf("verify PR %s#%d closed: %w", c.repoSlug, num, err)
+		}
+		verified, valErr := validatePRResponse(rawVerified, num, true)
+		if valErr != nil {
+			return false, "", fmt.Errorf("verify PR %s#%d closed: %w; keeping linked refs pending", c.repoSlug, num, valErr)
 		}
 		if verified.State != "closed" {
 			return false, "", fmt.Errorf("PR %s#%d still state=%q after PATCH closed", c.repoSlug, num, verified.State)
 		}
 		if !verified.matchesNumbered(num, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
 			return false, "", fmt.Errorf("PR %s#%d identity mismatch when verifying closure (number=%d head=%q base=%q title=%q author=%q)",
-				c.repoSlug, num, verified.Number, verified.Head.Ref, verified.Base.Ref, verified.Title, verified.User.Login)
+				c.repoSlug, num, verified.Number, verified.HeadRef, verified.BaseRef, verified.Title, verified.UserLogin)
 		}
-		if verified.Merged && verified.MergeCommitSHA != "" {
+		if verified.Merged {
 			return true, verified.MergeCommitSHA, nil
 		}
 		return true, "", nil
 	}
 
 	if e.Number > 0 {
-		var pr restPRIdentity
+		var rawPR json.RawMessage
 		status, getErr := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/pulls/%d", c.repoPath(), e.Number), nil, http.StatusOK, &pr)
+			fmt.Sprintf("%s/pulls/%d", c.repoPath(), e.Number), nil, http.StatusOK, &rawPR)
 		if status == http.StatusNotFound {
 			return nil, nil, fmt.Errorf("recorded PR %s#%d returned HTTP 404; keeping linked refs pending", c.repoSlug, e.Number)
 		}
 		if getErr != nil {
 			return nil, nil, fmt.Errorf("inspect PR %s#%d: %w", c.repoSlug, e.Number, getErr)
 		}
+		pr, valErr := validatePRResponse(rawPR, e.Number, true)
+		if valErr != nil {
+			return nil, nil, fmt.Errorf("inspect PR %s#%d: %w; keeping linked refs pending", c.repoSlug, e.Number, valErr)
+		}
 		if !pr.matchesNumbered(e.Number, e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
 			return nil, nil, fmt.Errorf("refusing to close PR %s#%d: identity mismatch (number=%d head=%q base=%q title=%q author=%q)",
-				c.repoSlug, e.Number, pr.Number, pr.Head.Ref, pr.Base.Ref, pr.Title, pr.User.Login)
+				c.repoSlug, e.Number, pr.Number, pr.HeadRef, pr.BaseRef, pr.Title, pr.UserLogin)
 		}
-		if pr.Merged && pr.MergeCommitSHA != "" {
+		if pr.Merged {
 			mergeSHAs = append(mergeSHAs, pr.MergeCommitSHA)
 		}
 		if pr.State == "open" {
@@ -2056,8 +2258,6 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			if msha != "" && !slices.Contains(mergeSHAs, msha) {
 				mergeSHAs = append(mergeSHAs, msha)
 			}
-		} else if pr.State != "closed" {
-			return nil, nil, fmt.Errorf("recorded PR %s#%d has unexpected state %q; keeping linked refs pending", c.repoSlug, e.Number, pr.State)
 		}
 		if err := c.manifest.persistMergeTipForPR(c.repoSlug, e.ID, mergeSHAs); err != nil {
 			return closed, mergeSHAs, fmt.Errorf("persist merge tip for PR %s#%d: %w", c.repoSlug, e.Number, err)
@@ -2069,40 +2269,42 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 	}
 
 	// Collect ALL open PRs on exact headBranch from a stable listing before
-	// closing any. Any open PR with an unreadable/empty head, or on the exact
-	// head branch whose base, title, or author does not match — or whose number
-	// is missing or nonpositive — is ambiguous and keeps both linked refs pending.
+	// closing any. Every list page must be a non-null JSON array and every
+	// item must pass validatePRResponse before any field is inspected; any
+	// malformed or ambiguous item keeps both linked refs pending.
 	headQuery := url.QueryEscape(c.repoOwner() + ":" + e.HeadBranch)
 	var candidates []int
 	seen := make(map[int]bool)
 	complete := false
 	for page := 1; page <= canaryCleanupMaxPages; page++ {
-		var prs []restPRIdentity
+		var rawPage json.RawMessage
 		if _, err := githubAPIGetJSON(ctx, c.api, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/pulls?state=open&head=%s&per_page=100&page=%d", c.repoPath(), headQuery, page), &prs); err != nil {
+			fmt.Sprintf("%s/pulls?state=open&head=%s&per_page=100&page=%d", c.repoPath(), headQuery, page), &rawPage); err != nil {
 			return nil, nil, fmt.Errorf("list open PRs for %s %s: %w", c.repoSlug, e.HeadBranch, err)
 		}
-		for _, pr := range prs {
-			if pr.Head.Ref == "" {
-				return nil, nil, fmt.Errorf("ambiguous open PR %s#%d in head=%q search has empty/unreadable head.ref; keeping linked refs pending",
-					c.repoSlug, pr.Number, e.HeadBranch)
+		rawItems, err := decodeStrictJSONSlice(rawPage)
+		if err != nil {
+			return nil, nil, fmt.Errorf("list open PRs for %s %s: %w; keeping linked refs pending", c.repoSlug, e.HeadBranch, err)
+		}
+		for _, rawItem := range rawItems {
+			pr, valErr := validatePRResponse(rawItem, 0, false)
+			if valErr != nil {
+				return nil, nil, fmt.Errorf("ambiguous open PR in head=%q search on %s: %w; keeping linked refs pending",
+					e.HeadBranch, c.repoSlug, valErr)
 			}
-			if pr.Head.Ref != e.HeadBranch {
+			if pr.HeadRef != e.HeadBranch {
 				continue
 			}
 			if !pr.matches(e.HeadBranch, e.BaseBranch, e.TitlePrefix, e.Author) {
 				return nil, nil, fmt.Errorf("ambiguous open PR %s#%d on exact head %q (base=%q want=%q title=%q author=%q); keeping linked refs pending",
-					c.repoSlug, pr.Number, e.HeadBranch, pr.Base.Ref, e.BaseBranch, pr.Title, pr.User.Login)
-			}
-			if pr.Number <= 0 {
-				return nil, nil, fmt.Errorf("malformed or missing PR number %d on exact head %q; keeping linked refs pending", pr.Number, e.HeadBranch)
+					c.repoSlug, pr.Number, e.HeadBranch, pr.BaseRef, e.BaseBranch, pr.Title, pr.UserLogin)
 			}
 			if !seen[pr.Number] {
 				seen[pr.Number] = true
 				candidates = append(candidates, pr.Number)
 			}
 		}
-		if len(prs) < 100 {
+		if len(rawItems) < 100 {
 			complete = true
 			break
 		}
@@ -2132,36 +2334,121 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 }
 
 type restIssueIdentity struct {
-	Number      int             `json:"number"`
-	State       string          `json:"state"`
-	Title       string          `json:"title"`
-	Body        string          `json:"body"`
-	CreatedAt   string          `json:"created_at"`
-	PullRequest json.RawMessage `json:"pull_request"`
-	User        struct {
-		Login string `json:"login"`
-	} `json:"user"`
+	Number        int
+	State         string
+	Title         string
+	Body          string
+	IsPullRequest bool
+	UserLogin     string
+}
+
+func validateIssueResponse(raw json.RawMessage, expectedNum int) (restIssueIdentity, error) {
+	var doc struct {
+		Number      *int            `json:"number"`
+		State       *string         `json:"state"`
+		Title       *string         `json:"title"`
+		Body        json.RawMessage `json:"body"`
+		PullRequest json.RawMessage `json:"pull_request"`
+		User        json.RawMessage `json:"user"`
+	}
+	if err := decodeStrictJSONObject(raw, &doc); err != nil {
+		return restIssueIdentity{}, fmt.Errorf("malformed issue payload: %w", err)
+	}
+	if doc.Number == nil || *doc.Number <= 0 {
+		return restIssueIdentity{}, errors.New("malformed issue: missing or nonpositive number")
+	}
+	if expectedNum > 0 && *doc.Number != expectedNum {
+		return restIssueIdentity{}, fmt.Errorf("issue number mismatch: got %d, want %d", *doc.Number, expectedNum)
+	}
+	if doc.State == nil || !isValidGitHubState(*doc.State) {
+		return restIssueIdentity{}, errors.New("malformed issue: state must be open or closed")
+	}
+	if doc.Title == nil {
+		return restIssueIdentity{}, errors.New("malformed issue: missing title")
+	}
+	var body string
+	if bTrim := bytes.TrimSpace(doc.Body); len(bTrim) > 0 && string(bTrim) != "null" {
+		if err := json.Unmarshal(bTrim, &body); err != nil {
+			return restIssueIdentity{}, fmt.Errorf("malformed issue: body must be string or null: %w", err)
+		}
+	}
+	var user struct {
+		Login *string `json:"login"`
+	}
+	if err := decodeStrictJSONObject(doc.User, &user); err != nil || user.Login == nil || !isValidGitHubLogin(*user.Login) {
+		return restIssueIdentity{}, errors.New("malformed issue: invalid user.login")
+	}
+	isPR := false
+	if prTrim := bytes.TrimSpace(doc.PullRequest); len(prTrim) > 0 && string(prTrim) != "null" {
+		var prObj map[string]json.RawMessage
+		if err := decodeStrictJSONObject(prTrim, &prObj); err != nil {
+			return restIssueIdentity{}, fmt.Errorf("malformed issue: pull_request must be object or null: %w", err)
+		}
+		isPR = true
+	}
+	return restIssueIdentity{
+		Number:        *doc.Number,
+		State:         *doc.State,
+		Title:         *doc.Title,
+		Body:          body,
+		IsPullRequest: isPR,
+		UserLogin:     *user.Login,
+	}, nil
 }
 
 func (is restIssueIdentity) matches(title, bodyMarker, author string) bool {
-	if len(is.PullRequest) > 0 && string(bytes.TrimSpace(is.PullRequest)) != "null" {
+	if is.IsPullRequest {
 		return false
 	}
-	if is.Title != title || !strings.Contains(is.Body, bodyMarker) {
+	if title == "" || bodyMarker == "" || is.Title != title || !strings.Contains(is.Body, bodyMarker) {
 		return false
 	}
-	return strings.EqualFold(is.User.Login, author)
+	return strings.EqualFold(is.UserLogin, author)
 }
 
 // cleanupIssueEntry verifies exact non-PR identity (title, unique bodyMarker,
-// author) before closing an owned issue. When number == 0, it collects all
-// matching candidates from a stable paginated listing before closing any and
-// returns an error if pagination is incomplete.
+// author, exact positive number, and valid open/closed state) before and after
+// closing an owned issue. Every API response passes validateIssueResponse
+// before any field is read. When number == 0, it collects all matching
+// candidates from a stable paginated listing before closing any and returns an
+// error if pagination is incomplete or any item/page is malformed.
 func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEntry) ([]int, error) {
+	if e.Number < 0 {
+		return nil, fmt.Errorf("issue %s %q has invalid negative recorded number %d; keeping pending", c.repoSlug, e.Title, e.Number)
+	}
+	if e.Title == "" || e.BodyMarker == "" || !isValidGitHubLogin(e.Author) {
+		return nil, fmt.Errorf("issue %s %q has incomplete recorded identity; keeping pending", c.repoSlug, e.Title)
+	}
+
+	patchAndVerifyIssue := func(num int) error {
+		if _, err := githubAPIJSON(ctx, c.api, http.MethodPatch, c.apiBaseURL, c.token,
+			fmt.Sprintf("%s/issues/%d", c.repoPath(), num),
+			map[string]string{"state": "closed"}, http.StatusOK, nil); err != nil {
+			return fmt.Errorf("close issue %s#%d: %w", c.repoSlug, num, err)
+		}
+		var rawVerified json.RawMessage
+		if _, err := githubAPIGetJSON(ctx, c.api, c.apiBaseURL, c.token,
+			fmt.Sprintf("%s/issues/%d", c.repoPath(), num), &rawVerified); err != nil {
+			return fmt.Errorf("verify issue %s#%d closed: %w", c.repoSlug, num, err)
+		}
+		verified, valErr := validateIssueResponse(rawVerified, num)
+		if valErr != nil {
+			return fmt.Errorf("verify issue %s#%d closed: %w", c.repoSlug, num, valErr)
+		}
+		if verified.State != "closed" {
+			return fmt.Errorf("issue %s#%d still state=%q after PATCH closed", c.repoSlug, num, verified.State)
+		}
+		if !verified.matches(e.Title, e.BodyMarker, e.Author) {
+			return fmt.Errorf("issue %s#%d identity mismatch when verifying closure (non-PR=%v title=%q author=%q)",
+				c.repoSlug, num, !verified.IsPullRequest, verified.Title, verified.UserLogin)
+		}
+		return nil
+	}
+
 	if e.Number > 0 {
-		var is restIssueIdentity
+		var rawIssue json.RawMessage
 		status, err := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/issues/%d", c.repoPath(), e.Number), nil, http.StatusOK, &is)
+			fmt.Sprintf("%s/issues/%d", c.repoPath(), e.Number), nil, http.StatusOK, &rawIssue)
 		if status == http.StatusNotFound {
 			if err := c.manifest.retireIssue(c.repoSlug, e.BodyMarker); err != nil {
 				return nil, fmt.Errorf("retire absent issue %s#%d: %w", c.repoSlug, e.Number, err)
@@ -2171,16 +2458,18 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 		if err != nil {
 			return nil, fmt.Errorf("inspect issue %s#%d: %w", c.repoSlug, e.Number, err)
 		}
+		is, valErr := validateIssueResponse(rawIssue, e.Number)
+		if valErr != nil {
+			return nil, fmt.Errorf("inspect issue %s#%d: %w", c.repoSlug, e.Number, valErr)
+		}
 		if !is.matches(e.Title, e.BodyMarker, e.Author) {
 			return nil, fmt.Errorf("refusing to close %s#%d: identity mismatch (non-PR=%v title=%q author=%q)",
-				c.repoSlug, e.Number, len(is.PullRequest) == 0, is.Title, is.User.Login)
+				c.repoSlug, e.Number, !is.IsPullRequest, is.Title, is.UserLogin)
 		}
 		var closed []int
 		if is.State == "open" {
-			if _, err := githubAPIJSON(ctx, c.api, http.MethodPatch, c.apiBaseURL, c.token,
-				fmt.Sprintf("%s/issues/%d", c.repoPath(), e.Number),
-				map[string]string{"state": "closed"}, http.StatusOK, nil); err != nil {
-				return nil, fmt.Errorf("close issue %s#%d: %w", c.repoSlug, e.Number, err)
+			if err := patchAndVerifyIssue(e.Number); err != nil {
+				return nil, err
 			}
 			closed = append(closed, e.Number)
 		}
@@ -2195,18 +2484,26 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 	seen := make(map[int]bool)
 	complete := false
 	for page := 1; page <= canaryCleanupMaxPages; page++ {
-		var items []restIssueIdentity
+		var rawPage json.RawMessage
 		if _, err := githubAPIGetJSON(ctx, c.api, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/issues?state=open&per_page=100&page=%d", c.repoPath(), page), &items); err != nil {
+			fmt.Sprintf("%s/issues?state=open&per_page=100&page=%d", c.repoPath(), page), &rawPage); err != nil {
 			return nil, fmt.Errorf("list open issues on %s (page %d): %w", c.repoSlug, page, err)
 		}
-		for _, is := range items {
+		rawItems, err := decodeStrictJSONSlice(rawPage)
+		if err != nil {
+			return nil, fmt.Errorf("list open issues on %s (page %d): %w", c.repoSlug, page, err)
+		}
+		for _, rawItem := range rawItems {
+			is, valErr := validateIssueResponse(rawItem, 0)
+			if valErr != nil {
+				return nil, fmt.Errorf("list open issues on %s (page %d): %w", c.repoSlug, page, valErr)
+			}
 			if !seen[is.Number] && is.matches(e.Title, e.BodyMarker, e.Author) {
 				seen[is.Number] = true
 				candidates = append(candidates, is.Number)
 			}
 		}
-		if len(items) < 100 {
+		if len(rawItems) < 100 {
 			complete = true
 			break
 		}
@@ -2217,15 +2514,19 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 
 	var closed []int
 	for _, num := range candidates {
-		// Recheck exact identity at mutation time.
-		var is restIssueIdentity
+		// Recheck exact identity (including positive number and state) at mutation time.
+		var rawIssue json.RawMessage
 		status, err := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/issues/%d", c.repoPath(), num), nil, http.StatusOK, &is)
+			fmt.Sprintf("%s/issues/%d", c.repoPath(), num), nil, http.StatusOK, &rawIssue)
 		if status == http.StatusNotFound {
 			continue
 		}
 		if err != nil {
 			return closed, fmt.Errorf("recheck issue %s#%d: %w", c.repoSlug, num, err)
+		}
+		is, valErr := validateIssueResponse(rawIssue, num)
+		if valErr != nil {
+			return closed, fmt.Errorf("recheck issue %s#%d: %w", c.repoSlug, num, valErr)
 		}
 		if !is.matches(e.Title, e.BodyMarker, e.Author) {
 			return closed, fmt.Errorf("refusing to close %s#%d: identity changed before PATCH", c.repoSlug, num)
@@ -2233,10 +2534,8 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 		if is.State != "open" {
 			continue
 		}
-		if _, err := githubAPIJSON(ctx, c.api, http.MethodPatch, c.apiBaseURL, c.token,
-			fmt.Sprintf("%s/issues/%d", c.repoPath(), num),
-			map[string]string{"state": "closed"}, http.StatusOK, nil); err != nil {
-			return closed, fmt.Errorf("close issue %s#%d: %w", c.repoSlug, num, err)
+		if err := patchAndVerifyIssue(num); err != nil {
+			return closed, err
 		}
 		closed = append(closed, num)
 	}
@@ -2428,9 +2727,74 @@ func runRealGitHubProjectsReads(t *testing.T, rc realGitHubTokenRunContext, owne
 	}
 }
 
+type validatedProjectItem struct {
+	ID    string
+	Title string
+}
+
+type validatedProjectItemList struct {
+	Items      []validatedProjectItem
+	TotalCount int
+}
+
+func validateProjectDraftEntry(owner string, projectNumber int, draftTitle, itemID string) error {
+	if !isValidGitHubLogin(owner) {
+		return fmt.Errorf("malformed project draft: invalid owner %q", owner)
+	}
+	if projectNumber <= 0 {
+		return fmt.Errorf("malformed project draft: nonpositive project_number %d", projectNumber)
+	}
+	if draftTitle == "" || strings.TrimSpace(draftTitle) != draftTitle {
+		return fmt.Errorf("malformed project draft: invalid draft_title %q", draftTitle)
+	}
+	if itemID != "" && strings.TrimSpace(itemID) != itemID {
+		return fmt.Errorf("malformed project draft: invalid item_id %q", itemID)
+	}
+	return nil
+}
+
+func validateProjectItemListResponse(raw json.RawMessage) (validatedProjectItemList, error) {
+	var doc struct {
+		Items      json.RawMessage `json:"items"`
+		TotalCount *int            `json:"totalCount"`
+	}
+	if err := decodeStrictJSONObject(raw, &doc); err != nil {
+		return validatedProjectItemList{}, fmt.Errorf("malformed project item-list payload: %w", err)
+	}
+	if doc.TotalCount == nil || *doc.TotalCount < 0 {
+		return validatedProjectItemList{}, errors.New("malformed project item-list: missing or negative totalCount")
+	}
+	rawItems, err := decodeStrictJSONSlice(doc.Items)
+	if err != nil {
+		return validatedProjectItemList{}, fmt.Errorf("malformed project item-list.items: %w", err)
+	}
+	out := validatedProjectItemList{
+		Items:      make([]validatedProjectItem, 0, len(rawItems)),
+		TotalCount: *doc.TotalCount,
+	}
+	for _, rawItem := range rawItems {
+		var it struct {
+			ID    *string `json:"id"`
+			Title *string `json:"title"`
+		}
+		if err := decodeStrictJSONObject(rawItem, &it); err != nil {
+			return validatedProjectItemList{}, fmt.Errorf("malformed project item: %w", err)
+		}
+		if it.ID == nil || *it.ID == "" || strings.TrimSpace(*it.ID) != *it.ID {
+			return validatedProjectItemList{}, errors.New("malformed project item: missing or invalid id")
+		}
+		if it.Title == nil {
+			return validatedProjectItemList{}, errors.New("malformed project item: missing title")
+		}
+		out.Items = append(out.Items, validatedProjectItem{ID: *it.ID, Title: *it.Title})
+	}
+	return out, nil
+}
+
 // cleanupProjectDraftByTitle locates and deletes an unretired disposable draft
-// item using cleanupCmd with an explicit context. Fails loudly on listing/parse
-// errors or truncated pagination (never silently returning nil).
+// item using cleanupCmd with an explicit context. Validates both the draft
+// identity and the item-list JSON response strictly, failing loudly on
+// malformed data, listing/parse errors, or truncated pagination.
 func cleanupProjectDraftByTitle(
 	ctx context.Context,
 	cleanupCmd func(ctx context.Context, args ...string) (commandResult, error),
@@ -2438,6 +2802,9 @@ func cleanupProjectDraftByTitle(
 	projectNumber int,
 	draftTitle, knownID string,
 ) (deletedID string, err error) {
+	if err := validateProjectDraftEntry(owner, projectNumber, draftTitle, knownID); err != nil {
+		return "", err
+	}
 	num := strconv.Itoa(projectNumber)
 	id := knownID
 	if id == "" {
@@ -2449,14 +2816,8 @@ func cleanupProjectDraftByTitle(
 		if res.code != 0 {
 			return "", fmt.Errorf("list project items for %s/%d: exit %d", owner, projectNumber, res.code)
 		}
-		var listed struct {
-			Items []struct {
-				ID    string `json:"id"`
-				Title string `json:"title"`
-			} `json:"items"`
-			TotalCount int `json:"totalCount"`
-		}
-		if err := json.Unmarshal([]byte(res.out), &listed); err != nil {
+		listed, err := validateProjectItemListResponse(json.RawMessage(res.out))
+		if err != nil {
 			return "", fmt.Errorf("decode project item-list for %s/%d: %w", owner, projectNumber, err)
 		}
 		for _, it := range listed.Items {
