@@ -104,6 +104,9 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 
 func startReloadGateway(t *testing.T, opts gatewayOptions) *runningGateway {
 	t.Helper()
+	if opts.githubHTTPClient == nil {
+		opts.githubHTTPClient = stubGitHubHTTPClient(t)
+	}
 	gw, err := startGateway(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -444,6 +447,7 @@ func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *te
 
 	const diagnostic = "locked startup requires unlock principals"
 	before := decrypts.Load()
+	opts.githubHTTPClient = stubGitHubHTTPClient(t)
 	if restarted, err := startGateway(opts); err == nil {
 		restarted.shutdown(context.Background())
 		t.Fatal("candidate unexpectedly started without raw unlock principals")

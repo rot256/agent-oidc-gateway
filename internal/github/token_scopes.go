@@ -2,12 +2,14 @@ package github
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 // tokenScopeCheckTimeout bounds the scope check at startup and reload.
@@ -16,10 +18,8 @@ const tokenScopeCheckTimeout = 15 * time.Second
 // tokenScope is a classic-token scope the gateway's GitHub reads and writes
 // need, and what degrades without it.
 type tokenScope struct {
-	scope string
-	// coveredBy are the scopes that include this one (GitHub's scope
-	// hierarchy).
-	coveredBy []string
+	scope   string
+	covered func([]string) bool
 	// recommended scopes are warned about; optional ones are noted.
 	recommended bool
 	effect      string
@@ -27,19 +27,19 @@ type tokenScope struct {
 
 // tokenScopes are the classic-token scopes docs/deploy.md documents.
 var tokenScopes = []tokenScope{
-	{scope: "repo", recommended: true,
+	{scope: "repo", covered: githubpolicy.ClassicTokenCoversRepo, recommended: true,
 		effect: "GitHub shows the gateway no private repository, so every GitHub read and write on one fails"},
-	{scope: "read:org", coveredBy: []string{"write:org", "admin:org"}, recommended: true,
+	{scope: "read:org", covered: githubpolicy.ClassicTokenCoversTeamReviewers, recommended: true,
 		effect: "gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"},
-	{scope: "read:project", coveredBy: []string{"project"},
-		effect: "issue and pull request views show no projects"},
-	{scope: "workflow",
+	{scope: "read:project", covered: githubpolicy.ClassicTokenCoversProject,
+		effect: "issue and pull request views show no projects, and explicit list --json projectItems selections fail"},
+	{scope: "workflow", covered: githubpolicy.ClassicTokenCoversWorkflow,
 		effect: "GitHub refuses to merge pull requests that change workflow files"},
 }
 
-// TokenScopeReport is what the scope check found: a classic token's scopes
-// and the documented scopes it lacks. Classic is false for a token GitHub
-// reports no scopes for (a fine-grained token or a GitHub App token).
+// TokenScopeReport is what the scope check found: a classic token's recognized
+// scopes and the documented scopes it lacks. Classic is false for a token
+// GitHub reports no scopes for (a fine-grained token or a GitHub App token).
 type TokenScopeReport struct {
 	Classic            bool
 	Scopes             []string
@@ -50,38 +50,99 @@ type TokenScopeReport struct {
 // errScopeLookup: GitHub did not answer the scope lookup.
 var errScopeLookup = errors.New("github: token scope lookup failed")
 
+// StartTokenScopeCheck starts an asynchronous classic-token scope check for
+// the active GitHub config, canceling any older in-flight check so a late
+// response for a previous token cannot emit stale warnings after rotation.
+// Does nothing after StopTokenScopeChecks has been called.
+func (s *Service) StartTokenScopeCheck() {
+	s.scopeMu.Lock()
+	if s.scopeClosed {
+		s.scopeMu.Unlock()
+		return
+	}
+	if s.scopeCancel != nil {
+		s.scopeCancel()
+	}
+	s.scopeSeq++
+	seq := s.scopeSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	s.scopeCancel = cancel
+	s.scopeMu.Unlock()
+
+	go func() {
+		defer cancel()
+		_, _ = s.checkTokenScopes(ctx, seq)
+	}()
+}
+
+// StopTokenScopeChecks cancels any in-flight startup or reload scope check and
+// prevents new background checks from starting (called on gateway shutdown).
+func (s *Service) StopTokenScopeChecks() {
+	s.scopeMu.Lock()
+	s.scopeClosed = true
+	cancel := s.scopeCancel
+	s.scopeCancel = nil
+	s.scopeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // CheckTokenScopes reads the GitHub token's OAuth scopes with one request
 // that does not count against the rate limit (GET /rate_limit; GitHub sends
 // X-OAuth-Scopes on every response to a classic token, and no such header
 // for other tokens) and logs the documented scopes the token lacks with
 // what degrades. It does nothing while the gateway is locked or GitHub is
-// not configured. The scopes are GitHub's own answer, safe to log.
+// not configured. Only recognized classic scope names are logged so unexpected
+// header values can never echo into logs.
 func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, error) {
+	return s.checkTokenScopes(ctx, 0)
+}
+
+func (s *Service) checkTokenScopes(ctx context.Context, seq uint64) (*TokenScopeReport, error) {
 	ghCfg, baseURL, err := s.githubConfig()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, tokenScopeCheckTimeout)
+	token := strings.TrimSpace(ghCfg.Token.Reveal())
+	reqCtx, cancel := context.WithTimeout(ctx, tokenScopeCheckTimeout)
 	defer cancel()
 	endpoint, err := s.buildEndpointURL(baseURL, []string{"rate_limit"}, nil)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token.Reveal()))
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := s.apiClient.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.scopeMu.Lock()
+		defer s.scopeMu.Unlock()
+		if !s.scopeCheckStillActive(ctx, seq, baseURL, token) {
+			return nil, context.Canceled
+		}
 		s.logWarn("", "github_token_scopes_unchecked", "reason", "transport")
 		return nil, errScopeLookup
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
+
+	// Re-check under scopeMu before emitting any log lines so a late response
+	// from an older token cannot log after a rotation or shutdown, and two
+	// checks never interleave their log events.
+	s.scopeMu.Lock()
+	defer s.scopeMu.Unlock()
+	if !s.scopeCheckStillActive(ctx, seq, baseURL, token) {
+		return nil, context.Canceled
+	}
 	if resp.StatusCode != http.StatusOK {
 		s.logWarn("", "github_token_scopes_unchecked", "reason", "status", "status", resp.StatusCode)
 		return nil, errScopeLookup
@@ -92,13 +153,10 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 		s.logInfo("", "github_token_scopes", "classic", false)
 		return report, nil
 	}
-	for _, part := range strings.Split(strings.Join(header, ","), ",") {
-		if part = strings.TrimSpace(part); part != "" && !slices.Contains(report.Scopes, part) {
-			report.Scopes = append(report.Scopes, part)
-		}
-	}
+	parsed := githubpolicy.ParseClassicScopesHeader(header)
+	report.Scopes = githubpolicy.RecognizedClassicScopes(parsed)
 	for _, ts := range tokenScopes {
-		if slices.Contains(report.Scopes, ts.scope) || slices.ContainsFunc(ts.coveredBy, func(c string) bool { return slices.Contains(report.Scopes, c) }) {
+		if ts.covered(parsed) {
 			continue
 		}
 		if ts.recommended {
@@ -111,4 +169,22 @@ func (s *Service) CheckTokenScopes(ctx context.Context) (*TokenScopeReport, erro
 	}
 	s.logInfo("", "github_token_scopes", "classic", true, "scopes", strings.Join(report.Scopes, ","))
 	return report, nil
+}
+
+// scopeCheckStillActive reports whether a check started for (seq, baseURL,
+// token) still matches the active gateway configuration and has not been
+// superseded or canceled. Caller must hold s.scopeMu.
+func (s *Service) scopeCheckStillActive(ctx context.Context, seq uint64, baseURL, token string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if seq != 0 && (s.scopeClosed || s.scopeSeq != seq) {
+		return false
+	}
+	curCfg, curBase, err := s.githubConfig()
+	if err != nil || curBase != baseURL {
+		return false
+	}
+	curToken := strings.TrimSpace(curCfg.Token.Reveal())
+	return subtle.ConstantTimeCompare([]byte(curToken), []byte(token)) == 1
 }

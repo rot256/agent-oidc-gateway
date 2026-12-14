@@ -7,9 +7,16 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
 // The scope check reads X-OAuth-Scopes from GET /rate_limit, which GitHub
@@ -34,6 +41,19 @@ func TestCheckTokenScopes(t *testing.T) {
 		{name: "everything", status: http.StatusOK, scopes: new("admin:org, project, repo, workflow"),
 			want:        &TokenScopeReport{Classic: true, Scopes: []string{"admin:org", "project", "repo", "workflow"}},
 			wantLogNone: []string{"github_token_scope_missing"}},
+		{name: "read:discussion covers team reviewers", status: http.StatusOK, scopes: new("read:discussion, project, repo, workflow"),
+			want:        &TokenScopeReport{Classic: true, Scopes: []string{"project", "read:discussion", "repo", "workflow"}},
+			wantLogHas:  []string{`"scopes":"project,read:discussion,repo,workflow"`},
+			wantLogNone: []string{"github_token_scope_missing"}},
+		{name: "write:discussion covers team reviewers", status: http.StatusOK, scopes: new("write:discussion, project, repo, workflow"),
+			want:        &TokenScopeReport{Classic: true, Scopes: []string{"project", "repo", "workflow", "write:discussion"}},
+			wantLogHas:  []string{`"scopes":"project,repo,workflow,write:discussion"`},
+			wantLogNone: []string{"github_token_scope_missing"}},
+		{name: "unknown header values not logged", status: http.StatusOK, scopes: new("repo, workflow, ghp_unexpected_token_echo, custom:unknown"),
+			want:        &TokenScopeReport{Classic: true, Scopes: []string{"repo", "workflow"}, MissingRecommended: []string{"read:org"}, MissingOptional: []string{"read:project"}},
+			wantWarns:   []string{"read:org"},
+			wantLogHas:  []string{`"scopes":"repo,workflow"`, `"scope":"read:org"`},
+			wantLogNone: []string{"ghp_unexpected_token_echo", "custom:unknown"}},
 		{name: "no scopes", status: http.StatusOK, scopes: new(""),
 			want:      &TokenScopeReport{Classic: true, MissingRecommended: []string{"repo", "read:org"}, MissingOptional: []string{"read:project", "workflow"}},
 			wantWarns: []string{"repo", "read:org"}},
@@ -88,5 +108,209 @@ func TestCheckTokenScopes(t *testing.T) {
 				t.Fatal("log contains the token")
 			}
 		})
+	}
+}
+
+type rotatableTokenAuth struct {
+	mu    sync.RWMutex
+	token string
+}
+
+func (a *rotatableTokenAuth) IsLocked() bool { return false }
+func (a *rotatableTokenAuth) Authorize(context.Context, credservice.Identity, grants.Pair) (*credservice.AuthorizationResult, error) {
+	return nil, errors.New("not implemented")
+}
+func (a *rotatableTokenAuth) Capabilities(context.Context, credservice.Identity) (*credservice.CapabilitiesResult, error) {
+	return nil, errors.New("not implemented")
+}
+func (a *rotatableTokenAuth) Config() *config.Config {
+	a.mu.RLock()
+	tok := a.token
+	a.mu.RUnlock()
+	return &config.Config{
+		GitHub: githubpolicy.GitHubConfig{
+			Token: secret.New(tok),
+		},
+	}
+}
+func (a *rotatableTokenAuth) setToken(tok string) {
+	a.mu.Lock()
+	a.token = tok
+	a.mu.Unlock()
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Rotating the GitHub token while an older scope check is still in flight must
+// cancel the superseded check and suppress its late response so stale warnings
+// for the previous token are never logged after the new token completes.
+func TestStartTokenScopeCheckCancelsAndSuppressesStaleResponse(t *testing.T) {
+	const oldToken = "ghp_old_restricted_token"
+	const newToken = "ghp_new_full_token"
+
+	auth := &rotatableTokenAuth{token: oldToken}
+	var logs syncLogBuffer
+	oldStarted := make(chan struct{})
+	oldCanceled := make(chan struct{})
+	releaseOld := make(chan struct{})
+	oldFinished := make(chan struct{})
+	newFinished := make(chan struct{})
+
+	svc := NewService(auth, auditlog.New(&logs, 20), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + oldToken:
+				close(oldStarted)
+				<-r.Context().Done()
+				close(oldCanceled)
+				// Even if a transport finishes returning a 200 response after
+				// cancellation / rotation, the service must suppress logging it.
+				<-releaseOld
+				defer close(oldFinished)
+				resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+				resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+				return resp, nil
+			case "Bearer " + newToken:
+				defer close(newFinished)
+				resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+				resp.Header.Set("X-OAuth-Scopes", "admin:org, project, repo, workflow")
+				return resp, nil
+			default:
+				t.Errorf("unexpected authorization header")
+				return jsonResponse(r, http.StatusUnauthorized, map[string]any{}), nil
+			}
+		}),
+	}))
+	defer svc.StopTokenScopeChecks()
+
+	svc.StartTokenScopeCheck()
+	<-oldStarted
+
+	auth.setToken(newToken)
+	svc.StartTokenScopeCheck()
+
+	select {
+	case <-oldCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("superseded token scope check was not canceled")
+	}
+	select {
+	case <-newFinished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("new token scope check did not complete")
+	}
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), `"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("new token scope check did not log:\n%s", logs.String())
+		}
+	}
+
+	// Release the old response after the new check already logged.
+	close(releaseOld)
+	<-oldFinished
+	// Give the old goroutine time to exit and confirm no stale lines appear.
+	time.Sleep(50 * time.Millisecond)
+
+	out := logs.String()
+	if strings.Contains(out, "github_token_scope_missing") || strings.Contains(out, `"scopes":"repo,workflow"`) || strings.Contains(out, "github_token_scopes_unchecked") {
+		t.Fatalf("stale scope response leaked into logs after rotation:\n%s", out)
+	}
+	if !strings.Contains(out, `"scopes":"admin:org,project,repo,workflow"`) {
+		t.Fatalf("missing new token scope log:\n%s", out)
+	}
+}
+
+// Even when CheckTokenScopes is invoked directly (without StartTokenScopeCheck)
+// and completes out of order after the token rotated, the stale result must not
+// be logged.
+func TestCheckTokenScopesOutOfOrderDirectCallSuppressed(t *testing.T) {
+	const oldToken = "ghp_direct_old"
+	const newToken = "ghp_direct_new"
+
+	auth := &rotatableTokenAuth{token: oldToken}
+	var logs syncLogBuffer
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+
+	svc := NewService(auth, auditlog.New(&logs, 20), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") == "Bearer "+oldToken {
+				close(oldStarted)
+				<-releaseOld
+				resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+				resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+				return resp, nil
+			}
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			resp.Header.Set("X-OAuth-Scopes", "admin:org, project, repo, workflow")
+			return resp, nil
+		}),
+	}))
+
+	oldErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc.CheckTokenScopes(context.Background())
+		oldErrCh <- err
+	}()
+	<-oldStarted
+
+	auth.setToken(newToken)
+	if _, err := svc.CheckTokenScopes(context.Background()); err != nil {
+		t.Fatalf("new CheckTokenScopes: %v", err)
+	}
+	close(releaseOld)
+	if err := <-oldErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stale CheckTokenScopes err = %v, want context.Canceled", err)
+	}
+	out := logs.String()
+	if strings.Contains(out, "github_token_scope_missing") || strings.Contains(out, `"scopes":"repo,workflow"`) {
+		t.Fatalf("stale response logged after token rotation:\n%s", out)
+	}
+}
+
+// StopTokenScopeChecks cancels an in-flight background scope check on shutdown
+// and prevents it from logging a transport error.
+func TestStopTokenScopeChecksCancelsOnShutdown(t *testing.T) {
+	auth := &rotatableTokenAuth{token: "ghp_shutdown_token"}
+	var logs syncLogBuffer
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+
+	svc := NewService(auth, auditlog.New(&logs, 20), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(started)
+			<-r.Context().Done()
+			close(canceled)
+			return nil, r.Context().Err()
+		}),
+	}))
+
+	svc.StartTokenScopeCheck()
+	<-started
+	svc.StopTokenScopeChecks()
+
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight scope check was not canceled on shutdown")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if out := logs.String(); out != "" {
+		t.Fatalf("canceled shutdown scope check logged unexpectedly:\n%s", out)
 	}
 }

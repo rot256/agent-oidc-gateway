@@ -19,8 +19,9 @@ package githubscopes
 
 import (
 	"regexp"
-	"slices"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 // Scope lists of the classic tokens the tests model.
@@ -37,8 +38,9 @@ var (
 // requirement is a part of a query that GitHub serves only with one of
 // scopes: the fields of the selection set after a match of start.
 type requirement struct {
-	start  *regexp.Regexp
-	scopes []string
+	start   *regexp.Regexp
+	scopes  []string
+	covered func([]string) bool
 	// firstOnly: GitHub names only the first field (a project item's
 	// fields all need the same scope; it names one).
 	firstOnly bool
@@ -48,14 +50,8 @@ type requirement struct {
 
 var (
 	requirements = []requirement{
-		{start: regexp.MustCompile(`\bprojectItems\b`), scopes: []string{"read:project"}, firstOnly: true, nodes: true},
-		{start: regexp.MustCompile(`\.\.\.\s*on\s+Team\s*\{`), scopes: []string{"read:org", "read:discussion"}},
-	}
-	// implied: scopes that cover another (GitHub's scope hierarchy).
-	implied = map[string][]string{
-		"read:project":    {"project"},
-		"read:org":        {"write:org", "admin:org"},
-		"read:discussion": {"write:discussion"},
+		{start: regexp.MustCompile(`\bprojectItems\b`), scopes: []string{"read:project"}, covered: githubpolicy.ClassicTokenCoversProject, firstOnly: true, nodes: true},
+		{start: regexp.MustCompile(`\.\.\.\s*on\s+Team\s*\{`), scopes: []string{"read:org", "read:discussion"}, covered: githubpolicy.ClassicTokenCoversTeamReviewers},
 	}
 	reName = regexp.MustCompile(`^[_A-Za-z][_0-9A-Za-z]*`)
 )
@@ -70,7 +66,7 @@ func ProjectRefusal(query string) (map[string]any, bool) {
 func Refusal(query string, granted ...string) (map[string]any, bool) {
 	var errs []any
 	for _, req := range requirements {
-		if covered(req.scopes, granted) {
+		if req.covered(granted) {
 			continue
 		}
 		for _, loc := range req.start.FindAllStringIndex(query, -1) {
@@ -106,15 +102,6 @@ func Refusal(query string, granted ...string) (map[string]any, bool) {
 		return nil, false
 	}
 	return map[string]any{"errors": errs}, true
-}
-
-func covered(scopes, granted []string) bool {
-	for _, s := range scopes {
-		if slices.Contains(granted, s) || slices.ContainsFunc(implied[s], func(i string) bool { return slices.Contains(granted, i) }) {
-			return true
-		}
-	}
-	return false
 }
 
 // fieldOffsets returns the offsets of the fields directly inside the

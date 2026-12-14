@@ -373,6 +373,7 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -406,6 +407,7 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -449,6 +451,7 @@ func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -611,6 +614,7 @@ signing:
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  statusKeyPath,
 		oidcHTTPClient:     idpSrv.Client(),
+		githubHTTPClient:   stubGitHubHTTPClient(t),
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -636,6 +640,7 @@ signing:
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  badPEM,
 		oidcHTTPClient:     idpSrv.Client(),
+		githubHTTPClient:   stubGitHubHTTPClient(t),
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err == nil {
@@ -657,6 +662,7 @@ func TestGatewayStartup_UnlockOverrideHonoredWhileLocked(t *testing.T) {
 		allowedRecipients:        []string{symRecip},
 		unlockPrincipalsOverride: []string{"user:pinned-owner", "idp:gateway-ops"},
 		oidcHTTPClient:           idpSrv.Client(),
+		githubHTTPClient:         stubGitHubHTTPClient(t),
 		log:                      auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -701,6 +707,7 @@ func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err == nil || !strings.Contains(err.Error(), "S256") {
@@ -723,6 +730,7 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 20),
 	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
 		if gw != nil {
@@ -744,6 +752,7 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 20),
 	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
 		if gw != nil {
@@ -782,6 +791,7 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 				allowedTypes:      []string{"age"},
 				allowedRecipients: []string{symRecip},
 				uiAuthOverride:    uiAuth,
+				githubHTTPClient:  stubGitHubHTTPClient(t),
 				log:               auditlog.New(&bytes.Buffer{}, 20),
 			})
 			if err != nil {
@@ -883,6 +893,7 @@ func TestGatewayListenerConnectionCaps(t *testing.T) {
 		maxStatusConns:    2,
 		maxAgentConns:     2,
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 20),
 	})
 	if err != nil {
@@ -960,6 +971,7 @@ func TestGatewayShutdownReturnsAuditDeliveryError(t *testing.T) {
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyFile},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(failingWriter{err: errors.New("stderr broken")}, 20),
 	})
 	if err != nil {
@@ -1003,6 +1015,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -1020,6 +1033,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
@@ -1035,6 +1049,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
@@ -1049,6 +1064,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 200),
 	})
 	if err != nil {
@@ -1369,6 +1385,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 100),
 	})
 	if err != nil {
@@ -1476,6 +1493,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 100),
 	})
 	if err != nil {
@@ -1554,6 +1572,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 200),
 	})
 	if err != nil {
@@ -1687,6 +1706,7 @@ func TestGatewayStartup_OIDCRedirectDoesNotLeakLocationURL(t *testing.T) {
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
 		oidcHTTPClient:    redirectSrv.Client(),
+		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err == nil {

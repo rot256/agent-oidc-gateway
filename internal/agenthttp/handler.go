@@ -2,7 +2,6 @@
 package agenthttp
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -34,7 +33,13 @@ func (a agentProxyAuth) IsLocked() bool {
 }
 
 func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hcloudproxy.Option) *Handler {
-	gh := github.NewService(svc, log)
+	return NewWithGitHubOptions(svc, log, nil, hetznerOptions...)
+}
+
+// NewWithGitHubOptions constructs an agent HTTP handler with optional GitHub
+// service options (used by gateway tests to inject a local HTTP client).
+func NewWithGitHubOptions(svc *credservice.Manager, log *auditlog.Logger, ghOpts []github.Option, hetznerOptions ...hcloudproxy.Option) *Handler {
+	gh := github.NewService(svc, log, ghOpts...)
 	proxyAuth := agentProxyAuth{Manager: svc}
 	h := &Handler{
 		svc:     svc,
@@ -46,16 +51,23 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 	}
 	if svc != nil {
 		svc.OnReload(h.ResetTransports)
-		svc.OnReload(func() { go h.CheckGitHubToken() })
+		svc.OnReload(h.CheckGitHubToken)
 	}
 	return h
 }
 
-// CheckGitHubToken logs the documented scopes the GitHub token lacks (see
-// github.Service.CheckTokenScopes). The gateway runs it when it starts or
-// is unlocked with a config, and after each reload.
+// CheckGitHubToken starts an asynchronous check of the active GitHub token's
+// scopes (see github.Service.StartTokenScopeCheck), canceling any superseded
+// check. The gateway calls it when it starts or is unlocked with a config, and
+// after each published reload.
 func (h *Handler) CheckGitHubToken() {
-	_, _ = h.github.CheckTokenScopes(context.Background())
+	h.github.StartTokenScopeCheck()
+}
+
+// StopTokenScopeChecks cancels any in-flight GitHub token scope check and
+// prevents new background checks from starting during shutdown.
+func (h *Handler) StopTokenScopeChecks() {
+	h.github.StopTokenScopeChecks()
 }
 
 // NewServer applies the production defaults for the agent listener. Authorized
@@ -134,6 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CloseIdleConnections() {
+	h.github.StopTokenScopeChecks()
 	h.github.CloseIdleConnections()
 	h.forward.CloseIdleConnections()
 	h.hetzner.CloseIdleConnections()

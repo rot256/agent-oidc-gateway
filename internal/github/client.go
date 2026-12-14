@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -184,6 +185,11 @@ type Service struct {
 	maxLogExcerptBytes     int
 	maxStepLogExcerptBytes int
 	logSlots               chan struct{}
+
+	scopeMu     sync.Mutex
+	scopeSeq    uint64
+	scopeCancel context.CancelFunc
+	scopeClosed bool
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
