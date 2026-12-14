@@ -351,7 +351,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 
 	fmt.Fprintf(w, "permissions: %d\n", len(caps.Permissions))
 	for _, p := range caps.Permissions {
-		fmt.Fprintf(w, "  %s\n", formatPermissionCapability(p, caps))
+		fmt.Fprintf(w, "  %s\n", formatPermissionCapability(p))
 	}
 
 	if len(caps.RepoPolicies) > 0 {
@@ -555,16 +555,15 @@ func isSafeShellIdentity(s string) bool {
 }
 
 // formatPermissionCapability renders one row under `permissions:` with a
-// single-argument `permission` or `permission=target` form first, keeping the
-// target grammar and description separate. Concrete targets are printed only
-// when backed by a concrete (non-wildcard) standing or instant rule for this
-// client; everything else uses a clearly marked `<...>` placeholder.
-func formatPermissionCapability(p gwclient.PermissionCapability, caps gwclient.CapabilitiesResponse) string {
+// single-argument `permission=<placeholder>` form (or bare `permission` for
+// targetless permissions), keeping any extra target grammar and description
+// separate. Concrete working targets live in `standing:` rather than here.
+func formatPermissionCapability(p gwclient.PermissionCapability) string {
 	perm := gwclient.SanitizeDisplayText(p.Permission)
 	tf := gwclient.SanitizeDisplayText(p.TargetFormat)
 
-	example, note := permissionCapabilityExample(perm, tf, caps)
-	line := example
+	spec, note := permissionCapabilitySyntax(perm, tf)
+	line := spec
 	if note != "" {
 		line += " (" + note + ")"
 	}
@@ -580,7 +579,7 @@ func formatPermissionCapability(p gwclient.PermissionCapability, caps gwclient.C
 	return line
 }
 
-func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResponse) (example, note string) {
+func permissionCapabilitySyntax(perm, tf string) (spec, note string) {
 	if tf == "" {
 		return perm, ""
 	}
@@ -595,167 +594,30 @@ func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResp
 	}
 	switch {
 	case perm == "github:contents:write":
-		if target := firstRuleTarget(perm, caps); target != "" && strings.Contains(target, "/") {
-			return perm + "=" + target, targetNote()
-		}
-		return perm + "=<owner>/<repo>@<branch>", targetNote()
+		return perm + "=<owner>/<repo>@<branch-pattern>", targetNote()
 	case strings.HasPrefix(perm, "github:"):
-		if target := firstRuleTarget(perm, caps); target != "" && strings.Contains(target, "/") && !strings.Contains(target, "@") {
-			return perm + "=" + target, targetNote()
-		}
-		return perm + "=<owner>/<repo>", targetNote()
+		return perm + "=<owner>/<repo>", ""
 	case perm == "token:use":
-		if target := firstStandingTokenUse(caps); target != "" {
-			return perm + "=" + target, targetNote()
-		}
 		return perm + "=<secret>@https://<host>", targetNote()
 	case perm == "token:raw":
-		if name := firstStandingRawSecret(caps); name != "" {
-			return perm + "=" + name, targetNote()
-		}
-		return perm + "=<secret>", targetNote()
+		return perm + "=<secret>", ""
 	case perm == "ssh:<box>:<account>":
-		if pair := firstStandingSSHPair(caps); pair != "" {
-			return pair, "syntax: ssh:<box>:<account>=<box>"
-		}
 		return "ssh:<box>:<account>=<box>", ""
 	case perm == "hcloud:dns":
-		if pair := firstStandingHetznerPair(perm, caps); pair != "" {
-			return pair, targetNote()
-		}
 		return perm + "=<project>/<zone>", targetNote()
+	case perm == "hcloud:read", perm == "hetzner:storage:read":
+		return perm + "=<project>", ""
 	case strings.HasPrefix(perm, "hcloud:"), strings.HasPrefix(perm, "hetzner:storage:"):
-		if pair := firstStandingHetznerPair(perm, caps); pair != "" {
-			return pair, targetNote()
-		}
 		return perm + "=<project>", targetNote()
 	case perm == "aws:assume":
-		if target := firstStandingAWSTarget(caps); target != "" {
-			return perm + "=" + target, targetNote()
-		}
 		return perm + "=<template>", targetNote()
 	case strings.HasPrefix(perm, "cloudflare:"):
-		if target := firstRuleTarget(perm, caps); target != "" {
-			return perm + "=" + target, targetNote()
-		}
-		return perm + "=<zone|account>", targetNote()
-	case tf == "":
-		return perm, ""
+		return perm + "=<zone or account>", targetNote()
 	case strings.ContainsAny(tf, " \t"):
-		return perm, targetNote()
-	default:
+		return perm + "=<target>", targetNote()
+	case strings.ContainsAny(tf, "<>"):
 		return perm + "=" + tf, ""
+	default:
+		return perm + "=<" + tf + ">", ""
 	}
-}
-
-func firstStandingRawSecret(caps gwclient.CapabilitiesResponse) string {
-	rawSecrets := make(map[string]bool, len(caps.Secrets))
-	for _, s := range caps.Secrets {
-		if s.Raw && s.Name != "" {
-			rawSecrets[s.Name] = true
-		}
-	}
-	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
-		for _, r := range rules {
-			if r.Permission == "token:raw" && r.Target != "" && !strings.ContainsAny(r.Target, "*<> \t") {
-				if len(rawSecrets) == 0 || rawSecrets[r.Target] {
-					return gwclient.SanitizeDisplayText(r.Target)
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func firstStandingTokenUse(caps gwclient.CapabilitiesResponse) string {
-	destBySecret := make(map[string]string, len(caps.Secrets))
-	for _, s := range caps.Secrets {
-		if s.Name != "" && len(s.Destinations) > 0 && s.Destinations[0] != "" {
-			destBySecret[s.Name] = s.Destinations[0]
-		}
-	}
-	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
-		for _, r := range rules {
-			if r.Permission != "token:use" || r.Target == "" || strings.ContainsAny(r.Target, "*<> \t") {
-				continue
-			}
-			if strings.HasPrefix(r.Target, "https://") || strings.Contains(r.Target, "@https://") {
-				return gwclient.SanitizeDisplayText(r.Target)
-			}
-			if dest, ok := destBySecret[r.Target]; ok {
-				return gwclient.SanitizeDisplayText(r.Target) + "@" + gwclient.SanitizeDisplayText(dest)
-			}
-		}
-	}
-	return ""
-}
-
-func firstStandingSSHPair(caps gwclient.CapabilitiesResponse) string {
-	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
-		for _, r := range rules {
-			if !strings.HasPrefix(r.Permission, "ssh:") || strings.ContainsAny(r.Permission, "*<> \t") {
-				continue
-			}
-			parts := strings.Split(r.Permission, ":")
-			if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
-				continue
-			}
-			target := r.Target
-			if target == "" {
-				target = parts[1]
-			}
-			if strings.ContainsAny(target, "*<> \t") {
-				continue
-			}
-			return gwclient.SanitizeDisplayText(r.Permission) + "=" + gwclient.SanitizeDisplayText(target)
-		}
-	}
-	return ""
-}
-
-func firstStandingHetznerPair(perm string, caps gwclient.CapabilitiesResponse) string {
-	prefix := perm + "="
-	for _, hp := range caps.HetznerProjects {
-		for _, entry := range hp.Standing {
-			if strings.HasPrefix(entry, prefix) && !strings.ContainsAny(entry, "*<> \t") {
-				return gwclient.SanitizeDisplayText(entry)
-			}
-		}
-	}
-	if target := firstRuleTarget(perm, caps); target != "" {
-		return perm + "=" + target
-	}
-	return ""
-}
-
-func firstStandingAWSTarget(caps gwclient.CapabilitiesResponse) string {
-	templates := make(map[string]bool, len(caps.AWSTemplates))
-	for _, t := range caps.AWSTemplates {
-		if t.Name != "" {
-			templates[t.Name] = true
-		}
-	}
-	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
-		for _, r := range rules {
-			if r.Permission != "aws:assume" || r.Target == "" || strings.ContainsAny(r.Target, "*<> \t") {
-				continue
-			}
-			tmpl, _, _ := strings.Cut(r.Target, "@")
-			if len(templates) == 0 || templates[tmpl] {
-				return gwclient.SanitizeDisplayText(r.Target)
-			}
-		}
-	}
-	return ""
-}
-
-func firstRuleTarget(perm string, caps gwclient.CapabilitiesResponse) string {
-	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
-		for _, r := range rules {
-			if r.Permission == perm && r.Target != "" && !strings.ContainsAny(r.Target, "*<> \t") {
-				return gwclient.SanitizeDisplayText(r.Target)
-			}
-		}
-	}
-	return ""
 }
