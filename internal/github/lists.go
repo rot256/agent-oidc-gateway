@@ -430,6 +430,16 @@ func (r *viewReader) completeListItem(row *listItem, fields map[string]bool) err
 	if err := r.completeCollections(&row.viewQuery, fields); err != nil {
 		return err
 	}
+	if fields["projectItems"] {
+		// List queries match gh: return only the first 100 project items from
+		// the list response without following the cursor or applying the
+		// view-only ignorable-project fallback.
+		items, err := firstPage(r, row.ProjectPage, projectItemKey)
+		if err != nil {
+			return err
+		}
+		row.ProjectItems = items
+	}
 	if fields["files"] {
 		if err := validateFileCount(row.ChangedFiles, row.FilePage.Total); err != nil {
 			return err
