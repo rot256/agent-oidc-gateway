@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -301,13 +302,18 @@ func TestNativeGitHubProxy(t *testing.T) {
 		}
 		return got
 	}
-	if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "native-github"); got.code != 0 {
-		t.Fatalf("enrollment failed: %s", got.err)
+	const enrollmentNotice = "gw: enrolled with the gateway as "
+	bootstrapEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token)
+	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "--version"); got.code != 0 || got.err != "" {
+		t.Fatalf("offline native gh: %+v", got)
+	}
+	if _, err := os.Lstat(filepath.Join(work, ".gw")); !os.IsNotExist(err) {
+		t.Fatalf("offline native gh changed the workspace: %v", err)
 	}
 	const tokenAdvice = "gw add github:token"
-	if got := run(work, "run", "gh", "api", "repos/"+slug); got.code != 1 ||
-		strings.Count(got.err, tokenAdvice) != 1 || calls.Load() != 0 {
-		t.Fatalf("missing grant was not refused: %+v", got)
+	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "api", "repos/"+slug); got.code != 1 ||
+		strings.Count(got.err, enrollmentNotice) != 1 || strings.Count(got.err, tokenAdvice) != 1 || calls.Load() != 0 {
+		t.Fatalf("first native gh request did not enroll and report missing access: %+v", got)
 	}
 	if got := run(work, "run", "git", "clone", seed, "local-clone"); got.code != 0 {
 		t.Errorf("local clone with no GitHub grant: %s", got.err)
@@ -853,11 +859,14 @@ func TestNativeGitHubProxy(t *testing.T) {
 		home := t.TempDir()
 		work := t.TempDir()
 		env := append(runTestEnv(home, standing.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
-		if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "native-standing"); got.code != 0 {
-			t.Fatalf("standing agent enrollment: %s", got.err)
+		bootstrapEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token)
+		first := runCommand(t, work, bootstrapEnv, gw, "run", "git", "ls-remote", repoURL, "HEAD")
+		if first.code != 0 || !strings.Contains(first.out, "\tHEAD\n") ||
+			strings.Count(first.err, enrollmentNotice) != 1 {
+			t.Fatalf("first native HTTPS Git request with standing access: %+v", first)
 		}
-		got := runCommand(t, work, env, gw, "run", "gh", "api", "repos/"+slug, "--jq", ".full_name")
-		if got.code != 0 || strings.TrimSpace(got.out) != slug {
+		got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "api", "repos/"+slug, "--jq", ".full_name")
+		if got.code != 0 || got.err != "" || strings.TrimSpace(got.out) != slug {
 			t.Fatalf("named standing grant failed: %+v", got)
 		}
 	})

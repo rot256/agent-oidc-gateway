@@ -170,7 +170,7 @@ func FormatClientError(err error) string {
 	}
 	var unreadable *UnreadableEnrollmentError
 	if errors.As(err, &unreadable) {
-		return "this workspace's enrollment cannot be read (written by another gw version, or damaged); run \"gw init\" to enroll again"
+		return "this workspace's enrollment cannot be read (written by another gw version, or damaged); inspect it, or set GW_DIR to a fresh directory and run \"gw init\""
 	}
 	if errors.Is(err, gitgw.ErrLFSUnsupported) {
 		return "Git LFS is not supported through the gateway: git fetch and push work, LFS objects do not"

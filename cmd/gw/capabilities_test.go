@@ -200,13 +200,15 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if code, _, errOut := execAs(hermesDir, hermesTok, "init", "--name", "hermes-w"); code != exitOK {
+	code, initOut, errOut := execAs(hermesDir, hermesTok, "init")
+	if code != exitOK {
 		t.Fatalf("hermes init: code=%d err=%q", code, errOut)
 	}
-	if code, _, errOut := execAs(t3Dir, t3Tok, "init", "--name", "t3-w"); code != exitOK {
+	hermesName := initOutputName(t, initOut)
+	if code, _, errOut := execAs(t3Dir, t3Tok, "init"); code != exitOK {
 		t.Fatalf("t3 init: code=%d err=%q", code, errOut)
 	}
-	if code, _, errOut := execAs(otherDir, otherTok, "init", "--name", "other-w"); code != exitOK {
+	if code, _, errOut := execAs(otherDir, otherTok, "init"); code != exitOK {
 		t.Fatalf("other init: code=%d err=%q", code, errOut)
 	}
 
@@ -252,7 +254,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	for _, want := range []string{
 		"github-read=OWNER/REPO - Read code, pull requests, issues and CI runs.",
 		"    github:contents:read={repo}",
-		"branch_prefix: agent/hermes-w/",
+		"branch_prefix: agent/" + hermesName + "/",
 		"permissions:",
 		"standing github:contents:read acme/*",
 	} {

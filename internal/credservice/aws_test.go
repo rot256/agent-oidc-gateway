@@ -938,7 +938,7 @@ func TestAgentAWSVendWithClockSkew(t *testing.T) {
 	// returns 409 grant_expiring mentioning clock skew instead of 502.
 	skew.Store(int64(2 * time.Minute))
 	f.elapsed.Add(1)
-	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws-skew")
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token)
 	f.grant(t, second, awsFixed, "", "1m")
 	p := controlProblem(t, f.vend(second, awsFixed, ""), http.StatusConflict)
 	if p.Code != errcode.GrantExpiring || !strings.Contains(p.Message, "clock") {

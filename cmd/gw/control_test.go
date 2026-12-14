@@ -768,7 +768,7 @@ func TestExecCLIStaysInTestWorkspace(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
 	if entries, err := os.ReadDir(filepath.Join(caller, ".gw")); err != nil || len(entries) != 0 {

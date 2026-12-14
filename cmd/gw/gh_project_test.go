@@ -732,7 +732,7 @@ func newGHProjectEnv(t *testing.T, pairs ...string) *ghProjectEnv {
 			gwclient.EnvClientToken: h.token,
 		}[k]
 	}
-	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{Cwd: root, Slug: "agent", Getenv: enrollEnv, Now: h.Now}); err != nil {
+	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{Cwd: root, Getenv: enrollEnv, Now: h.Now}); err != nil {
 		t.Fatalf("init: %v", err)
 	}
 	if len(pairs) > 0 {

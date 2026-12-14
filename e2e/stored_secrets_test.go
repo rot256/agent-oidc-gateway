@@ -92,7 +92,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	}
 
 	env := runTestEnv(root, f)
-	agent := func(name string) func(stdin string, extra []string, args ...string) commandResult {
+	agent := func(name string) (func(stdin string, extra []string, args ...string) commandResult, string) {
 		dir := filepath.Join(root, name)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -101,12 +101,14 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 			t.Helper()
 			return runCommandInput(t, dir, append(env, extra...), stdin, gwBin, args...)
 		}
-		if got := gw("", []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", name); got.code != 0 || got.err != "" {
+		got := gw("", []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init")
+		if got.code != 0 || got.err != "" {
 			t.Fatalf("gw init %s: %+v", name, got)
 		}
-		return gw
+		return gw, extractCLIField(t, got.out, "name: ")
 	}
-	alpha, beta := agent("alpha"), agent("beta")
+	alpha, alphaName := agent("alpha")
+	beta, _ := agent("beta")
 	redeem := func(gw func(string, []string, ...string) commandResult, ref string) commandResult {
 		t.Helper()
 		got := gw("", []string{"SECRET=" + ref}, "run", "/bin/sh", "-c", `printf '%s' "$SECRET"`)
@@ -125,7 +127,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	if got := redeem(alpha, ref); got.code != 0 || got.out != secretValue {
 		t.Fatalf("alpha redeem: %+v", got)
 	}
-	if got := alpha("", nil, "tokenize", "--list"); got.code != 0 || !strings.Contains(got.out, ref+" stored_by=alpha") ||
+	if got := alpha("", nil, "tokenize", "--list"); got.code != 0 || !strings.Contains(got.out, ref+" stored_by="+alphaName) ||
 		!strings.Contains(got.out, `description: "`+description+`"`) || strings.Contains(got.out, secretValue) {
 		t.Fatalf("alpha list: %+v", got)
 	}
@@ -146,7 +148,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatalf("beta gw add: %+v", add)
 	}
 	page := getPage(strings.TrimPrefix(extractCLIField(t, add.out, "approval_url: "), f.uiOrigin))
-	for _, want := range []string{"Secret:Redeem", ref, "Stored by agent <code><bdi>alpha</bdi></code>", description} {
+	for _, want := range []string{"Secret:Redeem", ref, "Stored by agent <code><bdi>" + alphaName + "</bdi></code>", description} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("approval page lacks %q", want)
 		}
@@ -172,7 +174,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 
 	// The Stored Secrets page lists it without the value.
 	secrets := getPage("/secrets")
-	for _, want := range []string{ref, "Stored by <code><bdi>alpha</bdi></code>", description, "can redeem (given when stored)"} {
+	for _, want := range []string{ref, "Stored by <code><bdi>" + alphaName + "</bdi></code>", description, "can redeem (given when stored)"} {
 		if !strings.Contains(secrets, want) {
 			t.Fatalf("Stored Secrets page lacks %q", want)
 		}

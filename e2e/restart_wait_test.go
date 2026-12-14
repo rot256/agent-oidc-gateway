@@ -56,7 +56,7 @@ func TestIntegrationWaitAcrossGatewayRestart(t *testing.T) {
 		t.Helper()
 		return runCommand(t, work, append(slices.Clone(env), extra...), gwBin, args...)
 	}
-	if got := runGW([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "restart"); got.code != 0 || got.err != "" {
+	if got := runGW([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("gw init: %+v", got)
 	}
 	add := func() {

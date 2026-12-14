@@ -317,7 +317,7 @@ func TestSignTagAndPermissionSeparation(t *testing.T) {
 
 	approve := func(perm string) *RequestAccessResult {
 		t.Helper()
-		reqHTTP, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "sign-"+strings.ReplaceAll(perm, ":", "-"))
+		reqHTTP, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 		identity, err := mgr.Admit(reqHTTP)
 		if err != nil {
 			t.Fatal(err)
@@ -396,7 +396,7 @@ func TestReloadRotatesTagSigningKey(t *testing.T) {
 	cfg.Access["tag-signing"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
 	mgr, core := reloadTestCore(t, cfg)
 	ctx := t.Context()
-	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "sign-tag")
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
 	approveTagSigning := func() *RequestAccessResult {
 		t.Helper()
 		identity, err := mgr.Admit(request)

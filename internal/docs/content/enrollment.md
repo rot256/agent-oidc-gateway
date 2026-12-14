@@ -65,6 +65,9 @@ found in a parent directory rather than in `GW_DIR` or the current directory.
 `gw` explains which case applies; set `GW_DIR` to another directory instead to
 keep the existing enrollment.
 
+If the stored enrollment cannot be read, inspect the workspace. To start a
+fresh enrollment, set `GW_DIR` to a new empty directory and run `gw init`.
+
 Replacing an identity removes superseded workspace keys and their generated
 configuration; running `gw aws` or `gw run` afterward generates fresh AWS
 configuration for the new identity (recreate any tool settings you saved inside

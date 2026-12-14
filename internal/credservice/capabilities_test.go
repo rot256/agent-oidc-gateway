@@ -98,10 +98,10 @@ func multiClientCapConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
-func enrollClientIdentity(t *testing.T, mgr *Manager, token, slug string) (*http.Request, Identity) {
+func enrollClientIdentity(t *testing.T, mgr *Manager, token string) (*http.Request, Identity) {
 	t.Helper()
 	time.Sleep(time.Nanosecond)
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, token, slug)
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, token)
 	return req, admitTestPeer(t, mgr, req)
 }
 
@@ -117,9 +117,9 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := t.Context()
-	_, hermesID := enrollClientIdentity(t, mgr, hermesToken, "hermes-bot")
-	_, t3ID := enrollClientIdentity(t, mgr, t3Token, "t3-bot")
-	_, otherID := enrollClientIdentity(t, mgr, otherToken, "other-bot")
+	_, hermesID := enrollClientIdentity(t, mgr, hermesToken)
+	_, t3ID := enrollClientIdentity(t, mgr, t3Token)
+	_, otherID := enrollClientIdentity(t, mgr, otherToken)
 
 	// 1. Capabilities discovery is filtered per client; standing github-read is grouped once (no redundant acme/*).
 	hermesCaps, err := mgr.Capabilities(ctx, hermesID)
@@ -356,8 +356,8 @@ func TestReloadPerClientRemovesGrantsStandingAndPending(t *testing.T) {
 	defer mgr.Close()
 
 	ctx := t.Context()
-	hermesPeer, hermesID := enrollClientIdentity(t, mgr, hermesToken, "hermes-rel")
-	t3Peer, t3ID := enrollClientIdentity(t, mgr, t3Token, "t3-rel")
+	hermesPeer, hermesID := enrollClientIdentity(t, mgr, hermesToken)
+	t3Peer, t3ID := enrollClientIdentity(t, mgr, t3Token)
 
 	// hermes gets auto-approved repo-dev grant AND uses standing github:contents:read.
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{

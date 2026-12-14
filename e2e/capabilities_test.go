@@ -132,13 +132,13 @@ credential_groups:
 	}
 
 	// Enroll all three clients.
-	if got := runGW(hermesWork, []string{"GW_CLIENT_TOKEN=" + hermesTok}, "init", "--name", "hermes-e2e"); got.code != 0 || got.err != "" {
+	if got := runGW(hermesWork, []string{"GW_CLIENT_TOKEN=" + hermesTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("hermes init: %+v", got)
 	}
-	if got := runGW(t3Work, []string{"GW_CLIENT_TOKEN=" + t3Tok}, "init", "--name", "t3-e2e"); got.code != 0 || got.err != "" {
+	if got := runGW(t3Work, []string{"GW_CLIENT_TOKEN=" + t3Tok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("t3 init: %+v", got)
 	}
-	if got := runGW(otherWork, []string{"GW_CLIENT_TOKEN=" + otherTok}, "init", "--name", "other-e2e"); got.code != 0 || got.err != "" {
+	if got := runGW(otherWork, []string{"GW_CLIENT_TOKEN=" + otherTok}, "init"); got.code != 0 || got.err != "" {
 		t.Fatalf("other init: %+v", got)
 	}
 

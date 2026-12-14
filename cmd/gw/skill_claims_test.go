@@ -60,7 +60,6 @@ const (
 )
 
 const (
-	skillAgentName     = "worker"
 	skillProjectHolder = "<project>"
 	// skillStoredHolder stands for the reference of a secret another agent
 	// stored.
@@ -74,7 +73,6 @@ const (
 var skillPlaceholders = strings.NewReplacer(
 	"OWNER/REPO", "acme/widgets",
 	"OWNER/NUMBER", "acme/7",
-	"<name>", skillAgentName,
 	"<template>", "example-role",
 	"<box>", "box1",
 	"<account>", "agent",
@@ -247,11 +245,12 @@ func parseSkillClaims(comment string) (map[string]skillClaim, skillClaimNote, bo
 }
 
 // skillGateway is a gateway running examples/gateway.yaml with one enrolled
-// agent named skillAgentName and nothing granted or pending.
+// agent with nothing granted or pending.
 type skillGateway struct {
 	mgr       *credservice.Manager
 	peer      *http.Request
 	storedRef string
+	agentName string
 }
 
 func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGateway {
@@ -280,7 +279,8 @@ func newSkillGateway(t *testing.T, exampleYAML []byte, cf *cffake.Fake) *skillGa
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &stored) != nil {
 		t.Fatalf("tokenize: HTTP %d: %s", res.Code, res.Body)
 	}
-	g.peer, _ = enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
+	peer, enrollment := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token)
+	g.peer, g.agentName = peer, enrollment.Name
 	g.storedRef = stored.Ref
 	return g
 }
@@ -430,7 +430,8 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 				refusedEverywhere = false
 			}
 			g := newSkillGateway(t, exampleYAML, cf)
-			command := strings.ReplaceAll(skillPlaceholders.Replace(add.command), skillStoredHolder, g.storedRef)
+			command := strings.ReplaceAll(skillPlaceholders.Replace(add.command), "<name>", g.agentName)
+			command = strings.ReplaceAll(command, skillStoredHolder, g.storedRef)
 			if project != "" {
 				command = strings.ReplaceAll(command, skillProjectHolder, project)
 			}

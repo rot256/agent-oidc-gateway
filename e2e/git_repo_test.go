@@ -23,12 +23,13 @@ import (
 )
 
 // repoGateway is a real gateway process in front of a fake GitHub that
-// knows one repository, with an enrolled gw workspace named "gitter".
+// knows one repository and an enrolled gw workspace.
 type repoGateway struct {
 	f      lifecycle
 	ui     *http.Client
 	gwBin  string
 	work   string
+	name   string
 	env    []string
 	upGit  *integrationUpstreamGit
 	gwLogs func() string
@@ -174,9 +175,11 @@ clients:
 		waitForCheck(t, f, bootstrap, enrolled.Token, rotated.SPKIDigest())
 		ca = rotated
 	}
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", "gitter"); got.code != 0 || got.err != "" {
-		t.Fatalf("gw init: %+v", got)
+	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
+	if init.code != 0 || init.err != "" {
+		t.Fatalf("gw init: %+v", init)
 	}
+	g.name = extractCLIField(t, init.out, "name: ")
 	return g
 }
 
@@ -252,8 +255,8 @@ func TestIntegrationGWGitMissingRepository(t *testing.T) {
 	remote := "git@github.com:" + missing + ".git"
 	fetch := g.gwIn(t, dir, "git", "fetch", remote)
 	requireCommandResult(t, fetch, nativeGitHubMissingRepo(t, g, dir, "fetch", remote))
-	push := g.gwIn(t, dir, "git", "push", remote, "HEAD:refs/heads/agent/gitter/x")
-	requireCommandResult(t, push, nativeGitHubMissingRepo(t, g, dir, "push", remote, "HEAD:refs/heads/agent/gitter/x"))
+	push := g.gwIn(t, dir, "git", "push", remote, "HEAD:refs/heads/agent/"+g.name+"/x")
+	requireCommandResult(t, push, nativeGitHubMissingRepo(t, g, dir, "push", remote, "HEAD:refs/heads/agent/"+g.name+"/x"))
 	if fetch.code != 128 || push.code != 128 {
 		t.Fatalf("fetch %+v, push %+v: want exit 128", fetch, push)
 	}
@@ -287,7 +290,7 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := startRepoGateway(t, owner, repo, tc.access,
 				"github:contents:read "+slug, "github:contents:write "+slug+"@agent/{agent}/*")
-			add := g.gw(t, "add", "github:contents:read="+slug, "github:contents:write="+slug+"@agent/gitter/*")
+			add := g.gw(t, "add", "github:contents:read="+slug, "github:contents:write="+slug+"@agent/"+g.name+"/*")
 			if tc.access == "none" {
 				if add.code != 0 || add.err != "" {
 					t.Fatalf("gw add of standing pairs: %+v", add)
@@ -313,12 +316,12 @@ func TestIntegrationGWGitMixedCaseRepository(t *testing.T) {
 					t.Fatalf("git %v: %+v", args, got)
 				}
 			}
-			if got := g.gwIn(t, dir, "git", "push", "-q", "origin", "HEAD:refs/heads/agent/gitter/note"); got.code != 0 {
+			if got := g.gwIn(t, dir, "git", "push", "-q", "origin", "HEAD:refs/heads/agent/"+g.name+"/note"); got.code != 0 {
 				t.Fatalf("gw git push: %+v", got)
 			}
 			want := strings.TrimSpace(runSSHBoxCommand(t, dir, g.env, nil, "git", "rev-parse", "HEAD").out)
-			if got := strings.TrimSpace(mustIntegrationGit(t, g.upGit.bare, nil, "rev-parse", "refs/heads/agent/gitter/note")); got != want {
-				t.Fatalf("GitHub has agent/gitter/note at %s, want %s", got, want)
+			if got := strings.TrimSpace(mustIntegrationGit(t, g.upGit.bare, nil, "rev-parse", "refs/heads/agent/"+g.name+"/note")); got != want {
+				t.Fatalf("GitHub has agent/%s/note at %s, want %s", g.name, got, want)
 			}
 		})
 	}
@@ -365,7 +368,7 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: "this workspace's enrollment cannot be read (written by another gw version, or damaged); run \"gw init\" to enroll again",
+			want: "this workspace's enrollment cannot be read (written by another gw version, or damaged); inspect it, or set GW_DIR to a fresh directory and run \"gw init\"",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -379,11 +382,22 @@ func TestIntegrationGWStaleEnrollment(t *testing.T) {
 			if got := g.gw(t, "git", "ls-remote", "git@github.com:acme/widgets.git"); got.code == 0 || !strings.Contains(got.err, tc.want) {
 				t.Fatalf("gw git over the stale enrollment: %+v", got)
 			}
-			init := runSSHBoxCommand(t, g.work, append(slices.Clone(g.env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, g.gwBin, "init", "--name", "again")
-			if init.code != 0 || init.err != "" || !strings.HasPrefix(init.out, "name: again\n") {
+			init := runSSHBoxCommand(t, g.work, append(slices.Clone(g.env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, g.gwBin, "init")
+			if tc.name == "written by another gw version" {
+				if init.code != 1 || init.out != "" || !strings.Contains(init.err, tc.want) {
+					t.Fatalf("gw init over an unreadable workspace: %+v", init)
+				}
+				return
+			}
+			if init.code != 0 || !strings.HasPrefix(init.out, "status: replaced\n") ||
+				!strings.Contains(init.err, "gw: the gateway no longer accepts "+g.name) {
 				t.Fatalf("gw init over the stale enrollment: %+v", init)
 			}
-			if got := g.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: again") {
+			newName := extractCLIField(t, init.out, "name: ")
+			if newName == g.name {
+				t.Fatal("replacement reused the original agent name")
+			}
+			if got := g.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: "+newName+"\n") {
 				t.Fatalf("gw caps after gw init: %+v", got)
 			}
 		})
@@ -406,27 +420,30 @@ func TestIntegrationGWInitGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again := runSSHBoxCommand(t, prod.work, withToken(prod.env), nil, prod.gwBin, "init", "--name", "other")
-	if again.code != 0 || again.err != "" || !strings.HasPrefix(again.out, "status: already enrolled with this gateway; nothing changed\nname: gitter\n") {
+	again := runSSHBoxCommand(t, prod.work, withToken(prod.env), nil, prod.gwBin, "init")
+	if again.code != 0 || again.err != "" || !strings.HasPrefix(again.out, "status: unchanged\nname: "+prod.name+"\n") {
 		t.Fatalf("gw init in an enrolled workspace: %+v", again)
 	}
 
 	// The test gateway's gw, run below the workspace without GW_DIR.
-	refused := runSSHBoxCommand(t, sub, withToken(test.env), nil, test.gwBin, "init", "--name", "probe")
-	requireCommandResult(t, refused, commandResult{code: 1, err: "gw init: workspace " + gwState +
-		" is enrolled with another gateway (" + prod.f.agentOrigin + ") as gitter; gw init does not replace it unless you run \"gw init --replace\". To keep it, set GW_DIR to a separate directory for this gateway\n"})
-	if got := prod.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: gitter") {
+	refused := runSSHBoxCommand(t, sub, withToken(test.env), nil, test.gwBin, "init")
+	requireCommandResult(t, refused, commandResult{code: 1, err: "gw init: " + gwState + " holds the enrollment " + prod.name + " for " + prod.f.agentOrigin +
+		", not for " + test.f.agentOrigin + " (GW_ORIGIN); run \"gw init --replace\" to replace it, or set GW_DIR to a different directory to keep it\n"})
+	if got := prod.gw(t, "caps"); got.code != 0 || !strings.Contains(got.out, "name: "+prod.name+"\n") {
 		t.Fatalf("the real enrollment after the refused gw init: %+v", got)
 	}
 
 	// The real gateway rotates its client CA: its own gw init, still run
 	// from the subdirectory, does not replace the parent's enrollment.
 	prod.rotateCA(t, false)
-	parent := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--name", "probe")
-	requireCommandResult(t, parent, commandResult{code: 1, err: "gw init: the gw workspace " + gwState +
-		" is in a parent directory, not in GW_DIR or the current directory; gw init does not replace its enrollment unless you run \"gw init --replace\". To enroll this directory on its own, set GW_DIR to a directory for it\n"})
-	replaced := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--replace", "--name", "again")
-	if replaced.code != 0 || !strings.HasPrefix(replaced.out, "name: again\n") || !strings.Contains(replaced.out, "workspace: "+gwState+"\n") {
+	parent := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init")
+	if parent.code != 1 || parent.out != "" || !strings.Contains(parent.err, "parent directory "+gwState) ||
+		!strings.Contains(parent.err, `run "gw init --replace"`) {
+		t.Fatalf("gw init over a rejected parent enrollment: %+v", parent)
+	}
+	replaced := runSSHBoxCommand(t, sub, withToken(prod.env), nil, prod.gwBin, "init", "--replace")
+	if replaced.code != 0 || !strings.HasPrefix(replaced.out, "status: replaced\n") ||
+		extractCLIField(t, replaced.out, "name: ") == prod.name || !strings.Contains(replaced.out, "workspace: "+gwState+"\n") {
 		t.Fatalf("gw init --replace from the subdirectory: %+v", replaced)
 	}
 }

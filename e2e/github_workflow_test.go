@@ -126,7 +126,6 @@ func TestIntegrationSkillWorkflow(t *testing.T) {
 		canonical = "Acme/Widgets"
 		ghToken   = "ghp_skill_workflow_fixture"
 		repoID    = 4242
-		name      = "flow"
 	)
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
@@ -249,9 +248,11 @@ clients:
 		}
 		return res
 	}
-	if got := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init", "--name", name); got.code != 0 || got.err != "" {
-		t.Fatalf("gw init: %+v", got)
+	init := runSSHBoxCommand(t, work, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), nil, gwBin, "init")
+	if init.code != 0 || init.err != "" {
+		t.Fatalf("gw init: %+v", init)
 	}
+	name := extractCLIField(t, init.out, "name: ")
 
 	// 1. gw add the pairs that need approval; the human approves.
 	add := gw(t, work, "add", "github:pull-requests:write="+slug, "sign:commit")

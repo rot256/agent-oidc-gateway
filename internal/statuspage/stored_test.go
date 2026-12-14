@@ -25,7 +25,7 @@ const (
 	storedPageDescription = `<script>alert("x")</script> & 'prod' db`
 )
 
-func storedPageService(t *testing.T) (*credservice.Manager, *http.Request) {
+func storedPageService(t *testing.T) (*credservice.Manager, *http.Request, string) {
 	t.Helper()
 	cfg := testStatusConfig()
 	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
@@ -35,8 +35,8 @@ func storedPageService(t *testing.T) (*credservice.Manager, *http.Request) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	peer, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "storer")
-	return svc, peer
+	peer, enrollment := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token)
+	return svc, peer, enrollment.Name
 }
 
 func agentCall(t *testing.T, svc *credservice.Manager, peer *http.Request, method, path, body string) *httptest.ResponseRecorder {
@@ -65,7 +65,7 @@ func storeForPage(t *testing.T, svc *credservice.Manager, peer *http.Request, de
 // stored it, with the description escaped and marked as the agent's, and
 // the grants on it; it never contains a value.
 func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
-	svc, peer := storedPageService(t)
+	svc, peer, storer := storedPageService(t)
 	ref := storeForPage(t, svc, peer, storedPageDescription)
 	plain := storeForPage(t, svc, peer, "")
 	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))
@@ -73,12 +73,12 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 	page := request(http.MethodGet, "/secrets", nil)
 	expectPage(t, page, http.StatusOK, []string{
 		"<h1>Stored Secrets", `aria-current="page">Stored Secrets</a>`,
-		"Stored by <code><bdi>storer</bdi></code>",
+		"Stored by <code><bdi>" + storer + "</bdi></code>",
 		ref, plain,
-		"Description from <code><bdi>storer</bdi></code> (not checked): <q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>",
+		"Description from <code><bdi>" + storer + "</bdi></code> (not checked): <q><bdi>" + html.EscapeString(storedPageDescription) + "</bdi></q>",
 		"No description", "Never", "26 bytes",
-		"<code><bdi>storer</bdi></code> can redeem (given when stored) · Expires ", ", extends on use",
-		"<code><bdi>storer</bdi></code> can delete (given when stored)",
+		"<code><bdi>" + storer + "</bdi></code> can redeem (given when stored) · Expires ", ", extends on use",
+		"<code><bdi>" + storer + "</bdi></code> can delete (given when stored)",
 		`action="/secrets/delete"`, `name="ref" value="` + ref + `"`, "Delete All",
 	}, []string{storedPageValue, "<script>"})
 
@@ -90,7 +90,7 @@ func TestStoredSecretsPageListsWithoutValues(t *testing.T) {
 // Deleting on the page needs a CSRF token and gateway:revoke, ends the
 // grants on the secret, and redirects back to the list.
 func TestStoredSecretsPageDeletes(t *testing.T) {
-	svc, peer := storedPageService(t)
+	svc, peer, _ := storedPageService(t)
 	ref := storeForPage(t, svc, peer, "one")
 	other := storeForPage(t, svc, peer, "two")
 	request := renderTestUI(t, svc, auditlog.New(io.Discard, 10))

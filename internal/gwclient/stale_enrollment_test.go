@@ -26,7 +26,7 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 			workDir := t.TempDir()
 			gwDir := filepath.Join(workDir, ".gw")
-			first, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now})
+			first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,8 +50,8 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 			}
 
 			gw.Advance(time.Hour)
-			second, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now})
-			if err != nil || !second.Replaced || second.Generation == first.Generation {
+			second, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
+			if err != nil || second.Outcome != InitReplaced || second.Generation == first.Generation {
 				t.Fatalf("gw init after the rotation: %+v, %v", second, err)
 			}
 		})
@@ -60,13 +60,12 @@ func TestRotatedClientCAReportsRejectedEnrollment(t *testing.T) {
 
 // TestUnreadableEnrollmentIsReportedAndReplaced: an enrollment record gw
 // cannot decode (gw v0.2 kept enrollment_expires_at in it) is reported as
-// such with the fix, not as "gateway operation failed", and gw init
-// replaces it.
-func TestUnreadableEnrollmentIsReportedAndReplaced(t *testing.T) {
+// such and kept for recovery.
+func TestUnreadableEnrollmentIsReportedAndPreserved(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
-	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "old", Getenv: gw.env(gwDir), Now: gw.Now})
+	first, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,18 +82,18 @@ func TestUnreadableEnrollmentIsReportedAndReplaced(t *testing.T) {
 		Cwd: workDir, Mode: CallModeControl, Getenv: gw.envNoToken(gwDir), Now: gw.Now,
 	})
 	var unreadable *UnreadableEnrollmentError
-	const want = `this workspace's enrollment cannot be read (written by another gw version, or damaged); run "gw init" to enroll again`
+	const want = `this workspace's enrollment cannot be read (written by another gw version, or damaged); inspect it, or set GW_DIR to a fresh directory and run "gw init"`
 	if !errors.As(err, &unreadable) || FormatClientError(err) != want {
 		t.Fatalf("session over an unreadable enrollment: %v, shown as %q", err, FormatClientError(err))
 	}
 
-	gw.Advance(time.Hour)
-	second, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "old", Getenv: gw.env(gwDir), Now: gw.Now})
-	if err != nil || !second.Replaced || second.Generation == first.Generation {
-		t.Fatalf("gw init over an unreadable enrollment: %+v, %v", second, err)
+	before := gw.enrollHits.Load()
+	_, err = Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now})
+	if !errors.As(err, &unreadable) || FormatClientError(err) != want {
+		t.Fatalf("gw init over an unreadable enrollment: %v, shown as %q", err, FormatClientError(err))
 	}
-	if _, err := os.Stat(filepath.Join(gwDir, gensDirName, first.Generation)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unreadable generation left behind: %v", err)
+	if gw.enrollHits.Load() != before || currentGeneration(t, gwDir) != first.Generation {
+		t.Fatal("gw init enrolled over the unreadable workspace")
 	}
 }
 
@@ -116,7 +115,7 @@ func TestWaitReportsRejectedEnrollmentAtOnce(t *testing.T) {
 			gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 			workDir := t.TempDir()
 			gwDir := filepath.Join(workDir, ".gw")
-			if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
+			if _, err := Init(context.Background(), InitOptions{Cwd: workDir, Getenv: gw.env(gwDir), Now: gw.Now}); err != nil {
 				t.Fatal(err)
 			}
 			freshCA, err := agentpki.GenerateCA(caName, gw.Now(), 365*24*time.Hour)

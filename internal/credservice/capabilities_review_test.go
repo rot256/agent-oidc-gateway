@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,7 +38,17 @@ func TestCapabilitiesReviewListingAndRequestAgreement(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			peer, id := enrollClientIdentity(t, m, hermesToken)
+			if v.name == "matching-agent" {
+				next := *cfg
+				next.CredentialGroups = map[string][]string{
+					"work-group": {"github:contents:write acme/*@" + id.BranchPrefix().String() + "*"},
+				}
+				if err := m.applyConfig(m.core, &next, nil); err != nil {
+					t.Fatal(err)
+				}
+				id = admitTestPeer(t, m, peer)
+			}
 			ctx := t.Context()
 			caps, err := m.Capabilities(ctx, id)
 			if err != nil {
@@ -154,7 +165,7 @@ func TestCapabilitiesReviewReloadRegrouping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	peer, id := enrollClientIdentity(t, m, hermesToken)
 	if _, err := m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: []PairInput{{Permission: "tool"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +268,7 @@ func TestCapabilitiesReviewReloadRetainedAddedRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	peer, id := enrollClientIdentity(t, m, hermesToken)
 	req, err := m.RequestAccess(t.Context(), RequestAccessInput{
 		Identity: id,
 		Pairs:    []PairInput{{Permission: "kit"}},
@@ -354,7 +365,7 @@ func TestCapabilitiesReviewDecisionMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, map[string]string{"hermes": hermesToken, "t3": t3Token, "other": otherToken}[x.client], "worker")
+			_, id := enrollClientIdentity(t, m, map[string]string{"hermes": hermesToken, "t3": t3Token, "other": otherToken}[x.client])
 			ctx := t.Context()
 			caps, err := m.Capabilities(ctx, id)
 			if err != nil {
@@ -532,7 +543,7 @@ func TestCapabilitiesReviewPublicSigningUnconfigured(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer m.Close()
-	peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	peer, id := enrollClientIdentity(t, m, hermesToken)
 	caps, e := m.Capabilities(t.Context(), id)
 	if e != nil {
 		t.Fatal(e)
@@ -555,7 +566,7 @@ func TestCapabilitiesReviewReloadGenerationsAndRelease(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			peer, id := enrollClientIdentity(t, m, hermesToken)
 			ctx := t.Context()
 			ask := func() {
 				t.Helper()
@@ -622,7 +633,7 @@ func TestCapabilitiesReviewPendingDescriptionSurvivesReload(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer m.Close()
-	_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	_, id := enrollClientIdentity(t, m, hermesToken)
 	ctx := t.Context()
 	r, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "kit"}}})
 	if e != nil {
@@ -658,7 +669,7 @@ func TestCapabilitiesReviewAmbiguousReleaseListsGrantIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	_, id := enrollClientIdentity(t, m, hermesToken)
 	ctx := t.Context()
 
 	r1, err := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "work", Target: "acme/app", Lifetime: "1h"}}})
@@ -711,8 +722,17 @@ func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) 
 	}
 	defer m.Close()
 
-	_, exID := enrollClientIdentity(t, m, hermesToken, "example")
-	_, otherID := enrollClientIdentity(t, m, hermesToken, "other")
+	exPeer, exID := enrollClientIdentity(t, m, hermesToken)
+	otherPeer, _ := enrollClientIdentity(t, m, hermesToken)
+	role := exID.principal().Name() + "-role"
+	next := *cfg
+	next.AWS.Templates = map[string]aws.Template{role: cfg.AWS.Templates["example-role"]}
+	next.CredentialGroups = map[string][]string{"aws-group": {"aws:assume " + role}}
+	if err := m.applyConfig(m.core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	exID = admitTestPeer(t, m, exPeer)
+	otherID := admitTestPeer(t, m, otherPeer)
 	ctx := t.Context()
 
 	exCaps, err := m.Capabilities(ctx, exID)
@@ -735,7 +755,7 @@ func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) 
 		public:   true,
 		Pairs:    []PairInput{{Permission: "agent-aws", SourceIP: "93.184.216.34"}},
 	})
-	if err != nil || req.Status != RequestPending || len(req.Pairs) != 1 || req.Pairs[0].Target.String() != "example-role" {
+	if err != nil || req.Status != RequestPending || len(req.Pairs) != 1 || req.Pairs[0].Target.String() != role {
 		t.Fatalf("example agent request = %+v, %v", req, err)
 	}
 	if _, err := m.RequestAccess(ctx, RequestAccessInput{
@@ -778,7 +798,7 @@ func TestCapabilitiesReviewReleaseAllGenerationsAndShapes(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			peer, id := enrollClientIdentity(t, m, hermesToken)
 			ctx := t.Context()
 			ask := func(slug string) *RequestAccessResult {
 				t.Helper()
@@ -896,9 +916,7 @@ func TestCapabilitiesReviewPolicyConsistency(t *testing.T) {
 			case "dynamic-raw", "missing-raw":
 				pairs = []string{"token:raw={agent}-key", "gateway:logs"}
 				want = x == "dynamic-raw"
-				if want {
-					cfg.Secrets["worker-key"] = rawConfig().Secrets["deploy"]
-				}
+
 			}
 			cfg.Capabilities = map[string]config.CapabilityConfig{"work": {Description: "Work", Pairs: pairs}}
 			m, e := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
@@ -906,7 +924,17 @@ func TestCapabilitiesReviewPolicyConsistency(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			peer, id := enrollClientIdentity(t, m, hermesToken)
+			secretName := id.principal().Name() + "-key"
+			if x == "dynamic-raw" {
+				next := *cfg
+				next.Secrets = maps.Clone(cfg.Secrets)
+				next.Secrets[secretName] = rawConfig().Secrets["deploy"]
+				if err := m.applyConfig(m.core, &next, nil); err != nil {
+					t.Fatal(err)
+				}
+				id = admitTestPeer(t, m, peer)
+			}
 			ctx := t.Context()
 			caps, e := m.Capabilities(ctx, id)
 			if e != nil {
@@ -917,7 +945,7 @@ func TestCapabilitiesReviewPolicyConsistency(t *testing.T) {
 			if listed != (e == nil) || listed != want {
 				t.Errorf("listed=%t add err=%v want=%t", listed, e, want)
 			}
-			if x == "dynamic-raw" && e == nil && r.Outcomes[0].Target != "worker-key" {
+			if x == "dynamic-raw" && e == nil && r.Outcomes[0].Target != secretName {
 				t.Error(r.Outcomes)
 			}
 		})
@@ -954,7 +982,7 @@ func TestCapabilitiesReviewReleaseIssuanceBoundary(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			peer, id := enrollClientIdentity(t, m, hermesToken)
 			ask := func(name, target, life string) {
 				t.Helper()
 				_, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: name, Target: target, Lifetime: life}}})
@@ -1118,7 +1146,7 @@ func TestCapabilitiesReviewHeldGrantDiscovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer m.Close()
-			_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			_, id := enrollClientIdentity(t, m, hermesToken)
 			ask := func(p, target, life string) (*RequestAccessResult, error) {
 				return m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, Lifetime: life}}})
 			}
@@ -1279,7 +1307,7 @@ func TestCapabilitiesReviewHeldStateChanges(t *testing.T) {
 					t.Fatal(e)
 				}
 				defer m.Close()
-				_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+				_, id := enrollClientIdentity(t, m, hermesToken)
 				ctx := t.Context()
 				ask := func(p, target, life string) (*RequestAccessResult, error) {
 					if mode == "mixed" || mode == "standing" {
@@ -1302,7 +1330,7 @@ func TestCapabilitiesReviewHeldStateChanges(t *testing.T) {
 				}
 				if mode == "broader" {
 					p = "github:contents:write"
-					repo = app + "@agent/worker/*"
+					repo = app + "@" + id.BranchPrefix().String() + "*"
 				}
 				r, e := ask(p, repo, "1h")
 				if e != nil {

@@ -250,6 +250,8 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	env[gwclient.EnvCeilingDirs] = filepath.Dir(workDir)
+	getenv := func(k string) string { return env[k] }
 	curNow = baseNow.Add(8 * 24 * time.Hour)
 	stdout.Reset()
 	stderr.Reset()
@@ -268,7 +270,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	curNow = curNow.Add(time.Second)
 	stdout.Reset()
 	stderr.Reset()
-	code = run(context.Background(), []string{"init"}, workDir2, getenv, &stdout, &stderr, nowFn)
+	code = run(context.Background(), []string{"init"}, workDir2, getenvIn(workDir2), &stdout, &stderr, nowFn)
 	if code != exitOK || !strings.HasPrefix(stdout.String(), "status: replaced\nname: demo-app-4\n") ||
 		stderr.String() != "gw: the gateway no longer accepts demo-app-2 (its certificate expired); enrolled as demo-app-4\n" {
 		t.Fatalf("gw init over an expired enrollment: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())

@@ -280,12 +280,16 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	}
 
 	// Enroll identity A and identity B.
+	var ownerName string
 	for _, item := range []struct {
 		dir, name string
 	}{{workA, "alpha"}, {workB, "beta"}} {
 		out, errOut, code := runGW(item.dir, withGWDir(baseEnv(item.dir, gwclient.EnvClientToken+"="+bootstrapToken), item.dir), []string{"init"}, "")
 		if code != 0 {
 			t.Fatalf("gw init (%s) failed: code=%d stdout=%q stderr=%q", item.name, code, out, errOut)
+		}
+		if item.dir == workA {
+			ownerName = initOutputName(t, out)
 		}
 	}
 
@@ -317,9 +321,9 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	// creator's two grants, never the value.
 	listOut, listErr, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--list"}, "")
 	for _, want := range []string{
-		"stored_secrets: 1\n", "  " + ref + " stored_by=alpha size=" + strconv.Itoa(len(secretCanary)) + " created_at=",
+		"stored_secrets: 1\n", "  " + ref + " stored_by=" + ownerName + " size=" + strconv.Itoa(len(secretCanary)) + " created_at=",
 		"    description: " + strconv.Quote(descriptionCanary) + "\n",
-		"    grant alpha token:delete grant_id=gr_", "    grant alpha token:redeem grant_id=gr_",
+		"    grant " + ownerName + " token:delete grant_id=gr_", "    grant " + ownerName + " token:redeem grant_id=gr_",
 		" creator=true refresh=true expires_at=",
 	} {
 		if code != 0 || listErr != "" || !strings.Contains(listOut, want) {

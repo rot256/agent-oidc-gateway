@@ -376,7 +376,7 @@ func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, to
 		t.Helper()
 		return runCommand(t, wsDir, env, gwBin, args...)
 	}
-	if res := runCommand(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init", "--name", realGitHubCanarySlug); res.code != 0 {
+	if res := runCommand(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+enrolled.Token), gwBin, "init"); res.code != 0 {
 		t.Fatalf("step enroll: gw init failed (exit %d): %s", res.code, res.err)
 	}
 	cleanup := func() {
