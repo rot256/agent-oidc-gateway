@@ -96,6 +96,7 @@ func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
 		})
 		env.serve()
 		grant := env.newSession(t)
+		base := takeGoroutineBaseline()
 
 		addr := env.ln.Addr().String()
 		rawConn, err := net.DialTimeout("tcp", addr, concBoundary)
@@ -126,7 +127,9 @@ func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
 				}
 			}
 		}()
-		client := ssh.NewClient(cconn, chans, make(chan *ssh.Request))
+		closedReqs := make(chan *ssh.Request)
+		close(closedReqs)
+		client := ssh.NewClient(cconn, chans, closedReqs)
 		defer client.Close()
 
 		sess, err := client.NewSession()
@@ -159,6 +162,10 @@ func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
 		if err := waitDone(t, "sign ended on revoke during delivery flush", signDone); err == nil {
 			t.Fatal("sign exited 0 despite revoke during delivery flush")
 		}
+		_ = sess.Close()
+		_ = client.Close()
+		_ = cconn.Close()
+		waitGoroutines(t, base)
 	})
 
 	t.Run("revoke_after_completed_sign_keeps_reused_transport_open", func(t *testing.T) {
@@ -167,6 +174,7 @@ func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
 		})
 		env.serve()
 		grant := env.newSession(t)
+		base := takeGoroutineBaseline()
 
 		client, err := env.dialAs("sign", grant)
 		if err != nil {
@@ -187,5 +195,7 @@ func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
 		if _, _, err := client.SendRequest("test-connection-open", true, nil); err != nil {
 			t.Fatalf("reused sign@ transport closed after already-completed sign grant revoke: %v", err)
 		}
+		_ = client.Close()
+		waitGoroutines(t, base)
 	})
 }

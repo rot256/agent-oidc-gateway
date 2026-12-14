@@ -772,10 +772,12 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 
 // watchSignGrant watches a signing operation's grant for the lifetime of that
 // single channel operation only. Ending or revoking the grant aborts only this
-// channel (leaving the shared SSH transport and any concurrent or subsequent
-// signing operations under another permission untouched); ending the session
-// closes the whole connection. The returned stop function cancels the watcher
-// and waits for it to exit.
+// channel while waiting for input or signing (leaving the shared SSH transport
+// and any concurrent or subsequent signing operations under another permission
+// untouched); a revocation while a signature delivery is actively guarded by
+// GuardDelivery still closes the shared transport so queued packets cannot
+// flush, and ending the session closes the whole connection. The returned stop
+// function cancels the watcher and waits for it to exit.
 func (bc *bastionConn) watchSignGrant(
 	opCtx context.Context,
 	cancelOp context.CancelFunc,
