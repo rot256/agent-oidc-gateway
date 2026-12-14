@@ -127,15 +127,22 @@ func isChecksRollupPath(path []string) bool {
 		path[n-2] == "commit" && path[n-1] == "statusCheckRollup"
 }
 
-// hasForbiddenUnder reports whether any error is FORBIDDEN at prefix or
-// below it in the response.
-func (e *GraphQLError) hasForbiddenUnder(prefix ...string) bool {
+// withoutIgnorableProjectErrors splits out errors that gh ignores when
+// reading project items on a view (FORBIDDEN at or below prefix, or
+// INSUFFICIENT_SCOPES pointing into the projectItems selection) and returns
+// the remaining errors along with whether any ignorable project error was
+// seen.
+func (e *GraphQLError) withoutIgnorableProjectErrors(prefix ...string) (remaining []GraphQLErrorEntry, ignored bool) {
 	for _, entry := range e.Errors {
-		if entry.Type == "FORBIDDEN" && len(entry.Path) >= len(prefix) && slices.Equal(entry.Path[:len(prefix)], prefix) {
-			return true
+		isForbiddenProject := entry.Type == "FORBIDDEN" && len(entry.Path) >= len(prefix) && slices.Equal(entry.Path[:len(prefix)], prefix)
+		isMissingProjectScope := entry.Type == "INSUFFICIENT_SCOPES" && entry.Scope == "read:project"
+		if isForbiddenProject || isMissingProjectScope {
+			ignored = true
+			continue
 		}
+		remaining = append(remaining, entry)
 	}
-	return false
+	return remaining, ignored
 }
 
 // scopeSelections are the parts of the gateway's queries GitHub serves a
@@ -204,13 +211,6 @@ func errorScope(query string, locations []GraphQLLocation) string {
 		scope = s
 	}
 	return scope
-}
-
-// missesScope reports whether GitHub refused the query for missing scopes
-// only, one of them scope.
-func (e *GraphQLError) missesScope(scope string) bool {
-	return len(e.Errors) > 0 && e.allOfType("INSUFFICIENT_SCOPES") &&
-		slices.ContainsFunc(e.Errors, func(entry GraphQLErrorEntry) bool { return entry.Scope == scope })
 }
 
 // missingScopes returns the scopes GitHub refused the query for, sorted,
