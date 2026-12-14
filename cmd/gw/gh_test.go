@@ -4496,9 +4496,19 @@ func reviewSummary(in map[string]any) string {
 }
 
 func TestGHOracleDifferentialGroup5And6(t *testing.T) {
-	// This suite owns its harness and files. Its comparison pairs still
-	// run in order so both sides see the same reset fixture.
 	t.Parallel()
+	testGHOracleDifferentialGroup5And6(t, false)
+}
+
+func TestGHOracleTerminalDifferentialGroup5And6(t *testing.T) {
+	t.Parallel()
+	testGHOracleDifferentialGroup5And6(t, true)
+}
+
+// Each suite owns its harness, workspace and homes. Comparison pairs still
+// run in order so both sides see the same reset fixture.
+func testGHOracleDifferentialGroup5And6(t *testing.T, terminals bool) {
+	t.Helper()
 	ghOracle := requireGHOracle(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -5064,6 +5074,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		},
 	}
 
+	if terminals {
+		cases = nil
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			remName := tc.remoteName
@@ -5191,8 +5204,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		})
 	}
 
-	if _, err := os.Stat(poisonMarker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("real/PATH gh binary was executed during oracle suite")
+	if !terminals {
+		if _, err := os.Stat(poisonMarker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("real/PATH gh binary was executed during oracle suite")
+		}
+		return
 	}
 
 	// Controlling PTY with GH_PROMPT_DISABLED=1 on a non-prompting command:
@@ -6042,6 +6058,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 }
 
 func TestGHAndCILogVersionCheck426(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
 	st := h.upstream.state
@@ -6059,12 +6076,7 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 	}
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	oldGW := filepath.Join(root, "gw-old")
-	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags",
-		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0", "-o", oldGW, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build outdated gw: %v\n%s", err, out)
-	}
+	oldGW := buildOutdatedFixtureGW(t, filepath.Join(root, "gw-old"))
 
 	env := []string{
 		"PATH=/usr/bin:/bin",

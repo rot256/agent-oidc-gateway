@@ -1294,6 +1294,16 @@ func TestReviewEdges(t *testing.T) {
 
 func TestReviewMatrix(t *testing.T) {
 	t.Parallel()
+	for _, mode := range []string{"pipe", "term", "dumb"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			testReviewMatrix(t, mode)
+		})
+	}
+}
+
+func testReviewMatrix(t *testing.T, mode string) {
+	t.Helper()
 	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:projects:write=Acme/99", "github:projects:write=octo/5", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
 	for _, row := range []string{
 		"list --owner Acme", "ls --owner octo --closed -L1", "view 1 --owner Acme", "field-list 1 --owner Acme -L3", "item-list 1 --owner Acme -L2", "item-list 3 --owner Acme", "item-list 2 --owner Acme",
@@ -1304,18 +1314,16 @@ func TestReviewMatrix(t *testing.T) {
 		"item-archive 1 --owner Acme --id PVTI_1", "item-archive 1 --owner Acme --id PVTI_2 --undo", "item-delete 1 --owner Acme --id PVTI_3",
 		"edit 1 --owner Acme --visibility PUBLIC -d Hi --title Hello --readme Hello", "close 1 --owner Acme", "close 5 --owner octo --undo",
 	} {
-		for _, mode := range []string{"pipe", "term", "dumb"} {
-			for _, fmtArgs := range [][]string{nil, {"--format", "json"}, {"--format", "json", "-q", "."}, {"--format", "json", "-t", "{{.}}\n"}} {
-				tc := ghProjectCase{name: fmt.Sprintf("%s__%s__%s", row, mode, strings.Join(fmtArgs, "_")), args: append(strings.Fields("project "+row), fmtArgs...), wantWrites: -1, tty: mode != "pipe"}
-				if tc.tty {
-					tc.env = []string{"TERM=xterm-256color"}
-					if mode == "dumb" {
-						tc.native = true
-						tc.env = []string{"TERM=dumb"}
-					}
+		for _, fmtArgs := range [][]string{nil, {"--format", "json"}, {"--format", "json", "-q", "."}, {"--format", "json", "-t", "{{.}}\n"}} {
+			tc := ghProjectCase{name: fmt.Sprintf("%s__%s", row, strings.Join(fmtArgs, "_")), args: append(strings.Fields("project "+row), fmtArgs...), wantWrites: -1, tty: mode != "pipe"}
+			if tc.tty {
+				tc.env = []string{"TERM=xterm-256color"}
+				if mode == "dumb" {
+					tc.native = true
+					tc.env = []string{"TERM=dumb"}
 				}
-				t.Run(tc.name, func(t *testing.T) { e.runCase(t, tc) })
 			}
+			t.Run(tc.name, func(t *testing.T) { e.runCase(t, tc) })
 		}
 	}
 }

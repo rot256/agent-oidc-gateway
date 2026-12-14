@@ -342,6 +342,7 @@ type scenarioContext struct {
 // + fetch/pull -> PR create/view/merge with expected head SHA -> mid-session
 // grant revocation causing subsequent push and signing to fail with gw add hints.
 func TestGitScenarioEndToEnd(t *testing.T) {
+	t.Parallel()
 	gitBin, _ := requireGitBinary(t)
 	sshKeygen := requireSSHKeygenBinary(t)
 	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)

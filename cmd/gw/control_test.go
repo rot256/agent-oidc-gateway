@@ -737,18 +737,14 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 }
 
 func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
+	t.Parallel()
 	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
 	dir := t.TempDir()
 	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
 		t.Fatalf("enrollment failed: %s", stderr)
 	}
 
-	gw := filepath.Join(dir, "gw")
-	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags",
-		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0", "-o", gw, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build gw: %v\n%s", err, out)
-	}
+	gw := buildOutdatedFixtureGW(t, filepath.Join(dir, "gw"))
 	env := append(awsFixtureEnv(dir, "/usr/bin:/bin"),
 		"GW_ORIGIN="+gateway.origin, "GW_SERVER_CERT="+gateway.pinFile, "GW_HCLOUD_PROJECT=staging")
 	got := runAWSFixture(t, gw, dir, env, []string{"run", "/bin/echo", "tool started"}, "")

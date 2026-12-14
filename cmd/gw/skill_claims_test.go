@@ -475,6 +475,7 @@ func checkSkillAddClaims(t *testing.T, dir string, errorf func(format string, ar
 // TestSkillAddClaims checks the approval claim on every `gw add` the skill
 // shows against examples/gateway.yaml.
 func TestSkillAddClaims(t *testing.T) {
+	t.Parallel()
 	checkSkillAddClaims(t, skillDir, t.Errorf)
 }
 
@@ -482,6 +483,7 @@ func TestSkillAddClaims(t *testing.T) {
 // the claim check cannot run, and Markdown the skill reader does not support,
 // fail with the matching complaint.
 func TestSkillAddClaimsCatchesWrongClaims(t *testing.T) {
+	t.Parallel()
 	const (
 		mismatch       = "but the usual policy gives"
 		noClaim        = "has no claim comment"

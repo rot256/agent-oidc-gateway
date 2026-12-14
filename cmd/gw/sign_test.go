@@ -415,6 +415,7 @@ func signBaseEnv(home, path, globalCfg string, extra ...string) []string {
 // TestGitCommitSigningConformance exercises §4.3 and §8 Group 4 signing
 // behavior with real git, real ssh-keygen, real gw, and an in-process gateway.
 func TestGitCommitSigningConformance(t *testing.T) {
+	t.Parallel()
 	gitBin, _ := requireGitBinary(t)
 	sshKeygen := requireSSHKeygenBinary(t)
 	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)

@@ -22,6 +22,7 @@ import (
 // the gateway; the same command run by the oracle with a token shows that
 // the message is gh's.
 func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
+	t.Parallel()
 	ghOracle := requireGHOracle(t)
 
 	now := time.Now().UTC().Truncate(time.Second)

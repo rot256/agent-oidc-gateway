@@ -725,6 +725,7 @@ func TestGitForeignShellExecHidesCommandFromArgv(t *testing.T) {
 // submodules, explicit HTTPS pushurl, foreign launchers, inherited
 // GIT_SSH_COMMAND, and safe failure of plain git.
 func TestGitRoutingConformance(t *testing.T) {
+	t.Parallel()
 	gitBin, gitPATH := requireGitBinary(t)
 	root := t.TempDir()
 	builtGW := buildAWSFixtureGW(t, root)

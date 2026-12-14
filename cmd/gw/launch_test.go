@@ -47,6 +47,7 @@ func TestRunExecFailurePrintsFixedMessages(t *testing.T) {
 }
 
 func TestRunProcess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	gw := buildAWSFixtureGW(t, root)
 	executable, err := os.Executable()

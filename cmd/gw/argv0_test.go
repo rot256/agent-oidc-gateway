@@ -75,6 +75,7 @@ func writeFakeRealTool(t *testing.T, dir, name string) string {
 }
 
 func TestArgv0SymlinkDispatch(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	gwBin := buildAWSFixtureGW(t, root)
 

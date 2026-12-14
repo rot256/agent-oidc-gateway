@@ -99,6 +99,9 @@ func TestMain(m *testing.M) {
 	if cachedFixtureGW.dir != "" {
 		_ = os.RemoveAll(cachedFixtureGW.dir)
 	}
+	if cachedOutdatedFixtureGW.dir != "" {
+		_ = os.RemoveAll(cachedOutdatedFixtureGW.dir)
+	}
 	os.Exit(code)
 }
 
@@ -376,35 +379,48 @@ func writeAWSFixture(t *testing.T, path, text string) {
 	}
 }
 
-var cachedFixtureGW struct {
+type fixtureGWBinary struct {
 	once sync.Once
 	dir  string
 	path string
 	err  error
 }
 
+var cachedFixtureGW, cachedOutdatedFixtureGW fixtureGWBinary
+
 func buildAWSFixtureGW(t *testing.T, root string) string {
 	t.Helper()
-	cachedFixtureGW.once.Do(func() {
+	return cachedFixtureGW.copyTo(t, filepath.Join(root, "gw"))
+}
+
+func buildOutdatedFixtureGW(t *testing.T, path string) string {
+	t.Helper()
+	return cachedOutdatedFixtureGW.copyTo(t, path, "-ldflags",
+		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0")
+}
+
+func (bin *fixtureGWBinary) copyTo(t *testing.T, dst string, buildFlags ...string) string {
+	t.Helper()
+	bin.once.Do(func() {
 		dir, err := os.MkdirTemp("", "gw-fixture-bin-")
 		if err != nil {
-			cachedFixtureGW.err = err
+			bin.err = err
 			return
 		}
-		cachedFixtureGW.dir = dir
+		bin.dir = dir
 		path := filepath.Join(dir, "gw")
-		cmd := exec.Command("go", "build", "-o", path, ".")
+		args := append([]string{"build", "-o", path}, buildFlags...)
+		cmd := exec.Command("go", append(args, ".")...)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			cachedFixtureGW.err = fmt.Errorf("build gw: %w\n%s", err, out)
+			bin.err = fmt.Errorf("build gw: %w\n%s", err, out)
 			return
 		}
-		cachedFixtureGW.path = path
+		bin.path = path
 	})
-	if cachedFixtureGW.err != nil {
-		t.Fatal(cachedFixtureGW.err)
+	if bin.err != nil {
+		t.Fatal(bin.err)
 	}
-	dst := filepath.Join(root, "gw")
-	srcFile, err := os.Open(cachedFixtureGW.path)
+	srcFile, err := os.Open(bin.path)
 	if err != nil {
 		t.Fatalf("open cached gw binary: %v", err)
 	}
