@@ -274,6 +274,27 @@ func startRecordingSSHServer(t *testing.T, network, bindAddr string, caKey, orac
 									conn.closeSending()
 									return
 								}
+								if ep.Command == "drop-midpacket" || ep.Command == "drop-midpacket-large" || ep.Command == "git-upload-pack 'octo/drop-midpacket.git'" {
+									// The connection ends in the middle of
+									// a packet after the command started
+									// (after 256 KiB more output and the
+									// exit status for the large variant).
+									// The server keeps
+									// reading until the client closes, so
+									// nothing is reset.
+									if r.WantReply {
+										_ = r.Reply(true, nil)
+									}
+									_, _ = io.WriteString(c, "before-drop\n")
+									if ep.Command == "drop-midpacket-large" {
+										_, _ = c.Write(bytes.Repeat([]byte("x"), 256<<10))
+										writeExitStatus(c, 0)
+									}
+									time.Sleep(50 * time.Millisecond)
+									conn.truncate.Store(true)
+									_, _ = io.WriteString(c, strings.Repeat("cut ", 256))
+									return
+								}
 								if ep.Command == "drop-conn" || ep.Command == "git-upload-pack 'octo/drop-conn.git'" {
 									// Like the gateway when the grant ends mid-command.
 									if r.WantReply {
@@ -361,6 +382,10 @@ while True:
 type halfClosingConn struct {
 	*net.TCPConn
 	closed atomic.Bool
+	// truncate, when set, makes the next write send only part of its bytes
+	// and then close the sending side: the connection ends in the middle of
+	// an SSH packet.
+	truncate atomic.Bool
 }
 
 func (c *halfClosingConn) closeSending() {
@@ -370,6 +395,11 @@ func (c *halfClosingConn) closeSending() {
 
 func (c *halfClosingConn) Write(p []byte) (int, error) {
 	if c.closed.Load() {
+		return len(p), nil
+	}
+	if len(p) > 1 && c.truncate.CompareAndSwap(true, false) {
+		_, _ = c.TCPConn.Write(p[:len(p)/2])
+		c.closeSending()
 		return len(p), nil
 	}
 	return c.TCPConn.Write(p)
@@ -836,6 +866,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 					gwclient.EnvOrigin:      mg.origin,
 					gwclient.EnvServerCert:  mg.pinFile,
 					gwclient.EnvClientToken: mg.token,
+					gwclient.EnvDir:         filepath.Join(wsDir, ".gw"),
 				}[k]
 			},
 			Now: func() time.Time { return enrolledAt },
@@ -887,13 +918,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  healthyDir,
 		Slug: "healthy",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(healthyDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      healthyGW.origin,
 				gwclient.EnvServerCert:  healthyGW.pinFile,
 				gwclient.EnvClientToken: healthyGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return now },
 	}); err != nil {
 		t.Fatalf("init healthy: %v", err)
@@ -910,13 +941,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  staleDir,
 		Slug: "stale",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(staleDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      staleGW.origin,
 				gwclient.EnvServerCert:  staleGW.pinFile,
 				gwclient.EnvClientToken: staleGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return staleTime },
 	}); err != nil {
 		t.Fatalf("init stale: %v", err)
@@ -933,13 +964,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  expiredDir,
 		Slug: "expired",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(expiredDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      expiredGW.origin,
 				gwclient.EnvServerCert:  expiredGW.pinFile,
 				gwclient.EnvClientToken: expiredGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return expiredTime },
 	}); err != nil {
 		t.Fatalf("init expired: %v", err)
@@ -1041,13 +1072,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  workDir,
 		Slug: "conformance",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(workDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      mg.origin,
 				gwclient.EnvServerCert:  mg.pinFile,
 				gwclient.EnvClientToken: mg.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return now },
 	}); err != nil {
 		t.Fatalf("gwclient.Init: %v", err)
@@ -1088,6 +1119,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			strictStderr  bool
 			wantNonEmptyE bool
 			checkRecorded bool
+			// gwStdout, when set, is the whole output gw must deliver; the
+			// oracle's output need only be a prefix of it (OpenSSH drops
+			// output it received but had not yet written when it reads end
+			// of file).
+			gwStdout []byte
 		}{
 			{
 				name:          "status 0",
@@ -1182,6 +1218,19 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				gwArgs:       []string{"box+ops@127.0.0.1", "drop-conn"},
 				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-conn"},
 				strictStderr: true,
+			},
+			{
+				name:         "connection closed in the middle of a packet",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket"},
+				strictStderr: true,
+			},
+			{
+				name:         "connection closed in the middle of a packet after much output",
+				gwArgs:       []string{"box+ops@127.0.0.1", "drop-midpacket-large"},
+				oracleArgs:   []string{"-p", portStr, "box+ops@127.0.0.1", "drop-midpacket-large"},
+				strictStderr: true,
+				gwStdout:     append([]byte("before-drop\n"), bytes.Repeat([]byte("x"), 256<<10)...),
 			},
 			{
 				name:         "connection closed while the command starts",
@@ -1321,7 +1370,11 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				if gCode != oCode {
 					t.Fatalf("exit code mismatch: gw=%d (stderr=%q) oracle=%d (stderr=%q)", gCode, gErr, oCode, oErr)
 				}
-				if !bytes.Equal(gOut, oOut) {
+				if tc.gwStdout != nil {
+					if !bytes.Equal(gOut, tc.gwStdout) || !bytes.HasPrefix(tc.gwStdout, oOut) {
+						t.Fatalf("stdout: len(gw)=%d (want all %d bytes sent) len(oracle)=%d (want a prefix)", len(gOut), len(tc.gwStdout), len(oOut))
+					}
+				} else if !bytes.Equal(gOut, oOut) {
 					t.Fatalf("stdout mismatch: len(gw)=%d len(oracle)=%d\n  gw:     %q\n  oracle: %q", len(gOut), len(oOut), gOut, oOut)
 				}
 				if tc.strictStderr && !bytes.Equal(gErr, oErr) {
@@ -1625,13 +1678,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 			Cwd:  v6Work,
 			Slug: "conformance-v6",
-			Getenv: func(k string) string {
+			Getenv: stateDirGetenv(v6Work, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      v6MG.origin,
 					gwclient.EnvServerCert:  v6MG.pinFile,
 					gwclient.EnvClientToken: v6MG.token,
 				}[k]
-			},
+			}),
 			Now: func() time.Time { return now },
 		}); err != nil {
 			t.Fatalf("init v6: %v", err)
@@ -1678,13 +1731,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 			Cwd:  lhWork,
 			Slug: "conformance-localhost",
-			Getenv: func(k string) string {
+			Getenv: stateDirGetenv(lhWork, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      lhMG.origin,
 					gwclient.EnvServerCert:  lhMG.pinFile,
 					gwclient.EnvClientToken: lhMG.token,
 				}[k]
-			},
+			}),
 			Now: func() time.Time { return now },
 		}); err != nil {
 			t.Fatalf("init localhost: %v", err)
@@ -2145,7 +2198,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		gwclient.EnvServerCert + "=" + pinFile,
 		gwclient.EnvClientToken + "=" + token,
 	}
-	code, out, errOut := runSubprocess(t, workDir, initEnv, nil, gwBin, "init", "--name", "ssh-e2e")
+	code, out, errOut := runSubprocess(t, workDir, withGWDir(initEnv, workDir), nil, gwBin, "init", "--name", "ssh-e2e")
 	if code != 0 {
 		t.Fatalf("gw init failed: code=%d out=%q err=%q", code, out, errOut)
 	}

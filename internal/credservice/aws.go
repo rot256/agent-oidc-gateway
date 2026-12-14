@@ -204,6 +204,8 @@ func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState
 			Code: errcode.GrantMissing, Message: "Request this exact AWS grant before fetching credentials.",
 			Need: []GrantNeed{*need},
 		})
+	case errors.Is(err, aws.ErrClockSkew):
+		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials because the gateway clock is skewed relative to AWS. Check the gateway clock or request a longer grant.", nil)
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
 	case errors.Is(err, aws.ErrUnionTemplate), errors.Is(err, aws.ErrUnionSourceIP):

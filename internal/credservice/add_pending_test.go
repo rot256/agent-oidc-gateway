@@ -1057,24 +1057,26 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	// Repository identity changes on GitHub for the same slug.
 	repoID = 22
 
-	// Go API returns typed *RepositoryIdentityChangedError wrapping ErrRepositoryIdentity.
+	// Go API returns typed *RepositoryIdentityChangedError.
 	_, err := m.RequestAccess(ctx, RequestAccessInput{
 		Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
-	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
-		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError wrapping ErrRepositoryIdentity", err)
+	if !errors.As(err, &changed) {
+		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError", err)
 	}
-	if changed.Repository != concRepo || changed.ExpectedID != 11 || changed.ActualID != 22 {
-		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22", changed, concRepo)
+	if changed.Repository != concRepo || changed.ExpectedID != 11 || changed.ActualID != 22 || !changed.Pending {
+		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22 for the pending request", changed, concRepo)
 	}
 
-	// HTTP API refuses with 409 repository_identity_changed and installs no auto-grants from the same batch.
+	// HTTP API refuses with 409 pending_repository_identity_changed (the
+	// binding is the pending request's: gw clear releases it, there is no
+	// grant to remove) and installs no auto-grants from the same batch.
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
-	if problem.Code != errcode.RepositoryIdentityChanged {
-		t.Fatalf("HTTP error code = %q, want repository_identity_changed", problem.Code)
+	if problem.Code != errcode.PendingRepoChanged || !strings.Contains(problem.Message, `"gw clear"`) || strings.Contains(problem.Message, `"gw rm"`) {
+		t.Fatalf("HTTP error = %q %q, want pending_repository_identity_changed advising gw clear", problem.Code, problem.Message)
 	}
 
 	// Pending request remains untouched and no auto-grant was installed.
@@ -1118,11 +1120,11 @@ func TestRepoIDChangeRefusedWhenSlugCameFromAutoGrantedPair(t *testing.T) {
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: concAutoRepo}},
 	})
 	var changed *RepositoryIdentityChangedError
-	if !errors.As(err, &changed) || !errors.Is(err, ErrRepositoryIdentity) {
+	if !errors.As(err, &changed) {
 		t.Fatalf("RequestAccess err = %v, want *RepositoryIdentityChangedError", err)
 	}
-	if changed.Repository != concAutoRepo || changed.ExpectedID != 11 || changed.ActualID != 22 {
-		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22", changed, concAutoRepo)
+	if changed.Repository != concAutoRepo || changed.ExpectedID != 11 || changed.ActualID != 22 || changed.Pending {
+		t.Fatalf("RepositoryIdentityChangedError = %+v, want repo=%q expected=11 actual=22 for the live grant", changed, concAutoRepo)
 	}
 
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,

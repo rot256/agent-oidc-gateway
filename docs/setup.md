@@ -46,7 +46,7 @@ later commands).
 | `GW_CLIENT_TOKEN` | `gw init` only | — | Bootstrap token inline. Set exactly one of this or `GW_CLIENT_TOKEN_FILE`. |
 | `GW_CLIENT_TOKEN_FILE` | `gw init` only | — | Path to a regular file holding the bootstrap token (one trailing newline is stripped). |
 | `GW_DIR` | no | upward `.gw` search | Clean absolute path of the state directory, used exactly (no search, no fallback to `.gw`). Set-but-empty is an error. |
-| `GW_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.gw` search. |
+| `GW_CEILING_DIRECTORIES` | no | — | Colon-separated clean absolute paths that stop the upward `.gw` search. As with `GIT_CEILING_DIRECTORIES`, an entry cannot contain `:`; use `GW_DIR` for a workspace below such a path. |
 
 `gw` strips `GW_CLIENT_TOKEN`, `GW_CLIENT_TOKEN_FILE` and `GATEWAY_MCP_TOKEN`
 from every child process it starts.

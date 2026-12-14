@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -66,6 +67,9 @@ type PairIssue struct {
 
 type batchError struct {
 	issues []PairIssue
+	// retryAfter is the longest wait an upstream rate limit asked for,
+	// for the pairs refused with errcode.RateLimited.
+	retryAfter time.Duration
 }
 
 func (e *batchError) Error() string { return "The batch was rejected. See the listed pairs." }
@@ -448,11 +452,31 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				bindings[key] = b
 			}
 			if b.id <= 0 {
-				code := errcode.UpstreamUnavailable
-				if errors.Is(failures[key], githubpolicy.ErrRepoNotFound) {
-					code = errcode.InvalidRepository
+				failure := failures[key]
+				var limited *githubpolicy.RateLimitError
+				switch cause, _ := RepositoryCauseOf(failure); cause {
+				case RepositoryRateLimited:
+					// GitHub refused the lookup for a rate limit:
+					// the name may well be right.
+					hint := "Run the same gw add again later."
+					if errors.As(failure, &limited) {
+						hint = fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter)
+						bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
+					}
+					bad.add(item.index, item.pair.Permission, errcode.RateLimited, "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not verify the repository.", hint)
+				case RepositoryMoved:
+					bad.add(item.index, item.pair.Permission, errcode.RepositoryMoved, "GitHub reports that this repository was renamed or transferred.", "Request the repository under its current name.")
+				case RepositoryNotFound:
+					bad.add(item.index, item.pair.Permission, errcode.RepoNotFound,
+						"GitHub repository "+b.slug+" was not found, or the gateway's GitHub credential cannot access it.",
+						"Check the exact owner and repository name; for a private repository, ask the human whether the gateway's GitHub credential has access.")
+				case RepositoryLookupRefused:
+					bad.add(item.index, item.pair.Permission, errcode.UpstreamForbidden, "GitHub refused the gateway's lookup of the repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit.",
+						"Retrying immediately will not help. Wait a few minutes and retry once; if GitHub refuses again, ask the human.")
+				default:
+					bad.add(item.index, item.pair.Permission, errcode.UpstreamUnavailable,
+						"The gateway could not check GitHub repository "+b.slug+" with GitHub.", "Try again.")
 				}
-				bad.add(item.index, item.pair.Permission, code, "The gateway could not verify the repository.", "Check the exact GitHub repository name and try again.")
 			}
 		case item.pair.Target.Kind == grants.TargetCloudflare:
 			resource, err := cf.ResolveGrantTarget(ctx, item.pair)
@@ -617,7 +641,7 @@ func (c *memoryCore) checkRepoBindingsLocked(s *sessionState, existing *pendingR
 		}
 		if existing != nil {
 			if prev, ok := existing.repoBindings[key]; ok && prev.id > 0 && prev.id != b.id {
-				return &RepositoryIdentityChangedError{Repository: key, ExpectedID: prev.id, ActualID: b.id}
+				return &RepositoryIdentityChangedError{Repository: key, ExpectedID: prev.id, ActualID: b.id, Pending: true}
 			}
 		}
 	}

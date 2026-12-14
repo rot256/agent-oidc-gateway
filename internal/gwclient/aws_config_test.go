@@ -100,7 +100,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	if err := os.Mkdir(workDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	env1 := func(k string) string {
+	env1 := withStateDir(workDir, func(k string) string {
 		switch k {
 		case EnvOrigin:
 			return gw1.origin
@@ -111,8 +111,8 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		default:
 			return ""
 		}
-	}
-	env2 := func(k string) string {
+	})
+	env2 := withStateDir(workDir, func(k string) string {
 		switch k {
 		case EnvOrigin:
 			return gw2.origin
@@ -123,7 +123,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		default:
 			return ""
 		}
-	}
+	})
 
 	initRes1, err := Init(t.Context(), InitOptions{
 		Cwd:    workDir,
@@ -198,10 +198,11 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	go func() {
 		var rerr error
 		initRes2, rerr = Init(t.Context(), InitOptions{
-			Cwd:    workDir,
-			Slug:   "aws-race",
-			Getenv: env2,
-			Now:    gw2.Now,
+			Cwd:     workDir,
+			Slug:    "aws-race",
+			Getenv:  env2,
+			Now:     gw2.Now,
+			Replace: true,
 		})
 		initDone <- rerr
 	}()
@@ -256,10 +257,11 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	hookFn := func() {
 		gw1.Advance(time.Second)
 		if _, herr := Init(t.Context(), InitOptions{
-			Cwd:    workDir,
-			Slug:   "aws-race",
-			Getenv: env1,
-			Now:    gw1.Now,
+			Cwd:     workDir,
+			Slug:    "aws-race",
+			Getenv:  env1,
+			Now:     gw1.Now,
+			Replace: true,
 		}); herr != nil {
 			t.Errorf("hook re-enrollment failed: %v", herr)
 		}

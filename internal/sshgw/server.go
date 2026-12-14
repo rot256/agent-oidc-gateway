@@ -263,16 +263,32 @@ func (s *Server) HostPublicKey() ssh.PublicKey {
 	return s.hostPublicKey
 }
 
+// ErrAlreadyServing is returned by a second Serve on the same server.
+var ErrAlreadyServing = errors.New("sshgw: server is already serving a listener")
+
 // Serve accepts incoming TCP connections on ln until Close is called or ln
-// returns a fatal accept error.
+// returns a fatal accept error. A server serves one listener: a second
+// Serve closes ln and returns ErrAlreadyServing. Serve owns ln: it is closed when the server
+// closes, also when Serve is called after Close (which returns
+// net.ErrClosed). Close waits for Serve to return, so a connection Serve
+// has just accepted is handled or closed before Close returns.
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		_ = ln.Close()
 		return net.ErrClosed
 	}
+	if s.ln != nil {
+		// One listener per server: Close closes only that one.
+		s.mu.Unlock()
+		_ = ln.Close()
+		return ErrAlreadyServing
+	}
 	s.ln = ln
+	s.wg.Add(1)
 	s.mu.Unlock()
+	defer s.wg.Done()
 
 	// At most maxConnections connections are handled at once; Accept
 	// waits for a free slot. (Not netutil.LimitListener: its connection
@@ -342,8 +358,8 @@ func (s *Server) Serve(ln net.Listener) error {
 }
 
 // Close stops accepting new connections, closes all active connections, and
-// waits for all connection goroutines to finish. A Close called while
-// another is in progress waits for it to finish too.
+// waits for Serve and all connection goroutines to finish. A Close called
+// while another is in progress waits for it to finish too.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() { s.closeErr = s.closeServer() })
 	return s.closeErr
@@ -373,7 +389,11 @@ func (s *Server) closeServer() error {
 		c.closeAll()
 	}
 	s.cancelBase()
-	// Shutting down: do not wait for the agents to close their side.
+	// Shutting down: the agent sockets get the same graceful close, but
+	// only shutdownDrainTimeout for the agents to close their side; then
+	// the rest are closed. Closing a socket that still holds unread agent
+	// data at once would send a reset instead of the end of file the
+	// agent reads as the connection closing.
 	s.mu.Lock()
 	sockets := make([]*gracefulConn, 0, len(s.sockets))
 	for c := range s.sockets {
@@ -381,7 +401,18 @@ func (s *Server) closeServer() error {
 	}
 	s.mu.Unlock()
 	for _, c := range sockets {
-		c.forceClose()
+		_ = c.Close()
+	}
+	deadline := time.NewTimer(shutdownDrainTimeout)
+	defer deadline.Stop()
+	for _, c := range sockets {
+		select {
+		case <-c.Done():
+		case <-deadline.C:
+			for _, c := range sockets {
+				c.forceClose()
+			}
+		}
 	}
 	s.wg.Wait()
 	return lnErr

@@ -460,10 +460,10 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStderr: "gateway: could not check access; retry",
 		},
 		{
-			name: "repo_identity_unverified",
+			name: "repo_not_found",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				auth := newLiveAuth()
-				auth.readErr = credservice.ErrRepositoryIdentity
+				auth.readErr = &credservice.RepositoryError{Repository: strings.ToLower(repoSlug), Cause: credservice.RepositoryNotFound}
 				h, buf := newHandler(t, auth)
 				return h, buf, sshgw.GitExecRequest{
 					SessionID: "s1",
@@ -471,7 +471,35 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "gateway: GitHub repository identity does not match the grant",
+			wantStderr: "ERROR: Repository not found.",
+		},
+		{
+			name: "repo_lookup_failed",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = &credservice.RepositoryError{Repository: strings.ToLower(repoSlug), Cause: credservice.RepositoryLookupFailed}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: could not check GitHub repository " + repoSlug + " with GitHub; retry",
+		},
+		{
+			name: "repo_identity_changed",
+			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
+				auth := newLiveAuth()
+				auth.readErr = &credservice.RepositoryError{Repository: strings.ToLower(repoSlug), Cause: credservice.RepositoryIdentityChanged}
+				h, buf := newHandler(t, auth)
+				return h, buf, sshgw.GitExecRequest{
+					SessionID: "s1",
+					Command:   "git-upload-pack '" + repoSlug + ".git'",
+				}, false, nil
+			},
+			wantExit:   1,
+			wantStderr: "gateway: GitHub repository " + repoSlug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add",
 		},
 		{
 			name: "push_disallowed_namespace",

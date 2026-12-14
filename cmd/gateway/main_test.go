@@ -990,28 +990,25 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		return plain
 	})
 
-	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is encrypted or missing,
-	// or when agent_identity.ca_key is left in cleartext.
+	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is
+	// encrypted or missing. A cleartext agent_identity (ca_key included) is
+	// the operator's choice: the gateway does not force encryption.
 	misplacedAI := strings.Replace(string(plainCopy), "\nagent_identity:\n", "\n# gateway-bootstrap\nagent_identity:\n", 1)
 	if misplacedAI == string(plainCopy) {
 		t.Fatal("fixture missing agent_identity section")
 	}
 	encWithCleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), [][]string{{testSymRecipient}}, 0, symPass)
-	if gw, err := startGateway(gatewayOptions{
+	gwCleartext, err := startGateway(gatewayOptions{
 		rawYAML:           encWithCleartextCAKey,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{testSymRecipient},
 		oidcHTTPClient:    idpSrv.Client(),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
-	}); err == nil {
-		_ = gw.shutdown(context.Background())
-		t.Fatal("locked startup succeeded with cleartext agent_identity.ca_key")
-	} else {
-		var ce *config.CleartextValueError
-		if !errors.Is(err, config.ErrCleartextValue) || !errors.As(err, &ce) || !strings.HasPrefix(ce.Path, "agent_identity.") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-			t.Fatalf("locked startup with cleartext agent_identity = %v, want CleartextValueError under agent_identity without key leak", err)
-		}
+	})
+	if err != nil {
+		t.Fatalf("locked startup with a cleartext agent_identity: %v", err)
 	}
+	_ = gwCleartext.shutdown(context.Background())
 
 	withoutCAMarker := strings.Replace(string(plainCopy), "  # gateway-bootstrap\n  ca_cert:", "  ca_cert:", 1)
 	if withoutCAMarker == string(plainCopy) {

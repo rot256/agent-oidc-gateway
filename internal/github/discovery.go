@@ -78,7 +78,7 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 	var raw rawAPIResponse
 	status, err := s.doAPI(ctx, r.auth, r.tool, http.MethodGet,
 		append(repositoryPath(r.auth.RepoID), "pulls", strconv.Itoa(in.Number)), nil, nil, &raw, nil,
-		"application/vnd.github.diff", api.MaxResultBytes)
+		"application/vnd.github.diff", api.MaxResultBytes, nil)
 	if status == http.StatusNotAcceptable || status == http.StatusPartialContent {
 		return nil, errResultLimit
 	}
@@ -152,7 +152,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 	repository := response.Repository
 	if repository == nil || !repoIDEquals(repository.DatabaseID, r.auth.RepoID) ||
 		!strings.EqualFold(repository.NameWithOwner, in.Repo) {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, repositoryChanged(in.Repo)
 	}
 	if repository.ID == "" || repository.Name == "" || repository.Owner.Login == "" ||
 		repository.URL == "" || repository.SSHURL == "" || repository.Visibility == "" ||
@@ -173,7 +173,7 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 	}
 	var raw rawAPIResponse
 	status, err := s.doAPI(ctx, r.auth, r.tool, http.MethodGet, append(repositoryPath(r.auth.RepoID), "readme"), q,
-		nil, &raw, nil, "application/vnd.github.raw+json", api.MaxResultBytes)
+		nil, &raw, nil, "application/vnd.github.raw+json", api.MaxResultBytes, nil)
 	if isGitHubNotFound(err) {
 		return out, nil
 	}

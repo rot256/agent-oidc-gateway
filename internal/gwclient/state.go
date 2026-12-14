@@ -533,7 +533,7 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 	}
 	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("parse generation key: %w", err)
+		return nil, &UnreadableEnrollmentError{Err: fmt.Errorf("parse generation key: %w", err)}
 	}
 
 	recBytes, err := readPrivateFileAt(genFD, recordFilename, maxMetadataBytes)
@@ -542,11 +542,29 @@ func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, 
 	}
 	rec, err := decodeGenerationRecord(recBytes)
 	if err != nil {
-		return nil, err
+		return nil, &UnreadableEnrollmentError{Err: err}
 	}
 
-	return validateLoadedGeneration(w.Path, genID, privKey, rec)
+	gen, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
+	var relocated *workspaceRelocatedError
+	if err != nil && !errors.As(err, &relocated) {
+		return nil, &UnreadableEnrollmentError{Err: err}
+	}
+	return gen, err
 }
+
+// UnreadableEnrollmentError reports an enrollment whose stored key or
+// record gw cannot use: written by another gw version, or damaged. gw init
+// replaces it.
+type UnreadableEnrollmentError struct {
+	Err error
+}
+
+func (e *UnreadableEnrollmentError) Error() string {
+	return "workspace enrollment cannot be read: " + e.Err.Error()
+}
+
+func (e *UnreadableEnrollmentError) Unwrap() error { return e.Err }
 
 func decodeGenerationRecord(data []byte) (GenerationRecord, error) {
 	var rec GenerationRecord

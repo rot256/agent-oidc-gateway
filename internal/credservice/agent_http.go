@@ -476,17 +476,31 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		}
 		return writeControlError(w, auth.Status, auth.Code, auth.Message, nil)
 	case errors.As(err, &batch):
+		// The batch's status is its most actionable refusal: invalid
+		// input, then an upstream rate limit (retry after its wait), then
+		// an unavailable upstream, then policy.
 		status, code := http.StatusForbidden, errcode.PermissionDenied
 		for _, issue := range batch.issues {
 			switch issue.Code {
-			case errcode.UpstreamUnavailable:
+			case errcode.RateLimited:
 				if status != http.StatusBadRequest {
+					status, code = http.StatusTooManyRequests, errcode.RateLimited
+				}
+			case errcode.UpstreamUnavailable:
+				if status != http.StatusBadRequest && status != http.StatusTooManyRequests {
 					status, code = http.StatusBadGateway, errcode.UpstreamUnavailable
+				}
+			case errcode.UpstreamForbidden:
+				if status == http.StatusForbidden {
+					code = errcode.UpstreamForbidden
 				}
 			case errcode.PermissionDenied, errcode.NoBatchApprover:
 			default:
 				status, code = http.StatusBadRequest, errcode.InvalidPairs
 			}
+		}
+		if status == http.StatusTooManyRequests && batch.retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(int64((batch.retryAfter+time.Second-1)/time.Second), 10))
 		}
 		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
@@ -506,9 +520,12 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusNotFound, errcode.RequestNotFound, "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.GrantNotFound, "No live grant matches that ID.", nil)
+	case errors.As(err, &repoChanged) && repoChanged.Pending:
+		return writeControlError(w, http.StatusConflict, errcode.PendingRepoChanged,
+			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"gw clear\", then run \"gw add\" again.", nil)
 	case errors.As(err, &repoChanged):
 		return writeControlError(w, http.StatusConflict, errcode.RepositoryIdentityChanged,
-			"A GitHub repository's identity changed since it was bound to a live grant or pending request. Release matching grants with \"gw rm\" or clear the pending request with \"gw clear\" and try again.", nil)
+			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"gw rm\", then run \"gw add\" again.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):

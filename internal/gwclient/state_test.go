@@ -282,7 +282,9 @@ func TestWritableAncestorRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(nil))
+	// The state directory is named, so the check is of this fixture's
+	// ancestors and never of a workspace found above the test.
+	_, err := ResolveForInit(context.Background(), child, makeMapGetenv(map[string]string{EnvDir: filepath.Join(child, ".gw")}))
 	if !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("expected ErrPathRejected for group-writable ancestor, got %v", err)
 	}
@@ -451,7 +453,7 @@ func TestGWDirSemantics(t *testing.T) {
 	}
 
 	// Re-running Init with the same active GW_DIR refuses replacement.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd: projectDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvDir:         agentDir1,
@@ -460,7 +462,7 @@ func TestGWDirSemantics(t *testing.T) {
 			EnvClientToken: gw.token,
 		}),
 		Now: gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || !res.Unchanged {
 		t.Fatalf("second Init in active GW_DIR: got %v, want active enrollment error", err)
 	}
 

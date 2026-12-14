@@ -12,7 +12,7 @@ Decrypted provider credentials and the client CA private key are held by the gat
 
 ## TLS certificates
 
-Configure an ECDSA certificate and key for each HTTPS listener. The UI always uses file paths. With non-interactive startup the agent listener also supports an encrypted inline PEM key in `listen.key`. Locked startup uses a file path for that key. File-backed certificates reload on SIGHUP or file changes. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
+Configure an ECDSA certificate and key for each HTTPS listener. The UI always uses file paths. The agent listener's `listen.key` can also be an inline PEM key. Locked startup reads it before unlock, so there it must be a file path or a cleartext inline PEM; an encrypted inline PEM key works only with non-interactive startup, which decrypts the config first. Whether a key is encrypted is the operator's choice (the gateway forces no encryption), but keeping private keys in files or encrypted is safer. File-backed certificates reload on SIGHUP or file changes. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
 
 ```bash
 umask 077
@@ -78,7 +78,7 @@ access:
   - `gateway:sessions`: view the sessions page (`/`) and audit log (`/log`).
   - `gateway:revoke`: revoke any grant or session and revoke all.
   Without `gateway:revoke`, a logged-in person can still revoke human-approved grants they approved themselves.
-- **Unlock.** while the SOPS config is locked, the encrypted `access:` list, client cutoffs, and CA private key are not readable yet. The cleartext `unlock: ["user:…", "idp:…"]` list (or `-unlock` flag) names who may open the unlock page, and the cleartext `agent_identity.ca_cert` lets enrolled agents complete mTLS handshakes and receive HTTP 503 `locked` on control and renewal routes (unknown routes still return 404, wrong methods 405, control and renewal without a certificate 401, and enrollment/proxy routes 503 `locked` even without a certificate; revocation state is not consulted while locked because no access or state is served). The gateway requires the SOPS passphrase or age key to unlock.
+- **Unlock.** while the SOPS config is locked, the gateway reads only the bootstrap fields: the `access:` list, client cutoffs, and CA private key are read after unlock (operators choose what SOPS encrypts; the gateway forces no encryption). The cleartext `unlock: ["user:…", "idp:…"]` list (or `-unlock` flag) names who may open the unlock page, and the cleartext `agent_identity.ca_cert` lets enrolled agents complete mTLS handshakes and receive HTTP 503 `locked` on control and renewal routes (unknown routes still return 404, wrong methods 405, control and renewal without a certificate 401, and enrollment/proxy routes 503 `locked` even without a certificate; revocation state is not consulted while locked because no access or state is served). The gateway requires the SOPS passphrase or age key to unlock.
 
 ### Credential rules
 

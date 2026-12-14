@@ -102,14 +102,14 @@ func (s *Service) issueLabelIDs(ctx context.Context, auth *credservice.Authoriza
 		vars := map[string]any{"owner": owner, "repo": repo, "cursor": cursor}
 		if err := s.graphQL(ctx, auth, "issue_create", owner, repo, query, vars, &out); err != nil {
 			if isGitHubNotFound(err) {
-				return "", nil, credservice.ErrRepositoryIdentity
+				return "", nil, repositoryChanged(owner + "/" + repo)
 			}
 			return "", nil, err
 		}
 		up := out.Repository
 		if up == nil || up.ID == "" || !repoIDEquals(up.DatabaseID, auth.RepoID) ||
 			!strings.EqualFold(up.NameWithOwner, owner+"/"+repo) || repoNode != "" && up.ID != repoNode {
-			return "", nil, credservice.ErrRepositoryIdentity
+			return "", nil, repositoryChanged(owner + "/" + repo)
 		}
 		repoNode = up.ID
 		switch up.ViewerPermission {

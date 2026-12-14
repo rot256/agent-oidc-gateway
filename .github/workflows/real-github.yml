@@ -70,7 +70,7 @@ jobs:
       - name: Run real-GitHub gateway e2e test
         env:
           GW_E2E_REAL_GITHUB: "1"
-          GW_E2E_GITHUB_REPO: ${{ vars.GW_E2E_GITHUB_REPO || 'gw-test-user/gw-canary' }}
+          GW_E2E_GITHUB_REPO: ${{ vars.GW_E2E_GITHUB_REPO || 'gw-test-user/GW-Canary' }}
           GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
           GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
           GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}

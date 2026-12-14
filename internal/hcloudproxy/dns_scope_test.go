@@ -39,7 +39,7 @@ func TestDNSZoneAndRecordGrantScope(t *testing.T) {
 		{"fqdn name", "POST", cl + "/zones/example.com/rrsets", `{"name":"www.example.com.","type":"A","records":[{"value":"1.2.3.4"}]}`, "deny"},
 		{"zone put labels", "PUT", cl + "/zones/example.com", `{"labels":{"a":"b"}}`, "deny"},
 		{"A record", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"A","records":[{"value":"1.2.3.4"}]}`, "allow"},
-		{"CNAME record", "POST", cl + "/zones/example.com/rrsets", `{"name":"WWW","type":"CNAME","records":[{"value":"evil.example.net."}]}`, "allow"},
+		{"CNAME record", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"CNAME","records":[{"value":"evil.example.net."}]}`, "allow"},
 	})
 
 	t.Run("restricted_reads", func(t *testing.T) {

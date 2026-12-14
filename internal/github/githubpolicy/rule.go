@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	reOwnerPattern = regexp.MustCompile(`^[A-Za-z0-9*-]+$`)
+	reOwnerPattern = regexp.MustCompile(`^[A-Za-z0-9*_-]+$`)
 	reRepoPattern  = regexp.MustCompile(`^[A-Za-z0-9._*-]+$`)
 )
 
@@ -82,7 +82,7 @@ func validateRuleRepoPattern(raw string) (string, error) {
 	if !ok || strings.Contains(repo, "/") {
 		return "", &RuleError{Reason: RuleReasonRepoPatternFormat, Value: raw}
 	}
-	if !reOwnerPattern.MatchString(owner) || (!strings.Contains(owner, "*") && !reOwner.MatchString(owner)) {
+	if !reOwnerPattern.MatchString(owner) || (!strings.Contains(owner, "*") && !ValidOwner(owner)) {
 		return "", &RuleError{Reason: RuleReasonInvalidOwnerPattern, Value: owner}
 	}
 	if !reRepoPattern.MatchString(repo) ||

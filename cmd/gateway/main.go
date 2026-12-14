@@ -102,13 +102,21 @@ type runningGateway struct {
 	sshMu          sync.Mutex
 	sshClosed      bool
 	sshServer      *sshgw.Server
+	sshListener    net.Listener
 	gitHandler     *gitgw.Handler
+	// statusListener and agentListener are closed by shutdown too, in
+	// case their server's Serve has not taken them over yet.
+	statusListener net.Listener
+	agentListener  net.Listener
 	maxSSHConns    int
 	inheritedSSH   net.Listener
-	doneCh         chan struct{}
-	stopOnce       sync.Once
-	reloadCh       chan struct{}
-	errCh          chan error
+	// sshBound, set only by tests, runs right after the SSH listener is
+	// bound, before it is published.
+	sshBound func(addr string)
+	doneCh   chan struct{}
+	stopOnce sync.Once
+	reloadCh chan struct{}
+	errCh    chan error
 }
 
 func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
@@ -144,22 +152,27 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		closeGitHandler(gitHandler)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
-	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
-	if err != nil {
-		_ = sshSrv.Close()
-		closeGitHandler(gitHandler)
-		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
-	}
-
+	// Bind and publish the listener under sshMu, so a shutdown either
+	// runs first (and nothing is bound) or sees the listener and closes it.
 	g.sshMu.Lock()
 	if g.sshClosed {
 		g.sshMu.Unlock()
-		_ = sshLn.Close()
 		_ = sshSrv.Close()
 		closeGitHandler(gitHandler)
 		return nil
 	}
+	sshLn, err := bindTCP("ssh", g.inheritedSSH, cfg.SSH.Addr)
+	if err == nil && g.sshBound != nil {
+		g.sshBound(addrString(sshLn))
+	}
+	if err != nil {
+		g.sshMu.Unlock()
+		_ = sshSrv.Close()
+		closeGitHandler(gitHandler)
+		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
+	}
 	g.sshServer = sshSrv
+	g.sshListener = sshLn
 	g.gitHandler = gitHandler
 	addr := addrString(sshLn)
 	g.sshMu.Unlock()
@@ -169,7 +182,9 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
 	)
 	go func() {
-		if err := sshSrv.Serve(sshLn); err != nil {
+		// net.ErrClosed is the server shutting down (Serve called after
+		// Close), not a failure.
+		if err := sshSrv.Serve(sshLn); err != nil && !errors.Is(err, net.ErrClosed) {
 			g.errCh <- fmt.Errorf("ssh listener: %w", err)
 		}
 	}()
@@ -211,12 +226,24 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.sshMu.Lock()
 	g.sshClosed = true
 	sshSrv := g.sshServer
+	sshLn := g.sshListener
+	// An inherited SSH listener is the gateway's from startup, before
+	// unlock binds the server to it.
+	inheritedSSH := g.inheritedSSH
 	gitHandler := g.gitHandler
 	g.sshServer = nil
+	g.sshListener = nil
 	g.gitHandler = nil
 	g.sshMu.Unlock()
 	if sshSrv != nil {
 		_ = sshSrv.Close()
+	}
+	// Release the listener before returning, also when Serve has not
+	// started yet (and so Close did not close it).
+	for _, ln := range []net.Listener{sshLn, inheritedSSH} {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	closeGitHandler(gitHandler)
 	var closeErr error
@@ -231,6 +258,11 @@ func (g *runningGateway) shutdown(ctx context.Context) error {
 	}
 	if g.agentHandler != nil {
 		g.agentHandler.CloseIdleConnections()
+	}
+	for _, ln := range []net.Listener{g.statusListener, g.agentListener} {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	return closeErr
 }
@@ -600,6 +632,8 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentHandler:   agentHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
+		statusListener: statusLn,
+		agentListener:  agentLn,
 		maxSSHConns:    opts.maxSSHConns,
 		inheritedSSH:   opts.inherited.ssh,
 		doneCh:         make(chan struct{}),
@@ -703,7 +737,7 @@ type bootstrapOptions struct {
 
 func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, error) {
 	statusBS, err := config.ParseBootstrapStatusPage(raw)
-	if err != nil && (errors.Is(err, config.ErrCleartextValue) || errors.Is(err, config.ErrYAMLReference) || errors.Is(err, config.ErrNonScalarYAMLKey) || opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
+	if err != nil && (errors.Is(err, config.ErrYAMLReference) || errors.Is(err, config.ErrNonScalarYAMLKey) || opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
 		return config.BootstrapStatusPage{}, fmt.Errorf("bootstrap status_page config: %w", err)
 	}
 	if opts.statusAddr != "" {

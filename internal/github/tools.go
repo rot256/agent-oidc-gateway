@@ -272,23 +272,42 @@ func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Ide
 		if choice == fixedTarget {
 			missing = missing.WithoutAlternatives()
 		}
-		for _, cause := range []error{credservice.ErrRepositoryIdentity, credservice.ErrInvalidSession} {
-			if errors.Is(err, cause) {
-				return nil, fmt.Errorf("%w: %w", cause, missing)
-			}
+		var repoErr *credservice.RepositoryError
+		if errors.As(err, &repoErr) {
+			return nil, fmt.Errorf("%w: %w", withRepoSpelling(repoErr, pair), missing)
+		}
+		if errors.Is(err, credservice.ErrInvalidSession) {
+			return nil, fmt.Errorf("%w: %w", credservice.ErrInvalidSession, missing)
 		}
 		return nil, missing
+	}
+	var repoErr *credservice.RepositoryError
+	if errors.As(err, &repoErr) {
+		return nil, withRepoSpelling(repoErr, pair)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if id, ok := ctx.Value(toolRepositoryKey{}).(*int64); ok {
 		if *id != 0 && *id != auth.RepoID {
-			return nil, credservice.ErrRepositoryIdentity
+			return nil, repositoryChanged(pair.Target.Owner + "/" + pair.Target.Repo)
 		}
 		*id = auth.RepoID
 	}
 	return auth, nil
+}
+
+// repositoryChanged reports that GitHub answered for a different
+// repository than the one the operation was authorized for.
+func repositoryChanged(slug string) error {
+	return &credservice.RepositoryError{Repository: slug, Cause: credservice.RepositoryIdentityChanged}
+}
+
+// withRepoSpelling names the repository as the agent wrote it.
+func withRepoSpelling(e *credservice.RepositoryError, pair grants.Pair) *credservice.RepositoryError {
+	named := *e
+	named.Repository = pair.Target.Owner + "/" + pair.Target.Repo
+	return &named
 }
 
 func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
@@ -337,7 +356,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, err)
+		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, issueGetError(err))
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream
@@ -368,6 +387,24 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*api.
 		return nil, s.issueCallError(ctx, auth, "issue_comment", owner, repo, err)
 	}
 	return &api.CommentResult{HTMLURL: created.HTMLURL}, nil
+}
+
+// errIssueTransferred: GitHub answered 301 Moved Permanently for an
+// existing issue, as it does for one transferred to another repository
+// (https://docs.github.com/en/rest/issues/issues#get-an-issue). The
+// redirect is not followed: the grant covers the repository the agent
+// named.
+var errIssueTransferred = errors.New("github: issue transferred to another repository")
+
+// issueGetError classifies a failed GET of an existing issue: a permanent
+// redirect is the issue's transfer. Any other redirect (a temporary one is
+// for this request only) stays an unexpected redirect.
+func issueGetError(err error) error {
+	var redirect *RedirectError
+	if errors.As(err, &redirect) && redirect.Permanent() {
+		return errIssueTransferred
+	}
+	return err
 }
 
 // issueCallError classifies a failed issue REST call. GitHub answers 410
@@ -476,7 +513,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*ap
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodGet,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
-		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, err)
+		return nil, s.issueCallError(ctx, auth, "issue_set_state", owner, repo, issueGetError(err))
 	}
 	if existing.Number != in.Number {
 		return nil, ErrUpstream
@@ -572,7 +609,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 			return nil, err
 		}
 		if auth.RepoID != repoInfo.ID {
-			return nil, credservice.ErrRepositoryIdentity
+			return nil, repositoryChanged(owner + "/" + repo)
 		}
 		defaultBranch := repoInfo.DefaultBranch
 		if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {

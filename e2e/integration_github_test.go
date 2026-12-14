@@ -55,7 +55,17 @@ type integrationGitHub struct {
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
-	archive      []byte
+	// fault, when set, answers the requests it matches as GitHub does in
+	// a situation the fixture does not model by default (a rate limit, a
+	// renamed repository, a transferred issue).
+	fault   atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+	archive []byte
+}
+
+// setFault answers matching requests with respond until the test ends.
+func (gh *integrationGitHub) setFault(t *testing.T, respond func(http.ResponseWriter, *http.Request) bool) {
+	gh.fault.Store(&respond)
+	t.Cleanup(func() { gh.fault.Store(nil) })
 }
 
 func startTypedGitHub(t *testing.T, pki *e2ePKI) (*integrationGitHub, string) {
@@ -100,6 +110,9 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
+	if fault := gh.fault.Load(); fault != nil && (*fault)(w, r) {
+		return
+	}
 	if gh.noChecksRead.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/check-runs/") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -132,8 +145,21 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"head": map[string]any{"ref": head, "sha": githubSHA, "repo": headRepo},
 			"base": map[string]any{"ref": "main", "sha": githubSHA, "repo": base}}
 	}
+	// GitHub matches owner and repository names case-insensitively and
+	// answers with the canonical name; it answers 404 for a repository
+	// that does not exist.
+	if name, ok := strings.CutPrefix(r.URL.Path, "/repos/"); ok && r.Method == http.MethodGet && !strings.Contains(name[strings.Index(name, "/")+1:], "/") {
+		if !strings.EqualFold(name, githubRepo) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository", "status": "404"})
+			return
+		}
+		write(base)
+		return
+	}
 	switch p := r.Method + " " + r.URL.Path; p {
-	case "GET " + githubRepoPath, "GET " + githubIDPath:
+	case "GET " + githubIDPath:
 		write(base)
 	case "GET " + githubIDPath + "/issues/7":
 		write(issue())

@@ -60,7 +60,7 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 			t.Fatalf("unexpected approval identity: %+v, %v", view, err)
 		}
 		id = 101
-		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "approver-1", nil); !errors.Is(err, ErrRepositoryIdentity) {
+		if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, view), req.RequestID, "approver-1", nil); !errors.Is(err, &RepositoryError{Cause: RepositoryIdentityChanged}) {
 			t.Fatalf("approval accepted an unverified or replaced repository: %v", err)
 		}
 		if err := mgr.Close(); err != nil {

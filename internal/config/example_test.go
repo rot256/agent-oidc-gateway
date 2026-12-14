@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -356,9 +355,9 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 
-	// Misplacing # gateway-bootstrap above agent_identity: causes SOPS to leave
-	// ca_key, name_state_dir, and namespace_id in cleartext. Every load/reload
-	// and bootstrap path must reject it with ErrCleartextValue.
+	// Placing # gateway-bootstrap above agent_identity: makes SOPS leave
+	// ca_key, name_state_dir, and namespace_id in cleartext. That is the
+	// operator's choice: every load/reload and bootstrap path accepts it.
 	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# gateway-bootstrap\nagent_identity:\n", 1)
 	if misplaced == string(filled) {
 		t.Fatal("failed to inject misplaced # gateway-bootstrap above agent_identity")
@@ -402,18 +401,17 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
 		t.Fatal("expected SOPS with # gateway-bootstrap above agent_identity to leave ca_key in cleartext")
 	}
-	checkCleartextAgentIdentity := func(caller string, err error) {
+	checkLoads := func(caller string, err error) {
 		t.Helper()
-		var ce *CleartextValueError
-		if !errors.Is(err, ErrCleartextValue) || !errors.As(err, &ce) || !strings.HasPrefix(ce.Path, "agent_identity.") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-			t.Fatalf("%s(misplaced) = %v, want CleartextValueError under agent_identity without key leak", caller, err)
+		if err != nil {
+			t.Fatalf("%s(cleartext agent_identity) = %v, want it to load", caller, err)
 		}
 	}
 	_, err = ParseBootstrapClientCACert(misplacedEnc)
-	checkCleartextAgentIdentity("ParseBootstrapClientCACert", err)
-	checkCleartextAgentIdentity("ValidateSOPSMetadata", ValidateSOPSMetadata(misplacedEnc, opts.Policy))
+	checkLoads("ParseBootstrapClientCACert", err)
+	checkLoads("ValidateSOPSMetadata", ValidateSOPSMetadata(misplacedEnc, opts.Policy))
 	_, err = DecryptAndLoad(misplacedEnc, opts)
-	checkCleartextAgentIdentity("DecryptAndLoad", err)
+	checkLoads("DecryptAndLoad", err)
 	startupOpts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
 		t.Fatalf("StartupLoadOptions valid: %v", err)
@@ -424,7 +422,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	}
 	defer retained.Close()
 	_, _, err = retained.Reload(misplacedEnc, opts)
-	checkCleartextAgentIdentity("Reload", err)
+	checkLoads("Reload", err)
 }
 
 // Every pair that the in-binary recipes tell an agent to request must be

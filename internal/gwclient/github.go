@@ -33,8 +33,7 @@ var (
 	// local branch under refs/heads/.
 	ErrNotOnLocalBranch = errors.New("could not determine current branch (not on a local branch); pass --head <branch>")
 
-	reGitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reGitHubRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reGitHubRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
 // NonGitHubHostError indicates a repository target resolved to a host other
@@ -63,7 +62,12 @@ func IsAuthenticationError(err error) bool {
 		errors.Is(err, ErrNotEnrolled) ||
 		errors.Is(err, ErrCertificateExpired) ||
 		errors.Is(err, ErrCertificateNotYetValid) ||
-		errors.Is(err, ErrGenerationRetired) {
+		errors.Is(err, ErrGenerationRetired) ||
+		errors.Is(err, ErrEnrollmentRejected) {
+		return true
+	}
+	var unreadable *UnreadableEnrollmentError
+	if errors.As(err, &unreadable) {
 		return true
 	}
 	var apiErr *RemoteAPIError
@@ -144,7 +148,7 @@ func (s *GatewaySession) CallGitHubRaw(ctx context.Context, operation string, pa
 }
 
 func validateOwnerRepo(owner, repo string) (string, error) {
-	if !reGitHubOwner.MatchString(owner) {
+	if !githubpolicy.ValidOwner(owner) {
 		return "", fmt.Errorf("%w: invalid repository owner", ErrRepoSelection)
 	}
 	if !reGitHubRepo.MatchString(repo) || repo == "." || repo == ".." || strings.HasSuffix(strings.ToLower(repo), ".git") {

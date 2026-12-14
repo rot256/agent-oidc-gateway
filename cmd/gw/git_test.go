@@ -432,7 +432,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		"GW_CLIENT_TOKEN="+miniGW.token,
 		"GW_DIR="+filepath.Join(healthyWS, ".gw"),
 	)
-	if code, _, errOut := runSubprocess(t, healthyWS, initEnv, nil, gwBin, "init"); code != 0 {
+	if code, _, errOut := runSubprocess(t, healthyWS, withGWDir(initEnv, healthyWS), nil, gwBin, "init"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 
@@ -458,7 +458,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 	_, err := gwclient.Init(context.Background(), gwclient.InitOptions{
 		Cwd:    expiredWS,
-		Getenv: expiredInitEnv,
+		Getenv: stateDirGetenv(expiredWS, expiredInitEnv),
 		Now:    func() time.Time { return expiredNow },
 	})
 	if err != nil {
@@ -801,7 +801,7 @@ func TestGitRoutingConformance(t *testing.T) {
 		"GW_KNOWN_HOSTS_FILE="+miniGW.khFile,
 		"GW_DIR="+gwDir,
 	)
-	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(gwEnv), "GW_CLIENT_TOKEN="+miniGW.token), nil, gwBin, "init"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(gwEnv), "GW_CLIENT_TOKEN="+miniGW.token), wsDir), nil, gwBin, "init"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 
@@ -1553,7 +1553,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		"GW_ORIGIN="+origin,
 		"GW_SERVER_CERT="+pinFile,
 	)
-	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init", "--name", "demo")
+	code, initOut, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), wsDir), nil, gwBin, "init", "--name", "demo")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
@@ -1877,6 +1877,7 @@ func TestGitSSHHelperReportsDroppedConnection(t *testing.T) {
 	env := map[string]string{
 		gwclient.EnvOrigin:     mg.origin,
 		gwclient.EnvServerCert: mg.pinFile,
+		gwclient.EnvDir:        filepath.Join(work, ".gw"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  work,

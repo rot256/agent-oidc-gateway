@@ -1116,23 +1116,28 @@ func rsyncReceiverReport(stderr, firstLine string) ([]string, bool) {
 }
 
 // rsyncShellFailedEnd is rsync's report when its remote shell exits 255
-// before the transfer starts. Whether rsync has seen the shell exit when it
-// reports decides which of the two endings it prints (with its exit status),
-// over native ssh as over gw ssh.
-var rsyncShellFailedEnd = regexp.MustCompile(`^rsync: connection unexpectedly closed \(0 bytes received so far\) \[sender\]\n` +
-	`rsync error: (?:unexplained error \(code (255)\)|error in rsync protocol data stream \(code (12)\)) at io\.c\(\d+\) \[sender=[0-9.]+\]\n$`)
+// before the transfer starts. rsync races the shell's exit, over native ssh
+// as over gw ssh: it finds the connection closed when it reads (ending with
+// the shell's status 255 or, if it has not yet seen the shell exit, a
+// protocol stream error 12), or its own first write fails on the closed pipe
+// (safe_write, Broken pipe, status 255).
+var rsyncShellFailedEnd = regexp.MustCompile(`^(?:rsync: connection unexpectedly closed \(0 bytes received so far\) \[sender\]\n` +
+	`rsync error: (?:unexplained error \(code (255)\)|error in rsync protocol data stream \(code (12)\)) at io\.c\(\d+\) \[sender=[0-9.]+\]\n` +
+	`|rsync: \[sender\] safe_write failed to write \d+ bytes to socket: Broken pipe \(32\)\n` +
+	`rsync error: unexplained error \(code (255)\) at io\.c\(\d+\) \[sender=[0-9.]+\]\n)$`)
 
 // rsyncShellFailedReport reports whether stderr and code are rsync's report
 // of its remote shell exiting 255 before the transfer started.
 func rsyncShellFailedReport(stderr string, code int) bool {
 	m := rsyncShellFailedEnd.FindStringSubmatch(stderr)
-	return m != nil && m[1]+m[2] == strconv.Itoa(code)
+	return m != nil && m[1]+m[2]+m[3] == strconv.Itoa(code)
 }
 
 func TestRsyncShellFailedReport(t *testing.T) {
 	const closed = "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n"
 	const shell = "rsync error: unexplained error (code 255) at io.c(285) [sender=3.5.0]\n"
 	const stream = "rsync error: error in rsync protocol data stream (code 12) at io.c(285) [sender=3.5.0]\n"
+	const brokenPipe = "rsync: [sender] safe_write failed to write 4 bytes to socket: Broken pipe (32)\n"
 	for _, tc := range []struct {
 		stderr string
 		code   int
@@ -1146,6 +1151,10 @@ func TestRsyncShellFailedReport(t *testing.T) {
 		{closed, 255, false},
 		{closed + shell + "gateway: more\n", 255, false},
 		{closed + "rsync error: error in file IO (code 11) at main.c(808) [sender=3.5.0]\n", 11, false},
+		{brokenPipe + "rsync error: unexplained error (code 255) at io.c(387) [sender=3.5.0]\n", 255, true},
+		{brokenPipe + "rsync error: unexplained error (code 255) at io.c(387) [sender=3.5.0]\n", 12, false},
+		{brokenPipe, 255, false},
+		{closed + brokenPipe + "rsync error: unexplained error (code 255) at io.c(387) [sender=3.5.0]\n", 255, false},
 	} {
 		if got := rsyncShellFailedReport(tc.stderr, tc.code); got != tc.want {
 			t.Errorf("rsyncShellFailedReport(%q, %d) = %v, want %v", tc.stderr, tc.code, got, tc.want)

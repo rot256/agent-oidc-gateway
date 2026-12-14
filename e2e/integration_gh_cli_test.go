@@ -5,9 +5,12 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +133,120 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		res := mustGH(t, "run", "view", "100", "-R", githubRepo)
 		if !strings.Contains(res.out, "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions.") {
 			t.Fatalf("run view with a fine-grained token lacks the annotations note:\n%s", res.out)
+		}
+	})
+
+	// GitHub's answers in situations the default fixture never produces,
+	// as GitHub documents them: a rate-limited repository lookup (the first
+	// request of every operation), a GraphQL rate limit answered with HTTP
+	// 200, a renamed repository and a transferred issue.
+	t.Run("GitHub refusals", func(t *testing.T) {
+		jsonReply := func(w http.ResponseWriter, status int, body any, header ...string) {
+			for i := 0; i < len(header); i += 2 {
+				w.Header().Set(header[i], header[i+1])
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(body)
+		}
+		resetIn := func(d time.Duration) string { return strconv.FormatInt(time.Now().Add(d).Unix(), 10) }
+		lookup := func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == githubRepoPath }
+		limit := map[string]any{"message": "API rate limit exceeded for installation ID 1.", "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}
+		secondary := map[string]any{"message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.", "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}
+		retryAfter := regexp.MustCompile(`\(retry after (\d+)s\)`)
+		for _, tc := range []struct {
+			name             string
+			respond          func(http.ResponseWriter, *http.Request) bool
+			args             []string
+			want             string
+			minWait, maxWait int
+		}{
+			{
+				name: "lookup primary limit", args: []string{"repo", "view", githubRepo, "--json", "nameWithOwner"},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if !lookup(r) {
+						return false
+					}
+					jsonReply(w, http.StatusForbidden, limit, "X-RateLimit-Remaining", "0", "X-RateLimit-Reset", resetIn(200*time.Second))
+					return true
+				},
+				want: "(429 rate_limited)", minWait: 180, maxWait: 201,
+			},
+			{
+				name: "lookup secondary limit", args: []string{"pr", "view", "42", "-R", githubRepo},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if !lookup(r) {
+						return false
+					}
+					jsonReply(w, http.StatusForbidden, secondary, "Retry-After", "60")
+					return true
+				},
+				want: "(429 rate_limited)", minWait: 60, maxWait: 60,
+			},
+			{
+				name: "lookup 429", args: []string{"issue", "view", "7", "-R", githubRepo},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if !lookup(r) {
+						return false
+					}
+					jsonReply(w, http.StatusTooManyRequests, secondary, "Retry-After", "30")
+					return true
+				},
+				want: "(429 rate_limited)", minWait: 30, maxWait: 30,
+			},
+			{
+				name: "GraphQL primary limit", args: []string{"pr", "view", "42", "-R", githubRepo},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != "/graphql" {
+						return false
+					}
+					jsonReply(w, http.StatusOK, map[string]any{"errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for installation ID 1."}}},
+						"X-RateLimit-Remaining", "0", "X-RateLimit-Reset", resetIn(400*time.Second), "X-RateLimit-Resource", "graphql")
+					return true
+				},
+				want: "(429 rate_limited)", minWait: 380, maxWait: 401,
+			},
+			{
+				name: "renamed repository", args: []string{"repo", "view", githubRepo},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if !lookup(r) {
+						return false
+					}
+					jsonReply(w, http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently", "url": "https://api.github.com/repositories/123"}, "Location", "https://api.github.com/repositories/123")
+					return true
+				},
+				want: "(404 repository_moved): GitHub reports that the repository was renamed or transferred; use its current name",
+			},
+			{
+				name: "transferred issue", args: []string{"issue", "comment", "7", "-R", githubRepo, "--body", "hello"},
+				respond: func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != githubIDPath+"/issues/7" {
+						return false
+					}
+					jsonReply(w, http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently", "url": "https://api.github.com/repositories/999/issues/3"}, "Location", "https://api.github.com/repositories/999/issues/3")
+					return true
+				},
+				want: "(404 issue_transferred): GitHub reports that the issue was transferred to another repository",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				gh.setFault(t, tc.respond)
+				written := gh.writes.Load()
+				res := runGW(t, nil, append([]string{"gh"}, tc.args...)...)
+				if res.code != 1 || res.out != "" || !strings.Contains(res.err, tc.want) || gh.writes.Load() != written {
+					t.Fatalf("gw gh %v: %+v, want exit 1 with %q and no write", tc.args, res, tc.want)
+				}
+				if tc.maxWait == 0 {
+					return
+				}
+				m := retryAfter.FindStringSubmatch(res.err)
+				if m == nil {
+					t.Fatalf("gw gh %v: %q names no retry time", tc.args, res.err)
+				}
+				if wait, _ := strconv.Atoi(m[1]); wait < tc.minWait || wait > tc.maxWait {
+					t.Fatalf("gw gh %v: retry after %ds, want GitHub's %d to %ds", tc.args, wait, tc.minWait, tc.maxWait)
+				}
+			})
 		}
 	})
 

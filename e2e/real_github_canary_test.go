@@ -23,7 +23,7 @@ func TestEnsureCanaryIssueFindsOriginal(t *testing.T) {
 	const total = 1250
 	var created, reopened atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		const base = "/repos/gw-test-user/gw-canary/issues"
+		const base = "/repos/gw-test-user/GW-Canary/issues"
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == base:
 			q := r.URL.Query()
@@ -72,7 +72,7 @@ func TestEnsureCanaryIssueFindsOriginal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	n, err := ensureCanaryIssue(t.Context(), srv.Client(), srv.URL, "token", "gw-test-user/gw-canary")
+	n, err := ensureCanaryIssue(t.Context(), srv.Client(), srv.URL, "token", "gw-test-user/GW-Canary")
 	if err != nil {
 		t.Fatal(err)
 	}

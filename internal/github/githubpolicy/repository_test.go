@@ -2,6 +2,7 @@ package githubpolicy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -18,12 +19,16 @@ func TestRepoResolver(t *testing.T) {
 	const token = "fixture-token"
 	for _, tc := range []struct {
 		name, body string
+		slug       string // requested name; default Acme/Widgets
 		status     int
 		want       int64
 		invalid    bool
 	}{
 		{name: "canonical spelling", body: `{"id":123,"full_name":"Acme/Widgets"}`, status: http.StatusOK, want: 123},
-		{name: "wrong case", body: `{"id":123,"full_name":"acme/widgets"}`, status: http.StatusOK, invalid: true},
+		// GitHub resolves names case-insensitively and answers with its
+		// canonical spelling; grant targets are lowercased.
+		{name: "lowercase request", slug: "acme/widgets", body: `{"id":123,"full_name":"Acme/Widgets"}`, status: http.StatusOK, want: 123},
+		{name: "other case request", slug: "ACME/widgets", body: `{"id":123,"full_name":"Acme/Widgets"}`, status: http.StatusOK, want: 123},
 		{name: "renamed", body: `{"id":123,"full_name":"Acme/Renamed"}`, status: http.StatusOK, invalid: true},
 		{name: "redirect", status: http.StatusMovedPermanently, invalid: true},
 		{name: "missing ID", body: `{"full_name":"Acme/Widgets"}`, status: http.StatusOK},
@@ -31,7 +36,7 @@ func TestRepoResolver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/repos/Acme/Widgets" || r.Header.Get("Authorization") != "Bearer "+token {
+				if r.Method != http.MethodGet || !strings.EqualFold(r.URL.Path, "/repos/Acme/Widgets") || r.Header.Get("Authorization") != "Bearer "+token {
 					t.Errorf("unexpected lookup request: %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
 					return
@@ -42,7 +47,8 @@ func TestRepoResolver(t *testing.T) {
 			}))
 			defer fake.Close()
 			resolve := newRepoResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport)
-			id, err := resolve(t.Context(), "Acme/Widgets")
+			slug := cmp.Or(tc.slug, "Acme/Widgets")
+			id, err := resolve(t.Context(), slug)
 			if id != tc.want || (err == nil) != (tc.want > 0) || errors.Is(err, ErrRepoNotFound) != tc.invalid {
 				t.Fatalf("resolve = %d, %v, want ID %d", id, err, tc.want)
 			}
@@ -70,7 +76,7 @@ func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
 			}))
 			defer fake.Close()
 			var logBuf bytes.Buffer
-			resolve := newRepoIdentityResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, auditlog.New(&logBuf, 10))
+			resolve := NewRepoIdentityResolverTransport(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, auditlog.New(&logBuf, 10))
 			got, err := resolve(t.Context(), "Acme/Widgets")
 			if err != nil {
 				t.Fatalf("resolve: %v", err)
@@ -100,7 +106,7 @@ func TestRepoIdentityResolverRejectsMalformedUTF8AndSurrogates(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer fake.Close()
-			resolve := newRepoIdentityResolver(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, nil)
+			resolve := NewRepoIdentityResolverTransport(GitHubConfig{Token: secret.New(token), APIBaseURL: fake.URL}, fake.Client().Transport, nil)
 			_, err := resolve(t.Context(), "Acme/Widgets")
 			if !errors.Is(err, ErrInvalidRepoResponse) {
 				t.Fatalf("resolve(%s) = %v, want ErrInvalidRepoResponse", tc.name, err)

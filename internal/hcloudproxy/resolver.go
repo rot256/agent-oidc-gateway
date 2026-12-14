@@ -722,6 +722,15 @@ func (r *scopeResolver) checkPrivateImageInScope(
 }
 
 func mapUpstreamFetchError(err error, notFoundReason, notFoundMsg string) *policyError {
+	var rateLimitErr *upstreamRateLimitError
+	if errors.As(err, &rateLimitErr) {
+		return &policyError{
+			status:  http.StatusTooManyRequests,
+			reason:  "upstream_rate_limited",
+			message: "Hetzner API rate limit exceeded",
+			headers: rateLimitErr.headers,
+		}
+	}
 	if errors.Is(err, errUpstreamNotFound) {
 		return &policyError{
 			status:  http.StatusForbidden,

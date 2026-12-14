@@ -41,6 +41,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,7 +95,7 @@ func TestMain(m *testing.M) {
 		_, _ = io.WriteString(os.Stderr, "native stderr")
 		os.Exit(42)
 	}
-	code := m.Run()
+	code := wsguard.Run(m)
 	if cachedFixtureGW.dir != "" {
 		_ = os.RemoveAll(cachedFixtureGW.dir)
 	}
@@ -422,6 +423,25 @@ func buildAWSFixtureGW(t *testing.T, root string) string {
 	return dst
 }
 
+// withGWDir returns env with GW_DIR naming dir/.gw. gw init otherwise
+// reuses any .gw above the test's directory, a workspace of the caller's.
+func withGWDir(env []string, dir string) []string {
+	return append(slices.Clone(env), gwclient.EnvDir+"="+filepath.Join(dir, ".gw"))
+}
+
+// stateDirGetenv returns getenv with GW_DIR naming dir/.gw, for an
+// in-process gw init: it otherwise reuses any .gw above the test's
+// directory, a workspace of the caller's.
+func stateDirGetenv(dir string, getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
+	state := filepath.Join(dir, ".gw")
+	return func(k string) string {
+		if k == gwclient.EnvDir {
+			return state
+		}
+		return getenv(k)
+	}
+}
+
 func appendTestExecEnv(env []string) []string {
 	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
 		env = append(env, "GOCOVERDIR="+coverDir)
@@ -585,7 +605,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
-		connects.Load() != 1 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
+		connects.Load() != 1 || !strings.Contains(stderr.String(), "the HTTPS proxy refused the connection to checkip.amazonaws.com (HTTP 502)") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
 
@@ -593,7 +613,7 @@ func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"add", "aws:assume=deploy-role"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
-		connects.Load() != 2 || !strings.Contains(stderr.String(), "status 502") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
+		connects.Load() != 2 || !strings.Contains(stderr.String(), "the HTTPS proxy refused the connection to checkip.amazonaws.com (HTTP 502)") || !strings.Contains(stderr.String(), "--source-ip <ip>") {
 		t.Fatalf("default auto with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
 
@@ -662,7 +682,7 @@ func TestAWSOracle(t *testing.T) {
 		"AWS_CA_BUNDLE="+serviceCA, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
 		"AWS_RESPONSE_CHECKSUM_VALIDATION=when_required")
 	gwEnv := append(slices.Clone(env), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin, "GW_CLIENT_TOKEN="+token)
-	if got := runAWSFixture(t, gw, work, gwEnv, []string{"init", "--name", "aws-fixture"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, work, withGWDir(gwEnv, work), []string{"init", "--name", "aws-fixture"}, ""); got.code != 0 {
 		t.Fatalf("enroll: %+v", got)
 	}
 	gwEnv = append(gwEnv, "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
@@ -1114,7 +1134,7 @@ func TestAWSHelperSDKAndRun(t *testing.T) {
 	}
 	offline := awsFixtureEnv(root, "/usr/bin:/bin")
 	env := append(slices.Clone(offline), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin, "GW_CLIENT_TOKEN="+token)
-	if got := runAWSFixture(t, gw, work, env, []string{"init", "--name", "aws-sdk"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, work, withGWDir(env, work), []string{"init", "--name", "aws-sdk"}, ""); got.code != 0 {
 		t.Fatalf("enroll: %+v", got)
 	}
 	gateway.mu.Lock()
@@ -1517,7 +1537,7 @@ exec aws eks get-token
 	if err := os.Mkdir(decoyWork, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := runAWSFixture(t, gw, decoyWork, env, []string{"init", "--name", "decoy"}, ""); got.code != 0 {
+	if got := runAWSFixture(t, gw, decoyWork, withGWDir(env, decoyWork), []string{"init", "--name", "decoy"}, ""); got.code != 0 {
 		t.Fatalf("enroll decoy: %+v", got)
 	}
 	decoyEnv := append(slices.Clone(env), "GW_DIR="+filepath.Join(decoyWork, ".gw"))
@@ -1687,7 +1707,7 @@ assert creds.get_frozen_credentials().access_key.endswith("FIXTURE")
 		gateway.mu.Lock()
 		gateway.short = false
 		gateway.mu.Unlock()
-		if got := runAWSFixture(t, specialGW, specialWork, env, []string{"init", "--name", "aws-quote"}, ""); got.code != 0 {
+		if got := runAWSFixture(t, specialGW, specialWork, withGWDir(env, specialWork), []string{"init", "--name", "aws-quote"}, ""); got.code != 0 {
 			t.Fatalf("enroll special workspace: %+v", got)
 		}
 		specialSourced := runAWSFixture(t, specialGW, specialWork, env, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
@@ -1747,7 +1767,7 @@ assert c.access_key == "` + awsFixtureKey + `"
 			if err := os.MkdirAll(badWork, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if got := runAWSFixture(t, gw, badWork, env, []string{"init", "--name", "bad-path"}, ""); got.code != 0 {
+			if got := runAWSFixture(t, gw, badWork, withGWDir(env, badWork), []string{"init", "--name", "bad-path"}, ""); got.code != 0 {
 				t.Fatalf("enroll %s workspace: %+v", tc.dirName, got)
 			}
 			badWS := filepath.Join(badWork, ".gw")

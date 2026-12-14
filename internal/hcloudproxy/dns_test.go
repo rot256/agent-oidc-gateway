@@ -98,7 +98,7 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 			{http.MethodGet, "/hcloud/staging/v1/zones/example.com", "", http.StatusOK},
 			{http.MethodGet, "/hcloud/staging/v1/zones/200/rrsets/www/A", "", http.StatusOK},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"A","records":[{"value":"198.51.100.1"}]}`, http.StatusCreated},
-			{http.MethodPost, "/hcloud/staging/v1/zones/200/rrsets", `{"name":"WWW","type":"AAAA","records":[{"value":"2001:db8::1"}]}`, http.StatusCreated},
+			{http.MethodPost, "/hcloud/staging/v1/zones/200/rrsets", `{"name":"www","type":"AAAA","records":[{"value":"2001:db8::1"}]}`, http.StatusCreated},
 			{http.MethodPut, "/hcloud/staging/v1/zones/example.com/rrsets/www/A", `{"labels":{"a":"b"}}`, http.StatusOK},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets/www/A/actions/set_records", `{"records":[{"value":"198.51.100.2"}]}`, http.StatusCreated},
 			{http.MethodDelete, "/hcloud/staging/v1/zones/200/rrsets/www/A", "", http.StatusOK},

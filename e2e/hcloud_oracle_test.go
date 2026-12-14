@@ -64,7 +64,12 @@ func (s *hcloudOracleTrace) take() []string {
 	return calls
 }
 
-const hcloudOracleServer = `{"id":10,"name":"fixture-server","status":"running","location":{"name":"fsn1"},"server_type":{"name":"cx23"},"public_net":{"ipv4":{"ip":"192.0.2.4"}}}`
+const (
+	hcloudOracleServer      = `{"id":10,"name":"fixture-server","status":"running","location":{"name":"fsn1"},"server_type":{"name":"cx23"},"public_net":{"ipv4":{"ip":"192.0.2.4"}}}`
+	hcloudOracleServerPage2 = `{"id":11,"name":"fixture-server-2","status":"running","location":{"name":"fsn1"},"server_type":{"name":"cx23"},"public_net":{"ipv4":{"ip":"192.0.2.5"}}}`
+	hcloudOracleStorageBox1 = `{"id":20,"name":"fixture-box-1","status":"active","location":{"name":"fsn1"},"storage_box_type":{"name":"bx11"}}`
+	hcloudOracleStorageBox2 = `{"id":21,"name":"fixture-box-2","status":"active","location":{"name":"fsn1"},"storage_box_type":{"name":"bx11"}}`
+)
 
 type hcloudOracleGateway struct {
 	*bearerFixture
@@ -72,12 +77,13 @@ type hcloudOracleGateway struct {
 	mints, deletes       atomic.Int32
 	interruptReady       atomic.Pointer[chan struct{}]
 	serverOffset         atomic.Int64
+	paged                atomic.Bool
 }
 
 func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcloudOracleGateway {
 	t.Helper()
 	f := &hcloudOracleGateway{bearerFixture: &bearerFixture{log: &syncBuffer{}}}
-	upstream := func(trace *hcloudOracleTrace, responses map[string]string) *httptest.Server {
+	upstream := func(trace *hcloudOracleTrace, responses map[string]string, pagedPages map[string][2]string) *httptest.Server {
 		t.Helper()
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+testProjectSecret || r.Method != http.MethodGet {
@@ -90,6 +96,17 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 				if pending := f.interruptReady.Swap(nil); pending != nil {
 					close(*pending)
 					<-r.Context().Done()
+					return
+				}
+			}
+			if f.paged.Load() {
+				if pages, ok := pagedPages[r.URL.Path]; ok {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Query().Get("page") == "2" {
+						_, _ = io.WriteString(w, pages[1])
+						return
+					}
+					_, _ = io.WriteString(w, pages[0])
 					return
 				}
 			}
@@ -106,12 +123,22 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		return s
 	}
 	cloud := upstream(&f.cloud, map[string]string{
-		"/v1/servers":      `{"servers":[` + hcloudOracleServer + `]}`,
+		"/v1/servers":      `{"servers":[` + hcloudOracleServer + `],"meta":{"pagination":{"page":1,"per_page":25,"previous_page":null,"next_page":null,"last_page":1,"total_entries":1}}}`,
 		"/v1/servers/10":   `{"server":` + hcloudOracleServer + `}`,
-		"/v1/server_types": `{"server_types":[]}`,
+		"/v1/server_types": `{"server_types":[],"meta":{"pagination":{"page":1,"per_page":25,"previous_page":null,"next_page":null,"last_page":1,"total_entries":0}}}`,
+	}, map[string][2]string{
+		"/v1/servers": {
+			`{"servers":[` + hcloudOracleServer + `],"meta":{"pagination":{"page":1,"per_page":1,"previous_page":null,"next_page":2,"last_page":2,"total_entries":2}}}`,
+			`{"servers":[` + hcloudOracleServerPage2 + `],"meta":{"pagination":{"page":2,"per_page":1,"previous_page":1,"next_page":null,"last_page":2,"total_entries":2}}}`,
+		},
 	})
 	storage := upstream(&f.storage, map[string]string{
-		"/v1/storage_boxes": `{"storage_boxes":[]}`,
+		"/v1/storage_boxes": `{"storage_boxes":[],"meta":{"pagination":{"page":1,"per_page":25,"previous_page":null,"next_page":null,"last_page":1,"total_entries":0}}}`,
+	}, map[string][2]string{
+		"/v1/storage_boxes": {
+			`{"storage_boxes":[` + hcloudOracleStorageBox1 + `],"meta":{"pagination":{"page":1,"per_page":1,"previous_page":null,"next_page":2,"last_page":2,"total_entries":2}}}`,
+			`{"storage_boxes":[` + hcloudOracleStorageBox2 + `],"meta":{"pagination":{"page":2,"per_page":1,"previous_page":1,"next_page":null,"last_page":2,"total_entries":2}}}`,
+		},
 	})
 	upstreamCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cloud.Certificate().Raw}))
 	now := time.Now()
@@ -494,7 +521,11 @@ func TestHCloudOracle(t *testing.T) {
 	gateway, cloud, storage, mints := &f.data, &f.cloud, &f.storage, &f.mints
 	origin, pki := f.gateway.agentOrigin, f.gateway.pki
 	cloudEndpoint, storageEndpoint := origin+"/hcloud/fixture/v1", origin+"/hetzner/fixture/v1"
-	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile)
+	// The workspace is named explicitly: without GW_DIR, gw searched upward
+	// from work and, with TMPDIR inside a workspace, enrolled this test's
+	// gateway into that workspace's .gw.
+	controlEnv := append(slices.Clone(base), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pki.leafCertFn, "GW_CA_FILE="+pki.caFile,
+		"GW_DIR="+filepath.Join(work, ".gw"))
 	ambientCA := newE2EPKI(t, t.TempDir())
 	poisoned := filepath.Join(root, "hostile.toml")
 	hostileConfig := `active_context = "poisoned"
@@ -665,6 +696,40 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			t.Fatal("caller hcloud config changed")
 		}
 	}
+	t.Run("paginated list across two pages", func(t *testing.T) {
+		f.paged.Store(true)
+		t.Cleanup(func() { f.paged.Store(false) })
+		for _, tc := range []struct {
+			name    string
+			args    []string
+			wantIDs []string
+			trace   *hcloudOracleTrace
+		}{
+			{"servers", []string{"server", "list", "-o", "json"}, []string{"fixture-server", "fixture-server-2"}, cloud},
+			{"storage boxes", []string{"storage-box", "list", "-o", "json"}, []string{"fixture-box-1", "fixture-box-2"}, storage},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				gateway.take()
+				cloud.take()
+				storage.take()
+				want := runCommand(t, work, native, hcloud, tc.args...)
+				directGateway, directUpstream := gateway.take(), tc.trace.take()
+				got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
+				requireCommandResult(t, got, want)
+				if want.code != 0 || len(directUpstream) != 2 {
+					t.Fatalf("expected 2 paginated upstream calls and exit 0, got code=%d calls=%v", want.code, directUpstream)
+				}
+				for _, name := range tc.wantIDs {
+					if !strings.Contains(got.out, name) {
+						t.Fatalf("paginated output missing %q: %s", name, got.out)
+					}
+				}
+				if !slices.Equal(directGateway, gateway.take()) || !slices.Equal(directUpstream, tc.trace.take()) {
+					t.Fatal("native and wrapped hcloud paginated differently")
+				}
+			})
+		}
+	})
 	t.Run("table on a controlling PTY", func(t *testing.T) {
 		args := []string{"server", "list", "--output=columns=id,name,status"}
 		want := runCommandTTY(t, work, native, hcloud, args...)

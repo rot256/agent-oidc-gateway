@@ -62,8 +62,7 @@ func IsLFSCommand(raw string) bool {
 }
 
 var (
-	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
 // ParseExecCommand strictly parses a git@ SSH exec command.
@@ -109,7 +108,7 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 	if !ok || strings.Contains(repo, "/") {
 		return ParsedCommand{}, fmt.Errorf("%w: repository must be owner/repo", ErrInvalidRepositoryPath)
 	}
-	if !reOwner.MatchString(owner) {
+	if !githubpolicy.ValidOwner(owner) {
 		return ParsedCommand{}, fmt.Errorf("%w: invalid repository owner", ErrInvalidRepositoryPath)
 	}
 	if !reRepo.MatchString(repo) || repo == "." || repo == ".." {

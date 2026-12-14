@@ -209,6 +209,9 @@ type CILogStop struct {
 	// Status and Code are the gateway error for CILogStopGatewayError.
 	Status int    `json:"status,omitzero"`
 	Code   string `json:"code,omitempty"`
+	// RetryAfter is the wait in seconds GitHub asked for, for a
+	// CILogStopGatewayError that is a rate limit.
+	RetryAfter int `json:"retry_after,omitzero"`
 }
 
 // CILogStop reasons.

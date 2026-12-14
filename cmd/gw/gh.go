@@ -2733,7 +2733,7 @@ func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int
 		}
 		if res.Stop != nil {
 			if res.Stop.Reason == githubapi.CILogStopGatewayError {
-				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code})
+				return reportGHError(opts.stderr, &gwclient.RemoteAPIError{Status: res.Stop.Status, Code: res.Stop.Code, RetryAfter: max(res.Stop.RetryAfter, 0)})
 			}
 			fmt.Fprintln(opts.stderr, ghLogStopMessage(res.Stop))
 			return exitGHError

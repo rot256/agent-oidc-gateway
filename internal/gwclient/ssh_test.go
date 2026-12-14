@@ -712,6 +712,9 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 }
 
 func TestResolveSSHEndpoint(t *testing.T) {
+	// An empty environment: the caller's GW_KNOWN_HOSTS_FILE must not
+	// stand in for the known_hosts path the cases leave unset.
+	noEnv := func(string) string { return "" }
 	caps := gwclient.CapabilitiesResponse{
 		Agent: &gwclient.AgentCapability{
 			SSHHost:        "ssh.gw.example.com",
@@ -738,17 +741,17 @@ func TestResolveSSHEndpoint(t *testing.T) {
 		t.Fatalf("override ep = %+v, err=%v", ep, err)
 	}
 
-	if _, err := gwclient.ResolveSSHEndpoint(caps, "wrong.example.com", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(caps, "wrong.example.com", 0, noEnv); err == nil {
 		t.Fatal("host mismatch accepted")
 	}
-	if _, err := gwclient.ResolveSSHEndpoint(caps, "ssh.gw.example.com", 9999, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(caps, "ssh.gw.example.com", 9999, noEnv); err == nil {
 		t.Fatal("port mismatch accepted")
 	}
 	noKH := gwclient.CapabilitiesResponse{Agent: &gwclient.AgentCapability{SSHHost: "ssh.gw.example.com", SSHPort: 2222}}
-	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, noEnv); err == nil {
 		t.Fatal("missing known_hosts accepted")
 	}
-	if _, err := gwclient.ResolveSSHEndpoint(gwclient.CapabilitiesResponse{}, "", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(gwclient.CapabilitiesResponse{}, "", 0, noEnv); err == nil {
 		t.Fatal("missing agent SSH config accepted")
 	}
 }
@@ -935,6 +938,7 @@ func startMiniGatewayForSSH(t *testing.T, now time.Time, sshHost string, sshPort
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
+		gwclient.EnvDir:         filepath.Join(h.workDir, ".gw"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    h.workDir,
@@ -2132,6 +2136,7 @@ func TestGatewaySSHInProcessE2E(t *testing.T) {
 		gwclient.EnvOrigin:      origin,
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
+		gwclient.EnvDir:         filepath.Join(workDir, ".gw"),
 	}
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:    workDir,
@@ -2438,6 +2443,10 @@ func TestDialGatewaySSHAuthTransportFailure(t *testing.T) {
 type halfClosingConn struct {
 	*net.TCPConn
 	closed atomic.Bool
+	// truncate, when set, makes the next write send only part of its bytes
+	// and then close the sending side: the connection ends in the middle of
+	// an SSH packet.
+	truncate atomic.Bool
 }
 
 func (c *halfClosingConn) closeSending() {
@@ -2447,6 +2456,11 @@ func (c *halfClosingConn) closeSending() {
 
 func (c *halfClosingConn) Write(p []byte) (int, error) {
 	if c.closed.Load() {
+		return len(p), nil
+	}
+	if len(p) > 1 && c.truncate.CompareAndSwap(true, false) {
+		_, _ = c.TCPConn.Write(p[:len(p)/2])
+		c.closeSending()
 		return len(p), nil
 	}
 	return c.TCPConn.Write(p)
@@ -2759,4 +2773,136 @@ func TestRunSSHExecConnectionClosedWhileStarting(t *testing.T) {
 			<-served
 		})
 	}
+}
+
+// eofSignalConn closes eof once a read from the connection has failed.
+type eofSignalConn struct {
+	net.Conn
+	once sync.Once
+	eof  chan struct{}
+}
+
+func (c *eofSignalConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.once.Do(func() { close(c.eof) })
+	}
+	return n, err
+}
+
+// gatedWriter holds its first write until gate is closed.
+type gatedWriter struct {
+	gate <-chan struct{}
+	once sync.Once
+	buf  bytes.Buffer
+	mu   sync.Mutex
+}
+
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() {
+		<-w.gate
+		// x/crypto/ssh records the transport's failure for writers just
+		// after the read fails.
+		time.Sleep(50 * time.Millisecond)
+	})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+// TestRunSSHExecConnectionEndsMidPacket has the server send output and
+// then only part of a packet before closing the connection, after the
+// session is up. The client still holds unread output when the transport
+// fails, and reading it makes x/crypto/ssh adjust the window, which reports
+// the transport's io.ErrUnexpectedEOF. That is the server closing the connection, as OpenSSH
+// reports a read of end of file: ErrSSHConnectionClosed with exit 255.
+func TestRunSSHExecConnectionEndsMidPacket(t *testing.T) {
+	hostKey, _, _ := makeEd25519KeyPair(t)
+	userKey, _, _ := makeEd25519KeyPair(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	cfg := &ssh.ServerConfig{
+		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		PublicKeyCallback: func(_ ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(pub.Marshal(), userKey.PublicKey().Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unknown key")
+		},
+	}
+	cfg.AddHostKey(hostKey)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		conn := &halfClosingConn{TCPConn: c.(*net.TCPConn)}
+		defer conn.Close()
+		sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+		if err != nil {
+			return
+		}
+		defer sc.Close()
+		go ssh.DiscardRequests(reqs)
+		nc, ok := <-chans
+		if !ok {
+			return
+		}
+		ch, chReqs, err := nc.Accept()
+		if err != nil {
+			return
+		}
+		for r := range chReqs {
+			if r.Type != "exec" {
+				_ = r.Reply(false, nil)
+				continue
+			}
+			_ = r.Reply(true, nil)
+			// More output than the client takes before it must adjust
+			// the window (3 maximum-size packets), so reading it after the
+			// transport failed sends a window adjustment, which fails.
+			// The client reads "first" (and then holds its write) before
+			// the rest arrives.
+			_, _ = io.WriteString(ch, "first\n")
+			time.Sleep(200 * time.Millisecond)
+			_, _ = ch.Write(bytes.Repeat([]byte("x"), 256<<10))
+			conn.truncate.Store(true)
+			_, _ = io.WriteString(ch, "last\n")
+			// Keep reading until the client closes, so the close never
+			// resets the connection.
+			_ = sc.Wait()
+			return
+		}
+	}()
+	raw, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &eofSignalConn{Conn: raw, eof: make(chan struct{})}
+	client, err := gwclient.NewSSHClient(conn, ln.Addr().String(), &ssh.ClientConfig{
+		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		User:            "box+ops",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(userKey)},
+		HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	// Hold the first output write until the transport has failed, so the
+	// second packet is read only afterwards.
+	stdout := &gatedWriter{gate: conn.eof}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	code, err := gwclient.RunSSHExec(ctx, client, gwclient.SSHExecRequest{Command: "out", Stdout: stdout})
+	if code != 255 || !errors.Is(err, gwclient.ErrSSHConnectionClosed) {
+		t.Fatalf("code=%d err=%v, want 255 %v", code, err, gwclient.ErrSSHConnectionClosed)
+	}
+	_ = client.Close()
+	<-served
 }
