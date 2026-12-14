@@ -2,6 +2,7 @@
 package agenthttp
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -45,8 +46,16 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 	}
 	if svc != nil {
 		svc.OnReload(h.ResetTransports)
+		svc.OnReload(func() { go h.CheckGitHubToken() })
 	}
 	return h
+}
+
+// CheckGitHubToken logs the documented scopes the GitHub token lacks (see
+// github.Service.CheckTokenScopes). The gateway runs it when it starts or
+// is unlocked with a config, and after each reload.
+func (h *Handler) CheckGitHubToken() {
+	_, _ = h.github.CheckTokenScopes(context.Background())
 }
 
 // NewServer applies the production defaults for the agent listener. Authorized

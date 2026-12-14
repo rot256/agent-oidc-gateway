@@ -661,6 +661,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		// Startup already supplied the config. Release the callback's copy so
 		// it does not keep the initial decrypted config alive after reload.
 		<-unlockCh
+		go agentHandler.CheckGitHubToken()
 		if err := gw.startSSH(cfg, log); err != nil {
 			_ = agentLn.Close()
 			_ = statusLn.Close()
@@ -672,6 +673,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			select {
 			case cfg := <-unlockCh:
 				applyUISession()
+				go agentHandler.CheckGitHubToken()
 				if err := gw.startSSH(cfg, log); err != nil {
 					errCh <- err
 				}
