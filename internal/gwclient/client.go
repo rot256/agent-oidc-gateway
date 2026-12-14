@@ -268,6 +268,8 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusForbidden, "cutoff_active", "gateway clock has not passed client cutoff", false},
 	{http.StatusBadRequest, "invalid_input", "invalid operation input", false},
 	{http.StatusBadRequest, "label_not_found", "a supplied label does not exist in this repository", false},
+	{http.StatusNotFound, "org_project_not_found", "the organization has no project with this number, or none the gateway's GitHub credential can see", false},
+	{http.StatusNotFound, "user_project_not_found", "the user has no project with this number, or none the gateway's GitHub credential can see", false},
 	{http.StatusBadRequest, "project_not_found", "a project title matches no open project linked to the repository or owned by its organization", false},
 	{http.StatusBadRequest, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
 	{http.StatusUnprocessableEntity, "upstream_rejected", "GitHub rejected the request; check the target and supplied fields", true},
