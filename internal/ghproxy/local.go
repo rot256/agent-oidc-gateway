@@ -45,7 +45,16 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "gw-github-proxy-")
+	// gh helpers can change directories before using the trust bundle.
+	tempRoot, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	tempRoot, err = filepath.Abs(tempRoot)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(tempRoot, "gw-github-proxy-")
 	if err != nil {
 		return nil, err
 	}

@@ -57,11 +57,15 @@ func printGitUsage(w io.Writer) {
 }
 
 func runGit(ctx context.Context, args []string, opts cliOptions) int {
-	if err := checkWrapDepth(opts.getenv); err != nil {
+	getenv := opts.getenv
+	if getenv == nil {
+		getenv = commandGetenv
+	}
+	if err := checkWrapDepth(getenv); err != nil {
 		fmt.Fprintf(opts.stderr, "gw git: %s\n", err)
 		return exitError
 	}
-	gitBin, code := resolveNativeTool("git", opts.getenv, opts.stderr)
+	gitBin, code := resolveNativeTool("git", getenv, opts.stderr)
 	if code != exitOK {
 		return code
 	}
@@ -81,9 +85,19 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 		}
 	}
 
+	// A bare git started by native gh already has the outer invocation's
+	// HTTPS settings. The marker changes local dispatch only. The outer
+	// proxy still authenticates and authorizes every request.
+	if opts.invokedAs == "git" && getenv(envNativeGHGit) == "1" {
+		if err := ctx.Err(); err != nil {
+			return launchFailure(opts.stderr, "gw git", err)
+		}
+		return execNativeTool(absGitBin, "git", args, gwclient.StripBootstrapEnv(os.Environ()), opts.stderr)
+	}
+
 	plan, err := gwclient.PrepareGitExec(ctx, args, gwclient.GitExecOptions{
 		Cwd:     opts.cwd,
-		Getenv:  opts.getenv,
+		Getenv:  getenv,
 		Environ: os.Environ(),
 		Now:     opts.nowFn,
 		GitBin:  absGitBin,
