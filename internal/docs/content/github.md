@@ -82,15 +82,19 @@ remotes on `ssh.github.com` to `github.com`):
 - For subcommands or flag combinations `gw` cannot parse generically (such as
   `gw gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
   unset), `gw` does not inspect subcommand-specific `-R`/`--repo` or
-  `--hostname` (`gw gh api`, `gw gh auth`) flags before executing native `gh`.
+  `--hostname` (for example on `gw gh auth`) flags before executing native `gh`.
   When `GH_HOST` names another host, such commands exit with status `3` even if
   a flag selects `github.com`.
 
 Whenever an invocation targeting `github.com` uses a command, flag, value,
-interactive prompt, or terminal rendering mode outside Bastion subset below
+interactive prompt, or terminal rendering mode outside the Bastion subset below
 (including any flag or argument syntax that `pflag` or `gh` rejects), `gw gh`
 executes native `gh` unchanged with `gw`'s bootstrap environment variables
 removed.
+
+`gw gh api` is refused. Use `gw run gh api` with an approved
+`github:token` grant and a Bastion configured for the public GitHub API,
+or run native `gh api` directly with your own GitHub credential.
 
 ## Bastion-routed `gw gh` commands
 

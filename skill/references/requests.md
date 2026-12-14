@@ -212,7 +212,7 @@ command rather than guess one. Examples:
 | `unauthorized`, `certificate_invalid` | Workspace is not enrolled or the certificate is wrong. Ask the human; `gw init` if told to. |
 | `certificate_expired`, `issuer_changed`, `client_disabled`, `enrollment_expired`, `invalid_key` | Enrollment ended or its key is not one Bastion accepts. Run `gw init`: it replaces the identity, and you get a new name and no grants. (A 503 `certificate_expired` is a Bastion instance hiccup: retry.) |
 | `identity_inactive` | Access for this identity was ended. Ask the human. |
-| `cutoff_active` | Bastion clock is behind. Retry later. |
+| `cutoff_active` | The Bastion clock is behind. Retry later. |
 | `quota_exceeded` | Bastion cannot enroll more agents for now. Tell the human. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
 | `repository_identity_changed` | The repository name now leads to a different repository than the one granted (deleted and recreated, or another repository took the name). `gw rm` its grants, then `gw add` again. |
@@ -265,7 +265,7 @@ command rather than guess one. Examples:
 
 A `gw` older than Bastion accepts gets no code: Bastion answers HTTP
 426, and the command fails with exit 1 and a line such as "gw add: gw v0.2.3 is
-too old. Upgrade gw to v0.3.0 or later." (your version and the minimum). Ask
+too old. Upgrade gw to v0.4.0 or later." (your version and the minimum). Ask
 the human to upgrade `gw`.
 
 ### During `gw init`

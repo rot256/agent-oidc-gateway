@@ -245,7 +245,8 @@ for example `#7 is a pull request, not an issue. Use gw gh pr comment 7 (needs g
 ## Native GitHub tools
 
 With an approved `github:token` grant, use `gw run gh` for native GitHub CLI
-commands and `gw run git` for HTTPS clone, fetch, ls-remote and push. The grant
+commands and `gw run git` for HTTPS clone, fetch, ls-remote and push.
+Bastion's native proxy requires the public GitHub API. The grant
 gives full access to everything the configured GitHub token can reach.
 `gw add github:token` requests it. `gw caps --full` lists it under the
 `GitHub:Token` label. Use the existing `gw gh` and `gw git`

@@ -115,7 +115,7 @@ default branch, names the owning agent for another agent's `agent/<other>/...`
 branch, and flags `delete`/`update` options.
 
 While Bastion is locked, every `gw` command that contacts it fails with
-"Bastion is locked; an operator must unlock it before agents can use it".
+"the Bastion server is locked; an operator must unlock it before agents can use it".
 
 Use the exact GitHub owner and repository spelling. `gw add` accepts
 `--source-ip <ip|auto>` (AWS source IP binding; defaults to `auto` via

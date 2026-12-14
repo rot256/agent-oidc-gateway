@@ -2,13 +2,13 @@
 
 Get the agent HTTPS origin (`GW_ORIGIN`), pinned server leaf certificate PEM
 path (`GW_SERVER_CERT`), and bootstrap token (`GW_CLIENT_TOKEN_FILE` or
-`GW_CLIENT_TOKEN`) from Bastion operator. With those set, the first `gw`
+`GW_CLIENT_TOKEN`) from the Bastion operator. With those set, the first `gw`
 command that needs Bastion enrolls the workspace on its own, prints
 `gw: enrolled with Bastion as <name>` once on stderr, and carries on.
 `gw init` does the same enrollment explicitly:
 
 ```sh
-export GW_ORIGIN=https://gateway.example:8443
+export GW_ORIGIN=https://bastion.example:8443
 export GW_SERVER_CERT=/etc/bastion/tls/bastion.crt
 export GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token
 gw init   # optional: any command that needs Bastion enrolls first
@@ -84,7 +84,7 @@ certificate:
 
 1. Generate an ML-DSA-65 private key and a signed PEM PKCS#10 CSR.
 2. Send `POST /gw/v1/enroll` with `Authorization: Bearer <bootstrap-token>` and
-   JSON `{"origin":"https://gateway.example:8443","csr":"<PEM CSR>"}`. The
+   JSON `{"origin":"https://bastion.example:8443","csr":"<PEM CSR>"}`. The
    response's `name` is the name Bastion chose.
    (`POST /gw/v1/enroll/check` with `{"origin":"..."}` verifies the bootstrap
    token and returns the current client issuer SPKI digest without allocating a

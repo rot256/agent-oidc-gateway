@@ -9,7 +9,7 @@ Bastion, so they work once the workspace is enrolled.
 
 ## 1. What you need
 
-From Bastion operator:
+Ask the Bastion operator for the following.
 
 | Item | Used as | Notes |
 | --- | --- | --- |
@@ -284,7 +284,7 @@ expired, `4` no matching provider grant. Details: `gw docs requests`.
 | `workspace not found; run "gw init" to enroll` | No bootstrap token is set and the explicitly set `GW_DIR` does not exist yet, or (when `GW_DIR` is unset) no `.gw` exists above the working directory. Set the bootstrap token (then any command enrolls), or point `GW_DIR` at the existing state directory. |
 | `client certificate expired; ...` / `enrollment has expired; run "gw init" ...` / `enrollment is disabled; ...` / `client certificate issuer changed; ...` | Run `gw init` (needs the bootstrap token) to replace the identity; the new identity has a new name and no grants. |
 | `... holds the enrollment <name> for <origin>, not for <GW_ORIGIN> ...` / `Bastion no longer accepts <name> (...), and its enrollment is in the parent directory ...` | `gw` does not replace these on its own. Run `gw init --replace` to replace that enrollment, or set `GW_DIR` to a different directory to keep it. |
-| `Bastion is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bastion. Offline `gw git` commands still work. |
+| `the Bastion server is locked; an operator must unlock it before agents can use it` | Ask the operator to unlock Bastion. Offline `gw git` commands still work. |
 | `gw <version> is too old. Upgrade gw to <min> or later.` | Install a newer `gw` (Bastion returned HTTP 426). |
 | `missing sign:commit grant` | `gw add sign:commit` then `gw wait`, or commit with `--no-gpg-sign`. |
 | `missing sign:tag grant` | `gw add sign:tag` then `gw wait`, or tag with `git tag --no-sign` (or `tag.gpgSign=false`). |
