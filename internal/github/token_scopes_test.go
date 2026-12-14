@@ -493,11 +493,11 @@ func TestStopTokenScopeChecksDoesNotWaitOnSlowWriter(t *testing.T) {
 // between reading the config and emitting a scope-check event.
 type pausableTokenAuth struct {
 	rotatableTokenAuth
-	pauseMu       sync.Mutex
-	calls         int
-	pauseOnCall   int
-	paused        chan struct{}
-	resume        chan struct{}
+	pauseMu     sync.Mutex
+	calls       int
+	pauseOnCall int
+	paused      chan struct{}
+	resume      chan struct{}
 }
 
 func (a *pausableTokenAuth) Config() *config.Config {
