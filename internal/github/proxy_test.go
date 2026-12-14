@@ -57,6 +57,14 @@ func TestGitHubProxyRefusesNonPublicInstallation(t *testing.T) {
 			}
 		})
 	}
+	t.Run("scoped read", func(t *testing.T) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/repos/acme/widgets/readme", nil)
+		w := httptest.NewRecorder()
+		status := service.serveScopedProxy(w, r, credservice.Identity{}, wire.APIHost, r.Method, r.URL, &scopedAudit{})
+		if status != http.StatusServiceUnavailable || w.Header().Get(wire.ErrorHeader) != errcode.GithubNotConfigured.String() {
+			t.Fatalf("scoped proxy refusal = %d, %s", status, w.Body)
+		}
+	})
 	w := httptest.NewRecorder()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, nil)
 	if status := service.checkProxy(w, r, credservice.Identity{}); status != http.StatusServiceUnavailable {
