@@ -148,9 +148,22 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	root := t.TempDir()
 
 	// 1. Outside a git repository: fails without -R/GH_REPO, succeeds with either.
+	// Isolate from any outer git repository when TMPDIR lives inside a clone.
 	noRepo := filepath.Join(root, "plain")
 	if err := os.Mkdir(noRepo, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if exec.Command("git", "-C", noRepo, "rev-parse", "--git-dir").Run() == nil {
+		if tmpDir, err := os.MkdirTemp("/tmp", "gw-norepo-*"); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+			if exec.Command("git", "-C", tmpDir, "rev-parse", "--git-dir").Run() != nil {
+				noRepo = tmpDir
+			} else {
+				runGit(noRepo, "init", "-q")
+			}
+		} else {
+			runGit(noRepo, "init", "-q")
+		}
 	}
 	if _, err := ResolveGitHubRepo(t.Context(), noRepo, "", false, pathOnlyEnv); err == nil {
 		t.Fatal("expected failure outside git repository without -R or GH_REPO")

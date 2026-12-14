@@ -1175,7 +1175,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
-	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, nil)
+	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, func(string) string { return "" })
 	if err != nil {
 		t.Fatalf("DiscoverWorkspace: %v", err)
 	}
