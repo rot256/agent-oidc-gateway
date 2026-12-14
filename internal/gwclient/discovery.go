@@ -160,9 +160,11 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 // ResolveForInit locates an existing gw workspace (using GW_DIR or upward .gw
 // walk respecting GW_CEILING_DIRECTORIES, marking one found in a parent
 // directory as Inherited) or atomically stages and publishes a new 0700
-// workspace at GW_DIR / <cwd>/.gw. It refuses rejected or unrecognized
-// directories without deleting or modifying anything, and never walks past a
-// rejected candidate.
+// workspace at GW_DIR / <cwd>/.gw. A .gw in a parent directory is never
+// modified: one with a valid layout is returned as is, and one with an empty
+// or interrupted layout is passed over for <cwd>/.gw. It refuses rejected or
+// unrecognized directories without deleting or modifying anything, and never
+// walks past a rejected candidate.
 func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -188,15 +190,43 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 	if err != nil {
 		return nil, err
 	}
-	if found {
-		ws, err := openOrInitWorkspace(ctx, cand)
-		if err != nil {
-			return nil, err
-		}
-		ws.Inherited = filepath.Dir(cand) != startDir
+	own := filepath.Join(startDir, DefaultStateDirName)
+	if !found || cand == own {
+		return openOrInitWorkspace(ctx, own)
+	}
+	ws, err := openInheritedWorkspace(cand)
+	if errors.Is(err, errNoInheritedWorkspace) {
+		return openOrInitWorkspace(ctx, own)
+	}
+	return ws, err
+}
+
+// errNoInheritedWorkspace: the .gw found in a parent directory is gone, or
+// holds only an empty or interrupted initial layout, so it has no enrollment.
+var errNoInheritedWorkspace = errors.New("no workspace in the parent directory")
+
+// openInheritedWorkspace opens a .gw found in a parent directory for gw init
+// without creating, repairing or otherwise modifying anything in it. It
+// returns errNoInheritedWorkspace when the directory cannot hold an
+// enrollment, and refuses an unrecognized directory.
+func openInheritedWorkspace(stateDir string) (*Workspace, error) {
+	dirFD, _, err := openDirNoFollow(stateDir, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errNoInheritedWorkspace
+	}
+	if err != nil {
+		return nil, err
+	}
+	ws := &Workspace{Path: stateDir, Inherited: true, dirFD: dirFD}
+	if ws.verifyFormatMarker() == nil {
 		return ws, nil
 	}
-	return openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName))
+	partialErr := ws.validateRecoverablePartialLayout()
+	_ = ws.Close()
+	if partialErr != nil {
+		return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
+	}
+	return nil, errNoInheritedWorkspace
 }
 
 func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
