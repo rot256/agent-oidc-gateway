@@ -61,14 +61,14 @@ package e2e_test
 //	GW_E2E_GITHUB_TOKEN="github_pat_..." \
 //	GW_E2E_GITHUB_PAT="ghp_..." \
 //	GW_E2E_GITHUB_PAT_NOPROJECT="ghp_..." \
-//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 25m ./e2e
+//	go test -race -v -count=1 -tags=e2e -run '^TestRealGitHubE2E$' -timeout 20m ./e2e
 //
 // The test runs sequentially across all three tokens (fine-grained, broad
 // classic, and no-project classic). For every gw gh read command (text,
 // --json, and TTY where gateway-routed), it runs pinned native gh 2.107.0 with
 // the exact same token against real GitHub and diffs exit code, stdout, and
 // stderr raw byte-for-byte; only forward adjacent relative-time boundary
-// transitions on the `run view` trigger header (line index 1) and TTY list
+// transitions on the `run view` trigger header (line index 2) and TTY list
 // trailing age column are permitted (see ghResultsMatch in
 // real_github_oracle_test.go). JSON, stderr, logs, diffs, views, checks, and
 // completed durations are compared strictly raw. A stub gh first on PATH acts

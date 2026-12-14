@@ -315,9 +315,13 @@ func (w realGitHubWrites) pullRequestWrites(t *testing.T) {
 		return w.refSHA(t, step, "heads/"+base) == *merged.MergeCommitSHA
 	})
 
-	// Delete both throwaway branches (head and base) through gw git and retire them.
-	w.gw(t, step, cd, "git", "push", "origin", "--delete", head, base)
-	eventually(t, step, "throwaway branches still exist after push --delete", func() bool {
+	// Conditionally delete both throwaway branches (head and base) through gw git
+	// pinned to their expected tips so a replacement tip can never be removed.
+	w.gw(t, step, cd, "git", "push",
+		"--force-with-lease=refs/heads/"+head+":"+amended,
+		"--force-with-lease=refs/heads/"+base+":"+*merged.MergeCommitSHA,
+		"origin", ":refs/heads/"+head, ":refs/heads/"+base)
+	eventually(t, step, "throwaway branches still exist after conditional delete", func() bool {
 		return w.refSHA(t, step, "heads/"+head) == "" && w.refSHA(t, step, "heads/"+base) == ""
 	})
 	w.cleaner.retireRef(t, "heads/"+head)
@@ -390,8 +394,11 @@ func (w realGitHubWrites) mergeWithoutHeadSHA(t *testing.T, defaultTip string) {
 	eventually(t, step, "merge-no-sha base does not point at the squash merge", func() bool {
 		return w.refSHA(t, step, "heads/"+base) == *merged.MergeCommitSHA
 	})
-	w.gw(t, step, cd, "git", "push", "origin", "--delete", head, base)
-	eventually(t, step, "merge-no-sha branches still exist after push --delete", func() bool {
+	w.gw(t, step, cd, "git", "push",
+		"--force-with-lease=refs/heads/"+head+":"+tip,
+		"--force-with-lease=refs/heads/"+base+":"+*merged.MergeCommitSHA,
+		"origin", ":refs/heads/"+head, ":refs/heads/"+base)
+	eventually(t, step, "merge-no-sha branches still exist after conditional delete", func() bool {
 		return w.refSHA(t, step, "heads/"+head) == "" && w.refSHA(t, step, "heads/"+base) == ""
 	})
 	w.cleaner.retireRef(t, "heads/"+head)
@@ -560,7 +567,7 @@ func (w realGitHubWrites) gitShapes(t *testing.T) {
 	w.git(t, step, w.cloneDir, "tag", tag, w.pushedOID)
 	w.gw(t, step, w.cloneDir, "git", "push", "origin", "refs/tags/"+tag)
 	eventually(t, step, "pushed tag is not on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == w.pushedOID })
-	w.gw(t, step, w.cloneDir, "git", "push", "origin", "--delete", "refs/tags/"+tag)
+	w.gw(t, step, w.cloneDir, "git", "push", "--force-with-lease=refs/tags/"+tag+":"+w.pushedOID, "origin", ":refs/tags/"+tag)
 	eventually(t, step, "deleted tag is still on GitHub", func() bool { return w.refSHA(t, step, "tags/"+tag) == "" })
 	w.cleaner.retireRef(t, "tags/"+tag)
 

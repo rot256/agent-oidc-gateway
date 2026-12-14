@@ -16,12 +16,13 @@ and removes ONLY the unretired run-owned objects recorded in that inventory:
      marker, author, and non-PR type. When number == 0, collects candidates
      from a stable paginated listing before mutating anything and fails on
      incomplete pagination rather than silently succeeding.
-  4. Deletes owned unretired GitHub Project draft items (via GraphQL using
-     GW_E2E_GITHUB_PAT when item_id is recorded).
+  4. Refuses to exit cleanly if any recorded GitHub Project draft item remains
+     unretired, preserving the manifest for artifact upload and manual removal.
 
 Tokens are read strictly from environment variables mapped by token_kind
-(never stored in the manifest file). Updated retirement state is written back
-to the manifest atomically so repeated runs never revisit deleted objects.
+(never stored in the manifest file). Updated merge tips and retirement states
+are written back to the manifest atomically after each completed step so
+interruption or repeated runs never lose verified tips or revisit deleted objects.
 """
 
 import argparse
@@ -151,8 +152,9 @@ def cleanup_pr_entry(
             api_base, token, "GET", f"{repo_path(repo_slug)}/pulls/{pr_num}"
         )
         if status == 404:
-            entry["retired"] = True
-            return closed, merge_shas
+            raise RuntimeError(
+                f"recorded PR {repo_slug}#{pr_num} returned HTTP 404; keeping linked refs pending"
+            )
         if status != 200 or not isinstance(pr, dict):
             raise RuntimeError(f"GET PR {repo_slug}#{pr_num}: HTTP {status}")
         if not pr_matches(pr, head_branch, title_prefix, author):
@@ -161,12 +163,16 @@ def cleanup_pr_entry(
             )
         if pr.get("merge_commit_sha"):
             merge_shas.add(pr["merge_commit_sha"])
-        if pr.get("state") == "open":
+        state = pr.get("state")
+        if state == "open":
             label, msha = close_and_verify_pr(api_base, token, repo_slug, pr_num)
             closed.append(f"{label} ({head_branch})")
             if msha:
                 merge_shas.add(msha)
-        entry["retired"] = True
+        elif state != "closed":
+            raise RuntimeError(
+                f"recorded PR {repo_slug}#{pr_num} has unexpected state {state!r}; keeping linked refs pending"
+            )
         return closed, merge_shas
 
     owner, _ = repo_slug.split("/", 1)
@@ -188,8 +194,16 @@ def cleanup_pr_entry(
         if status != 200 or not isinstance(items, list):
             raise RuntimeError(f"list open PRs for {repo_slug} {head_branch}: HTTP {status}")
         for pr in items:
+            pr_head = (pr.get("head") or {}).get("ref", "")
+            if pr_head != head_branch:
+                continue
             num = pr.get("number")
-            if isinstance(num, int) and num not in seen_nums and pr_matches(pr, head_branch, title_prefix, author):
+            if not pr_matches(pr, head_branch, title_prefix, author):
+                raise RuntimeError(
+                    f"ambiguous open PR {repo_slug}#{num} on exact head {head_branch!r} "
+                    f"(title={pr.get('title')!r} author={(pr.get('user') or {}).get('login')!r}); keeping linked refs pending"
+                )
+            if isinstance(num, int) and num not in seen_nums:
                 seen_nums.add(num)
                 candidates.append(num)
         if len(items) < 100:
@@ -208,7 +222,6 @@ def cleanup_pr_entry(
         if msha:
             merge_shas.add(msha)
 
-    entry["retired"] = True
     return closed, merge_shas
 
 
@@ -375,6 +388,25 @@ def cleanup_issue_entry(
     return closed
 
 
+def persist_merge_tips_for_pr(data: dict, repo_slug: str, pr_id: str, merge_shas: set[str]) -> bool:
+    if not pr_id or not merge_shas:
+        return False
+    changed = False
+    for ref_entry in data.get("refs") or []:
+        if (
+            ref_entry.get("repo") == repo_slug
+            and ref_entry.get("pr_id") == pr_id
+            and ref_entry.get("allow_pr_merge_tip")
+        ):
+            expected = list(ref_entry.get("expected_shas") or [])
+            for sha in sorted(merge_shas):
+                if sha and sha not in expected:
+                    expected.append(sha)
+                    changed = True
+            ref_entry["expected_shas"] = expected
+    return changed
+
+
 def save_manifest_atomic(path: Path, data: dict) -> None:
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -421,7 +453,9 @@ def main() -> int:
     # 1. Explicitly close and verify owned open PRs BEFORE deleting any refs.
     #    If a PR lookup or close fails, block its associated head/base refs so
     #    we never orphan or auto-close PRs by deleting branches, while still
-    #    continuing to clean unrelated fixtures.
+    #    continuing to clean unrelated fixtures. Persist any observed
+    #    merge_commit_sha onto linked base refs BEFORE retiring the PR so a
+    #    subsequent retry never loses the only known merge tip.
     for entry in data.get("prs") or []:
         if entry.get("retired"):
             continue
@@ -431,6 +465,10 @@ def main() -> int:
             closed, merge_shas = cleanup_pr_entry(api_base, tok, entry, deadline)
             if pr_id and merge_shas:
                 merge_shas_by_pr[pr_id] = merge_shas
+                if persist_merge_tips_for_pr(data, entry["repo"], pr_id, merge_shas):
+                    save_manifest_atomic(manifest_path, data)
+            entry["retired"] = True
+            save_manifest_atomic(manifest_path, data)
             for item in closed:
                 removed.append(f"PR {item}")
         except Exception as exc:
@@ -460,7 +498,9 @@ def main() -> int:
             break
         try:
             tok = token_for(entry["token_kind"])
-            if cleanup_ref_entry(api_base, tok, entry, merge_shas_by_pr.get(pr_id, set())):
+            deleted = cleanup_ref_entry(api_base, tok, entry, merge_shas_by_pr.get(pr_id, set()))
+            save_manifest_atomic(manifest_path, data)
+            if deleted:
                 removed.append(f"ref {repo} refs/{ref}")
         except Exception as exc:
             errors.append(f"ref {repo} refs/{ref}: {exc}")
@@ -474,13 +514,29 @@ def main() -> int:
             break
         try:
             tok = token_for(entry["token_kind"])
-            for item in cleanup_issue_entry(api_base, tok, entry, deadline):
+            closed_issues = cleanup_issue_entry(api_base, tok, entry, deadline)
+            save_manifest_atomic(manifest_path, data)
+            for item in closed_issues:
                 removed.append(f"issue {item}")
         except Exception as exc:
             errors.append(f"issue {entry.get('repo')} {entry.get('title')}: {exc}")
 
-    # Persist updated retirement states atomically so a later retry never
-    # revisits already-deleted fixtures.
+    # 4. Never silently drop unretired GitHub Project draft records: this REST
+    #    fallback does not delete ProjectV2 draft items, so any unretired draft
+    #    MUST fail the cleanup step and keep the manifest intact for artifact upload.
+    for entry in data.get("project_drafts") or []:
+        if entry.get("retired"):
+            continue
+        owner = entry.get("owner") or "<unknown-owner>"
+        proj_num = entry.get("project_number") or 0
+        title = entry.get("draft_title") or "<untitled>"
+        item_id = entry.get("item_id") or "<unknown-id>"
+        errors.append(
+            f"pending unretired project draft {owner}/projects/{proj_num} "
+            f"{title!r} (item_id={item_id}): not confirmed deleted; preserving manifest"
+        )
+
+    # Final atomic save ensures the manifest reflects every completed retirement.
     try:
         save_manifest_atomic(manifest_path, data)
     except Exception as exc:
@@ -490,7 +546,7 @@ def main() -> int:
         print("cleanup: removed leftover fixtures:")
         for item in removed:
             print(f"  - {item}")
-    else:
+    elif not errors:
         print("cleanup: no leftover fixtures found")
 
     if errors:

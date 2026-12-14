@@ -80,10 +80,10 @@ type ghOutcome struct {
 var (
 	ghOrgRefused    = ghOutcome{Exit: 1, Status: http.StatusForbidden, Code: "upstream_forbidden"}
 	ghChecksRefused = ghOutcome{Exit: 1, Status: http.StatusBadGateway, Code: "checks_forbidden"}
-	// Exact stderr lines gw prints for restricted-token refusals
-	// (matching internal/gwclient/client.go and origin/agent/aog-release-3/pr-view-ci).
+	// Exact stderr line gw prints for the missing-read:org refusal (matching
+	// internal/gwclient/client.go; ghChecksRefusal is defined in
+	// integration_gh_cli_test.go).
 	ghOrgRefusal     = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
-	ghChecksRefusal  = "gw gh: gateway error (502 checks_forbidden): GitHub does not let the gateway's credential read checks; it needs Checks and Commit statuses read access\n"
 	reGWGatewayError = regexp.MustCompile(`(?m)^gw gh: gateway error \((\d{3}) ([a-z0-9_]+)\)`)
 )
 
@@ -197,9 +197,11 @@ const (
 	// and exit code. Used for all JSON, diffs, logs, repo/issue/pr views,
 	// pr checks, and non-TTY list tables.
 	ghCompareExact ghCompareMode = iota
-	// ghCompareRunViewText allows ONLY line index 1 ("Triggered via <event>
-	// <relative_time>") to progress forward by at most one ghFuzzyAgo bucket.
-	// Every job line and completed duration stays raw byte-for-byte exact.
+	// ghCompareRunViewText allows ONLY line index 2 ("Triggered via <event>
+	// <relative_time>" after the leading blank line on index 0 and run title
+	// header on index 1, matching cmd/gw/gh_render_extra.go renderRunViewSummary)
+	// to progress forward by at most one ghFuzzyAgo bucket. Every job line and
+	// completed duration stays raw byte-for-byte exact.
 	ghCompareRunViewText
 	// ghCompareTTYListTable allows ONLY the trailing dim relative-time cell of
 	// TTY list data rows to progress forward by at most one ghFuzzyAgo bucket.
@@ -304,19 +306,33 @@ func ghResultsMatch(want, got commandResult, mode ghCompareMode) bool {
 		if wantLines[i] == gotLines[i] {
 			continue
 		}
-		if !ghLineMatchesMode(i, wantLines[i], gotLines[i], mode) {
+		if !ghLineMatchesMode(i, wantLines, gotLines, mode) {
 			return false
 		}
 	}
 	return true
 }
 
-func ghLineMatchesMode(lineIdx int, wantLine, gotLine string, mode ghCompareMode) bool {
+// isRunViewLeadingLine reports whether line 0 of run view output is empty
+// (pipe mode) or contains only terminal OSC 11 / CSI 6n background probes
+// emitted before renderRunViewSummary's leading newline (TTY mode).
+func isRunViewLeadingLine(line string) bool {
+	s := strings.ReplaceAll(line, "\x1b]11;?\x1b\\", "")
+	s = strings.ReplaceAll(s, "\x1b]11;?\a", "")
+	s = strings.ReplaceAll(s, "\x1b[6n", "")
+	return s == ""
+}
+
+func ghLineMatchesMode(lineIdx int, wantLines, gotLines []string, mode ghCompareMode) bool {
+	wantLine, gotLine := wantLines[lineIdx], gotLines[lineIdx]
 	switch mode {
 	case ghCompareRunViewText:
-		// gh run view always places "Triggered via <event> <relative_time>"
-		// on line index 1 (immediately after the run title header on line 0).
-		if lineIdx != 1 {
+		// renderRunViewSummary (cmd/gw/gh_render_extra.go) and native gh run
+		// view emit a leading newline (index 0 empty in pipe mode, or only
+		// OSC 11 / CSI 6n terminal queries in TTY mode), the run title header
+		// (index 1 != ""), and "Triggered via <event> <relative_time>" on
+		// line index 2, followed by a blank line (index 3 == "").
+		if lineIdx != 2 || len(wantLines) <= 3 || !isRunViewLeadingLine(wantLines[0]) || wantLines[1] == "" || wantLines[3] != "" {
 			return false
 		}
 		wm := reRunViewTriggerHeader.FindStringSubmatch(wantLine)
@@ -495,42 +511,47 @@ func verifyRealGitHubGHOracle(t *testing.T, oraclePath string) {
 }
 
 // serveRealGitHubTestTerminal reads PTY master output while answering OSC 11
-// terminal background queries so lipgloss/termenv produce identical ANSI output
-// for gw gh and native gh 2.107.0 without blocking on an unacknowledged query.
+// background color queries and CSI 6n cursor position queries in order (as
+// cmd/gw/gh_theme_test.go serveTestTerminal does) so lipgloss/termenv produce
+// identical ANSI output for gw gh and native gh 2.107.0 without blocking on
+// unacknowledged terminal queries.
 func serveRealGitHubTestTerminal(ptm *os.File, background string) []byte {
+	const (
+		oscST  = "\x1b]11;?\x1b\\"
+		oscBEL = "\x1b]11;?\a"
+		cpr    = "\x1b[6n"
+	)
 	var out []byte
+	scanned := 0
 	buf := make([]byte, 4096)
-	var tail []byte
-	oscQuery := []byte("\x1b]11;?")
-	reply := []byte("\x1b]11;" + background + "\x1b\\")
 	for {
 		n, err := ptm.Read(buf)
 		if n > 0 {
-			chunk := buf[:n]
-			out = append(out, chunk...)
-			scan := append(tail, chunk...)
+			out = append(out, buf[:n]...)
 			for {
-				idx := bytes.Index(scan, oscQuery)
-				if idx < 0 {
+				rest := string(out[scanned:])
+				iST, iBEL, iCPR := strings.Index(rest, oscST), strings.Index(rest, oscBEL), strings.Index(rest, cpr)
+				nextIdx, kind := -1, ""
+				for _, cand := range []struct {
+					idx  int
+					kind string
+				}{{iST, oscST}, {iBEL, oscBEL}, {iCPR, cpr}} {
+					if cand.idx >= 0 && (nextIdx < 0 || cand.idx < nextIdx) {
+						nextIdx, kind = cand.idx, cand.kind
+					}
+				}
+				if nextIdx < 0 {
+					scanned = max(scanned, len(out)-len(oscST)+1)
 					break
 				}
-				rest := scan[idx+len(oscQuery):]
-				end := -1
-				if len(rest) >= 1 && rest[0] == '\a' {
-					end = 1
-				} else if len(rest) >= 2 && rest[0] == '\x1b' && rest[1] == '\\' {
-					end = 2
+				switch kind {
+				case oscST, oscBEL:
+					_, _ = ptm.WriteString("\x1b]11;" + background + "\x1b\\")
+				case cpr:
+					_, _ = ptm.WriteString("\x1b[1;1R")
 				}
-				if end < 0 {
-					break
-				}
-				_, _ = ptm.Write(reply)
-				scan = rest[end:]
+				scanned += nextIdx + len(kind)
 			}
-			if len(scan) > len(oscQuery)+2 {
-				scan = scan[len(scan)-(len(oscQuery)+2):]
-			}
-			tail = append(tail[:0], scan...)
 		}
 		if err != nil {
 			break
@@ -827,63 +848,72 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
-// checkNativeChecksDenied validates that native gh 2.107.0 failed specifically
-// due to GitHub refusing checks access on a fine-grained PAT (requiring BOTH
-// the personal-access-token/forbidden denial category AND the expected checks
-// field/endpoint context, with no unexpected extra warning lines).
-func checkNativeChecksDenied(res commandResult, wantContexts ...string) error {
+var (
+	// Pinned gh 2.107.0 GraphQL/REST refusal shapes for fine-grained checks
+	// denial and limited-classic read:org denial (matched per command and path).
+	reNativeChecksGraphQLClause = regexp.MustCompile(`^Resource not accessible by personal access token \(([^)\s]+)\)$`)
+	reNativePRViewChecksPath    = regexp.MustCompile(`^repository\.pullRequest\.(?:(?:statusCheckRollup|commits)\.nodes\.\d+\.commit\.)?statusCheckRollup$`)
+	reNativePRListChecksPath    = regexp.MustCompile(`^repository\.pullRequests\.nodes\.\d+\.(?:(?:statusCheckRollup|commits)\.nodes\.\d+\.commit\.)?statusCheckRollup$`)
+	reNativeRESTCheckRunsLine   = regexp.MustCompile(`^HTTP 403: Resource not accessible by personal access token \(https://api\.github\.com/repos/[^/\s]+/[^/\s]+/commits/[0-9a-f]{40}/check-runs\)$`)
+	reNativeOrgScopeLine        = regexp.MustCompile(
+		`^GraphQL: ` +
+			`Your token has not been granted the required scopes to execute this query\. The '(?:slug|name)' field requires one of the following scopes: \['read:org'(?:, 'read:discussion')?\], but your token has only been granted the: \[[^\]]+\] scopes\. Please modify your token's scopes at: https://github\.com/settings/tokens\.` +
+			`(?:, Your token has not been granted the required scopes to execute this query\. The '(?:slug|name)' field requires one of the following scopes: \['read:org'(?:, 'read:discussion')?\], but your token has only been granted the: \[[^\]]+\] scopes\. Please modify your token's scopes at: https://github\.com/settings/tokens\.)*$`,
+	)
+)
+
+// checkNativeChecksDenied validates that native gh 2.107.0 failed with the
+// exact pinned GraphQL (or, when allowREST is true for pr checks, REST
+// check-runs) personal-access-token refusal matching wantPathRe, with no
+// unrelated diagnostic lines or foreign GraphQL paths.
+func checkNativeChecksDenied(res commandResult, wantPathRe *regexp.Regexp, allowREST bool) error {
 	if res.code != 1 || res.out != "" {
 		return fmt.Errorf("native gh checks denial: got exit %d stdout=%dB, want exit 1 with empty stdout", res.code, len(res.out))
+	}
+	if wantPathRe == nil {
+		return fmt.Errorf("native gh checks denial: wantPathRe must not be nil")
 	}
 	lines := nonEmptyLines(res.err)
 	if len(lines) == 0 {
 		return fmt.Errorf("native gh checks denial: empty stderr")
 	}
-	if len(wantContexts) == 0 {
-		wantContexts = []string{"statusCheckRollup", "check-runs", "checkSuites"}
-	}
-	matched := false
 	for _, line := range lines {
-		hasCategory := strings.Contains(line, "Resource not accessible by personal access token") ||
-			(strings.Contains(line, "FORBIDDEN") && strings.Contains(line, "403"))
-		hasContext := false
-		for _, ctx := range wantContexts {
-			if strings.Contains(line, ctx) {
-				hasContext = true
-				break
-			}
-		}
-		if hasCategory && hasContext {
-			matched = true
+		if allowREST && reNativeRESTCheckRunsLine.MatchString(line) {
 			continue
 		}
-		// Reject unrelated warnings or errors on additional lines.
-		return fmt.Errorf("native gh checks denial: unexpected diagnostic line %q (full stderr %q)", line, truncateForDiff(res.err))
-	}
-	if !matched {
-		return fmt.Errorf("native gh checks denial: stderr %q lacks both checks-forbidden category and context %v", truncateForDiff(res.err), wantContexts)
+		rest, ok := strings.CutPrefix(line, "GraphQL: ")
+		if !ok {
+			return fmt.Errorf("native gh checks denial: unexpected diagnostic line %q", truncateForDiff(line))
+		}
+		clauses := strings.Split(rest, ", ")
+		if len(clauses) == 0 {
+			return fmt.Errorf("native gh checks denial: empty GraphQL diagnostic line %q", truncateForDiff(line))
+		}
+		for _, clause := range clauses {
+			m := reNativeChecksGraphQLClause.FindStringSubmatch(clause)
+			if m == nil || !wantPathRe.MatchString(m[1]) {
+				return fmt.Errorf("native gh checks denial: clause %q does not match expected checks path %s", truncateForDiff(clause), wantPathRe.String())
+			}
+		}
 	}
 	return nil
 }
 
-// checkNativeOrgDenied validates that native gh 2.107.0 failed specifically
-// due to missing read:org GraphQL scope (requiring BOTH the INSUFFICIENT_SCOPES
-// / required-scopes category AND the read:org scope name, with no unrelated
-// warning lines).
+// checkNativeOrgDenied validates that native gh 2.107.0 failed with the exact
+// pinned GraphQL INSUFFICIENT_SCOPES diagnostic for the Team 'slug'/'name'
+// fields requiring 'read:org', with no unrelated lines or wrong fields.
 func checkNativeOrgDenied(res commandResult) error {
 	if res.code != 1 || res.out != "" {
 		return fmt.Errorf("native gh read:org denial: got exit %d stdout=%dB, want exit 1 with empty stdout", res.code, len(res.out))
 	}
 	lines := nonEmptyLines(res.err)
-	if len(lines) != 1 {
-		return fmt.Errorf("native gh read:org denial: want 1 diagnostic line, got %d (%q)", len(lines), truncateForDiff(res.err))
+	if len(lines) < 1 || len(lines) > 2 {
+		return fmt.Errorf("native gh read:org denial: want 1-2 diagnostic lines, got %d (%q)", len(lines), truncateForDiff(res.err))
 	}
-	line := lines[0]
-	hasCategory := strings.Contains(line, "Your token has not been granted the required scopes to execute this query.") ||
-		strings.Contains(line, "INSUFFICIENT_SCOPES")
-	hasScope := strings.Contains(line, "'read:org'") || strings.Contains(line, `"read:org"`) || strings.Contains(line, "[read:org]")
-	if !hasCategory || !hasScope {
-		return fmt.Errorf("native gh read:org denial: stderr %q lacks both required-scopes category and read:org scope", truncateForDiff(line))
+	for _, line := range lines {
+		if !reNativeOrgScopeLine.MatchString(line) {
+			return fmt.Errorf("native gh read:org denial: stderr line %q does not match pinned gh read:org scope error", truncateForDiff(line))
+		}
 	}
 	return nil
 }
@@ -1102,21 +1132,23 @@ func checkTokenPRViewAndChecks(
 		//   (502 checks_forbidden) while native gh fails with personal-token checks denial.
 		// - JSON reads omitting statusCheckRollup exit 0 with byte-for-byte parity.
 		for _, tc := range []struct {
-			step string
-			args []string
+			step       string
+			args       []string
+			wantPathRe *regexp.Regexp
+			allowREST  bool
 		}{
-			{"pr-view-text-checks-forbidden", []string{"pr", "view", prNum, "-R", repoSlug}},
-			{"pr-view-comments-checks-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "-c"}},
-			{"pr-checks-forbidden", []string{"pr", "checks", prNum, "-R", repoSlug}},
-			{"pr-view-statusCheckRollup-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "--json", "number,statusCheckRollup"}},
-			{"pr-list-statusCheckRollup-forbidden", []string{"pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup"}},
+			{"pr-view-text-checks-forbidden", []string{"pr", "view", prNum, "-R", repoSlug}, reNativePRViewChecksPath, false},
+			{"pr-view-comments-checks-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "-c"}, reNativePRViewChecksPath, false},
+			{"pr-checks-forbidden", []string{"pr", "checks", prNum, "-R", repoSlug}, reNativePRViewChecksPath, true},
+			{"pr-view-statusCheckRollup-forbidden", []string{"pr", "view", prNum, "-R", repoSlug, "--json", "number,statusCheckRollup"}, reNativePRViewChecksPath, false},
+			{"pr-list-statusCheckRollup-forbidden", []string{"pr", "list", "-R", repoSlug, "--head", probeBranch, "--state", "open", "--json", "number,statusCheckRollup"}, reNativePRListChecksPath, false},
 		} {
 			gwRes, nativeRes := oracle.runBoth(t, tc.step, wsDir, false, tc.args...)
 			if got := ghOutcomeOf(gwRes); got != ghChecksRefused || gwRes.out != "" || gwRes.err != ghChecksRefusal {
 				t.Fatalf("step %s: gw gh %v ended %+v\nstdout:\n%s\nstderr:\n%s\nwant %q",
 					tc.step, tc.args, got, formatSafeOutput(gwRes.out, oracle.secrets), formatSafeOutput(gwRes.err, oracle.secrets), ghChecksRefusal)
 			}
-			if err := checkNativeChecksDenied(nativeRes, "statusCheckRollup", "check-runs", "checkSuites"); err != nil {
+			if err := checkNativeChecksDenied(nativeRes, tc.wantPathRe, tc.allowREST); err != nil {
 				t.Fatalf("step %s: %v (args=%v)", tc.step, err, tc.args)
 			}
 		}
@@ -1269,24 +1301,13 @@ type manifestProjectDraftEntry struct {
 	Retired       bool                `json:"retired,omitempty"`
 }
 
-// newCanaryCleanupManifest initializes a per-run manifest at path, refusing to
-// overwrite an existing manifest belonging to a different run_id.
+// newCanaryCleanupManifest exclusively reserves a brand-new per-run manifest
+// file at path via O_CREATE|O_EXCL and writes its initial header immediately
+// so reopening an existing manifest path (even with the same run_id or before
+// the first fixture registration) fails instead of discarding recovery entries.
 func newCanaryCleanupManifest(path, runID, apiBaseURL string) (*canaryCleanupManifest, error) {
 	cleanPath := strings.TrimSpace(path)
-	if cleanPath != "" {
-		if raw, err := os.ReadFile(cleanPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-			var existing canaryCleanupManifestData
-			if err := json.Unmarshal(raw, &existing); err != nil {
-				return nil, fmt.Errorf("cleanup manifest %s already exists and is unreadable: %w", cleanPath, err)
-			}
-			if existing.RunID != "" && existing.RunID != runID {
-				return nil, fmt.Errorf("cleanup manifest %s already belongs to run %q (current run %q); use a distinct path per run and attempt", cleanPath, existing.RunID, runID)
-			}
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("stat cleanup manifest %s: %w", cleanPath, err)
-		}
-	}
-	return &canaryCleanupManifest{
+	m := &canaryCleanupManifest{
 		path:       cleanPath,
 		apiBaseURL: apiBaseURL,
 		data: canaryCleanupManifestData{
@@ -1294,7 +1315,32 @@ func newCanaryCleanupManifest(path, runID, apiBaseURL string) (*canaryCleanupMan
 			RunID:         runID,
 			APIBaseURL:    apiBaseURL,
 		},
-	}, nil
+	}
+	if cleanPath != "" {
+		raw, err := json.MarshalIndent(m.data, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		raw = append(raw, '\n')
+		f, err := os.OpenFile(cleanPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return nil, fmt.Errorf("cleanup manifest %s already exists (current run %q); use a distinct path per run and attempt", cleanPath, runID)
+			}
+			return nil, fmt.Errorf("create cleanup manifest %s: %w", cleanPath, err)
+		}
+		_, writeErr := f.Write(raw)
+		closeErr := f.Close()
+		if writeErr != nil {
+			_ = os.Remove(cleanPath)
+			return nil, fmt.Errorf("initialize cleanup manifest %s: %w", cleanPath, writeErr)
+		}
+		if closeErr != nil {
+			_ = os.Remove(cleanPath)
+			return nil, fmt.Errorf("close cleanup manifest %s: %w", cleanPath, closeErr)
+		}
+	}
+	return m, nil
 }
 
 func (m *canaryCleanupManifest) flushLocked() error {
@@ -1390,6 +1436,33 @@ func (m *canaryCleanupManifest) addExpectedRefSHA(t *testing.T, repo, ref, sha s
 	if err := m.flushLocked(); err != nil {
 		t.Fatalf("update cleanup manifest (ref %s SHA): %v", ref, err)
 	}
+}
+
+// persistMergeTipForPR records verified merged PR tip SHA(s) on any linked
+// base ref (allow_pr_merge_tip=true) and flushes the manifest BEFORE retiring
+// the PR so a subsequent retry never loses the only known merge tip.
+func (m *canaryCleanupManifest) persistMergeTipForPR(repo, prID string, mergeSHAs []string) error {
+	if m == nil || prID == "" || len(mergeSHAs) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	for i := range m.data.Refs {
+		r := &m.data.Refs[i]
+		if r.Repo == repo && r.PRID == prID && r.AllowPRMergeTip {
+			for _, sha := range mergeSHAs {
+				if sha != "" && !slices.Contains(r.ExpectedSHAs, sha) {
+					r.ExpectedSHAs = append(r.ExpectedSHAs, sha)
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return m.flushLocked()
 }
 
 func (m *canaryCleanupManifest) retireRef(repo, ref string) error {
@@ -1657,7 +1730,9 @@ func (c canaryCleaner) cleanupRefEntry(ctx context.Context, e manifestRefEntry, 
 		return false, err
 	}
 	if !exists {
-		_ = c.manifest.retireRef(c.repoSlug, e.Ref)
+		if err := c.manifest.retireRef(c.repoSlug, e.Ref); err != nil {
+			return false, fmt.Errorf("retire absent ref %s refs/%s: %w", c.repoSlug, e.Ref, err)
+		}
 		return false, nil
 	}
 	allowed := slices.Clone(e.ExpectedSHAs)
@@ -1669,7 +1744,9 @@ func (c canaryCleaner) cleanupRefEntry(ctx context.Context, e manifestRefEntry, 
 	}
 	status, delErr := githubAPIJSON(ctx, c.api, http.MethodDelete, c.apiBaseURL, c.token, c.repoPath()+"/git/refs/"+e.Ref, nil, http.StatusNoContent, nil)
 	if status == http.StatusNoContent {
-		_ = c.manifest.retireRef(c.repoSlug, e.Ref)
+		if err := c.manifest.retireRef(c.repoSlug, e.Ref); err != nil {
+			return true, fmt.Errorf("retire deleted ref %s refs/%s: %w", c.repoSlug, e.Ref, err)
+		}
 		return true, nil
 	}
 	if status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
@@ -1678,7 +1755,9 @@ func (c canaryCleaner) cleanupRefEntry(ctx context.Context, e manifestRefEntry, 
 			return false, fmt.Errorf("DELETE %s refs/%s returned HTTP %d; confirm absence: %w", c.repoSlug, e.Ref, status, checkErr)
 		}
 		if !stillExists {
-			_ = c.manifest.retireRef(c.repoSlug, e.Ref)
+			if err := c.manifest.retireRef(c.repoSlug, e.Ref); err != nil {
+				return false, fmt.Errorf("retire deleted ref %s refs/%s: %w", c.repoSlug, e.Ref, err)
+			}
 			return false, nil
 		}
 		return false, fmt.Errorf("DELETE %s refs/%s returned HTTP %d and ref still exists", c.repoSlug, e.Ref, status)
@@ -1708,7 +1787,10 @@ func (pr restPRIdentity) matches(headBranch, titlePrefix, author string) bool {
 
 // cleanupPREntry closes and verifies owned open pull requests matching e before
 // any associated branches may be deleted. Returns closed PR numbers and any
-// observed merge_commit_sha values.
+// observed merge_commit_sha values. A 404 on a recorded PR or any ambiguous
+// open PR on the exact head branch fails loudly and keeps both linked refs
+// pending. Verified merge tips are persisted to the manifest BEFORE retiring
+// the PR so a retry never loses the merge tip.
 func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (closed []int, mergeSHAs []string, err error) {
 	closeAndVerify := func(num int) (string, error) {
 		if _, err := githubAPIJSON(ctx, c.api, http.MethodPatch, c.apiBaseURL, c.token,
@@ -1732,8 +1814,7 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 		status, getErr := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
 			fmt.Sprintf("%s/pulls/%d", c.repoPath(), e.Number), nil, http.StatusOK, &pr)
 		if status == http.StatusNotFound {
-			_ = c.manifest.retirePR(e.ID)
-			return nil, nil, nil
+			return nil, nil, fmt.Errorf("recorded PR %s#%d returned HTTP 404; keeping linked refs pending", c.repoSlug, e.Number)
 		}
 		if getErr != nil {
 			return nil, nil, fmt.Errorf("inspect PR %s#%d: %w", c.repoSlug, e.Number, getErr)
@@ -1753,12 +1834,21 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			if msha != "" {
 				mergeSHAs = append(mergeSHAs, msha)
 			}
+		} else if pr.State != "closed" {
+			return nil, nil, fmt.Errorf("recorded PR %s#%d has unexpected state %q; keeping linked refs pending", c.repoSlug, e.Number, pr.State)
 		}
-		_ = c.manifest.retirePR(e.ID)
+		if err := c.manifest.persistMergeTipForPR(c.repoSlug, e.ID, mergeSHAs); err != nil {
+			return closed, mergeSHAs, fmt.Errorf("persist merge tip for PR %s#%d: %w", c.repoSlug, e.Number, err)
+		}
+		if err := c.manifest.retirePR(e.ID); err != nil {
+			return closed, mergeSHAs, fmt.Errorf("retire PR %s#%d: %w", c.repoSlug, e.Number, err)
+		}
 		return closed, mergeSHAs, nil
 	}
 
-	// Collect ALL matching open PRs from a stable listing before closing any.
+	// Collect ALL open PRs on exact headBranch from a stable listing before
+	// closing any. Any open PR on the exact head branch whose title or author
+	// does not match our recorded identity is ambiguous and keeps both refs pending.
 	headQuery := url.QueryEscape(c.repoOwner() + ":" + e.HeadBranch)
 	var candidates []int
 	seen := make(map[int]bool)
@@ -1770,7 +1860,14 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			return nil, nil, fmt.Errorf("list open PRs for %s %s: %w", c.repoSlug, e.HeadBranch, err)
 		}
 		for _, pr := range prs {
-			if !seen[pr.Number] && pr.matches(e.HeadBranch, e.TitlePrefix, e.Author) {
+			if pr.Head.Ref != e.HeadBranch {
+				continue
+			}
+			if !pr.matches(e.HeadBranch, e.TitlePrefix, e.Author) {
+				return nil, nil, fmt.Errorf("ambiguous open PR %s#%d on exact head %q (title=%q author=%q); keeping linked refs pending",
+					c.repoSlug, pr.Number, e.HeadBranch, pr.Title, pr.User.Login)
+			}
+			if !seen[pr.Number] {
 				seen[pr.Number] = true
 				candidates = append(candidates, pr.Number)
 			}
@@ -1793,7 +1890,12 @@ func (c canaryCleaner) cleanupPREntry(ctx context.Context, e manifestPREntry) (c
 			mergeSHAs = append(mergeSHAs, msha)
 		}
 	}
-	_ = c.manifest.retirePR(e.ID)
+	if err := c.manifest.persistMergeTipForPR(c.repoSlug, e.ID, mergeSHAs); err != nil {
+		return closed, mergeSHAs, fmt.Errorf("persist merge tip for PR %s %s: %w", c.repoSlug, e.HeadBranch, err)
+	}
+	if err := c.manifest.retirePR(e.ID); err != nil {
+		return closed, mergeSHAs, fmt.Errorf("retire PR %s %s: %w", c.repoSlug, e.HeadBranch, err)
+	}
 	return closed, mergeSHAs, nil
 }
 
@@ -1829,7 +1931,9 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 		status, err := githubAPIJSON(ctx, c.api, http.MethodGet, c.apiBaseURL, c.token,
 			fmt.Sprintf("%s/issues/%d", c.repoPath(), e.Number), nil, http.StatusOK, &is)
 		if status == http.StatusNotFound {
-			_ = c.manifest.retireIssue(c.repoSlug, e.BodyMarker)
+			if err := c.manifest.retireIssue(c.repoSlug, e.BodyMarker); err != nil {
+				return nil, fmt.Errorf("retire absent issue %s#%d: %w", c.repoSlug, e.Number, err)
+			}
 			return nil, nil
 		}
 		if err != nil {
@@ -1848,7 +1952,9 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 			}
 			closed = append(closed, e.Number)
 		}
-		_ = c.manifest.retireIssue(c.repoSlug, e.BodyMarker)
+		if err := c.manifest.retireIssue(c.repoSlug, e.BodyMarker); err != nil {
+			return closed, fmt.Errorf("retire issue %s#%d: %w", c.repoSlug, e.Number, err)
+		}
 		return closed, nil
 	}
 
@@ -1902,7 +2008,9 @@ func (c canaryCleaner) cleanupIssueEntry(ctx context.Context, e manifestIssueEnt
 		}
 		closed = append(closed, num)
 	}
-	_ = c.manifest.retireIssue(c.repoSlug, e.BodyMarker)
+	if err := c.manifest.retireIssue(c.repoSlug, e.BodyMarker); err != nil {
+		return closed, fmt.Errorf("retire issue %s (%s): %w", c.repoSlug, e.Title, err)
+	}
 	return closed, nil
 }
 
@@ -1973,12 +2081,11 @@ func (c canaryCleaner) cleanupInventory(ctx context.Context) (removed []string, 
 			continue
 		}
 		deleted, err := c.cleanupRefEntry(ctx, ref, mergeSHAsByPR[ref.PRID])
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		if deleted {
 			removed = append(removed, fmt.Sprintf("ref %s refs/%s", c.repoSlug, ref.Ref))
+		}
+		if err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -2189,7 +2296,9 @@ func runRealGitHubProjectsWrites(t *testing.T, rc realGitHubTokenRunContext, own
 			t.Errorf("cleanup: %v", err)
 			return
 		}
-		_ = rc.manifest.retireProjectDraft(draftTitle)
+		if err := rc.manifest.retireProjectDraft(draftTitle); err != nil {
+			t.Errorf("cleanup: retire project draft %q: %v", draftTitle, err)
+		}
 		if delID != "" {
 			t.Logf("cleanup: deleted leftover draft item %s (%s) from %s/%d", delID, draftTitle, owner, projectNumber)
 		}
@@ -2237,7 +2346,9 @@ func runRealGitHubProjectsWrites(t *testing.T, rc realGitHubTokenRunContext, own
 		draftMu.Lock()
 		draftDeleted = true
 		draftMu.Unlock()
-		_ = rc.manifest.retireProjectDraft(draftTitle)
+		if err := rc.manifest.retireProjectDraft(draftTitle); err != nil {
+			t.Fatalf("retire project draft %q: %v", draftTitle, err)
+		}
 		return
 	}
 
@@ -2266,7 +2377,9 @@ func runRealGitHubProjectsWrites(t *testing.T, rc realGitHubTokenRunContext, own
 	draftMu.Lock()
 	draftDeleted = true
 	draftMu.Unlock()
-	_ = rc.manifest.retireProjectDraft(draftTitle)
+	if err := rc.manifest.retireProjectDraft(draftTitle); err != nil {
+		t.Fatalf("retire project draft %q: %v", draftTitle, err)
+	}
 
 	// Verify initial absence before adding/removing the canary issue so cleanup
 	// can never delete a pre-existing project membership.
