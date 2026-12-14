@@ -2338,11 +2338,11 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			}
 			return commentConn
 		}(),
-		"files":          filesConn,
-		"filePage":       filesConn,
-		"filesPage":      filesConn,
-		"commits":        commitsConn,
-		"commitPage":     commitsConn,
+		"files":      filesConn,
+		"filePage":   filesConn,
+		"filesPage":  filesConn,
+		"commits":    commitsConn,
+		"commitPage": commitsConn,
 		"checks": map[string]any{
 			"nodes": []any{map[string]any{"commit": map[string]any{
 				"oid": headSHA,
