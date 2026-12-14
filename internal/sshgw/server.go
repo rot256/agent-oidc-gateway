@@ -594,11 +594,11 @@ type bastionConn struct {
 
 	closeOnce sync.Once
 
-	mu             sync.Mutex
-	closed         bool
-	upstream       *ssh.Client
-	upstreamConfig sshpolicy.BoxCredentials
-	watched        map[string]struct{}
+	mu        sync.Mutex
+	closed    bool
+	upstream  *boxConnection              // available for new sessions
+	upstreams map[*boxConnection]struct{} // includes connections draining existing sessions
+	watched   map[string]struct{}
 
 	wg sync.WaitGroup
 }
@@ -674,9 +674,9 @@ func (bc *bastionConn) closeAll() {
 func (bc *bastionConn) closeOrdered() {
 	bc.mu.Lock()
 	bc.closed = true
-	up := bc.upstream
+	upstreams := bc.upstreams
 	bc.upstream = nil
-	bc.upstreamConfig = sshpolicy.BoxCredentials{}
+	bc.upstreams = nil
 	bc.mu.Unlock()
 
 	// Close the agent's connection first. Closing the box connection or
@@ -686,7 +686,7 @@ func (bc *bastionConn) closeOrdered() {
 	// reporting "Connection to <host> closed by remote host.".
 	_ = bc.sconn.Close()
 	bc.cancel()
-	if up != nil {
+	for up := range upstreams {
 		_ = up.Close()
 	}
 }
@@ -1215,7 +1215,23 @@ func replyRequest(req *ssh.Request, ok bool) {
 	}
 }
 
-func (bc *bastionConn) getUpstream() (*ssh.Client, error) {
+// boxConnection is an SSH transport with one reference per channel setup
+// or exec using it. bastionConn.mu protects users and the cache.
+type boxConnection struct {
+	*ssh.Client
+	credentials sshpolicy.BoxCredentials
+	users       int
+}
+
+func (up *boxConnection) matches(creds *sshpolicy.BoxCredentials) bool {
+	return up.credentials.Addr == creds.Addr &&
+		up.credentials.Account == creds.Account &&
+		up.credentials.HostKey == creds.HostKey &&
+		up.credentials.PrivateKey.Equal(creds.PrivateKey)
+}
+
+// getUpstream acquires a reference that the caller releases after the session.
+func (bc *bastionConn) getUpstream() (*boxConnection, error) {
 	bc.dialMu.Lock()
 	defer bc.dialMu.Unlock()
 
@@ -1229,48 +1245,80 @@ func (bc *bastionConn) getUpstream() (*ssh.Client, error) {
 		bc.mu.Unlock()
 		return nil, net.ErrClosed
 	}
-	previous := bc.upstream
-	if previous != nil &&
-		bc.upstreamConfig.Addr == creds.Addr &&
-		bc.upstreamConfig.Account == creds.Account &&
-		bc.upstreamConfig.HostKey == creds.HostKey &&
-		bc.upstreamConfig.PrivateKey.Equal(creds.PrivateKey) {
+	if up := bc.upstream; up != nil && up.matches(creds) {
+		up.users++
 		bc.mu.Unlock()
-		return previous, nil
+		return up, nil
 	}
+	// A credential change invalidates both the cached connection and any
+	// older connections draining channels admitted with those credentials.
 	bc.upstream = nil
-	bc.upstreamConfig = sshpolicy.BoxCredentials{}
+	var stale []*boxConnection
+	for up := range bc.upstreams {
+		if !up.matches(creds) {
+			delete(bc.upstreams, up)
+			stale = append(stale, up)
+		}
+	}
 	bc.mu.Unlock()
-	if previous != nil {
-		_ = previous.Close()
+	for _, up := range stale {
+		_ = up.Close()
 	}
 
-	up, err := bc.dialUpstream(creds)
+	client, err := bc.dialUpstream(creds)
 	if err != nil {
 		return nil, err
 	}
-
+	up := &boxConnection{Client: client, credentials: *creds, users: 1}
 	bc.mu.Lock()
 	if bc.closed {
 		bc.mu.Unlock()
 		_ = up.Close()
 		return nil, net.ErrClosed
 	}
+	if bc.upstreams == nil {
+		bc.upstreams = make(map[*boxConnection]struct{})
+	}
+	bc.upstreams[up] = struct{}{}
 	bc.upstream = up
-	bc.upstreamConfig = *creds
 	bc.mu.Unlock()
 	return up, nil
 }
 
-func (bc *bastionConn) resetUpstream(failed *ssh.Client) {
+// retireUpstream stops sharing up with new sessions. Its last user closes it.
+func (bc *bastionConn) retireUpstream(up *boxConnection) {
 	bc.mu.Lock()
-	if bc.upstream == failed {
+	if bc.upstream == up {
 		bc.upstream = nil
-		bc.upstreamConfig = sshpolicy.BoxCredentials{}
 	}
 	bc.mu.Unlock()
-	if failed != nil {
-		_ = failed.Close()
+}
+
+func (bc *bastionConn) releaseUpstream(up *boxConnection) {
+	bc.mu.Lock()
+	up.users--
+	_, tracked := bc.upstreams[up]
+	closeNow := tracked && up.users == 0 && bc.upstream != up
+	if closeNow {
+		delete(bc.upstreams, up)
+	}
+	bc.mu.Unlock()
+	if closeNow {
+		_ = up.Close()
+	}
+}
+
+// resetUpstream closes a broken transport, including its active sessions.
+func (bc *bastionConn) resetUpstream(up *boxConnection) {
+	bc.mu.Lock()
+	if bc.upstream == up {
+		bc.upstream = nil
+	}
+	_, tracked := bc.upstreams[up]
+	delete(bc.upstreams, up)
+	bc.mu.Unlock()
+	if tracked {
+		_ = up.Close()
 	}
 }
 
@@ -1348,29 +1396,102 @@ func hostKeyAlgosFor(pub ssh.PublicKey) []string {
 	return []string{pub.Type()}
 }
 
-func (bc *bastionConn) openUpstreamSession() (*ssh.Client, ssh.Channel, <-chan *ssh.Request, error) {
-	up, err := bc.getUpstream()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	upCh, upReqs, err := up.OpenChannel("session", nil)
-	// The box refusing the channel (for example OpenSSH's MaxSessions) says
-	// nothing about the shared upstream connection: refuse this session and
-	// keep the connection and the sessions running on it. Only redial when
-	// the connection itself failed.
-	var openErr *ssh.OpenChannelError
-	if err != nil && !errors.As(err, &openErr) && bc.ctx.Err() == nil {
-		bc.resetUpstream(up)
-		up, err = bc.getUpstream()
-		if err != nil {
-			return nil, nil, nil, err
+type boxExecStart struct {
+	ch       ssh.Channel
+	requests <-chan *ssh.Request
+	accepted bool
+	stage    UpstreamConnectStage
+	err      error
+}
+
+// startBoxExec gives the channel open and exec reply one setup deadline.
+// It hands off an open channel before sending exec so a reply timeout can
+// also close that channel.
+func (bc *bastionConn) startBoxExec(up *boxConnection, command string) boxExecStart {
+	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.dialTimeout)
+	defer cancel()
+	opened := make(chan boxExecStart)
+	started := make(chan boxExecStart, 1)
+	bc.wg.Go(func() {
+		res := boxExecStart{stage: ConnectStageOpenChannel, err: ctx.Err()}
+		if res.err == nil {
+			res.ch, res.requests, res.err = up.OpenChannel("session", nil)
 		}
-		upCh, upReqs, err = up.OpenChannel("session", nil)
+		select {
+		case opened <- res:
+		case <-ctx.Done():
+			bc.discardBoxExec(up, res)
+			return
+		}
+		if res.err != nil {
+			return
+		}
+
+		res.stage = ConnectStageOther
+		if res.err = ctx.Err(); res.err == nil {
+			payload := ssh.Marshal(struct{ Command string }{Command: command})
+			res.accepted, res.err = res.ch.SendRequest("exec", true, payload)
+		}
+		started <- res
+	})
+
+	var res boxExecStart
+	select {
+	case res = <-opened:
+		if res.err != nil {
+			return res
+		}
+	case <-ctx.Done():
+		return boxExecStart{stage: ConnectStageOpenChannel, err: ctx.Err()}
 	}
-	if err != nil {
-		return nil, nil, nil, NewUpstreamConnectError(ConnectStageOpenChannel, fmt.Errorf("open upstream session: %w", err))
+	select {
+	case res := <-started:
+		return res
+	case <-ctx.Done():
+		res.stage, res.err = ConnectStageOther, ctx.Err()
+		return res
 	}
-	return up, upCh, upReqs, nil
+}
+
+func (bc *bastionConn) discardBoxExec(up *boxConnection, res boxExecStart) {
+	if res.ch != nil {
+		go ssh.DiscardRequests(res.requests)
+		bc.closeExecChannel(res.ch, func() { bc.resetUpstream(up) })
+	}
+}
+
+func (bc *bastionConn) openUpstreamExec(command string) (*boxConnection, boxExecStart, error) {
+	for attempt := 0; ; attempt++ {
+		up, err := bc.getUpstream()
+		if err != nil {
+			return nil, boxExecStart{}, err
+		}
+		res := bc.startBoxExec(up, command)
+		if res.err == nil {
+			return up, res, nil
+		}
+
+		// A channel refusal (such as OpenSSH's MaxSessions) leaves other
+		// sessions usable. Retry a transport failure or a setup timeout once.
+		var openErr *ssh.OpenChannelError
+		timedOut := errors.Is(res.err, context.DeadlineExceeded)
+		openFailed := res.stage == ConnectStageOpenChannel && !errors.As(res.err, &openErr)
+		switch {
+		case timedOut:
+			bc.retireUpstream(up)
+		case openFailed:
+			bc.resetUpstream(up)
+		}
+		if timedOut || bc.ctx.Err() != nil {
+			bc.wg.Go(func() { bc.discardBoxExec(up, res) })
+		} else {
+			bc.discardBoxExec(up, res)
+		}
+		bc.releaseUpstream(up)
+		if attempt == 1 || bc.ctx.Err() != nil || !(timedOut || openFailed) {
+			return nil, boxExecStart{}, NewUpstreamConnectError(res.stage, fmt.Errorf("start upstream exec: %w", res.err))
+		}
+	}
 }
 
 // channelAuditFields records only the byte count of the original SSH exec
@@ -1401,29 +1522,22 @@ func (bc *bastionConn) failUpstream(ch ssh.Channel, req *ssh.Request, grantID, m
 }
 
 func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string, releaseSlot func()) {
-	upClient, upCh, upReqs, err := bc.openUpstreamSession()
+	if mode != "exec" {
+		replyRequest(req, false)
+		return
+	}
+	upClient, started, err := bc.openUpstreamExec(command)
 	if err != nil {
 		bc.failUpstream(ch, req, grantID, mode, command, AsUpstreamConnectError(err))
 		return
 	}
+	defer bc.releaseUpstream(upClient)
+	upCh, upReqs := started.ch, started.requests
 	resetTransport := sync.OnceFunc(func() { bc.resetUpstream(upClient) })
 	endUpstream := sync.OnceFunc(func() { bc.closeExecChannel(upCh, resetTransport) })
 	defer endUpstream()
 
-	var ok bool
-	switch mode {
-	case "exec":
-		ok, err = upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: command}))
-	default:
-		replyRequest(req, false)
-		return
-	}
-	if err != nil {
-		go ssh.DiscardRequests(upReqs)
-		bc.failUpstream(ch, req, grantID, mode, command, NewUpstreamConnectError(ConnectStageOther, fmt.Errorf("upstream exec request: %w", err)))
-		return
-	}
-	if !ok {
+	if !started.accepted {
 		// The box itself refused the command: refuse it in turn, as
 		// the box would to a direct ssh.
 		go ssh.DiscardRequests(upReqs)
@@ -1573,12 +1687,17 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 	cleanup, cancel := context.WithTimeout(bc.ctx, upstreamCloseTimeout)
 	defer cancel()
 	endUpstream()
-	// CLOSE retires this channel. A box that never answers may leave its
-	// writer waiting for window until the connection ends. Let the
-	// connection own that goroutine so sibling channels can keep running.
+	// A box that never answers CLOSE may leave the writer waiting for
+	// window. Stop opening sessions on that connection and let its
+	// existing siblings finish.
 	select {
 	case <-writesDone:
 	case <-cleanup.Done():
+		select {
+		case <-writesDone:
+		default:
+			bc.retireUpstream(upClient)
+		}
 	}
 }
 

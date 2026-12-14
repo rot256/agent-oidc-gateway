@@ -1,10 +1,12 @@
 package sshgw
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,10 +40,11 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		agentClose, siblingExit time.Duration
-		boxCloses               bool
+		boxCloses, pauseBox     bool
 	}{
-		{"agent-keeps-stdin-open", 40 * time.Second, time.Minute, false},
-		{"slow-close-reply", 20 * time.Second, 21 * time.Second, true},
+		{"agent-keeps-stdin-open", 40 * time.Second, time.Minute, false, false},
+		{"slow-close-reply", 20 * time.Second, 21 * time.Second, true, false},
+		{"upstream-stalled", 0, time.Minute, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -58,7 +61,7 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 					dialContext: func(context.Context, string, string) (net.Conn, error) {
 						cli, box := sshtest.NewMemPipes("box.test:22")
 						server.Go(func() {
-							playStdinTeardownBox(box, keys.Server, tc.siblingExit, tc.boxCloses)
+							playStdinTeardownBox(box, keys.Server, tc.siblingExit, tc.boxCloses, tc.pauseBox)
 						})
 						return cli, nil
 					},
@@ -89,25 +92,67 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 				shared := bc.upstream
 				bc.mu.Unlock()
 
-				agent := delayedCloseAgent{
-					gridAgentChannel: &gridAgentChannel{stdout: &out, stderr: &errOut},
-					requests:         make(chan *ssh.Request), delay: tc.agentClose,
+				output := &gridAgentChannel{stdout: &out, stderr: &errOut}
+				var agent ssh.Channel = output
+				reqs := make(chan *ssh.Request)
+				if tc.pauseBox {
+					output.stdin = bytes.NewReader(make([]byte, 3<<20))
+					defer close(reqs)
+				} else {
+					agent = delayedCloseAgent{gridAgentChannel: output, requests: reqs, delay: tc.agentClose}
 				}
 				start := time.Now()
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					bc.proxyToUpstream(agent, &ssh.Request{Type: "exec"}, agent.requests, "", "exec", "short", func() {})
+					bc.proxyToUpstream(agent, &ssh.Request{Type: "exec"}, reqs, "", "exec", "short", func() {})
 				}()
 				<-done
-				if elapsed := time.Since(start); elapsed != 0 {
-					t.Errorf("short handler returned in %v, want immediate return with the agent's read pending", elapsed)
+				var want time.Duration
+				if tc.pauseBox {
+					want = 15 * time.Second
 				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Errorf("short handler returned in %v, want %v", elapsed, want)
+				}
+
+				if tc.pauseBox {
+					bc.mu.Lock()
+					cached := bc.upstream
+					bc.mu.Unlock()
+					if shared == nil || cached != nil {
+						t.Error("stalled connection is still available for new sessions")
+					}
+					var nextOut, nextErr sshtest.SyncBuffer
+					next := &gridAgentChannel{stdout: &nextOut, stderr: &nextErr}
+					nextReqs := make(chan *ssh.Request)
+					start := time.Now()
+					bc.proxyToUpstream(next, &ssh.Request{Type: "exec"}, nextReqs, "", "exec", "next", func() {})
+					close(nextReqs)
+					status, problems := next.status()
+					if time.Since(start) != 0 || status != 0 || nextOut.String() != "next done\n" || nextErr.String() != "" || len(problems) != 0 {
+						t.Errorf("new session did not finish on a fresh box connection: exit=%d, stdout=%q, stderr=%q, problems=%v", status, nextOut.String(), nextErr.String(), problems)
+					}
+				}
+
 				<-sibDone
 				bc.mu.Lock()
 				cached := bc.upstream
 				bc.mu.Unlock()
-				if shared == nil || cached != shared {
+				if tc.pauseBox {
+					if cached == nil || cached == shared {
+						t.Error("fresh connection did not remain cached")
+					}
+					closed := make(chan struct{})
+					go func() { _ = shared.Wait(); close(closed) }()
+					select {
+					case <-closed:
+					case <-time.After(time.Second):
+						_ = shared.Close()
+						<-closed
+						t.Error("retired connection stayed open after its last channel ended")
+					}
+				} else if shared == nil || cached != shared {
 					t.Error("shared box connection was retired")
 				}
 				for _, command := range []struct {
@@ -115,7 +160,7 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 					agent       *gridAgentChannel
 					out, stderr string
 				}{
-					{"short", agent.gridAgentChannel, out.String(), errOut.String()},
+					{"short", output, out.String(), errOut.String()},
 					{"long", sibling, sibOut.String(), sibErr.String()},
 				} {
 					status, problems := command.agent.status()
@@ -128,14 +173,23 @@ func TestBoxStdinTeardownPreservesSibling(t *testing.T) {
 	}
 }
 
-func playStdinTeardownBox(conn net.Conn, cfg *ssh.ServerConfig, siblingExit time.Duration, boxCloses bool) {
+func playStdinTeardownBox(conn *sshtest.MemPipe, cfg *ssh.ServerConfig, siblingExit time.Duration, boxCloses, pauseBox bool) {
 	defer conn.Close()
 	box, chans, requests, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {
 		return
 	}
 	defer box.Close()
-	go ssh.DiscardRequests(requests)
+	var pauseWhenConfirmed atomic.Bool
+	go func() {
+		for req := range requests {
+			if req.Type == "keepalive@openssh.com" && pauseWhenConfirmed.Swap(false) {
+				conn.StallReads()
+				time.AfterFunc(20*time.Second, conn.ResumeReads)
+			}
+			_ = req.Reply(false, nil)
+		}
+	}()
 	var sessions sync.WaitGroup
 	defer sessions.Wait()
 	disconnected := make(chan struct{})
@@ -157,7 +211,12 @@ func playStdinTeardownBox(conn net.Conn, cfg *ssh.ServerConfig, siblingExit time
 			}
 			_ = req.Reply(true, nil)
 			go ssh.DiscardRequests(reqs)
-			go func() { _, _ = io.Copy(io.Discard, ch) }()
+			if pauseBox && exec.Command == "short" {
+				synctest.Wait()
+				pauseWhenConfirmed.Store(true)
+			} else {
+				go func() { _, _ = io.Copy(io.Discard, ch) }()
+			}
 			if exec.Command == "long" {
 				select {
 				case <-time.After(siblingExit):

@@ -317,16 +317,11 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) relaygrid.Outcome {
 	up := bc.upstream
 	bc.mu.Unlock()
 	cached := up != nil
-	if c.End == relaygrid.FreezeAfterReply {
-		// Its channel never answers CLOSE. End the fixture's connection
-		// now that we have observed whether the relay kept it cached.
-		bc.resetUpstream(up)
-	}
 	bc.wg.Wait()
-	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall) {
+	if cached && (c.End == relaygrid.CloseWriteFail || c.End == relaygrid.CloseWriteStall || c.End == relaygrid.FreezeAfterReply && c.IgnoreStdin) {
 		problems = append(problems, "broken upstream connection is still cached")
 	}
-	if !cached && c.IgnoreStdin {
+	if !cached && c.IgnoreStdin && c.End == relaygrid.Wait {
 		problems = append(problems, "shared upstream connection was retired")
 	}
 	errOut, more := checkBoxAudit(logBuf.String(), c.Oracle(), stderr.Bytes())
