@@ -87,6 +87,16 @@ const (
 	maxStageCreateAttempts = 16
 )
 
+// ErrParentLockBusy indicates the workspace parent directory flock could not
+// be acquired within parentLockTimeout (another gw init is creating a
+// workspace here, or another process holds a flock on the parent directory).
+var ErrParentLockBusy = errors.New("another gw init is creating a workspace here")
+
+// parentLockTimeout bounds waiting on the parent directory flock when ctx has
+// no shorter deadline, preventing hangs when a caller already holds a flock on
+// the parent directory (for example `flock -F . gw init`). Overridden in tests.
+var parentLockTimeout = 35 * time.Second
+
 // Test hooks for staging name collisions, cleanup I/O failures, and parent
 // directory locking failures.
 var (
@@ -129,22 +139,64 @@ func verifyDirPathMatchesStat(dirPath string, requirePrivate bool, expected sysc
 // directory inside parentFD, normalizing its mode to 0700 (clearing any
 // inherited setgid bit) via its open descriptor. On a name collision (EEXIST),
 // it retries with a fresh name without touching the existing directory.
-func createPrivateStageDir(parentFD int) (string, int, syscall.Stat_t, error) {
+func createPrivateStageDir(parentFD int, parentDir string) (string, int, syscall.Stat_t, error) {
 	for attempt := 0; attempt < maxStageCreateAttempts; attempt++ {
 		stageName, err := stageNameGen(attempt)
 		if err != nil {
 			return "", -1, syscall.Stat_t{}, err
 		}
-		stageFD, stageSt, err := createPrivateSubdirExclusive(parentFD, stageName)
+		stageFD, stageSt, err := createPrivateSubdirExclusive(parentFD, parentDir, stageName)
 		if err == nil {
 			return stageName, stageFD, stageSt, nil
 		}
 		if errors.Is(err, syscall.EEXIST) {
 			continue
 		}
-		return "", -1, syscall.Stat_t{}, fmt.Errorf("create staging workspace directory: %w", err)
+		return "", -1, syscall.Stat_t{}, err
 	}
 	return "", -1, syscall.Stat_t{}, errors.New("create staging workspace directory: exceeded name collision retries")
+}
+
+// publishStageDirAt atomically publishes the staged directory at stageName to
+// stateDir via RENAME_NOREPLACE / RENAME_EXCL after verifying that stageName
+// still matches the retained descriptor identity (dev:ino), and confirms the
+// published destination identity immediately after the rename.
+//
+// Threat-model assumption: the project's parent directory is trusted (only the
+// user and their own processes modify it). Because POSIX has no rename-by-fd
+// syscall, a narrow stat-then-rename window remains if an outside process
+// mutates stageName between the pre-rename fstatat and renameNoReplaceAt; the
+// post-rename fstatat detects any mismatch and refuses without deleting either
+// directory.
+//
+// Returns mismatch=true when a source or destination identity mismatch occurred
+// (in which case callers must leave both directories untouched).
+func publishStageDirAt(parentFD int, parentDir, stateDir, stageName string, stageSt syscall.Stat_t) (mismatch bool, err error) {
+	baseName := filepath.Base(stateDir)
+	stagePath := filepath.Join(parentDir, stageName)
+
+	var srcSt unix.Stat_t
+	if statErr := unix.Fstatat(parentFD, stageName, &srcSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil ||
+		uint64(srcSt.Dev) != uint64(stageSt.Dev) || uint64(srcSt.Ino) != uint64(stageSt.Ino) {
+		return true, safeWrap(
+			fmt.Sprintf("staging directory %s was moved or replaced before publication; leaving both untouched (staged generation remains in the moved directory, not %s)", stagePath, stateDir),
+			ErrWorkspaceRelocated,
+		)
+	}
+
+	if pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName); pubErr != nil {
+		return false, pubErr
+	}
+
+	var dstSt unix.Stat_t
+	if statErr := unix.Fstatat(parentFD, baseName, &dstSt, unix.AT_SYMLINK_NOFOLLOW); statErr != nil ||
+		uint64(dstSt.Dev) != uint64(stageSt.Dev) || uint64(dstSt.Ino) != uint64(stageSt.Ino) {
+		return true, safeWrap(
+			fmt.Sprintf("published directory %s did not match the staged directory %s; leaving both untouched (staged generation remains in its moved location)", stateDir, stagePath),
+			ErrWorkspaceRelocated,
+		)
+	}
+	return false, nil
 }
 
 // removeStageDirByFD removes the contents of a staging directory created by
@@ -189,9 +241,14 @@ func removeStageDirByFD(parentFD int, stageName string, stageFD int, stageSt sys
 
 // acquireParentDirLock takes an exclusive flock on a duplicate of the already
 // validated parent directory descriptor so concurrent brand-new workspace
-// creations under parentDir serialize before enrolling. Closing the returned
-// lock unlocks the flock without closing parentFD.
+// creations under parentDir serialize before enrolling. The wait is bounded by
+// parentLockTimeout so callers that already hold a flock on parentDir fail
+// with a clear busy error instead of hanging indefinitely. Closing the
+// returned lock unlocks the flock without closing parentFD.
 func acquireParentDirLock(ctx context.Context, parentFD int, parentDir string) (*WorkspaceLock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -202,10 +259,18 @@ func acquireParentDirLock(ctx context.Context, parentFD int, parentDir string) (
 			err,
 		)
 	}
-	lock, err := parentDirFlockFunc(ctx, dupFD, syscall.LOCK_EX)
+	lockCtx, cancel := context.WithTimeout(ctx, parentLockTimeout)
+	defer cancel()
+	lock, err := parentDirFlockFunc(lockCtx, dupFD, syscall.LOCK_EX)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, safeWrap(
+				fmt.Sprintf("timed out waiting to lock %s: another gw init is creating a workspace here (or another process holds a flock on this directory)", parentDir),
+				ErrParentLockBusy,
+			)
 		}
 		return nil, safeWrap(
 			fmt.Sprintf("could not lock workspace parent directory %s before enrolling; ensure the filesystem supports flock", parentDir),
@@ -229,20 +294,76 @@ func isStageDirName(name string) bool {
 	return true
 }
 
-func isLikelyAbandonedStageDir(parentFD int, name string) bool {
+type leftoverStageKind int
+
+const (
+	leftoverStageNone leftoverStageKind = iota
+	leftoverStageAbandoned
+	leftoverStageInspect
+)
+
+func classifyLeftoverStageDir(parentFD int, parentDir, name string) leftoverStageKind {
 	if !isStageDirName(name) {
-		return false
+		return leftoverStageNone
 	}
 	fd, err := openPrivateSubdir(parentFD, name)
 	if err != nil {
+		return leftoverStageNone
+	}
+	fullPath := filepath.Join(parentDir, name)
+	ws := &Workspace{Path: fullPath, dirFD: fd}
+	defer ws.Close()
+
+	// Never treat a directory with a current generation bound to it as a
+	// disposable leftover stage (for example GW_DIR ending in .gw.init.<hex>).
+	var curSt unix.Stat_t
+	curErr := unix.Fstatat(ws.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW)
+	if curErr == nil {
+		if ws.hasBoundCurrentGeneration(fullPath) {
+			return leftoverStageNone
+		}
+		return leftoverStageInspect
+	}
+	if !errors.Is(curErr, syscall.ENOENT) {
+		return leftoverStageInspect
+	}
+
+	if ws.verifyFormatMarker() == nil {
+		return leftoverStageAbandoned
+	}
+	if ws.validateRecoverablePartialLayout() == nil {
+		return leftoverStageAbandoned
+	}
+	return leftoverStageNone
+}
+
+// hasBoundCurrentGeneration reports whether w has a valid current generation
+// record whose WorkspacePath matches expectedPath (checked read-only without
+// locking so diagnostics never block).
+func (w *Workspace) hasBoundCurrentGeneration(expectedPath string) bool {
+	genID, err := w.CurrentGenerationID()
+	if err != nil || genID == "" {
 		return false
 	}
-	ws := &Workspace{Path: name, dirFD: fd}
-	defer ws.Close()
-	if ws.verifyFormatMarker() == nil {
-		return true
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return false
 	}
-	return ws.validateRecoverablePartialLayout() == nil
+	defer syscall.Close(gensFD)
+	genFD, err := openPrivateSubdir(gensFD, genID)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(genFD)
+	raw, err := readPrivateFileAt(genFD, recordFilename, maxMetadataBytes)
+	if err != nil {
+		return false
+	}
+	var rec GenerationRecord
+	if err := strictjson.Unmarshal(raw, &rec); err != nil {
+		return false
+	}
+	return rec.WorkspacePath == expectedPath
 }
 
 // warnLeftoverStageDirsAt reports any abandoned .gw.init.<hex> staging
@@ -256,30 +377,41 @@ func warnLeftoverStageDirsAt(w io.Writer, parentFD int, parentDir, skipName stri
 	if err != nil {
 		return
 	}
-	var leftover []string
+	type entry struct {
+		name string
+		kind leftoverStageKind
+	}
+	var leftover []entry
 	for _, name := range names {
 		if name == skipName {
 			continue
 		}
-		if isLikelyAbandonedStageDir(parentFD, name) {
-			leftover = append(leftover, name)
+		if kind := classifyLeftoverStageDir(parentFD, parentDir, name); kind != leftoverStageNone {
+			leftover = append(leftover, entry{name: name, kind: kind})
 		}
 	}
-	slices.Sort(leftover)
-	for _, name := range leftover {
-		fmt.Fprintf(w, "gw: warning: found leftover temporary enrollment directory %s (remove it manually if no gw init is running)\n",
-			SanitizeDisplayText(filepath.Join(parentDir, name)))
+	slices.SortFunc(leftover, func(a, b entry) int { return strings.Compare(a.name, b.name) })
+	for _, item := range leftover {
+		full := SanitizeDisplayText(filepath.Join(parentDir, item.name))
+		switch item.kind {
+		case leftoverStageAbandoned:
+			fmt.Fprintf(w, "gw: warning: found leftover temporary enrollment directory %s (remove it manually if no gw init is running)\n", full)
+		case leftoverStageInspect:
+			fmt.Fprintf(w, "gw: warning: found temporary enrollment directory %s with unexpected state (inspect before removing if no gw init is running)\n", full)
+		}
 	}
 }
 
 // WarnLeftoverStageDirs reports any abandoned temporary enrollment directories
-// next to workspacePath without deleting them. If an active enrollment holds
-// the parent directory lock, it stays silent to avoid false warnings.
+// next to workspacePath (excluding workspacePath itself) without deleting
+// them. If an active enrollment holds the parent directory lock, it stays
+// silent to avoid false warnings.
 func WarnLeftoverStageDirs(w io.Writer, workspacePath string) {
 	if w == nil || workspacePath == "" {
 		return
 	}
 	parentDir := filepath.Dir(workspacePath)
+	skipName := filepath.Base(workspacePath)
 	parentFD, _, err := openDirNoFollow(parentDir, false)
 	if err != nil {
 		return
@@ -289,7 +421,29 @@ func WarnLeftoverStageDirs(w io.Writer, workspacePath string) {
 		return
 	}
 	defer syscall.Flock(parentFD, syscall.LOCK_UN)
-	warnLeftoverStageDirsAt(w, parentFD, parentDir, "")
+	warnLeftoverStageDirsAt(w, parentFD, parentDir, skipName)
+}
+
+// WarnLeftoverStageDirsForCwd reports abandoned temporary enrollment
+// directories next to the target workspace path (GW_DIR or <cwd>/.gw) when
+// session setup stopped at a missing workspace, without creating or deleting
+// anything.
+func WarnLeftoverStageDirsForCwd(w io.Writer, cwd string, getenv GetenvFunc) {
+	if w == nil {
+		return
+	}
+	getenv = defaultGetenv(getenv)
+	if envDir := getenv(EnvDir); envDir != "" {
+		if validateCleanAbsPath(envDir) == nil {
+			WarnLeftoverStageDirs(w, envDir)
+		}
+		return
+	}
+	startDir, err := resolveWorkingDir(cwd)
+	if err != nil {
+		return
+	}
+	WarnLeftoverStageDirs(w, filepath.Join(startDir, DefaultStateDirName))
 }
 
 // Close releases the workspace directory file descriptor.
@@ -1019,7 +1173,7 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	}
 	defer syscall.Close(gensFD)
 
-	genFD, _, err := createPrivateSubdirExclusive(gensFD, genID)
+	genFD, _, err := createPrivateSubdirExclusive(gensFD, "", genID)
 	if err != nil {
 		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}

@@ -3,6 +3,7 @@ package gwclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"os"
@@ -2214,9 +2215,19 @@ func TestProjectMovedDuringEnrollmentReturnsRelocationError(t *testing.T) {
 		}
 		t.Cleanup(func() { afterEnrollPublishHook = origHook })
 
-		_, err := Init(t.Context(), InitOptions{Cwd: proj, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		res, err := Init(t.Context(), InitOptions{Cwd: proj, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
 		if !errors.Is(err, ErrWorkspaceRelocated) {
 			t.Fatalf("Init after post-publish move = %v, want ErrWorkspaceRelocated", err)
+		}
+		if res.Generation == "" {
+			t.Fatalf("expected published generation metadata alongside post-publish move error: %+v", res)
+		}
+		msg := FormatClientError(err)
+		if !strings.Contains(msg, "restore the original location") || !strings.Contains(msg, "fresh empty directory") {
+			t.Fatalf("FormatClientError = %q, want restore-or-fresh-dir advice", msg)
+		}
+		if strings.Contains(msg, "re-run gw init at the new path") {
+			t.Fatalf("FormatClientError = %q, must not advise re-running init at moved path", msg)
 		}
 		// Published state at the moved path must be preserved (never deleted).
 		for _, entry := range []string{formatFilename, lockFilename, gensDirName, currentFilename} {
@@ -2532,5 +2543,534 @@ func TestPostPublishParentSyncFailureKeepsWorkspaceAndReportsDurabilityUncertain
 	// Published workspace must remain intact and loadable.
 	if gen := currentGen(t, work, gw); gen != res.Generation {
 		t.Fatalf("published generation = %q, want %q", gen, res.Generation)
+	}
+}
+
+func TestPublishRefusesReplacedStageAndPreservesBoth(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+		if hit == 1 {
+			close(entered)
+			<-release
+		}
+	})
+
+	work := t.TempDir()
+	movedStage := filepath.Join(work, "moved-stage")
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		errCh <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-errCh:
+		t.Fatalf("Init returned before /gw/v1/enroll: %v", err)
+	}
+
+	// Find the private staging directory, move it aside, and put an unrelated
+	// directory with a marker file at the old staging name.
+	entries, err := os.ReadDir(work)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	var stageName string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stageNamePrefix) {
+			stageName = e.Name()
+			break
+		}
+	}
+	if stageName == "" {
+		close(release)
+		t.Fatalf("no staging directory found in %s", work)
+	}
+	stagePath := filepath.Join(work, stageName)
+	if err := os.Rename(stagePath, movedStage); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(stagePath, 0o700); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagePath, "marker"), []byte("foreign"), 0o600); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+
+	err = <-errCh
+	if !errors.Is(err, ErrWorkspaceRelocated) {
+		t.Fatalf("Init after stage replacement = %v, want ErrWorkspaceRelocated", err)
+	}
+	msg := FormatClientError(err)
+	if !strings.Contains(msg, stageName) || !strings.Contains(msg, "leaving both untouched") {
+		t.Fatalf("FormatClientError = %q, want stage path and untouched notice", msg)
+	}
+	if _, statErr := os.Lstat(filepath.Join(work, DefaultStateDirName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("foreign directory was erroneously published into .gw: %v", statErr)
+	}
+	data, err := os.ReadFile(filepath.Join(stagePath, "marker"))
+	if err != nil || string(data) != "foreign" {
+		t.Fatalf("foreign marker directory was modified or deleted: %q, %v", data, err)
+	}
+	for _, entry := range []string{formatFilename, lockFilename, gensDirName, currentFilename} {
+		if _, statErr := os.Lstat(filepath.Join(movedStage, entry)); statErr != nil {
+			t.Fatalf("staged entry %s missing in moved stage %s: %v", entry, movedStage, statErr)
+		}
+	}
+}
+
+func TestKeptIdentityDetectsMovedProject(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("accepted_probe_moved_during_capabilities", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		parent := t.TempDir()
+		proj := filepath.Join(parent, "proj")
+		moved := filepath.Join(parent, "proj-moved")
+		if err := os.Mkdir(proj, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Init(t.Context(), InitOptions{Cwd: proj, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Rename the project in the gateway's TLS callback during the next
+		// init's capabilities probe (same scenario as Astra's review).
+		var renamed atomic.Bool
+		gw.mu.Lock()
+		gw.onVerifyConn = func(tls.ConnectionState) error {
+			if renamed.CompareAndSwap(false, true) {
+				if err := os.Rename(proj, moved); err != nil {
+					t.Errorf("rename during capabilities TLS callback: %v", err)
+				}
+			}
+			return nil
+		}
+		gw.mu.Unlock()
+		t.Cleanup(func() {
+			gw.mu.Lock()
+			gw.onVerifyConn = nil
+			gw.mu.Unlock()
+		})
+
+		_, err := Init(t.Context(), InitOptions{Cwd: proj, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if !errors.Is(err, ErrWorkspaceRelocated) {
+			t.Fatalf("Init after project move during capabilities probe = %v, want ErrWorkspaceRelocated", err)
+		}
+		msg := FormatClientError(err)
+		if !strings.Contains(msg, "restore the original location") || !strings.Contains(msg, "fresh empty directory") {
+			t.Fatalf("FormatClientError = %q, want restore-or-fresh-dir advice", msg)
+		}
+	})
+
+	t.Run("keep_local_usable_stays_probe_free_and_validates_path", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		proj := filepath.Join(t.TempDir(), "proj")
+		if err := os.Mkdir(proj, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		first, err := Init(t.Context(), InitOptions{Cwd: proj, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hitsBefore := gw.requestHits.Load()
+
+		kept, err := Init(t.Context(), InitOptions{
+			Cwd:             proj,
+			Getenv:          gw.wrapperEnv(true, nil),
+			Now:             gw.Now,
+			keepLocalUsable: true,
+		})
+		if err != nil || kept.Outcome != InitKept || kept.Generation != first.Generation {
+			t.Fatalf("keepLocalUsable Init = (%+v, %v), want InitKept %q", kept, err, first.Generation)
+		}
+		if gw.requestHits.Load() != hitsBefore {
+			t.Fatalf("keepLocalUsable made %d gateway requests, want 0", gw.requestHits.Load()-hitsBefore)
+		}
+	})
+}
+
+func TestLeftoverStageDiagnosticsExcludesSelectedAndBoundWorkspaces(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("gw_dir_matching_stage_name_and_bound_sibling_not_warned", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		root := t.TempDir()
+		stageNamedGWDir := filepath.Join(root, stageNamePrefix+"0123456789abcdef")
+
+		var w1 bytes.Buffer
+		res, err := Init(t.Context(), InitOptions{
+			Cwd:      root,
+			Getenv:   gw.wrapperEnv(true, map[string]string{EnvDir: stageNamedGWDir}),
+			Now:      gw.Now,
+			Warnings: &w1,
+		})
+		if err != nil || res.Outcome != InitEnrolled {
+			t.Fatalf("Init into stage-named GW_DIR = (%+v, %v)", res, err)
+		}
+		if w1.Len() != 0 {
+			t.Fatalf("first Init warned unexpectedly: %q", w1.String())
+		}
+
+		// Subsequent Init and WarnLeftoverStageDirs on the same workspace must not warn.
+		var w2 bytes.Buffer
+		if _, err := Init(t.Context(), InitOptions{
+			Cwd:      root,
+			Getenv:   gw.wrapperEnv(true, map[string]string{EnvDir: stageNamedGWDir}),
+			Now:      gw.Now,
+			Warnings: &w2,
+		}); err != nil {
+			t.Fatalf("second Init: %v", err)
+		}
+		WarnLeftoverStageDirs(&w2, stageNamedGWDir)
+		if w2.Len() != 0 {
+			t.Fatalf("selected workspace was misclassified as disposable: %q", w2.String())
+		}
+
+		// Enrolling a second workspace in the same parent must NOT classify the
+		// bound stage-named sibling as disposable either.
+		gw.Advance(time.Second)
+		var w3 bytes.Buffer
+		res2, err := Init(t.Context(), InitOptions{
+			Cwd:      root,
+			Getenv:   gw.wrapperEnv(true, nil),
+			Now:      gw.Now,
+			Warnings: &w3,
+		})
+		if err != nil || res2.Outcome != InitEnrolled {
+			t.Fatalf("Init into .gw alongside bound stage-named sibling = (%+v, %v)", res2, err)
+		}
+		WarnLeftoverStageDirs(&w3, res2.WorkspacePath)
+		if w3.Len() != 0 {
+			t.Fatalf("bound sibling workspace was misclassified as disposable: %q", w3.String())
+		}
+	})
+
+	t.Run("reported_once_per_session_and_when_workspace_missing", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		work := t.TempDir()
+		abandoned := filepath.Join(work, stageNamePrefix+"deadbeef01234567")
+		if err := os.Mkdir(abandoned, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(abandoned, formatFilename), []byte(formatMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(abandoned, lockFilename), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(abandoned, gensDirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Missing workspace (no token): WarnLeftoverStageDirsForCwd reports it once.
+		var missingWarn bytes.Buffer
+		WarnLeftoverStageDirsForCwd(&missingWarn, work, gw.wrapperEnv(false, nil))
+		if count := strings.Count(missingWarn.String(), abandoned); count != 1 {
+			t.Fatalf("missing-workspace leftover warnings = %d (%q), want 1", count, missingWarn.String())
+		}
+
+		// First session that auto-enrolls + sess.WarnLeftoverStageDirs reports ONCE total.
+		var firstWarn bytes.Buffer
+		sess, err := OpenGatewaySession(t.Context(), SessionOptions{
+			Cwd:      work,
+			Mode:     CallModeControl,
+			Getenv:   gw.wrapperEnv(true, nil),
+			Now:      gw.Now,
+			Warnings: &firstWarn,
+			Notices:  &firstWarn,
+		})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession enroll: %v", err)
+		}
+		sess.WarnLeftoverStageDirs(&firstWarn)
+		_ = sess.Close()
+		if count := strings.Count(firstWarn.String(), abandoned); count != 1 {
+			t.Fatalf("enrolling session leftover warnings = %d (%q), want 1", count, firstWarn.String())
+		}
+
+		// Subsequent session on existing workspace + sess.WarnLeftoverStageDirs reports ONCE.
+		var secondWarn bytes.Buffer
+		sess2, err := OpenGatewaySession(t.Context(), SessionOptions{
+			Cwd:      work,
+			Mode:     CallModeControl,
+			Getenv:   gw.wrapperEnv(false, nil),
+			Now:      gw.Now,
+			Warnings: &secondWarn,
+			Notices:  &secondWarn,
+		})
+		if err != nil {
+			t.Fatalf("OpenGatewaySession existing: %v", err)
+		}
+		sess2.WarnLeftoverStageDirs(&secondWarn)
+		sess2.WarnLeftoverStageDirs(&secondWarn)
+		_ = sess2.Close()
+		if count := strings.Count(secondWarn.String(), abandoned); count != 1 {
+			t.Fatalf("existing session leftover warnings = %d (%q), want 1", count, secondWarn.String())
+		}
+	})
+}
+
+func TestParentLockBusyTimesOutWithClearError(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	work := t.TempDir()
+
+	origTimeout := parentLockTimeout
+	parentLockTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { parentLockTimeout = origTimeout })
+
+	// Hold an external flock on work (simulating `flock -F . gw init`).
+	fd, err := syscall.Open(work, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Flock(fd, syscall.LOCK_UN)
+
+	start := time.Now()
+	_, err = Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrParentLockBusy) {
+		t.Fatalf("Init while parent locked externally = %v, want ErrParentLockBusy", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("Init waited too long (%v) on busy parent lock", elapsed)
+	}
+	msg := FormatClientError(err)
+	if !strings.Contains(msg, "another gw init is creating a workspace here") {
+		t.Fatalf("FormatClientError = %q, want busy message", msg)
+	}
+	if gw.enrollHits.Load() != 0 {
+		t.Fatalf("enroll POSTs = %d, want 0", gw.enrollHits.Load())
+	}
+	assertNoStageDirs(t, work)
+}
+
+func TestRestrictiveUmask0400CleansEmptyStageAndReportsActionableError(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	t.Run("three_attempts_leave_zero_stages", func(t *testing.T) {
+		work := t.TempDir()
+		oldMask := syscall.Umask(0o400)
+		t.Cleanup(func() { syscall.Umask(oldMask) })
+
+		for i := range 3 {
+			_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+			if err == nil {
+				t.Fatalf("attempt %d: Init succeeded under umask 0400", i+1)
+			}
+			msg := FormatClientError(err)
+			if !strings.Contains(msg, "umask") || strings.Contains(msg, "local system operation failed") {
+				t.Fatalf("attempt %d: FormatClientError = %q, want actionable umask error", i+1, msg)
+			}
+			assertNoStageDirs(t, work)
+		}
+		if gw.enrollHits.Load() != 0 {
+			t.Fatalf("enroll POSTs = %d, want 0", gw.enrollHits.Load())
+		}
+	})
+
+	t.Run("cleanup_failure_after_mkdir_names_leftover", func(t *testing.T) {
+		work := t.TempDir()
+		oldMask := syscall.Umask(0o400)
+		origHook := removeEmptyCreatedDirHook
+		var leftover string
+		removeEmptyCreatedDirHook = func(parentFD int, name string) error {
+			leftover = filepath.Join(work, name)
+			return syscall.EIO
+		}
+		t.Cleanup(func() {
+			removeEmptyCreatedDirHook = origHook
+			syscall.Umask(oldMask)
+			if leftover != "" {
+				_ = os.Chmod(leftover, 0o700)
+				_ = os.RemoveAll(leftover)
+			}
+		})
+
+		_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err == nil {
+			t.Fatal("Init succeeded under umask 0400")
+		}
+		msg := FormatClientError(err)
+		if leftover == "" || !strings.Contains(msg, leftover) {
+			t.Fatalf("FormatClientError = %q, want leftover path %q", msg, leftover)
+		}
+	})
+}
+
+type triggerDeadlineCtx struct {
+	context.Context
+	done    chan struct{}
+	expired atomic.Bool
+}
+
+func (c *triggerDeadlineCtx) Done() <-chan struct{} { return c.done }
+func (c *triggerDeadlineCtx) Err() error {
+	if c.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+func (c *triggerDeadlineCtx) expire() {
+	if c.expired.CompareAndSwap(false, true) {
+		close(c.done)
+	}
+}
+
+func TestPostPublishVerificationTimeoutNotMisclassifiedAsRelocation(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name    string
+		wantErr error
+	}{
+		{name: "deadline_exceeded", wantErr: context.DeadlineExceeded},
+		{name: "canceled", wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := startTestGateway(t, baseNow)
+			work := t.TempDir()
+
+			var ctx context.Context
+			origHook := afterEnrollPublishHook
+			if tc.wantErr == context.DeadlineExceeded {
+				dctx := &triggerDeadlineCtx{Context: t.Context(), done: make(chan struct{})}
+				ctx = dctx
+				afterEnrollPublishHook = func() {
+					afterEnrollPublishHook = nil
+					dctx.expire()
+				}
+			} else {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				afterEnrollPublishHook = func() {
+					afterEnrollPublishHook = nil
+					cancel()
+				}
+			}
+			t.Cleanup(func() { afterEnrollPublishHook = origHook })
+
+			res, err := Init(ctx, InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Init error = %v, want %v", err, tc.wantErr)
+			}
+			if errors.Is(err, ErrWorkspaceRelocated) {
+				t.Fatalf("post-publish %s was misclassified as ErrWorkspaceRelocated: %v", tc.name, err)
+			}
+			if res.Generation == "" {
+				t.Fatalf("expected published generation metadata alongside %s: %+v", tc.name, res)
+			}
+			if tc.wantErr == context.DeadlineExceeded {
+				msg := FormatClientError(err)
+				if !strings.Contains(msg, "published") || !strings.Contains(msg, "verification failed") {
+					t.Fatalf("FormatClientError = %q, want published + verification failed", msg)
+				}
+			}
+			// Published workspace must load cleanly on a fresh context.
+			if gen := currentGen(t, work, gw); gen != res.Generation {
+				t.Fatalf("fresh load generation = %q, want %q", gen, res.Generation)
+			}
+		})
+	}
+}
+
+func TestResolveForInitSerializesWithConcurrentInit(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+		if hit == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	work := t.TempDir()
+
+	type initOut struct {
+		res InitResult
+		err error
+	}
+	chInit := make(chan initOut, 1)
+	go func() {
+		res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		chInit <- initOut{res, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-chInit:
+		t.Fatalf("Init returned before /gw/v1/enroll: %+v", got)
+	}
+
+	type resOut struct {
+		ws  *Workspace
+		err error
+	}
+	chResolve := make(chan resOut, 1)
+	go func() {
+		ws, err := ResolveForInit(t.Context(), work, gw.wrapperEnv(false, nil))
+		chResolve <- resOut{ws, err}
+	}()
+	waitForOpenFDCount(t, work, 4)
+	close(release)
+
+	gotInit := <-chInit
+	gotRes := <-chResolve
+	if gotRes.ws != nil {
+		defer gotRes.ws.Close()
+	}
+	if gotInit.err != nil || gotInit.res.Outcome != InitEnrolled {
+		t.Fatalf("Init = %+v, want InitEnrolled", gotInit)
+	}
+	if gotRes.err != nil || gotRes.ws == nil {
+		t.Fatalf("ResolveForInit = (%v, %v), want open workspace", gotRes.ws, gotRes.err)
+	}
+	gen, err := gotRes.ws.CurrentGenerationID()
+	if err != nil || gen != gotInit.res.Generation {
+		t.Fatalf("ResolveForInit generation = (%q, %v), want %q", gen, err, gotInit.res.Generation)
+	}
+	if gw.enrollHits.Load() != 1 {
+		t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
+	}
+}
+
+func TestAWSPostPublishSyncWarningOmitsEnrollmentFailedPrefix(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	work := t.TempDir()
+
+	origFsync := fsyncParentDirFunc
+	fsyncParentDirFunc = func(int) error { return syscall.EIO }
+	t.Cleanup(func() { fsyncParentDirFunc = origFsync })
+
+	var notices bytes.Buffer
+	wiring, err := PrepareAWSExec(t.Context(), SessionOptions{
+		Cwd:     work,
+		Getenv:  gw.wrapperEnv(true, nil),
+		Now:     gw.Now,
+		Notices: &notices,
+	})
+	if err != nil {
+		t.Fatalf("PrepareAWSExec: %v", err)
+	}
+	if wiring.generation == "" {
+		t.Fatalf("PrepareAWSExec did not wire published generation: %+v", wiring)
+	}
+	got := notices.String()
+	if !strings.Contains(got, "durability uncertain") || !strings.Contains(got, "published") {
+		t.Fatalf("notices = %q, want durability uncertain warning", got)
+	}
+	if strings.Contains(got, "could not enroll with the gateway") {
+		t.Fatalf("notices = %q, must not include generic 'could not enroll' prefix", got)
 	}
 }

@@ -415,11 +415,12 @@ type GatewaySession struct {
 	nowFn       func() time.Time
 	renewPosted bool
 
-	genMu        sync.RWMutex
-	mode         CallMode
-	warnings     io.Writer
-	warnMu       sync.Mutex
-	warnedExpiry bool
+	genMu                  sync.RWMutex
+	mode                   CallMode
+	warnings               io.Writer
+	warnMu                 sync.Mutex
+	warnedExpiry           bool
+	leftoverStagesReported bool
 
 	pollMu      sync.Mutex
 	pollClients map[time.Duration]*http.Client
@@ -433,6 +434,17 @@ func (s *GatewaySession) generation() *LoadedGeneration {
 	g := s.Generation
 	s.genMu.RUnlock()
 	return g
+}
+
+// WarnLeftoverStageDirs reports any abandoned temporary enrollment directories
+// next to the session's workspace at most once per session/invocation, skipping
+// if auto-enrollment already reported them during session setup.
+func (s *GatewaySession) WarnLeftoverStageDirs(w io.Writer) {
+	if s == nil || s.Workspace == nil || s.leftoverStagesReported {
+		return
+	}
+	s.leftoverStagesReported = true
+	WarnLeftoverStageDirs(w, s.Workspace.Path)
 }
 
 // Close releases pooled idle connections and the workspace directory fd.
@@ -612,11 +624,18 @@ func newSessionMTLSClient(
 //
 // Offline commands must never call OpenGatewaySession.
 func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySession, error) {
-	ws, err := discoverOrEnroll(ctx, opts)
+	ws, enrolled, err := discoverOrEnrollTracked(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return openGatewaySession(ctx, opts, ws)
+	s, err := openGatewaySession(ctx, opts, ws)
+	if err != nil {
+		return nil, err
+	}
+	if enrolled {
+		s.leftoverStagesReported = true
+	}
+	return s, nil
 }
 
 // openGatewaySession takes ownership of an already validated workspace. When
@@ -635,7 +654,12 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	if err != nil {
 		return nil, err
 	}
-	return openGatewaySessionOnce(ctx, opts, ws)
+	s, err = openGatewaySessionOnce(ctx, opts, ws)
+	if err != nil {
+		return nil, err
+	}
+	s.leftoverStagesReported = true
+	return s, nil
 }
 
 func openGatewaySessionOnce(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {

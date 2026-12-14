@@ -352,9 +352,9 @@ func initNewWorkspace(
 
 	// Report any abandoned staging directories from a previously killed
 	// enrollment while parentLock proves no active creator is running here.
-	warnLeftoverStageDirsAt(opts.Warnings, parentFD, parentDir, "")
+	warnLeftoverStageDirsAt(opts.Warnings, parentFD, parentDir, baseName)
 
-	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD)
+	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD, parentDir)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -407,7 +407,12 @@ func initNewWorkspace(
 		return InitResult{}, fmt.Errorf("fsync staging workspace: %w", err)
 	}
 
-	if pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName); pubErr != nil {
+	mismatch, pubErr := publishStageDirAt(parentFD, parentDir, stateDir, stageName, stageSt)
+	if pubErr != nil {
+		if mismatch {
+			closeStage()
+			return InitResult{}, pubErr
+		}
 		cleanupStage()
 		return InitResult{}, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
@@ -439,42 +444,87 @@ func initNewWorkspace(
 	if afterEnrollPublishHook != nil {
 		afterEnrollPublishHook()
 	}
-	if err := verifyPublishedWorkspace(ctx, opts.Cwd, defaultGetenv(opts.Getenv), stateDir, loaded.ID); err != nil {
-		return InitResult{}, err
+	if err := verifyWorkspaceAfterInit(ctx, opts.Cwd, defaultGetenv(opts.Getenv), stateDir, loaded.ID, stageSt, true); err != nil {
+		return res, err
 	}
 	return res, nil
 }
 
-func verifyPublishedWorkspace(ctx context.Context, cwd string, getenv GetenvFunc, expectedPath, expectedGenID string) error {
-	ws, err := DiscoverExisting(ctx, cwd, getenv)
-	if err != nil {
-		return safeWrap(
-			fmt.Sprintf("workspace published at %s is no longer discoverable at its enrolled path; re-run gw init at the new path", expectedPath),
-			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
-		)
+// verifyWorkspaceAfterInit reopens the workspace through normal discovery and
+// loads the expected generation (verifying both path and directory dev:ino)
+// after any exclusive lock has been released.
+//
+// It reports ErrWorkspaceRelocated ONLY when there is evidence of a move or
+// replacement (missing path, different path, different directory identity, or
+// record relocation error), advising the caller to restore the original path
+// or enroll into a fresh empty directory. Timeouts, cancellations, and other
+// local I/O errors are preserved without misclassifying them as relocation.
+func verifyWorkspaceAfterInit(
+	ctx context.Context,
+	cwd string,
+	getenv GetenvFunc,
+	expectedPath, expectedGenID string,
+	expectedSt syscall.Stat_t,
+	published bool,
+) error {
+	relocatedErr := func(detail string, cause error) error {
+		var msg string
+		if published {
+			msg = fmt.Sprintf("workspace was published at %s, %s; restore the original location or enroll into a fresh empty directory (or set %s)", expectedPath, detail, EnvDir)
+		} else {
+			msg = fmt.Sprintf("workspace at %s %s; restore the original location or enroll into a fresh empty directory (or set %s)", expectedPath, detail, EnvDir)
+		}
+		if cause != nil {
+			return safeWrap(msg, fmt.Errorf("%w: %w", ErrWorkspaceRelocated, cause))
+		}
+		return safeWrap(msg, ErrWorkspaceRelocated)
 	}
-	defer ws.Close()
-	if ws.Path != expectedPath {
-		return safeWrap(
-			fmt.Sprintf("workspace published at %s resolved to %s after publication; re-run gw init at the new path", expectedPath, ws.Path),
-			ErrWorkspaceRelocated,
-		)
-	}
-	loaded, err := ws.LoadCurrentGenerationContext(ctx)
-	if err != nil {
-		if errors.Is(err, ErrWorkspaceRelocated) {
+	verifyFailedErr := func(err error) error {
+		if !published {
 			return err
 		}
 		return safeWrap(
-			fmt.Sprintf("workspace published at %s could not be loaded at its enrolled path; re-run gw init at the new path", expectedPath),
-			fmt.Errorf("%w: %w", ErrWorkspaceRelocated, err),
+			fmt.Sprintf("workspace was published at %s (generation %s), but verification failed (%s); verify with gw status",
+				expectedPath, expectedGenID, FormatClientError(err)),
+			err,
 		)
 	}
+
+	ws, err := DiscoverExisting(ctx, cwd, getenv)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return verifyFailedErr(err)
+		}
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrWorkspaceDisappeared) || errors.Is(err, os.ErrNotExist) {
+			return relocatedErr("but it is no longer present at that path", err)
+		}
+		return verifyFailedErr(err)
+	}
+	defer ws.Close()
+
+	if ws.Path != expectedPath {
+		return relocatedErr(fmt.Sprintf("but discovery resolved to %s instead", ws.Path), nil)
+	}
+	var curSt syscall.Stat_t
+	if err := syscall.Fstat(ws.dirFD, &curSt); err != nil {
+		return verifyFailedErr(err)
+	}
+	if !sameFileIdentity(curSt, expectedSt) {
+		return relocatedErr("but the directory at that path was replaced", nil)
+	}
+
+	loaded, err := ws.LoadCurrentGenerationContext(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return verifyFailedErr(err)
+		}
+		if errors.Is(err, ErrWorkspaceRelocated) {
+			return relocatedErr("but its recorded path no longer matches", err)
+		}
+		return verifyFailedErr(err)
+	}
 	if loaded.ID != expectedGenID {
-		return safeWrap(
-			fmt.Sprintf("workspace published at %s resolved to a different generation after publication; run gw status to inspect", expectedPath),
-			ErrWorkspaceRelocated,
-		)
+		return verifyFailedErr(fmt.Errorf("expected generation %s, found %s", expectedGenID, loaded.ID))
 	}
 	return nil
 }
@@ -530,9 +580,9 @@ func initExistingWorkspace(
 			}
 			replacedBecause = ErrOriginMismatch
 		} else if opts.keepLocalUsable && nowFn().UTC().Before(existing.NotAfter) {
-			return InitResult{
+			res := InitResult{
 				Outcome:       InitKept,
-				WorkspacePath: ws.Path,
+				WorkspacePath: wsPath,
 				Generation:    existing.ID,
 				Origin:        existing.Record.Origin,
 				Name:          existing.Record.Name,
@@ -540,16 +590,19 @@ func initExistingWorkspace(
 				PrincipalID:   existing.Record.PrincipalID,
 				NotBefore:     existing.NotBefore,
 				NotAfter:      existing.NotAfter,
-			}, nil
+			}
+			unlockAndClose()
+			if err := verifyWorkspaceAfterInit(ctx, opts.Cwd, defaultGetenv(opts.Getenv), wsPath, existing.ID, wsSt, false); err != nil {
+				return InitResult{}, err
+			}
+			return res, nil
 		} else {
 			status, err := checkExistingIdentityLocked(ctx, existing, endpoint, token, tokenErr, nowFn)
 			if err != nil {
 				return InitResult{}, err
 			}
 			if status.accepted {
-				unlockAndClose()
-				WarnLeftoverStageDirs(opts.Warnings, wsPath)
-				return InitResult{
+				res := InitResult{
 					Outcome:             InitKept,
 					WorkspacePath:       wsPath,
 					Generation:          existing.ID,
@@ -560,7 +613,13 @@ func initExistingWorkspace(
 					NotBefore:           existing.NotBefore,
 					NotAfter:            existing.NotAfter,
 					EnrollmentExpiresAt: status.enrollmentExpiresAt,
-				}, nil
+				}
+				unlockAndClose()
+				if err := verifyWorkspaceAfterInit(ctx, opts.Cwd, defaultGetenv(opts.Getenv), wsPath, existing.ID, wsSt, false); err != nil {
+					return InitResult{}, err
+				}
+				WarnLeftoverStageDirs(opts.Warnings, wsPath)
+				return res, nil
 			}
 			if ws.Inherited && !opts.Replace {
 				return InitResult{}, &ReplaceRequiredError{
@@ -625,8 +684,8 @@ func initExistingWorkspace(
 	if afterEnrollPublishHook != nil {
 		afterEnrollPublishHook()
 	}
-	if err := verifyPublishedWorkspace(ctx, opts.Cwd, defaultGetenv(opts.Getenv), wsPath, loaded.ID); err != nil {
-		return InitResult{}, err
+	if err := verifyWorkspaceAfterInit(ctx, opts.Cwd, defaultGetenv(opts.Getenv), wsPath, loaded.ID, wsSt, true); err != nil {
+		return res, err
 	}
 	return res, nil
 }
@@ -940,6 +999,10 @@ func enrollBeforeExecOrWarn(ctx context.Context, opts SessionOptions, whenNone b
 	if notices == nil {
 		notices = os.Stderr
 	}
+	if errors.Is(err, ErrDurabilityUncertain) {
+		fmt.Fprintf(notices, "gw: warning: %s\n", FormatClientError(err))
+		return attempted, nil
+	}
 	fmt.Fprintf(notices, "gw: warning: could not enroll with the gateway (%s)\n", FormatClientError(err))
 	return attempted, nil
 }
@@ -982,14 +1045,20 @@ func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
 // discoverOrEnroll finds the workspace for a command that needs the gateway,
 // enrolling first (see autoEnroll) when there is none.
 func discoverOrEnroll(ctx context.Context, opts SessionOptions) (*Workspace, error) {
+	ws, _, err := discoverOrEnrollTracked(ctx, opts)
+	return ws, err
+}
+
+func discoverOrEnrollTracked(ctx context.Context, opts SessionOptions) (*Workspace, bool, error) {
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if !(errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)) || opts.ExpectedGeneration != "" || opts.nativeWhenNotEnrolled {
-		return ws, err
+		return ws, false, err
 	}
 	if err := autoEnroll(ctx, opts, err); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	return ws, err == nil, err
 }
 
 // autoEnroll runs Init for a command that needs the gateway and found no
