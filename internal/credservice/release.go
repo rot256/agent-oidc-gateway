@@ -46,11 +46,18 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
+type releaseSelection struct {
+	grantIDs      []string
+	pairSelectors []pairSelector
+}
+
 // releaseSelectorsLocked parses the selectors of in. A pair naming a
-// capability resolves against both live issued capability records on s
-// (so removed or redefined capabilities still release their issued
-// grants) and the current capability definition for client.
-func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, client, agent string, now time.Time) ([]pairSelector, error) {
+// capability resolves strictly to the live grant IDs issued under that
+// capability name and canonical target (across all definition generations),
+// never expanding into pair selectors so unrelated grants are never revoked.
+// The current capability definition is used only to validate target syntax
+// when no live grants match.
+func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, client string, now time.Time) (releaseSelection, error) {
 	n := 0
 	if in.All {
 		n++
@@ -62,22 +69,27 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 		n++
 	}
 	if n != 1 {
-		return nil, errSelector
+		return releaseSelection{}, errSelector
 	}
 	if len(in.Pairs) > maxPairsPerRequest || len(in.GrantIDs) > maxPairsPerRequest {
-		return nil, errReleaseLimit
+		return releaseSelection{}, errReleaseLimit
 	}
 	for _, id := range in.GrantIDs {
 		raw, found := strings.CutPrefix(id, "gr_")
 		if !found || !validHandle(raw) {
-			return nil, errReleaseID
+			return releaseSelection{}, errReleaseID
 		}
 	}
 	bad := &batchError{}
-	var selectors []pairSelector
-	addSel := func(sel pairSelector) {
-		if !slices.Contains(selectors, sel) {
-			selectors = append(selectors, sel)
+	var sel releaseSelection
+	addGrantID := func(gid string) {
+		if !slices.Contains(sel.grantIDs, gid) {
+			sel.grantIDs = append(sel.grantIDs, gid)
+		}
+	}
+	addPairSel := func(ps pairSelector) {
+		if !slices.Contains(sel.pairSelectors, ps) {
+			sel.pairSelectors = append(sel.pairSelectors, ps)
 		}
 	}
 	for i, raw := range in.Pairs {
@@ -117,23 +129,14 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 			if len(matchedIssued) == 0 && len(issuedByName) > 0 && raw.Target == "" {
 				matchedIssued = issuedByName
 			}
-			for _, g := range matchedIssued {
-				for _, pair := range g.pairs {
-					addSel(pairSelector{pair: pair})
+			if len(matchedIssued) == 0 && hasCfgCap {
+				if _, err := cfgCap.ParseTarget(raw.Target); err != nil {
+					bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
+					continue
 				}
 			}
-			if hasCfgCap {
-				target, err := cfgCap.ParseTarget(raw.Target)
-				if err != nil {
-					if len(matchedIssued) == 0 {
-						bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
-						continue
-					}
-				} else {
-					for _, pair := range expandedPairs(c.cfg, cfgCap, target, agent) {
-						addSel(pairSelector{pair: pair})
-					}
-				}
+			for _, g := range matchedIssued {
+				addGrantID(g.id)
 			}
 			continue
 		}
@@ -158,12 +161,12 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 			}
 			ip = addr.String()
 		}
-		addSel(pairSelector{pair: pair, sourceIP: ip})
+		addPairSel(pairSelector{pair: pair, sourceIP: ip})
 	}
 	if len(bad.issues) > 0 {
-		return nil, bad
+		return releaseSelection{}, bad
 	}
-	return selectors, nil
+	return sel, nil
 }
 
 func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseInput) (releaseResult, error) {
@@ -178,7 +181,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	}
 	owner := identity.ID()
 	s := c.active[owner]
-	selectors, err := c.releaseSelectorsLocked(in, s, identity.Client(), identity.principal().Name(), now)
+	sel, err := c.releaseSelectorsLocked(in, s, identity.Client(), now)
 	if err != nil {
 		return releaseResult{}, err
 	}
@@ -209,16 +212,16 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		if g.isStanding() {
 			continue
 		}
-		if in.All || slices.Contains(in.GrantIDs, gid) || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
-			return sel.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, sel.pair)
+		if in.All || slices.Contains(in.GrantIDs, gid) || slices.Contains(sel.grantIDs, gid) || slices.ContainsFunc(sel.pairSelectors, func(ps pairSelector) bool {
+			return ps.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, ps.pair)
 		}) {
-			for _, sel := range selectors {
-				if sel.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, sel.pair) {
-					if id := g.repoBindings[repoSlug(sel.pair)].id; id > 0 {
-						if previous, ok := releasedRepoIDs[sel]; !ok {
-							releasedRepoIDs[sel] = id
+			for _, ps := range sel.pairSelectors {
+				if ps.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, ps.pair) {
+					if id := g.repoBindings[repoSlug(ps.pair)].id; id > 0 {
+						if previous, ok := releasedRepoIDs[ps]; !ok {
+							releasedRepoIDs[ps] = id
 						} else if previous != id {
-							releasedRepoIDs[sel] = 0 // several historical repositories
+							releasedRepoIDs[ps] = 0 // several historical repositories
 						}
 					}
 				}
@@ -234,15 +237,15 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 			if g.isStanding() {
 				continue
 			}
-			if len(selectors) == 0 || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
-				if sel.pair.Target.Owner != "" {
-					id := releasedRepoIDs[sel]
-					if id == 0 || !matchesRepoBinding(g, sel.pair, id) {
+			if len(sel.pairSelectors) == 0 || slices.ContainsFunc(sel.pairSelectors, func(ps pairSelector) bool {
+				if ps.pair.Target.Owner != "" {
+					id := releasedRepoIDs[ps]
+					if id == 0 || !matchesRepoBinding(g, ps.pair, id) {
 						return false
 					}
 				}
-				return sel.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
-					return grants.Covers(p, sel.pair)
+				return ps.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
+					return grants.Covers(p, ps.pair)
 				})
 			}) {
 				res.Remaining = append(res.Remaining, c.liveGrantResultLocked(s, g, g.pairs[0]))
