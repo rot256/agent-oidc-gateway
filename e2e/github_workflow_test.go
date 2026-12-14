@@ -104,7 +104,7 @@ func (gh *workflowGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestIntegrationSkillWorkflow runs the workflow the agent skill teaches
-// (examples/skills/gw/SKILL.md) through the real gateway process, the gw
+// (skill/SKILL.md) through the real gateway process, the gw
 // binary and models of GitHub's API and git server: gw add for pull
 // requests and signing, human approval in the browser form, gw wait, clone,
 // an own branch, a signed commit, push, gw gh pr create and gw rm --all.

@@ -155,7 +155,7 @@ func TestGitDroppedConnectionQualified(t *testing.T) {
 	if !ok {
 		t.Fatal(`Topic("ssh") missing`)
 	}
-	skill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "github.md"))
+	skill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "github.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +200,11 @@ func TestHetznerAndCloudflareSelectionDocsAccountForStandingAccess(t *testing.T)
 	if !ok {
 		t.Fatal(`Topic("cloudflare") missing`)
 	}
-	hetznerSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "hetzner.md"))
+	hetznerSkill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "hetzner.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "cloudflare.md"))
+	cfSkill, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "cloudflare.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
