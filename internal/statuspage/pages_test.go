@@ -1413,7 +1413,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 	pairs := []grants.Pair{
 		{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
 		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
-		{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
+		{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
 		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
 		{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
 		{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}},
@@ -1451,7 +1451,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		`data-icon="ssh"`,
 	}
 	wantLabels := []string{
-		"GitHub", "AWS:Assume", "Hetzner Cloud:Read", "Hetzner Storage:Read",
+		"GitHub", "AWS:Assume", "Hetzner Cloud:Write", "Hetzner Storage:Read",
 		"Cloudflare:dns", "Secret:Raw", "Secret:Use", "Signing:Commit", "SSH:Shell as agent",
 	}
 	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
