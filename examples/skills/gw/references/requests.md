@@ -2,14 +2,18 @@
 
 ## Examples
 
-Ask for everything up front, pass the link once, wait:
+Ask for everything up front, show the link immediately, and wait in the same turn:
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
 # status: pending, approval_url: https://...  (exit 10)
-# Give the approval_url to the human, then:
+# Show approval_url to the human immediately, then run gw wait in the same turn
+# (do not end your turn waiting for a reply; use a generous timeout, e.g. 60s+):
 gw wait                                   # exit 0 approved, 11 declined, 12 expired
 ```
+
+If `gw wait` exits `11` (`declined`), report the decline and stop—do not
+re-request the same permission or try workarounds.
 
 Add a forgotten permission while the request is still pending (same link; an
 open approval page must be refreshed before approving):

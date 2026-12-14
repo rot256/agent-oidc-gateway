@@ -5,8 +5,21 @@ your git config names the key `gw:gateway`.
 
 ## Examples
 
-Sign every commit in a clone (needs approval for `sign:commit` under the usual
-policy):
+Always run signed commits with `gw git commit` (never plain `git commit`, which
+cannot use `gw:gateway` and fails with `Couldn't load public key gw:gateway`).
+
+One-shot signing (works even when `.git/config` and `~/.gitconfig` are read-only
+in a sandbox):
+
+```sh
+gw add sign:commit   # needs approval
+gw wait
+gw caps | grep -E '^(commit_identity|git_signing_oneshot|signing_public_key):'
+cd REPO
+gw git -c gpg.format=ssh -c user.signingKey=gw:gateway -c user.name="<name>" -c user.email="<email>" commit -S -m "fix: handle empty input"
+```
+
+Sign every commit in a clone when `.git/config` is writable:
 
 ```sh
 gw add sign:commit   # needs approval
@@ -19,7 +32,14 @@ gw git config commit.gpgSign true
 gw git config user.name "<name from commit_identity>"
 gw git config user.email "<email from commit_identity>"
 gw git commit -m "fix: handle empty input"
-gw git log --show-signature -1
+```
+
+Verify the signature (`git log --show-signature` needs `allowedSignersFile`):
+
+```sh
+git cat-file -p HEAD | head -12   # confirms the gpgsig block is present
+printf '%s %s\n' "<email>" "<signing_public_key>" > /tmp/allowed_signers
+git -c gpg.ssh.allowedSignersFile=/tmp/allowed_signers verify-commit HEAD
 ```
 
 Sign a single commit without `commit.gpgSign`:
@@ -36,7 +56,8 @@ gw wait
 gw git commit --amend --no-edit -S
 ```
 
-Use `--global` instead of the repo-local `config` to opt in everywhere.
+Use `--global` instead of the repo-local `config` to opt in everywhere when
+`~/.gitconfig` is writable.
 
 ## Reference
 

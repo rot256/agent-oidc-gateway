@@ -1,6 +1,6 @@
 ---
 name: gw
-description: "Get GitHub, git push and commit signing, SSH to a box, AWS, Cloudflare, Hetzner, or a raw secret through the credential gateway with `gw`. Use whenever a task needs credentials. Never ask for or handle raw tokens or keys."
+description: "Credentials and remote access via `gw`: GitHub repos, PRs, issues and CI, git clone/push and commit signing, SSH and file transfer to configured build/deploy boxes, AWS, Cloudflare, Hetzner, and raw secrets. Always use `gw` and check `gw caps` instead of running raw `gh`, `git push`, `ssh`, `scp`, or assuming a box hostname is unreachable. Never ask for or handle raw tokens or keys."
 ---
 
 # Using `gw`
@@ -12,12 +12,17 @@ Under the usual policy that is reading repositories and pushing your own
 
 1. Work out every permission the task needs beyond standing access and add
    them in one `gw add`.
-2. If it prints an `approval_url`, give that link to the human once and run `gw wait`.
+2. If it prints an `approval_url` (exit 10), show that link to the human
+   immediately, then run `gw wait` in the same turn—do not end your turn
+   waiting for a reply, because `gw wait` blocks until the human decides. Give
+   `gw wait` a generous command timeout (60s+, not 1s polling). You may do
+   standing-access work (such as `gw git clone` and local edits) before or
+   while waiting.
 3. Do the work with `gw git`, `gw gh`, `gw ssh`, `gw aws`, `gw cf`, `gw hcloud` or `gw run`.
 4. Release what you hold with `gw rm --all`.
 
 ```sh
-gw add github:pull-requests:write=OWNER/REPO sign:commit   # needs approval (exit 10)
+gw add github:pull-requests:write=OWNER/REPO   # needs approval (exit 10)
 gw wait
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b agent/<name>/fix-typo
@@ -28,10 +33,10 @@ gw gh pr create -R OWNER/REPO --title "fix: correct typo" --body "Fixes a typo."
 gw rm --all
 ```
 
-`sign:commit` only lets the gateway sign: the commit above is signed only after
-the one-time opt-in in [Commit signing](references/signing.md)
-(`gpg.format ssh`, `user.signingKey gw:gateway` and `commit.gpgSign true`);
-without it git commits unsigned.
+Add `sign:commit` only when the task or repository requires signed commits;
+then follow [Commit signing](references/signing.md) (`gpg.format ssh` and
+`user.signingKey gw:gateway`, either in git config or per command with
+`gw git -c ... commit -S`). Without that opt-in, commits are unsigned.
 
 `<name>` is your agent name: `gw caps` prints it as `name:` and your own branch
 prefix as `branch_prefix:`. If `git`, `gh`, `ssh`, `aws`, `cf` or `hcloud` are
@@ -48,6 +53,11 @@ Rules of thumb:
 
 - Standing access needs no `gw add`: just use it. `gw add` of a standing pair
   prints `standing` and creates nothing; `gw rm` does not remove it.
+- Every git network or signing command (`clone`, `fetch`, `pull`, `push`,
+  signed `commit`) must start with `gw git` unless `git` is symlinked to `gw`;
+  plain `git push` fails without credentials.
+- Configured SSH boxes (build or deploy machines) are listed in `gw caps` and
+  reached through `gw ssh`, not DNS or `~/.ssh/config`.
 - Pairs matching an `instant` rule (`gw caps`) are granted at once.
 - Do not pass `--lifetime` or `--refresh`: the operator configures how long
   grants last (`lifetimes` in `gw caps`). A grant ends at its maximum lifetime

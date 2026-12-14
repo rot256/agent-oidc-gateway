@@ -121,10 +121,13 @@ Under the usual policy `github:read` and `github:contents:write` on
 
 ## `gw git`
 
-Run any git command as `gw git <args>`. GitHub URLs (`https://github.com/...`,
-`git@github.com:...`) are routed through the gateway; nothing is written to git
-config. Other remotes use your own transport. Local commands never contact the
-gateway. While routing is active, `git remote -v` shows `ssh://git@gw.invalid/`.
+Run any git command as `gw git <args>`. Every network or signing command
+(`clone`, `fetch`, `pull`, `push`, signed `commit`) must use `gw git` unless
+`git` is symlinked to `gw`; plain `git push` fails without credentials. GitHub
+URLs (`https://github.com/...`, `git@github.com:...`) are routed through the
+gateway; nothing is written to git config. Other remotes use your own
+transport. Local commands never contact the gateway. While routing is active,
+`git remote -v` shows `ssh://git@gw.invalid/`.
 
 Push refusals show per ref, for example
 `! [remote rejected] feat/x -> feat/x (gateway: access denied: missing github:contents:write OWNER/REPO@feat/x; run: gw add 'github:contents:write=OWNER/REPO@feat/x')`.
