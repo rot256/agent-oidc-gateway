@@ -174,7 +174,9 @@ agent:
 lifetimes: {idle: 1h}
 github:
   token: ghp_ssh_box_fixture
+  api_base_url: %[23]q
   ssh_key: %[21]q
+  ssh_upstream_addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 ssh:
   addr: %[11]q
@@ -231,7 +233,7 @@ clients:
 		f.agentOrigin, sshPort, knownHosts,
 		sshAddr, gwHost.privPEM, gwCA.privPEM,
 		box.Addr, box.HostKey, acct, box.PrivateKey, staleBoxKey.pubAuth,
-		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM, makeSSHKeyPair(t).privPEM) + enrolled.YAML(ca)
+		issuer, config.HashClientToken(enrolled.Token), makeSSHKeyPair(t).privPEM, makeSSHKeyPair(t).privPEM, f.githubOrigin) + enrolled.YAML(ca)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
