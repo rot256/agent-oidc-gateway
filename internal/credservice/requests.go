@@ -264,7 +264,7 @@ func pairUsage(permission string) string {
 	case permission == secretpolicy.PermTokenUse:
 		return "token:use=https://HOST[:PORT] or token:use=NAME@https://HOST[:PORT]"
 	case secretpolicy.IsStoredPermission(permission):
-		return permission + "=gwref:stored/<id>"
+		return permission + "=bxref:stored/<id>"
 	case cloudflare.IsPermission(permission):
 		return "cloudflare:SCOPE=ZONE or cloudflare:SCOPE=account"
 	case hetznerpolicy.IsPermission(permission):
@@ -383,7 +383,7 @@ func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.
 			bad.issues = append(bad.issues, PairIssue{
 				Index: i, Code: errcode.InvalidPair, Capability: capability.Name, Usage: usage,
 				Message:    "The target does not match the capability.",
-				Suggestion: "Use the target format shown by gw caps.",
+				Suggestion: "Use the target format shown by bx caps.",
 			})
 			continue
 		}
@@ -457,7 +457,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
 			if errors.Is(err, grants.ErrUnknownPermission) {
-				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability Bastion knows.", "Run \"gw caps\" to see the capabilities and \"gw caps --full\" to see every permission you can request.")
+				add(input.Permission, errcode.InvalidPair, "This is not a permission or capability Bastion knows.", "Run \"bx caps\" to see the capabilities and \"bx caps --full\" to see every permission you can request.")
 			} else {
 				add(input.Permission, errcode.InvalidPair, "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
 			}
@@ -508,7 +508,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				alt := NeedFor(pair, advice).Alternative
 				suggestion := "Ask the human for it, or request the alternative instead."
 				if alt != nil && alt.Standing {
-					suggestion = "Ask the human for it, or use the standing alternative below (no gw add needed)."
+					suggestion = "Ask the human for it, or use the standing alternative below (no bx add needed)."
 				}
 				if issue := add(pair.Permission, errcode.PermissionDenied, "Bastion policy does not allow this pair.", suggestion); issue != nil {
 					issue.Alternative = alt
@@ -618,7 +618,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			// and no rule with an approver can give one.
 			add(pair.Permission, errcode.PermissionDenied,
 				"Standing access covers this pair, but no rule with an approver covers it with --lifetime, --refresh or --max-redemptions.",
-				"Use it without gw add (it is standing), or ask the human for it.")
+				"Use it without bx add (it is standing), or ask the human for it.")
 			continue
 		}
 		if githubpolicy.IsPermission(pair.Permission) {
@@ -674,9 +674,9 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				case RepositoryRateLimited:
 					// GitHub refused the lookup for a rate limit:
 					// the name may well be right.
-					hint := "Run the same gw add again later."
+					hint := "Run the same bx add again later."
 					if errors.As(failure, &limited) {
-						hint = fmt.Sprintf("Run the same gw add again after %s.", limited.RetryAfter)
+						hint = fmt.Sprintf("Run the same bx add again after %s.", limited.RetryAfter)
 						bad.retryAfter = max(bad.retryAfter, limited.RetryAfter)
 					}
 					bad.addFor(item.index, item.pair.Permission, item.from, errcode.RateLimited, "GitHub is rate limiting Bastion's GitHub credential, so Bastion could not verify the repository.", hint)
@@ -882,7 +882,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 			// Compared as asked: the pending terms were resolved under the
 			// config at their add, which a reload may have changed.
 			if !samePairTerms(old, item.pairWithSpec) || (old.cloudflareResource != "" && item.cloudflareResource != "" && old.cloudflareResource != item.cloudflareResource) {
-				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
+				bad.addFor(item.index, item.pair.Permission, item.from, errcode.ConflictingPair, "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"bx clear\" or match the pending pair's terms.")
 			}
 			continue
 		}
@@ -906,7 +906,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 	}
 	if !cfg.HasApprover(approvalPairs) {
 		for _, item := range incoming {
-			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"gw clear\" or ask Bastion owner to update access.")
+			bad.addFor(item.index, item.pair.Permission, item.from, errcode.NoBatchApprover, "No one can approve all the pairs in this request.", "Clear the pending request with \"bx clear\" or ask Bastion owner to update access.")
 		}
 		return nil, nil, nil
 	}

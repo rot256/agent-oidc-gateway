@@ -24,7 +24,7 @@ const (
 
 const (
 	TokenGrantMissingMessage = "Missing GitHub token grant."
-	TokenGrantAdvice         = "Run gw add github:token."
+	TokenGrantAdvice         = "Run bx add github:token."
 )
 
 const ScopedReads = "scoped-reads"

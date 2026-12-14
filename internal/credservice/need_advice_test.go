@@ -118,7 +118,7 @@ func TestAWSNeedMarksRefusedPair(t *testing.T) {
 
 // The capabilities listing marks each AWS template and Hetzner project
 // policy refuses the agent, so gw says to ask the human instead of printing
-// a gw add command policy would refuse.
+// a bx add command policy would refuse.
 func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 	cfg := concConfig(t)
 	template := aws.Template{
@@ -177,7 +177,7 @@ func TestCapabilitiesMarkRefusedTemplatesAndProjects(t *testing.T) {
 }
 
 // The capabilities listing says when policy refuses the agent sign:commit,
-// so gw's signing helper says to ask the human instead of naming gw add.
+// so gw's signing helper says to ask the human instead of naming bx add.
 func TestCapabilitiesMarkRefusedSignCommit(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

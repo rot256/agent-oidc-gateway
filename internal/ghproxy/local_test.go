@@ -64,7 +64,7 @@ func TestInvocationReapsStaleTrust(t *testing.T) {
 	}
 	killErr := cmd.Process.Kill()
 	_ = cmd.Wait()
-	if killErr != nil || filepath.Dir(stale) != tmp || !strings.HasPrefix(filepath.Base(stale), "gw-github-proxy-") {
+	if killErr != nil || filepath.Dir(stale) != tmp || !strings.HasPrefix(filepath.Base(stale), proxyTempPrefix) {
 		t.Fatalf("proxy child did not publish an invocation before SIGKILL: %v", killErr)
 	}
 	if _, err := os.Stat(filepath.Join(stale, "root.pem")); err != nil {
@@ -173,7 +173,7 @@ func TestInvocationConnectBoundaries(t *testing.T) {
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: tc.connect}, Host: tc.connect, Header: make(http.Header)}
 			if tc.password != "" {
-				req.SetBasicAuth("gw", tc.password)
+				req.SetBasicAuth("bx", tc.password)
 				req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
 				req.Header.Del("Authorization")
 			}

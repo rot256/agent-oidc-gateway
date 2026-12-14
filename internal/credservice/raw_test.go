@@ -156,7 +156,7 @@ func TestRawRedeemBoundsAndFinalSpendRace(t *testing.T) {
 		`{"items":[{"secret":"backup","max_value_bytes":null}],"available_value_bytes":1}`,
 		`{"items":[{"secret":"backup","max_value_bytes":1,"grant":""}],"available_value_bytes":1}`,
 		`{"items":[{"secret":"backup","max_value_bytes":1,"variable":"KEY"}],"available_value_bytes":1}`,
-		`{"items":[{"secret":"gwref:raw/backup","max_value_bytes":1}],"available_value_bytes":1}`,
+		`{"items":[{"secret":"bxref:raw/backup","max_value_bytes":1}],"available_value_bytes":1}`,
 		`{"items":[{"secret":"backup","max_value_bytes":1}],"available_value_bytes":1,"available_value_bytes":2}`,
 		`{"items":[` + strings.Repeat(pin+",", 128) + pin + `],"available_value_bytes":65536}`,
 	} {

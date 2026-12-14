@@ -21,9 +21,13 @@ const (
 	MaxTargetLength = 512
 	// MaxPermissionLength bounds any permission/scope string.
 	MaxPermissionLength = 128
-	// StoredRefPrefix starts the reference of a secret stored with gw
-	// tokenize: gwref:stored/<id>.
-	StoredRefPrefix = "gwref:stored/"
+	// StoredRefPrefix starts the reference of a secret stored with bx
+	// tokenize: bxref:stored/<id>.
+	StoredRefPrefix = "bxref:stored/"
+	// LegacyStoredRefPrefix is the deprecated gwref:stored/<id> alias kept for
+	// one release cycle and removed in a later release alongside
+	// internal/gwclient/legacy.go.
+	LegacyStoredRefPrefix = "gwref:stored/"
 )
 
 // ContainsDisallowedRune reports whether s is invalid UTF-8 or contains any

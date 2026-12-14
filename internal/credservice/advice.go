@@ -82,7 +82,7 @@ func (n GrantNeed) useText() string {
 }
 
 // standingUseText says that a pair is standing access, usable at once.
-const standingUseText = "standing access: no gw add needed"
+const standingUseText = "standing access: no bx add needed"
 
 func (n GrantNeed) hintPair() grantval.HintPair {
 	return grantval.HintPair{Permission: n.Permission, Target: n.Target, SourceIP: n.SourceIP, MaxRedemptions: n.MaxRedemptions}

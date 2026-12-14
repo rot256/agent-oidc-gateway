@@ -394,7 +394,7 @@ func TestProjectItemLinkedPullRequestsFiltered(t *testing.T) {
 }
 
 // TestProjectNumberNotFound: a project number GitHub does not resolve is a
-// typed not-found naming the owner's type, which gw gh needs for gh's
+// typed not-found naming the owner's type, which bx gh needs for gh's
 // message; an owner that is neither type stays a plain 404.
 func TestProjectNumberNotFound(t *testing.T) {
 	svc, fake, svcID := newProjectService(t,
@@ -414,7 +414,7 @@ func TestProjectNumberNotFound(t *testing.T) {
 }
 
 // TestProjectNotFoundOutcomes: an issue URL, an item ID, a draft issue ID
-// or a project ID GitHub does not resolve is a typed not-found, which gw gh
+// or a project ID GitHub does not resolve is a typed not-found, which bx gh
 // words as gh does; a permission refusal stays one.
 func TestProjectNotFoundOutcomes(t *testing.T) {
 	svc, _, svcID := newProjectService(t,
@@ -923,7 +923,7 @@ func TestIssueEditRemovesProjectItem(t *testing.T) {
 }
 
 // TestIssueEditUnknownProjectTitle: a title that matches no project is
-// refused with project_not_found naming the title and the issue, so gw gh
+// refused with project_not_found naming the title and the issue, so bx gh
 // can print gh's message, and nothing changes.
 func TestIssueEditUnknownProjectTitle(t *testing.T) {
 	svc, fake, id := newItemProjectService(t,

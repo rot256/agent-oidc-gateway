@@ -27,7 +27,7 @@ import (
 
 // ErrInvalidDerivedTTL indicates lifetimes.derived-ttl is malformed,
 // non-positive, or greater than DefaultDerivedTTL (2h).
-var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived-ttl (how long a derived bearer stays valid after gw issues or reuses it) must be positive and at most 2h")
+var ErrInvalidDerivedTTL = errors.New("config: lifetimes.derived-ttl (how long a derived bearer stays valid after bx issues or reuses it) must be positive and at most 2h")
 
 // Config is the decrypted Bastion instance configuration (§12a).
 type Config struct {

@@ -534,17 +534,17 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	case errors.Is(err, ErrInvalidSession):
 		return writeControlError(w, http.StatusForbidden, errcode.IdentityInactive, "This identity no longer has access.", nil)
 	case errors.Is(err, errPendingGone):
-		return writeControlError(w, http.StatusGone, errcode.PendingRequestGone, "This pending request is no longer available. Run \"gw wait\" to check the latest request.", nil)
+		return writeControlError(w, http.StatusGone, errcode.PendingRequestGone, "This pending request is no longer available. Run \"bx wait\" to check the latest request.", nil)
 	case errors.Is(err, ErrRequestNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.RequestNotFound, "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
 		return writeControlError(w, http.StatusNotFound, errcode.GrantNotFound, "No live grant matches that ID.", nil)
 	case errors.As(err, &repoChanged) && repoChanged.Pending:
 		return writeControlError(w, http.StatusConflict, errcode.PendingRepoChanged,
-			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"gw clear\", then run \"gw add\" again.", nil)
+			"A GitHub repository's identity changed since the pending request named it. Clear the pending request with \"bx clear\", then run \"bx add\" again.", nil)
 	case errors.As(err, &repoChanged):
 		return writeControlError(w, http.StatusConflict, errcode.RepositoryIdentityChanged,
-			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"gw rm\", then run \"gw add\" again.", nil)
+			"A GitHub repository's identity changed since it was bound to a live grant. Release the matching grants with \"bx rm\", then run \"bx add\" again.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, errcode.AccessChanged, "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):

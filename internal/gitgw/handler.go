@@ -1306,7 +1306,7 @@ func repoFailure(err error, cause credservice.RepositoryCause, owner, repo strin
 	case credservice.RepositoryLookupRefused:
 		return "upstream_forbidden", "Bastion: GitHub refused the repository lookup: Bastion's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit; retrying immediately will not help"
 	default:
-		return "repo_identity_changed", "Bastion: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add"
+		return "repo_identity_changed", "Bastion: GitHub repository " + slug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add"
 	}
 }
 

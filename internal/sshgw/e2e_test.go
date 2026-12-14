@@ -482,7 +482,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	t.Run("ungranted_box_or_account_refused", func(t *testing.T) {
 		// Configured box and account without a grant authenticate, then fail at
 		// exec admission naming the missing pair. No rule here covers these
-		// pairs, so the refusal says to ask the human instead of gw add.
+		// pairs, so the refusal says to ask the human instead of bx add.
 		for _, tc := range []struct {
 			user     string
 			wantHint string
@@ -599,7 +599,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			err = s.Run("echo after-revoke")
 			_ = s.Close()
 			_ = c.Close()
-			if err == nil || !strings.Contains(stderr.String(), "gw add 'ssh:box1:"+target.User+":exec=box1'") {
+			if err == nil || !strings.Contains(stderr.String(), "bx add 'ssh:box1:"+target.User+":exec=box1'") {
 				t.Errorf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 			}
 		}

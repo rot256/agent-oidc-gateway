@@ -21,7 +21,7 @@ func TestStandingRawWithoutBudget(t *testing.T) {
 	p, _ := enrollTestPeer(t, m)
 	add := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy"}`, http.StatusOK)
 	if len(add.Pairs) != 1 || add.Pairs[0].Outcome != pairEntryStanding.String() || add.Pairs[0].GrantID != "" {
-		t.Fatalf("gw add of a budget-less approval-free raw pair: %+v", add)
+		t.Fatalf("bx add of a budget-less approval-free raw pair: %+v", add)
 	}
 	for range 3 {
 		got := redeemItems(t, m, p, `{"secret":"deploy","max_value_bytes":100}`, false, 1000, http.StatusOK)
@@ -36,7 +36,7 @@ func TestStandingRawWithoutBudget(t *testing.T) {
 }
 
 // A redemption budget is a term only a request can apply: a budgeted
-// approval-free raw rule is granted at once by gw add, never used without
+// approval-free raw rule is granted at once by bx add, never used without
 // that grant.
 func TestBudgetedRawIsInstantNotStanding(t *testing.T) {
 	m := newConcManager(t, rawConfig())
@@ -44,7 +44,7 @@ func TestBudgetedRawIsInstantNotStanding(t *testing.T) {
 	redeemItems(t, m, p, `{"secret":"deploy","max_value_bytes":100}`, false, 1000, http.StatusForbidden)
 	add := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1}`, http.StatusOK)
 	if len(add.Pairs) != 1 || add.Pairs[0].Outcome != "new" || add.Pairs[0].GrantID == "" {
-		t.Fatalf("gw add of a budgeted raw pair: %+v", add)
+		t.Fatalf("bx add of a budgeted raw pair: %+v", add)
 	}
 	redeemItems(t, m, p, `{"secret":"deploy","max_value_bytes":100}`, false, 1000, http.StatusOK)
 	redeemItems(t, m, p, `{"secret":"deploy","max_value_bytes":100}`, false, 1000, http.StatusForbidden)

@@ -31,7 +31,7 @@ func TestValidateStoredID(t *testing.T) {
 		"a-" + hex32,
 		hex32 + "#gr_" + strings.Repeat("a", 64),
 		hex32 + "/extra",
-		"gwref:stored/" + hex32,
+		"bxref:stored/" + hex32,
 	}
 	for _, id := range invalid {
 		if err := ValidateStoredID(id); !errors.Is(err, ErrInvalidStoredRef) {
@@ -43,20 +43,20 @@ func TestValidateStoredID(t *testing.T) {
 func TestParseStoredTarget(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
 	for _, perm := range []string{PermTokenRedeem, PermTokenDelete} {
-		target, err := ParseStoredTarget(perm, "gwref:stored/"+hex32)
+		target, err := ParseStoredTarget(perm, "bxref:stored/"+hex32)
 		if err != nil || target.Kind != grantval.TargetStoredSecret || target.Secret != hex32 ||
-			target.String() != "gwref:stored/"+hex32 {
+			target.String() != "bxref:stored/"+hex32 {
 			t.Fatalf("ParseStoredTarget(%s) = %+v, %v", perm, target, err)
 		}
 		// The reference is the only handle: a bare id, another kind of
 		// reference or a name is refused.
-		for _, bad := range []string{hex32, "gwref:own/" + hex32, "gwref:raw/" + hex32, "gwref:stored/" + hex32 + "x", "deploy-key", ""} {
+		for _, bad := range []string{hex32, "bxref:own/" + hex32, "bxref:raw/" + hex32, "bxref:stored/" + hex32 + "x", "deploy-key", ""} {
 			if _, err := ParseStoredTarget(perm, bad); err == nil {
 				t.Errorf("ParseStoredTarget(%s, %q) succeeded", perm, bad)
 			}
 		}
 	}
-	if got := StoredPair(PermTokenDelete, hex32).String(); got != "token:delete gwref:stored/"+hex32 {
+	if got := StoredPair(PermTokenDelete, hex32).String(); got != "token:delete bxref:stored/"+hex32 {
 		t.Fatalf("StoredPair = %q", got)
 	}
 }

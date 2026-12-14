@@ -80,8 +80,8 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 		return nil, err
 	}
 	proxyPassword := rand.Text()
-	p.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("gw", proxyPassword)}).String()
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("gw:"+proxyPassword))
+	p.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("bx", proxyPassword)}).String()
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("bx:"+proxyPassword))
 	p.server = &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

@@ -303,7 +303,7 @@ func repositoryProblem(e *credservice.RepositoryError) credservice.AgentProblem 
 		return upstreamForbiddenProblem()
 	default:
 		return credservice.AgentProblem{Status: http.StatusConflict, Code: errcode.RepositoryIdentityChanged,
-			Message: "GitHub repository " + e.Repository + " is no longer the repository the grant was approved for: it was deleted and recreated, or another repository took its name. Remove the grant with gw rm and request it again with gw add."}
+			Message: "GitHub repository " + e.Repository + " is no longer the repository the grant was approved for: it was deleted and recreated, or another repository took its name. Remove the grant with bx rm and request it again with bx add."}
 	}
 }
 
@@ -366,7 +366,7 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 	case errors.Is(err, errProjectIDMissing):
 		return problem(http.StatusNotFound, errcode.ProjectIDNotFound, "The project ID names no project GitHub can resolve.")
 	case errors.Is(err, errProjectsNoneReadable):
-		return problem(http.StatusForbidden, errcode.PermissionDenied, "gw gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
+		return problem(http.StatusForbidden, errcode.PermissionDenied, "bx gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
 	case errors.Is(err, errProjectNoCoverage):
 		return problem(http.StatusForbidden, errcode.PermissionDenied, "You hold no GitHub project grant that covers this. Ask the human for the project's owner and number and add github:projects:read=OWNER/NUMBER (or github:projects:write=OWNER/NUMBER to change it).")
 	case errors.Is(err, errProjectOwnerUnknown):

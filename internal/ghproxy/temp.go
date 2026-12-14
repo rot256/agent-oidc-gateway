@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	proxyTempPrefix  = "gw-github-proxy-"
-	lockedTempPrefix = proxyTempPrefix + "locked-"
-	rootPEM          = "root.pem"
-	dirOpenFlags     = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	proxyTempPrefix       = "bx-github-proxy-"
+	legacyProxyTempPrefix = "gw-github-proxy-"
+	lockedTempPrefix      = proxyTempPrefix + "locked-"
+	rootPEM               = "root.pem"
+	dirOpenFlags          = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 )
 
 // Hold a lock on the directory for the invocation's lifetime. The lock
@@ -54,6 +55,9 @@ func reapStaleProxyDirs(tempRoot string) {
 		for _, entry := range entries {
 			name := entry.Name()
 			suffix, ok := strings.CutPrefix(name, proxyTempPrefix)
+			if !ok {
+				suffix, ok = strings.CutPrefix(name, legacyProxyTempPrefix)
+			}
 			if !ok || !entry.IsDir() {
 				continue
 			}

@@ -73,7 +73,7 @@ func (ls *logsServer) revoke() error {
 	return ls.m.RevokeGrant(context.Background(), ls.auth.SessionID, ls.auth.GrantID, concApprover, nil)
 }
 
-// release releases all of the reader's access, as gw rm --all does.
+// release releases all of the reader's access, as bx rm --all does.
 func (ls *logsServer) release() error {
 	return ls.m.ReleaseAccess(context.Background(), ls.identity)
 }

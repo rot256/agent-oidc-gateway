@@ -107,7 +107,7 @@ func pairWarnings(row permissionRow) []permissionWarning {
 		out = append(out, permissionWarning{Target: row.Target, Suffix: msg, Class: "danger-text"})
 	}
 	if row.StoredRedeem && !row.StoredGone && row.StoredBy != "" {
-		out = append(out, permissionWarning{Target: row.Target, Suffix: "The agent receives the secret value through gw run.", Class: "warning-text"})
+		out = append(out, permissionWarning{Target: row.Target, Suffix: "The agent receives the secret value through bx run.", Class: "warning-text"})
 	}
 	if row.ReportedIP != "" {
 		out = append(out, permissionWarning{

@@ -2427,7 +2427,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(tokResp1), &tok1); err != nil {
 		t.Fatal(err)
 	}
-	ownID1 := strings.TrimPrefix(tok1.Ref, "gwref:stored/")
+	ownID1 := strings.TrimPrefix(tok1.Ref, "bxref:stored/")
 	if _, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
 		Identity: id1, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/widgets"}},
 	}); err != nil {
@@ -2458,7 +2458,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	requireStored := func(id string) {
 		t.Helper()
 		views, err := svc.StoredSecrets(t.Context())
-		if err != nil || !slices.ContainsFunc(views, func(v credservice.StoredSecretView) bool { return v.Ref == "gwref:stored/"+id && len(v.Grants) == 0 }) {
+		if err != nil || !slices.ContainsFunc(views, func(v credservice.StoredSecretView) bool { return v.Ref == "bxref:stored/"+id && len(v.Grants) == 0 }) {
 			t.Fatalf("stored secret %s gone or still granted after revoke: %+v %v", id, views, err)
 		}
 	}
@@ -2477,7 +2477,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(tokResp2), &tok2); err != nil {
 		t.Fatal(err)
 	}
-	ownID2 := strings.TrimPrefix(tok2.Ref, "gwref:stored/")
+	ownID2 := strings.TrimPrefix(tok2.Ref, "bxref:stored/")
 
 	// Render page while identity has only its grants on the stored secret.
 	page2 := uiReq(http.MethodGet, "/", nil)

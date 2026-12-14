@@ -105,10 +105,10 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		grants.TargetBox:        {{"ssh:box:agent", grants.Target{Box: "box"}, []string{"box"}}},
 		grants.TargetRawSecret:  {{"token:raw", grants.Target{Secret: "inference"}, []string{"inference"}}},
 		grants.TargetStoredSecret: {
-			{"token:redeem", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Redeem", "gwref:stored/0123456789abcdef0123456789abcdef",
+			{"token:redeem", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Redeem", "bxref:stored/0123456789abcdef0123456789abcdef",
 				"Stored by agent <code><bdi>storer</bdi></code>", "Description from <code><bdi>storer</bdi></code> (not checked): <q><bdi><b>Staging</b> db</bdi></q>",
-				"The agent receives the secret value through gw run."}},
-			{"token:delete", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Delete", "gwref:stored/0123456789abcdef0123456789abcdef",
+				"The agent receives the secret value through bx run."}},
+			{"token:delete", grants.Target{Secret: "0123456789abcdef0123456789abcdef"}, []string{"Secret:Delete", "bxref:stored/0123456789abcdef0123456789abcdef",
 				"Stored by agent <code><bdi>storer</bdi></code>"}},
 		},
 		grants.TargetProject: {

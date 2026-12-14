@@ -508,11 +508,11 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 						}
 						var stdout, stderr bytes.Buffer
 						cmd := "sign"
-						wantHint := "gw add 'sign:commit'"
+						wantHint := "bx add 'sign:commit'"
 						s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
 						if tc.signTag {
 							cmd = "sign-tag"
-							wantHint = "gw add 'sign:tag'"
+							wantHint = "bx add 'sign:tag'"
 							s.Stdin = strings.NewReader("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
 						}
 						s.Stdout = &stdout

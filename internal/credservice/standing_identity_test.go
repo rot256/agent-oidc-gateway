@@ -76,7 +76,7 @@ func TestStandingAccessNeedsCurrentIdentity(t *testing.T) {
 }
 
 // Standing access over an SSH certificate's slot counts that slot toward
-// max_sessions, as a grant from gw add does: with the client's budget used
+// max_sessions, as a grant from bx add does: with the client's budget used
 // by another identity, the standing use is refused.
 func TestStandingAccessPromotesSSHOnlySlot(t *testing.T) {
 	cfg := standingConfig(t)

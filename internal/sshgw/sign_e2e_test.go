@@ -207,7 +207,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	}
 
 	// 1. Identity without sign:commit grant authenticates to sign@, then fails at
-	//    exec admission with the exact gw add hint on stderr.
+	//    exec admission with the exact bx add hint on stderr.
 	t.Run("without_sign_grant_refused", func(t *testing.T) {
 		identity := newEnrolledIdentity(t, svc)
 		outNoSign, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
@@ -240,8 +240,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		if stdout.Len() != 0 {
 			t.Errorf("sign without grant wrote stdout: %q", stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
-			t.Errorf("sign without grant stderr = %q, want gw add 'sign:commit'", stderr.String())
+		if !strings.Contains(stderr.String(), "bx add 'sign:commit'") {
+			t.Errorf("sign without grant stderr = %q, want bx add 'sign:commit'", stderr.String())
 		}
 	})
 
@@ -495,7 +495,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			s.Stderr = &stderr
 			err = s.Run("sign")
 			_ = s.Close()
-			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
+			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "bx add 'sign:commit'") {
 				t.Fatalf("%s sign after grant revocation: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
 			}
 		}
@@ -866,7 +866,7 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		err = s1.Run("sign-tag")
 		_ = s1.Close()
 		if err == nil || out1.Len() != 0 ||
-			!strings.Contains(err1.String(), "gw add 'sign:tag'") ||
+			!strings.Contains(err1.String(), "bx add 'sign:tag'") ||
 			!strings.Contains(err1.String(), "--no-sign") ||
 			!strings.Contains(err1.String(), "tag.gpgSign=false") {
 			t.Fatalf("sign-tag with sign:commit only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
@@ -919,7 +919,7 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		err = s1.Run("sign")
 		_ = s1.Close()
 		if err == nil || out1.Len() != 0 ||
-			!strings.Contains(err1.String(), "gw add 'sign:commit'") ||
+			!strings.Contains(err1.String(), "bx add 'sign:commit'") ||
 			!strings.Contains(err1.String(), "--no-gpg-sign") ||
 			!strings.Contains(err1.String(), "commit.gpgSign=false") {
 			t.Fatalf("sign with sign:tag only: err=%v out=%q stderr=%q", err, out1.String(), err1.String())
@@ -1075,7 +1075,7 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			s.Stdin = bytes.NewReader(tagPayload)
 			s.Stdout = &stdout
 			s.Stderr = &stderr
-			if err := s.Run("sign-tag"); err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw add 'sign:tag'") {
+			if err := s.Run("sign-tag"); err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "bx add 'sign:tag'") {
 				t.Fatalf("%s sign-tag after revoke: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
 			}
 		}
@@ -1378,7 +1378,7 @@ func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
 			secondCmd:      "sign-tag",
 			secondPayload:  tagPayload,
 			revokePerm:     sshpolicy.PermSignCommit,
-			wantDeniedHint: "gw add 'sign:commit'",
+			wantDeniedHint: "bx add 'sign:commit'",
 		},
 		{
 			name:           "reused_conn_tag_then_commit_revoke_tag",
@@ -1387,7 +1387,7 @@ func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
 			secondCmd:      "sign",
 			secondPayload:  commitPayload,
 			revokePerm:     sshpolicy.PermSignTag,
-			wantDeniedHint: "gw add 'sign:tag'",
+			wantDeniedHint: "bx add 'sign:tag'",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1690,8 +1690,8 @@ func TestSSHSigningPermissionIsolationAndStandingAudit(t *testing.T) {
 				t.Fatalf("policy-refused sign-tag stderr = %q, missing %q", got, want)
 			}
 		}
-		if strings.Contains(got, "gw add") {
-			t.Fatalf("policy-refused sign-tag stderr must not name gw add: %q", got)
+		if strings.Contains(got, "bx add") {
+			t.Fatalf("policy-refused sign-tag stderr must not name bx add: %q", got)
 		}
 	})
 }

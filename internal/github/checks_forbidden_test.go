@@ -35,7 +35,7 @@ func forbiddenChecksGitHub(t *testing.T, queries *[]string) roundTripFunc {
 	}
 }
 
-// Regression: `gw gh pr view` failed with 502 upstream_unavailable on real
+// Regression: `bx gh pr view` failed with 502 upstream_unavailable on real
 // GitHub because the PR view always selected statusCheckRollup, which
 // GitHub refuses a fine-grained token. A view that does not ask for checks
 // must not select them.

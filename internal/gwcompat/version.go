@@ -18,18 +18,22 @@ const Minimum = "v0.4.0"
 const MinimumHeader = "X-Min-Gw-Version"
 
 // ErrUpgradeRequired is returned after authorization and before committing an operation.
-var ErrUpgradeRequired = errors.New("gw upgrade required")
+var ErrUpgradeRequired = errors.New("bx upgrade required")
 
 type outdatedKey struct{}
 
 // Mark records version compatibility without deciding whether to disclose it.
 // This is a compatibility check, not a security control. Clients without a
-// recognizable gw version are treated as compatible.
+// recognizable bx (or legacy gw) version are treated as compatible.
 func Mark(r *http.Request) *http.Request {
 	if Check(r.Context()) != nil {
 		return r
 	}
-	version, ok := strings.CutPrefix(r.UserAgent(), "gw/")
+	ua := r.UserAgent()
+	version, ok := strings.CutPrefix(ua, "bx/")
+	if !ok {
+		version, ok = strings.CutPrefix(ua, "gw/")
+	}
 	if !ok {
 		return r
 	}
@@ -49,6 +53,6 @@ func Check(ctx context.Context) error {
 
 func Reject(w http.ResponseWriter) int {
 	w.Header().Set(MinimumHeader, Minimum)
-	http.Error(w, "Upgrade gw to "+Minimum+" or later.", http.StatusUpgradeRequired)
+	http.Error(w, "Upgrade bx to "+Minimum+" or later.", http.StatusUpgradeRequired)
 	return http.StatusUpgradeRequired
 }

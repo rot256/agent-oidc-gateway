@@ -113,7 +113,7 @@ func TestAgentLogsNeedsGrant(t *testing.T) {
 }
 
 // Without a rule for gateway:logs, the denial says policy refuses it, so gw
-// tells the agent to ask the human instead of printing a gw add that fails.
+// tells the agent to ask the human instead of printing a bx add that fails.
 func TestAgentLogsNeedSaysPolicyRefuses(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
 	peer, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token)
@@ -466,7 +466,7 @@ func TestAgentLogsStopWhenGrantEndsMidStream(t *testing.T) {
 	}
 }
 
-// An approval-free gateway:logs rule approves gw add instantly and creates a
+// An approval-free gateway:logs rule approves bx add instantly and creates a
 // grant, but is never standing access: without that grant the log stays
 // refused (rule 50).
 func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
@@ -484,9 +484,9 @@ func TestAgentLogsApprovalFreeNeedsGrant(t *testing.T) {
 			t.Fatalf("logs %s = %+v, want grant_missing naming gateway:logs", when, p)
 		}
 	}
-	refused("before gw add")
+	refused("before bx add")
 
-	// gw caps lists the rule as instant, never as standing access.
+	// bx caps lists the rule as instant, never as standing access.
 	caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
 	logsRule := config.RuleSummary{Permission: logpolicy.PermLogs}
 	if slices.Contains(caps.Standing, logsRule) || !slices.Contains(caps.Instant, logsRule) {

@@ -129,7 +129,7 @@ func TestUpstreamDenialRetriedLikeHetzner(t *testing.T) {
 }
 
 // A missing Hetzner permission that policy refuses says to ask the human,
-// carries refused in need, and names no gw add command.
+// carries refused in need, and names no bx add command.
 func TestRefusedHetznerGrantSaysAskTheHuman(t *testing.T) {
 	h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
 		cfg.CredentialGroups["all-hcloud"] = []string{"hcloud:read *", "hcloud:write *"}
@@ -158,8 +158,8 @@ func TestRefusedHetznerGrantSaysAskTheHuman(t *testing.T) {
 		t.Fatalf("error = %+v, want grant_missing with need %+v", got.Error, want)
 	}
 	if !strings.HasSuffix(got.Error.Message, "Bastion policy does not allow it: ask the human") ||
-		strings.Contains(got.Error.Message, "gw add") {
-		t.Fatalf("message = %q, want ask the human and no gw add", got.Error.Message)
+		strings.Contains(got.Error.Message, "bx add") {
+		t.Fatalf("message = %q, want ask the human and no bx add", got.Error.Message)
 	}
 }
 
@@ -181,7 +181,7 @@ func TestDNSNotGrantedNamesZone(t *testing.T) {
 	}
 	want := wireNeed{Permission: "hcloud:dns", Target: "staging/example.com"}
 	if got.Error.Code != "grant_missing" || len(got.Error.Need) != 1 || got.Error.Need[0] != want ||
-		!strings.HasSuffix(got.Error.Message, "; run: gw add 'hcloud:dns=staging/example.com'") {
+		!strings.HasSuffix(got.Error.Message, "; run: bx add 'hcloud:dns=staging/example.com'") {
 		t.Fatalf("error = %+v, want grant_missing naming %+v", got.Error, want)
 	}
 }

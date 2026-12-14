@@ -42,7 +42,7 @@ func TestScopeDenialDoesNotSayAskTheHuman(t *testing.T) {
 }
 
 // A zone named in the path outside the agent's DNS grant is a missing
-// zone-wide DNS grant on that zone, with the gw add command.
+// zone-wide DNS grant on that zone, with the bx add command.
 func TestDNSZoneOutsideGrantNamesZone(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"})
@@ -54,7 +54,7 @@ func TestDNSZoneOutsideGrantNamesZone(t *testing.T) {
 		got := decodeDenial(t, rec, http.StatusForbidden)
 		want := wireNeed{Permission: "hcloud:dns", Target: "staging/other.org"}
 		if got.Error.Code != "grant_missing" || len(got.Error.Need) != 1 || got.Error.Need[0] != want ||
-			!strings.HasSuffix(got.Error.Message, "; run: gw add 'hcloud:dns=staging/other.org'") {
+			!strings.HasSuffix(got.Error.Message, "; run: bx add 'hcloud:dns=staging/other.org'") {
 			t.Fatalf("%s %s: error = %+v, want grant_missing naming %+v", tc.method, tc.path, got.Error, want)
 		}
 	}

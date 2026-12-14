@@ -962,6 +962,6 @@ func (e *PolicyDeniedError) Unwrap() error { return ErrPolicyDenied }
 // naming the pull request command that does it and the grant it needs.
 func pullRequestNotIssue(number int, owner, repo, command string) error {
 	return &PolicyDeniedError{Message: fmt.Sprintf(
-		"#%d is a pull request, not an issue. Use gw gh pr %s %d -R %s/%s (needs github:pull-requests:write=%s/%s).",
+		"#%d is a pull request, not an issue. Use bx gh pr %s %d -R %s/%s (needs github:pull-requests:write=%s/%s).",
 		number, command, number, owner, repo, owner, repo)}
 }

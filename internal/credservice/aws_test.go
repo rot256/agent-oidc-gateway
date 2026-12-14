@@ -427,7 +427,7 @@ func TestAgentAWSVendUnionConflicts(t *testing.T) {
 			f.grant(t, f.peer, tc.a.Target, tc.a.SourceIP, "5m")
 			p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
 			if p.Code != errcode.AWSTargetRequired || !strings.Contains(p.Message, tc.message) ||
-				!strings.Contains(p.Message, "GW_AWS_TARGET") ||
+				!strings.Contains(p.Message, "BX_AWS_TARGET") ||
 				!slices.Equal(p.Candidates, []awsCredentialsInput{tc.a, tc.b}) || f.callCount() != 0 {
 				t.Fatalf("expected ordered conflict with selectors and no STS calls: %+v", p)
 			}
@@ -508,7 +508,7 @@ func TestAgentAWSConflictBoundsChoices(t *testing.T) {
 	p := out.Error
 	if rec.Body.Len() > 256<<10 || len(p.Candidates) != 64 || p.OmittedCandidates != 448 ||
 		!strings.HasSuffix(p.Candidates[0].Target, "000") || !strings.HasSuffix(p.Candidates[63].Target, "063") ||
-		!strings.Contains(p.Message, "gw caps") {
+		!strings.Contains(p.Message, "bx caps") {
 		t.Fatalf("candidate list was not bounded: bytes=%d candidates=%d omitted=%d", rec.Body.Len(), len(p.Candidates), p.OmittedCandidates)
 	}
 }
@@ -520,7 +520,7 @@ func TestAgentAWSVendUnionPolicyLimit(t *testing.T) {
 	}
 	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
 	if p.Code != errcode.AWSPolicyTooLarge || !strings.Contains(p.Message, "2,048") ||
-		!strings.Contains(p.Message, "GW_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
+		!strings.Contains(p.Message, "BX_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
 		t.Fatalf("expected local policy size rejection: %+v", p)
 	}
 }

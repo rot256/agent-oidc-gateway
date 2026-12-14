@@ -23,7 +23,7 @@ import (
 
 // A GitHub operation without its grant names the missing pair as the agent
 // spelled it, marked refused when no rule lets anyone approve it, so gw
-// prints no gw add command for a pair policy refuses.
+// prints no bx add command for a pair policy refuses.
 func TestGitHubNeedCarriesPolicyAdvice(t *testing.T) {
 	cfg := &config.Config{
 		Instance:         "gw1",

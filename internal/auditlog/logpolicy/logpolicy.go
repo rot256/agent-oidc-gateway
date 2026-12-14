@@ -23,7 +23,7 @@ func Pair() grantval.Pair {
 // permission list. Each call returns a new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: PermLogs, Description: "Read Bastion's log of the last 24 hours (all agents and repositories) with gw logs", TargetFormat: `"" (empty)`},
+		{Permission: PermLogs, Description: "Read Bastion's log of the last 24 hours (all agents and repositories) with bx logs", TargetFormat: `"" (empty)`},
 	}
 }
 

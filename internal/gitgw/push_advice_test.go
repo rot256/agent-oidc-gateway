@@ -63,12 +63,12 @@ func TestRefusedPushNamesAllowedAlternative(t *testing.T) {
 	next := e.commit(e.mainOID, "change")
 	out, err := e.push(req.SessionID, next, "refs/heads/main")
 	want := "missing github:contents:write " + repo + "@main; Bastion policy does not allow it: ask the human, or use github:contents:write " +
-		own + " instead (run: gw add 'github:contents:write=" + own + "')"
+		own + " instead (run: bx add 'github:contents:write=" + own + "')"
 	if err == nil || !strings.Contains(out, want) {
 		t.Fatalf("refused push to main: %v\n%s\nwant %q", err, out, want)
 	}
 	out, err = e.push(req.SessionID, next, "refs/heads/release")
-	if err == nil || !strings.Contains(out, "missing github:contents:write "+repo+"@release; run: gw add 'github:contents:write="+repo+"@release'") {
+	if err == nil || !strings.Contains(out, "missing github:contents:write "+repo+"@release; run: bx add 'github:contents:write="+repo+"@release'") {
 		t.Fatalf("requestable push to release: %v\n%s", err, out)
 	}
 }

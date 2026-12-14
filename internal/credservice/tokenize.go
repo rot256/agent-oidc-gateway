@@ -32,7 +32,7 @@ const (
 	maxStoredTotalBytes       = 64 << 20
 	// storedCreatorApprover is the approved_by of the grants gw tokenize
 	// gives the storing agent.
-	storedCreatorApprover = "gw tokenize"
+	storedCreatorApprover = "bx tokenize"
 )
 
 // ErrStoredSecretGone refuses approving a request whose token:redeem or
@@ -288,17 +288,17 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	if c.storedBytes+len(storedValue) > c.maxStoredBytes ||
 		c.storedBytesByClient[client]+len(storedValue) > c.maxStoredBytesForClientLocked() {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or Bastion has been reached. Delete unused secrets with \"gw tokenize --delete\", or ask the human to delete them on the Stored secrets page, and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "The stored secret memory cap for this client or Bastion has been reached. Delete unused secrets with \"bx tokenize --delete\", or ask the human to delete them on the Stored secrets page, and try again.", nil)
 	}
 	owner := identity.ID()
 	usage := c.storedByCreator[owner]
 	if usage.count >= maxStoredPerIdentity {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeLimit, "This identity already has 64 stored secrets. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeLimit, "This identity already has 64 stored secrets. Delete unused secrets with \"bx tokenize --delete\" and try again.", nil)
 	}
 	if usage.bytes+len(storedValue) > maxStoredBytesPerIdentity {
 		c.unlock()
-		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
+		return writeControlError(w, http.StatusTooManyRequests, errcode.TokenizeCapacity, "This identity's stored secret memory limit has been reached. Delete unused secrets with \"bx tokenize --delete\" and try again.", nil)
 	}
 	if c.stored[id] != nil {
 		c.unlock()

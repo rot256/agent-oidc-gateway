@@ -33,11 +33,11 @@ func PermissionCapabilities() []grantval.PermissionCapability {
 		TargetFormat: "SECRET",
 	}, {
 		Permission:   PermTokenRedeem,
-		Description:  "Receive the value of a secret stored with gw tokenize.",
-		TargetFormat: "gwref:stored/<id>",
+		Description:  "Receive the value of a secret stored with bx tokenize.",
+		TargetFormat: "bxref:stored/<id>",
 	}, {
 		Permission:   PermTokenDelete,
-		Description:  "Delete a secret stored with gw tokenize.",
-		TargetFormat: "gwref:stored/<id>",
+		Description:  "Delete a secret stored with bx tokenize.",
+		TargetFormat: "bxref:stored/<id>",
 	}}
 }

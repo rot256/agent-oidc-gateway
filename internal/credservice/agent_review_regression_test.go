@@ -371,7 +371,7 @@ func TestAgentReleaseNeverCancelsPendingRequest(t *testing.T) {
 			if v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("release --all touched pending request: %+v %+v", x, v)
 			}
-			// Only DELETE /gw/v1/requests (gw clear) cancels the pending request.
+			// Only DELETE /gw/v1/requests (bx clear) cancels the pending request.
 			cleared := controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
 			if !slices.Equal(cleared.CanceledRequestIDs, []string{res.RequestID}) {
 				t.Fatalf("clear pending: %+v", cleared)

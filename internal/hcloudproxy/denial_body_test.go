@@ -11,7 +11,7 @@ import (
 // Policy denials use Hetzner's JSON error shape so hcloud prints the
 // message (a plain-text body is shown only as a status code). A missing
 // grant uses grant_missing, names the pair in need and ends the message
-// with the gw add command; other denials keep a code for their status.
+// with the bx add command; other denials keep a code for their status.
 func TestPolicyDenialBody(t *testing.T) {
 	h := newTestHarness(t)
 	readTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
@@ -32,17 +32,17 @@ func TestPolicyDenialBody(t *testing.T) {
 		{
 			name: "write", method: http.MethodPost, path: "/hcloud/staging/v1/servers/10/actions/poweroff", tok: readTok,
 			status: http.StatusForbidden, code: "grant_missing", perm: "hcloud:write",
-			message: "write operation requires hcloud:write grant; run: gw add 'hcloud:write=staging'",
+			message: "write operation requires hcloud:write grant; run: bx add 'hcloud:write=staging'",
 		},
 		{
 			name: "dangerous", method: http.MethodPost, path: "/hcloud/staging/v1/images/10/actions/change_protection", tok: writeTok,
 			req: `{"delete":false}`, status: http.StatusForbidden, code: "grant_missing", perm: "hcloud:dangerous",
-			message: "dangerous operation requires hcloud:dangerous grant matching write scope; run: gw add 'hcloud:dangerous=staging'",
+			message: "dangerous operation requires hcloud:dangerous grant matching write scope; run: bx add 'hcloud:dangerous=staging'",
 		},
 		{
 			name: "storage_read", method: http.MethodGet, path: "/hetzner/staging/v1/storage_boxes", tok: writeTok,
 			status: http.StatusForbidden, code: "grant_missing", perm: "hetzner:storage:read",
-			message: "grant does not permit read operations; run: gw add 'hetzner:storage:read=staging'",
+			message: "grant does not permit read operations; run: bx add 'hetzner:storage:read=staging'",
 		},
 		{
 			name: "refused", method: http.MethodGet, path: "/hcloud/staging/v1/servers", tok: readTok, req: `{"x":1}`,

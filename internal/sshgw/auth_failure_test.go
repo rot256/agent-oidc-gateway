@@ -72,7 +72,7 @@ func TestSSHAuthorizationRefusalsAreTyped(t *testing.T) {
 				if !strings.HasPrefix(stderr.String(), tc.want) {
 					t.Fatalf("%s: stderr %q, want prefix %q", mode.user, stderr.String(), tc.want)
 				}
-				if tc.name != "missing grant" && strings.Contains(stderr.String(), "gw add") {
+				if tc.name != "missing grant" && strings.Contains(stderr.String(), "bx add") {
 					t.Fatalf("%s: stderr %q tells the agent to add a pair", mode.user, stderr.String())
 				}
 			}

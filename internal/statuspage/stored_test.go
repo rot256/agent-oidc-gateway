@@ -129,7 +129,7 @@ func TestStoredSecretsPageDeletes(t *testing.T) {
 		t.Fatalf("after deleting one: %+v", views)
 	}
 	redeem := agentCall(t, svc, peer, http.MethodPost, "/gw/v1/raw/redeem",
-		`{"items":[{"stored":"`+strings.TrimPrefix(ref, "gwref:stored/")+`","max_value_bytes":64}],"available_value_bytes":64}`)
+		`{"items":[{"stored":"`+strings.TrimPrefix(ref, "bxref:stored/")+`","max_value_bytes":64}],"available_value_bytes":64}`)
 	if redeem.Code != http.StatusNotFound {
 		t.Fatalf("redeem of a deleted secret = %d", redeem.Code)
 	}
@@ -153,7 +153,7 @@ func (s *storedViewerService) CanRevokeAll(string, []string) bool { return false
 // gateway:revoke the page has no delete controls and refuses deletes.
 func TestStoredSecretsPagePermissions(t *testing.T) {
 	stored := []credservice.StoredSecretView{{
-		Ref: "gwref:stored/0123456789abcdef0123456789abcdef", StoredBy: "storer", CreatorID: "sha256:x",
+		Ref: "bxref:stored/0123456789abcdef0123456789abcdef", StoredBy: "storer", CreatorID: "sha256:x",
 		CreatedAt: time.Date(2026, 12, 6, 9, 12, 0, 0, time.UTC), Size: 3,
 	}}
 	viewer := &storedViewerService{mockLockableService{stored: stored}}
@@ -190,7 +190,7 @@ func TestStoredSecretsDeleteConfirmation(t *testing.T) {
 		want   string
 		absent string
 	}{
-		{url.Values{"creator_id": {"sha256:x"}, "ref": {"gwref:stored/0123456789abcdef0123456789abcdef"}},
+		{url.Values{"creator_id": {"sha256:x"}, "ref": {"bxref:stored/0123456789abcdef0123456789abcdef"}},
 			"The secret is deleted and every grant on it has ended.", "Every secret this agent stored"},
 		{url.Values{"creator_id": {"sha256:x"}},
 			"Every secret this agent stored is deleted and every grant on them has ended.", "The secret is deleted"},
@@ -205,7 +205,7 @@ func TestStoredSecretsDeleteConfirmation(t *testing.T) {
 
 // A share an approval-free rule made is the agent's doing: it is logged to
 // the agent's client ring, never the operator ring, so an agent looping
-// gw add and gw rm cannot evict operator entries from /log.
+// bx add and bx rm cannot evict operator entries from /log.
 func TestStoredAutoShareLoggedToClientRing(t *testing.T) {
 	if _, ok := operatorUILogEvents["stored_secret_auto_shared"]; ok {
 		t.Fatal("stored_secret_auto_shared is in the operator ring")

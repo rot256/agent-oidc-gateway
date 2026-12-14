@@ -310,8 +310,8 @@ func TestIsolateBoundsGWSearchFromPackageDir(t *testing.T) {
 		t.Fatalf("ResolveForInit: %v", err)
 	}
 	defer ws.Close()
-	if ws.Path != filepath.Join(pkg, ".gw") {
-		t.Fatalf("gw init from the package directory used %s, want %s", ws.Path, filepath.Join(pkg, ".gw"))
+	if ws.Path != filepath.Join(pkg, ".bx") {
+		t.Fatalf("bx init from the package directory used %s, want %s", ws.Path, filepath.Join(pkg, ".bx"))
 	}
 	if entries, err := os.ReadDir(filepath.Join(caller, ".gw")); err != nil || len(entries) != 0 {
 		t.Fatalf("caller's .gw = %v, %v, want it untouched", entries, err)

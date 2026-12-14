@@ -36,12 +36,19 @@ import (
 	"testing"
 )
 
-// clientEnv lists the gw client variables a test must not inherit from its
-// caller (see internal/gwclient/env.go).
+// clientEnv lists the bx (and legacy gw) client variables a test must not
+// inherit from its caller (see internal/gwclient/env.go and legacy.go).
 var clientEnv = []string{
+	"BX_DIR", "BX_ORIGIN", "BX_SERVER_CERT", "BX_CEILING_DIRECTORIES",
+	"BX_CLIENT_TOKEN", "BX_CLIENT_TOKEN_FILE", "BX_PROXY_CA_FILE",
+	"BX_SSH_HOST", "BX_KNOWN_HOSTS_FILE", "BX_ALLOW_MISSING",
+	"BX_AWS_TARGET", "BX_AWS_SOURCE_IP", "BX_HCLOUD_PROJECT",
+	"BX_CLOUDFLARE_GRANT", "BX_CA_FILE",
 	"GW_DIR", "GW_ORIGIN", "GW_SERVER_CERT", "GW_CEILING_DIRECTORIES",
 	"GW_CLIENT_TOKEN", "GW_CLIENT_TOKEN_FILE", "GW_PROXY_CA_FILE",
 	"GW_SSH_HOST", "GW_KNOWN_HOSTS_FILE", "GW_ALLOW_MISSING",
+	"GW_AWS_TARGET", "GW_AWS_SOURCE_IP", "GW_HCLOUD_PROJECT",
+	"GW_CLOUDFLARE_GRANT", "GW_CA_FILE",
 }
 
 // Run runs m isolated from the caller (see the package documentation) and
@@ -61,8 +68,8 @@ func RunFunc(run func() int) int {
 	code := run()
 	escaped := Escaped(root)
 	if len(escaped) > 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: tests searched above their temporary directories and wrote gw state in %s: %s; give the test its own GW_DIR, or a search ceiling inside its temporary directory\n",
-			filepath.Join(root, ".gw"), strings.Join(escaped, ", "))
+		fmt.Fprintf(os.Stderr, "FAIL: tests searched above their temporary directories and wrote bx state in %s: %s; give the test its own BX_DIR, or a search ceiling inside its temporary directory\n",
+			filepath.Join(root, ".bx"), strings.Join(escaped, ", "))
 	}
 	if len(escaped) > 0 && code == 0 {
 		code = 1
@@ -94,6 +101,9 @@ func Isolate() (string, error) {
 	var gwCeilings string
 	if err == nil {
 		gwCeilings, err = GWCeilings(root, pkgDir)
+	}
+	if err == nil {
+		err = os.Setenv("BX_CEILING_DIRECTORIES", gwCeilings)
 	}
 	if err == nil {
 		err = os.Setenv("GW_CEILING_DIRECTORIES", gwCeilings)
@@ -178,6 +188,9 @@ func Contain() (string, error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return "", err
 	}
+	if err := os.Mkdir(filepath.Join(root, ".bx"), 0o700); err != nil {
+		return "", err
+	}
 	if err := os.Mkdir(filepath.Join(root, ".gw"), 0o700); err != nil {
 		return "", err
 	}
@@ -187,16 +200,19 @@ func Contain() (string, error) {
 	return root, nil
 }
 
-// Escaped lists what tests wrote in the empty .gw that Contain put above
-// their temporary directories.
+// Escaped lists what tests wrote in the empty .bx or .gw that Contain put
+// above their temporary directories.
 func Escaped(root string) []string {
-	entries, err := os.ReadDir(filepath.Join(root, ".gw"))
-	if err != nil {
-		return []string{"(" + err.Error() + ")"}
-	}
 	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
+	for _, dirName := range []string{".bx", ".gw"} {
+		entries, err := os.ReadDir(filepath.Join(root, dirName))
+		if err != nil {
+			names = append(names, dirName+":("+err.Error()+")")
+			continue
+		}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
 	}
 	return names
 }

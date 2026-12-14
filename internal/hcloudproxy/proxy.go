@@ -210,7 +210,7 @@ type errorBody struct {
 }
 
 // grantEndedMessage tells the agent the grant behind its token ended.
-const grantEndedMessage = "access denied: the grant ended; check gw status and add it again"
+const grantEndedMessage = "access denied: the grant ended; check bx status and add it again"
 
 // policyRefusedAdvice ends a refusal that no grant can lift.
 const policyRefusedAdvice = "; Bastion policy does not allow it: ask the human"

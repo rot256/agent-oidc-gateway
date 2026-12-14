@@ -18,12 +18,12 @@ func TestPermissionCapabilities(t *testing.T) {
 		TargetFormat: "SECRET",
 	}, {
 		Permission:   "token:redeem",
-		Description:  "Receive the value of a secret stored with gw tokenize.",
-		TargetFormat: "gwref:stored/<id>",
+		Description:  "Receive the value of a secret stored with bx tokenize.",
+		TargetFormat: "bxref:stored/<id>",
 	}, {
 		Permission:   "token:delete",
-		Description:  "Delete a secret stored with gw tokenize.",
-		TargetFormat: "gwref:stored/<id>",
+		Description:  "Delete a secret stored with bx tokenize.",
+		TargetFormat: "bxref:stored/<id>",
 	}}
 	if got := PermissionCapabilities(); !slices.Equal(got, want) {
 		t.Fatalf("PermissionCapabilities = %v", got)

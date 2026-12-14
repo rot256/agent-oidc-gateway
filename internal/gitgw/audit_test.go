@@ -143,7 +143,7 @@ func TestGitPushRepoReplacedAfterAdvertisementOmitsRepo(t *testing.T) {
 // an operation, while access not pinned by a grant still holds, is
 // refused without advice to remove a grant that does not exist.
 func TestGitRepoChangedDuringOperationAdvice(t *testing.T) {
-	const notGrant = "gw rm"
+	const notGrant = "bx rm"
 	auth := newConcAuth(t, "alice")
 	h := &Handler{auth: auth, log: auditlog.New(&bytes.Buffer{}, 10)}
 	channel := &denialChannel{}

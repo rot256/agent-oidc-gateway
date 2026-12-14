@@ -79,6 +79,10 @@ func TestAgentGWVersion(t *testing.T) {
 		ua       string
 		rejected bool
 	}{
+		{"bx/v0.1.0", true},
+		{"bx/v0.2.3", true},
+		{"bx/" + gwcompat.Minimum, false},
+		{"bx/1.0.0+build", false},
 		{"gw/v0.1.0", true},
 		{"gw/v0.2.3", true},
 		{"gw/v0.2.4", true},
@@ -97,7 +101,7 @@ func TestAgentGWVersion(t *testing.T) {
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, req)
 			if tc.rejected {
-				want := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+				want := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 				if out.Code != http.StatusUpgradeRequired || out.Body.String() != want ||
 					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
 					t.Fatalf("got HTTP %d %v %q, want 426 and %q", out.Code, out.Header(), out.Body.String(), want)

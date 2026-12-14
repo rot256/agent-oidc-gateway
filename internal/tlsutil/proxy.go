@@ -37,9 +37,9 @@ var (
 	// ErrInvalidProxyURL indicates HTTPS_PROXY is malformed, missing a host, or
 	// uses an unsupported scheme. Error messages never include the raw URL.
 	ErrInvalidProxyURL = errors.New("invalid HTTPS_PROXY (" + proxySupportedForms + ")")
-	// ErrInvalidProxyCAFile indicates GW_PROXY_CA_FILE could not be read or
+	// ErrInvalidProxyCAFile indicates BX_PROXY_CA_FILE could not be read or
 	// contained no valid PEM certificates.
-	ErrInvalidProxyCAFile = errors.New("invalid or unreadable GW_PROXY_CA_FILE")
+	ErrInvalidProxyCAFile = errors.New("invalid or unreadable BX_PROXY_CA_FILE")
 	// ErrProxyConnectHeadersTooLarge indicates a proxy's CONNECT response
 	// headers exceed maxConnectResponseHeaderBytes.
 	ErrProxyConnectHeadersTooLarge = errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")

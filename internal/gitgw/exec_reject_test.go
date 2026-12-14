@@ -345,7 +345,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "Bastion: access denied: missing github:contents:read " + repoSlug + "; run: gw add 'github:contents:read=" + repoSlug + "'",
+			wantStderr: "Bastion: access denied: missing github:contents:read " + repoSlug + "; run: bx add 'github:contents:read=" + repoSlug + "'",
 		},
 		{
 			name: "missing_write_grant",
@@ -359,7 +359,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "Bastion: access denied: missing github:contents:write " + repoSlug + "; run: gw add 'github:contents:write=" + repoSlug + "'",
+			wantStderr: "Bastion: access denied: missing github:contents:write " + repoSlug + "; run: bx add 'github:contents:write=" + repoSlug + "'",
 		},
 		{
 			name: "standing_limit",
@@ -499,7 +499,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, false, nil
 			},
 			wantExit:   1,
-			wantStderr: "Bastion: GitHub repository " + repoSlug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with gw rm and request it again with gw add",
+			wantStderr: "Bastion: GitHub repository " + repoSlug + " is no longer the repository the grant was approved for (deleted and recreated, or another repository took its name); remove the grant with bx rm and request it again with bx add",
 		},
 		{
 			name: "push_disallowed_namespace",
@@ -530,7 +530,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, zeroOID, "refs/heads/"+prefix.String()+"feat", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/" + prefix.String() + "feat Bastion: access denied: missing github:contents:write " + repoSlug + "@" + prefix.String() + "feat delete; run: gw add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "feat delete'",
+			wantStdout: "ng refs/heads/" + prefix.String() + "feat Bastion: access denied: missing github:contents:write " + repoSlug + "@" + prefix.String() + "feat delete; run: bx add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "feat delete'",
 		},
 		{
 			name: "push_tag_denied",
@@ -549,7 +549,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 Bastion: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: gw add 'github:contents:write=" + repoSlug + "@tag:v1.0.0'",
+			wantStdout: "ng refs/tags/v1.0.0 Bastion: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0; run: bx add 'github:contents:write=" + repoSlug + "@tag:v1.0.0'",
 		},
 		{
 			name: "push_tag_update_denied",
@@ -568,7 +568,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/tags/v1.0.0", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/tags/v1.0.0 Bastion: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: gw add 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
+			wantStdout: "ng refs/tags/v1.0.0 Bastion: access denied: missing github:contents:write " + repoSlug + "@tag:v1.0.0 update; run: bx add 'github:contents:write=" + repoSlug + "@tag:v1.0.0 update'",
 		},
 		{
 			name: "push_tag_with_single_quote_and_shell_chars_escaped",
@@ -587,7 +587,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(zeroOID, oidNew, "refs/tags/team's-fix$(id)`x`", "report-status")
 			},
 			wantExit:   0,
-			wantStdout: `ng refs/tags/team's-fix$(id)` + "`x`" + ` Bastion: access denied: missing github:contents:write ` + repoSlug + `@tag:team's-fix$(id)` + "`x`" + `; run: gw add 'github:contents:write=` + repoSlug + `@tag:team'\''s-fix$(id)` + "`x`" + `'`,
+			wantStdout: `ng refs/tags/team's-fix$(id)` + "`x`" + ` Bastion: access denied: missing github:contents:write ` + repoSlug + `@tag:team's-fix$(id)` + "`x`" + `; run: bx add 'github:contents:write=` + repoSlug + `@tag:team'\''s-fix$(id)` + "`x`" + `'`,
 		},
 		{
 			name: "push_missing_branch_grant_with_hint",
@@ -606,7 +606,7 @@ func TestExecRejectionPaths(t *testing.T) {
 				}, true, makeCmd(oidOld, oidNew, "refs/heads/main", "report-status-v2")
 			},
 			wantExit:   0,
-			wantStdout: "ng refs/heads/main Bastion: access denied: missing github:contents:write " + repoSlug + "@main; run: gw add 'github:contents:write=" + repoSlug + "@main'",
+			wantStdout: "ng refs/heads/main Bastion: access denied: missing github:contents:write " + repoSlug + "@main; run: bx add 'github:contents:write=" + repoSlug + "@main'",
 			checkLog: func(t *testing.T, _ rawExecResult, logs string) {
 				if got := lastPushLog(t, logs); got.Reason != "access_denied" || strings.Contains(logs, `"repo":`) {
 					t.Errorf("unconfirmed repo or wrong denial reason in push audit:\n%s", logs)
@@ -639,7 +639,7 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantExit: 0,
 			wantStdout: "ng refs/heads/main Bastion: access denied: missing github:contents:write " + repoSlug +
 				"@main; Bastion policy does not allow it: ask the human, or use github:contents:write " + repoSlug + "@" + prefix.String() +
-				"* instead (run: gw add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "*')",
+				"* instead (run: bx add 'github:contents:write=" + repoSlug + "@" + prefix.String() + "*')",
 		},
 		{
 			name: "push_refused_without_alternative",
@@ -943,7 +943,7 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 		if strings.ContainsRune(denial, '\u200d') {
 			t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
 		}
-		if strings.Contains(denial, "run: gw add") {
+		if strings.Contains(denial, "run: bx add") {
 			t.Fatalf("ZWJ branch denial emitted a shell command: %q", denial)
 		}
 		wantMissing := "Bastion: access denied: missing github:contents:write " + wantEscaped
@@ -954,7 +954,7 @@ func TestGitPushDenialZWJBranchUsesEscapedDisplayAndJSONHint(t *testing.T) {
 		if !strings.Contains(denial, wantWarn) {
 			t.Fatalf("denial missing invisible-character hint %q: %q", wantWarn, denial)
 		}
-		const jsonMarker = "use gw add --json - with "
+		const jsonMarker = "use bx add --json - with "
 		idx := strings.Index(denial, jsonMarker)
 		if idx < 0 {
 			t.Fatalf("denial missing JSON fallback marker: %q", denial)
@@ -1085,17 +1085,17 @@ func TestGitPushDenialInvalidUTF8Branch(t *testing.T) {
 				if strings.ContainsRune(denial, '\u200d') {
 					t.Fatalf("denial text emitted raw ZWJ U+200D: %q", denial)
 				}
-				if strings.Contains(denial, "run: gw add") {
+				if strings.Contains(denial, "run: bx add") {
 					t.Fatalf("invalid UTF-8 branch denial emitted a shell command: %q", denial)
 				}
-				if strings.Contains(denial, "gw add --json") || strings.Contains(denial, "{") {
+				if strings.Contains(denial, "bx add --json") || strings.Contains(denial, "{") {
 					t.Fatalf("invalid UTF-8 branch denial emitted a JSON fallback: %q", denial)
 				}
 				wantMissing := "Bastion: access denied: missing github:contents:write " + tc.wantEscaped
 				if !strings.Contains(denial, wantMissing) {
 					t.Fatalf("denial missing escaped display name %q: %q", wantMissing, denial)
 				}
-				wantHint := "branch name is not valid UTF-8 and cannot be requested through gw; rename the branch: github:contents:write=" + tc.wantEscaped
+				wantHint := "branch name is not valid UTF-8 and cannot be requested through bx; rename the branch: github:contents:write=" + tc.wantEscaped
 				if !strings.Contains(denial, wantHint) {
 					t.Fatalf("denial missing invalid-UTF-8 guidance %q: %q", wantHint, denial)
 				}

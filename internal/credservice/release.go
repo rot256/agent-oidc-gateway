@@ -131,7 +131,7 @@ func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, cl
 			}
 			if len(matchedIssued) == 0 && hasCfgCap {
 				if _, err := cfgCap.ParseTarget(raw.Target); err != nil {
-					bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
+					bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from bx caps.")
 					continue
 				}
 			}

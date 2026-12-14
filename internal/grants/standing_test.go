@@ -27,7 +27,7 @@ func TestStandingEligibleDefaultsFalse(t *testing.T) {
 
 // Redeeming or deleting a stored secret always needs a grant: only a
 // request can name the reference, so an approval-free rule grants it at
-// once through gw add and is never standing access.
+// once through bx add and is never standing access.
 func TestStoredSecretPermissionsAreInstantOnly(t *testing.T) {
 	for _, perm := range []string{"token:redeem", "token:delete"} {
 		if got := ClassifyStanding(perm); got != StandingInstantOnly {

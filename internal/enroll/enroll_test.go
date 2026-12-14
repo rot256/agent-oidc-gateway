@@ -2774,7 +2774,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	}
 	oldRaw, _ := io.ReadAll(oldResp.Body)
 	oldResp.Body.Close()
-	wantBody := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+	wantBody := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 	if oldResp.StatusCode != http.StatusUpgradeRequired ||
 		oldResp.Header.Get(gwcompat.MinimumHeader) != gwcompat.Minimum ||
 		string(oldRaw) != wantBody {
@@ -2788,7 +2788,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 		t.Fatal(err)
 	}
 	curReq.Header.Set("Authorization", "Bearer "+tok)
-	curReq.Header.Set("User-Agent", "gw/"+gwcompat.Minimum)
+	curReq.Header.Set("User-Agent", "bx/"+gwcompat.Minimum)
 	curResp, err := cli.Do(curReq)
 	if err != nil {
 		t.Fatal(err)

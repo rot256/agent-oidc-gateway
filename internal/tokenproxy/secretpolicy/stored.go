@@ -58,9 +58,13 @@ func ValidateStoredID(id string) error {
 	return nil
 }
 
-// ParseStoredRef returns the id of a full gwref:stored/<id> reference.
+// ParseStoredRef returns the id of a full bxref:stored/<id> (or legacy
+// gwref:stored/<id>) reference.
 func ParseStoredRef(ref string) (string, error) {
 	id, ok := strings.CutPrefix(ref, grantval.StoredRefPrefix)
+	if !ok {
+		id, ok = strings.CutPrefix(ref, grantval.LegacyStoredRefPrefix)
+	}
 	if !ok {
 		return "", ErrInvalidStoredRef
 	}
@@ -71,12 +75,12 @@ func ParseStoredRef(ref string) (string, error) {
 }
 
 // ParseStoredTarget parses the target of token:redeem or token:delete: the
-// full gwref:stored/<id> reference, which is the only handle a stored
-// secret has.
+// full bxref:stored/<id> (or legacy gwref:stored/<id>) reference, which is the
+// only handle a stored secret has.
 func ParseStoredTarget(permission, raw string) (grantval.Target, error) {
 	id, err := ParseStoredRef(raw)
 	if err != nil {
-		return grantval.Target{}, fmt.Errorf("%s requires a gwref:stored/<id> reference", permission)
+		return grantval.Target{}, fmt.Errorf("%s requires a bxref:stored/<id> reference", permission)
 	}
 	return grantval.Target{Kind: grantval.TargetStoredSecret, Secret: id}, nil
 }

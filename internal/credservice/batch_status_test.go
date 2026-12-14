@@ -10,7 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 )
 
-// A rejected gw add answers with its most actionable refusal: invalid
+// A rejected bx add answers with its most actionable refusal: invalid
 // input first, then an upstream rate limit (429 with the longest wait the
 // upstream asked for), then an unavailable upstream, then policy.
 func TestRejectedBatchStatus(t *testing.T) {

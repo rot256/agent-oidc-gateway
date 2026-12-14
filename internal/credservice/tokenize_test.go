@@ -108,8 +108,8 @@ func listStored(t *testing.T, m *Manager, p *http.Request) []StoredSecretView {
 func requireStoredNeed(t *testing.T, prob apiProblem, permission, id string) {
 	t.Helper()
 	if prob.Code != errcode.GrantMissing || len(prob.Need) != 1 || prob.Need[0].Permission != permission ||
-		prob.Need[0].Target != "gwref:stored/"+id || prob.Need[0].Refused {
-		t.Fatalf("problem = %+v, want grant_missing naming %s=gwref:stored/%s", prob, permission, id)
+		prob.Need[0].Target != "bxref:stored/"+id || prob.Need[0].Refused {
+		t.Fatalf("problem = %+v, want grant_missing naming %s=bxref:stored/%s", prob, permission, id)
 	}
 }
 
@@ -130,7 +130,7 @@ func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
 		t.Fatalf("tokenize output = %+v, want two creator grants", out)
 	}
 	terms := storedGrantTerms(t, m, pA)
-	redeemGrant, deleteGrant := terms["token:redeem gwref:stored/"+id], terms["token:delete gwref:stored/"+id]
+	redeemGrant, deleteGrant := terms["token:redeem bxref:stored/"+id], terms["token:delete bxref:stored/"+id]
 	if redeemGrant.GrantID != out.RedeemGrant || deleteGrant.GrantID != out.DeleteGrant || len(terms) != 4 {
 		t.Fatalf("creator grants = %+v, want both grants on both secrets", terms)
 	}
@@ -159,7 +159,7 @@ func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
 	if del := deleteStored(m, t.Context(), pA, id); del.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d %s", del.Code, del.Body)
 	}
-	if terms := storedGrantTerms(t, m, pA); len(terms) != 2 || terms["token:redeem gwref:stored/"+id].GrantID != "" {
+	if terms := storedGrantTerms(t, m, pA); len(terms) != 2 || terms["token:redeem bxref:stored/"+id].GrantID != "" {
 		t.Fatalf("grants after delete = %+v", terms)
 	}
 	if prob := controlProblem(t, deleteStored(m, t.Context(), pA, id), http.StatusNotFound); prob.Code != errcode.StoredMissing {
@@ -194,7 +194,7 @@ func TestStoredRedeemAndDeleteGrantsStaySeparate(t *testing.T) {
 	p, _ := enrollTestPeer(t, m)
 	release := func(perm, id string) {
 		t.Helper()
-		body := fmt.Sprintf(`{"pairs":[{"permission":%q,"target":"gwref:stored/%s"}]}`, perm, id)
+		body := fmt.Sprintf(`{"pairs":[{"permission":%q,"target":"bxref:stored/%s"}]}`, perm, id)
 		rel := controlResult[releaseResult](t, control(m, t.Context(), p, http.MethodPost, routeRelease, body), http.StatusOK)
 		if len(rel.ReleasedGrantIDs) != 1 {
 			t.Fatalf("release %s: %+v", perm, rel)
@@ -238,7 +238,7 @@ func TestTokenizeDescription(t *testing.T) {
 	const description = `DescriptionCanary "prod" λ-db`
 	id, _ := storeSecret(t, m, p, "described", description)
 	list := listStored(t, m, p)
-	if len(list) != 1 || list[0].Ref != "gwref:stored/"+id || list[0].Description != description {
+	if len(list) != 1 || list[0].Ref != "bxref:stored/"+id || list[0].Description != description {
 		t.Fatalf("list = %+v", list)
 	}
 	for _, bad := range []string{
@@ -305,7 +305,7 @@ func TestTokenizeSizeLimitsValidationAndMixedRawBatch(t *testing.T) {
 		fmt.Sprintf(`{"items":[{"secret":"deploy","stored":%q,"max_value_bytes":16}],"available_value_bytes":16}`, id),
 		fmt.Sprintf(`{"items":[{"stored":%q,"grant":"gr_%s","max_value_bytes":16}],"available_value_bytes":16}`, id, strings.Repeat("a", 64)),
 		`{"items":[{"stored":"not-a-valid-ref","max_value_bytes":16}],"available_value_bytes":16}`,
-		fmt.Sprintf(`{"items":[{"stored":"gwref:stored/%s","max_value_bytes":16}],"available_value_bytes":16}`, id),
+		fmt.Sprintf(`{"items":[{"stored":"bxref:stored/%s","max_value_bytes":16}],"available_value_bytes":16}`, id),
 	} {
 		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, bad), http.StatusBadRequest)
 	}
@@ -425,7 +425,7 @@ func TestStoredCreatorGrantTerms(t *testing.T) {
 		start := time.Now()
 
 		terms := storedGrantTerms(t, m, p)
-		redeem := terms["token:redeem gwref:stored/"+id]
+		redeem := terms["token:redeem bxref:stored/"+id]
 		if redeem.Lifetime != "default" || redeem.AccessDuration != "10m" || redeem.MaxLifetime != "25m" || !redeem.Refresh ||
 			redeem.ExpiresAt == nil || !redeem.ExpiresAt.Equal(start.Add(10*time.Minute)) || !out.GrantsExpireAt.Equal(start.Add(10*time.Minute)) ||
 			redeem.Deadline == nil || !redeem.Deadline.Equal(start.Add(25*time.Minute)) {
@@ -437,11 +437,11 @@ func TestStoredCreatorGrantTerms(t *testing.T) {
 			time.Sleep(8 * time.Minute)
 			redeemStored(t, m, p, id)
 		}
-		if got := storedGrantTerms(t, m, p)["token:redeem gwref:stored/"+id]; got.ExpiresAt == nil || !got.ExpiresAt.Equal(start.Add(25*time.Minute)) {
+		if got := storedGrantTerms(t, m, p)["token:redeem bxref:stored/"+id]; got.ExpiresAt == nil || !got.ExpiresAt.Equal(start.Add(25*time.Minute)) {
 			t.Fatalf("after redemptions at 8m and 16m the grant = %+v, want expiry at 25m (capped by the maximum)", got)
 		}
 		// The unused token:delete grant ended after 10 idle minutes.
-		if _, ok := storedGrantTerms(t, m, p)["token:delete gwref:stored/"+id]; ok {
+		if _, ok := storedGrantTerms(t, m, p)["token:delete bxref:stored/"+id]; ok {
 			t.Fatal("the unused token:delete grant outlived its idle timeout")
 		}
 
@@ -457,7 +457,7 @@ func TestStoredCreatorGrantTerms(t *testing.T) {
 		if views, err := m.StoredSecrets(t.Context()); err != nil || len(views) != 1 || len(views[0].Grants) != 0 {
 			t.Fatalf("StoredSecrets = %+v, %v", views, err)
 		}
-		sub := rawRequest(t, m, p, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK)
+		sub := rawRequest(t, m, p, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
 		if sub.Status != RequestPending {
 			t.Fatalf("creator re-request = %+v, want pending", sub)
 		}
@@ -487,18 +487,18 @@ func TestStoredShareRequestApproveRedeemRevoke(t *testing.T) {
 		// request; so is anything but a full reference.
 		missing := strings.Repeat("0", 32)
 		r := control(m, t.Context(), pB, http.MethodPost, routeRequests,
-			fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"gwref:stored/%s"}]}`, missing))
+			fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"bxref:stored/%s"}]}`, missing))
 		if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.StoredMissing {
 			t.Fatalf("request for a missing ref = %+v", prob)
 		}
-		for _, target := range []string{id, "gwref:own/" + id} {
+		for _, target := range []string{id, "bxref:own/" + id} {
 			r := control(m, t.Context(), pB, http.MethodPost, routeRequests, fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":%q}]}`, target))
 			if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.InvalidPair {
 				t.Fatalf("request for %q = %+v", target, prob)
 			}
 		}
 
-		sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK)
+		sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
 		if sub.Status != RequestPending || sub.Pairs[0].AccessDuration != "10m" || sub.Pairs[0].MaxLifetime != "1h" {
 			t.Fatalf("share request = %+v", sub)
 		}
@@ -524,11 +524,11 @@ func TestStoredShareRequestApproveRedeemRevoke(t *testing.T) {
 		requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
 
 		// An explicit lifetime within the maximum, then revocation.
-		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s","lifetime":"45m","refresh":false}`, id), http.StatusOK)
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s","lifetime":"45m","refresh":false}`, id), http.StatusOK)
 		if sub.Pairs[0].AccessDuration != "45m" || sub.Pairs[0].Refresh {
 			t.Fatalf("explicit lifetime request = %+v", sub)
 		}
-		rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s","lifetime":"2h"}`, id), http.StatusBadRequest)
+		rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s","lifetime":"2h"}`, id), http.StatusBadRequest)
 		approveRequest(t, m, sub.PendingID)
 		time.Sleep(30 * time.Minute)
 		redeemStored(t, m, pB, id)
@@ -548,7 +548,7 @@ func TestStoredShareRequestApproveRedeemRevoke(t *testing.T) {
 		requireStoredNeed(t, redeemStoredProblem(t, m, pB, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
 
 		// Shared again; the owner deleting the secret ends every grant on it.
-		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK)
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
 		approveRequest(t, m, sub.PendingID)
 		redeemStored(t, m, pB, id)
 		if del := deleteStored(m, t.Context(), pA, id); del.Code != http.StatusNoContent {
@@ -563,7 +563,7 @@ func TestStoredShareRequestApproveRedeemRevoke(t *testing.T) {
 
 		// A pending request whose secret is deleted cannot be approved.
 		id2, _ := storeSecret(t, m, pA, "second", "")
-		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id2), http.StatusOK)
+		sub = rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id2), http.StatusOK)
 		ctx := approveCtxWithTerms(context.Background(), m, sub.PendingID)
 		if del := deleteStored(m, t.Context(), pA, id2); del.Code != http.StatusNoContent {
 			t.Fatalf("delete = %d", del.Code)
@@ -616,7 +616,7 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 				id, _ := storeSecret(t, m, pA, "survivor", "")
 				// Another agent holds an approved grant on it.
 				pB, _ := enrollTestPeer(t, m)
-				approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK).PendingID)
+				approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
 
 				switch mode {
 				case "revoke identity":
@@ -635,7 +635,7 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 				}
 
 				views, err := m.StoredSecrets(t.Context())
-				if err != nil || len(views) != 1 || views[0].Ref != "gwref:stored/"+id {
+				if err != nil || len(views) != 1 || views[0].Ref != "bxref:stored/"+id {
 					t.Fatalf("StoredSecrets after %s = %+v, %v", mode, views, err)
 				}
 				c.mu.Lock()
@@ -648,7 +648,7 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 					// Every certificate of that time has expired; an agent
 					// enrolled now can still be granted the secret.
 					pC, _ := enrollTestPeer(t, m)
-					approveRequest(t, m, rawRequest(t, m, pC, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK).PendingID)
+					approveRequest(t, m, rawRequest(t, m, pC, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
 					if redeemStored(t, m, pC, id) != "survivor" {
 						t.Fatal("a secret that outlived its creator's enrollment did not redeem")
 					}
@@ -656,7 +656,7 @@ func TestStoredSecretsSurviveRevokeAndEnrollmentEnd(t *testing.T) {
 				}
 				requireStoredNeed(t, redeemStoredProblem(t, m, pA, id, http.StatusForbidden), secretpolicy.PermTokenRedeem, id)
 				requireStoredNeed(t, controlProblem(t, deleteStored(m, t.Context(), pA, id), http.StatusForbidden), secretpolicy.PermTokenDelete, id)
-				if sub := rawRequest(t, m, pA, fmt.Sprintf(`{"permission":"token:delete","target":"gwref:stored/%s"}`, id), http.StatusOK); sub.Status != RequestPending {
+				if sub := rawRequest(t, m, pA, fmt.Sprintf(`{"permission":"token:delete","target":"bxref:stored/%s"}`, id), http.StatusOK); sub.Status != RequestPending {
 					t.Fatalf("creator re-request after %s = %+v, want pending", mode, sub)
 				}
 				if mode == "revoke all" {
@@ -723,7 +723,7 @@ func TestStoredGrantsOnReload(t *testing.T) {
 	pA, _ := enrollTestPeer(t, m)
 	pB, _ := enrollTestPeer(t, m)
 	id, _ := storeSecret(t, m, pA, "reload-survivor", "")
-	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK).PendingID)
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
 
 	next := *m.Config()
 	next.CredentialGroups = maps.Clone(next.CredentialGroups)
@@ -750,11 +750,11 @@ func TestTokenizeList(t *testing.T) {
 	pC, _ := enrollTestPeer(t, m)
 	idA, outA := storeSecret(t, m, pA, "list-a", "Shared one")
 	idOther, _ := storeSecret(t, m, pC, "list-c", "not shared")
-	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, idA), http.StatusOK).PendingID)
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, idA), http.StatusOK).PendingID)
 	redeemStored(t, m, pB, idA)
 
 	listA := listStored(t, m, pA)
-	if len(listA) != 1 || listA[0].Ref != "gwref:stored/"+idA || listA[0].StoredBy != ownerA.principal().Name() ||
+	if len(listA) != 1 || listA[0].Ref != "bxref:stored/"+idA || listA[0].StoredBy != ownerA.principal().Name() ||
 		listA[0].Description != "Shared one" || listA[0].Size != len("list-a") || listA[0].LastUsedAt.IsZero() || len(listA[0].Grants) != 3 {
 		t.Fatalf("A's list = %+v", listA)
 	}
@@ -769,7 +769,7 @@ func TestTokenizeList(t *testing.T) {
 		}
 	}
 	listB := listStored(t, m, pB)
-	if len(listB) != 1 || listB[0].Ref != "gwref:stored/"+idA || len(listB[0].Grants) != 3 {
+	if len(listB) != 1 || listB[0].Ref != "bxref:stored/"+idA || len(listB[0].Grants) != 3 {
 		t.Fatalf("B's list = %+v", listB)
 	}
 	raw := control(m, t.Context(), pB, http.MethodGet, routeTokenize, "").Body.String()
@@ -800,7 +800,7 @@ func TestStoredSecretsOwnerView(t *testing.T) {
 	idA1, _ := storeSecret(t, m, pA, "OwnerViewValue-a1", "first")
 	idA2, _ := storeSecret(t, m, pA, "OwnerViewValue-a2", "")
 	idB, _ := storeSecret(t, m, pB, "OwnerViewValue-b", "")
-	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, idA1), http.StatusOK).PendingID)
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, idA1), http.StatusOK).PendingID)
 
 	views, err := m.StoredSecrets(t.Context())
 	if err != nil || len(views) != 3 {
@@ -810,7 +810,7 @@ func TestStoredSecretsOwnerView(t *testing.T) {
 	if bytes.Contains(raw, []byte("OwnerViewValue")) {
 		t.Fatal("the owner view holds a value")
 	}
-	first := views[slices.IndexFunc(views, func(v StoredSecretView) bool { return v.Ref == "gwref:stored/"+idA1 })]
+	first := views[slices.IndexFunc(views, func(v StoredSecretView) bool { return v.Ref == "bxref:stored/"+idA1 })]
 	if first.CreatorID != ownerA.ID() || first.Description != "first" || len(first.Grants) != 3 ||
 		!slices.ContainsFunc(first.Grants, func(g StoredGrantView) bool { return g.PrincipalID == ownerB.ID() && !g.Creator }) {
 		t.Fatalf("owner view of the shared secret = %+v", first)
@@ -832,7 +832,7 @@ func TestStoredSecretsOwnerView(t *testing.T) {
 		t.Fatalf("deleting a deleted secret = %d, %v", n, err)
 	}
 	views, _ = m.StoredSecrets(t.Context())
-	if len(views) != 1 || views[0].Ref != "gwref:stored/"+idB {
+	if len(views) != 1 || views[0].Ref != "bxref:stored/"+idB {
 		t.Fatalf("after deletes = %+v", views)
 	}
 	// Owner actions are logged asynchronously.
@@ -932,7 +932,7 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 	}
 	want426 := func(rec *httptest.ResponseRecorder, label string) {
 		t.Helper()
-		want := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+		want := "Upgrade bx to " + gwcompat.Minimum + " or later.\n"
 		if rec.Code != http.StatusUpgradeRequired || rec.Body.String() != want || rec.Header().Get(gwcompat.MinimumHeader) != gwcompat.Minimum {
 			t.Fatalf("%s: got HTTP %d hdr=%v body=%q, want 426 %q", label, rec.Code, rec.Header(), rec.Body.String(), want)
 		}
@@ -1048,14 +1048,14 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 	})
 }
 
-// gw tokenize --list never shows the grants of a session past its
+// bx tokenize --list never shows the grants of a session past its
 // deadline as live, even before that session's expiry timer has run.
 func TestTokenizeListSkipsEndedSessions(t *testing.T) {
 	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
 	pA, ownerA := enrollTestPeer(t, m)
 	pB, ownerB := enrollTestPeer(t, m)
 	id, _ := storeSecret(t, m, pA, "list-liveness", "")
-	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK).PendingID)
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK).PendingID)
 
 	// A's session has reached its deadline; its timer has not fired yet.
 	c.mu.Lock()
@@ -1094,7 +1094,7 @@ func (b *lockedBuffer) String() string {
 }
 
 // An approval-free token:redeem or token:delete rule is the operator's
-// choice (rule 54): gw add with a valid reference grants the pair at once,
+// choice (rule 54): bx add with a valid reference grants the pair at once,
 // a reference that names nothing is refused, and nothing is ever standing
 // access, since only a request can name the reference.
 func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
@@ -1129,15 +1129,15 @@ func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
 		}
 	}
 
-	// Without gw add there is no access, standing or otherwise.
+	// Without bx add there is no access, standing or otherwise.
 	prob := redeemStoredProblem(t, m, pB, id, http.StatusForbidden)
 	requireStoredNeed(t, prob, secretpolicy.PermTokenRedeem, id)
 	if prob.Need[0].Standing {
 		t.Fatal("the missing grant is described as standing access")
 	}
 
-	// gw add with a valid reference is granted at once, with normal terms.
-	sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK)
+	// bx add with a valid reference is granted at once, with normal terms.
+	sub := rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"bxref:stored/%s"}`, id), http.StatusOK)
 	if sub.Status != RequestApproved || len(sub.Pairs) != 1 || sub.Pairs[0].GrantID == "" || sub.Pairs[0].Disposition == "standing" {
 		t.Fatalf("approval-free share request = %+v, want an instant grant", sub)
 	}
@@ -1161,7 +1161,7 @@ func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
 	if shared != 1 {
 		t.Fatalf("%d stored_secret_auto_shared entries, want 1: %+v", shared, log.Tail())
 	}
-	// It is a grant: gw rm ends it.
+	// It is a grant: bx rm ends it.
 	rel := controlResult[releaseResult](t, control(m, t.Context(), pB, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
 	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != sub.Pairs[0].GrantID {
 		t.Fatalf("release = %+v", rel)
@@ -1170,7 +1170,7 @@ func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
 
 	// A reference that names nothing is refused.
 	r := control(m, t.Context(), pB, http.MethodPost, routeRequests,
-		fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"gwref:stored/%s"}]}`, strings.Repeat("0", 32)))
+		fmt.Sprintf(`{"pairs":[{"permission":"token:redeem","target":"bxref:stored/%s"}]}`, strings.Repeat("0", 32)))
 	if prob := controlProblem(t, r, http.StatusBadRequest); len(prob.Pairs) != 1 || prob.Pairs[0].Code != errcode.StoredMissing {
 		t.Fatalf("request for a missing ref = %+v", prob)
 	}

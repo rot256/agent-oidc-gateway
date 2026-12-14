@@ -34,7 +34,7 @@ func TestRefusedPairNamesAllowedAlternative(t *testing.T) {
 		t.Fatalf("refused pairs: %+v", p)
 	}
 	// The own-branch rule is standing access: the alternative says so, so
-	// gw prints no gw add for it.
+	// gw prints no bx add for it.
 	wantAlt := `"alternative":{"permission":"github:contents:write","target":"` + own + `","standing":true}`
 	if !strings.Contains(body, wantAlt) || strings.Count(body, `"alternative"`) != 1 {
 		t.Fatalf("body %s\nwant one %s", body, wantAlt)
@@ -48,7 +48,7 @@ func TestRefusedPairNamesAllowedAlternative(t *testing.T) {
 }
 
 // Where a person approves the agent's own branches, the alternative is not
-// standing access and keeps its gw add command.
+// standing access and keeps its bx add command.
 func TestRefusedPairNamesRequestableAlternative(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.CredentialGroups = map[string][]string{"own": {"github:contents:write example/*@agent/{agent}/*"}}
@@ -69,20 +69,20 @@ func TestRefusedPairNamesRequestableAlternative(t *testing.T) {
 }
 
 // A refusal on an SSH channel (git push, signing) names a standing
-// alternative without a gw add command.
+// alternative without a bx add command.
 func TestMissingGrantMessageStandingAlternative(t *testing.T) {
 	pair := grants.Pair{Permission: githubpolicy.PermContentsWrite, Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "o", Repo: "r", Branch: "main"}}
 	alt := pair
 	alt.Target.Branch = "agent/a/*"
 	got := MissingGrantMessage(pair, PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true})
 	want := "Bastion: access denied: missing github:contents:write o/r@main; Bastion policy does not allow it: ask the human, " +
-		"or use github:contents:write o/r@agent/a/* instead (standing access: no gw add needed)"
+		"or use github:contents:write o/r@agent/a/* instead (standing access: no bx add needed)"
 	if got != want {
 		t.Fatalf("MissingGrantMessage = %q\nwant %q", got, want)
 	}
 	n := NeedFor(pair, PairAdvice{Refused: true, Alternative: alt, AlternativeStanding: true})
-	if text := n.AdviceText(); strings.Contains(text, "gw add '") || !strings.HasSuffix(text, "(standing access: no gw add needed)") {
-		t.Fatalf("AdviceText = %q, want the standing alternative without gw add", text)
+	if text := n.AdviceText(); strings.Contains(text, "bx add '") || !strings.HasSuffix(text, "(standing access: no bx add needed)") {
+		t.Fatalf("AdviceText = %q, want the standing alternative without bx add", text)
 	}
 }
 

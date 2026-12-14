@@ -871,7 +871,7 @@ func TestCapabilitiesReviewReleaseAllGenerationsAndShapes(t *testing.T) {
 				}
 				return
 			}
-			// Contract: gw rm <name>[=<target>] releases every live grant issued under
+			// Contract: bx rm <name>[=<target>] releases every live grant issued under
 			// that name and target across all definition generations and returns their IDs.
 			if e != nil || len(caps.LiveGrants) != 2 || len(rel.ReleasedGrantIDs) != 2 || len(after.LiveGrants) != 0 {
 				t.Fatalf("expected all matching grants released, got err=%v released=%v live=%d", e, rel.ReleasedGrantIDs, len(after.LiveGrants))

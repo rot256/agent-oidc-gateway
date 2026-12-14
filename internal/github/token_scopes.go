@@ -38,7 +38,7 @@ var tokenScopes = []tokenScope{
 	{scope: "repo", covered: githubpolicy.ClassicTokenCoversRepo, recommended: true,
 		effect: "GitHub shows Bastion no private repository, so every GitHub read and write on one fails"},
 	{scope: "read:org", covered: githubpolicy.ClassicTokenCoversTeamReviewers, recommended: true,
-		effect: "gw gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"},
+		effect: "bx gh pr view and pr view --json reviewRequests fail: GitHub refuses the team reviewers of review requests"},
 	{scope: "read:project", covered: githubpolicy.ClassicTokenCoversProject,
 		effect: "issue and pull request views show no projects, and explicit list --json projectItems selections fail"},
 	{scope: "workflow", covered: githubpolicy.ClassicTokenCoversWorkflow,

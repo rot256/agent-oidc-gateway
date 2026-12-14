@@ -392,7 +392,7 @@ func (c *firstReadErrConn) firstErr() error {
 // Bastion's socket when the connection is closed.
 // The agent must read end of file, as from a server closing the
 // connection, not a reset: an SSH client reports a reset as failing to
-// reach the server (OpenSSH and gw ssh print "Connection to <host> closed
+// reach the server (OpenSSH and bx ssh print "Connection to <host> closed
 // by remote host." only for the end of file).
 //
 // The same holds for git connections (a push uploading its pack) when the

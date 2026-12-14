@@ -240,13 +240,13 @@ func writeAWSConflict(w http.ResponseWriter, code errcode.Code, message string, 
 	for _, sel := range candidates {
 		option := sel.Target
 		if sel.SourceIP != "" {
-			option += " (GW_AWS_SOURCE_IP=" + sel.SourceIP + ")"
+			option += " (BX_AWS_SOURCE_IP=" + sel.SourceIP + ")"
 		}
 		options = append(options, option)
 	}
-	message += " Set GW_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
+	message += " Set BX_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
 	if omitted > 0 {
-		message += fmt.Sprintf(" Run gw caps --full to see all live grants (%d more choices).", omitted)
+		message += fmt.Sprintf(" Run bx caps --full to see all live grants (%d more choices).", omitted)
 	}
 	return writeControlProblem(w, http.StatusConflict, apiProblem{Code: code, Candidates: candidates, OmittedCandidates: omitted, Message: message})
 }

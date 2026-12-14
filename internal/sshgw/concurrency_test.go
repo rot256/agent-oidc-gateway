@@ -835,7 +835,7 @@ func TestConcurrencyRevokeWithChurningChannels(t *testing.T) {
 				err = s.Run("echo nope")
 				_ = s.Close()
 				_ = c.Close()
-				if err == nil || !strings.Contains(stderr.String(), "gw add 'ssh:"+concBox+":"+concAccount+":exec="+concBox+"'") {
+				if err == nil || !strings.Contains(stderr.String(), "bx add 'ssh:"+concBox+":"+concAccount+":exec="+concBox+"'") {
 					t.Fatalf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
 				}
 			}
@@ -1281,7 +1281,7 @@ func TestConcurrencySignTeardown(t *testing.T) {
 					s.Stderr = &stderr
 					err = s.Run("sign")
 					_ = s.Close()
-					if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
+					if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "bx add 'sign:commit'") {
 						t.Fatalf("%s sign after grant revoke: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
 					}
 				}

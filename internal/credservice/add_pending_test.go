@@ -1071,12 +1071,12 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	}
 
 	// HTTP API refuses with 409 pending_repository_identity_changed (the
-	// binding is the pending request's: gw clear releases it, there is no
+	// binding is the pending request's: bx clear releases it, there is no
 	// grant to remove) and installs no auto-grants from the same batch.
 	problem := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests,
 		`{"pairs":[{"permission":"github:contents:read","target":"`+concAutoRepo+`"},{"permission":"github:contents:write","target":"`+concRepo+`"}]}`), http.StatusConflict)
-	if problem.Code != errcode.PendingRepoChanged || !strings.Contains(problem.Message, `"gw clear"`) || strings.Contains(problem.Message, `"gw rm"`) {
-		t.Fatalf("HTTP error = %q %q, want pending_repository_identity_changed advising gw clear", problem.Code, problem.Message)
+	if problem.Code != errcode.PendingRepoChanged || !strings.Contains(problem.Message, `"bx clear"`) || strings.Contains(problem.Message, `"bx rm"`) {
+		t.Fatalf("HTTP error = %q %q, want pending_repository_identity_changed advising bx clear", problem.Code, problem.Message)
 	}
 
 	// Pending request remains untouched and no auto-grant was installed.
@@ -1412,7 +1412,7 @@ func TestHeldHistoryPreservesEffectiveTermsAfterRelease(t *testing.T) {
 
 	assertHeldHistory("before release")
 
-	// Release all live grants (gw rm --all): history must still report the effective terms that satisfied the add.
+	// Release all live grants (bx rm --all): history must still report the effective terms that satisfied the add.
 	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
 
 	assertHeldHistory("after release")
@@ -1726,7 +1726,7 @@ func TestNewestRecordNotEvictedByGraceOrCapacity(t *testing.T) {
 		time.Sleep(defaultTerminalRequestGrace + time.Second)
 		synctest.Wait()
 
-		// limit=1 (used by gw wait) must still select the newest auto record, not the older pending add.
+		// limit=1 (used by bx wait) must still select the newest auto record, not the older pending add.
 		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
 		if len(page.Requests) != 1 || page.Requests[0].RequestID != auto.RequestID || page.Requests[0].Status != RequestApproved {
 			t.Fatalf("after grace: limit=1 = %+v, want newest approved %s (not older pending %s)", page, auto.RequestID, pend.RequestID)
@@ -2090,7 +2090,7 @@ func TestLatestAndPendingSurviveGlobalIdentityPressure(t *testing.T) {
 			t.Fatalf("history FIFO len = %d, want hard cap %d", fifoLen, maxTerminalRequests)
 		}
 
-		// Original identity's newest record (used by gw wait) and pending unit must survive.
+		// Original identity's newest record (used by bx wait) and pending unit must survive.
 		page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests+"?limit=1", ""), http.StatusOK)
 		if len(page.Requests) != 1 || page.Requests[0].RequestID != pend.RequestID || page.Requests[0].PendingID != pend.PendingID || page.Requests[0].Status != RequestPending {
 			t.Fatalf("limit=1 after global identity pressure = %+v, want pending %s", page, pend.RequestID)
