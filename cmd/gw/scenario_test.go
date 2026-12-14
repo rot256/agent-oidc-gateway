@@ -500,7 +500,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 		},
 		CredentialGroups: map[string][]string{
 			"scenario-standing": {
-				"github:read",
+				"github:contents:read",
 				"github:contents:write *@agent/{agent}/*",
 				"github:pull-requests:write",
 				"sign:commit",
@@ -592,7 +592,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 
 	// 2. gw add of approval-free pairs reports standing access: no grant.
 	code, addOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "add",
-		"github:read="+scenarioRepoSlug,
+		"github:contents:read="+scenarioRepoSlug,
 		"github:contents:write="+scenarioRepoSlug+"@agent/"+agentName+"/*",
 		"github:pull-requests:write="+scenarioRepoSlug,
 		"sign:commit",
@@ -604,7 +604,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	}
 
 	// Verify capabilities advertise signing key and commit identity.
-	code, capsOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "caps", "--json")
+	code, capsOut, errOut := runSubprocess(t, wsDir, env, nil, gwBin, "caps", "--full", "--json")
 	if code != 0 {
 		t.Fatalf("gw caps --json failed: %s", errOut)
 	}

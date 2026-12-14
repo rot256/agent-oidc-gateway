@@ -219,7 +219,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 	requireBudget := func(want int) string {
 		t.Helper()
 		var caps gwclient.CapabilitiesResponse
-		if err := json.Unmarshal([]byte(must(nil, "caps", "--json")), &caps); err != nil {
+		if err := json.Unmarshal([]byte(must(nil, "caps", "--full", "--json")), &caps); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.ContainsFunc(caps.Secrets, func(sec gwclient.SecretCapability) bool {
@@ -238,7 +238,7 @@ func TestIntegrationRunRaw(t *testing.T) {
 			if status := must(nil, "status"); !strings.Contains(status, terms) {
 				t.Fatal("status omitted the live budget")
 			}
-			if text := must(nil, "caps"); !strings.Contains(text, terms) || !strings.Contains(text, "deploy-key raw=true") {
+			if text := must(nil, "caps", "--full"); !strings.Contains(text, terms) || !strings.Contains(text, "deploy-key raw=true") {
 				t.Fatal("caps omitted the live budget or raw capability")
 			}
 			return grant.GrantID

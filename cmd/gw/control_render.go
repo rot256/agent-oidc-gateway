@@ -35,6 +35,12 @@ func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestS
 			} else {
 				fmt.Fprintf(stderr, "pair[%d]: %s\n", issue.Index, msg)
 			}
+			if name := gwclient.SanitizeDisplayText(issue.Capability); name != "" {
+				fmt.Fprintf(stderr, "  capability: %s\n", name)
+			}
+			if pair := gwclient.SanitizeDisplayText(issue.Pair); pair != "" {
+				fmt.Fprintf(stderr, "  pair: %s\n", pair)
+			}
 			if sug := gwclient.SanitizeDisplayText(issue.Suggestion); sug != "" {
 				fmt.Fprintf(stderr, "  suggestion: %s\n", sug)
 			}
@@ -144,7 +150,11 @@ func formatLiveGrantLine(g gwclient.RequestPairResult) string {
 		parts = append(parts, gwclient.SanitizeDisplayText(g.GrantID))
 	}
 	parts = appendGrantDescriptor(parts, g)
-	return strings.Join(appendGrantTerms(parts, g), " ")
+	parts = appendGrantTerms(parts, g)
+	if g.Capability != nil {
+		parts = append(parts, "capability="+formatCapabilityName(g.Capability.Name, g.Capability.Target))
+	}
+	return strings.Join(parts, " ")
 }
 
 func appendGrantDescriptor(parts []string, grant gwclient.RequestPairResult) []string {
@@ -201,7 +211,7 @@ func appendGrantTerms(parts []string, grant gwclient.RequestPairResult) []string
 	return parts
 }
 
-func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []gwclient.RequestView) {
+func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []gwclient.RequestView, full bool) {
 	fmt.Fprintf(w, "name: %s\n", gwclient.SanitizeDisplayText(caps.Name))
 	fmt.Fprintf(w, "client: %s\n", gwclient.SanitizeDisplayText(caps.Client))
 	fmt.Fprintf(w, "principal_id: %s\n", gwclient.SanitizeDisplayText(caps.PrincipalID))
@@ -213,9 +223,16 @@ func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []
 	}
 
 	printRuleSummaries(w, "standing", caps.Standing)
-	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
-	for _, g := range caps.LiveGrants {
-		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	if full {
+		fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
+		for _, g := range caps.LiveGrants {
+			fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+		}
+		if len(caps.CapabilityAccess) > 0 {
+			printAccess(w, gwclient.CapabilitiesResponse{CapabilityAccess: caps.CapabilityAccess}, true)
+		}
+	} else {
+		printAccess(w, caps, false)
 	}
 
 	fmt.Fprintf(w, "requests: %d\n", len(reqs))
@@ -253,6 +270,7 @@ func printReleaseResponse(w io.Writer, res gwclient.ReleaseResponse) {
 func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	fmt.Fprintf(w, "name: %s\n", gwclient.SanitizeDisplayText(caps.Name))
 	fmt.Fprintf(w, "client: %s\n", gwclient.SanitizeDisplayText(caps.Client))
+	printCapabilityList(w, caps.Capabilities, true)
 	fmt.Fprintf(w, "principal_id: %s\n", gwclient.SanitizeDisplayText(caps.PrincipalID))
 	if caps.BranchPrefix != "" {
 		fmt.Fprintf(w, "branch_prefix: %s\n", gwclient.SanitizeDisplayText(caps.BranchPrefix))
@@ -462,6 +480,9 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
 	for _, g := range caps.LiveGrants {
 		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	}
+	if len(caps.CapabilityAccess) > 0 {
+		printAccess(w, gwclient.CapabilitiesResponse{CapabilityAccess: caps.CapabilityAccess}, true)
 	}
 }
 

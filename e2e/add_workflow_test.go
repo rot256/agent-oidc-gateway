@@ -164,7 +164,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if got := runGW(nil, "rm", "token:use=review@https://review.example.com"); got.code != 0 || !strings.Contains(got.out, "released_grants: 1") {
 		t.Fatalf("gw rm single pair: %+v", got)
 	}
-	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
+	if st := runGW(nil, "status", "--full"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
 		t.Fatalf("status after single gw rm: %+v", st)
 	}
 
@@ -216,7 +216,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if waitCanceled.code != 1 || !strings.Contains(waitCanceled.out, "status: canceled") {
 		t.Fatalf("gw wait after clear: %+v", waitCanceled)
 	}
-	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
+	if st := runGW(nil, "status", "--full"); st.code != 0 || !strings.Contains(st.out, "live_grants: 1") || !strings.Contains(st.out, "token:raw raw-fixture") {
 		t.Fatalf("gw clear must not touch live grants: %+v", st)
 	}
 	// An instant-only gw add after clear (a lifetime asks for a grant rather
@@ -233,7 +233,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if rmAll := runGW(nil, "rm", "--all"); rmAll.code != 0 || !strings.Contains(rmAll.out, "released_grants: 2") || !strings.Contains(rmAll.out, "remaining_grants: 0") {
 		t.Fatalf("gw rm --all: %+v", rmAll)
 	}
-	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 0") {
+	if st := runGW(nil, "status", "--full"); st.code != 0 || !strings.Contains(st.out, "live_grants: 0") {
 		t.Fatalf("status after gw rm --all: %+v", st)
 	}
 
@@ -278,7 +278,7 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if body := submitForm(t, ui, f.uiOrigin, concForm, http.StatusOK); !strings.Contains(body, "Access Approved") {
 		t.Fatalf("concurrent approval failed")
 	}
-	if st := runGW(nil, "status"); st.code != 0 || !strings.Contains(st.out, "live_grants: 2") {
+	if st := runGW(nil, "status", "--full"); st.code != 0 || !strings.Contains(st.out, "live_grants: 2") {
 		t.Fatalf("expected 2 approved grants after concurrent gw add, got:\n%s", st.out)
 	}
 }

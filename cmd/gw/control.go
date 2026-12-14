@@ -170,13 +170,15 @@ func parsePositionalPairs(pos []string) ([]gwclient.PairInput, error) {
 
 func printAddUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw add <permission>[=<target>]... [options]")
+	fmt.Fprintln(w, "       gw add <capability>[=<target>]... [options]")
 	fmt.Fprintln(w, "       gw add --json <file|->")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Add permissions to the pending access request, or create one if none is pending.")
 	fmt.Fprintln(w, "Prints the approval link and expires_at, when the request expires undecided")
 	fmt.Fprintln(w, "(the same link and time while that request remains pending).")
-	fmt.Fprintln(w, "Each argument names one pair, split at the first '='. All pairs are validated")
-	fmt.Fprintln(w, "together on the server; if any pair is rejected, nothing is changed.")
+	fmt.Fprintln(w, "Each argument names one pair, split at the first '=', or a capability from")
+	fmt.Fprintln(w, "gw caps, which adds every pair it expands to. All pairs are validated together")
+	fmt.Fprintln(w, "on the server; if any pair is rejected, nothing is changed.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --lifetime <value>        Rarely needed: lifetime instead of the configured terms:")
@@ -205,10 +207,11 @@ func printClearUsage(w io.Writer) {
 }
 
 func printStatusUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw status [<request_id>]")
+	fmt.Fprintln(w, "Usage: gw status [--full] [<request_id>]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show live grants and pending or recent requests for this workspace identity,")
-	fmt.Fprintln(w, "or inspect one request by ID.")
+	fmt.Fprintln(w, "or inspect one request by ID. Grants requested through a capability show as")
+	fmt.Fprintln(w, "one line per capability and target; --full lists each of their pairs.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "With <request_id>, exits 0 when approved, 10 when pending, 11 when declined,")
 	fmt.Fprintln(w, "12 when expired, and 1 when canceled or on operational error. Use \"gw wait\" to")
@@ -217,10 +220,12 @@ func printStatusUsage(w io.Writer) {
 
 func printRmUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw rm <permission>[=<target>]... [--source-ip <ip>]")
+	fmt.Fprintln(w, "       gw rm <capability>[=<target>]...")
 	fmt.Fprintln(w, "       gw rm --grant <grant_id> [--grant <grant_id> ...]")
 	fmt.Fprintln(w, "       gw rm --all")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Release active grants for this identity.")
+	fmt.Fprintln(w, "Release active grants for this identity. A capability releases every pair")
+	fmt.Fprintln(w, "it expands to.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --all               Release all active grants")
@@ -229,12 +234,16 @@ func printRmUsage(w io.Writer) {
 }
 
 func printCapsUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw caps [--json]")
+	fmt.Fprintln(w, "Usage: gw caps [--full] [--json]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Show this workspace identity, configured permission catalog, and live grants.")
+	fmt.Fprintln(w, "Show the capabilities this workspace identity can request (named sets of")
+	fmt.Fprintln(w, "permissions the gateway owner defined, requested with gw add <name>[=OWNER/REPO]),")
+	fmt.Fprintln(w, "its live grants and its standing access.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --json   Print JSON capabilities response")
+	fmt.Fprintln(w, "  --full   Also show every permission you can request, the configured")
+	fmt.Fprintln(w, "           resources, and each pair of every capability and grant")
+	fmt.Fprintln(w, "  --json   Print JSON (with --full, the whole capabilities response)")
 }
 
 func printDocsUsage(w io.Writer) {
@@ -703,8 +712,12 @@ func invalidRedemptionLimit(limit *int) bool {
 	return limit != nil && (*limit <= 0 || *limit > math.MaxInt32)
 }
 
+var statusFlagSpecs = []flagSpec{
+	{name: "full", kind: flagBool},
+}
+
 func runStatus(ctx context.Context, args []string, opts cliOptions) int {
-	pf, errMsg, ok := parseInterspersedFlags(args, nil)
+	pf, errMsg, ok := parseInterspersedFlags(args, statusFlagSpecs)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "gw status: %s; run \"gw status --help\" for usage\n", errMsg)
 		return exitUsage
@@ -725,6 +738,10 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
+	if len(pf.positional) == 1 && pf.bools["full"] {
+		fmt.Fprintln(opts.stderr, "gw status: --full lists all live grants and takes no request ID; run \"gw status --help\" for usage")
+		return exitUsage
+	}
 	if len(pf.positional) == 1 {
 		view, err := sess.GetRequestStatus(ctx, pf.positional[0], 0)
 		if err != nil {
@@ -752,7 +769,7 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	var outBuf bytes.Buffer
-	printOverallStatus(&outBuf, caps, reqs)
+	printOverallStatus(&outBuf, caps, reqs, pf.bools["full"])
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw status", outBuf.Bytes(), "") {
 		return exitError
 	}
@@ -866,6 +883,7 @@ func runRm(ctx context.Context, args []string, opts cliOptions) int {
 
 var capsFlagSpecs = []flagSpec{
 	{name: "json", kind: flagBool},
+	{name: "full", kind: flagBool},
 }
 
 func runCaps(ctx context.Context, args []string, opts cliOptions) int {
@@ -895,8 +913,13 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 		printControlAPIError(opts.stderr, "gw caps", err, false)
 		return exitError
 	}
+	full := pf.bools["full"]
 	if pf.bools["json"] {
-		encoded, err := strictjson.Marshal(caps, jsontext.WithIndent("  "))
+		var value any = caps
+		if !full {
+			value = summarizeCapabilities(caps)
+		}
+		encoded, err := strictjson.Marshal(value, jsontext.WithIndent("  "))
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "gw caps: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitError
@@ -909,7 +932,11 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 		return exitOK
 	}
 	var buf bytes.Buffer
-	printCapabilities(&buf, caps)
+	if full {
+		printCapabilities(&buf, caps)
+	} else {
+		printCapabilitySummary(&buf, caps)
+	}
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw caps", buf.Bytes(), "") {
 		return exitError
 	}

@@ -252,7 +252,7 @@ var gwCommands = map[string]gwCommand{
 	"add":      {run: runAdd, flags: flagSpecNames(addFlagSpecs)},
 	"wait":     {run: runWait},
 	"clear":    {run: runClear},
-	"status":   {run: runStatus},
+	"status":   {run: runStatus, flags: flagSpecNames(statusFlagSpecs)},
 	"rm":       {run: runRm, flags: flagSpecNames(rmFlagSpecs)},
 	"caps":     {run: runCaps, flags: flagSpecNames(capsFlagSpecs)},
 	"docs":     {run: runDocs},

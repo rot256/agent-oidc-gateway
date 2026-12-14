@@ -131,15 +131,15 @@ func TestParsePositionalPairs(t *testing.T) {
 	}{
 		{
 			name: "permission with single target",
-			in:   []string{"github:read=owner/repo"},
-			want: []gwclient.PairInput{{Permission: "github:read", Target: "owner/repo"}},
+			in:   []string{"github:contents:read=owner/repo"},
+			want: []gwclient.PairInput{{Permission: "github:contents:read", Target: "owner/repo"}},
 		},
 		{
 			name: "multiple pairs with explicit equals",
-			in:   []string{"github:read=owner/repo1", "github:read=owner/repo2@main"},
+			in:   []string{"github:contents:read=owner/repo1", "github:contents:read=owner/repo2@main"},
 			want: []gwclient.PairInput{
-				{Permission: "github:read", Target: "owner/repo1"},
-				{Permission: "github:read", Target: "owner/repo2@main"},
+				{Permission: "github:contents:read", Target: "owner/repo1"},
+				{Permission: "github:contents:read", Target: "owner/repo2@main"},
 			},
 		},
 		{
@@ -160,11 +160,11 @@ func TestParsePositionalPairs(t *testing.T) {
 		},
 		{
 			name: "mixed targetless and equals tokens map one-to-one",
-			in:   []string{"aws:assume", "bad=target", "github:read="},
+			in:   []string{"aws:assume", "bad=target", "github:contents:read="},
 			want: []gwclient.PairInput{
 				{Permission: "aws:assume", Target: ""},
 				{Permission: "bad", Target: "target"},
-				{Permission: "github:read", Target: ""},
+				{Permission: "github:contents:read", Target: ""},
 			},
 		},
 	}
@@ -198,7 +198,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 		{"help", "docs"},
 		{"add", "--help"},
 		{"add", "-h"},
-		{"add", "github:read=owner/repo", "--help"},
+		{"add", "github:contents:read=owner/repo", "--help"},
 		{"wait", "--help"},
 		{"wait", "-h"},
 		{"clear", "--help"},
@@ -268,12 +268,12 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 		{"help", "unknown-RAW_SENTINEL"},
 		{"add"},
 		{"add", "--unknown-RAW_SENTINEL"},
-		{"add", "github:read=owner/repo", "--lifetime="},
-		{"add", "github:read=owner/repo", "--source-ip="},
-		{"add", "github:read=owner/repo", "--refresh=RAW_SENTINEL"},
-		{"add", "github:read=owner/repo", "--max-redemptions=RAW_SENTINEL"},
+		{"add", "github:contents:read=owner/repo", "--lifetime="},
+		{"add", "github:contents:read=owner/repo", "--source-ip="},
+		{"add", "github:contents:read=owner/repo", "--refresh=RAW_SENTINEL"},
+		{"add", "github:contents:read=owner/repo", "--max-redemptions=RAW_SENTINEL"},
 		{"add", "--json="},
-		{"add", "--json", "req.json", "github:read=owner/repo"},
+		{"add", "--json", "req.json", "github:contents:read=owner/repo"},
 		{"wait", "extra-RAW_SENTINEL"},
 		{"wait", "--unknown=RAW_SENTINEL"},
 		{"clear", "extra-RAW_SENTINEL"},
@@ -281,7 +281,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 		{"status", "id1", "id2-RAW_SENTINEL"},
 		{"status", "--unknown=RAW_SENTINEL"},
 		{"rm"},
-		{"rm", "--all", "github:read=owner/repo-RAW_SENTINEL"},
+		{"rm", "--all", "github:contents:read=owner/repo-RAW_SENTINEL"},
 		{"rm", "--all", "--grant", "gr_RAW_SENTINEL"},
 		{"rm", "--grant", ""},
 		{"rm", "--all", "--source-ip", "93.184.216.10"},
@@ -479,7 +479,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			},
 		},
 		CredentialGroups: map[string][]string{
-			"auto-gh":     {"github:read example/auto-repo", "github:read example/auto-two", "github:contents:write example/auto-repo@*"},
+			"auto-gh":     {"github:contents:read example/auto-repo", "github:contents:read example/auto-two", "github:contents:write example/auto-repo@*"},
 			"auto-aws":    {"aws:assume deploy-role", "aws:assume unbound-role"},
 			"auto-hcloud": {"hcloud:write staging*"},
 			"auto-ssh":    {"ssh:prod-box:ops"},
@@ -800,31 +800,31 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	}{
 		{
 			name: "duplicate lifetime member in defaults",
-			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"defaults":{"lifetime":"30m","lifetime":"1h"}}`,
+			body: `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"defaults":{"lifetime":"30m","lifetime":"1h"}}`,
 		},
 		{
 			name: "duplicate permission member in pair",
-			body: `{"pairs":[{"permission":"sign:commit","permission":"github:read","target":"example/auto-repo"}]}`,
+			body: `{"pairs":[{"permission":"sign:commit","permission":"github:contents:read","target":"example/auto-repo"}]}`,
 		},
 		{
 			name: "mis-cased top-level Pairs field",
-			body: `{"Pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`,
+			body: `{"Pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`,
 		},
 		{
 			name: "mis-cased pair Permission field",
-			body: `{"pairs":[{"Permission":"github:read","target":"example/auto-repo"}]}`,
+			body: `{"pairs":[{"Permission":"github:contents:read","target":"example/auto-repo"}]}`,
 		},
 		{
 			name: "reason field rejected",
-			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"reason":"not allowed"}`,
+			body: `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"reason":"not allowed"}`,
 		},
 		{
 			name: "unknown field",
-			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"extra_member":true}`,
+			body: `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}],"extra_member":true}`,
 		},
 		{
 			name: "trailing JSON object",
-			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}{}`,
+			body: `{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}{}`,
 		},
 	}
 
@@ -846,7 +846,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 	}
 
 	// Verify zero grants and zero requests exist after all rejected JSON payloads.
-	code, statusOut, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, statusOut, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(statusOut, "live_grants: 0") || !strings.Contains(statusOut, "requests: 0") {
 		t.Fatalf("expected zero grants/requests after invalid JSON rejections, got code=%d out=\n%s", code, statusOut)
 	}
@@ -879,7 +879,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 		}
 	}
 
-	code, statusOut, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, statusOut, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(statusOut, "live_grants: 0") || !strings.Contains(statusOut, "requests: 0") {
 		t.Fatalf("expected zero grants/requests after --json auto rejections, got code=%d out=\n%s", code, statusOut)
 	}
@@ -985,9 +985,9 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	cg.overrideCapsRaw = rawCaps
 	cg.mu.Unlock()
 
-	code, capsText, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps")
+	code, capsText, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("gw caps text failed: code=%d err=%q", code, errOut)
+		t.Fatalf("gw caps --full text failed: code=%d err=%q", code, errOut)
 	}
 	for _, bad := range []string{"\x1b", "\u009b", "\u202e"} {
 		if strings.Contains(capsText, bad) {
@@ -995,7 +995,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 		}
 	}
 
-	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full", "--json")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw caps --json failed: code=%d err=%q", code, errOut)
 	}
@@ -1309,7 +1309,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw add: exit=%d stderr=%q", reqExit, reqStderr)
 	}
-	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(stAfterReq, " pending ") || !strings.Contains(stAfterReq, "live_grants: 1") {
 		t.Fatalf("expected pending request and live grant after closed-stdout gw add, got:\n%s", stAfterReq)
 	}
@@ -1318,7 +1318,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	if clrExit != exitError || !strings.Contains(clrStderr, "pending request was canceled on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw clear: exit=%d stderr=%q", clrExit, clrStderr)
 	}
-	code, stAfterClr, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, stAfterClr, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || strings.Contains(stAfterClr, " pending ") || !strings.Contains(stAfterClr, "live_grants: 1") {
 		t.Fatalf("expected pending request canceled and live grant kept after closed-stdout gw clear, got:\n%s", stAfterClr)
 	}
@@ -1327,7 +1327,7 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 	if relExit != exitError || !strings.Contains(relStderr, "release was committed on the gateway; run \"gw status\" to inspect") {
 		t.Fatalf("closed-stdout gw rm --all: exit=%d stderr=%q", relExit, relStderr)
 	}
-	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(stAfterRel, "live_grants: 0") {
 		t.Fatalf("expected grants released after closed-stdout gw rm --all, got:\n%s", stAfterRel)
 	}
@@ -1547,9 +1547,9 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	// 2. gw caps (plain text and --json) & gw docs
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("gw caps: code=%d err=%q", code, errOut)
+		t.Fatalf("gw caps --full: code=%d err=%q", code, errOut)
 	}
 	for _, want := range []string{
 		"name: app\n",
@@ -1566,11 +1566,11 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		"live_grants: 0",
 	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("gw caps missing %q:\n%s", want, out)
+			t.Fatalf("gw caps --full missing %q:\n%s", want, out)
 		}
 	}
 
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full", "--json")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
 	}
@@ -1640,7 +1640,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	// Confirm zero live grants and zero requests were created after all rejections.
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || !strings.Contains(out, "live_grants: 0") || !strings.Contains(out, "requests: 0") {
 		t.Fatalf("expected zero state after rejections, got code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -1847,8 +1847,8 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("second gw add missing its pair:\n%s", secondOut)
 	}
 
-	// 3. gw status (without ID) shows 1 live grant and 2 request records with approval_url, exits 0.
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	// 3. gw status --full (without ID) shows 1 live grant and 2 request records with approval_url, exits 0.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw status list: code=%d err=%q", code, errOut)
 	}
@@ -1875,7 +1875,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if code != exitError || !strings.Contains(out, "status: canceled") {
 		t.Fatalf("expected canceled appended record status to exit 1, got code=%d out=%q", code, out)
 	}
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "live_grants: 1") {
 		t.Fatalf("gw clear must not touch live grants:\n%s", out)
 	}
@@ -1910,7 +1910,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if code != exitOK || errOut != "" || !strings.Contains(out, "request_id: "+nextReqID) || !strings.Contains(out, "status: approved") {
 		t.Fatalf("gw wait after approval: code=%d out=%q err=%q", code, out, errOut)
 	}
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--full")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "live_grants: 2") {
 		t.Fatalf("gw status after approval: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -2408,9 +2408,9 @@ func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
 	cg.mu.Unlock()
 
 	// JSON output carries exact names when decoded, with no raw control/format runes on stdout.
-	code, capsJSON, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps", "--json")
+	code, capsJSON, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps", "--full", "--json")
 	if code != exitOK || errOut != "" {
-		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
+		t.Fatalf("gw caps --full --json: code=%d err=%q", code, errOut)
 	}
 	for _, r := range capsJSON {
 		if r == '\n' {
@@ -2432,7 +2432,7 @@ func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
 	}
 
 	// Human-readable output visibly escapes ZWJ and NBSP instead of dropping them.
-	code, capsText, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps")
+	code, capsText, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "caps", "--full")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw caps text: code=%d err=%q", code, errOut)
 	}
@@ -2533,7 +2533,7 @@ func TestCLIMixedApprovedStatusShowsPairDisposition(t *testing.T) {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
-	// Mixed add: auto github:read + manual sign:commit.
+	// Mixed add: auto github:contents:read + manual sign:commit.
 	code, addOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
 		"add", "--lifetime", "default", "github:contents:read=example/auto-repo", "sign:commit")
 	if code != exitPending || errOut != "" {
@@ -2577,7 +2577,7 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 		PrincipalID: "agent:capsjson",
 		Lifetimes:   gwclient.LifetimesCapability{Idle: "1h", Max: "1h"},
 		Permissions: []gwclient.PermissionCapability{{
-			Permission:   "github:read",
+			Permission:   "github:contents:read",
 			TargetFormat: "owner/repo",
 			Description:  "Read repo \x1b[31mANSI\x1b[0m \u202eBIDI path\\to\\file",
 		}},
@@ -2595,7 +2595,7 @@ func TestCLICapsJSONPreservesRawValues(t *testing.T) {
 	cg.overrideCapsRaw = raw
 	cg.mu.Unlock()
 
-	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--full", "--json")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw caps --json failed: code=%d err=%q", code, errOut)
 	}

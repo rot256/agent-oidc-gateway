@@ -1808,7 +1808,7 @@ func TestRealGitHubE2E(t *testing.T) {
 	// Step 1: Enroll agent named "canary" and assert exact literal expected name,
 	// prefix, and heartbeat destination before any write.
 	mustGW(t, "enroll", wsDir, []string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", realGitHubCanarySlug)
-	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--json")
+	capsRes := mustGW(t, "capabilities", wsDir, nil, "caps", "--full", "--json")
 	var caps gwclient.CapabilitiesResponse
 	if err := json.Unmarshal([]byte(capsRes.out), &caps); err != nil {
 		t.Fatalf("step capabilities: decode gw caps --json: %v\n%s", err, capsRes.out)
