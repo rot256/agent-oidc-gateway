@@ -420,6 +420,14 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	if err != nil {
 		return addCommand{}, gwclient.FormatClientError(err), false
 	}
+	for _, p := range pairs {
+		if tok, found := findCatalogPlaceholder(p.Permission); found {
+			return addCommand{}, fmt.Sprintf("placeholder %s must be replaced with a real value", tok), false
+		}
+		if tok, found := findCatalogPlaceholder(p.Target); found {
+			return addCommand{}, fmt.Sprintf("placeholder %s must be replaced with a real value", tok), false
+		}
+	}
 	lifetime := pf.strings["lifetime"]
 	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
 		return addCommand{}, gwclient.ErrInvalidUTF8.Error(), false
