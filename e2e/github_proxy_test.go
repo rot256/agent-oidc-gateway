@@ -125,6 +125,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	runGit(work, "clone", "--bare", seed, filepath.Join(gitRoot, other+".git"))
 
 	stopped := make(chan struct{})
+	draftStarted, draftCanceled := make(chan struct{}), make(chan struct{})
 	var prs, merges, storage, uploads, calls atomic.Int32
 	var widgetsRequests, otherRequests atomic.Int32
 	recordRepo := func(name string) {
@@ -179,6 +180,15 @@ func TestNativeGitHubProxy(t *testing.T) {
 		case "/repos/Acme/other.git":
 			w.WriteHeader(http.StatusNotFound)
 		case "/repos/" + slug + "/releases/tags/v1":
+			// gh races this published lookup against GraphQL for a draft.
+			// Start both so this response deterministically cancels the draft.
+			select {
+			case <-draftStarted:
+			case <-time.After(15 * time.Second):
+				t.Error("release draft lookup never reached the fixture")
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 			jsonReply(map[string]any{"tag_name": "v1", "assets": []map[string]any{
 				{"id": 7, "name": "sample.txt", "url": "https://api.github.com/repos/" + slug + "/releases/assets/7"},
 			}})
@@ -247,7 +257,14 @@ func TestNativeGitHubProxy(t *testing.T) {
 					"projectItems": map[string]any{"nodes": []any{}, "totalCount": 0},
 				}}}
 			case strings.Contains(in.Query, "RepositoryReleaseByTag"):
-				data = map[string]any{"repository": map[string]any{"release": nil}}
+				close(draftStarted)
+				select {
+				case <-r.Context().Done():
+					close(draftCanceled)
+				case <-time.After(15 * time.Second):
+					t.Error("the published lookup did not cancel its draft lookup")
+				}
+				return
 			default:
 				t.Error("unexpected fake GraphQL operation")
 				w.WriteHeader(http.StatusBadRequest)
@@ -696,10 +713,38 @@ func TestNativeGitHubProxy(t *testing.T) {
 	}
 	must(checkout, "run", "gh", "pr", "create", "-R", slug, "--base", "main", "--head", "topic", "--title", "Fixture", "--body", "Fixture")
 	must(checkout, "run", "gh", "pr", "merge", "42", "-R", slug, "--merge")
+	releaseAudit := len(fixture.log.String())
 	must(work, "run", "gh", "release", "download", "v1", "-R", slug, "--pattern", "sample.txt")
 	b, err := os.ReadFile(filepath.Join(work, "sample.txt"))
 	if err != nil || string(b) != "release fixture\n" || storage.Load() != 1 || prs.Load() != 1 || merges.Load() != 1 {
 		t.Fatalf("native mutations and download did not reach the fake: %v", err)
+	}
+	select {
+	case <-draftCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the draft lookup was still running after the release downloaded")
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		found := false
+		for _, line := range strings.Split(fixture.log.String()[releaseAudit:], "\n") {
+			var event struct {
+				Msg, Method, Path, Result string
+				Status                    int
+			}
+			if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "github_proxy_request" && event.Method == http.MethodPost && event.Path == "/graphql" {
+				if event.Result != "interrupted" || event.Status != http.StatusRequestTimeout {
+					t.Fatalf("canceled release lookup audit = %d %s, want 408 interrupted", event.Status, event.Result)
+				}
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("missing audit for the canceled release lookup")
+		}
 	}
 
 	client := proxyFixtureClient(t, p.URL, p.CAPath)

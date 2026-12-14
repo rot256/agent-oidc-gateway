@@ -88,6 +88,10 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	}
 	auth, err := s.proxyAuthorization(r.Context(), identity)
 	if err != nil {
+		if proxyCancellationOutcome(r.Context(), err) == "interrupted" {
+			outcome = "interrupted"
+			return proxyRequestInterrupted(w)
+		}
 		return proxyGrantRefusal(w, err)
 	}
 	sessionID, grantID = auth.SessionID, auth.GrantID
@@ -103,6 +107,31 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
 	ctx, cancel := auth.BindContext(r.Context())
 	defer cancel()
+	fail := func(err error) int {
+		outcome = proxyCancellationOutcome(ctx, err)
+		switch outcome {
+		case "revoked":
+			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+		case "interrupted":
+			return proxyRequestInterrupted(w)
+		default:
+			outcome = "upstream_error"
+			return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub proxy request failed.")
+		}
+	}
+	stopped := func() int {
+		// The grant's Done channel can close before its synchronous
+		// request cancellation callback runs.
+		grantEnded := isAuthEnded(auth)
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
+		if grantEnded {
+			outcome = "revoked"
+			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+		}
+		return 0
+	}
 
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Time{})
@@ -137,35 +166,34 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	} else {
 		out.Header.Set("Authorization", "Bearer "+token)
 	}
-	if isAuthEnded(auth) || ctx.Err() != nil {
-		outcome = "revoked"
-		return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+	if status := stopped(); status != 0 {
+		return status
 	}
 	resp, err := s.proxyRoundTrip(out)
 	if err != nil {
-		if isAuthEnded(auth) {
-			outcome = "revoked"
-			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
-		}
-		outcome = "upstream_error"
-		return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub proxy request failed.")
+		return fail(err)
 	}
 	defer resp.Body.Close()
 	if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
 		outcome = "upstream_encoding"
 		return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub returned an unsupported content encoding.")
 	}
-	if ctx.Err() != nil {
-		outcome = "revoked"
-		return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+	if status := stopped(); status != 0 {
+		return status
 	}
 
+	watchDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(watchDone)
 		now := time.Now()
 		_ = controller.SetReadDeadline(now)
 		_ = controller.SetWriteDeadline(now)
 	})
-	defer stop()
+	defer func() {
+		if !stop() {
+			<-watchDone
+		}
+	}()
 
 	headers := make(http.Header)
 	wire.CopyHeaders(headers, resp.Header)
@@ -180,16 +208,67 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 	w.Header().Set("Cache-Control", "no-store")
 	status = resp.StatusCode
 	w.WriteHeader(status)
-	if controller.Flush() != nil || redactor.Copy(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, resp.Body) != nil || ctx.Err() != nil || controller.Flush() != nil {
-		outcome = "interrupted"
-		if isAuthEnded(auth) {
-			outcome = "revoked"
-		}
+	outcome = deliverProxyResponse(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, redactor, resp.Body)
+	if outcome != "complete" {
 		// Incomplete transfers must not end as successful HTTP messages.
 		panic(http.ErrAbortHandler)
 	}
-	outcome = "complete"
 	return status
+}
+
+func proxyRequestInterrupted(w http.ResponseWriter) int {
+	return proxyRefusal(w, http.StatusRequestTimeout, errcode.RequestInterrupted, "The GitHub proxy request was interrupted.")
+}
+
+// proxyCancellationOutcome uses the first cancellation on the bound context.
+// When a transport error is available, check that it came from that signal.
+// A provider failure can occur even if the caller disconnects soon afterward.
+func proxyCancellationOutcome(ctx context.Context, err error) string {
+	cause := context.Cause(ctx)
+	if cause == nil || (err != nil && !errors.Is(err, cause) && !errors.Is(err, ctx.Err())) {
+		return ""
+	}
+	if errors.Is(cause, credservice.ErrAccessDenied) {
+		return "revoked"
+	}
+	return "interrupted"
+}
+
+type proxyDeliveryWriter struct {
+	wire.FlushWriter
+	failed bool
+}
+
+func (w *proxyDeliveryWriter) Write(p []byte) (int, error) {
+	n, err := w.FlushWriter.Write(p)
+	w.failed = err != nil
+	return n, err
+}
+
+func deliverProxyResponse(dst wire.FlushWriter, redactor wire.Redactor, src io.Reader) string {
+	interrupted := func() string {
+		if outcome := proxyCancellationOutcome(dst.Context, nil); outcome != "" {
+			return outcome
+		}
+		return "interrupted"
+	}
+	if dst.Context.Err() != nil || dst.Flush() != nil {
+		return interrupted()
+	}
+	writer := proxyDeliveryWriter{FlushWriter: dst}
+	if err := redactor.Copy(&writer, src); err != nil {
+		if writer.failed {
+			return interrupted()
+		}
+		if outcome := proxyCancellationOutcome(dst.Context, err); outcome != "" {
+			return outcome
+		}
+		return "upstream_error"
+	}
+	if dst.Context.Err() != nil || dst.Flush() != nil || dst.Context.Err() != nil {
+		return interrupted()
+	}
+	return "complete"
 }
 
 func (s *Service) proxyRoundTrip(request *http.Request) (*http.Response, error) {
