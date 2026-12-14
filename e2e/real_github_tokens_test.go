@@ -30,7 +30,10 @@ import (
 // fine-grained canary passed. The pull request reads therefore run with
 // each token: the fine-grained GW_E2E_GITHUB_TOKEN, the broad classic
 // GW_E2E_GITHUB_PAT and the classic GW_E2E_GITHUB_PAT_NOPROJECT (scopes
-// repo and workflow).
+// repo and workflow). Without read:org GitHub also refuses the team
+// reviewers of review requests whole, so with that token pr view and
+// --json reviewRequests fail, as in gh, with the typed refusal naming
+// read:org, and the reads that leave review requests out work.
 
 // prViewDefaultJSONFields are the fields gh 2.107.0's pr view reads for its
 // text output (defaultFields in pkg/cmd/pr/view/view.go) that gw gh
@@ -52,8 +55,12 @@ type ghOutcome struct {
 }
 
 var (
-	ghSucceeded      = ghOutcome{}
-	ghChecksRefused  = ghOutcome{Exit: 1, Status: http.StatusBadGateway, Code: "checks_forbidden"}
+	ghSucceeded     = ghOutcome{}
+	ghOrgRefused    = ghOutcome{Exit: 1, Status: http.StatusForbidden, Code: "upstream_forbidden"}
+	ghChecksRefused = ghOutcome{Exit: 1, Status: http.StatusBadGateway, Code: "checks_forbidden"}
+	// ghOrgRefusal is what gw prints when GitHub refuses a read for the
+	// read:org scope.
+	ghOrgRefusal     = "gw gh: gateway error (403 upstream_forbidden): GitHub refused the query: the gateway's GitHub token lacks the read:org scope that this read needs. Retrying will not help.\n"
 	reGWGatewayError = regexp.MustCompile(`(?m)^gw gh: gateway error \((\d{3}) ([a-z0-9_]+)\)`)
 )
 
@@ -113,7 +120,10 @@ type realGitHubTokenReads struct {
 	// checksReadable says whether GitHub lets the token read checks; the
 	// reads that need them are refused with checks_forbidden otherwise.
 	checksReadable bool
-	run            func(t *testing.T, args ...string) commandResult
+	// orgReadable says whether GitHub serves the token a team's fields: a
+	// classic token needs read:org.
+	orgReadable bool
+	run         func(t *testing.T, args ...string) commandResult
 }
 
 // expect runs gw and fails the test unless it ends as want. Any other 502
@@ -138,6 +148,10 @@ func (r realGitHubTokenReads) expect(t *testing.T, step string, want ghOutcome, 
 // with gh's default view fields) and gw gh pr checks.
 func (r realGitHubTokenReads) prReads(t *testing.T) {
 	n := strconv.Itoa(r.pr.Number)
+	if !r.orgReadable {
+		r.orgRefusedReads(t)
+		return
+	}
 	text := r.expect(t, "pr-view", ghSucceeded, "gh", "pr", "view", n, "-R", r.repoSlug)
 	for _, want := range []string{"title:\t" + r.pr.Title + "\n", "state:\tOPEN\n", "number:\t" + n + "\n", "url:\t" + r.pr.URL + "\n"} {
 		if !strings.Contains(text.out, want) {
@@ -173,20 +187,60 @@ func (r realGitHubTokenReads) prReads(t *testing.T) {
 	}
 }
 
+// orgRefusedReads reads the probe pull request with a token GitHub refuses
+// a team's fields: pr view and --json with gh's default view fields (which
+// name reviewRequests) fail with the refusal naming read:org, as gh fails;
+// --json without reviewRequests and pr checks work.
+func (r realGitHubTokenReads) orgRefusedReads(t *testing.T) {
+	n := strconv.Itoa(r.pr.Number)
+	for _, args := range [][]string{
+		{"gh", "pr", "view", n, "-R", r.repoSlug},
+		{"gh", "pr", "view", n, "-R", r.repoSlug, "--json", strings.Join(prViewDefaultJSONFields, ",")},
+	} {
+		if res := r.expect(t, "pr-view-no-org", ghOrgRefused, args...); res.out != "" || res.err != ghOrgRefusal {
+			t.Fatalf("step pr-view-no-org (%s): gw %v printed\nstdout:\n%s\nstderr:\n%s\nwant only %q", r.token, args, res.out, res.err, ghOrgRefusal)
+		}
+	}
+	fields := slices.DeleteFunc(slices.Clone(prViewDefaultJSONFields), func(f string) bool { return f == "reviewRequests" })
+	if !r.checksReadable {
+		fields = slices.DeleteFunc(fields, func(f string) bool { return f == "statusCheckRollup" })
+	}
+	res := r.expect(t, "pr-view-json", ghSucceeded, "gh", "pr", "view", n, "-R", r.repoSlug, "--json", strings.Join(fields, ","))
+	var view struct {
+		Number       int               `json:"number"`
+		Title        string            `json:"title"`
+		ProjectItems []json.RawMessage `json:"projectItems"`
+	}
+	if err := json.Unmarshal([]byte(res.out), &view); err != nil || view.Number != r.pr.Number || view.Title != r.pr.Title || view.ProjectItems == nil {
+		t.Fatalf("step pr-view-json (%s): --json %s = %+v (%v):\n%s", r.token, strings.Join(fields, ","), view, err, res.out)
+	}
+	if !r.checksReadable {
+		r.expect(t, "pr-checks", ghChecksRefused, "gh", "pr", "checks", n, "-R", r.repoSlug)
+		return
+	}
+	checks := r.expect(t, "pr-checks", ghSucceeded, "gh", "pr", "checks", n, "-R", r.repoSlug)
+	if row, ok := tsvRow(checks.out, 0, realGitHubProbeJobName); !ok || len(row) < 2 || row[1] != "pass" {
+		t.Fatalf("step pr-checks (%s): gw gh pr checks %s lacks a passing %q check:\n%s", r.token, n, realGitHubProbeJobName, checks.out)
+	}
+}
+
 // classicTokenStack starts a second gateway holding a classic token, enrolls
 // an agent with it and adds the pairs the reads and the merge need (the
 // canary rule makes them standing access). It checks first that GitHub
 // reports the scopes the token is meant to have, so a misconfigured secret
 // fails here rather than as a missing regression.
-func classicTokenStack(t *testing.T, envCfg realGitHubEnvConfig, name, token string, wantProject bool, commitName, commitEmail, gatewayBin, gwBin string) *realGitHubStack {
+func classicTokenStack(t *testing.T, envCfg realGitHubEnvConfig, name, token string, wantProject, wantOrg bool, commitName, commitEmail, gatewayBin, gwBin string) *realGitHubStack {
 	t.Helper()
 	scopes, err := classicTokenScopes(t.Context(), newGitHubAPIClient(), githubpolicy.DefaultGitHubAPIBaseURL, token, envCfg.repoSlug)
 	if err != nil {
 		t.Fatalf("step %s: scopes: %v", name, err)
 	}
 	hasProject := slices.Contains(scopes, "project") || slices.Contains(scopes, "read:project")
-	if !slices.Contains(scopes, "repo") || hasProject != wantProject {
-		t.Fatalf("step %s: token scopes %q, want repo and project access %v", name, scopes, wantProject)
+	hasOrg := slices.ContainsFunc(scopes, func(s string) bool {
+		return s == "read:org" || s == "write:org" || s == "admin:org" || s == "read:discussion" || s == "write:discussion"
+	})
+	if !slices.Contains(scopes, "repo") || hasProject != wantProject || hasOrg != wantOrg {
+		t.Fatalf("step %s: token scopes %q, want repo, project access %v and organization access %v", name, scopes, wantProject, wantOrg)
 	}
 	root := t.TempDir()
 	stack := startRealGitHubStack(t, root, envCfg, token, commitName, commitEmail, gatewayBin, gwBin)
@@ -270,6 +324,7 @@ func TestGHOutcomeOf(t *testing.T) {
 		{commandResult{code: 1, err: "warning\ngw gh: gateway error (502 upstream_unavailable): GitHub could not complete the request.\n"},
 			ghOutcome{Exit: 1, Status: http.StatusBadGateway, Code: "upstream_unavailable"}},
 		{commandResult{code: 1, err: "gw gh pr merge: could not determine pull request head commit SHA\n"}, ghOutcome{Exit: 1}},
+		{commandResult{code: 1, err: ghOrgRefusal}, ghOrgRefused},
 	} {
 		if got := ghOutcomeOf(tc.res); got != tc.want {
 			t.Errorf("ghOutcomeOf(%+v) = %+v, want %+v", tc.res, got, tc.want)

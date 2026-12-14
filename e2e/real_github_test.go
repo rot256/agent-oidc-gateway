@@ -29,8 +29,9 @@ package e2e_test
 //                                 gw gh verification, and GitHub commit
 //                                 signature verification.
 //   - GW_E2E_GITHUB_PAT           Classic personal access token on
-//                                 gw-test-user with broad scopes, project
-//                                 or read:project among them.
+//                                 gw-test-user with broad scopes, repo,
+//                                 read:org and project or read:project
+//                                 among them.
 //   - GW_E2E_GITHUB_PAT_NOPROJECT Classic personal access token on
 //                                 gw-test-user with the scopes repo and
 //                                 workflow only (no project, read:project
@@ -2055,16 +2056,16 @@ func TestRealGitHubE2E(t *testing.T) {
 	// does for that token; none ends in a 502 except the typed
 	// checks_forbidden for a token GitHub does not let read checks.
 	t.Run("tokens", func(t *testing.T) {
-		readsWith := func(t *testing.T, name, token string, run func(t *testing.T, args ...string) commandResult) realGitHubTokenReads {
+		readsWith := func(t *testing.T, name, token string, orgReadable bool, run func(t *testing.T, args ...string) commandResult) realGitHubTokenReads {
 			t.Helper()
 			readable, err := tokenReadsChecks(t.Context(), ghAPIClient, githubpolicy.DefaultGitHubAPIBaseURL, token, repoSlug, probeTip)
 			if err != nil {
 				t.Fatalf("step %s: %v", name, err)
 			}
-			return realGitHubTokenReads{token: name, repoSlug: repoSlug, pr: probePR, checksReadable: readable, run: run}
+			return realGitHubTokenReads{token: name, repoSlug: repoSlug, pr: probePR, checksReadable: readable, orgReadable: orgReadable, run: run}
 		}
 		t.Run("fine-grained", func(t *testing.T) {
-			reads := readsWith(t, "GW_E2E_GITHUB_TOKEN", envCfg.githubToken, func(t *testing.T, args ...string) commandResult {
+			reads := readsWith(t, "GW_E2E_GITHUB_TOKEN", envCfg.githubToken, true, func(t *testing.T, args ...string) commandResult {
 				t.Helper()
 				return runGW(t, wsDir, nil, args...)
 			})
@@ -2073,14 +2074,14 @@ func TestRealGitHubE2E(t *testing.T) {
 		})
 		for _, tc := range []struct {
 			name, secret, token string
-			project, merge      bool
+			project, org, merge bool
 		}{
-			{name: "classic", secret: "GW_E2E_GITHUB_PAT", token: envCfg.broadPAT, project: true},
+			{name: "classic", secret: "GW_E2E_GITHUB_PAT", token: envCfg.broadPAT, project: true, org: true},
 			{name: "classic-no-project", secret: "GW_E2E_GITHUB_PAT_NOPROJECT", token: envCfg.noProjectPAT, merge: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				stack := classicTokenStack(t, envCfg, tc.name, tc.token, tc.project, commitName, commitEmail, gatewayBin, gwBin)
-				reads := readsWith(t, tc.secret, tc.token, func(t *testing.T, args ...string) commandResult {
+				stack := classicTokenStack(t, envCfg, tc.name, tc.token, tc.project, tc.org, commitName, commitEmail, gatewayBin, gwBin)
+				reads := readsWith(t, tc.secret, tc.token, tc.org, func(t *testing.T, args ...string) commandResult {
 					t.Helper()
 					return stack.run(t, stack.wsDir, nil, args...)
 				})
@@ -2088,9 +2089,21 @@ func TestRealGitHubE2E(t *testing.T) {
 				if tc.merge {
 					writes.mergeWithoutHeadSHA(t, tc.name, reads.run)
 				}
+				for deadline := time.Now().Add(10 * time.Second); !strings.Contains(stack.proc.logs.String(), `"msg":"github_token_scopes"`); time.Sleep(50 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						break
+					}
+				}
 				stack.proc.stop()
-				if logLeaksSecret(stack.proc.logs.String(), stack.secrets) {
+				logs := stack.proc.logs.String()
+				if logLeaksSecret(logs, stack.secrets) {
 					t.Fatalf("step %s: gateway log leaked a secret", tc.name)
+				}
+				// The gateway's startup scope check warns about read:org
+				// exactly when the token lacks it.
+				const orgWarning = `"level":"WARN","msg":"github_token_scope_missing","scope":"read:org"`
+				if !strings.Contains(logs, `"msg":"github_token_scopes","classic":true`) || strings.Contains(logs, orgWarning) == tc.org {
+					t.Fatalf("step %s: gateway log of the token scope check (read:org granted: %v):\n%s", tc.name, tc.org, logs)
 				}
 			})
 		}
