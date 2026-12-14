@@ -116,3 +116,17 @@ func workingDir() string {
 	}
 	return dir
 }
+
+// Ceiling returns a GW_CEILING_DIRECTORIES value that stops gw's upward
+// search for a workspace just above dir, a test's own directory. The
+// variable is colon-separated, as GIT_CEILING_DIRECTORIES is, so it cannot
+// name a directory whose path contains a colon: the test fails then rather
+// than let the search go above its directory.
+func Ceiling(t testing.TB, dir string) string {
+	t.Helper()
+	ceiling := filepath.Dir(filepath.Clean(dir))
+	if strings.Contains(ceiling, ":") {
+		t.Fatalf("GW_CEILING_DIRECTORIES cannot name %q: the list is colon-separated; run the tests with a TMPDIR whose path has no colon", ceiling)
+	}
+	return ceiling
+}

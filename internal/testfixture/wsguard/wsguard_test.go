@@ -1,9 +1,12 @@
 package wsguard
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +51,38 @@ func TestChangedSeesEnrollmentsButNotRenewals(t *testing.T) {
 	if len(changed) != 2 || changed[0].Dir != created || changed[0].Before != "missing" ||
 		changed[1].Dir != enrolled || changed[1].After != "generation gen-b" {
 		t.Fatalf("Changed = %+v", changed)
+	}
+}
+
+// fatalRecorder records the message of a Fatalf call and ends the
+// goroutine, as testing.T does.
+type fatalRecorder struct {
+	testing.TB
+	msg string
+}
+
+func (r *fatalRecorder) Helper() {}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.msg = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// Ceiling stops the search just above a test's directory, and fails the
+// test for a directory it cannot name in the colon-separated list.
+func TestCeiling(t *testing.T) {
+	if got := Ceiling(t, "/tmp/gw-test-1/TestX/001/work"); got != "/tmp/gw-test-1/TestX/001" {
+		t.Fatalf("Ceiling = %q", got)
+	}
+	rec := &fatalRecorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Ceiling(rec, "/tmp/m:/caller/t/work")
+		rec.msg = "returned"
+	}()
+	<-done
+	if !strings.Contains(rec.msg, "colon-separated") {
+		t.Fatalf("Ceiling with a colon in the path: %q, want a failure", rec.msg)
 	}
 }
