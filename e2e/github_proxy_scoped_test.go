@@ -81,7 +81,9 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": metadataID, "node_id": repositoryNode, "full_name": slug, "default_branch": "main", "parent": map[string]any{"full_name": parent}})
 			case pinned + "/readme":
 				_ = json.NewEncoder(w).Encode(map[string]string{
-					"name": "README.txt", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
+					"name": "README.txt", "path": "README.txt", "url": repoAPI + "/contents/README.txt",
+					"html_url": "https://github.com/" + slug + "/blob/main/README.txt",
+					"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("Fixture readme\n" + proxyFixtureToken)),
 				})
 			case pinned + "/releases/latest", pinned + "/releases/tags/v1", pinned + "/releases/17":
 				tag, name := "v1", "Fixture release"

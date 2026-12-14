@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -135,7 +136,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 			return allowed, nil
 		}
 		if len(checked) >= maxRelatedRepositories {
-			return false, policy.ErrUpstreamResponse
+			return false, nil
 		}
 		companion, err := s.auth.Authorize(ctx, identity, pair)
 		var missing *credservice.MissingGrantError
@@ -338,6 +339,8 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 	if read.Operation == policy.RepositoryREADME {
 		var readme struct {
 			Name     string `json:"name"`
+			Path     string `json:"path,omitempty"`
+			APIURL   string `json:"url,omitempty"`
 			Content  string `json:"content"`
 			Encoding string `json:"encoding"`
 			HTMLURL  string `json:"html_url"`
@@ -345,11 +348,21 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 		if strictjson.Unmarshal(body, &readme) != nil || readme.Encoding != "base64" {
 			return nil, policy.ErrUpstreamResponse
 		}
+		slug := read.Grant.Target.String()
+		if !validScopedRepoPath(readme.Path) {
+			return nil, policy.ErrUpstreamResponse
+		}
+		contents := url.URL{Path: "/contents/" + readme.Path}
+		if !matchesScopedResourceURL(readme.APIURL, slug, id, contents.EscapedPath()) ||
+			(readme.HTMLURL != "" && !matchesScopedREADMEPage(readme.HTMLURL, slug, readme.Path)) {
+			return nil, policy.ErrRepositoryChanged
+		}
 		decoded, err := base64.StdEncoding.DecodeString(readme.Content)
 		if err != nil {
 			return nil, policy.ErrUpstreamResponse
 		}
 		readme.Content = base64.StdEncoding.EncodeToString([]byte(redactor.String(string(decoded))))
+		readme.Path, readme.APIURL = "", ""
 		return strictjson.Marshal(readme)
 	}
 	var metadata struct {
@@ -375,11 +388,37 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 // matchesScopedResourceURL checks a provider's canonical API URL without
 // following it. GitHub may use either a named or a numeric repository path.
 func matchesScopedResourceURL(raw, slug string, id int64, suffix string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, wire.APIHost) ||
-		u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	u := scopedEvidenceURL(raw, wire.APIHost)
+	if u == nil {
 		return false
 	}
 	root, ok := strings.CutSuffix(u.EscapedPath(), suffix)
 	return ok && (strings.EqualFold(root, "/repos/"+slug) || root == fmt.Sprintf("/repositories/%d", id))
+}
+
+func matchesScopedREADMEPage(raw, slug, path string) bool {
+	u := scopedEvidenceURL(raw, wire.GitHost)
+	if u == nil {
+		return false
+	}
+	escaped := u.EscapedPath()
+	prefix := "/" + slug + "/blob/"
+	if len(escaped) <= len(prefix) || !strings.EqualFold(escaped[:len(prefix)], prefix) {
+		return false
+	}
+	refAndPath := u.Path[len(prefix):]
+	return validScopedRepoPath(refAndPath) && strings.HasSuffix(refAndPath, "/"+path)
+}
+
+func validScopedRepoPath(path string) bool {
+	return path != "." && fs.ValidPath(path) && !strings.ContainsAny(path, "\\\x00")
+}
+
+func scopedEvidenceURL(raw, host string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, host) ||
+		u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil
+	}
+	return u
 }

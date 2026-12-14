@@ -40,6 +40,9 @@ func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
 		{"/releases/tags/v1", `{"id":17,"tag_name":"v2","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/tags/sdk%2Fv1.2.3", `{"id":17,"tag_name":"sdk%2Fv1.2.3","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/latest", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z"}`, policy.ErrUpstreamResponse},
+		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/other/contents/README.md"}`, policy.ErrRepositoryChanged},
+		{"/readme", `{"name":"README.md","path":"README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/README.md","html_url":"https://github.com/acme/other/blob/main/README.md"}`, policy.ErrRepositoryChanged},
+		{"/readme", `{"name":"README.md","path":"../README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repos/acme/widgets/contents/../README.md"}`, policy.ErrUpstreamResponse},
 	} {
 		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
 		if err != nil {
@@ -59,6 +62,7 @@ func TestScopedRESTProjectsMatchingRepositoryEvidence(t *testing.T) {
 		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/artifacts/17"}]}`},
 		{"/actions/workflows/45", `{"id":45,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/workflows/45"}`},
 		{"/releases/17", `{"id":17,"tag_name":"v1","name":"fixture","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repositories/11/releases/17"}`},
+		{"/readme", `{"name":"fixture","path":"docs/README.md","encoding":"base64","content":"aGk=","url":"https://api.github.com/repositories/11/contents/docs/README.md","html_url":"https://github.com/Acme/Widgets/blob/main/docs/README.md"}`},
 	} {
 		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
 		if err != nil {
@@ -75,6 +79,55 @@ func TestScopedRESTProjectsMatchingRepositoryEvidence(t *testing.T) {
 		}
 		if strings.HasSuffix(tt.path, "/artifacts") && strings.Contains(string(data), `"id":`) {
 			t.Errorf("%s returned an artifact ID outside the metadata projection", tt.path)
+		}
+	}
+}
+
+func TestScopedProxyHidesRelatedRepositoryCap(t *testing.T) {
+	const slug = "acme/widgets"
+	id := githubrepo.ID(slug)
+	binding := func(repo string) map[string]any {
+		return map[string]any{"gwProxyRepositoryID": githubrepo.ID(repo), "gwProxyRepositoryName": repo}
+	}
+	mgr := newLiveManager(t)
+	root := grantLive(t, mgr, enrollGitHub(t, mgr), [2]string{githubpolicy.PermIssuesRead, slug})
+	var hidden int
+	svc := NewService(mgr, auditlog.New(io.Discard, 10), WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repositories/%d", id) {
+			return jsonResponse(r, http.StatusOK, map[string]any{"id": id, "full_name": slug, "node_id": "R_widgets"}), nil
+		}
+		blockedBy, blocking := []any{}, []any{}
+		for i := range hidden {
+			item := map[string]any{"title": "hidden fixture", "gwProxyItemRepository": binding(fmt.Sprintf("hidden/r%d", i))}
+			if i < 100 {
+				blockedBy = append(blockedBy, item)
+			} else {
+				blocking = append(blocking, item)
+			}
+		}
+		blocking = append(blocking, map[string]any{"title": "visible fixture", "gwProxyItemRepository": binding(slug)})
+		repo := binding(slug)
+		repo["issue"] = map[string]any{
+			"gwProxyItemRepository": binding(slug),
+			"blockedBy":             map[string]any{"nodes": blockedBy, "totalCount": len(blockedBy)},
+			"blocking":              map[string]any{"nodes": blocking, "totalCount": len(blocking)},
+		}
+		return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": repo}}), nil
+	})}))
+	t.Cleanup(svc.CloseIdleConnections)
+	const query = `{"query":"{repository(owner:\"acme\",name:\"widgets\"){issue(number:1){blockedBy(first:100){totalCount nodes{title}} blocking(first:100){totalCount nodes{title}}}}}"}`
+	const want = `{"data":{"repository":{"issue":{"blockedBy":{"nodes":[],"totalCount":0},"blocking":{"nodes":[{"title":"visible fixture"}],"totalCount":1}}}}}`
+	for _, n := range []int{maxRelatedRepositories, maxRelatedRepositories + 1} {
+		hidden = n
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(query))
+		req.Header.Set(wire.HostHeader, wire.APIHost)
+		req.Header.Set(wire.MethodHeader, http.MethodPost)
+		req.Header.Set(wire.TargetHeader, "/graphql")
+		req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		reply := httptest.NewRecorder()
+		svc.serveProxy(reply, req, root.identity)
+		if reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != want {
+			t.Errorf("with %d hidden repositories: HTTP %d %s", n, reply.Code, reply.Body.String())
 		}
 	}
 }
