@@ -24,9 +24,13 @@ gw git -C REPO push -u origin HEAD
 
 ## What `gw git` adds per invocation
 
-`gw git` never writes any Git config file. It adds transient environment
-settings (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
-`GIT_SSH_COMMAND`) locally without contacting the gateway:
+`gw git` never writes any Git config file. When `GW_ORIGIN` and a bootstrap
+token are set and the workspace has no usable enrollment (none yet, or an
+expired certificate), `gw git` enrolls once before starting `git`, warning
+and continuing if enrollment fails; once enrolled, adding routing costs no
+gateway request. It adds transient environment settings
+(`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
+`GIT_SSH_COMMAND`):
 
 - `url.ssh://git@gw.invalid/.insteadOf` for GitHub URLs and `GIT_SSH_COMMAND`
   for gateway SSH transport (non-GitHub hosts keep your own SSH launcher).
@@ -34,9 +38,10 @@ settings (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
 
 `gw git` never sets `gpg.format`, `gpg.ssh.defaultKeyCommand`,
 `user.signingKey`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`,
-or `push.gpgSign`. Local commands that neither sign nor talk to a remote
-(`status`, `diff`, `log`, unsigned commits) never contact the gateway and work
-while it is locked or unreachable. Plain `git` run outside `gw`'s environment
+or `push.gpgSign`. Once enrolled (or without a bootstrap token), local
+commands that neither sign nor talk to a remote (`status`, `diff`, `log`,
+unsigned commits) never contact the gateway and work while it is locked or
+unreachable (and still run with a warning if initial enrollment fails). Plain `git` run outside `gw`'s environment
 never uses gateway credentials; a native `git` started inside `gw git` (for
 example by a hook or alias) inherits its routing environment.
 

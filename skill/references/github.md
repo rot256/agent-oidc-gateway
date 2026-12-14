@@ -149,7 +149,10 @@ Use `gw git <args>` for the SSH relay and gateway signing. GitHub URLs
 (`https://github.com/...`, `git@github.com:...`) are routed through the gateway
 for the invocation. With a `github:token` grant, see [Native GitHub
 tools](#native-github-tools) for Git over HTTPS. Other remotes use your own
-transport. Local commands never contact the gateway. While routing is active,
+transport. With `GW_ORIGIN` and a bootstrap token set, `gw git` enrolls once
+before starting Git when the workspace has no usable enrollment. It warns
+and continues if that attempt fails. With a usable enrollment, local commands
+run locally. While routing is active,
 `git remote -v` shows `ssh://git@gw.invalid/`.
 
 Push refusals show per ref, for example
