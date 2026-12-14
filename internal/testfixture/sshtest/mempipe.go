@@ -119,6 +119,14 @@ func (m *MemPipe) StallReads() {
 	m.in.mu.Unlock()
 }
 
+// ResumeReads releases a StallReads pause.
+func (m *MemPipe) ResumeReads() {
+	m.in.mu.Lock()
+	m.in.stallReads = false
+	m.in.cond.Broadcast()
+	m.in.mu.Unlock()
+}
+
 // PeerWriteStalled reports whether a peer write hit the stall.
 func (m *MemPipe) PeerWriteStalled() bool {
 	m.in.mu.Lock()
