@@ -13,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -108,6 +109,7 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 200)
 	cfg := multiClientCapConfig(t)
+	cfg.Signing.Key = secret.New(concEd25519PEM(t))
 	mgr, err := NewUnlocked(cfg, log, WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
@@ -299,6 +301,7 @@ func TestCapabilitiesPerClientAutoManualRefusalAndAudit(t *testing.T) {
 
 func TestCapabilityAllOrNothingRefusal(t *testing.T) {
 	cfg := testConfig()
+	cfg.Signing.Key = secret.New(concEd25519PEM(t))
 	cfg.Capabilities = map[string]config.CapabilityConfig{
 		"partial-cap": {
 			Description: "Needs both contents read and sign:commit.",
@@ -345,6 +348,7 @@ func TestCapabilityAllOrNothingRefusal(t *testing.T) {
 
 func TestReloadPerClientRemovesGrantsStandingAndPending(t *testing.T) {
 	cfg := multiClientCapConfig(t)
+	cfg.Signing.Key = secret.New(concEd25519PEM(t))
 	mgr, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)

@@ -364,28 +364,46 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, chec
 			CloudflareResource: ps.cloudflareResource,
 			Pair:               ps.pair, AccessDuration: ps.spec.accessDur, MaxLifetime: ps.spec.maxDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSIPLocked:          len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
-			AWSSourceIPs:         slices.Clone(ps.awsSourceIPs),
-			AWSSourceIP:          ps.awsSourceIP,
-			Scope:                slices.Clone(ps.scope),
-			Extension:            coverage[i].extension,
-			RawDeliverable:       ps.rawDeliverable,
-			MaxRedemptions:       ps.maxRedemptions,
-			RemainingRedemptions: coverage[i].remainingRedemptions,
-			Capability:           ps.capability,
+			AWSIPLocked:           len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
+			AWSSourceIPs:          slices.Clone(ps.awsSourceIPs),
+			AWSSourceIP:           ps.awsSourceIP,
+			Scope:                 slices.Clone(ps.scope),
+			Extension:             coverage[i].extension,
+			RawDeliverable:        ps.rawDeliverable,
+			MaxRedemptions:        ps.maxRedemptions,
+			RemainingRedemptions:  coverage[i].remainingRedemptions,
+			Capability:            ps.capability,
+			CapabilityDescription: ps.capabilityDescription,
+			CapabilityDefID:       ps.capabilityDefID,
 		}
 		pairViews = append(pairViews, pv)
 	}
 	var capabilities []CapabilityDescription
 	for _, ps := range specs {
-		if ps.capability.IsZero() || slices.ContainsFunc(capabilities, func(d CapabilityDescription) bool { return d.Name == ps.capability.Name }) {
+		if ps.capability.IsZero() {
 			continue
 		}
-		if capability, ok := c.cfg.CapabilityFor(ps.capability.Name, pr.identity.Client); ok {
-			capabilities = append(capabilities, CapabilityDescription{
-				Name: capability.Name, Description: capability.Description, TargetFormat: capability.TargetFormat(),
-			})
+		desc := ps.capabilityDescription
+		targetFmt := ""
+		if desc == "" {
+			if capability, ok := c.cfg.CapabilityFor(ps.capability.Name, pr.identity.Client); ok {
+				desc = capability.Description
+				targetFmt = capability.TargetFormat()
+			}
+		} else if ps.capability.Target != "" {
+			targetFmt = "OWNER/REPO"
 		}
+		if desc == "" {
+			continue
+		}
+		if slices.ContainsFunc(capabilities, func(d CapabilityDescription) bool {
+			return d.Name == ps.capability.Name && d.Description == desc
+		}) {
+			continue
+		}
+		capabilities = append(capabilities, CapabilityDescription{
+			Name: ps.capability.Name, Description: desc, TargetFormat: targetFmt,
+		})
 	}
 
 	for i := range pairViews {
@@ -614,6 +632,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			capability:            item.capability,
 			capabilityDescription: item.capabilityDescription,
 			capabilityPairs:       slices.Clone(item.capabilityPairs),
+			capabilityDefID:       item.capabilityDefID,
 			sessionID:             pr.sessionID,
 			approvedBy:            actorUsername,
 			approverGroups:        slices.Clone(actorGroups),

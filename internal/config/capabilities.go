@@ -300,7 +300,7 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 			return Capability{}, &CapabilityError{Reason: reason, Name: name, Index: i}
 		}
 		out.UsesRepo = out.UsesRepo || usesRepo
-		key, err := parseCapabilityTemplateKey(perm, target, cat)
+		key, err := parseCapabilityTemplateKey(perm, target, catalogForCapabilityPair(perm, target, cat))
 		if err != nil {
 			return Capability{}, &CapabilityError{Reason: CapabilityInvalidPair, Name: name, Index: i, Err: err}
 		}
@@ -311,6 +311,40 @@ func (c *Config) compileCapability(name string, cc CapabilityConfig) (Capability
 		out.Pairs = append(out.Pairs, CapabilityPair{Permission: perm, Target: target})
 	}
 	return out, nil
+}
+
+// catalogForCapabilityPair returns cat for fixed resource references and
+// nil when the resource identifier itself contains {agent} so dynamic
+// templates (e.g. aws:assume={agent}-role or token:raw={agent}-key) pass
+// syntax validation at load and resolve against the catalog for the
+// enrolled agent at discovery and request time.
+func catalogForCapabilityPair(perm, target string, cat *grants.Catalog) *grants.Catalog {
+	if cat == nil || !strings.Contains(target, AgentPlaceholder) {
+		return cat
+	}
+	switch {
+	case aws.IsPermission(perm):
+		tmpl, _, _ := strings.Cut(target, "@")
+		if strings.Contains(tmpl, AgentPlaceholder) {
+			return nil
+		}
+	case perm == secretpolicy.PermTokenRaw:
+		return nil
+	case perm == secretpolicy.PermTokenUse:
+		secret, _, hasAt := strings.Cut(target, "@")
+		if hasAt && strings.Contains(secret, AgentPlaceholder) {
+			return nil
+		}
+	case hetznerpolicy.IsPermission(perm):
+		proj := target
+		if i := strings.IndexAny(proj, "[:"); i >= 0 {
+			proj = proj[:i]
+		}
+		if strings.Contains(proj, AgentPlaceholder) {
+			return nil
+		}
+	}
+	return cat
 }
 
 // parseCapabilityTemplateKey validates a capability pair template against
@@ -398,14 +432,45 @@ func (c *Config) CapabilitiesFor(client string) []Capability {
 	return out
 }
 
+// PairPolicyStatus classifies whether a pair is allowed by policy and
+// provider availability. It is shared between capability discovery and
+// request submission so both agree.
+type PairPolicyStatus int
+
+const (
+	PairPolicyDenied PairPolicyStatus = iota
+	PairPolicySigningUnconfigured
+	PairPolicyStanding
+	PairPolicyAutoApproved
+	PairPolicyManual
+)
+
+// CheckPairPolicy evaluates policy and provider availability for terms.
+func (c *Config) CheckPairPolicy(terms ApprovalPair, signingConfigured bool) PairPolicyStatus {
+	if (terms.Pair.Permission == sshpolicy.PermSignCommit || terms.Pair.Permission == sshpolicy.PermSignTag) && !signingConfigured {
+		return PairPolicySigningUnconfigured
+	}
+	if _, standing := c.StandingAccess(terms); standing {
+		return PairPolicyStanding
+	}
+	if c.IsAutoApproved(terms) {
+		return PairPolicyAutoApproved
+	}
+	if c.HasApprover([]ApprovalPair{terms}) {
+		return PairPolicyManual
+	}
+	return PairPolicyDenied
+}
+
 // VisibleCapabilitiesFor returns the capabilities an agent of client with
 // agentName sees in gw caps, sorted by name: those that apply to client
 // and can actually be requested by that agent (every expanded pair is
-// allowed for some target and the manual subset shares a batch approver).
-func (c *Config) VisibleCapabilitiesFor(client, agentName string) []Capability {
+// allowed for some target, provider prerequisites like signing are met,
+// and the manual subset shares a batch approver).
+func (c *Config) VisibleCapabilitiesFor(client, agentName string, signingConfigured bool) []Capability {
 	var out []Capability
 	for _, capability := range c.CapabilitiesFor(client) {
-		if c.CapabilityVisibleFor(capability, client, agentName) {
+		if c.CapabilityVisibleFor(capability, client, agentName, signingConfigured) {
 			out = append(out, capability)
 		}
 	}
@@ -414,9 +479,10 @@ func (c *Config) VisibleCapabilitiesFor(client, agentName string) []Capability {
 
 // CapabilityVisibleFor reports whether an agent of client with agentName
 // can request capability for at least one target: every expanded pair is
-// allowed (auto-approved or manually approvable) and any manual pairs
+// allowed (standing, auto-approved, or manually approvable), provider
+// prerequisites like commit signing are satisfied, and any manual pairs
 // share at least one common approver.
-func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName string) bool {
+func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName string, signingConfigured bool) bool {
 	if !capability.AppliesTo(client) {
 		return false
 	}
@@ -426,18 +492,10 @@ func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName s
 	}
 	agent := effectiveAgentName(agentName)
 	catalog := c.Catalog()
-	checkTarget := func(repo string) bool {
-		return c.capabilityRequestableForTarget(capability, client, agent, repo, catalog)
-	}
 	if !capability.UsesRepo {
-		return checkTarget("")
+		return c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog)
 	}
-	for _, repo := range c.candidateReposForCapability(capability, paths) {
-		if checkTarget(repo) {
-			return true
-		}
-	}
-	return false
+	return c.capabilityHasRequestableRepo(capability, client, agent, signingConfigured, paths, catalog)
 }
 
 // CapabilityForRequest returns capability for an agent of client with
@@ -446,12 +504,12 @@ func (c *Config) CapabilityVisibleFor(capability Capability, client, agentName s
 // usable target nor any matching pair for the supplied or candidate
 // targets, is treated as unknown so the refusal never reveals what other
 // clients have.
-func (c *Config) CapabilityForRequest(name, client, agentName, rawTarget string) (Capability, bool) {
+func (c *Config) CapabilityForRequest(name, client, agentName, rawTarget string, signingConfigured bool) (Capability, bool) {
 	capability, ok := c.CapabilityFor(name, client)
 	if !ok {
 		return Capability{}, false
 	}
-	if c.CapabilityVisibleFor(capability, client, agentName) {
+	if c.CapabilityVisibleFor(capability, client, agentName, signingConfigured) {
 		return capability, true
 	}
 	paths := c.activeClientPaths(client)
@@ -465,12 +523,25 @@ func (c *Config) CapabilityForRequest(name, client, agentName, rawTarget string)
 			return capability, true
 		}
 	}
-	targets := []string{""}
-	if capability.UsesRepo {
-		targets = c.candidateReposForCapability(capability, paths)
+	// If any active capability rule names this capability, or any rule
+	// covers at least one pair for some sample target, treat the
+	// capability as known so partial/unconfigured refusals keep detailed
+	// per-pair diagnostics.
+	for _, p := range paths {
+		for _, r := range c.rulesForGroup(p.group) {
+			if r.Capability == capability.Name {
+				return capability, true
+			}
+		}
 	}
-	for _, repo := range targets {
-		if c.capabilityAnyPairCovered(capability, client, agent, repo, catalog) {
+	if !capability.UsesRepo {
+		if c.capabilityAnyPairCovered(capability, client, agent, "", catalog) {
+			return capability, true
+		}
+		return Capability{}, false
+	}
+	for _, cp := range capability.Pairs {
+		if len(c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)) > 0 {
 			return capability, true
 		}
 	}
@@ -494,7 +565,7 @@ func (c *Config) activeClientPaths(client string) []accessPath {
 	return out
 }
 
-func (c *Config) capabilityRequestableForTarget(capability Capability, client, agent, repo string, catalog *grants.Catalog) bool {
+func (c *Config) capabilityRequestableForTarget(capability Capability, client, agent, repo string, signingConfigured bool, catalog *grants.Catalog) bool {
 	ref := CapabilityRef{Name: capability.Name, Target: repo}
 	var seen []grants.Pair
 	var manual []ApprovalPair
@@ -516,13 +587,14 @@ func (c *Config) capabilityRequestableForTarget(capability Capability, client, a
 		if pair.Permission == secretpolicy.PermTokenRaw {
 			terms.MaxRedemptions = 1
 		}
-		if c.IsAutoApproved(terms) {
+		switch c.CheckPairPolicy(terms, signingConfigured) {
+		case PairPolicyStanding, PairPolicyAutoApproved:
 			continue
-		}
-		if len(c.ApprovalPaths(terms)) == 0 {
+		case PairPolicyManual:
+			manual = append(manual, terms)
+		default:
 			return false
 		}
-		manual = append(manual, terms)
 	}
 	if len(seen) == 0 {
 		return false
@@ -549,68 +621,168 @@ func (c *Config) capabilityAnyPairCovered(capability Capability, client, agent, 
 		if pair.Permission == secretpolicy.PermTokenRaw {
 			terms.MaxRedemptions = 1
 		}
-		if c.IsAutoApproved(terms) || len(c.ApprovalPaths(terms)) > 0 {
+		if st := c.CheckPairPolicy(terms, true); st != PairPolicyDenied {
 			return true
 		}
 	}
 	return false
 }
 
-// candidateReposForCapability computes candidate OWNER/REPO witnesses from
-// active rules for client (both capability rules naming capability and
-// GitHub permission rules), including pairwise intersections of wildcard
-// owner and repo patterns so split rules like "acme/*" and "*/app" yield
-// a common matching repository.
-func (c *Config) candidateReposForCapability(capability Capability, paths []accessPath) []string {
-	var exact []string
-	var ownerPats, repoPats []string
-	addUnique := func(dst *[]string, s string) {
-		if s != "" && !slices.Contains(*dst, s) {
-			*dst = append(*dst, s)
-		}
+type repoPatternPair struct {
+	ownerPat string
+	repoPat  string
+}
+
+func splitRepoPattern(pat string) (repoPatternPair, bool) {
+	if pat == "" || pat == "*" {
+		return repoPatternPair{ownerPat: "*", repoPat: "*"}, true
 	}
-	addExact := func(raw string) {
-		if target, err := githubpolicy.ParseRepoTarget(raw); err == nil {
-			addUnique(&exact, target.String())
+	o, r, ok := strings.Cut(pat, "/")
+	if !ok || o == "" || r == "" {
+		return repoPatternPair{}, false
+	}
+	return repoPatternPair{ownerPat: strings.ToLower(o), repoPat: strings.ToLower(r)}, true
+}
+
+func (c *Config) matchingRepoPatternsForMember(capability Capability, cp CapabilityPair, client, agent string, paths []accessPath, catalog *grants.Catalog) []repoPatternPair {
+	var out []repoPatternPair
+	add := func(rp repoPatternPair) {
+		if !slices.Contains(out, rp) {
+			out = append(out, rp)
 		}
 	}
 	for _, p := range paths {
 		for _, r := range c.rulesForGroup(p.group) {
-			var pat string
-			switch {
-			case r.Capability == capability.Name:
-				pat = r.RepoRule.RepoPattern
-			case r.Capability == "" && strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
-				pat = r.RepoRule.RepoPattern
-			default:
+			if r.Capability == capability.Name {
+				if rp, ok := splitRepoPattern(r.RepoRule.RepoPattern); ok {
+					add(rp)
+				}
 				continue
 			}
-			if pat == "*" || pat == "" {
-				addUnique(&ownerPats, "*")
-				addUnique(&repoPats, "*")
+			if r.Capability != "" || !strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix) {
 				continue
 			}
-			ownerPat, repoPat, ok := strings.Cut(pat, "/")
+			rp, ok := splitRepoPattern(r.RepoRule.RepoPattern)
 			if !ok {
 				continue
 			}
-			if !strings.Contains(ownerPat, "*") && !strings.Contains(repoPat, "*") {
-				addExact(ownerPat + "/" + repoPat)
+			o, stO := intersectGlobs([]string{rp.ownerPat}, segmentOwner)
+			rn, stR := intersectGlobs([]string{rp.repoPat}, segmentRepo)
+			if stO != globMatched || stR != globMatched {
 				continue
 			}
-			addUnique(&ownerPats, ownerPat)
-			addUnique(&repoPats, repoPat)
-		}
-	}
-	owners := candidateGlobWitnesses(ownerPats, "owner", validOwnerSegment)
-	repos := candidateGlobWitnesses(repoPats, "repo", validRepoSegment)
-	out := slices.Clone(exact)
-	for _, o := range owners {
-		for _, r := range repos {
-			addUnique(&out, o+"/"+r)
+			sampleTarget := strings.ReplaceAll(strings.ReplaceAll(cp.Target, RepoPlaceholder, o+"/"+rn), AgentPlaceholder, agent)
+			pair, err := grants.ParsePair(cp.Permission, sampleTarget, catalog)
+			if err != nil {
+				continue
+			}
+			terms := ApprovalPair{Pair: pair, AgentName: agent, Client: client}
+			if r.MatchesApprovalPair(terms) {
+				add(rp)
+				continue
+			}
+			if p.entry.None {
+				if _, ok := c.standingPair(p.entry, r, terms); ok {
+					add(rp)
+				}
+			}
 		}
 	}
 	return out
+}
+
+// capabilityHasRequestableRepo searches across all {repo}-using members of
+// capability simultaneously, intersecting all chosen owner and repository
+// patterns with the exact GitHub segment automata and validating the
+// resulting witness with capabilityRequestableForTarget (including the
+// shared batch-approver check).
+func (c *Config) capabilityHasRequestableRepo(capability Capability, client, agent string, signingConfigured bool, paths []accessPath, catalog *grants.Catalog) bool {
+	// First check non-{repo} members: if any is unrequestable (e.g.
+	// unconfigured signing or missing dynamic {agent} resource), fail fast.
+	var repoMemberPats [][]repoPatternPair
+	for _, cp := range capability.Pairs {
+		if strings.Contains(cp.Target, RepoPlaceholder) {
+			pats := c.matchingRepoPatternsForMember(capability, cp, client, agent, paths, catalog)
+			if len(pats) == 0 {
+				return false
+			}
+			repoMemberPats = append(repoMemberPats, pats)
+			continue
+		}
+		expanded := strings.ReplaceAll(cp.Target, AgentPlaceholder, agent)
+		pair, err := grants.ParsePair(cp.Permission, expanded, catalog)
+		if err != nil {
+			return false
+		}
+		terms := ApprovalPair{
+			Pair:      pair,
+			AgentName: agent,
+			Client:    client,
+			// Capability rules may cover non-{repo} members too; if so,
+			// defer policy check to leaf when we have a concrete target.
+		}
+		if pair.Permission == secretpolicy.PermTokenRaw {
+			terms.MaxRedemptions = 1
+		}
+		if (pair.Permission == sshpolicy.PermSignCommit || pair.Permission == sshpolicy.PermSignTag) && !signingConfigured {
+			return false
+		}
+	}
+	if len(repoMemberPats) == 0 {
+		return c.capabilityRequestableForTarget(capability, client, agent, "", signingConfigured, catalog)
+	}
+	// Order members with fewest candidate patterns first to prune early.
+	slices.SortFunc(repoMemberPats, func(a, b []repoPatternPair) int {
+		return len(a) - len(b)
+	})
+
+	const maxLeafChecks = 4096
+	leaves := 0
+	var ownerPats, repoPats []string
+	var dfs func(idx int) bool
+	dfs = func(idx int) bool {
+		if idx == len(repoMemberPats) {
+			leaves++
+			if leaves > maxLeafChecks {
+				return false
+			}
+			o, stO := intersectGlobs(ownerPats, segmentOwner)
+			if stO != globMatched {
+				return false
+			}
+			r, stR := intersectGlobs(repoPats, segmentRepo)
+			if stR != globMatched {
+				return false
+			}
+			return c.capabilityRequestableForTarget(capability, client, agent, o+"/"+r, signingConfigured, catalog)
+		}
+		for _, rp := range repoMemberPats[idx] {
+			if leaves >= maxLeafChecks {
+				return false
+			}
+			prevO, prevR := len(ownerPats), len(repoPats)
+			if rp.ownerPat != "*" {
+				ownerPats = append(ownerPats, rp.ownerPat)
+			}
+			if rp.repoPat != "*" {
+				repoPats = append(repoPats, rp.repoPat)
+			}
+			// Prune as soon as the partial intersection is proven empty.
+			_, stO := intersectGlobs(ownerPats, segmentOwner)
+			if stO == globMatched {
+				_, stR := intersectGlobs(repoPats, segmentRepo)
+				if stR == globMatched {
+					if dfs(idx + 1) {
+						return true
+					}
+				}
+			}
+			ownerPats = ownerPats[:prevO]
+			repoPats = repoPats[:prevR]
+		}
+		return false
+	}
+	return dfs(0)
 }
 
 func validOwnerSegment(s string) bool {
@@ -623,150 +795,6 @@ func validRepoSegment(s string) bool {
 	}
 	_, err := githubpolicy.ParseRepoTarget("owner/" + s)
 	return err == nil
-}
-
-func candidateGlobWitnesses(pats []string, fallback string, valid func(string) bool) []string {
-	var out []string
-	add := func(s string) {
-		if valid(s) && !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	for _, p := range pats {
-		if p == "*" {
-			add(fallback)
-			continue
-		}
-		if !strings.Contains(p, "*") {
-			add(p)
-			continue
-		}
-		add(strings.ReplaceAll(p, "*", ""))
-		add(strings.ReplaceAll(p, "*", "a"))
-	}
-	// Pairwise glob intersections handle patterns like "foo*" and "*bar".
-	for i := range pats {
-		if !strings.Contains(pats[i], "*") || pats[i] == "*" {
-			continue
-		}
-		for j := i + 1; j < len(pats); j++ {
-			if !strings.Contains(pats[j], "*") || pats[j] == "*" {
-				continue
-			}
-			if w, ok := intersectTwoGlobs(pats[i], pats[j], valid); ok {
-				add(w)
-			}
-		}
-	}
-	// Multi-wildcard heuristic: concatenate literal parts of all non-trivial
-	// wildcard patterns in case three or more patterns constrain one segment.
-	var parts []string
-	for _, p := range pats {
-		if strings.Contains(p, "*") && p != "*" {
-			for seg := range strings.SplitSeq(p, "*") {
-				if seg != "" && !slices.Contains(parts, seg) {
-					parts = append(parts, seg)
-				}
-			}
-		}
-	}
-	if len(parts) > 1 {
-		add(strings.Join(parts, ""))
-	}
-	return out
-}
-
-// intersectTwoGlobs finds a short string matching both glob patterns p1
-// and p2 (where '*' matches any sequence of zero or more characters) that
-// satisfies valid, using BFS over the product NFA state space.
-func intersectTwoGlobs(p1, p2 string, valid func(string) bool) (string, bool) {
-	// Collect candidate alphabet characters from both patterns plus 'a'.
-	var alpha []byte
-	addChar := func(b byte) {
-		if !slices.Contains(alpha, b) {
-			alpha = append(alpha, b)
-		}
-	}
-	addChar('a')
-	for i := range len(p1) {
-		if p1[i] != '*' {
-			addChar(p1[i])
-		}
-	}
-	for i := range len(p2) {
-		if p2[i] != '*' {
-			addChar(p2[i])
-		}
-	}
-	type state struct{ i, j int }
-	type node struct {
-		st state
-		s  string
-	}
-	advanceStars := func(st state) []state {
-		var res []state
-		var walk func(state)
-		walk = func(cur state) {
-			if slices.Contains(res, cur) {
-				return
-			}
-			res = append(res, cur)
-			if cur.i < len(p1) && p1[cur.i] == '*' {
-				walk(state{cur.i + 1, cur.j})
-			}
-			if cur.j < len(p2) && p2[cur.j] == '*' {
-				walk(state{cur.i, cur.j + 1})
-			}
-		}
-		walk(st)
-		return res
-	}
-	visited := make(map[state]bool)
-	var queue []node
-	for _, st := range advanceStars(state{0, 0}) {
-		visited[st] = true
-		queue = append(queue, node{st: st})
-	}
-	const maxSteps = 2048
-	for steps := 0; len(queue) > 0 && steps < maxSteps; steps++ {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.st.i == len(p1) && cur.st.j == len(p2) && valid(cur.s) {
-			return cur.s, true
-		}
-		if len(cur.s) >= 64 {
-			continue
-		}
-		for _, ch := range alpha {
-			var nextI []int
-			if cur.st.i < len(p1) {
-				if p1[cur.st.i] == '*' {
-					nextI = append(nextI, cur.st.i)
-				} else if p1[cur.st.i] == ch {
-					nextI = append(nextI, cur.st.i+1)
-				}
-			}
-			var nextJ []int
-			if cur.st.j < len(p2) {
-				if p2[cur.st.j] == '*' {
-					nextJ = append(nextJ, cur.st.j)
-				} else if p2[cur.st.j] == ch {
-					nextJ = append(nextJ, cur.st.j+1)
-				}
-			}
-			for _, ni := range nextI {
-				for _, nj := range nextJ {
-					for _, ns := range advanceStars(state{ni, nj}) {
-						if !visited[ns] {
-							visited[ns] = true
-							queue = append(queue, node{st: ns, s: cur.s + string(ch)})
-						}
-					}
-				}
-			}
-		}
-	}
-	return "", false
 }
 
 // parseCapabilityRule parses a credential group rule naming capability:

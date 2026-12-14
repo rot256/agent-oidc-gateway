@@ -1,6 +1,9 @@
 package credservice
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -10,7 +13,40 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
+
+// capabilityDefinitionID computes a stable identity for an issued or
+// pending capability definition from its description and expanded members,
+// so matching generations merge while redefined capabilities stay distinct.
+func capabilityDefinitionID(description string, pairs []grants.Pair) string {
+	lines := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		lines = append(lines, p.Permission+"="+p.Target.String())
+	}
+	slices.Sort(lines)
+	lines = slices.Compact(lines)
+	h := sha256.New()
+	fmt.Fprintf(h, "%q\n", description)
+	for _, line := range lines {
+		fmt.Fprintf(h, "%q\n", line)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func grantCapabilityDefID(g *grantState) string {
+	if g == nil || g.capability.IsZero() {
+		return ""
+	}
+	if g.capabilityDefID != "" {
+		return g.capabilityDefID
+	}
+	pairs := g.capabilityPairs
+	if len(pairs) == 0 {
+		pairs = g.pairs
+	}
+	return capabilityDefinitionID(g.capabilityDescription, pairs)
+}
 
 // CapabilityRefView names the capability a pair or grant was requested
 // through, and the target the request gave it.
@@ -65,10 +101,10 @@ type CapabilityAccessPair struct {
 }
 
 // describeCapabilities lists the capabilities an agent of client with
-// agentName sees.
-func describeCapabilities(cfg *config.Config, client, agentName string) []CapabilityDescription {
+// agentName sees, respecting provider availability such as signing.
+func describeCapabilities(cfg *config.Config, client, agentName string, signingConfigured bool) []CapabilityDescription {
 	out := []CapabilityDescription{}
-	for _, capability := range cfg.VisibleCapabilitiesFor(client, agentName) {
+	for _, capability := range cfg.VisibleCapabilitiesFor(client, agentName, signingConfigured) {
 		desc := CapabilityDescription{
 			Name: capability.Name, Description: capability.Description,
 			TargetFormat: capability.TargetFormat(),
@@ -95,14 +131,21 @@ func expandedPairs(cfg *config.Config, capability config.Capability, target, age
 	return out
 }
 
+type capGroupKey struct {
+	ref   config.CapabilityRef
+	defID string
+}
+
 // capabilityAccessLocked groups the live grants of s requested through a
-// capability, one entry per capability and target in grant order, each
-// with every pair the capability expands to now and whether a live grant
-// or standing access covers it. With standing set, it also lists the
+// capability, one entry per (capability, target, definition identity) in
+// grant order, each with its issued pairs and whether a live grant or
+// standing access covers them. With standing set, it also lists the
 // capabilities for p's client whose every pair standing access covers.
 func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessionState, now time.Time, standing bool) []CapabilityAccess {
 	var out []CapabilityAccess
-	index := make(map[config.CapabilityRef]int)
+	var keys []capGroupKey
+	index := make(map[capGroupKey]int)
+	seenRef := make(map[config.CapabilityRef]int)
 	var live []*grantState
 	if s != nil {
 		for _, gid := range s.grantOrder {
@@ -114,17 +157,21 @@ func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessi
 			if g.capability.IsZero() {
 				continue
 			}
-			i, ok := index[g.capability]
+			key := capGroupKey{ref: g.capability, defID: grantCapabilityDefID(g)}
+			i, ok := index[key]
 			if !ok {
 				i = len(out)
-				index[g.capability] = i
+				index[key] = i
+				seenRef[g.capability] = i
+				keys = append(keys, key)
 				out = append(out, CapabilityAccess{Name: g.capability.Name, Target: g.capability.Target})
 			}
 			out[i].GrantIDs = append(out[i].GrantIDs, g.id)
 		}
 	}
 	for i := range out {
-		ref := config.CapabilityRef{Name: out[i].Name, Target: out[i].Target}
+		ref := keys[i].ref
+		defID := keys[i].defID
 		var pairs []grants.Pair
 		addPair := func(pair grants.Pair) {
 			if !slices.Contains(pairs, pair) {
@@ -177,7 +224,7 @@ func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessi
 		var expires, deadline time.Time
 		for _, pair := range pairs {
 			ap := CapabilityAccessPair{Permission: pair.Permission, Target: pair.Target.String()}
-			if g := coveringGrant(live, ref, pair); g != nil {
+			if g := coveringGrant(live, ref, defID, pair); g != nil {
 				ap.Live, ap.GrantID = true, g.id
 				expires = earliestDeadline(expires, earliestDeadline(g.expiry(), s.deadline))
 				deadline = earliestDeadline(deadline, g.hardDeadline())
@@ -190,25 +237,33 @@ func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessi
 		out[i].ExpiresAt, out[i].Deadline = deadlinePointer(expires), deadlinePointer(deadline)
 	}
 	if standing {
-		out = append(out, c.standingCapabilitiesLocked(p, index)...)
+		out = append(out, c.standingCapabilitiesLocked(p, seenRef)...)
 	}
 	return out
 }
 
 // coveringGrant returns the grant of live covering pair, preferring one
-// requested through ref.
-func coveringGrant(live []*grantState, ref config.CapabilityRef, pair grants.Pair) *grantState {
-	var found *grantState
+// requested through ref with matching definition identity defID.
+func coveringGrant(live []*grantState, ref config.CapabilityRef, defID string, pair grants.Pair) *grantState {
+	var sameRef, found *grantState
 	for _, g := range live {
 		if !slices.ContainsFunc(g.pairs, func(held grants.Pair) bool { return grants.Covers(held, pair) }) {
 			continue
 		}
 		if g.capability == ref {
-			return g
+			if grantCapabilityDefID(g) == defID {
+				return g
+			}
+			if sameRef == nil {
+				sameRef = g
+			}
 		}
 		if found == nil {
 			found = g
 		}
+	}
+	if sameRef != nil {
+		return sameRef
 	}
 	return found
 }
@@ -241,6 +296,10 @@ func (c *memoryCore) standingCapabilitiesLocked(p agentpki.SealedPrincipal, seen
 			}
 			entry := CapabilityAccess{Name: capability.Name, Description: capability.Description, Target: target, Standing: true}
 			for _, pair := range pairs {
+				if (pair.Permission == sshpolicy.PermSignCommit || pair.Permission == sshpolicy.PermSignTag) && c.signingPubKey == "" {
+					entry = CapabilityAccess{}
+					break
+				}
 				if _, ok := c.cfg.StandingAccess(standingTerms(p, pair)); !ok {
 					entry = CapabilityAccess{}
 					break
