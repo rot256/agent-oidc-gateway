@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
@@ -66,5 +68,21 @@ func TestRequestsConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRequestsConfigDuplicateExpiry checks that the requests decoder itself
+// refuses a repeated expiry, without relying on the whole-file duplicate key
+// check that runs before it in ParseStrict.
+func TestRequestsConfigDuplicateExpiry(t *testing.T) {
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte("expiry: 1h\nexpiry: 2h\n"), &node); err != nil {
+		t.Fatal(err)
+	}
+	var r RequestsConfig
+	err := r.UnmarshalYAML(node.Content[0])
+	var re *RequestsError
+	if !errors.As(err, &re) || re.Reason != RequestsDuplicateField || re.Field != "expiry" || !errors.Is(err, ErrInvalidRequests) {
+		t.Fatalf("err = %v (%+v), want duplicate_field on expiry", err, re)
 	}
 }
