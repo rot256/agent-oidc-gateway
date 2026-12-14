@@ -536,14 +536,6 @@ func writeFileNoReplaceAtomicSplitSyncAt(dirFD int, name string, data []byte) (s
 	return st, true, nil
 }
 
-// writeFileExclusiveAt creates a new 0600 regular file inside dirFD without
-// overwriting an existing file, normalizing its mode via fchmod and fsyncing
-// both file and dirFD.
-func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
-	_, _, err := writeFileExclusiveStatAt(dirFD, name, data)
-	return err
-}
-
 // writeFileExclusiveStatAt creates a new 0600 regular file inside dirFD without
 // overwriting an existing file, normalizes its mode via fchmod, records its
 // (dev, ino) via fstat before closing, and fsyncs both file and dirFD.
@@ -589,11 +581,6 @@ func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat
 // Returns the temp filename.
 func writeExclusiveTempAt(dirFD int, prefix string, data []byte) (string, error) {
 	tmpName, _, err := writeExclusiveTempAtModeStat(dirFD, prefix, data, fileModePrivate)
-	return tmpName, err
-}
-
-func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32) (string, error) {
-	tmpName, _, err := writeExclusiveTempAtModeStat(dirFD, prefix, data, mode)
 	return tmpName, err
 }
 
