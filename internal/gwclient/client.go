@@ -218,8 +218,8 @@ func (e *RemoteAPIError) hasRemediationHint() bool {
 // Unwrap exposes ErrPendingRequestGone when the pending request a wait was
 // bound to has been replaced or removed, ErrGatewayLocked for HTTP 503
 // "locked" responses, ErrGatewayShuttingDown for HTTP 503 "shutting_down"
-// responses, and agentpki.ErrInvalidSlug for HTTP 400 "invalid_slug"
-// responses.
+// responses, and ErrIdentityRejected when the gateway no longer accepts the
+// identity (see rejectsIdentity).
 func (e *RemoteAPIError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -399,7 +399,8 @@ type SessionOptions struct {
 	DetectSourceIP func(context.Context, GetenvFunc) (string, error)
 	checkWorkspace func(*Workspace) error
 	// nativeWhenNotEnrolled marks a wrapper that runs the native tool when
-	// the workspace is not enrolled, so it never enrolls on its own.
+	// nothing is enrolled, so it never makes a first enrollment. It still
+	// replaces an enrolled identity the gateway rejects.
 	nativeWhenNotEnrolled bool
 }
 
@@ -623,7 +624,8 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 // enrolls (see autoEnroll) and opens the session on the new identity.
 func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
 	s, err := openGatewaySessionOnce(ctx, opts, ws)
-	if err == nil || opts.ExpectedGeneration != "" || opts.nativeWhenNotEnrolled || !needsEnrollment(err) {
+	if err == nil || opts.ExpectedGeneration != "" || !needsEnrollment(err) ||
+		(opts.nativeWhenNotEnrolled && errors.Is(err, ErrNotEnrolled)) {
 		return s, err
 	}
 	if err := autoEnroll(ctx, opts, err); err != nil {

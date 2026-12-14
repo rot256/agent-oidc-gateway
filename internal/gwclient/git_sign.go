@@ -870,10 +870,11 @@ func resolveSignSessionOptions(opts SignHelperOptions) SessionOptions {
 	}
 
 	return SessionOptions{
-		Cwd:    sessCwd,
-		Getenv: getenv,
-		Now:    opts.Now,
-		Mode:   CallModeWrapper,
+		Cwd:     sessCwd,
+		Getenv:  getenv,
+		Now:     opts.Now,
+		Mode:    CallModeWrapper,
+		Notices: opts.Stderr,
 	}
 }
 

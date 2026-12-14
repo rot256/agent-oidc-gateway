@@ -66,8 +66,17 @@ func (w AWSWiring) Environ(parent []string) []string {
 // PrepareAWSExec installs the local, read-only configuration. Only the
 // credential_process helper contacts the gateway to choose and vend a grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
-	if _, err := awsEnvSelection(defaultGetenv(opts.Getenv)); err != nil {
+	sel, err := awsEnvSelection(defaultGetenv(opts.Getenv))
+	if err != nil {
 		return AWSWiring{}, err
+	}
+	// The credential_process helper runs without the bootstrap token, so a
+	// command that names its AWS target enrolls here, before the AWS CLI
+	// starts, when the workspace has no usable enrollment.
+	if sel.Target != "" {
+		if err := enrollBeforeExec(ctx, opts); err != nil {
+			return AWSWiring{}, err
+		}
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) {

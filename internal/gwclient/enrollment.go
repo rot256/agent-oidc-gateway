@@ -194,7 +194,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, tokenErr
 	}
 
-	ws, lock, existing, err := openInitWorkspace(ctx, opts.Cwd, getenv)
+	// Without a token Init can only report an identity that is already
+	// there, so it looks for one without creating any directory.
+	ws, lock, existing, err := openInitWorkspace(ctx, opts.Cwd, getenv, tokenErr == nil)
+	if errors.Is(err, ErrWorkspaceNotFound) && tokenErr != nil {
+		return InitResult{}, tokenErr
+	}
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -337,9 +342,15 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 // on, and loads its enrollment (nil when it has none). New enrollments go
 // only to GW_DIR or .gw in the working directory: a .gw found in a parent
 // directory is used when it holds an enrollment, and otherwise left alone in
-// favor of a new .gw in the working directory.
-func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
-	ws, err := ResolveForInit(ctx, cwd, getenv)
+// favor of a new .gw in the working directory. With create false it never
+// creates a directory and returns ErrWorkspaceNotFound when no existing
+// workspace holds an enrollment.
+func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc, create bool) (*Workspace, *WorkspaceLock, *LoadedGeneration, error) {
+	resolve := ResolveForInit
+	if !create {
+		resolve = DiscoverExisting
+	}
+	ws, err := resolve(ctx, cwd, getenv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -348,11 +359,14 @@ func openInitWorkspace(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 		_ = ws.Close()
 		return nil, nil, nil, err
 	}
-	if existing != nil || !ws.Inherited {
+	if existing != nil || (!ws.Inherited && create) {
 		return ws, lock, existing, nil
 	}
 	_ = lock.Unlock()
 	_ = ws.Close()
+	if !create {
+		return nil, nil, nil, ErrWorkspaceNotFound
+	}
 	startDir, err := resolveWorkingDir(cwd)
 	if err != nil {
 		return nil, nil, nil, err
@@ -537,6 +551,66 @@ func runIssuerRotationBootstrapCheck(
 		rejected:           &identityRejectedError{reason: ErrIssuerRotated},
 		expectedIssuerSPKI: checkResp.IssuerSPKI,
 	}, nil
+}
+
+// enrollBeforeExec enrolls before gw starts a tool whose gw helpers run
+// without the bootstrap token: gw strips GW_CLIENT_TOKEN(_FILE) from every
+// child, so git's gw --gw-ssh and gw -Y sign helpers and the AWS
+// credential_process helper cannot enroll themselves. It enrolls (see
+// autoEnroll) only when GW_ORIGIN and a bootstrap token are set and the
+// local state shows no usable enrollment: none at all, or a certificate that
+// expired. It does not contact the gateway otherwise, so a usable identity
+// costs nothing. A rejection only the gateway can report (client cut off,
+// client CA rotated) is reported by the helper that meets it, with the
+// remedy gw init.
+func enrollBeforeExec(ctx context.Context, opts SessionOptions) error {
+	getenv := defaultGetenv(opts.Getenv)
+	if getenv(EnvOrigin) == "" {
+		return nil
+	}
+	if _, err := LoadBootstrapToken(getenv); errors.Is(err, ErrNoBootstrapToken) {
+		return nil
+	}
+	cause := localEnrollmentProblem(ctx, opts)
+	if cause == nil {
+		return nil
+	}
+	return autoEnroll(ctx, opts, cause)
+}
+
+// localEnrollmentProblem reports, from local state only, why the workspace
+// has no usable enrollment for GW_ORIGIN: ErrWorkspaceNotFound,
+// ErrNotEnrolled or ErrCertificateExpired. It returns nil when the
+// enrollment looks usable, and for any state automatic enrollment must not
+// touch (invalid state, an enrollment for another origin).
+func localEnrollmentProblem(ctx context.Context, opts SessionOptions) error {
+	endpoint, err := LoadEndpointConfig(defaultGetenv(opts.Getenv))
+	if err != nil {
+		return nil
+	}
+	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	if errors.Is(err, ErrWorkspaceNotFound) {
+		return err
+	}
+	if err != nil {
+		return nil
+	}
+	defer ws.Close()
+	gen, err := ws.LoadCurrentGenerationContext(ctx)
+	if errors.Is(err, ErrNotEnrolled) {
+		return err
+	}
+	if err != nil || gen.Record.Origin != endpoint.Origin.Canonical {
+		return nil
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if !nowFn().Before(gen.NotAfter) {
+		return ErrCertificateExpired
+	}
+	return nil
 }
 
 // discoverOrEnroll finds the workspace for a command that needs the gateway,

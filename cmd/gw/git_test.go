@@ -1350,6 +1350,12 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
+	var clockMu sync.Mutex
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
 	nsDir := filepath.Join(root, "ns")
 	if err := os.Mkdir(nsDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1449,7 +1455,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 			}
 			return m.AgentTLSOptions().ClientCAs()
 		},
-		Time: func() time.Time { return now },
+		Time: clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1503,7 +1509,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 
 	log := auditlog.New(io.Discard, 100)
 	unlocked, err := credservice.NewUnlocked(cfg, log,
-		credservice.WithClock(func() time.Time { return now }),
+		credservice.WithClock(clock),
 		credservice.WithGitHubRepoResolver(githubrepo.Resolve),
 	)
 	if err != nil {
@@ -1518,7 +1524,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
 		HostKeys:     []string{upHostPub},
-		Now:          func() time.Time { return now },
+		Now:          clock,
 	}, unlocked, log)
 	if err != nil {
 		t.Fatalf("gitgw.New: %v", err)
@@ -1527,7 +1533,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
 		HostKeyPEM: gwHostPEM,
 		CAKeyPEM:   gwCAPEM,
-		Now:        func() time.Time { return now },
+		Now:        clock,
 		GitHandler: gitHandler,
 	}, unlocked, log)
 	if err != nil {
@@ -1681,6 +1687,32 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	var capsObj map[string]any
 	if err := json.Unmarshal(capsOut, &capsObj); err != nil {
 		t.Fatalf("invalid caps JSON: %v", err)
+	}
+
+	// A fresh workspace with only the bootstrap token: gw git enrolls before
+	// git starts (git's gw helpers never see the token), says so once, and
+	// the gateway-routed git command then runs as the new identity.
+	autoWS := filepath.Join(root, "auto-ws")
+	if err := os.Mkdir(autoWS, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenEnv := append(slices.Clone(env), "GW_CLIENT_TOKEN="+token)
+	clockMu.Lock()
+	now = now.Add(time.Second) // a new enrollment needs the gateway clock to advance
+	clockMu.Unlock()
+	code, _, errOut = runGitMirrorSubprocess(t, autoWS, tokenEnv, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git")
+	autoName, ok := strings.CutPrefix(strings.SplitN(string(errOut), "\n", 2)[0], "gw: enrolled with the gateway as ")
+	if !ok || autoName == "" || autoName == agentName {
+		t.Fatalf("gw git in an unenrolled workspace did not enroll first: code=%d stderr=%q", code, errOut)
+	}
+	if strings.Count(string(errOut), "gw: enrolled") != 1 {
+		t.Fatalf("enrollment notice printed more than once: %q", errOut)
+	}
+	if code, out, errOut := runSubprocess(t, autoWS, env, nil, gwBin, "caps"); code != 0 || !strings.Contains(string(out), "name: "+autoName+"\n") {
+		t.Fatalf("gw caps after gw git enrolled: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runGitMirrorSubprocess(t, autoWS, tokenEnv, gwBin, "git", "ls-remote", "https://github.com/octo/widgets.git"); code != 0 || strings.Contains(string(errOut), "gw: enrolled") || !strings.Contains(string(out), "refs/heads/main") {
+		t.Fatalf("second gw git ls-remote: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 
