@@ -267,8 +267,9 @@ type grantState struct {
 	// WithOperation).
 	holds int
 
-	// SSH transports used to deliver signatures, closed when the grant ends.
-	signDeliveries map[io.Closer]struct{}
+	// Active signature deliveries by SSH transport (refcounted), closed when
+	// the grant ends so queued signatures cannot flush after revocation.
+	signDeliveries map[io.Closer]int
 	requestCancels map[*context.CancelFunc]struct{}
 
 	// Cancellation context closed when this grant or its session ends/revokes (§5.4).

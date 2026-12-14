@@ -136,7 +136,12 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		}
 		idleTimer.Stop()
 
-		authRes, err := bc.checkGrant(pair.Permission, true)
+		opBaseCtx, endOperation := credservice.WithOperation(bc.ctx)
+		defer endOperation()
+		opCtx, cancelOp := context.WithCancel(opBaseCtx)
+		defer cancelOp()
+
+		authRes, err := bc.checkGrantCtx(opCtx, pair.Permission, true)
 		if err != nil {
 			bc.logWarn("ssh_sign_denied",
 				"session", bc.sessionID,
@@ -158,7 +163,8 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			}
 			return
 		}
-		bc.watchGrant(authRes, pair.Permission)
+		stopWatch := bc.watchSignGrant(opCtx, cancelOp, ch, authRes, pair.Permission)
+		defer stopWatch()
 
 		replyRequest(req, true)
 
@@ -176,15 +182,18 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			}
 		}()
 
-		bc.executeSign(ch, pair)
+		bc.executeSign(opCtx, ch, pair, stopWatch)
 		return
 	}
 }
 
-func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
+func (bc *bastionConn) executeSign(opCtx context.Context, ch ssh.Channel, pair grants.Pair, stopWatch func()) {
 	readTimer := time.AfterFunc(bc.srv.signTimeout, func() { _ = ch.Close() })
 	data, err := io.ReadAll(io.LimitReader(ch, sshpolicy.MaxSignPayloadBytes+1))
 	readTimer.Stop()
+	if opCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		finishChannelError(ch, "failed to read signing payload\n")
 		return
@@ -199,7 +208,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 		return
 	}
 
-	signCtx, cancel := context.WithTimeout(bc.ctx, bc.srv.signTimeout)
+	signCtx, cancel := context.WithTimeout(opCtx, bc.srv.signTimeout)
 	defer cancel()
 
 	var res *credservice.SignResult
@@ -208,18 +217,15 @@ func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 	} else {
 		res, err = bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
 	}
+	var unguard func()
 	if err == nil {
-		var unguard func()
 		unguard, err = res.GuardDelivery(signCtx, bc.sconn)
 		if err == nil {
-			// SSH may queue writes during rekey, so the guard must outlive
-			// the channel handler. Keep one registration per grant.
-			bc.mu.Lock()
-			if bc.signGuards == nil {
-				bc.signGuards = make(map[string]func())
-			}
-			bc.signGuards[res.GrantID] = unguard
-			bc.mu.Unlock()
+			defer func() {
+				if unguard != nil {
+					unguard()
+				}
+			}()
 		}
 	}
 	if err != nil {
@@ -228,10 +234,13 @@ func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 			"reason", signErrorReason(err),
 		)
 		switch {
-		case errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession):
+		case errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrClosed):
 			msg, _ := authFailureStderr(err, pair)
 			finishChannelError(ch, msg)
 			bc.closeAll()
+		case errors.Is(err, credservice.ErrAccessDenied):
+			msg, _ := authFailureStderr(err, pair)
+			finishChannelError(ch, msg)
 		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
 			finishChannelError(ch, identityMismatchStderr(false, bc.srv.svc.CommitIdentity()))
 		case errors.Is(err, sshpolicy.ErrTagIdentityMismatch):
@@ -254,13 +263,26 @@ func (bc *bastionConn) executeSign(ch ssh.Channel, pair grants.Pair) {
 	}
 
 	// An unresponsive peer can stall even a small write by draining its SSH
-	// window. Close the transport on timeout to bound the guarded delivery.
+	// window or ignoring the delivery-flush keepalive. Close the transport on
+	// timeout (or revocation) to bound the guarded delivery.
 	stopWriteTimeout := context.AfterFunc(signCtx, func() { _ = bc.sconn.Close() })
-	defer stopWriteTimeout()
-	if _, err := io.WriteString(ch, res.Signature); err != nil {
+	_, writeErr := io.WriteString(ch, res.Signature)
+	if writeErr == nil {
+		_ = ch.CloseWrite()
+		// Flush past any in-progress SSH rekey queue while GuardDelivery is
+		// still active: the peer cannot reply until every preceding packet
+		// (the signature and channel EOF) has left the server transport.
+		_, _, writeErr = bc.sconn.SendRequest("keepalive@openssh.com", true, nil)
+	}
+	if !stopWriteTimeout() || writeErr != nil {
 		return
 	}
-	_ = ch.CloseWrite()
+	// The signature is delivered beyond recall. Release the delivery guard and
+	// stop watching this operation's grant before sending exit-status so a
+	// client reusing this connection sees a clean happens-before boundary.
+	unguard()
+	unguard = nil
+	stopWatch()
 	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
 }
 

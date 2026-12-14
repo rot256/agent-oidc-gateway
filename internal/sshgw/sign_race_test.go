@@ -3,6 +3,7 @@ package sshgw_test
 import (
 	"bytes"
 	"context"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -82,41 +83,109 @@ func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 	}
 }
 
-// An SSH write can return before the transport flushes its rekey queue. Test
-// the required lifetime directly without relying on triggering a rekey at an
-// exact point in x/crypto/ssh: a completed sign channel must leave the still
-// open transport registered with the grant, even without the async watcher.
-func TestConcurrencyRevokeAfterSignChannelCloses(t *testing.T) {
-	env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
-		return gateOnlyService{m}
+// An SSH write can return before the transport flushes its rekey queue, so the
+// server flushes via keepalive@openssh.com while GuardDelivery is still active
+// and releases the guard only once that round trip finishes. Verify both sides
+// deterministically without the async watcher: revoking while the delivery
+// flush is still pending closes the transport immediately, whereas revoking
+// after a completed sign leaves a reused transport open for other operations.
+func TestConcurrencyRevokeDuringAndAfterSignDeliveryFlush(t *testing.T) {
+	t.Run("revoke_during_delivery_flush_closes_transport", func(t *testing.T) {
+		env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
+			return gateOnlyService{m}
+		})
+		env.serve()
+		grant := env.newSession(t)
+
+		addr := env.ln.Addr().String()
+		rawConn, err := net.DialTimeout("tcp", addr, concBoundary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cconn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &ssh.ClientConfig{
+			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+			User:            "sign",
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(grant.signer)},
+			HostKeyCallback: ssh.FixedHostKey(env.srv.HostPublicKey()),
+			Timeout:         concBoundary,
+		})
+		if err != nil {
+			_ = rawConn.Close()
+			t.Fatal(err)
+		}
+		defer cconn.Close()
+
+		// Capture global requests without replying so the server blocks inside
+		// its guarded keepalive@openssh.com delivery flush.
+		keepaliveSeen := make(chan *ssh.Request, 1)
+		go func() {
+			for req := range reqs {
+				select {
+				case keepaliveSeen <- req:
+				default:
+				}
+			}
+		}()
+		client := ssh.NewClient(cconn, chans, make(chan *ssh.Request))
+		defer client.Close()
+
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		sess.Stdin = strings.NewReader(concSignCommit)
+		signDone := make(chan error, 1)
+		go func() { signDone <- sess.Run("sign") }()
+
+		select {
+		case req := <-keepaliveSeen:
+			if req.Type != "keepalive@openssh.com" || !req.WantReply {
+				t.Fatalf("unexpected global request %q (wantReply=%v)", req.Type, req.WantReply)
+			}
+		case err := <-signDone:
+			t.Fatalf("sign finished before delivery flush keepalive: %v", err)
+		case <-time.After(concBoundary):
+			t.Fatal("server did not send delivery-flush keepalive")
+		}
+
+		// Revoke while the delivery guard is still active (before replying to
+		// keepalive). GuardDelivery must close the transport immediately.
+		connClosed := make(chan error, 1)
+		go func() { connClosed <- cconn.Wait() }()
+		grant.grantID = grant.signGrantID
+		revoke(t, env, "grant", grant)
+		waitDone(t, "guarded transport closed on revoke during delivery flush", connClosed)
+		if err := waitDone(t, "sign ended on revoke during delivery flush", signDone); err == nil {
+			t.Fatal("sign exited 0 despite revoke during delivery flush")
+		}
 	})
-	env.serve()
-	grant := env.newSession(t)
-	var clients [2]*ssh.Client
-	for i := range clients {
+
+	t.Run("revoke_after_completed_sign_keeps_reused_transport_open", func(t *testing.T) {
+		env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
+			return gateOnlyService{m}
+		})
+		env.serve()
+		grant := env.newSession(t)
+
 		client, err := env.dialAs("sign", grant)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer client.Close()
-		clients[i] = client
 
 		for range 2 {
 			sig, err := runSign(client, []byte(concSignCommit))
 			if err != nil || !strings.HasPrefix(sig, sshSigPrefix) {
-				t.Fatalf("connection %d: signing before revoke failed: %v", i, err)
+				t.Fatalf("signing before revoke failed: %v", err)
 			}
 		}
-		if _, _, err := client.SendRequest("test-connection-open", true, nil); err != nil {
-			t.Fatalf("connection %d: transport did not outlive sign channels: %v", i, err)
-		}
-	}
 
-	grant.grantID = grant.signGrantID
-	revoke(t, env, "grant", grant)
-	for _, client := range clients {
-		done := make(chan error, 1)
-		go func() { done <- client.Wait() }()
-		waitDone(t, "signed connection closed after revoke", done)
-	}
+		grant.grantID = grant.signGrantID
+		revoke(t, env, "grant", grant)
+
+		if _, _, err := client.SendRequest("test-connection-open", true, nil); err != nil {
+			t.Fatalf("reused sign@ transport closed after already-completed sign grant revoke: %v", err)
+		}
+	})
 }

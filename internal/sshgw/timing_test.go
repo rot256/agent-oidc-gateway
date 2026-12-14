@@ -300,6 +300,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					HostKeyPEM:      hostPEM,
 					CAKeyPEM:        caPEM,
 					RecheckInterval: recheck,
+					SignTimeout:     2 * access,
 				}, svc, nil)
 				if err != nil {
 					t.Fatal(err)
@@ -408,6 +409,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 				}()
 
 				var execDone chan error
+				var signOut bytes.Buffer
 				if tc.exec {
 					s, err := client.NewSession()
 					if err != nil {
@@ -422,28 +424,27 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 					go func() { execDone <- s.Wait() }()
 				}
 				if tc.sign {
-					// Signing connections watch only the permission exercised by
-					// their exec command, so warm the connection with that command.
+					// Signing grant watches are scoped to each signing operation,
+					// so start an active signing command whose stdin stays open
+					// across the expiry boundary.
 					s, err := client.NewSession()
 					if err != nil {
-						t.Fatalf("warm NewSession: %v", err)
+						t.Fatalf("NewSession: %v", err)
 					}
+					defer s.Close()
+					pr, pw := io.Pipe()
+					defer pw.Close()
 					cmd := "sign"
-					payload := "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-						"author Example Owner <owner@example.com> 1700000000 +0000\n" +
-						"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmsg\n"
 					if tc.signTag {
 						cmd = "sign-tag"
-						payload = "object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-							"type commit\ntag v1.0.0\n" +
-							"tagger Example Owner <owner@example.com> 1700000000 +0000\n\nmsg\n"
 					}
-					s.Stdin = strings.NewReader(payload)
-					out, err := s.Output(cmd)
-					_ = s.Close()
-					if err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
-						t.Fatalf("warm %s failed: err=%v out=%q", cmd, err, string(out))
+					s.Stdin = pr
+					s.Stdout = &signOut
+					if err := s.Start(cmd); err != nil {
+						t.Fatalf("Start %s: %v", cmd, err)
 					}
+					execDone = make(chan error, 1)
+					go func() { execDone <- s.Wait() }()
 				}
 
 				isClosed := func() bool {
@@ -465,60 +466,70 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 				if execDone != nil {
 					select {
 					case err := <-execDone:
-						t.Fatalf("active bastion command ended %s before grant expiry: %v", time.Until(expiresAt), err)
+						t.Fatalf("active command ended %s before grant expiry: %v", time.Until(expiresAt), err)
 					default:
 					}
 				}
 
 				// The expiry timer fires exactly at expiresAt; nothing else may need
-				// to elapse before the connection and active command are closed.
+				// to elapse before the connection (for box) or active operation (for
+				// sign) is closed.
 				time.Sleep(time.Nanosecond)
 				synctest.Wait()
-				if !isClosed() {
+				if !tc.sign && !isClosed() {
 					t.Fatal("connection still open once the grant expired")
 				}
 				if execDone != nil {
 					select {
 					case err := <-execDone:
 						if err == nil {
-							t.Fatal("expected running bastion command to fail on grant expiry")
+							t.Fatal("expected running command to fail on grant expiry")
 						}
 					default:
-						t.Fatal("running bastion command still active once the grant expired")
+						t.Fatal("running command still active once the grant expired")
 					}
-					select {
-					case <-execEnded:
-					default:
-						t.Fatal("upstream bastion command channel still open once the grant expired")
+					if tc.sign && signOut.Len() != 0 {
+						t.Fatalf("expired sign produced output: %q", signOut.String())
+					}
+					if tc.exec {
+						select {
+						case <-execEnded:
+						default:
+							t.Fatal("upstream bastion command channel still open once the grant expired")
+						}
 					}
 				}
 
 				if tc.sign {
+					checkRefused := func(c *ssh.Client, label string) {
+						s, err := c.NewSession()
+						if err != nil {
+							t.Fatalf("%s NewSession after grant expiry: %v", label, err)
+						}
+						var stdout, stderr bytes.Buffer
+						cmd := "sign"
+						wantHint := "gw add 'sign:commit'"
+						s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+						if tc.signTag {
+							cmd = "sign-tag"
+							wantHint = "gw add 'sign:tag'"
+							s.Stdin = strings.NewReader("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+						}
+						s.Stdout = &stdout
+						s.Stderr = &stderr
+						err = s.Run(cmd)
+						_ = s.Close()
+						if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), wantHint) {
+							t.Fatalf("%s %s after grant expiry: err=%v stdout=%q stderr=%q", label, cmd, err, stdout.String(), stderr.String())
+						}
+					}
+					checkRefused(client, "existing sign@")
 					c, err := dial()
 					if err != nil {
 						t.Fatalf("dial sign@ after grant expiry: %v", err)
 					}
 					defer c.Close()
-					s, err := c.NewSession()
-					if err != nil {
-						t.Fatalf("NewSession after grant expiry: %v", err)
-					}
-					var stdout, stderr bytes.Buffer
-					cmd := "sign"
-					wantHint := "gw add 'sign:commit'"
-					s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
-					if tc.signTag {
-						cmd = "sign-tag"
-						wantHint = "gw add 'sign:tag'"
-						s.Stdin = strings.NewReader("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
-					}
-					s.Stdout = &stdout
-					s.Stderr = &stderr
-					err = s.Run(cmd)
-					_ = s.Close()
-					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), wantHint) {
-						t.Fatalf("%s after grant expiry: err=%v stdout=%q stderr=%q", cmd, err, stdout.String(), stderr.String())
-					}
+					checkRefused(c, "fresh sign@")
 				}
 			})
 		})

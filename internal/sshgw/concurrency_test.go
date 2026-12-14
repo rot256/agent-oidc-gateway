@@ -1257,36 +1257,50 @@ func TestConcurrencySignTeardown(t *testing.T) {
 					t.Errorf("pending sign %d produced a signature after %s", i, tc.end)
 				}
 			}
-			for i, done := range connDone {
-				waitDone(t, fmt.Sprintf("sign connection %d closed by the gateway", i), done)
-			}
 			if tc.end == "grant" {
+				// Revoking one signing grant aborts only its active operations;
+				// the shared sign@ transport stays open for other signing
+				// permissions, while follow-up sign commands on both existing
+				// and new connections are refused with the missing-grant hint.
+				checkRefused := func(c *ssh.Client, label string) {
+					s, err := c.NewSession()
+					if err != nil {
+						t.Fatalf("%s NewSession after grant revoke: %v", label, err)
+					}
+					var stdout, stderr bytes.Buffer
+					s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+					s.Stdout = &stdout
+					s.Stderr = &stderr
+					err = s.Run("sign")
+					_ = s.Close()
+					if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
+						t.Fatalf("%s sign after grant revoke: err=%v stdout=%q stderr=%q", label, err, stdout.String(), stderr.String())
+					}
+				}
+				checkRefused(clients[0], "existing sign@")
 				c, err := env.dialAs("sign", sess)
 				if err != nil {
 					t.Fatalf("sign@ reconnect after grant revoke: %v", err)
 				}
-				s, err := c.NewSession()
-				if err != nil {
+				checkRefused(c, "reconnect sign@")
+				_ = c.Close()
+			} else {
+				for i, done := range connDone {
+					waitDone(t, fmt.Sprintf("sign connection %d closed by the gateway", i), done)
+				}
+				if c, err := env.dialAs("sign", sess); err == nil {
 					_ = c.Close()
-					t.Fatalf("sign@ NewSession after grant revoke: %v", err)
+					t.Fatalf("sign@ reconnect after %s was accepted", tc.end)
 				}
-				var stdout, stderr bytes.Buffer
-				s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
-				s.Stdout = &stdout
-				s.Stderr = &stderr
-				err = s.Run("sign")
-				_ = s.Close()
-				_ = c.Close()
-				if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw add 'sign:commit'") {
-					t.Fatalf("sign after grant revoke: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
-				}
-			} else if c, err := env.dialAs("sign", sess); err == nil {
-				_ = c.Close()
-				t.Fatalf("sign@ reconnect after %s was accepted", tc.end)
 			}
 
 			for _, c := range clients {
 				_ = c.Close()
+			}
+			if tc.end == "grant" {
+				for i, done := range connDone {
+					waitDone(t, fmt.Sprintf("sign connection %d closed", i), done)
+				}
 			}
 			waitGoroutines(t, base)
 		})

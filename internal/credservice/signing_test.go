@@ -252,6 +252,43 @@ func TestConcurrencySignDeliveryRevocation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("refcounted_concurrent_deliveries_on_same_transport", func(t *testing.T) {
+		mgr := newConcManager(t, concConfig(t))
+		s := concApprovedSession(t, mgr)
+		res1, err := mgr.SignCommit(t.Context(), s.id, []byte(concCommit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res2, err := mgr.SignCommit(t.Context(), s.id, []byte(concCommit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, peer := net.Pipe()
+		defer peer.Close()
+		defer server.Close()
+
+		release1, err := res1.GuardDelivery(t.Context(), server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release2, err := res2.GuardDelivery(t.Context(), server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release2()
+
+		// Releasing the first delivery (even twice) must leave the second
+		// delivery's guard active on the same transport.
+		release1()
+		release1()
+		if err := mgr.RevokeGrant(t.Context(), s.id, s.grantID, concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.SetWriteDeadline(time.Now()); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("transport still open after revoke with second delivery active: %v", err)
+		}
+	})
 }
 
 func TestSignTagAndPermissionSeparation(t *testing.T) {
