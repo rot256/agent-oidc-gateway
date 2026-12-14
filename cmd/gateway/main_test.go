@@ -1510,8 +1510,9 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	}
 	enrollClient := func(tok, slug string) (tls.Certificate, string) {
 		t.Helper()
+		// Enrollment durably writes the namespace. This keep-alive test
+		// waits for the response independently of that setup cost.
 		anonCli := &http.Client{
-			Timeout:   5 * time.Second,
 			Transport: &http.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", srvPool)},
 		}
 		defer anonCli.CloseIdleConnections()
@@ -1524,7 +1525,10 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", CSR: string(csr)})
-		req, _ := http.NewRequest(http.MethodPost, "https://"+gw1.agentAddr+enroll.RouteEnroll, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+gw1.agentAddr+enroll.RouteEnroll, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := anonCli.Do(req)
 		if err != nil {
