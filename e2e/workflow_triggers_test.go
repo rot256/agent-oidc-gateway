@@ -14,7 +14,8 @@ import (
 type workflowDoc struct {
 	On   map[string]yaml.Node `yaml:"on"`
 	Jobs map[string]struct {
-		If string `yaml:"if"`
+		If    string    `yaml:"if"`
+		Needs yaml.Node `yaml:"needs"`
 	} `yaml:"jobs"`
 }
 
@@ -28,12 +29,22 @@ const devIntoMainOnly = "github.event_name != 'pull_request' || (github.event.pu
 // requests (security updates, which always target main) from running CI.
 const notDependabotPR = "github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'"
 
+// ciReleaseJobs are ci.yml's release jobs with their conditions: the
+// release-notes check runs on pull requests into main (not Dependabot's),
+// and the release job (tag and start release.yml) on pushes to main only.
+var ciReleaseJobs = map[string]string{
+	"release-notes": "github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'",
+	"release":       "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+}
+
 // TestWorkflowTriggers pins when the workflows run: changes land through a
 // pull request from dev into main, so CI runs on pull requests into main
 // (not Dependabot's) and on pushes to main; the real-GitHub and
 // newest-tools checks run only on the pull request from dev into main,
-// manual dispatch and releases, never on pushes; Dependabot opens its
-// version updates into dev; and no workflow runs for land/* branches.
+// manual dispatch and releases, never on pushes; a release is tagged only
+// after every other CI job passed on main, and release.yml runs on v* tags
+// (pushed, or dispatched by that job); Dependabot opens its version updates
+// into dev; and no workflow runs for land/* branches.
 func TestWorkflowTriggers(t *testing.T) {
 	read := func(name string) workflowDoc {
 		t.Helper()
@@ -82,10 +93,40 @@ func TestWorkflowTriggers(t *testing.T) {
 	if len(ci.Jobs) == 0 {
 		t.Error("ci.yml has no jobs")
 	}
+	var checkJobs []string
 	for job, j := range ci.Jobs {
-		if j.If != notDependabotPR {
-			t.Errorf("ci.yml job %s runs if %q, want %q", job, j.If, notDependabotPR)
+		want, release := ciReleaseJobs[job]
+		if !release {
+			want = notDependabotPR
+			checkJobs = append(checkJobs, job)
 		}
+		if j.If != want {
+			t.Errorf("ci.yml job %s runs if %q, want %q", job, j.If, want)
+		}
+	}
+	for job := range ciReleaseJobs {
+		if _, ok := ci.Jobs[job]; !ok {
+			t.Errorf("ci.yml has no %s job", job)
+		}
+	}
+	slices.Sort(checkJobs)
+	var needs []string
+	if node := ci.Jobs["release"].Needs; node.Decode(&needs) != nil {
+		t.Error("ci.yml release job needs is not a list")
+	}
+	slices.Sort(needs)
+	if !slices.Equal(needs, checkJobs) {
+		t.Errorf("ci.yml release job needs %v, want every check job %v", needs, checkJobs)
+	}
+	release := read("release.yml")
+	if got, want := triggers(release), []string{"push", "workflow_dispatch"}; !slices.Equal(got, want) {
+		t.Errorf("release.yml triggers %v, want %v", got, want)
+	}
+	var tags struct {
+		Tags []string `yaml:"tags"`
+	}
+	if node := release.On["push"]; node.Decode(&tags) != nil || !slices.Equal(tags.Tags, []string{"v*"}) {
+		t.Errorf("release.yml push tags %v, want [v*]", tags.Tags)
 	}
 	for _, name := range []string{"real-github.yml", "oracle-latest.yml"} {
 		doc := read(name)

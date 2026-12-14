@@ -1,16 +1,29 @@
 name: Release
 
+# Publishes the release for a v* tag, with release-notes/<tag>.md as its
+# notes. Merging a release pull request into main starts it: ci.yml's release
+# job tags the commit and dispatches this workflow on the tag
+# (scripts/tag-release.sh). Pushing a v* tag by hand starts it too. Either
+# way it runs on refs/tags/<tag>, so the Sigstore signing identity is
+# release.yml@refs/tags/<tag>. Tags are not signed; the release assets are.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# One run per tag at a time; a second run for the same tag waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   # The real-GitHub test runs on the tagged commit; nothing is created,
   # built or published unless it passes.
   real-github:
+    if: github.ref_type == 'tag'
     uses: $/.github/workflows/real-github.yml
     permissions:
       contents: read
@@ -22,6 +35,7 @@ jobs:
   # The oracle conformance suites run against the newest tools on the
   # tagged commit; nothing is released unless they pass either.
   oracle-latest:
+    if: github.ref_type == 'tag'
     uses: $/.github/workflows/oracle-latest.yml
     permissions:
       contents: read
@@ -46,7 +60,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           ./scripts/build-release.sh --check-tag --tag "$TAG"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
+          notes="$(go run ./internal/releasenotes/cmd notes "$TAG")"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes-file "$notes"
 
   # Release builds target Linux amd64 and arm64 only; the gw client is Linux-only.
   # Each arch yields the gateway binary and gw_<tag>_linux_<arch>.tar.gz (gw
