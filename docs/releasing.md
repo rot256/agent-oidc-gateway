@@ -49,6 +49,8 @@ notes. A version such as `v0.4.0-rc.1` is published as a prerelease.
 - If CI failed before tagging or dispatching the release, rerun the original
   push's failed CI jobs. A retry uses the same commit, checks that it is
   still on `main`, and checks that any existing remote tag points to it.
+  If the release exists and its remote tag is missing, verify and restore
+  the original tag before retrying.
 - If the push created or rewrote `main`, restore the intended history as
   needed and merge a release PR that adds a new notes file. Use a version
   higher than the tags and notes already on `main`.
