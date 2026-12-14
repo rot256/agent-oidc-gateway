@@ -235,8 +235,9 @@ func openInheritedWorkspace(stateDir string) (*Workspace, error) {
 		return nil, err
 	}
 	if !enrolled {
+		rejectErr := ws.rejectNonWorkspaceDirError()
 		_ = ws.Close()
-		return nil, incompleteWorkspaceError(stateDir)
+		return nil, rejectErr
 	}
 	return ws, nil
 }
@@ -268,8 +269,9 @@ func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
 		return nil, err
 	}
 	if !complete {
+		rejectErr := ws.rejectNonWorkspaceDirError()
 		_ = ws.Close()
-		return nil, incompleteWorkspaceError(stateDir)
+		return nil, rejectErr
 	}
 	return ws, nil
 }
@@ -332,13 +334,16 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 			return ws, nil
 		}
 		empty, emptyErr := ws.isEmptyDir()
-		_ = ws.Close()
 		if emptyErr != nil {
+			_ = ws.Close()
 			return nil, emptyErr
 		}
 		if !empty {
-			return nil, incompleteWorkspaceError(stateDir)
+			rejectErr := ws.rejectNonWorkspaceDirError()
+			_ = ws.Close()
+			return nil, rejectErr
 		}
+		_ = ws.Close()
 		replaceEmpty = true
 	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return nil, openErr

@@ -506,20 +506,24 @@ func initNewWorkspace(
 				return InitResult{}, err
 			}
 			if existing == nil {
+				rejectErr := ws.rejectNonWorkspaceDirError()
 				_ = lock.Unlock()
 				_ = ws.Close()
-				return InitResult{}, incompleteWorkspaceError(stateDir)
+				return InitResult{}, rejectErr
 			}
 			return initExistingWorkspace(ctx, ws, lock, existing, endpoint, token, nil, opts, nowFn)
 		}
 		empty, emptyErr := ws.isEmptyDir()
-		_ = ws.Close()
 		if emptyErr != nil {
+			_ = ws.Close()
 			return InitResult{}, emptyErr
 		}
 		if !empty {
-			return InitResult{}, incompleteWorkspaceError(stateDir)
+			rejectErr := ws.rejectNonWorkspaceDirError()
+			_ = ws.Close()
+			return InitResult{}, rejectErr
 		}
+		_ = ws.Close()
 		replaceEmpty = true
 	} else if !errors.Is(openErr, os.ErrNotExist) {
 		return InitResult{}, openErr
@@ -1126,9 +1130,10 @@ func resolveInitTarget(ctx context.Context, cwd string, getenv GetenvFunc) (*Wor
 	if existing != nil {
 		return ws, lock, existing, "", nil
 	}
+	rejectErr := ws.rejectNonWorkspaceDirError()
 	_ = lock.Unlock()
 	_ = ws.Close()
-	return nil, nil, nil, "", incompleteWorkspaceError(cand)
+	return nil, nil, nil, "", rejectErr
 }
 
 func lockAndLoadEnrollment(ctx context.Context, ws *Workspace) (*WorkspaceLock, *LoadedGeneration, error) {

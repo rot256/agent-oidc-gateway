@@ -113,18 +113,42 @@ func offlineAWSWiring(isolateHome bool) AWSWiring {
 	return w
 }
 
+// afterLoadCurrentForAWSPrepHook is overridden only in tests to pause between
+// loading the current generation and preparing its AWS wiring files.
+var afterLoadCurrentForAWSPrepHook func()
+
 func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWiring, error) {
 	if w == nil {
 		return offlineAWSWiring(isolateHome), nil
 	}
-	gen, err := w.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) {
-		return offlineAWSWiring(isolateHome), nil
-	}
-	if err != nil {
+	// Commands that request the current workspace (without pinning a generation)
+	// may race with a concurrent replacement between LoadCurrentGenerationContext
+	// and writing AWS files under the exclusive lock. Retry against the new
+	// current generation on ErrGenerationRetired before launching.
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		gen, err := w.LoadCurrentGenerationContext(ctx)
+		if errors.Is(err, ErrNotEnrolled) {
+			return offlineAWSWiring(isolateHome), nil
+		}
+		if err != nil {
+			return AWSWiring{}, err
+		}
+		if afterLoadCurrentForAWSPrepHook != nil {
+			afterLoadCurrentForAWSPrepHook()
+		}
+		wiring, err := w.prepareAWSWiring(ctx, gen, isolateHome)
+		if err == nil {
+			return wiring, nil
+		}
+		if errors.Is(err, ErrGenerationRetired) {
+			lastErr = err
+			continue
+		}
 		return AWSWiring{}, err
 	}
-	return w.prepareAWSWiring(ctx, gen, isolateHome)
+	return AWSWiring{}, lastErr
 }
 
 func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, isolateHome bool) (AWSWiring, error) {
