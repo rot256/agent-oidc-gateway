@@ -39,11 +39,13 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 	cfg := &config.Config{
 		Instance: "gw1",
 		CredentialGroups: map[string][]string{
-			"all-github": {"github:* *"},
+			"all-github":    {"github:* *"},
+			"list-projects": {"github:projects:read list-page-fixture/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermRevoke: {Principals: []string{"user:" + liveApprover}},
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
+			"list-projects":          {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
 			LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(12 * time.Hour))},

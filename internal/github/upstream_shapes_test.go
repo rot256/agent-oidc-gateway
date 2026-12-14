@@ -745,9 +745,12 @@ func TestListProjectItemsRejectsImpossibleContinuation(t *testing.T) {
 		out := make([]any, 0, n)
 		for i := 1; i <= n; i++ {
 			out = append(out, map[string]any{
-				"id":      fmt.Sprintf("PVTI_%03d", i),
-				"project": map[string]any{"id": fmt.Sprintf("PVT_%03d", i), "title": fmt.Sprintf("Project %d", i)},
-				"status":  nil,
+				"id": fmt.Sprintf("PVTI_%03d", i),
+				"project": map[string]any{
+					"id": fmt.Sprintf("PVT_%03d", i), "title": fmt.Sprintf("Project %d", i), "number": i,
+					"owner": map[string]any{"__typename": "Organization", "login": "list-page-fixture"},
+				},
+				"status": nil,
 			})
 		}
 		return out
