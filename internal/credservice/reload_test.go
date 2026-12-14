@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
@@ -762,6 +763,63 @@ func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
 	}
 	if !pairBackingChanged(pair, cfg, &next) {
 		t.Fatal("pairBackingChanged did not flag github.api_base_url change")
+	}
+}
+
+func TestReloadRevokesGitHubTokenAuthority(t *testing.T) {
+	for _, change := range []struct {
+		name string
+		edit func(*githubpolicy.GitHubConfig)
+	}{
+		{"token", func(g *githubpolicy.GitHubConfig) { g.Token = secret.New("replacement") }},
+		{"API base", func(g *githubpolicy.GitHubConfig) { g.APIBaseURL = "https://api.example.invalid" }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			for _, kind := range []string{"grant", "standing"} {
+				t.Run(kind, func(t *testing.T) {
+					cfg := testConfig()
+					cfg.GitHub.Token = secret.New("original")
+					cfg.CredentialGroups = map[string][]string{"native": {githubpolicy.PermToken}}
+					access := &config.AccessEntry{Principals: []string{"user:approver-1"}}
+					if kind == "standing" {
+						access = &config.AccessEntry{None: true}
+					}
+					cfg.Access = map[string]*config.AccessEntry{"native": access}
+					mgr, core := reloadTestCore(t, cfg)
+					peer, identity := enrollTestPeer(t, mgr)
+					ctx := t.Context()
+					pair := grants.Pair{Permission: githubpolicy.PermToken}
+					if kind == "grant" {
+						pending, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: pair.Permission}}})
+						if err != nil || pending.RequestID == "" {
+							t.Fatalf("request GitHub token: %+v, %v", pending, err)
+						}
+						approveRequest(t, mgr, pending.RequestID)
+					}
+					use, err := mgr.Authorize(ctx, identity, pair)
+					if err != nil {
+						t.Fatal(err)
+					}
+					next := *cfg
+					change.edit(&next.GitHub)
+					if err := mgr.applyConfig(core, &next, nil); err != nil {
+						t.Fatal(err)
+					}
+					if !isClosed(use.Done) {
+						t.Fatal("GitHub token authority did not end after reload")
+					}
+					fresh := admitTestPeer(t, mgr, peer)
+					after, err := mgr.Authorize(ctx, fresh, pair)
+					if kind == "grant" {
+						if !errors.Is(err, ErrAccessDenied) {
+							t.Fatalf("old approval still usable after reload: %+v, %v", after, err)
+						}
+					} else if err != nil || after.GrantID == use.GrantID {
+						t.Fatalf("standing rule did not create a fresh record: %+v, %v", after, err)
+					}
+				})
+			}
+		})
 	}
 }
 

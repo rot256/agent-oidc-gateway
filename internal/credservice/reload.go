@@ -195,8 +195,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	catalog := buildCatalog(cfg)
 	providerLog := c.audit.asyncLogger()
-	if m.opts.repoResolver == nil &&
-		(!old.GitHub.Token.Equal(cfg.GitHub.Token) || old.GitHub.EffectiveAPIBaseURL() != cfg.GitHub.EffectiveAPIBaseURL()) {
+	if m.opts.repoResolver == nil && githubBackingChanged(old, cfg) {
 		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
 	}
 	cfChanged := cloudflareManagerChanged(old.Cloudflare, cfg.Cloudflare)
@@ -312,11 +311,16 @@ func statusPageListener(s config.StatusPageConfig) config.StatusPageConfig {
 	return s
 }
 
+func githubBackingChanged(old, next *config.Config) bool {
+	before, after := old.GitHub, next.GitHub
+	return !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL()
+}
+
 func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoTag:
 		before, after := old.GitHub, next.GitHub
-		if !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL() {
+		if githubBackingChanged(old, next) {
 			return true
 		}
 		repo := repoSlug(pair)
@@ -328,9 +332,11 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		}
 		return false
 	case grants.TargetProject:
-		before, after := old.GitHub, next.GitHub
-		return !before.Token.Equal(after.Token) || before.EffectiveAPIBaseURL() != after.EffectiveAPIBaseURL()
+		return githubBackingChanged(old, next)
 	case grants.TargetNone:
+		if pair.Permission == githubpolicy.PermToken {
+			return githubBackingChanged(old, next)
+		}
 		return sshpolicy.IsSignPermission(pair.Permission) &&
 			(!reflect.DeepEqual(old.Signing, next.Signing) || old.GitHub.Identity != next.GitHub.Identity)
 	case grants.TargetBox:
