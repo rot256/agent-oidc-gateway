@@ -113,6 +113,9 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 	if op.Operation != ast.Query || len(op.SelectionSet) != 1 || len(op.Directives) != 0 {
 		return nil, ErrUnmapped
 	}
+	if !withinGraphLimits(doc, op.SelectionSet) {
+		return nil, ErrInvalid
+	}
 	repo, ok := op.SelectionSet[0].(*ast.Field)
 	if !ok || repo.Name != "repository" || repo.Alias != "repository" || len(repo.Directives) != 0 || repo.Arguments.ForName("followRenames") != nil {
 		return nil, ErrUnmapped
@@ -161,8 +164,39 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 	var query bytes.Buffer
 	formatter.NewFormatter(&query).FormatQueryDocument(doc)
 	request.Query = query.String()
+	request.Variables = vars
 	plan.Request = request
 	return plan, nil
+}
+
+func withinGraphLimits(doc *ast.QueryDocument, root ast.SelectionSet) bool {
+	const maxDepth, maxExpandedSelections = 24, 2048
+	remaining := maxExpandedSelections
+	var check func(ast.SelectionSet, int) bool
+	check = func(set ast.SelectionSet, depth int) bool {
+		if depth > maxDepth || len(set) > remaining {
+			return false
+		}
+		remaining -= len(set)
+		for _, selection := range set {
+			var nested ast.SelectionSet
+			switch s := selection.(type) {
+			case *ast.Field:
+				nested = s.SelectionSet
+			case *ast.InlineFragment:
+				nested = s.SelectionSet
+			case *ast.FragmentSpread:
+				if fragment := doc.Fragments.ForName(s.Name); fragment != nil {
+					nested = fragment.SelectionSet
+				}
+			}
+			if len(nested) != 0 && !check(nested, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return check(root, 1)
 }
 
 func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {

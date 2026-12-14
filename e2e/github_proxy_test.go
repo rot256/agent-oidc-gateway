@@ -33,6 +33,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -325,8 +326,10 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatalf("offline native gh changed the workspace: %v", err)
 	}
 	const tokenAdvice = "gw add github:token"
+	const scopedAdvice = "gw add github:contents:read=acme/widgets"
 	if got := runCommand(t, work, bootstrapEnv, gw, "run", "gh", "api", "repos/"+slug); got.code != 1 ||
-		strings.Count(got.err, enrollmentNotice) != 1 || strings.Count(got.err, tokenAdvice) != 1 || calls.Load() != 0 {
+		strings.Count(got.err, enrollmentNotice) != 1 || strings.Count(got.err, scopedAdvice) != 1 ||
+		strings.Contains(got.err, tokenAdvice) || calls.Load() != 0 {
 		t.Fatalf("first native gh request did not enroll and report missing access: %+v", got)
 	}
 	if got := run(work, "run", "git", "clone", seed, "local-clone"); got.code != 0 {
@@ -454,7 +457,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Errorf("nested Git did not use the outer HTTPS transport with a live grant: %+v", got)
 	}
 	testNativeGitProxyContainment(t, env, work, gw, repoURL, &calls)
-	p, err := opened.StartGitHubProxy(t.Context())
+	p, err := opened.StartGitHubProxy(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -924,13 +927,20 @@ func newProxyGateway(t *testing.T, fake *httptest.Server, standing bool) *bearer
 		Capabilities: map[string]config.CapabilityConfig{
 			"github-native": {Description: "Use native GitHub tools.", Pairs: []string{githubpolicy.PermToken}},
 		},
-		CredentialGroups: map[string][]string{"github-token": {githubpolicy.PermToken}},
+		CredentialGroups: map[string][]string{
+			"github-token":  {githubpolicy.PermToken},
+			"github-scoped": {"github:* */*"},
+		},
 		Access: map[string]*config.AccessEntry{
 			"github-token":           access,
+			"github-scoped":          {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 	}, time.Now())
-	svc, err := credservice.NewUnlocked(cfg, logger)
+	svc, err := credservice.NewUnlocked(cfg, logger, credservice.WithGitHubRepoIdentityResolver(func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		id, err := githubrepo.Resolve(ctx, slug)
+		return githubpolicy.RepoIdentity{ID: id, DefaultBranch: "main"}, err
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

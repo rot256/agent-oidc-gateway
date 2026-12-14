@@ -187,6 +187,9 @@ func projectReadFixture(doc *ast.QueryDocument, set ast.SelectionSet, value any)
 	for _, sel := range set {
 		switch s := sel.(type) {
 		case *ast.Field:
+			if skip := s.Directives.ForName("skip"); skip != nil && skip.Arguments.ForName("if").Value.Raw == "true" {
+				continue
+			}
 			name := s.Name
 			if name == "issueOrPullRequest" {
 				name = "issue"

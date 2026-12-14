@@ -25,7 +25,7 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stderr, "gw run: %s\n", err)
 		return exitError
 	}
-	proxy, err := gwclient.StartNativeGitHubProxy(ctx, opts.sessionOptions())
+	proxy, err := gwclient.StartNativeGitHubProxy(ctx, opts.sessionOptions(), argv[0] == "gh")
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}

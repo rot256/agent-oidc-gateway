@@ -29,7 +29,7 @@ func (p *NativeGitHubProxy) SessionError() error {
 
 // StartNativeGitHubProxy opens the enrollment on the first GitHub request.
 // Native commands that never use the listener need no Bastion session.
-func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*NativeGitHubProxy, error) {
+func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions, scopedReads bool) (*NativeGitHubProxy, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	proxy := &NativeGitHubProxy{}
 	open := sync.OnceValues(func() (ghproxy.Relay, error) {
@@ -38,7 +38,7 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*NativeGi
 			proxy.sessionErr.Store(&err)
 			return nil, err
 		}
-		relay := session.githubRelay()
+		relay := session.githubRelay(scopedReads)
 		timer := time.AfterFunc(time.Until(session.generation().NotAfter), cancel)
 		context.AfterFunc(ctx, func() {
 			timer.Stop()
@@ -62,15 +62,15 @@ func StartNativeGitHubProxy(ctx context.Context, opts SessionOptions) (*NativeGi
 	return proxy, nil
 }
 
-func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocation, error) {
+func (s *GatewaySession) StartGitHubProxy(ctx context.Context, scopedReads bool) (*ghproxy.Invocation, error) {
 	gen := s.generation()
 	if gen == nil {
 		return nil, errors.New("GitHub proxy requires an enrolled Bastion session")
 	}
-	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay())
+	return ghproxy.Start(ctx, gen.NotAfter, s.githubRelay(scopedReads))
 }
 
-func (s *GatewaySession) githubRelay() ghproxy.Relay {
+func (s *GatewaySession) githubRelay(scopedReads bool) ghproxy.Relay {
 	// Keep the pinned enrollment transport and let the invocation context
 	// bound streaming calls independently of the control client's timeout.
 	client := *s.HTTPClient
@@ -92,6 +92,9 @@ func (s *GatewaySession) githubRelay() ghproxy.Relay {
 		out.Header.Set(wire.HostHeader, host)
 		out.Header.Set(wire.MethodHeader, inner.Method)
 		out.Header.Set(wire.TargetHeader, inner.URL.RequestURI())
+		if scopedReads {
+			out.Header.Set(wire.ModeHeader, wire.ScopedReads)
+		}
 		out.ContentLength = inner.ContentLength
 		return doGatewayRequest(&client, out)
 	}

@@ -17,6 +17,7 @@ const (
 	HostHeader              = "X-Gateway-Github-Host"
 	MethodHeader            = "X-Gateway-Github-Method"
 	TargetHeader            = "X-Gateway-Github-Target"
+	ModeHeader              = "X-Gateway-Github-Mode"
 	ErrorHeader             = "X-Gateway-Error"
 	TokenGrantMissingHeader = "X-Gateway-Github-Token-Grant-Missing"
 )
@@ -25,6 +26,8 @@ const (
 	TokenGrantMissingMessage = "Missing GitHub token grant."
 	TokenGrantAdvice         = "Run gw add github:token."
 )
+
+const ScopedReads = "scoped-reads"
 
 const (
 	APIHost    = "api.github.com"

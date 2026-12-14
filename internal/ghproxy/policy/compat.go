@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/vektah/gqlparser/v2/ast"
 )
@@ -14,7 +15,7 @@ func usesReservedAlias(set ast.SelectionSet) bool {
 	for _, sel := range set {
 		switch s := sel.(type) {
 		case *ast.Field:
-			if s.Alias == teamNameAlias || usesReservedAlias(s.SelectionSet) {
+			if strings.HasPrefix(s.Alias, reservedPrefix) || usesReservedAlias(s.SelectionSet) {
 				return true
 			}
 		case *ast.InlineFragment:

@@ -33,7 +33,7 @@ func (s *Service) checkProxy(w http.ResponseWriter, r *http.Request, identity cr
 	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "The GitHub proxy check takes no body.")
 	}
-	if _, err := s.proxyAuthorization(credservice.WithoutGrantActivity(r.Context()), identity); err != nil {
+	if _, err := s.proxyAuthorization(credservice.WithoutGrantActivity(r.Context()), identity); err != nil && !tryScopedProxy(r, err) {
 		return proxyGrantRefusal(w, err)
 	}
 	if gwcompat.Check(r.Context()) != nil {
@@ -44,6 +44,12 @@ func (s *Service) checkProxy(w http.ResponseWriter, r *http.Request, identity cr
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return http.StatusNoContent
+}
+
+func tryScopedProxy(r *http.Request, err error) bool {
+	var missing *credservice.MissingGrantError
+	modes := r.Header.Values(wire.ModeHeader)
+	return len(modes) == 1 && modes[0] == wire.ScopedReads && errors.As(err, &missing)
 }
 
 func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message string) int {
@@ -76,9 +82,16 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		sessionID, grantID string
 		outcome            = "refused"
 	)
+	var scoped *scopedAudit
 	requestID := rand.Text()
 	w.Header().Set("X-Request-Id", requestID)
 	defer func() {
+		if scoped != nil {
+			sessionID, grantID, path, outcome = scoped.session, scoped.grant, scoped.path, scoped.result
+			if status == 0 {
+				status = scoped.status
+			}
+		}
 		s.logInfo(identity.Client(), "github_proxy_request", "request", requestID,
 			"principal_id", identity.ID(), "session", sessionID, "grant", grantID,
 			"method", auditlog.HTTPMethod(method), "host", host, "path", path,
@@ -106,6 +119,11 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity cr
 		if proxyCancellationOutcome(r.Context(), err) == "interrupted" {
 			outcome = "interrupted"
 			return proxyRequestInterrupted(w)
+		}
+		// Native HTTPS Git requires blanket access, including inside gh.
+		if host != wire.GitHost && tryScopedProxy(r, err) {
+			scoped = &scopedAudit{result: "refused"}
+			return s.serveScopedProxy(w, r, identity, host, method, target, scoped)
 		}
 		return proxyGrantRefusal(w, err)
 	}

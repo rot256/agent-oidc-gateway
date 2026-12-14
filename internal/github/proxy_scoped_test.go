@@ -1,0 +1,115 @@
+package github
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+)
+
+func TestScopedProxyRelatedGrantRevokesWhileWriting(t *testing.T) {
+	const slug, parent = "acme/widgets", "other/upstream"
+	mgr := newLiveManager(t)
+	root := grantLive(t, mgr, enrollGitHub(t, mgr), [2]string{githubpolicy.PermContentsRead, slug})
+	companion := grantLive(t, mgr, root.identity, [2]string{githubpolicy.PermContentsRead, parent})
+	logger := auditlog.New(io.Discard, 10)
+	svc := NewService(mgr, logger, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
+			"gwProxyRepositoryID": githubrepo.ID(slug), "gwProxyRepositoryName": slug,
+			"parent": map[string]any{"gwProxyRepositoryID": githubrepo.ID(parent), "gwProxyRepositoryName": parent, "name": "upstream"},
+		}}}), nil
+	})}))
+	t.Cleanup(svc.CloseIdleConnections)
+	query, err := json.Marshal(map[string]string{"query": `{repository(owner:"acme",name:"widgets"){parent{name}}}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, wire.Route, strings.NewReader(string(query)))
+	req.Header.Set(wire.HostHeader, wire.APIHost)
+	req.Header.Set(wire.MethodHeader, http.MethodPost)
+	req.Header.Set(wire.TargetHeader, "/graphql")
+	req.Header.Set(wire.ModeHeader, wire.ScopedReads)
+	reply := &blockedScopedWrite{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), closed: make(chan struct{})}
+	t.Cleanup(func() { reply.stop.Do(func() { close(reply.closed) }) })
+	ended := make(chan any, 1)
+	go func() {
+		defer func() { ended <- recover() }()
+		svc.serveProxy(reply, req, root.identity)
+	}()
+	select {
+	case <-reply.started:
+	case result := <-ended:
+		t.Fatalf("scoped response never reached delivery: %v, %s", result, reply.Body.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("scoped response never reached delivery")
+	}
+	if err := companion.revokeGrant(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-ended:
+		if result != http.ErrAbortHandler || reply.Body.Len() != 0 {
+			t.Fatalf("scoped delivery survived revocation: %v, %s", result, reply.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("revoking a related grant did not interrupt the response write")
+	}
+	pair, err := grants.ParsePair(githubpolicy.PermContentsRead, slug, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Authorize(t.Context(), root.identity, pair); err != nil {
+		t.Fatalf("the root grant should still be usable: %v", err)
+	}
+	var events int
+	for _, entry := range logger.Tail() {
+		if entry.Message == "github_proxy_request" {
+			events++
+			var status, result any
+			for _, attr := range entry.Attrs {
+				switch attr.Key {
+				case "status":
+					status = attr.Value
+				case "result":
+					result = attr.Value
+				}
+			}
+			if fmt.Sprint(status) != "200" || fmt.Sprint(result) != "revoked" {
+				t.Fatalf("unexpected audit outcome: status=%v result=%v", status, result)
+			}
+		}
+	}
+	if events != 1 {
+		t.Fatalf("got %d terminal audit events, want 1", events)
+	}
+}
+
+type blockedScopedWrite struct {
+	*httptest.ResponseRecorder
+	started, closed chan struct{}
+	stop            sync.Once
+}
+
+func (w *blockedScopedWrite) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() && !deadline.After(time.Now()) {
+		w.stop.Do(func() { close(w.closed) })
+	}
+	return nil
+}
+
+func (w *blockedScopedWrite) Write([]byte) (int, error) {
+	close(w.started)
+	<-w.closed
+	return 0, io.ErrClosedPipe
+}
