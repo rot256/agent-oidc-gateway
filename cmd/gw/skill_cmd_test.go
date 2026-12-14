@@ -20,12 +20,22 @@ func runSkillCLI(t *testing.T, cwd string, args ...string) (int, string, string)
 	return code, out.String(), errOut.String()
 }
 
+// skillDirAbs is skillDir as an absolute path, for tests that change the
+// working directory.
+var skillDirAbs = func() string {
+	dir, err := filepath.Abs(skillDir)
+	if err != nil {
+		panic(err)
+	}
+	return dir
+}()
+
 // diskSkillFiles maps each skill file in the repository (every file under
 // skill/ except Go source) to its contents.
 func diskSkillFiles(t *testing.T) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	err := filepath.WalkDir(skillDir, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(skillDirAbs, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(p, ".go") {
 			return err
 		}
@@ -33,7 +43,7 @@ func diskSkillFiles(t *testing.T) map[string]string {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(skillDir, p)
+		rel, _ := filepath.Rel(skillDirAbs, p)
 		files[filepath.ToSlash(rel)] = string(raw)
 		return nil
 	})
