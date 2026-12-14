@@ -97,11 +97,11 @@ through literally.
 Once the program starts, the redemption is spent regardless of how it exits.
 Without an explicit provider selection, `aws` or `hcloud` can start and then
 fail because a provider grant is missing. Request the provider grants first
-and use `gw caps` to check your remaining raw redemptions.
+and use `gw caps --full` to check your remaining raw redemptions.
 
 By default, a missing or exhausted grant stops the launch without spending
 any redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and
-run with the rest. After a lost response, use `gw status` to check remaining
+run with the rest. After a lost response, use `gw status --full` to check remaining
 redemptions before retrying. A launch that fails after redemption can still
 spend a use.
 

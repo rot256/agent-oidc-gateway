@@ -314,7 +314,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Raw references are redeemed before exec. A child failure still spends the use,")
 		fmt.Fprintln(w, "including when aws or hcloud reports a missing provider grant after launch.")
-		fmt.Fprintln(w, "Request provider grants first and check remaining raw redemptions with \"gw caps\".")
+		fmt.Fprintln(w, "Request provider grants first and check remaining raw redemptions with \"gw caps --full\".")
 		return true
 	case "aws":
 		fmt.Fprintln(w, "Usage: gw aws [<aws args>]")
