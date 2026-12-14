@@ -227,95 +227,74 @@ func TestGatewayTokenScopeCheckLifecycle(t *testing.T) {
 	}
 }
 
-type blockingGatewayLogWriter struct {
-	mu           sync.Mutex
-	buf          bytes.Buffer
-	blockMatch   string
-	blockedOnce  bool
-	writeBlocked chan struct{}
-	unblockWrite chan struct{}
-}
-
-func (w *blockingGatewayLogWriter) Write(p []byte) (int, error) {
-	shouldBlock := false
-	w.mu.Lock()
-	if !w.blockedOnce && w.blockMatch != "" && strings.Contains(string(p), w.blockMatch) {
-		w.blockedOnce = true
-		shouldBlock = true
-	}
-	w.mu.Unlock()
-	if shouldBlock {
-		close(w.writeBlocked)
-		<-w.unblockWrite
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Write(p)
-}
-
-// Gateway shutdown must stop token scope checks at most once and honor its
-// shutdown context deadline (never paying the stop wait twice).
+// Gateway shutdown must stop token scope checks at most once (never paying the
+// 2s stop budget twice) and honor a tighter shutdown context deadline.
 func TestGatewayShutdownStopsScopeChecksOnceWithinContext(t *testing.T) {
 	const pass = "scope-shutdown-budget-passphrase"
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
 	encInitial, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, map[string]string{testSymRecipient: pass})
 
-	ghClient := &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			hdr := make(http.Header)
-			hdr.Set("Content-Type", "application/json")
-			hdr.Set("X-OAuth-Scopes", "repo, workflow")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     hdr,
-				Body:       io.NopCloser(strings.NewReader(`{"resources":{}}`)),
-				Request:    r,
-			}, nil
-		}),
-	}
+	for _, tc := range []struct {
+		name       string
+		ctxTimeout time.Duration
+		maxElapsed time.Duration
+	}{
+		{
+			name:       "single_2s_budget_under_3s_ctx",
+			ctxTimeout: 3 * time.Second,
+			maxElapsed: 2600 * time.Millisecond,
+		},
+		{
+			name:       "honors_tight_500ms_ctx",
+			ctxTimeout: 500 * time.Millisecond,
+			maxElapsed: 1000 * time.Millisecond,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			unblock := make(chan struct{})
+			defer close(unblock)
 
-	writer := &blockingGatewayLogWriter{
-		blockMatch:   `"scope":"read:org"`,
-		writeBlocked: make(chan struct{}),
-		unblockWrite: make(chan struct{}),
-	}
-	defer func() {
-		select {
-		case <-writer.unblockWrite:
-		default:
-			close(writer.unblockWrite)
-		}
-	}()
+			ghClient := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					close(started)
+					// Deliberately ignore r.Context().Done() to exercise the
+					// bounded shutdown wait on an unresponsive transport.
+					<-unblock
+					return nil, context.Canceled
+				}),
+			}
 
-	gw, err := startGateway(gatewayOptions{
-		rawYAML:           encInitial,
-		allowedTypes:      []string{"age"},
-		allowedRecipients: []string{testSymRecipient},
-		oidcHTTPClient:    idpSrv.Client(),
-		githubHTTPClient:  ghClient,
-		log:               auditlog.New(writer, 200),
-	})
-	if err != nil {
-		t.Fatalf("startGateway: %v", err)
-	}
-	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
-		t.Fatalf("Unlock: %v", err)
-	}
-	select {
-	case <-writer.writeBlocked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("scope check never blocked in log writer")
-	}
+			var logs syncBuf
+			gw, err := startGateway(gatewayOptions{
+				rawYAML:           encInitial,
+				allowedTypes:      []string{"age"},
+				allowedRecipients: []string{testSymRecipient},
+				oidcHTTPClient:    idpSrv.Client(),
+				githubHTTPClient:  ghClient,
+				log:               auditlog.New(&logs, 200),
+			})
+			if err != nil {
+				t.Fatalf("startGateway: %v", err)
+			}
+			if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
+				t.Fatalf("Unlock: %v", err)
+			}
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("scope check never started")
+			}
 
-	// Shutdown with a 1s context must return within that budget (and never
-	// spend 2s + 2s = 4s across two Stop calls).
-	start := time.Now()
-	shutCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-	defer cancel()
-	if err := gw.shutdown(shutCtx); err != nil {
-		t.Fatalf("shutdown: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
-		t.Fatalf("shutdown took %v with a 1s context, want <= 1.5s", elapsed)
+			start := time.Now()
+			shutCtx, cancel := context.WithTimeout(context.Background(), tc.ctxTimeout)
+			defer cancel()
+			if err := gw.shutdown(shutCtx); err != nil {
+				t.Fatalf("shutdown: %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > tc.maxElapsed {
+				t.Fatalf("shutdown took %v with a %v context, want <= %v", elapsed, tc.ctxTimeout, tc.maxElapsed)
+			}
+		})
 	}
 }
