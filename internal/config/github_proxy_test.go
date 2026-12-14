@@ -22,7 +22,7 @@ func TestGitHubTokenRequiresAnExplicitRule(t *testing.T) {
 	if _, err := ParseCredentialRule("github:token *"); err == nil {
 		t.Fatal("token rule accepted a target")
 	}
-	for _, spec := range []string{"github:* */*", "github:read */*", "github:contents:write */*"} {
+	for _, spec := range []string{"github:* */*", "github:contents:read */*", "github:contents:write */*"} {
 		rule, err := ParseCredentialRule(spec)
 		if err != nil {
 			t.Fatal(err)
@@ -43,7 +43,7 @@ func TestGitHubTokenRequiresAnExplicitRule(t *testing.T) {
 func TestExplicitStandingGitHubToken(t *testing.T) {
 	terms := ApprovalPair{Pair: mustPair(t, githubpolicy.PermToken, ""), AgentName: "bot"}
 	c := standingTestConfig(t, githubpolicy.PermToken)
-	standing, _ := c.StandingRules()
+	standing, _ := c.StandingRules(terms.Client)
 	if len(standing) != 1 || standing[0] != (RuleSummary{Permission: githubpolicy.PermToken}) {
 		t.Fatalf("standing catalog = %v", standing)
 	}

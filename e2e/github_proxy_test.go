@@ -376,15 +376,22 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if nestedRefusals != 1 {
 		t.Errorf("outer proxy recorded %d refusals for nested Git, want 1", nestedRefusals)
 	}
-	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
-	caps := run(work, "caps")
-	if caps.code != 0 || !strings.Contains(caps.out, "GitHub:Token") || !strings.Contains(caps.out, "Dangerous") || !strings.Contains(caps.out, warning) {
-		t.Errorf("capabilities text omits the GitHub token warning")
+	summary := run(work, "caps")
+	if summary.code != 0 || !strings.Contains(summary.out, "github-native") ||
+		strings.Contains(summary.out, "permissions:") || strings.Contains(summary.out, "github:token") {
+		t.Errorf("gw caps named capability summary: %+v", summary)
 	}
-	jsonCaps := run(work, "caps", "--json")
+	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
+	caps := run(work, "caps", "--full")
+	if caps.code != 0 || !strings.Contains(caps.out, "\n  github:token — GitHub:Token (Dangerous) - "+warning+"\n") ||
+		!strings.Contains(caps.out, "github-native") {
+		t.Errorf("gw caps --full omits the targetless token warning or named capability: %+v", caps)
+	}
+	jsonCaps := run(work, "caps", "--full", "--json")
 	var catalog struct {
 		Permissions []struct {
 			Permission, Label, Description string
+			TargetFormat                   string `json:"target_format"`
 			Dangerous                      bool
 		}
 	}
@@ -393,7 +400,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 	}
 	var marksToken bool
 	for _, p := range catalog.Permissions {
-		if p.Permission == githubpolicy.PermToken && p.Label == "GitHub:Token" && p.Dangerous && p.Description == warning {
+		if p.Permission == githubpolicy.PermToken && p.Label == "GitHub:Token" && p.Dangerous && p.Description == warning && p.TargetFormat == "" {
 			marksToken = true
 		}
 	}
@@ -418,6 +425,9 @@ func TestNativeGitHubProxy(t *testing.T) {
 	t.Cleanup(func() { _ = opened.Close() })
 	fixture.owner = opened.HTTPClient
 	grant := fixture.grant(t, githubpolicy.PermToken, "")
+	if got := run(work, "caps"); got.code != 0 || !strings.Contains(got.out, "access:\n") || !strings.Contains(got.out, " github:token ") {
+		t.Errorf("gw caps does not list the live token grant: %+v", got)
+	}
 	beforeNested := calls.Load()
 	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code != 0 ||
 		!strings.Contains(got.out, "\tHEAD") || calls.Load() == beforeNested {
@@ -887,6 +897,9 @@ func newProxyGateway(t *testing.T, fake *httptest.Server, standing bool) *bearer
 		GitHub: githubpolicy.GitHubConfig{
 			Token: secret.New(proxyFixtureToken), SSHKey: secret.New("fixture"),
 			Identity: githubpolicy.GitIdentity{Name: "Fixture", Email: "fixture@example.invalid"},
+		},
+		Capabilities: map[string]config.CapabilityConfig{
+			"github-native": {Description: "Use native GitHub tools.", Pairs: []string{githubpolicy.PermToken}},
 		},
 		CredentialGroups: map[string][]string{"github-token": {githubpolicy.PermToken}},
 		Access: map[string]*config.AccessEntry{
