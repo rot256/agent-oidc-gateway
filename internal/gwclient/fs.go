@@ -434,9 +434,29 @@ func readPrivateFileAtMode(dirFD int, name string, maxBytes int64, mode uint32) 
 // Test hooks for deterministic local I/O fault injection and reader-concurrency tests.
 var (
 	fsyncDirFunc                 = syscall.Fsync
+	fstatatFunc                  = unix.Fstatat
+	unlinkatFunc                 = unix.Unlinkat
 	writeFileDataFunc            = writeFullAndSync
 	afterCreateExclusiveTempHook func(dirFD int, tmpName string)
 )
+
+// retainedFileError records that a write, close, or rename failed and removing
+// the newly created file name in dirFD also failed, leaving name on disk.
+type retainedFileError struct {
+	name     string
+	cleanErr error
+	cause    error
+}
+
+func (e *retainedFileError) Error() string { return e.cause.Error() }
+func (e *retainedFileError) Unwrap() error { return e.cause }
+
+func unlinkOrRetain(dirFD int, name string, cause error) error {
+	if uerr := unlinkatFunc(dirFD, name, 0); uerr != nil && !errors.Is(uerr, syscall.ENOENT) {
+		return &retainedFileError{name: name, cleanErr: uerr, cause: cause}
+	}
+	return cause
+}
 
 // normalizeAndValidateNewFileFD ensures an exclusively created file descriptor
 // has the exact requested permission bits (independent of process umask) and
@@ -485,8 +505,7 @@ func writeFileAtomicSplitSyncAtMode(dirFD int, name string, data []byte, mode ui
 		return syscall.Stat_t{}, false, err
 	}
 	if err := unix.Renameat(dirFD, tmpName, dirFD, name); err != nil {
-		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return syscall.Stat_t{}, false, fmt.Errorf("rename %s: %w", name, err)
+		return syscall.Stat_t{}, false, unlinkOrRetain(dirFD, tmpName, fmt.Errorf("rename %s: %w", name, err))
 	}
 	if err := fsyncDirFunc(dirFD); err != nil {
 		return st, true, fmt.Errorf("fsync dir after writing %s: %w", name, err)
@@ -509,8 +528,7 @@ func writeFileNoReplaceAtomicSplitSyncAt(dirFD int, name string, data []byte) (s
 		return syscall.Stat_t{}, false, err
 	}
 	if err := renameNoReplaceAt(dirFD, tmpName, dirFD, name); err != nil {
-		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return syscall.Stat_t{}, false, fmt.Errorf("publish %s: %w", name, err)
+		return syscall.Stat_t{}, false, unlinkOrRetain(dirFD, tmpName, fmt.Errorf("publish %s: %w", name, err))
 	}
 	if err := fsyncDirFunc(dirFD); err != nil {
 		return st, true, fmt.Errorf("fsync dir after publishing %s: %w", name, err)
@@ -531,8 +549,8 @@ func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
 // (dev, ino) via fstat before closing, and fsyncs both file and dirFD.
 //
 // It returns created=true together with st whenever the file was left on disk
-// (including when the trailing dirFD fsync fails), so callers can track and
-// safely remove unpublished files they created.
+// (including when the trailing dirFD fsync fails or when cleanup unlink fails),
+// so callers can track and safely remove or report unpublished files they created.
 func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat_t, bool, error) {
 	if err := validateSingleName(name); err != nil {
 		return syscall.Stat_t{}, false, err
@@ -544,18 +562,21 @@ func writeFileExclusiveStatAt(dirFD int, name string, data []byte) (syscall.Stat
 	st, err := normalizeAndValidateNewFileFD(fd, name, fileModePrivate)
 	if err != nil {
 		_ = syscall.Close(fd)
-		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, false, err
+		retErr := unlinkOrRetain(dirFD, name, err)
+		var rf *retainedFileError
+		return st, errors.As(retErr, &rf), retErr
 	}
 	f := os.NewFile(uintptr(fd), name)
 	if err := writeFileDataFunc(f, data); err != nil {
 		_ = f.Close()
-		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, false, fmt.Errorf("write %s: %w", name, err)
+		retErr := unlinkOrRetain(dirFD, name, fmt.Errorf("write %s: %w", name, err))
+		var rf *retainedFileError
+		return st, errors.As(retErr, &rf), retErr
 	}
 	if err := f.Close(); err != nil {
-		_ = unix.Unlinkat(dirFD, name, 0)
-		return syscall.Stat_t{}, false, fmt.Errorf("close %s: %w", name, err)
+		retErr := unlinkOrRetain(dirFD, name, fmt.Errorf("close %s: %w", name, err))
+		var rf *retainedFileError
+		return st, errors.As(retErr, &rf), retErr
 	}
 	if err := fsyncDirFunc(dirFD); err != nil {
 		return st, true, fmt.Errorf("fsync dir after creating %s: %w", name, err)
@@ -589,8 +610,7 @@ func writeExclusiveTempAtModeStat(dirFD int, prefix string, data []byte, mode ui
 	st, err := normalizeAndValidateNewFileFD(fd, tmpName, mode)
 	if err != nil {
 		_ = syscall.Close(fd)
-		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return "", syscall.Stat_t{}, err
+		return "", syscall.Stat_t{}, unlinkOrRetain(dirFD, tmpName, err)
 	}
 	if afterCreateExclusiveTempHook != nil {
 		afterCreateExclusiveTempHook(dirFD, tmpName)
@@ -598,12 +618,10 @@ func writeExclusiveTempAtModeStat(dirFD int, prefix string, data []byte, mode ui
 	f := os.NewFile(uintptr(fd), tmpName)
 	if err := writeFileDataFunc(f, data); err != nil {
 		_ = f.Close()
-		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return "", syscall.Stat_t{}, fmt.Errorf("write temp %s: %w", tmpName, err)
+		return "", syscall.Stat_t{}, unlinkOrRetain(dirFD, tmpName, fmt.Errorf("write temp %s: %w", tmpName, err))
 	}
 	if err := f.Close(); err != nil {
-		_ = unix.Unlinkat(dirFD, tmpName, 0)
-		return "", syscall.Stat_t{}, fmt.Errorf("close temp %s: %w", tmpName, err)
+		return "", syscall.Stat_t{}, unlinkOrRetain(dirFD, tmpName, fmt.Errorf("close temp %s: %w", tmpName, err))
 	}
 	return tmpName, st, nil
 }

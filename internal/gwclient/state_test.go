@@ -178,40 +178,37 @@ func TestDiscoveryRefusesRejectedCandidateWithoutWalkingUp(t *testing.T) {
 	}
 }
 
-func TestInterruptedFirstInitLockOnlyDirRecovers(t *testing.T) {
+func TestPartialLockOnlyDirRefusedWithoutModification(t *testing.T) {
 	base := t.TempDir()
 	gwDir := filepath.Join(base, ".gw")
 	if err := os.Mkdir(gwDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an interrupted initialization leaving only the private lock file.
-	if err := os.WriteFile(filepath.Join(gwDir, lockFilename), nil, 0o600); err != nil {
+	lockPath := filepath.Join(gwDir, lockFilename)
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	ws, err := ResolveForInit(context.Background(), base, makeMapGetenv(nil))
-	if err != nil {
-		t.Fatalf("ResolveForInit should recover lock-only partial layout, got: %v", err)
+	_, err := ResolveForInit(context.Background(), base, makeMapGetenv(nil))
+	if !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("ResolveForInit on lock-only partial dir = %v, want ErrPathRejected", err)
 	}
-	defer ws.Close()
-
-	// Format marker must now be present, and no .gitignore is written.
-	if err := ws.verifyFormatMarker(); err != nil {
-		t.Fatalf("recovered workspace missing valid format marker: %v", err)
+	if msg := FormatClientError(err); !strings.Contains(msg, "remove the incomplete workspace") || !strings.Contains(msg, "empty directory") {
+		t.Fatalf("FormatClientError = %q, want incomplete-workspace recovery advice", msg)
 	}
-	if _, err := os.Lstat(filepath.Join(gwDir, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("recovered workspace unexpectedly created .gitignore: err=%v", err)
+	// Must not modify or delete existing files.
+	entries, rerr := os.ReadDir(gwDir)
+	if rerr != nil || len(entries) != 1 || entries[0].Name() != lockFilename {
+		t.Fatalf("partial dir modified: entries=%v err=%v", entries, rerr)
 	}
 }
 
-func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
+func TestPartialDirWithInitTempRefusedWithoutModification(t *testing.T) {
 	base := t.TempDir()
 	preCreated := filepath.Join(base, "precreated-gw")
 	if err := os.Mkdir(preCreated, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an interrupted in-place init on a pre-created GW_DIR after syncing
-	// .tmp.format.<16hex> before renaming it.
 	if err := os.WriteFile(filepath.Join(preCreated, lockFilename), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -223,19 +220,13 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ws, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{
+	if _, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{
 		EnvDir: preCreated,
-	}))
-	if err != nil {
-		t.Fatalf("ResolveForInit failed to recover pre-created dir with init temp: %v", err)
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("ResolveForInit on partial dir with init temp = %v, want ErrPathRejected", err)
 	}
-	defer ws.Close()
-
-	if err := ws.verifyFormatMarker(); err != nil {
-		t.Fatalf("recovered pre-created workspace missing valid format marker: %v", err)
-	}
-	if _, err := os.Stat(tmpFmt); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("abandoned init temp %s was not cleaned up: %v", tmpFmt, err)
+	if _, err := os.Stat(tmpFmt); err != nil {
+		t.Fatalf("refused partial dir should not be modified: %v", err)
 	}
 
 	// Unrelated temp files without a recognized format marker must still be refused untouched.
