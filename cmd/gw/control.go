@@ -385,13 +385,8 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	if err != nil {
 		return addCommand{}, gwclient.FormatClientError(err), false
 	}
-	for _, p := range pairs {
-		if tok, found := findCatalogPlaceholder(p.Permission); found {
-			return addCommand{}, fmt.Sprintf("placeholder %s must be replaced with a real value", tok), false
-		}
-		if tok, found := findCatalogPlaceholder(p.Target); found {
-			return addCommand{}, fmt.Sprintf("placeholder %s must be replaced with a real value", tok), false
-		}
+	if errMsg := validatePairsNoCatalogPlaceholders(pairs); errMsg != "" {
+		return addCommand{}, errMsg, false
 	}
 	lifetime := pf.strings["lifetime"]
 	if !utf8.ValidString(lifetime) || !utf8.ValidString(sourceIP) {
@@ -426,12 +421,17 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 		subInput   = cmd.input
 	)
 	if cmd.jsonSource != "" {
-		loadedRaw, code := readAndValidateRequestJSON(ctx, cmd.jsonSource, opts)
+		loadedRaw, loadedIn, code := readAndValidateRequestJSON(ctx, cmd.jsonSource, opts)
 		if code != exitOK {
 			return code
 		}
 		useRawJSON = true
 		rawJSON = loadedRaw
+		subInput = loadedIn
+	}
+	if errMsg := validatePairsNoCatalogPlaceholders(subInput.Pairs); errMsg != "" {
+		fmt.Fprintf(opts.stderr, "gw add: %s\n", errMsg)
+		return exitUsage
 	}
 
 	// Open and validate the workspace session before any external source-IP
@@ -637,7 +637,7 @@ func readWithContext(ctx context.Context, r io.Reader, limit int64) ([]byte, err
 	}
 }
 
-func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions) ([]byte, int) {
+func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions) ([]byte, gwclient.RequestSubmissionInput, int) {
 	var raw []byte
 	if src == "-" {
 		in := opts.stdin
@@ -647,42 +647,42 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		data, err := readWithContext(ctx, in, maxRequestJSONFileBytes+1)
 		if err != nil {
 			printControlAPIError(opts.stderr, "gw add", fmt.Errorf("read stdin: %w", err), false)
-			return nil, exitError
+			return nil, gwclient.RequestSubmissionInput{}, exitError
 		}
 		raw = data
 	} else {
 		if err := ctx.Err(); err != nil {
 			printControlAPIError(opts.stderr, "gw add", err, false)
-			return nil, exitError
+			return nil, gwclient.RequestSubmissionInput{}, exitError
 		}
 		fd, err := syscall.Open(src, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			fmt.Fprintln(opts.stderr, "gw add: cannot open --json file")
-			return nil, exitError
+			return nil, gwclient.RequestSubmissionInput{}, exitError
 		}
 		f := os.NewFile(uintptr(fd), src)
 		defer f.Close()
 		var st syscall.Stat_t
 		if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 			fmt.Fprintln(opts.stderr, "gw add: --json path must be a regular file")
-			return nil, exitError
+			return nil, gwclient.RequestSubmissionInput{}, exitError
 		}
 		data, err := io.ReadAll(io.LimitReader(f, maxRequestJSONFileBytes+1))
 		if err != nil {
 			fmt.Fprintln(opts.stderr, "gw add: failed to read --json file")
-			return nil, exitError
+			return nil, gwclient.RequestSubmissionInput{}, exitError
 		}
 		raw = data
 	}
 	if len(raw) > maxRequestJSONFileBytes {
 		fmt.Fprintln(opts.stderr, "gw add: --json input exceeds 256 KiB limit")
-		return nil, exitError
+		return nil, gwclient.RequestSubmissionInput{}, exitError
 	}
 
 	trimmed := strictjson.TrimWhitespace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		fmt.Fprintln(opts.stderr, "gw add: --json input must be a JSON object")
-		return nil, exitUsage
+		return nil, gwclient.RequestSubmissionInput{}, exitUsage
 	}
 	// Use JSON v2 strict unmarshaling (matching the server's readControlJSON)
 	// so unknown fields, case-mismatched fields, duplicate object keys, and
@@ -690,20 +690,20 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 	var in gwclient.RequestSubmissionInput
 	if err := strictjson.Unmarshal(trimmed, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
 		fmt.Fprintln(opts.stderr, "gw add: invalid --json request object")
-		return nil, exitUsage
+		return nil, gwclient.RequestSubmissionInput{}, exitUsage
 	}
 	if invalidRedemptionLimit(in.Defaults.MaxRedemptions) || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool {
 		return invalidRedemptionLimit(p.MaxRedemptions)
 	}) {
 		fmt.Fprintln(opts.stderr, "gw add: max_redemptions must be an integer from 1 to 2147483647")
-		return nil, exitUsage
+		return nil, gwclient.RequestSubmissionInput{}, exitUsage
 	}
 	if in.Defaults.SourceIP == "auto" || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool { return p.SourceIP == "auto" }) {
 		fmt.Fprintln(opts.stderr, "gw add: source_ip \"auto\" is not supported in --json; pass an explicit IP address or use \"gw add <pair>... --source-ip auto\"")
-		return nil, exitUsage
+		return nil, gwclient.RequestSubmissionInput{}, exitUsage
 	}
 	// Forward the exact original bytes unmodified.
-	return raw, exitOK
+	return raw, in, exitOK
 }
 
 func invalidRedemptionLimit(limit *int) bool {

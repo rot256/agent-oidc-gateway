@@ -585,6 +585,18 @@ func findCatalogPlaceholder(s string) (string, bool) {
 	return bestTok, bestIdx >= 0
 }
 
+func validatePairsNoCatalogPlaceholders(pairs []gwclient.PairInput) string {
+	for _, p := range pairs {
+		if tok, found := findCatalogPlaceholder(p.Permission); found {
+			return fmt.Sprintf("placeholder %s must be replaced with a real value", tok)
+		}
+		if tok, found := findCatalogPlaceholder(p.Target); found {
+			return fmt.Sprintf("placeholder %s must be replaced with a real value", tok)
+		}
+	}
+	return ""
+}
+
 // stripTargetExample removes parenthetical "(e.g. ...)" examples from a
 // server-supplied TargetFormat note so `gw caps` permissions rows never show
 // concrete example targets alongside placeholders.
