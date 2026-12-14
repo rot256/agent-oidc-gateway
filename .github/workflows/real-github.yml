@@ -35,7 +35,7 @@ jobs:
     # test, and no other branch lands on main.
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dev')
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     # Every real-GitHub run (dev->main PR, manual dispatch, and release tag)
@@ -47,22 +47,26 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
+        timeout-minutes: 3
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Cache pinned gh archive
+        timeout-minutes: 2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gw-oracle-archives
           key: oracle-gh-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/oracle-tools.json') }}
 
       - name: Provision and verify pinned gh
+        timeout-minutes: 3
         run: |
           python3 scripts/provision-oracle-tools.py \
             --manifest scripts/oracle-tools.json \
@@ -71,6 +75,7 @@ jobs:
             --dest "${RUNNER_TEMP}/gw-oracle-tools"
 
       - name: Show tool versions
+        timeout-minutes: 1
         run: |
           git --version
           ssh -V
