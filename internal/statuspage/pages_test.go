@@ -174,7 +174,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		"<h1>Approve Access</h1>", `Request expires in <time class="countdown-clock"`, `>1 min</time>`, `data-remaining-seconds="60"`, "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
 		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", `<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>` + branch + `</bdi></code>`,
-		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud Dangerous Actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
+		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud:Dangerous</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
 	}, []string{
@@ -1412,7 +1412,7 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 	pairs := []grants.Pair{
 		{Permission: "github:contents:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
 		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
-		{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
+		{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
 		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
 		{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
 		{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}},
@@ -1450,8 +1450,8 @@ func TestPermissionGroupsRenderIcons(t *testing.T) {
 		`data-icon="ssh"`,
 	}
 	wantLabels := []string{
-		"GitHub", "AWS Role", "Hetzner Cloud Read", "Hetzner Storage Read",
-		"Cloudflare (dns)", "Raw Secret", "API Secret", "Sign Commits", "SSH as agent",
+		"GitHub", "AWS Role", "Hetzner Cloud:Write", "Hetzner Storage:Read",
+		"Cloudflare (dns)", "Raw Secret", "API Secret", "Sign Commits", "SSH:Shell as agent",
 	}
 	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
 	if got := strings.Count(body, `class="group-icon"`); got != len(pairs) {

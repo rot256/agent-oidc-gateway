@@ -388,13 +388,13 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 var permissionActions = map[string]string{
 	githubpolicy.PermToken:      githubpolicy.TokenLabel,
 	"aws:assume":                "AWS Role",
-	"hcloud:read":               "Hetzner Cloud Read",
-	"hcloud:write":              "Hetzner Cloud Write",
-	"hcloud:dangerous":          "Hetzner Cloud Dangerous Actions",
-	"hcloud:dns":                "Hetzner Cloud DNS",
-	"hetzner:storage:read":      "Hetzner Storage Read",
-	"hetzner:storage:write":     "Hetzner Storage Write",
-	"hetzner:storage:dangerous": "Hetzner Storage Dangerous Actions",
+	"hcloud:read":               "Hetzner Cloud:Read",
+	"hcloud:write":              "Hetzner Cloud:Write",
+	"hcloud:dangerous":          "Hetzner Cloud:Dangerous",
+	"hcloud:dns":                "Hetzner Cloud:DNS",
+	"hetzner:storage:read":      "Hetzner Storage:Read",
+	"hetzner:storage:write":     "Hetzner Storage:Write",
+	"hetzner:storage:dangerous": "Hetzner Storage:Dangerous",
 	secretpolicy.PermTokenUse:   "API Secret",
 	secretpolicy.PermTokenRaw:   "Raw Secret",
 	"sign:commit":               "Sign Commits",
@@ -416,9 +416,9 @@ func permissionAction(permission string) string {
 		if err == nil && box != "" {
 			switch mode {
 			case "exec":
-				return "SSH Exec as " + account
+				return "SSH:Exec as " + account
 			default:
-				return "SSH as " + account
+				return "SSH:Shell as " + account
 			}
 		}
 	}
