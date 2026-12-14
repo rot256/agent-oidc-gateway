@@ -15,7 +15,7 @@ import (
 )
 
 func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
-	return gwclient.SessionOptions{Cwd: opts.cwd, Getenv: opts.getenv, Now: opts.nowFn, DetectSourceIP: opts.resolveAutoIP, Notices: opts.stderr}
+	return gwclient.SessionOptions{Cwd: opts.cwd, Getenv: opts.getenv, Now: opts.nowFn, DetectSourceIP: opts.resolveAutoIP, Warnings: opts.stderr, Notices: opts.stderr}
 }
 
 func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {

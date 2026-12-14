@@ -2,16 +2,12 @@ package gwclient
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -285,20 +281,31 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}
 	defer syscall.Close(parentFD)
 
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return nil, fmt.Errorf("random staging suffix: %w", err)
+	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD)
+	if err != nil {
+		return nil, err
 	}
-	stageName := ".gw.init." + hex.EncodeToString(rnd[:])
+	stageClosed := false
+	closeStage := func() {
+		if !stageClosed {
+			stageClosed = true
+			_ = syscall.Close(stageFD)
+		}
+	}
+	defer closeStage()
+	cleanupStage := func() {
+		_ = removeStageDirFunc(parentFD, stageName, stageFD, stageSt)
+		closeStage()
+	}
 
-	if err := stageInitialWorkspaceDir(parentFD, stageName); err != nil {
-		_ = removeStageDirFunc(parentFD, stageName)
+	if err := initStageLayoutAt(stageFD); err != nil {
+		cleanupStage()
 		return nil, err
 	}
 
 	pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName)
 	if pubErr != nil {
-		_ = removeStageDirFunc(parentFD, stageName)
+		cleanupStage()
 		if errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY) {
 			// Another concurrent init published stateDir first; open and validate it.
 			existingFD, _, openErr := openDirNoFollow(stateDir, true)
@@ -309,6 +316,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		}
 		return nil, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
+	closeStage()
 	if err := syscall.Fsync(parentFD); err != nil {
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
 	}
@@ -323,16 +331,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}, nil
 }
 
-func stageInitialWorkspaceDir(parentFD int, stageName string) error {
-	if err := unix.Mkdirat(parentFD, stageName, dirModePrivate); err != nil {
-		return fmt.Errorf("create staging workspace directory: %w", err)
-	}
-	stageFD, err := openPrivateSubdir(parentFD, stageName)
-	if err != nil {
-		return err
-	}
-	defer syscall.Close(stageFD)
-
+func initStageLayoutAt(stageFD int) error {
 	if err := writeFileExclusiveAt(stageFD, lockFilename, nil); err != nil {
 		return fmt.Errorf("create workspace lock: %w", err)
 	}

@@ -775,6 +775,9 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	defer sess.Close()
+	if sess.Workspace != nil {
+		gwclient.WarnLeftoverStageDirs(opts.stderr, sess.Workspace.Path)
+	}
 
 	if len(pf.positional) == 1 {
 		view, err := sess.GetRequestStatus(ctx, pf.positional[0], 0)
