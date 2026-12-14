@@ -12,13 +12,19 @@ tag="${1:?release tag required}"
 
 status="$(gh api --paginate "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100" |
   jq -sr --arg tag "$tag" '
-    [ .[][] | select(.tag_name == $tag) ]
-    | if length == 0 then ""
-      elif length != 1 then error("multiple releases for tag \($tag)")
-      elif .[0].draft == true then "draft"
-      elif .[0].draft == false then "published"
-      else error("invalid draft status for tag \($tag)")
-      end')"
+    if length == 0 then error("no release list returned")
+    elif any(.[]; type != "array") then error("each release list page must be an array")
+    elif any(.[][];
+      type != "object" or (.tag_name | type != "string" or length == 0) or (.draft | type != "boolean"))
+    then error("release rows must have a tag name and a boolean draft status")
+    else
+      [ .[][] | select(.tag_name == $tag) ]
+      | if length == 0 then ""
+        elif length != 1 then error("multiple releases for tag \($tag)")
+        elif .[0].draft then "draft"
+        else "published"
+        end
+    end')"
 
 if [[ "$draft_required" == false ]]; then
   echo "$status"

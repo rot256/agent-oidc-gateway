@@ -153,6 +153,18 @@ func TestWorkflowTriggers(t *testing.T) {
 	if node := release.On["push"]; node.Decode(&tags) != nil || !slices.Equal(tags.Tags, []string{"v*"}) {
 		t.Errorf("release.yml push tags %v, want [v*]", tags.Tags)
 	}
+	var dispatch struct {
+		Inputs map[string]struct {
+			Type     string `yaml:"type"`
+			Required bool   `yaml:"required"`
+		} `yaml:"inputs"`
+	}
+	if node := release.On["workflow_dispatch"]; node.Decode(&dispatch) != nil ||
+		dispatch.Inputs["expected_sha"].Type != "string" ||
+		!dispatch.Inputs["expected_sha"].Required {
+		t.Error("release.yml dispatch must require the expected commit SHA as a string")
+	}
+
 	for _, name := range []string{"real-github.yml", "oracle-latest.yml"} {
 		doc := read(name)
 		if got, want := triggers(doc), []string{"pull_request", "workflow_call", "workflow_dispatch"}; !slices.Equal(got, want) {

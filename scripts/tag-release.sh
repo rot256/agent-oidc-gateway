@@ -42,17 +42,26 @@ if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
 fi
 
 ref="refs/tags/${tag}"
-if git show-ref --verify --quiet "$ref"; then
-  target="$(git rev-parse --verify "${ref}^{commit}")"
+if remote_tag="$(git ls-remote --exit-code origin "$ref" "${ref}^{}")"; then
+  # The peeled entry is the target of an annotated tag. Lightweight tags
+  # advertise only the direct entry.
+  target="$(awk -v ref="$ref" '
+    $2 == ref { direct = $1 }
+    $2 == ref "^{}" { peeled = $1 }
+    END { print (peeled != "" ? peeled : direct) }
+  ' <<<"$remote_tag")"
   if [[ "$target" != "$GITHUB_SHA" ]]; then
-    echo "Tag ${tag} points to ${target}, expected ${GITHUB_SHA}." >&2
+    echo "Remote tag ${tag} points to ${target}, expected ${GITHUB_SHA}." >&2
     exit 1
   fi
 else
-  tag_object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
-    -f tag="$tag" -f message="$tag" -f object="$GITHUB_SHA" -f type=commit --jq .sha)"
-  gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="$ref" -f sha="$tag_object" >/dev/null
-  echo "Tagged ${GITHUB_SHA} as ${tag} (unsigned annotated tag)."
+  case $? in
+    2) remote_tag="" ;; # No matching ref.
+    *)
+      echo "Could not read remote tag ${tag}." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 release="$(./scripts/release-status.sh "$tag")"
@@ -67,6 +76,13 @@ case "$release" in
     ;;
 esac
 
+if [[ -z "$remote_tag" ]]; then
+  tag_object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+    -f tag="$tag" -f message="$tag" -f object="$GITHUB_SHA" -f type=commit --jq .sha)"
+  gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="$ref" -f sha="$tag_object" >/dev/null
+  echo "Tagged ${GITHUB_SHA} as ${tag} (unsigned annotated tag)."
+fi
+
 running="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$tag" --limit 100 \
   --json status --jq '[.[] | select(.status != "completed")] | length')"
 if [[ "$running" != 0 ]]; then
@@ -74,5 +90,5 @@ if [[ "$running" != 0 ]]; then
   exit 0
 fi
 
-gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f "expected_sha=$GITHUB_SHA"
 echo "Started release.yml on ${tag}."
