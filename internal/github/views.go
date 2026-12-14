@@ -243,7 +243,11 @@ func firstPage[T any](r *viewReader, page graphConnection[T], key func(T) string
 		len(page.Nodes) > collectionPageSize || len(page.Nodes) > *page.Total {
 		return nil, ErrUpstream
 	}
-	if !*page.Page.Next && len(page.Nodes) != *page.Total {
+	if *page.Page.Next {
+		if len(page.Nodes) == 0 || *page.Total <= len(page.Nodes) || page.Page.Cursor == nil || *page.Page.Cursor == "" || len(*page.Page.Cursor) > 1024 {
+			return nil, ErrUpstream
+		}
+	} else if len(page.Nodes) != *page.Total {
 		return nil, ErrUpstream
 	}
 	out := make([]T, 0, len(page.Nodes))
