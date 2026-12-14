@@ -50,6 +50,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -409,7 +410,9 @@ type ghFixtureState struct {
 	repoMode   string // "", "no_readme", "empty"
 	// projectsMode "forbidden" answers as GitHub does a credential that
 	// cannot read the projects: every project item is null, with a
-	// FORBIDDEN error at its path.
+	// FORBIDDEN error at its path. "no_scope" answers as GitHub does a
+	// classic token without the read:project scope: a query selecting
+	// project items is refused whole (githubscopes.ProjectRefusal).
 	projectsMode     string
 	multiPage        bool
 	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
@@ -1744,6 +1747,14 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
 		}}})
 		return
+	}
+
+	if projectsMode == "no_scope" {
+		if answer, refused := githubscopes.ProjectRefusal(q); refused {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(answer)
+			return
+		}
 	}
 
 	cursor, _ := req.Variables["cursor"].(string)
@@ -4739,6 +4750,24 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_json_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		// A classic token without the read:project scope: GitHub refuses
+		// every query that selects project items. gh reads them with a
+		// query of its own and ignores the refusal; pr view, pr checks and
+		// pr merge (which reads the pull request first) work as without
+		// projects.
+		{name: "issue_view_no_project_scope", issueMode: "populated", projectsMode: "no_scope", args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
+		{name: "issue_view_json_no_project_scope", issueMode: "populated", projectsMode: "no_scope", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_comments_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "view", "42", "-c"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_json_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "view", "42", "--json", allPRJSON}, wantCode: 0, compareErrs: true},
+		{name: "pr_checks_no_project_scope", prMode: "populated", checksMode: "all_pass", projectsMode: "no_scope", args: []string{"pr", "checks", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_merge_auto_head_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "merge", "42", "--squash", "-R", "Acme/widgets"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		// gh selects project items in the list query itself and fails
+		// with GitHub's message; gw gh fails with the typed refusal.
+		{name: "pr_list_json_projects_no_project_scope", prMode: "populated", projectsMode: "no_scope", args: []string{"pr", "list", "--json", "number,projectItems"}, wantCode: 1,
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden)"},
+		{name: "issue_list_json_projects_no_project_scope", issueMode: "populated", projectsMode: "no_scope", args: []string{"issue", "list", "--json", "number,projectItems"}, wantCode: 1,
+			oracleErrHas: "GraphQL: Your token has not been granted the required scopes to execute this query.", gwErrHas: "(403 upstream_forbidden)"},
 
 		// Pull request mutations (`list_empty` so `gh pr create`'s preflight branch query sees no existing open PR).
 		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},

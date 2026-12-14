@@ -12,6 +12,7 @@ import (
 
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 )
 
 // These tests answer the gateway with responses shaped as GitHub sends
@@ -304,5 +305,87 @@ func TestViewWithForbiddenProjectItems(t *testing.T) {
 	}
 	if queries.Load() != 2 {
 		t.Fatalf("%d GraphQL queries, want the view and the view without project items", queries.Load())
+	}
+}
+
+// A classic personal access token without the read:project scope gets
+// every query that selects project items refused whole, before it runs:
+// HTTP 200, no data, and an INSUFFICIENT_SCOPES error located in the
+// project selection (githubscopes.ProjectRefusal). gh reads project items
+// with a query of its own and ignores that refusal, so pr view, issue view
+// and the views behind pr checks and pr merge show the item without its
+// projects; so does the gateway.
+func TestViewWithoutProjectScope(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	for _, tc := range []struct {
+		name, operation, body string
+		pair                  [2]string
+	}{
+		{"issue view", api.IssueView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:issues:read", "acme/widgets"}},
+		{"pr view", api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"}},
+		{"pr view with checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries, refused atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				queries.Add(1)
+				req := testGraphRequest(r)
+				if answer, ok := githubscopes.ProjectRefusal(req.Query); ok {
+					refused.Add(1)
+					return jsonResponse(r, http.StatusOK, answer), nil
+				}
+				return jsonResponse(r, http.StatusOK, graphViewResponse(req, repoID)), nil
+			}, tc.operation, tc.body, tc.pair)
+			var out struct {
+				Title        string            `json:"title"`
+				ProjectItems []json.RawMessage `json:"projectItems"`
+			}
+			if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.ProjectItems == nil || len(out.ProjectItems) != 0 {
+				t.Fatalf("HTTP %d %s, want the item with no project items", got.status, got.body)
+			}
+			if queries.Load() != 2 || refused.Load() != 1 {
+				t.Fatalf("%d GraphQL queries (%d refused), want the view and the view without project items", queries.Load(), refused.Load())
+			}
+		})
+	}
+}
+
+// A refusal for a scope that fields outside the project selection need
+// (INSUFFICIENT_SCOPES located elsewhere, or without a location) is not
+// retried: like gh, the view fails, as a typed refusal that a retry will
+// not fix rather than an unavailable upstream.
+func TestViewWithOtherScopeMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		error func(query string) map[string]any
+	}{
+		{"located outside the projects", func(query string) map[string]any {
+			offset := strings.Index(query, "login")
+			line, column := githubscopes.Location(query, offset)
+			return map[string]any{"type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the required scopes to execute this query. The 'login' field requires one of the following scopes: ['read:org'], but your token has only been granted the: ['repo'] scopes.",
+				"locations": []any{map[string]any{"line": line, "column": column}}}
+		}},
+		{"without a location", func(string) map[string]any {
+			return map[string]any{"type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the required scopes to execute this query."}
+		}},
+		{"past the end of a line", func(string) map[string]any {
+			return map[string]any{"type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the required scopes to execute this query.",
+				"locations": []any{map[string]any{"line": 1, "column": 100000}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				queries.Add(1)
+				req := testGraphRequest(r)
+				return jsonResponse(r, http.StatusOK, map[string]any{"errors": []any{tc.error(req.Query)}}), nil
+			}, api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != http.StatusForbidden || got.code != "upstream_forbidden" || !strings.Contains(got.body, "lacks an OAuth scope") {
+				t.Fatalf("HTTP %d %s, want 403 upstream_forbidden naming the missing scope", got.status, got.body)
+			}
+			if queries.Load() != 1 {
+				t.Fatalf("%d GraphQL queries, want one", queries.Load())
+			}
+		})
 	}
 }

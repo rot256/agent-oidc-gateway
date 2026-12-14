@@ -22,6 +22,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubactions"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubscopes"
 )
 
 const (
@@ -52,6 +53,10 @@ type integrationGitHub struct {
 	// permission for them): GitHub answers check-run reads with 403 and
 	// a statusCheckRollup selection with a FORBIDDEN GraphQL error.
 	noChecksRead atomic.Bool
+	// noProjectScope models a classic token without the read:project
+	// scope: GitHub refuses every GraphQL query that selects project
+	// items, whole (githubscopes.ProjectRefusal).
+	noProjectScope atomic.Bool
 	// rerunExpired re-runs run 100 more than 30 days after it was
 	// created, which GitHub refuses (see githubactions.RerunRefusal).
 	rerunExpired atomic.Bool
@@ -405,6 +410,11 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
 			"path": []any{"repository", "pullRequest", "checks", "nodes", 0, "commit", "statusCheckRollup"},
 		}}}
+	}
+	if gh.noProjectScope.Load() {
+		if answer, refused := githubscopes.ProjectRefusal(input.Query); refused {
+			return answer
+		}
 	}
 	if strings.Contains(input.Query, "GatewayCreateIssue") {
 		gh.writes.Add(1)

@@ -18,7 +18,8 @@ import (
 // It matches ErrUpstream with errors.Is, errChecksForbidden when GitHub
 // refused only the check results the query selected, and
 // errUpstreamForbidden when GitHub refused the query with FORBIDDEN errors
-// only, not all of them at the check results.
+// only, not all of them at the check results, and errInsufficientScopes
+// when GitHub refused it with INSUFFICIENT_SCOPES errors only.
 type GraphQLError struct {
 	Errors []GraphQLErrorEntry
 }
@@ -27,6 +28,16 @@ type GraphQLError struct {
 type GraphQLErrorEntry struct {
 	Type string
 	Path []string
+	// Locations are the places in the gateway's own query text the error
+	// points at. GitHub gives them for errors found before the query
+	// runs, such as INSUFFICIENT_SCOPES, which have no path.
+	Locations []GraphQLLocation
+}
+
+// GraphQLLocation is a 1-based line and column in a GraphQL query.
+type GraphQLLocation struct {
+	Line   int `json:"line"`
+	Column int `json:"column"`
 }
 
 // errChecksForbidden: GitHub refused the gateway's credential the head
@@ -41,6 +52,13 @@ var errChecksForbidden = errors.New("github: credential cannot read checks")
 // does not change the answer: the gateway's credential lacks the
 // permission, or GitHub does not allow the action on the target.
 var errUpstreamForbidden = errors.New("github: request forbidden")
+
+// errInsufficientScopes: GitHub refused the whole query because the
+// gateway's credential, a classic personal access token, lacks an OAuth
+// scope a selected field needs. GitHub checks scopes before it runs the
+// query, so it returns no data and INSUFFICIENT_SCOPES errors with
+// locations but no path. Retrying does not change the answer.
+var errInsufficientScopes = errors.New("github: credential lacks an OAuth scope the query needs")
 
 // checksAlias is the response key checkSelection gives the head commit's
 // checks. No other selection uses it.
@@ -90,6 +108,8 @@ func (e *GraphQLError) Is(target error) bool {
 		return true
 	case errUpstreamForbidden:
 		return len(e.Errors) > 0 && e.allOfType("FORBIDDEN") && !e.Is(errChecksForbidden)
+	case errInsufficientScopes:
+		return len(e.Errors) > 0 && e.allOfType("INSUFFICIENT_SCOPES")
 	}
 	return false
 }
@@ -118,6 +138,52 @@ func (e *GraphQLError) onlyForbiddenUnder(prefix ...string) bool {
 		}
 	}
 	return true
+}
+
+// onlyScopesWithin reports whether every error is INSUFFICIENT_SCOPES and
+// points only into query[start:end]: GitHub refused the query for a scope
+// that only fields of that part of the gateway's query need.
+func (e *GraphQLError) onlyScopesWithin(query string, start, end int) bool {
+	if len(e.Errors) == 0 {
+		return false
+	}
+	for _, entry := range e.Errors {
+		if entry.Type != "INSUFFICIENT_SCOPES" || len(entry.Locations) == 0 {
+			return false
+		}
+		for _, loc := range entry.Locations {
+			offset, ok := queryOffset(query, loc)
+			if !ok || offset < start || offset >= end {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// queryOffset returns the byte offset in query of a GraphQL location. The
+// gateway's queries are ASCII, so a column counts bytes.
+func queryOffset(query string, loc GraphQLLocation) (int, bool) {
+	if loc.Line < 1 || loc.Column < 1 {
+		return 0, false
+	}
+	lineStart := 0
+	for range loc.Line - 1 {
+		next := strings.IndexByte(query[lineStart:], '\n')
+		if next < 0 {
+			return 0, false
+		}
+		lineStart += next + 1
+	}
+	lineEnd := len(query)
+	if next := strings.IndexByte(query[lineStart:], '\n'); next >= 0 {
+		lineEnd = lineStart + next
+	}
+	offset := lineStart + loc.Column - 1
+	if offset >= lineEnd {
+		return 0, false
+	}
+	return offset, true
 }
 
 func (e *GraphQLError) allOfType(t string) bool {
