@@ -712,6 +712,7 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 }
 
 func TestResolveSSHEndpoint(t *testing.T) {
+	t.Setenv(gwclient.EnvKnownHostsFile, "/ambient/known_hosts")
 	// An empty environment: the caller's GW_KNOWN_HOSTS_FILE must not
 	// stand in for the known_hosts path the cases leave unset.
 	noEnv := func(string) string { return "" }
