@@ -314,3 +314,176 @@ func TestStopTokenScopeChecksCancelsOnShutdown(t *testing.T) {
 		t.Fatalf("canceled shutdown scope check logged unexpectedly:\n%s", out)
 	}
 }
+
+type blockingScopeLogWriter struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	blockMatch   string
+	blockedOnce  bool
+	writeBlocked chan struct{}
+	unblockWrite chan struct{}
+}
+
+func (w *blockingScopeLogWriter) Write(p []byte) (int, error) {
+	shouldBlock := false
+	w.mu.Lock()
+	if !w.blockedOnce && w.blockMatch != "" && strings.Contains(string(p), w.blockMatch) {
+		w.blockedOnce = true
+		shouldBlock = true
+	}
+	w.mu.Unlock()
+	if shouldBlock {
+		close(w.writeBlocked)
+		<-w.unblockWrite
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *blockingScopeLogWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+// A slow or blocked log sink must never stall config reload
+// (StartTokenScopeCheck) or shutdown (StopTokenScopeChecks), and once a
+// rotation supersedes an in-progress scope check any remaining obsolete events
+// from the old check must be dropped before dispatch.
+func TestStartTokenScopeCheckReloadDoesNotWaitOnSlowWriter(t *testing.T) {
+	const oldToken = "ghp_slow_writer_old"
+	const newToken = "ghp_slow_writer_new"
+
+	auth := &rotatableTokenAuth{token: oldToken}
+	writer := &blockingScopeLogWriter{
+		blockMatch:   `"scope":"read:org"`,
+		writeBlocked: make(chan struct{}),
+		unblockWrite: make(chan struct{}),
+	}
+	newReqDone := make(chan struct{})
+
+	svc := NewService(auth, auditlog.New(writer, 50), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + oldToken:
+				resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			case "Bearer " + newToken:
+				resp.Header.Set("X-OAuth-Scopes", "admin:org, project, repo, workflow")
+				defer close(newReqDone)
+			default:
+				t.Errorf("unexpected authorization header")
+			}
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-writer.unblockWrite:
+		default:
+			close(writer.unblockWrite)
+		}
+		svc.StopTokenScopeChecks()
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-writer.writeBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old scope check never reached blocked log writer")
+	}
+
+	// Rotate the token and trigger a new scope check while the old check is
+	// still blocked inside log sink I/O. Reload must return promptly without
+	// waiting on the slow writer.
+	auth.setToken(newToken)
+	reloadDone := make(chan struct{})
+	go func() {
+		svc.StartTokenScopeCheck()
+		close(reloadDone)
+	}()
+	select {
+	case <-reloadDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("StartTokenScopeCheck blocked waiting on slow log writer")
+	}
+
+	// The new check's HTTP request must also run immediately while the old
+	// write is still blocked.
+	select {
+	case <-newReqDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("new scope check did not complete HTTP request while old writer was blocked")
+	}
+
+	// Release the blocked writer; remaining obsolete events from the old check
+	// (read:project and the old scopes summary) must be dropped, while the new
+	// check logs its summary.
+	close(writer.unblockWrite)
+
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(writer.String(), `"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("new scope check did not log:\n%s", writer.String())
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	out := writer.String()
+	if strings.Contains(out, `"scope":"read:project"`) || strings.Contains(out, `"scopes":"repo,workflow"`) {
+		t.Fatalf("obsolete events from superseded check were not dropped:\n%s", out)
+	}
+	if !strings.Contains(out, `"scopes":"admin:org,project,repo,workflow"`) {
+		t.Fatalf("missing new token scope summary:\n%s", out)
+	}
+}
+
+func TestStopTokenScopeChecksDoesNotWaitOnSlowWriter(t *testing.T) {
+	auth := &rotatableTokenAuth{token: "ghp_stop_slow_writer"}
+	writer := &blockingScopeLogWriter{
+		blockMatch:   `"scope":"read:org"`,
+		writeBlocked: make(chan struct{}),
+		unblockWrite: make(chan struct{}),
+	}
+
+	svc := NewService(auth, auditlog.New(writer, 50), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-writer.unblockWrite:
+		default:
+			close(writer.unblockWrite)
+		}
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-writer.writeBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scope check never reached blocked log writer")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		svc.StopTokenScopeChecks()
+		close(stopDone)
+	}()
+	select {
+	case <-stopDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("StopTokenScopeChecks blocked waiting on slow log writer")
+	}
+
+	close(writer.unblockWrite)
+	time.Sleep(50 * time.Millisecond)
+
+	out := writer.String()
+	if strings.Contains(out, `"scope":"read:project"`) || strings.Contains(out, `"scopes":"repo,workflow"`) {
+		t.Fatalf("obsolete events after shutdown were not dropped:\n%s", out)
+	}
+}
