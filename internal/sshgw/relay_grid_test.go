@@ -148,38 +148,8 @@ func runBoxGridCase(t *testing.T, c relaygrid.Case) (uint32, []byte, []byte) {
 	}
 }
 
-// knownBoxGridFailures lists the grid cases today's box relay gets wrong.
-// It forwards whatever exit request arrived once both output copies and
-// the upstream's request stream have ended, whatever ended them.
-func knownBoxGridFailures(c relaygrid.Case) (relaygrid.Known, bool) {
-	var exit, closed, lost bool
-	for _, e := range c.Events {
-		if lost {
-			break
-		}
-		switch e {
-		case relaygrid.Exit:
-			exit = true
-		case relaygrid.Close:
-			closed = true
-		case relaygrid.Lost:
-			lost = true
-		}
-	}
-	want := c.Oracle().Status
-	switch {
-	case !closed && !lost && c.End == relaygrid.Wait:
-		if want == relaygrid.Hung {
-			return relaygrid.Known{}, false
-		}
-		return relaygrid.Known{Reason: "B3/B4: the box relay waits for the upstream's channel close, which a server that keeps the session until the client disconnects does not send"}, true
-	case !exit || want != 255:
-		return relaygrid.Known{}, false
-	case c.Sink == relaygrid.Fail:
-		return relaygrid.Known{Reason: "B4: the box relay forwards the upstream's exit status although its copy to the agent failed, so the agent never received all the output"}, true
-	case lost:
-		return relaygrid.Known{Reason: "B1/B5: the box relay forwards an exit status that arrived before the transport was lost, with the output sent after it (as OpenSSH does, session.c) truncated"}, true
-	default:
-		return relaygrid.Known{Reason: "R1/R3: the box relay forwards an exit status after the transport ended (FIN, reset, a MAC failure), when x/crypto/ssh synthesizes the channel's EOF and close and nothing proves the upstream's were real"}, true
-	}
+// knownBoxGridFailures lists the grid cases the box relay gets wrong, and
+// why: none.
+func knownBoxGridFailures(relaygrid.Case) (relaygrid.Known, bool) {
+	return relaygrid.Known{}, false
 }
