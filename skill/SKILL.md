@@ -6,9 +6,11 @@ description: "Credentials and remote access via `gw`: GitHub repos, PRs, issues 
 # Using `gw`
 
 You hold no credentials. The gateway holds them. Some access is standing: the
-gateway's policy allows it whenever you use it, with no request and no grant.
-Under the usual policy that is reading repositories and pushing your own
-`agent/<name>/*` branches. Everything else needs a grant. The loop:
+gateway's policy allows it whenever you use it, with no request and no grant
+(under the usual policy this includes, for example, reading repositories and
+pushing your own `agent/<name>/*` branches; see `standing:` in `gw caps` for
+your gateway's full list). Access not covered by standing rules needs a grant.
+The loop:
 
 1. Check `gw caps` for a named capability that fits your task; otherwise work
    out every permission the task needs beyond standing access (`gw caps --full`

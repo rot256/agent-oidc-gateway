@@ -1024,6 +1024,7 @@ func TestSSHOfflineOracle(t *testing.T) {
 		{"-Z", "-F", "none", "box+ops@127.0.0.1"},
 		{"-F", "none", "box+ops@127.0.0.1", "-Z"},
 		{"--help"},
+		{"-h"},
 	}
 
 	for _, st := range states {
@@ -1042,6 +1043,8 @@ func TestSSHOfflineOracle(t *testing.T) {
 		t.Fatalf("offline SSH queries made %d gateway HTTP requests", healthyGW.anyHits.Load()-healthyHitsBaseline)
 	}
 }
+
+const wantSSHBoxPermissionDeniedHint = "gw ssh: check the destination and account (<box>+<account>@<host>; run \"gw caps --full\" to list boxes)\n"
 
 func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	realSSH, oraclePATH := requireSSHOracle(t)
@@ -1286,7 +1289,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 				gwArgs:         []string{"nobox+ops@127.0.0.1", "true"},
 				oracleArgs:     []string{"-p", portStr, "nobox+ops@127.0.0.1", "true"},
 				strictStderr:   true,
-				gwStderrSuffix: sshBoxPermissionDeniedHint,
+				gwStderrSuffix: wantSSHBoxPermissionDeniedHint,
 			},
 			{
 				name:          "refused exec",
@@ -1756,7 +1759,7 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		for _, tc := range []struct{ name, dest, cmd, gwStderrSuffix string }{
 			{"connection closed", "box+ops@LOCALHOST", "drop-conn", ""},
 			{"exit-signal then connection closed", "box+ops@LocalHost", "signal-then-drop", ""},
-			{"user refused", "nobox+ops@LOCALHOST", "true", sshBoxPermissionDeniedHint},
+			{"user refused", "nobox+ops@LOCALHOST", "true", wantSSHBoxPermissionDeniedHint},
 			{"connection closed during authentication", "dropauth+ops@localhost", "true", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2251,7 +2254,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 	// Permission denied line plus one neutral hint line; an `ssh` symlink
 	// keeps OpenSSH's exact stderr alone.
 	code, out, errOut = runSubprocess(t, workDir, runEnv, nil, gwBin, "ssh", "ops+box@127.0.0.1", "echo", "ok")
-	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" + sshBoxPermissionDeniedHint
+	wantHint := "ops+box@127.0.0.1: Permission denied (publickey).\r\n" + wantSSHBoxPermissionDeniedHint
 	if code != 255 || len(out) != 0 || string(errOut) != wantHint {
 		t.Fatalf("gw ssh unknown box: code=%d out=%q err=%q, want %q", code, out, errOut, wantHint)
 	}
