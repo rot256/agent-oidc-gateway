@@ -2923,3 +2923,182 @@ func TestGitTagSigningConformance(t *testing.T) {
 		t.Fatal("git push --signed unexpectedly succeeded")
 	}
 }
+
+// extractSkillShBlock returns the contents of the first fenced ```sh block in
+// markdown whose body contains needle.
+func extractSkillShBlock(t *testing.T, markdown, needle string) string {
+	t.Helper()
+	var inBlock bool
+	var buf strings.Builder
+	for line := range strings.SplitSeq(markdown, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inBlock {
+			if trimmed == "```sh" {
+				inBlock = true
+				buf.Reset()
+			}
+			continue
+		}
+		if trimmed == "```" {
+			inBlock = false
+			block := buf.String()
+			if strings.Contains(block, needle) {
+				return block
+			}
+			continue
+		}
+		buf.WriteString(line)
+		buf.WriteByte('\n')
+	}
+	t.Fatalf("no ```sh block containing %q found in signing skill", needle)
+	return ""
+}
+
+// TestAgentSkillVerifyTagExample executes the verify-tag shell recipe from
+// examples/skills/gw/references/signing.md verbatim against both a clean HOME
+// (no ~/.config/git) and a populated HOME with an existing allowed_signers file.
+func TestAgentSkillVerifyTagExample(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	toolPATH := oracleToolPATH(t, gitBin, sshKeygen)
+
+	rawSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "signing.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := extractSkillShBlock(t, string(rawSkill), "gw git verify-tag v1.0.0")
+	for _, placeholder := range []string{"<email from commit_identity>", "<signing_public_key>"} {
+		if !strings.Contains(recipe, placeholder) {
+			t.Fatalf("verify-tag skill recipe missing placeholder %q:\n%s", placeholder, recipe)
+		}
+	}
+
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gwBin, filepath.Join(binDir, "gw")); err != nil {
+		t.Fatal(err)
+	}
+	scriptPATH := binDir + ":" + toolPATH + ":/usr/bin:/bin"
+
+	gwDir := filepath.Join(root, "gw-state")
+	repo := filepath.Join(root, "repo")
+	globalCfg := filepath.Join(root, "gitconfig")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sg := startSignTestGateway(t, root)
+	sg.restartWithConfig(t, func(cfg *config.Config) {
+		groups := make(map[string][]string, len(cfg.CredentialGroups)+1)
+		for k, v := range cfg.CredentialGroups {
+			groups[k] = v
+		}
+		groups["sign-tag"] = []string{sshpolicy.PermSignTag}
+		cfg.CredentialGroups = groups
+		access := make(map[string]*config.AccessEntry, len(cfg.Access)+1)
+		for k, v := range cfg.Access {
+			access[k] = v
+		}
+		access["sign-tag"] = &config.AccessEntry{None: true}
+		cfg.Access = access
+	})
+
+	setupHome := filepath.Join(root, "setup-home")
+	if err := os.MkdirAll(setupHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setupEnv := signBaseEnv(setupHome, scriptPATH, globalCfg,
+		gwclient.EnvDir+"="+gwDir,
+		gwclient.EnvOrigin+"="+sg.origin,
+		gwclient.EnvServerCert+"="+sg.pinFile,
+		gwclient.EnvKnownHostsFile+"="+sg.khFile,
+	)
+	initEnv := append(append([]string(nil), setupEnv...), gwclient.EnvClientToken+"="+sg.token)
+	if code, out, errOut := runSubprocess(t, root, initEnv, nil, gwBin, "init"); code != 0 {
+		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	mustRunGitBin(t, gitBin, repo, setupEnv, "init", "-q", "-b", "main")
+	mustRunGitBin(t, gitBin, repo, setupEnv, "config", "user.name", sg.signName)
+	mustRunGitBin(t, gitBin, repo, setupEnv, "config", "user.email", sg.signEmail)
+	mustRunGitBin(t, gitBin, repo, setupEnv, "config", "gpg.format", "ssh")
+	mustRunGitBin(t, gitBin, repo, setupEnv, "config", "user.signingKey", gwclient.GitSigningKeySentinel)
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGitBin(t, gitBin, repo, setupEnv, "add", "file.txt")
+	mustRunGitBin(t, gitBin, repo, setupEnv, "commit", "--no-gpg-sign", "-q", "-m", "initial")
+	if code, _, errOut := runSubprocess(t, repo, setupEnv, nil, gwBin, "git", "tag", "-s", "v1.0.0", "-m", "Release v1.0.0"); code != 0 {
+		t.Fatalf("gw git tag -s v1.0.0: code=%d err=%s", code, errOut)
+	}
+
+	// Sign a second tag with a separate personal key so the populated-HOME test
+	// can prove the existing allowed_signers entry stays valid after running the recipe.
+	_, otherPEM, otherPub := sshTestKeyPair(t)
+	otherKeyPath := filepath.Join(root, "other.key")
+	if err := os.WriteFile(otherKeyPath, []byte(otherPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const otherEmail = "existing@example.com"
+	mustRunGitBin(t, gitBin, repo, setupEnv, "-c", "user.email="+otherEmail, "tag", "-s", "-u", otherKeyPath, "v-existing", "-m", "existing signer tag")
+	existingLine := otherEmail + " " + strings.TrimSpace(otherPub) + "\n"
+
+	// Substitute only the documented placeholders with values reported by gw caps.
+	script := strings.ReplaceAll(recipe, "<email from commit_identity>", sg.signEmail)
+	script = strings.ReplaceAll(script, "<signing_public_key>", strings.TrimSpace(sg.signPub))
+	wantGatewayLine := sg.signEmail + " " + strings.TrimSpace(sg.signPub)
+
+	for _, tc := range []struct {
+		name      string
+		populated bool
+	}{
+		{"clean_home", false},
+		{"populated_home", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(root, "home-"+tc.name)
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			signersPath := filepath.Join(home, ".config", "git", "allowed_signers")
+			if tc.populated {
+				if err := os.MkdirAll(filepath.Dir(signersPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(signersPath, []byte(existingLine), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			env := signBaseEnv(home, scriptPATH, globalCfg,
+				gwclient.EnvDir+"="+gwDir,
+				gwclient.EnvOrigin+"="+sg.origin,
+				gwclient.EnvServerCert+"="+sg.pinFile,
+				gwclient.EnvKnownHostsFile+"="+sg.khFile,
+			)
+			code, out, errOut := runSubprocess(t, repo, env, nil, "/bin/sh", "-eu", "-c", script)
+			if code != 0 {
+				t.Fatalf("skill recipe failed on %s: code=%d out=%q err=%q\nscript:\n%s", tc.name, code, out, errOut, script)
+			}
+			data, err := os.ReadFile(signersPath)
+			if err != nil {
+				t.Fatalf("read %s: %v", signersPath, err)
+			}
+			if !strings.Contains(string(data), wantGatewayLine) {
+				t.Fatalf("allowed_signers missing gateway entry:\n%s", string(data))
+			}
+			if tc.populated {
+				if !strings.Contains(string(data), strings.TrimSpace(existingLine)) {
+					t.Fatalf("allowed_signers overwrote existing entry:\n%s", string(data))
+				}
+				if code, _, errOut := runSubprocess(t, repo, env, nil, gwBin, "git", "verify-tag", "v-existing"); code != 0 {
+					t.Fatalf("existing signer no longer verifies after running skill recipe: code=%d err=%s", code, errOut)
+				}
+			}
+		})
+	}
+}
