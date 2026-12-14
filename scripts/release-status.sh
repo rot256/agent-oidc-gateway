@@ -15,8 +15,10 @@ status="$(gh api --paginate "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100"
     if length == 0 then error("no release list returned")
     elif any(.[]; type != "array") then error("each release list page must be an array")
     elif any(.[][];
-      type != "object" or (.tag_name | type != "string" or length == 0) or (.draft | type != "boolean"))
-    then error("release rows must have a tag name and a boolean draft status")
+      type != "object" or
+      (.tag_name | type != "string" or length == 0 or test("[[:space:][:cntrl:]]")) or
+      (.draft | type != "boolean"))
+    then error("release rows need a nonempty tag name without whitespace or control characters and a boolean draft status")
     else
       [ .[][] | select(.tag_name == $tag) ]
       | if length == 0 then ""

@@ -65,6 +65,12 @@ else
 fi
 
 release="$(./scripts/release-status.sh "$tag")"
+if [[ -z "$remote_tag" && -n "$release" ]]; then
+  echo "The remote tag is missing for existing release ${tag}." >&2
+  echo "Verify and restore the original tag before retrying." >&2
+  exit 1
+fi
+
 case "$release" in
   published)
     echo "Release ${tag} is published."

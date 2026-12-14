@@ -187,6 +187,63 @@ func TestTagReleaseDryRun(t *testing.T) {
 	}
 }
 
+func TestTagReleaseDryRunRequiresRemoteTagForExistingRelease(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := gitRepo(t)
+	linkReleaseScripts(t, root)
+	trace := mockReleaseCLI(t)
+
+	const tag = "v0.4.0"
+	before := git("rev-parse", "HEAD")
+	writeFile(t, "release-notes/"+tag+".md", "notes\n")
+	git("add", "release-notes")
+	git("commit", "-qm", "release")
+	head := git("rev-parse", "HEAD")
+	localMainRemote(t, git)
+	ref := "refs/tags/" + tag
+	git("tag", "-a", "-m", tag, tag, head)
+	git("push", "-q", "origin", ref)
+	git("push", "-q", "origin", ":"+ref)
+	if got := git("rev-parse", ref+"^{commit}"); got != head {
+		t.Fatalf("local tag points to %s, want %s", got, head)
+	}
+
+	t.Setenv("BEFORE_SHA", before)
+	t.Setenv("GITHUB_SHA", head)
+	t.Setenv("PUSH_FORCED", "false")
+	for _, tc := range []struct {
+		name, releases string
+		missing        bool
+	}{
+		{"draft with missing remote tag", `[{"tag_name":"v0.4.0","draft":true}]`, true},
+		{"published with missing remote tag", `[{"tag_name":"v0.4.0","draft":false}]`, true},
+		{"published with matching remote tag", `[{"tag_name":"v0.4.0","draft":false}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.missing {
+				git("push", "-q", "origin", ref)
+			}
+			t.Setenv("GH_RELEASES", tc.releases)
+			writeFile(t, trace, "")
+			out, err := exec.CommandContext(t.Context(), "bash", "./scripts/tag-release.sh").CombinedOutput()
+			if tc.missing {
+				if err == nil || !strings.Contains(string(out), "remote tag is missing") ||
+					!strings.Contains(string(out), "Verify and restore the original tag") {
+					t.Errorf("expected actionable missing-tag failure, got %v\n%s", err, out)
+				}
+			} else if err != nil || !strings.Contains(string(out), "Release "+tag+" is published.") {
+				t.Errorf("expected a no-op for a published release with a matching tag, got %v\n%s", err, out)
+			}
+			if calls := readText(t, trace); calls != "api --paginate repos/example/gateway/releases?per_page=100\n" {
+				t.Errorf("expected one status read and no mutation, got:\n%s", calls)
+			}
+		})
+	}
+}
+
 func TestTagReleaseDryRunRejectsRewrittenMain(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err != nil {
@@ -333,6 +390,7 @@ func TestPublishedReleaseCheck(t *testing.T) {
 	}{
 		{`[{"tag_name":"v0.4.0","draft":false}]`, "published=true\n"},
 		{`[{"tag_name":"v0.4.0","draft":true}]`, "published=false\n"},
+		{`[{"tag_name":"snapshot/β","draft":false},{"tag_name":"v0.4.0","draft":false}]`, "published=true\n"},
 		{`[{"tag_name":"v0.3.2","draft":false}]`, "published=false\n"},
 		{`[]`, "published=false\n"},
 		{`[{"tag_name":"v0.3.2","draft":false}]` + "\n" + `[{"tag_name":"v0.4.0","draft":false}]`, "published=true\n"},
@@ -503,6 +561,11 @@ func TestMalformedReleaseStatusStopsAllCallers(t *testing.T) {
 		{"null record", `[` + matching + `,null]`, ""},
 		{"untagged record", `[` + matching + `,{"draft":true}]`, ""},
 		{"blank tag name", `[{"tag_name":"","draft":true}]`, ""},
+		{"padded tag name beside draft", `[` + matching + `,{"tag_name":" v0.4.0 ","draft":false}]`, ""},
+		{"whitespace tag name beside draft", `[` + matching + `,{"tag_name":"   ","draft":false}]`, ""},
+		{"embedded whitespace beside draft", `[` + matching + `,{"tag_name":"nightly\tbuild","draft":false}]`, ""},
+		{"Unicode whitespace beside draft", `[` + matching + `,{"tag_name":"nightly\u00a0build","draft":false}]`, ""},
+		{"control character beside draft", `[` + matching + `,{"tag_name":"nightly\u007fbuild","draft":false}]`, ""},
 		{"numeric tag name", `[{"tag_name":123,"draft":true}]`, ""},
 		{"missing draft status", `[{"tag_name":"v0.4.0"}]`, ""},
 		{"null draft status", `[{"tag_name":"v0.4.0","draft":null}]`, ""},
