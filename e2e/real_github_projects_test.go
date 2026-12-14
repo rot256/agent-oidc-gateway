@@ -354,7 +354,7 @@ func startRealGitHubProjectsGateway(t *testing.T, envCfg realGitHubEnvConfig, to
 	enrolled.WritePrivateFile(t, ageKeyPath, []byte(ageIdent.String()+"\n"))
 	recipient := ageIdent.Recipient().String()
 	enrolled.WritePrivateFile(t, cfgPath, encryptSOPSConfig(t, []byte(plainYAML), []string{recipient}, nil))
-	proc := startRealGitHubGateway(t, gatewayBin, f, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
+	proc := startRealGitHubGateway(t, gatewayBin, f, homeDir, root, combinedCA, cfgPath, []string{recipient}, ageKeyPath)
 	secrets := []string{token, envCfg.githubSSHKeyPEM, envCfg.signingKeyPEM, enrolled.Token, "BEGIN OPENSSH PRIVATE KEY", "BEGIN PRIVATE KEY"}
 	f.wait(t)
 	waitForSSHListener(t, sshAddr)

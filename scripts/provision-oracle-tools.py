@@ -353,6 +353,12 @@ def main() -> int:
         "--cache-dir",
         help="Optional archive cache directory (re-verified by SHA-256 before extraction)",
     )
+    parser.add_argument(
+        "--tool",
+        action="append",
+        dest="tools",
+        help="Optional tool name to provision (repeatable; defaults to all tools in manifest)",
+    )
     args = parser.parse_args()
 
     manifest_path = Path(args.manifest).resolve()
@@ -381,8 +387,21 @@ def main() -> int:
         temp_cache = tempfile.TemporaryDirectory(prefix="gw-oracle-archives-")
         cache_dir = Path(temp_cache.name)
 
+    selected = manifest["tools"]
+    if args.tools:
+        wanted = set(args.tools)
+        available = {tool["name"] for tool in manifest["tools"]}
+        unknown = sorted(wanted - available)
+        if unknown:
+            print(
+                f"unknown tool(s) requested: {', '.join(unknown)}",
+                file=sys.stderr,
+            )
+            return 1
+        selected = [tool for tool in manifest["tools"] if tool["name"] in wanted]
+
     try:
-        for tool in manifest["tools"]:
+        for tool in selected:
             if tool["platform"] != want_platform:
                 raise RuntimeError(
                     f"tool {tool['name']} platform {tool['platform']} != {want_platform}"
