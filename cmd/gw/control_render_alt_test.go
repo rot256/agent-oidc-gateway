@@ -466,6 +466,40 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 			t.Fatalf("row %d (%s): grants.ParsePair(%q, %q) from %q failed: %v",
 				i, row.Permission, pair.Permission, pair.Target, filled, err)
 		}
+		// Validate token substitutions against the fixture's registered secrets
+		// so a raw-only secret cannot silently substitute for token:use.
+		switch row.Permission {
+		case "token:use":
+			secName, origin, ok := strings.Cut(pair.Target, "@")
+			if !ok {
+				t.Fatalf("row %d (token:use): expected <secret>@<origin>, got %q", i, pair.Target)
+			}
+			matched := false
+			for _, sec := range caps.Secrets {
+				if sec.Name == secName {
+					for _, dst := range sec.Destinations {
+						if dst == origin {
+							matched = true
+							break
+						}
+					}
+				}
+			}
+			if !matched {
+				t.Fatalf("row %d (token:use): %q is not a registered secret destination in fixture secrets %+v", i, pair.Target, caps.Secrets)
+			}
+		case "token:raw":
+			matched := false
+			for _, sec := range caps.Secrets {
+				if sec.Name == pair.Target && sec.Raw {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Fatalf("row %d (token:raw): %q is not a registered raw secret in fixture secrets %+v", i, pair.Target, caps.Secrets)
+			}
+		}
 	}
 
 	// Ensure Cloudflare rows retain their scope qualification without any
@@ -586,41 +620,78 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 		"GW_ORIGIN": srv.URL,
 	}
 
+	makeOpts := func(stdin *strings.Reader, stdout, stderr *bytes.Buffer) cliOptions {
+		opts := cliOptions{
+			cwd: workDir,
+			getenv: func(k string) string {
+				return env[k]
+			},
+			lookupEnv: func(k string) (string, bool) {
+				v, ok := env[k]
+				return v, ok
+			},
+			stdout: stdout,
+			stderr: stderr,
+			nowFn:  time.Now,
+			resolveAutoIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
+				ipHits.Add(1)
+				return "203.0.113.10", nil
+			},
+		}
+		if stdin != nil {
+			opts.stdin = stdin
+		}
+		return opts
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, msg, ok := parseAddArgs(tc.args)
 			wantMsg := "placeholder " + tc.want + " must be replaced with a real value"
+			wantStderr := "gw add: " + wantMsg + "\n"
+
+			// 1. Positional parseAddArgs + runAdd.
+			_, msg, ok := parseAddArgs(tc.args)
 			if ok || msg != wantMsg {
 				t.Fatalf("parseAddArgs(%v) = (ok=%t, msg=%q), want (false, %q)", tc.args, ok, msg, wantMsg)
 			}
 
 			var stdout, stderr bytes.Buffer
-			code := runAdd(context.Background(), tc.args, cliOptions{
-				cwd: workDir,
-				getenv: func(k string) string {
-					return env[k]
-				},
-				lookupEnv: func(k string) (string, bool) {
-					v, ok := env[k]
-					return v, ok
-				},
-				stdout: &stdout,
-				stderr: &stderr,
-				nowFn:  time.Now,
-				resolveAutoIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
-					ipHits.Add(1)
-					return "203.0.113.10", nil
-				},
-			})
-			if code != exitUsage {
-				t.Fatalf("runAdd(%v) exit = %d, want %d (stdout=%q stderr=%q)", tc.args, code, exitUsage, stdout.String(), stderr.String())
+			code := runAdd(context.Background(), tc.args, makeOpts(nil, &stdout, &stderr))
+			if code != exitUsage || stdout.Len() != 0 || stderr.String() != wantStderr {
+				t.Fatalf("positional runAdd(%v): code=%d stdout=%q stderr=%q, want code=%d stderr=%q",
+					tc.args, code, stdout.String(), stderr.String(), exitUsage, wantStderr)
 			}
-			if stdout.Len() != 0 {
-				t.Fatalf("runAdd(%v) unexpected stdout: %q", tc.args, stdout.String())
+
+			// Build equivalent JSON payload for --json - and --json <file>.
+			jsonPairs, err := parsePositionalPairs(tc.args)
+			if err != nil {
+				t.Fatalf("parsePositionalPairs(%v): %v", tc.args, err)
 			}
-			wantStderr := "gw add: " + wantMsg + "\n"
-			if stderr.String() != wantStderr {
-				t.Fatalf("runAdd(%v) stderr = %q, want %q", tc.args, stderr.String(), wantStderr)
+			payload, err := json.Marshal(gwclient.RequestSubmissionInput{Pairs: jsonPairs})
+			if err != nil {
+				t.Fatalf("marshal JSON payload: %v", err)
+			}
+
+			// 2. --json - (stdin).
+			stdout.Reset()
+			stderr.Reset()
+			code = runAdd(context.Background(), []string{"--json", "-"}, makeOpts(strings.NewReader(string(payload)), &stdout, &stderr))
+			if code != exitUsage || stdout.Len() != 0 || stderr.String() != wantStderr {
+				t.Fatalf("--json - runAdd(%s): code=%d stdout=%q stderr=%q, want code=%d stderr=%q",
+					payload, code, stdout.String(), stderr.String(), exitUsage, wantStderr)
+			}
+
+			// 3. --json <file>.
+			jsonPath := filepath.Join(workDir, tc.name+".json")
+			if err := os.WriteFile(jsonPath, payload, 0o600); err != nil {
+				t.Fatalf("write %s: %v", jsonPath, err)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			code = runAdd(context.Background(), []string{"--json", jsonPath}, makeOpts(nil, &stdout, &stderr))
+			if code != exitUsage || stdout.Len() != 0 || stderr.String() != wantStderr {
+				t.Fatalf("--json %s runAdd(%s): code=%d stdout=%q stderr=%q, want code=%d stderr=%q",
+					jsonPath, payload, code, stdout.String(), stderr.String(), exitUsage, wantStderr)
 			}
 		})
 	}
