@@ -141,12 +141,17 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		gh.noChecksRead.Store(true)
 		defer gh.noChecksRead.Store(false)
 		for _, args := range [][]string{
+			{"gh", "pr", "view", "42", "-R", githubRepo},
+			{"gh", "pr", "view", "42", "-R", githubRepo, "-c"},
 			{"gh", "pr", "checks", "42", "-R", githubRepo},
 			{"gh", "pr", "view", "42", "-R", githubRepo, "--json", "statusCheckRollup"},
 		} {
 			if res := runGW(t, nil, args...); res.code != 1 || res.out != "" || !strings.Contains(res.err, "(502 checks_forbidden)") {
 				t.Fatalf("gw %v: %+v, want exit 1 and checks_forbidden", args, res)
 			}
+		}
+		if res := mustGH(t, "pr", "view", "42", "-R", githubRepo, "--json", "number,title"); !strings.Contains(res.out, `"number":42`) {
+			t.Fatalf("pr view --json without checks with a fine-grained token:\n%s", res.out)
 		}
 		res := mustGH(t, "run", "view", "100", "-R", githubRepo)
 		if !strings.Contains(res.out, "\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions.") {

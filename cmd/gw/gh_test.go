@@ -1740,17 +1740,6 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	headSHA := st.prHeadSHA
 	st.mu.Unlock()
 
-	// GitHub refuses statusCheckRollup to credentials without Checks read
-	// access (any fine-grained personal access token), with this error.
-	if checksMode == "forbidden" && strings.Contains(q, "statusCheckRollup") {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{
-			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-			"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
-		}}})
-		return
-	}
-
 	if projectsMode == "no_scope" || projectsMode == "repo_workflow" {
 		granted := githubscopes.NoProject
 		if projectsMode == "repo_workflow" {
@@ -2586,13 +2575,52 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 
 	frags, sel := parseTestGQLSelection(q)
 	proj := projectTestGQL(rootData, sel, frags)
+	var errs []any
 	if projectsMode == "forbidden" {
-		if errs := forbidProjectItems(proj, nil); len(errs) > 0 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": proj, "errors": errs})
-			return
-		}
+		errs = append(errs, forbidProjectItems(proj, nil)...)
+	}
+	if checksMode == "forbidden" {
+		errs = append(errs, forbidStatusCheckRollup(proj, nil)...)
+	}
+	if len(errs) > 0 {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": proj, "errors": errs})
+		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": proj})
+}
+
+// forbidStatusCheckRollup nulls every commit's statusCheckRollup field in a
+// projected response and returns the FORBIDDEN errors GitHub sends for them,
+// each at its actual response path (repository.item.checks... for the gateway,
+// repository.pullRequest.statusCheckRollup... for gh).
+func forbidStatusCheckRollup(v any, path []any) []any {
+	var errs []any
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			if key == "statusCheckRollup" {
+				if m, ok := child.(map[string]any); ok {
+					// gh aliases commits(last:1) as statusCheckRollup (a
+					// connection with "nodes"); recurse into it and null only
+					// the inner commit's statusCheckRollup field.
+					if _, isConn := m["nodes"]; !isConn {
+						node[key] = nil
+						errs = append(errs, map[string]any{
+							"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+							"path": append(slices.Clone(path), key),
+						})
+						continue
+					}
+				}
+			}
+			errs = append(errs, forbidStatusCheckRollup(child, append(slices.Clone(path), key))...)
+		}
+	case []any:
+		for i, child := range node {
+			errs = append(errs, forbidStatusCheckRollup(child, append(slices.Clone(path), i))...)
+		}
+	}
+	return errs
 }
 
 // forbidProjectItems nulls every project item node in a projected response
@@ -4089,18 +4117,20 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || errOut != "" || !strings.Contains(out, "external/cla\tpass\t0\thttps://cla.example.com/42/new\tCLA signed\n") {
 		t.Fatalf("pr checks duplicate StatusContext dedup: code=%d out=%q err=%q", code, out, errOut)
 	}
-	// A gateway credential that cannot read checks leaves pull request views
-	// working; only reads that need the checks fail, with checks_forbidden.
+	// A gateway credential that cannot read checks fails reads that select
+	// statusCheckRollup (pr view text/-c, pr checks, --json statusCheckRollup)
+	// with checks_forbidden, matching gh 2.107.0; --json reads without
+	// statusCheckRollup keep working.
 	st.mu.Lock()
 	st.checksMode = "forbidden"
 	st.mu.Unlock()
-	for _, args := range [][]string{{"pr", "view", "42"}, {"pr", "view", "42", "--json", "number,headRefOid"}} {
+	for _, args := range [][]string{{"pr", "view", "42", "--json", "number,headRefOid"}} {
 		code, out, errOut = runCLI(t.Context(), "", nil, append([]string{"gh"}, args...)...)
 		if code != 0 || errOut != "" || out == "" {
 			t.Fatalf("%v with checks forbidden: code=%d out=%q err=%q", args, code, out, errOut)
 		}
 	}
-	for _, args := range [][]string{{"pr", "checks", "42"}, {"pr", "view", "42", "--json", "number,statusCheckRollup"}} {
+	for _, args := range [][]string{{"pr", "view", "42"}, {"pr", "view", "42", "-c"}, {"pr", "checks", "42"}, {"pr", "view", "42", "--json", "number,statusCheckRollup"}} {
 		code, out, errOut = runCLI(t.Context(), "", nil, append([]string{"gh"}, args...)...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "checks_forbidden") {
 			t.Fatalf("%v with checks forbidden: code=%d out=%q err=%q", args, code, out, errOut)
@@ -4756,6 +4786,21 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_json_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
+		// A fine-grained token without Checks read access: gh selects
+		// statusCheckRollup for pr view (text and -c), pr checks and --json
+		// statusCheckRollup and exits 1 with FORBIDDEN; gw gh fails with
+		// checks_forbidden, including when projectItems is also FORBIDDEN.
+		{name: "pr_view_checks_forbidden", prMode: "populated", checksMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 1,
+			oracleErrHas: "Resource not accessible by personal access token", gwErrHas: "(502 checks_forbidden)"},
+		{name: "pr_view_comments_checks_forbidden", prMode: "populated", checksMode: "forbidden", args: []string{"pr", "view", "42", "-c"}, wantCode: 1,
+			oracleErrHas: "Resource not accessible by personal access token", gwErrHas: "(502 checks_forbidden)"},
+		{name: "pr_view_projects_and_checks_forbidden", prMode: "populated", projectsMode: "forbidden", checksMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 1,
+			oracleErrHas: "Resource not accessible by personal access token", gwErrHas: "(502 checks_forbidden)"},
+		{name: "pr_checks_projects_and_checks_forbidden", prMode: "populated", projectsMode: "forbidden", checksMode: "forbidden", args: []string{"pr", "checks", "42"}, wantCode: 1,
+			oracleErrHas: "Resource not accessible by personal access token", gwErrHas: "(502 checks_forbidden)"},
+		{name: "pr_view_json_checks_projects_and_checks_forbidden", prMode: "populated", projectsMode: "forbidden", checksMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,statusCheckRollup"}, wantCode: 1,
+			oracleErrHas: "Resource not accessible by personal access token", gwErrHas: "(502 checks_forbidden)"},
+		{name: "pr_view_json_no_checks_projects_and_checks_forbidden", prMode: "populated", projectsMode: "forbidden", checksMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
 		// A classic token without the read:project scope: GitHub refuses
 		// every query that selects project items. gh reads them with a
 		// query of its own and ignores the refusal; pr view, pr checks and

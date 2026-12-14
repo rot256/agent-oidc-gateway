@@ -416,14 +416,6 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		gh.t.Errorf("GitHub GraphQL input: %v", err)
 	}
-	// GitHub names the refused field by the response path, which follows
-	// the query's aliases (the gateway selects checks: commits(last:1)).
-	if gh.noChecksRead.Load() && strings.Contains(input.Query, "statusCheckRollup") {
-		return map[string]any{"data": nil, "errors": []any{map[string]any{
-			"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-			"path": []any{"repository", "pullRequest", "checks", "nodes", 0, "commit", "statusCheckRollup"},
-		}}}
-	}
 	if gh.noProjectScope.Load() {
 		granted := githubscopes.NoProject
 		if gh.noOrgScope.Load() {
@@ -574,7 +566,31 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	}
 	item["repository"] = map[string]any{"databaseId": 123, "nameWithOwner": githubRepo}
 	repo["item"] = item
-	return map[string]any{"data": map[string]any{"repository": repo}}
+	out := map[string]any{"data": map[string]any{"repository": repo}}
+	if gh.noChecksRead.Load() && strings.Contains(input.Query, "GatewayView") {
+		var errs []any
+		if strings.Contains(input.Query, "projectItems") {
+			item["projectPage"] = page(1, "", nil)
+			errs = append(errs, map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "projectPage", "nodes", 0},
+			})
+		}
+		if strings.Contains(input.Query, "statusCheckRollup") {
+			item["checks"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"oid":               githubSHA,
+				"statusCheckRollup": nil,
+			}}}}
+			errs = append(errs, map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
+			})
+		}
+		if len(errs) > 0 {
+			out["errors"] = errs
+		}
+	}
+	return out
 }
 
 func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) {

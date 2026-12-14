@@ -308,6 +308,77 @@ func TestViewWithForbiddenProjectItems(t *testing.T) {
 	}
 }
 
+// A fine-grained token without either Projects or Checks read gets both
+// projectPage and checks.nodes.0.commit.statusCheckRollup refused as
+// FORBIDDEN in one response. Retrying without project items isolates the
+// remaining error: a combined project+checks refusal still reports
+// checks_forbidden, and a combined project+unrelated refusal keeps the
+// unrelated error.
+func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	for _, tc := range []struct {
+		name       string
+		extraErr   map[string]any
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name: "projects and checks forbidden",
+			extraErr: map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
+			},
+			wantStatus: http.StatusBadGateway,
+			wantCode:   "checks_forbidden",
+		},
+		{
+			name: "projects and unrelated field forbidden",
+			extraErr: map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "reviewPage"},
+			},
+			wantStatus: http.StatusForbidden,
+			wantCode:   "upstream_forbidden",
+		},
+		{
+			name: "projects forbidden and internal error",
+			extraErr: map[string]any{
+				"type": "INTERNAL", "message": "Something went wrong",
+				"path": []any{"repository", "item", "title"},
+			},
+			wantStatus: http.StatusBadGateway,
+			wantCode:   "upstream_unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				queries.Add(1)
+				req := testGraphRequest(r)
+				out := graphViewResponse(req, repoID)
+				item := out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any)
+				var errs []any
+				if strings.Contains(req.Query, "projectItems") {
+					item["projectPage"] = graphPage(1, "", nil)
+					errs = append(errs, map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": []any{"repository", "item", "projectPage", "nodes", 0},
+					})
+				}
+				errs = append(errs, tc.extraErr)
+				out["errors"] = errs
+				return jsonResponse(r, http.StatusOK, out), nil
+			}, api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != tc.wantStatus || got.code != tc.wantCode {
+				t.Fatalf("HTTP %d %s (%s), want HTTP %d %s", got.status, got.code, got.body, tc.wantStatus, tc.wantCode)
+			}
+			if queries.Load() != 2 {
+				t.Fatalf("%d GraphQL queries, want initial view plus retry without project items", queries.Load())
+			}
+		})
+	}
+}
+
 // A classic personal access token without the read:project scope gets
 // every query that selects project items refused whole, before it runs:
 // HTTP 200, no data, and an INSUFFICIENT_SCOPES error located in the
