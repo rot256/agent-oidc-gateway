@@ -132,12 +132,15 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	attemptedBeforeExec := false
 	missingOrUnenrolled := errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)
 	if missingOrUnenrolled && noRefs && !explicitAWS && !explicitHCloud {
 		if program == "aws" || (errors.Is(err, ErrNotEnrolled) && program != "hcloud") {
-			if _, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws"); err != nil {
-				return nil, err
+			attempted, enrollErr := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
+			if enrollErr != nil {
+				return nil, enrollErr
 			}
+			attemptedBeforeExec = attempted
 			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 		}
 		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
@@ -195,12 +198,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		// wired below runs without the bootstrap token. Replace an expired
 		// identity (or enroll an empty workspace, unless hcloud is staying
 		// native) before writing aws-config; on failure warn and continue.
-		if ws != nil && !(program == "hcloud" && notEnrolled) {
+		if ws != nil && !attemptedBeforeExec && !(program == "hcloud" && notEnrolled) {
 			attempted, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
 			if err != nil {
 				return nil, err
 			}
-			if attempted || ws.isRemovedDir() {
+			if attempted {
 				_ = ws.Close()
 				ws = nil
 				ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)

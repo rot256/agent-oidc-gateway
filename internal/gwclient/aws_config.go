@@ -111,7 +111,7 @@ func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWi
 		return offlineAWSWiring(isolateHome), nil
 	}
 	gen, err := w.LoadCurrentGenerationContext(ctx)
-	if errors.Is(err, ErrNotEnrolled) || errors.Is(err, errWorkspaceRemoved) {
+	if errors.Is(err, ErrNotEnrolled) {
 		return offlineAWSWiring(isolateHome), nil
 	}
 	if err != nil {
