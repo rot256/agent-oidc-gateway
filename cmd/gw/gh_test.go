@@ -5878,8 +5878,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 
 					oRes := runCapturedSubprocess(t, twinPath, oracleEnv(tc.extraEnv...), nil, ghOracle, tc.args...)
 					oracleWrites := st.writes.Load()
-					st.mu.Lock()
-					st.mu.Unlock()
 					st.resetCounters()
 
 					hitsBefore := h.gatewayHits.Load()

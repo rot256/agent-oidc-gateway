@@ -1284,6 +1284,7 @@ func TestPreflightAndDeferredVerificationShareBudget(t *testing.T) {
 		WithHetznerBaseURL(upstream.URL+"/v1"),
 		WithUpstreamCA(upstreamCA),
 	)
+	h.proxy.preflightContext = context.WithCancel
 	t.Cleanup(h.proxy.CloseIdleConnections)
 
 	tok, _, _ := h.grantToken(credservice.PairInput{
@@ -1442,10 +1443,9 @@ func TestRetainedMemoryNearBudgetCap(t *testing.T) {
 		liveAfter, allocAfter := measureProxyHeap()
 		runtime.KeepAlive(obj)
 
-		// Without ReadAll, live retained heap for the decoded object is ~1x
-		// payloadSize (16 MiB), and total allocations avoid the ~2x+ ReadAll
-		// growth copy (keeping TotalAlloc well below 4.5x payloadSize, vs ~6x+
-		// with ReadAll + json.Decoder.buf + decoded string).
+		// The decoded string retains one payload. The total allocation
+		// budget allows for decoder buffer growth while catching the extra
+		// allocation and growth of a ReadAll buffer.
 		liveDelta := liveAfter - min(liveAfter, liveBefore)
 		totalDelta := allocAfter - allocBefore
 		t.Logf("16 MiB fetchResource: liveDelta=%.1f MiB totalDelta=%.1f MiB",
