@@ -392,9 +392,11 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 			providerLog.Error("cloudflare_disabled", "reason", classifyCloudflareInitError(err))
 		}
 	}
-	if cfg.Generation == 0 {
-		cfg.Generation = 1
+	cfgCopy := *cfg
+	if cfgCopy.Generation == 0 {
+		cfgCopy.Generation = 1
 	}
+	cfg = &cfgCopy
 	c := &memoryCore{
 		repoResolver:    repoResolver,
 		cfg:             cfg,
