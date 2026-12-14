@@ -326,8 +326,11 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 	if err := json.Unmarshal(res.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode capabilities: %v", err)
 	}
-	if len(caps.Permissions) != 24 {
-		t.Fatalf("real fixture catalog has %d permissions, want 24", len(caps.Permissions))
+	var summary bytes.Buffer
+	printCapabilitySummary(&summary, caps)
+	if !strings.Contains(summary.String(), "github-read") || !strings.Contains(summary.String(), "standing:") ||
+		strings.Contains(summary.String(), "permissions:") || strings.Contains(summary.String(), "GitHub:Token") {
+		t.Fatalf("unexpected named capability summary:\n%s", summary.String())
 	}
 
 	var out bytes.Buffer
@@ -357,7 +360,7 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 	}
 
 	wantSpec := map[string]string{
-		"github:read":                "github:read=<owner>/<repo>",
+		"github:token":               "github:token",
 		"github:contents:read":       "github:contents:read=<owner>/<repo>",
 		"github:contents:write":      "github:contents:write=<owner>/<repo>@<branch-pattern>",
 		"github:pull-requests:read":  "github:pull-requests:read=<owner>/<repo>",
@@ -366,10 +369,15 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		"github:issues:write":        "github:issues:write=<owner>/<repo>",
 		"github:actions:read":        "github:actions:read=<owner>/<repo>",
 		"github:actions:write":       "github:actions:write=<owner>/<repo>",
+		"github:projects:read":       "github:projects:read=<owner>/<project-number>",
+		"github:projects:write":      "github:projects:write=<owner>/<project-number>",
 		"sign:commit":                "sign:commit",
+		"sign:tag":                   "sign:tag",
 		"gateway:logs":               "gateway:logs",
 		"token:use":                  "token:use=<secret>@https://<host>",
 		"token:raw":                  "token:raw=<secret>",
+		"token:redeem":               "token:redeem=gwref:stored/<stored-secret-id>",
+		"token:delete":               "token:delete=gwref:stored/<stored-secret-id>",
 		"ssh:<box>:<account>":        "ssh:<box>:<account>=<box>",
 		"hcloud:read":                "hcloud:read=<project>",
 		"hcloud:write":               "hcloud:write=<project>",
@@ -383,9 +391,13 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		"cloudflare:workers":         "cloudflare:workers=<zone or account>",
 	}
 
+	if len(caps.Permissions) != len(wantSpec) {
+		t.Fatalf("real fixture catalog has %d permissions, want %d", len(caps.Permissions), len(wantSpec))
+	}
+
 	extractSpec := func(line string) string {
 		spec := line
-		for _, sep := range []string{" (", " - "} {
+		for _, sep := range []string{" (", " — ", " - "} {
 			if idx := strings.Index(spec, sep); idx >= 0 {
 				spec = spec[:idx]
 			}
@@ -405,8 +417,10 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 		r := strings.NewReplacer(
 			"<owner>", "acme",
 			"<repo>", "widgets",
+			"<project-number>", "7",
 			"<branch-pattern>", "agent/worker/*",
 			"<secret>", secretVal,
+			"<stored-secret-id>", "0123456789abcdef0123456789abcdef",
 			"<host>", "api.example.com",
 			"<box>", "box1",
 			"<account>", "agent",
@@ -429,9 +443,15 @@ func TestCapabilitiesRenderRealFixtureCatalogPlaceholdersAndSyntax(t *testing.T)
 			t.Fatalf("row %d (%s): rendered spec = %q, want %q (line: %q)", i, row.Permission, spec, want, line)
 		}
 
+		delete(wantSpec, row.Permission)
+		if row.Permission == "github:token" && (!row.Dangerous || row.Label != "GitHub:Token" ||
+			!strings.Contains(line, "GitHub:Token (Dangerous)")) {
+			t.Fatalf("token catalog row lacks its danger label: %q, %+v", line, row)
+		}
+
 		// Targetless permissions are bare; all others must use permission=<...>
 		// and be refused verbatim by parseAddArgs until placeholders are replaced.
-		if row.TargetFormat == `"" (empty)` {
+		if row.TargetFormat == "" || row.TargetFormat == `"" (empty)` {
 			if strings.ContainsAny(spec, "=<>") {
 				t.Fatalf("row %d (%s): targetless spec %q must be bare", i, row.Permission, spec)
 			}
@@ -576,6 +596,8 @@ func TestAddRefusesCatalogPlaceholdersBeforeGateway(t *testing.T) {
 	}{
 		{name: "owner", args: []string{"github:contents:read=<owner>/widgets"}, want: "<owner>"},
 		{name: "repo", args: []string{"github:contents:read=acme/<repo>"}, want: "<repo>"},
+		{name: "project_number", args: []string{"github:projects:read=acme/<project-number>"}, want: "<project-number>"},
+		{name: "stored_secret_id", args: []string{"token:redeem=gwref:stored/<stored-secret-id>"}, want: "<stored-secret-id>"},
 		{name: "branch_pattern", args: []string{"github:contents:write=acme/widgets@<branch-pattern>"}, want: "<branch-pattern>"},
 		{name: "branch_pattern_prefixed", args: []string{"github:contents:write=acme/widgets@agent/<branch-pattern>"}, want: "<branch-pattern>"},
 		{name: "tag_pattern", args: []string{"github:contents:write=acme/widgets@tag:<tag-pattern>"}, want: "<tag-pattern>"},

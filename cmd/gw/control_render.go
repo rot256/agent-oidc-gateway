@@ -11,8 +11,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestSubmission bool) {
@@ -587,9 +589,11 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 var catalogPlaceholderTokens = []string{
 	"<owner>",
 	"<repo>",
+	"<project-number>",
 	"<branch-pattern>",
 	"<tag-pattern>",
 	"<secret>",
+	"<stored-secret-id>",
 	"<host>",
 	"<box>",
 	"<account>",
@@ -668,12 +672,16 @@ func permissionCapabilitySyntax(perm, tf string) (spec, note string) {
 	switch {
 	case perm == "github:contents:write":
 		return perm + "=<owner>/<repo>@<branch-pattern>", targetNote()
+	case githubpolicy.IsProjectPermission(perm):
+		return perm + "=<owner>/<project-number>", ""
 	case strings.HasPrefix(perm, "github:"):
 		return perm + "=<owner>/<repo>", ""
 	case perm == "token:use":
 		return perm + "=<secret>@https://<host>", targetNote()
 	case perm == "token:raw":
 		return perm + "=<secret>", ""
+	case secretpolicy.IsStoredPermission(perm):
+		return perm + "=gwref:stored/<stored-secret-id>", ""
 	case perm == "ssh:<box>:<account>":
 		return "ssh:<box>:<account>=<box>", ""
 	case perm == "hcloud:dns":

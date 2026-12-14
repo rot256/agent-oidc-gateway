@@ -51,7 +51,7 @@ gw ssh <box>+<account>@<ssh_host> cat /var/log/app.log > app.log
   `unsupported gateway flag -x`). Use `rsync -e 'gw ssh'` or tar over
   `gw ssh` instead.
 - The remote command's exit status is `gw ssh`'s exit status.
-- A `<box>+<account>` destination the gateway refuses: `<box>+<account>@<host>: Permission denied (publickey).` (followed under explicit `gw ssh` by one hint line asking you to check the destination and account via `gw caps`), exit 255.
+- A `<box>+<account>` destination the gateway refuses: `<box>+<account>@<host>: Permission denied (publickey).` (followed under explicit `gw ssh` by one hint line asking you to check the destination and account via `gw caps --full`), exit 255.
 - When the grant ends mid-command: `Connection to <host> closed by remote host.`, exit 255.
 - When the gateway cannot reach or log in to the box, the command does not run
   and `gw ssh` exits 255 with one of

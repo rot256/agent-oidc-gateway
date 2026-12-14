@@ -66,9 +66,8 @@ Rules of thumb:
   `gw add <name>`) when one fits; `gw rm <name>[=<target>]` releases it.
 - Standing access needs no `gw add`: just use it. `gw add` of a standing pair
   prints `standing` and creates nothing; `gw rm` does not remove it.
-- Every git network or signing command (`clone`, `fetch`, `pull`, `push`,
-  signed `commit`) must start with `gw git` unless `git` is symlinked to `gw`;
-  plain `git push` fails without credentials.
+- Use `gw git` for the SSH relay and gateway signing. With a `github:token`
+  grant, `gw run git` runs native Git over HTTPS. See [GitHub](references/github.md).
 - Configured SSH boxes (build or deploy machines) are listed in `gw caps --full` and
   reached through `gw ssh <box>+<account>@<ssh_host> <command>`, not DNS or
   `~/.ssh/config` (see [SSH](references/ssh.md)).

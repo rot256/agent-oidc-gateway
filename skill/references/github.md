@@ -145,11 +145,10 @@ Under the usual policy the four GitHub read permissions (also defined as the
 
 ## `gw git`
 
-Run any git command as `gw git <args>`. Every network or signing command
-(`clone`, `fetch`, `pull`, `push`, signed `commit`) must use `gw git` unless
-`git` is symlinked to `gw`; plain `git push` fails without credentials. GitHub
-URLs (`https://github.com/...`, `git@github.com:...`) are routed through the
-gateway; nothing is written to git config. Other remotes use your own
+Use `gw git <args>` for the SSH relay and gateway signing. GitHub URLs
+(`https://github.com/...`, `git@github.com:...`) are routed through the gateway
+for the invocation. With a `github:token` grant, see [Native GitHub
+tools](#native-github-tools) for Git over HTTPS. Other remotes use your own
 transport. Local commands never contact the gateway. While routing is active,
 `git remote -v` shows `ssh://git@gw.invalid/`.
 
