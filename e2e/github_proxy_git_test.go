@@ -30,6 +30,7 @@ func testNativeGitProxyContainment(t *testing.T, env []string, work, gw, repoURL
 			{name: "recording helper", config: "[credential]\n\thelper = !\"$GW_FIXTURE_HELPER\"\n"},
 			{name: "store helper", config: "[credential]\n\thelper = store --file=\"$GW_FIXTURE_STORE\"\n"},
 			{name: "digest config", config: "[http \"https://github.com/\"]\n\tproxyAuthMethod = digest\n"},
+			{name: "NTLM config", config: "[http \"https://github.com/\"]\n\tproxyAuthMethod = ntlm\n"},
 			{name: "negotiate environment", extraEnv: []string{"GIT_HTTP_PROXY_AUTHMETHOD=negotiate"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
