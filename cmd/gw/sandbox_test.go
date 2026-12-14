@@ -193,9 +193,10 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: bwrap-test\n") {
+	if !strings.Contains(out, "status: enrolled\n") {
 		t.Fatalf("bwrap gw init unexpected stdout:\n%s", out)
 	}
+	workName := initOutputName(t, out)
 	if _, err := os.Stat(filepath.Join(hostWork, ".gw", "format")); err != nil {
 		t.Fatalf("expected .gw/format to be created in hostWork: %v", err)
 	}
@@ -228,7 +229,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap plain gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: bwrap-plain\n") {
+	if !strings.Contains(out, "status: enrolled\n") || initOutputName(t, out) == workName {
 		t.Fatalf("bwrap plain gw init unexpected stdout:\n%s", out)
 	}
 
@@ -253,8 +254,9 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap GW_DIR gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: work\n") {
-		t.Fatalf("bwrap GW_DIR gw init expected default slug from cwd (work), got:\n%s", out)
+	gwDirName := initOutputName(t, out)
+	if !strings.Contains(out, "status: enrolled\n") || gwDirName == workName {
+		t.Fatalf("bwrap GW_DIR gw init expected a separate identity, got:\n%s", out)
 	}
 	hostGWDir := filepath.Join(hostStateParent, "agent-gw")
 	info, err := os.Lstat(hostGWDir)
@@ -275,8 +277,8 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap GW_DIR gw status exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: work\n") {
-		t.Fatalf("bwrap GW_DIR gw status expected work, got:\n%s", out)
+	if !strings.Contains(out, "name: "+gwDirName+"\n") {
+		t.Fatalf("bwrap GW_DIR gw status expected %s, got:\n%s", gwDirName, out)
 	}
 	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
 		gwclient.EnvDir + "=" + sandboxGWDir,
