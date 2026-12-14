@@ -27,7 +27,7 @@ func summarizeCapabilities(caps gwclient.CapabilitiesResponse) capsSummary {
 		Name: caps.Name, Client: caps.Client,
 		Capabilities:     caps.Capabilities,
 		CapabilityAccess: caps.CapabilityAccess,
-		LiveGrants:       individualGrants(caps.LiveGrants),
+		LiveGrants:       individualGrants(caps.LiveGrants, caps.CapabilityAccess),
 		Standing:         caps.Standing,
 	}
 	if out.Capabilities == nil {
@@ -42,13 +42,26 @@ func summarizeCapabilities(caps gwclient.CapabilitiesResponse) capsSummary {
 	return out
 }
 
-// individualGrants returns the grants not requested through a capability.
-func individualGrants(grants []gwclient.RequestPairResult) []gwclient.RequestPairResult {
+// individualGrants returns live grants not represented in access.
+func individualGrants(grants []gwclient.RequestPairResult, access []gwclient.CapabilityAccess) []gwclient.RequestPairResult {
+	represented := make(map[string]struct{})
+	for _, a := range access {
+		for _, p := range a.Pairs {
+			if p.GrantID != "" {
+				represented[p.GrantID] = struct{}{}
+			}
+		}
+	}
 	out := []gwclient.RequestPairResult{}
 	for _, g := range grants {
-		if g.Capability == nil {
-			out = append(out, g)
+		if g.GrantID != "" {
+			if _, ok := represented[g.GrantID]; ok {
+				continue
+			}
+		} else if g.Capability != nil {
+			continue
 		}
+		out = append(out, g)
 	}
 	return out
 }
@@ -65,7 +78,11 @@ func formatCapabilityName(name, target string) string {
 // printCapabilityList lists the capabilities the agent can request.
 func printCapabilityList(w io.Writer, caps []gwclient.CapabilityDescription, withPairs bool) {
 	if len(caps) == 0 {
-		fmt.Fprintln(w, "capabilities: none defined; run \"gw caps --full\" to see every permission you can request")
+		if withPairs {
+			fmt.Fprintln(w, "capabilities: none available")
+		} else {
+			fmt.Fprintln(w, "capabilities: none available; run \"gw caps --full\" to see every permission you can request")
+		}
 		return
 	}
 	fmt.Fprintln(w, "capabilities:")
@@ -118,9 +135,13 @@ func hasLivePair(a gwclient.CapabilityAccess) bool {
 // each grant requested pair by pair. With full, every pair of a capability
 // set follows its line, marked live or ended.
 func printAccess(w io.Writer, caps gwclient.CapabilitiesResponse, full bool) {
-	individual := individualGrants(caps.LiveGrants)
+	individual := individualGrants(caps.LiveGrants, caps.CapabilityAccess)
 	if len(caps.CapabilityAccess) == 0 && len(individual) == 0 {
-		fmt.Fprintln(w, "access: none")
+		if len(caps.Standing) > 0 {
+			fmt.Fprintln(w, "live_grants: none")
+		} else {
+			fmt.Fprintln(w, "access: none")
+		}
 		return
 	}
 	fmt.Fprintln(w, "access:")

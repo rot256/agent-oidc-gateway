@@ -206,7 +206,8 @@ func printClearUsage(w io.Writer) {
 }
 
 func printStatusUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw status [--full] [<request_id>]")
+	fmt.Fprintln(w, "Usage: gw status [--full]")
+	fmt.Fprintln(w, "       gw status <request_id>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show live grants and pending or recent requests for this workspace identity,")
 	fmt.Fprintln(w, "or inspect one request by ID. Grants requested through a capability show as")
@@ -258,28 +259,45 @@ func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
 	return gwclient.PublicIPv4(ctx, opts.getenv)
 }
 
-func hasAWSPair(pairs []gwclient.PairInput) bool {
+func mayNeedAWSAutoIP(pairs []gwclient.PairInput) bool {
 	return slices.ContainsFunc(pairs, func(p gwclient.PairInput) bool {
-		return aws.IsPermission(p.Permission)
+		return aws.IsPermission(p.Permission) || !strings.Contains(p.Permission, ":")
 	})
 }
 
-func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability) []int {
+func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability, capabilities []gwclient.CapabilityDescription) []int {
 	requiresSourceIP := make(map[string]bool, len(templates))
 	for _, tmpl := range templates {
 		requiresSourceIP[tmpl.Name] = tmpl.SourceIPFromAgent
 	}
+	capByName := make(map[string]gwclient.CapabilityDescription, len(capabilities))
+	for _, c := range capabilities {
+		capByName[c.Name] = c
+	}
+	needsIPForPair := func(perm, targetStr string) bool {
+		if !aws.IsPermission(perm) {
+			return false
+		}
+		target, err := aws.ParseTarget(targetStr)
+		if err != nil {
+			return false
+		}
+		return requiresSourceIP[target.Template]
+	}
 	var indices []int
 	for i, p := range pairs {
-		if !aws.IsPermission(p.Permission) {
-			continue
-		}
-		target, err := aws.ParseTarget(p.Target)
-		if err != nil {
-			continue
-		}
-		if requiresSourceIP[target.Template] {
+		if needsIPForPair(p.Permission, p.Target) {
 			indices = append(indices, i)
+			continue
+		}
+		if capDesc, ok := capByName[p.Permission]; ok {
+			for _, raw := range capDesc.Pairs {
+				perm, targetStr, _ := strings.Cut(raw, "=")
+				if needsIPForPair(perm, targetStr) {
+					indices = append(indices, i)
+					break
+				}
+			}
 		}
 	}
 	return indices
@@ -406,7 +424,7 @@ func parseAddArgs(args []string) (addCommand, string, bool) {
 	}
 	return addCommand{
 		input:          gwclient.RequestSubmissionInput{Pairs: pairs},
-		lookupSourceIP: (flagAutoIP || !pf.stringSet["source-ip"]) && hasAWSPair(pairs),
+		lookupSourceIP: (flagAutoIP || !pf.stringSet["source-ip"]) && mayNeedAWSAutoIP(pairs),
 	}, "", true
 }
 
@@ -455,7 +473,7 @@ func runAdd(ctx context.Context, args []string, opts cliOptions) int {
 				printControlAPIError(opts.stderr, "gw add", capErr, false)
 				return exitError
 			}
-			autoIPIndices = awsAutoSourceIPIndices(subInput.Pairs, caps.AWSTemplates)
+			autoIPIndices = awsAutoSourceIPIndices(subInput.Pairs, caps.AWSTemplates, caps.Capabilities)
 		}
 		if len(autoIPIndices) > 0 {
 			ip, ipErr := resolveAutoSourceIP(ctx, opts)
@@ -729,6 +747,10 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintln(opts.stderr, "gw status: unexpected positional argument; run \"gw status --help\" for usage")
 		return exitUsage
 	}
+	if len(pf.positional) == 1 && pf.bools["full"] {
+		fmt.Fprintln(opts.stderr, "gw status: --full lists all live grants and takes no request ID; run \"gw status --help\" for usage")
+		return exitUsage
+	}
 
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
@@ -737,10 +759,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
-	if len(pf.positional) == 1 && pf.bools["full"] {
-		fmt.Fprintln(opts.stderr, "gw status: --full lists all live grants and takes no request ID; run \"gw status --help\" for usage")
-		return exitUsage
-	}
 	if len(pf.positional) == 1 {
 		view, err := sess.GetRequestStatus(ctx, pf.positional[0], 0)
 		if err != nil {

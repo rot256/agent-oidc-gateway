@@ -65,7 +65,7 @@ func TestAWSSelectionMissingGrantHint(t *testing.T) {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
 	}
 	_, err = matchAWSSelection(AWSSelection{}, nil, []AWSTemplateCapability{{Name: "deploy"}, {Name: "prod", Refused: true}}, nil, time.Now())
-	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (gw caps shows their terms)"; FormatClientError(err) != want {
+	if want := "no matching AWS grant; add aws:assume for one of the templates deploy (gw caps --full shows their terms)"; FormatClientError(err) != want {
 		t.Fatalf("no target: %q, want %q", FormatClientError(err), want)
 	}
 }
@@ -128,5 +128,41 @@ func TestAWSSelectionRefusedTemplate(t *testing.T) {
 	want := "no matching AWS grant; gateway policy does not allow aws:assume=deploy: ask the human"
 	if got := FormatClientError(err); got != want {
 		t.Fatalf("FormatClientError = %q, want %q", got, want)
+	}
+}
+
+func TestCapabilityAlternativeHintRendered(t *testing.T) {
+	issue := PairIssue{
+		Alternative: &GrantNeed{
+			Permission:     "work",
+			Target:         "acme/app",
+			Capability:     true,
+			SourceIP:       "93.184.216.34",
+			MaxRedemptions: 2,
+		},
+	}
+	want := `run: gw add 'work=acme/app' --source-ip '93.184.216.34' --max-redemptions 2`
+	if got := issue.AlternativeHint(); got != want {
+		t.Fatalf("AlternativeHint() = %q, want %q", got, want)
+	}
+	noTarget := PairIssue{
+		Alternative: &GrantNeed{
+			Permission: "deploy",
+			Capability: true,
+			Standing:   true,
+		},
+	}
+	if got := noTarget.AlternativeHint(); got != "deploy (standing access: no gw add needed)" {
+		t.Fatalf("standing no-target AlternativeHint() = %q", got)
+	}
+	bad := PairIssue{
+		Alternative: &GrantNeed{
+			Permission: "bad:cap",
+			Target:     "acme/app",
+			Capability: true,
+		},
+	}
+	if got := bad.AlternativeHint(); got != "" {
+		t.Fatalf("invalid capability AlternativeHint() = %q, want empty", got)
 	}
 }

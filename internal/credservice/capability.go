@@ -64,10 +64,11 @@ type CapabilityAccessPair struct {
 	GrantID    string `json:"grant_id,omitempty"`
 }
 
-// describeCapabilities lists the capabilities agents of client see.
-func describeCapabilities(cfg *config.Config, client string) []CapabilityDescription {
+// describeCapabilities lists the capabilities an agent of client with
+// agentName sees.
+func describeCapabilities(cfg *config.Config, client, agentName string) []CapabilityDescription {
 	out := []CapabilityDescription{}
-	for _, capability := range cfg.VisibleCapabilitiesFor(client) {
+	for _, capability := range cfg.VisibleCapabilitiesFor(client, agentName) {
 		desc := CapabilityDescription{
 			Name: capability.Name, Description: capability.Description,
 			TargetFormat: capability.TargetFormat(),
@@ -125,14 +126,52 @@ func (c *memoryCore) capabilityAccessLocked(p agentpki.SealedPrincipal, s *sessi
 	for i := range out {
 		ref := config.CapabilityRef{Name: out[i].Name, Target: out[i].Target}
 		var pairs []grants.Pair
-		if capability, ok := c.cfg.CapabilityFor(ref.Name, p.Client()); ok {
-			out[i].Description = capability.Description
-			pairs = expandedPairs(c.cfg, capability, ref.Target, p.Name())
-		} else {
-			// The capability is gone or no longer for this client: its
-			// grants are shown as they are.
-			for _, gid := range out[i].GrantIDs {
-				pairs = append(pairs, s.grants[gid].pairs...)
+		addPair := func(pair grants.Pair) {
+			if !slices.Contains(pairs, pair) {
+				pairs = append(pairs, pair)
+			}
+		}
+		// Preserve the issued description and membership recorded on the live
+		// grants so config reloads that redefine or remove a capability never
+		// drop live grants or replace them with unrelated standing pairs.
+		hasRecorded := false
+		for _, gid := range out[i].GrantIDs {
+			g := s.grants[gid]
+			if g == nil {
+				continue
+			}
+			if out[i].Description == "" && g.capabilityDescription != "" {
+				out[i].Description = g.capabilityDescription
+			}
+			if len(g.capabilityPairs) > 0 {
+				hasRecorded = true
+				for _, pair := range g.capabilityPairs {
+					addPair(pair)
+				}
+			}
+		}
+		if !hasRecorded {
+			if capability, ok := c.cfg.CapabilityFor(ref.Name, p.Client()); ok {
+				if out[i].Description == "" {
+					out[i].Description = capability.Description
+				}
+				for _, pair := range expandedPairs(c.cfg, capability, ref.Target, p.Name()) {
+					addPair(pair)
+				}
+			}
+		}
+		if out[i].Description == "" {
+			if capability, ok := c.cfg.CapabilityFor(ref.Name, p.Client()); ok {
+				out[i].Description = capability.Description
+			}
+		}
+		// Always ensure every pair actually held by the group's live grants is
+		// represented in the group.
+		for _, gid := range out[i].GrantIDs {
+			if g := s.grants[gid]; g != nil {
+				for _, pair := range g.pairs {
+					addPair(pair)
+				}
 			}
 		}
 		var expires, deadline time.Time

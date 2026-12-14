@@ -275,7 +275,7 @@ func TestCLICapabilitiesAndPerClientPolicy(t *testing.T) {
 	if code != exitOK || errOut != "" {
 		t.Fatalf("other caps: code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(otherCapsOut, `capabilities: none defined; run "gw caps --full"`) {
+	if !strings.Contains(otherCapsOut, `capabilities: none available; run "gw caps --full"`) {
 		t.Fatalf("other gw caps missing empty-capabilities guidance:\n%s", otherCapsOut)
 	}
 

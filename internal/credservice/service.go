@@ -205,15 +205,18 @@ type pairWithSpec struct {
 	branchPrefix agentpki.BranchPrefix
 	agentName    string
 	client       string
-	// capability names the capability the pair was requested through.
-	capability         config.CapabilityRef
-	awsSourceIP        string
-	awsSourceIPs       []string
-	cloudflareResource string
-	maxRedemptions     int
-	rawDeliverable     bool
-	approvedGrantID    string
-	approvedOutcome    string
+	// capability names the capability the pair was requested through, along
+	// with the description and expanded membership at issuance.
+	capability            config.CapabilityRef
+	capabilityDescription string
+	capabilityPairs       []grants.Pair
+	awsSourceIP           string
+	awsSourceIPs          []string
+	cloudflareResource    string
+	maxRedemptions        int
+	rawDeliverable        bool
+	approvedGrantID       string
+	approvedOutcome       string
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
@@ -240,17 +243,20 @@ type grantState struct {
 	agentName    string
 	client       string
 	// capability names the capability the grant was requested through;
-	// the name comes from config.
-	capability     config.CapabilityRef
-	id             string
-	sessionID      string
-	approvedBy     string
-	approverGroups []string
-	approverIssuer string
-	approverSub    string
-	pairs          []grants.Pair
-	lifetime       string
-	accessDuration time.Duration
+	// capabilityDescription and capabilityPairs preserve the definition at
+	// issuance so later reloads cannot misrepresent live grants.
+	capability            config.CapabilityRef
+	capabilityDescription string
+	capabilityPairs       []grants.Pair
+	id                    string
+	sessionID             string
+	approvedBy            string
+	approverGroups        []string
+	approverIssuer        string
+	approverSub           string
+	pairs                 []grants.Pair
+	lifetime              string
+	accessDuration        time.Duration
 	// maxLifetime bounds the grant to approvedAt+maxLifetime however it
 	// refreshes; zero for no maximum.
 	maxLifetime  time.Duration
@@ -1518,7 +1524,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		res.Cloudflare = c.cf.Capability()
 	}
 	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
-	res.Capabilities = describeCapabilities(c.cfg, p.Client())
+	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name())
 
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	s := c.active[identity.ID()]

@@ -292,11 +292,24 @@ func (e *batchError) addFor(index int, permission string, from *capabilityOrigin
 	return &e.issues[len(e.issues)-1]
 }
 
+// capabilityMeta is shared across all pairs expanded from one capability
+// input: its reference, description, expanded membership, and which
+// provider-specific terms at least one member consumes.
+type capabilityMeta struct {
+	ref              config.CapabilityRef
+	description      string
+	pairs            []grants.Pair
+	hasAWS           bool
+	hasAgentSourceIP bool
+	hasRaw           bool
+}
+
 // capabilityOrigin is the capability an expanded pair came from and the
 // pair as expanded ("<permission>[=<target>]").
 type capabilityOrigin struct {
 	ref  config.CapabilityRef
 	pair string
+	meta *capabilityMeta
 }
 
 func (o *capabilityOrigin) capabilityRef() config.CapabilityRef {
@@ -304,6 +317,20 @@ func (o *capabilityOrigin) capabilityRef() config.CapabilityRef {
 		return config.CapabilityRef{}
 	}
 	return o.ref
+}
+
+func (o *capabilityOrigin) capabilityDescription() string {
+	if o == nil || o.meta == nil {
+		return ""
+	}
+	return o.meta.description
+}
+
+func (o *capabilityOrigin) capabilityPairs() []grants.Pair {
+	if o == nil || o.meta == nil {
+		return nil
+	}
+	return slices.Clone(o.meta.pairs)
 }
 
 // expandedInput is one pair of a request: as given, or expanded from the
@@ -319,10 +346,10 @@ type expandedInput struct {
 // capability for client has stays as given: it is refused as an unknown
 // permission, as for a name no capability has. It returns the pairs and
 // how many there are.
-func expandCapabilities(inputs []PairInput, cfg *config.Config, client, agentName string, bad *batchError) ([]expandedInput, int) {
+func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.Catalog, client, agentName string, bad *batchError) ([]expandedInput, int) {
 	expanded := make([]expandedInput, 0, len(inputs))
 	for i, input := range inputs {
-		capability, ok := cfg.CapabilityForRequest(input.Permission, client)
+		capability, ok := cfg.CapabilityForRequest(input.Permission, client, agentName, input.Target)
 		if !ok {
 			expanded = append(expanded, expandedInput{index: i, input: input})
 			continue
@@ -341,12 +368,45 @@ func expandCapabilities(inputs []PairInput, cfg *config.Config, client, agentNam
 			continue
 		}
 		ref := config.CapabilityRef{Name: capability.Name, Target: target}
+		meta := &capabilityMeta{
+			ref:         ref,
+			description: capability.Description,
+		}
 		// The target as given expands: its spelling is checked against
-		// GitHub like any repository named directly.
+		// GitHub like any repository named directly. Actual collisions
+		// between distinct templates (e.g. "{repo}" and "acme/app" when
+		// requesting "acme/app") are deduplicated here.
+		type member struct {
+			cp PairInput
+			p  config.CapabilityPair
+		}
+		var members []member
 		for _, p := range capability.Expand(input.Target, agentName) {
+			if pair, err := grants.ParsePair(p.Permission, p.Target, catalog); err == nil {
+				if slices.Contains(meta.pairs, pair) {
+					continue
+				}
+				meta.pairs = append(meta.pairs, pair)
+				if pair.Permission == secretpolicy.PermTokenRaw {
+					meta.hasRaw = true
+				}
+				if aws.IsPermission(pair.Permission) {
+					meta.hasAWS = true
+					if tmpl, ok := cfg.AWS.Templates[pair.Target.AWS.Template]; ok && tmpl.EffectiveSourceIPFromAgent() {
+						meta.hasAgentSourceIP = true
+					}
+				}
+			}
 			cp := input
 			cp.Permission, cp.Target = p.Permission, p.Target
-			expanded = append(expanded, expandedInput{index: i, input: cp, from: &capabilityOrigin{ref: ref, pair: p.String()}})
+			members = append(members, member{cp: cp, p: p})
+		}
+		for _, m := range members {
+			expanded = append(expanded, expandedInput{
+				index: i,
+				input: m.cp,
+				from:  &capabilityOrigin{ref: ref, pair: m.p.String(), meta: meta},
+			})
 		}
 	}
 	return expanded, len(expanded)
@@ -361,7 +421,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	branchPrefix := req.Identity.principal().BranchPrefix()
 
 	client := req.Identity.Client()
-	expanded, total := expandCapabilities(req.Pairs, cfg, client, agentName, bad)
+	expanded, total := expandCapabilities(req.Pairs, cfg, catalog, client, agentName, bad)
 	if total > maxPairsPerRequest {
 		bad.add(0, "", errcode.InvalidPair, "The request expands to more than 128 pairs.", "Request fewer capabilities or pairs at once.")
 		return nil, bad
@@ -387,11 +447,13 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		item := requestPair{
 			pairWithSpec: pairWithSpec{
-				pair:         pair,
-				branchPrefix: branchPrefix,
-				agentName:    agentName,
-				client:       client,
-				capability:   from.capabilityRef(),
+				pair:                  pair,
+				branchPrefix:          branchPrefix,
+				agentName:             agentName,
+				client:                client,
+				capability:            from.capabilityRef(),
+				capabilityDescription: from.capabilityDescription(),
+				capabilityPairs:       from.capabilityPairs(),
 			},
 			index: i,
 			from:  from,
@@ -408,7 +470,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				}
 				item.maxRedemptions = *budget
 			}
-		} else if budget != nil {
+		} else if budget != nil && (from == nil || from.meta == nil || !from.meta.hasRaw) {
 			add(pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
 		}
@@ -429,7 +491,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		}
 		if aws.IsPermission(pair.Permission) {
 			tmpl := cfg.AWS.Templates[pair.Target.AWS.Template]
-			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(sourceIP)
+			effectiveIP := sourceIP
+			if from != nil && from.meta != nil && from.meta.hasAgentSourceIP && !tmpl.EffectiveSourceIPFromAgent() {
+				effectiveIP = ""
+			}
+			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(effectiveIP)
 			if err != nil {
 				if errors.Is(err, aws.ErrSourceIPRequired) {
 					add(pair.Permission, errcode.SourceIPRequired, "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
@@ -438,7 +504,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				}
 				continue
 			}
-		} else if sourceIP != "" {
+		} else if sourceIP != "" && (from == nil || from.meta == nil || !from.meta.hasAWS) {
 			add(pair.Permission, errcode.InvalidSourceIP, "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
 			continue
 		}
@@ -453,15 +519,55 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		lt := cfg.GrantLifetime(item.approvalPair())
 		item.spec, err = parseGrantSpec(lifetime, refresh, lt)
 		if errors.Is(err, errLifetimeExceedsMax) {
+			suggestion := "Add the pair without --lifetime to get " + defaultTermText(lt) + "."
+			if from != nil {
+				suggestion = "Add the capability without --lifetime to get " + defaultTermText(lt) + "."
+			}
 			if issue := add(pair.Permission, errcode.LifetimeExceedsMaximum,
 				"The requested lifetime exceeds this pair's maximum lifetime of "+grantval.FormatLifetime(lt.Max)+".",
-				"Add the pair without --lifetime to get "+defaultTermText(lt)+"."); issue != nil {
-				_, plainStanding := cfg.StandingAccess(item.approvalPair())
-				// The same pair as asked for.
-				issue.Alternative = &GrantNeed{
-					Permission: pair.Permission, Target: pair.Target.String(),
-					MaxRedemptions: item.maxRedemptions,
-					Standing:       plainStanding && item.maxRedemptions == 0,
+				suggestion); issue != nil {
+				if from != nil && from.meta != nil {
+					alt := &GrantNeed{
+						Permission: from.meta.ref.Name,
+						Target:     from.meta.ref.Target,
+						Capability: true,
+					}
+					if from.meta.hasRaw && budget != nil && *budget > 0 && *budget <= math.MaxInt32 {
+						alt.MaxRedemptions = *budget
+					}
+					if from.meta.hasAgentSourceIP && sourceIP != "" {
+						if addr, ipErr := aws.ParseAgentSourceIP(sourceIP); ipErr == nil {
+							alt.SourceIP = addr.String()
+						}
+					}
+					if alt.MaxRedemptions == 0 && alt.SourceIP == "" && len(from.meta.pairs) > 0 {
+						allStanding := true
+						for _, mp := range from.meta.pairs {
+							ap := config.ApprovalPair{
+								Pair:         mp,
+								BranchPrefix: branchPrefix,
+								AgentName:    agentName,
+								Client:       client,
+								Capability:   from.meta.ref,
+							}
+							if _, ok := cfg.StandingAccess(ap); !ok {
+								allStanding = false
+								break
+							}
+						}
+						alt.Standing = allStanding
+					}
+					issue.Alternative = alt
+				} else {
+					_, plainStanding := cfg.StandingAccess(item.approvalPair())
+					// The same pair as asked for.
+					issue.Alternative = &GrantNeed{
+						Permission:     pair.Permission,
+						Target:         pair.Target.String(),
+						SourceIP:       item.awsSourceIP,
+						MaxRedemptions: item.maxRedemptions,
+						Standing:       plainStanding && item.maxRedemptions == 0 && item.awsSourceIP == "",
+					}
 				}
 			}
 			continue
@@ -1138,11 +1244,13 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
-			branchPrefix: s.principal.BranchPrefix(),
-			agentName:    s.principal.Name(),
-			client:       s.client,
-			capability:   item.capability,
-			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
+			branchPrefix:          s.principal.BranchPrefix(),
+			agentName:             s.principal.Name(),
+			client:                s.client,
+			capability:            item.capability,
+			capabilityDescription: item.capabilityDescription,
+			capabilityPairs:       slices.Clone(item.capabilityPairs),
+			sessionID:             s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
 			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
