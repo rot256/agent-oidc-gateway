@@ -33,11 +33,25 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:issues:write` | `OWNER/REPO` | `issue create`, `issue comment`, `issue close`, `issue reopen` |
 | `github:actions:read` | `OWNER/REPO` | `run list`, `run view`, `run watch`, `ci-log` |
 | `github:actions:write` | `OWNER/REPO` | `run rerun` |
+| `github:repos:create` | `OWNER/REPO[ public\|private\|internal][ template=OWNER/REPO][ init]` | `repo create` of exactly this repository, once |
 
 `github:read=OWNER/REPO` is a shorthand that expands to all four read permissions
 (`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, and
 `github:actions:read`). Each write permission also implies its corresponding
 read permission on the same repository.
+
+`github:repos:create` names a repository that does not exist yet, with the
+terms of its creation: the visibility (`private` when omitted), the template
+repository it copies (`template=OWNER/REPO`, which also needs
+`github:contents:read` on the template), or `init` when GitHub adds an initial
+commit (`--add-readme`, `--license`, `--gitignore`). A grant creates that one
+repository once and then ends; approval-free (standing) access creates any
+repository its rule covers. It never changes, renames, transfers or deletes a
+repository: when the name is taken, GitHub refuses, `gw gh repo create` fails
+with `409 repo_exists`, nothing changes and the grant stays. It also gives no
+access to the new repository: cloning, pushing or opening pull requests there
+need grants or standing access like any other repository, and `gw gh repo
+create` says so on stderr after printing the new repository's URL.
 
 For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-name>/*`,
 `OWNER/REPO@main`, `OWNER/REPO@release/*`), bare `OWNER/REPO` (meaning any branch
@@ -108,6 +122,7 @@ removed.
 - `gw gh run rerun <run_id>`: optional `--failed` (`github:actions:write`); GitHub refuses re-runs of a run created more than 30 days ago or re-run 50 times, and gw reports that refusal as `403 upstream_forbidden`
 - `gw gh run watch <run_id>`: optional `--exit-status`, `--interval` (seconds `>= 1`, default 3; capped at 1200 status polls) (`github:actions:read`)
 - `gw gh repo view [<owner/repo>]`: non-TTY text output (optional `--branch`), or `--json` when color output is disabled (`github:contents:read`)
+- `gw gh repo create <owner/name>` (alias `new`): exactly one of `--public`, `--private`, `--internal`; optional `--description`, `--homepage`, `--team`, `--template <owner/repo>` with `--include-all-branches`, `--add-readme`, `--license`, `--gitignore`, `--disable-issues`, `--disable-wiki`, `--hash-algorithm` (`github:repos:create`, plus `github:contents:read` on a template). Organizations get `POST /orgs/{org}/repos`, the gateway credential's own account `POST /user/repos`, templates `POST /repositories/{template-id}/generate`; another user's account fails with `repo_owner_unsupported`. Output matches `gh` (the URL, or `✓ Created repository OWNER/NAME on github.com` and the URL on a terminal), followed on stderr by a note that the new repository needs its own access. `repo create` never runs native `gh`: interactive mode, a name or template without `OWNER/`, `--clone`, `--source`/`--push`/`--remote`, `--internal` with `--template`, and names GitHub would rewrite fail with `gw gh repo create: ... is not supported through the gateway` and the form to use instead (exit status 1)
 
 On `gw gh pr merge`, passing `--match-head-commit <40-char-sha>` binds the
 merge to the exact commit SHA you reviewed (without enqueuing or enabling
@@ -187,6 +202,7 @@ exposes a general GitHub API or accepts a GitHub token from the workspace.
 | `ci-log` | Exactly one of `run_id` and `job_id`, optional `attempt`, `failed_only`, `step_logs` | `github:actions:read` on the repo |
 | `ci-rerun` | `run_id`, optional `failed_only` | `github:actions:write` on the repo |
 | `repo-view` | Optional `include_readme` and `branch` | `github:contents:read` on the repo |
+| `repo-create` | `visibility` (`public`, `private`, `internal`), optional `description`, `homepage`, `team`, `template`, `include_all_branches`, `disable_issues`, `disable_wiki`, `add_readme`, `license_template`, `gitignore_template`, `hash_algorithm` | `github:repos:create` for the repo and its terms (plus `github:contents:read` on `template`) |
 
 Supply `body` on both create routes even when empty. On `pr-edit`, omit
 unchanged fields (`body: ""` clears an existing PR body); send `draft` changes
@@ -205,4 +221,5 @@ false).
 - `pr-list` and `issue-list` default to `open` and `limit` 30 (max 100). `search` accepts plain keywords only (qualifiers, Boolean operators, parentheses, and `@me` are rejected). Responses return `pull_requests` or `issues` (plus `total_count` under a repository grant) and accept `fields` from the view field sets (plus `commits`, `files`, and `latestReviews` on `pr-list`).
 - `pr-diff` returns `diff` (or `diff_base64` for non-UTF-8 bytes), or `files` when `name_only` is true, capped at 1 MiB.
 - `repo-view` returns repository metadata and optionally `readme` (`include_readme`, optional `branch`).
+- `repo-create` returns the new repository's `id`, `owner`, `name` (GitHub's spelling) and `html_url`. It answers `409 repo_exists` for a taken name, `422 repo_owner_unsupported` for another user's account and `422 repo_internal_unsupported` for internal visibility outside an organization. The audit log records `github_repo_created` with GitHub's owner, name, visibility and repository ID and the approver, never the description.
 - `ci-runs` defaults to 20 results (max 100). `ci-run-view` returns one run and its jobs/steps by `run_id` or `job_id` (optional `attempt`, `metadata_only`, `include_details`, `exclude_artifacts`). The `/gw/v1/github/ci-log` HTTP endpoint returns a bounded 16 KiB raw job excerpt, or up to a 256 KiB `<job>\t<step>\t<line>` tail excerpt when `step_logs` is true, setting `truncated` when capped. `ci-rerun` reruns a whole workflow or `failed_only` jobs for the given run ID.
