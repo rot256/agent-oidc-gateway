@@ -131,9 +131,11 @@ func TestWorkflowTriggers(t *testing.T) {
 		t.Errorf("ci.yml release job needs %v, want every check job %v", needs, checkJobs)
 	}
 	if !slices.ContainsFunc(ci.Jobs["release"].Steps, func(step workflowStep) bool {
-		return step.Run == "./scripts/tag-release.sh" && step.Env["BEFORE_SHA"] == "${{ github.event.before }}"
+		return step.Run == "./scripts/tag-release.sh" &&
+			step.Env["BEFORE_SHA"] == "${{ github.event.before }}" &&
+			step.Env["PUSH_FORCED"] == "${{ github.event.forced }}"
 	}) {
-		t.Error("ci.yml release job must pass the push's starting commit to the tag script")
+		t.Error("ci.yml release job must pass the push's starting commit and forced flag to the tag script")
 	}
 	release := read("release.yml")
 	for _, job := range []string{"real-github", "oracle-latest"} {
