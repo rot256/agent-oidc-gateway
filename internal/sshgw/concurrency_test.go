@@ -1167,15 +1167,17 @@ func startPendingSign(t *testing.T, c *ssh.Client) pendingSign {
 	return p
 }
 
-// TestConcurrencySignTeardown ends sign@ connections while each is waiting
-// for the rest of a signing payload, by revoking the session or its grant
-// or by closing the server. With the watcher active, the gateway must close
-// every connection without the client doing anything. With revocation
-// notifications hidden (gateOnlyService), the client completes each payload
-// after the revoke returned and the signing re-check must refuse it.
+// TestConcurrencySignTeardown ends sign@ sessions or grants while each is
+// waiting for the rest of a signing payload, or closes the server. With the
+// watcher active, session revoke and server close tear down every connection
+// while a single-grant revoke aborts every pending sign channel without
+// tearing down the reusable sign@ transport. With revocation notifications
+// hidden (gateOnlyService), the client completes each payload after the revoke
+// returned and the signing re-check must refuse it.
 // Invariants: signs before the end succeed, no sign pending at the end
-// produces a signature or exits 0, every connection is closed promptly,
-// sign@ reconnects are refused, and no goroutine is left behind.
+// produces a signature or exits 0, session/close tears down connections and
+// refuses reconnects, grant revoke refuses follow-up sign commands on existing
+// and fresh connections, and no goroutine is left behind.
 func TestConcurrencySignTeardown(t *testing.T) {
 	cases := []struct {
 		name     string

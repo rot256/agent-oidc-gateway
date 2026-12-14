@@ -1013,7 +1013,7 @@ func testSSHTagSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		}
 	})
 
-	t.Run("revoked_tag_grant_closes_connection", func(t *testing.T) {
+	t.Run("revoked_tag_grant_aborts_operation", func(t *testing.T) {
 		snap, err := svc.StatusSnapshot(ctx)
 		if err != nil {
 			t.Fatal(err)
