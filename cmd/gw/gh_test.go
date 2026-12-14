@@ -4494,6 +4494,9 @@ func reviewSummary(in map[string]any) string {
 }
 
 func TestGHOracleDifferentialGroup5And6(t *testing.T) {
+	// This suite owns its harness and files. Its comparison pairs still
+	// run in order so both sides see the same reset fixture.
+	t.Parallel()
 	ghOracle := requireGHOracle(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -4556,21 +4559,34 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	requireNoGHTelemetry(t, homeOracle)
 	poisonMarker := installPoisonGH(t, poisonDir)
 
+	// Build each Git configuration once. Both sides still start with an
+	// independent copy at the same path, including any worktree config.
+	workspaceTemplates := make(map[string]string)
 	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree bool, extraGit [][]string) {
 		t.Helper()
+		gitCommands := append([][]string{
+			{"init", "-b", "agent/agent/fix"},
+			{"remote", "add", remoteName, remoteURL},
+		}, extraGit...)
+		key, err := json.Marshal(gitCommands)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := workspaceTemplates[string(key)]
+		if template == "" {
+			template = t.TempDir()
+			for _, gitArgs := range gitCommands {
+				if out, err := exec.Command("git", append([]string{"-C", template}, gitArgs...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v (%s)", gitArgs, err, out)
+				}
+			}
+			workspaceTemplates[string(key)] = template
+		}
 		if err := os.RemoveAll(twinPath); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(twinPath, 0o755); err != nil {
+		if err := os.CopyFS(twinPath, os.DirFS(template)); err != nil {
 			t.Fatal(err)
-		}
-		for _, gitArgs := range append([][]string{
-			{"init", "-b", "agent/agent/fix"},
-			{"remote", "add", remoteName, remoteURL},
-		}, extraGit...) {
-			if out, err := exec.Command("git", append([]string{"-C", twinPath}, gitArgs...)...).CombinedOutput(); err != nil {
-				t.Fatalf("git %v: %v (%s)", gitArgs, err, out)
-			}
 		}
 		if cleanTree {
 			return
@@ -4590,6 +4606,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	oracleEnv := func(extra ...string) []string {
 		return append([]string{
 			"PATH=/usr/bin:/bin",
+			"GOMAXPROCS=2",
 			"TMPDIR=" + oracleTmp,
 			"HOME=" + homeOracle,
 			"XDG_CONFIG_HOME=" + filepath.Join(homeOracle, "xdg"),
@@ -4608,6 +4625,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	gwEnv := func(extra ...string) []string {
 		return append([]string{
 			"PATH=" + poisonDir + ":/usr/bin:/bin",
+			"GOMAXPROCS=2",
 			"HOME=" + homeGW,
 			"XDG_CONFIG_HOME=" + filepath.Join(homeGW, "xdg"),
 			gwclient.EnvDir + "=" + gwStateDir,

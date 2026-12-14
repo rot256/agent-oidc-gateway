@@ -111,7 +111,7 @@ func ghProjectContentItem(id, typ, repo string, number int, title, body string) 
 	}
 }
 
-func newGHProjectFixture() *ghProjectFixture {
+func newGHProjectFixture(largeOrg bool) *ghProjectFixture {
 	f := &ghProjectFixture{drafts: map[string]map[string]any{}, resources: map[string]map[string]any{}}
 	issue := ghProjectContentItem("PVTI_1", "Issue", "Acme/widgets", 7, "Fix \x1b[31mcrash\x1b[0m <html> & \"quotes\"", "Steps:\n1. run\r\n2. crash")
 	issue["fieldValues"] = ghPFNodes(
@@ -167,11 +167,13 @@ func newGHProjectFixture() *ghProjectFixture {
 		"acme": {"__typename": "Organization", "id": "O_acme", "login": "Acme", "_projects": acme},
 		"octo": {"__typename": "User", "id": "U_octo", "login": "octo", "_projects": octo},
 	}
-	var many []any
-	for i := 1; i <= 1001; i++ {
-		many = append(many, project("largeorg", "Organization", i, fmt.Sprintf("Project %d", i), "", "", true, false, []any{}, []any{}))
+	if largeOrg {
+		many := make([]any, 0, 1001)
+		for i := 1; i <= 1001; i++ {
+			many = append(many, project("largeorg", "Organization", i, fmt.Sprintf("Project %d", i), "", "", true, false, []any{}, []any{}))
+		}
+		f.owners["largeorg"] = map[string]any{"__typename": "Organization", "login": "largeorg", "id": "O_largeorg", "_projects": many}
 	}
-	f.owners["largeorg"] = map[string]any{"__typename": "Organization", "login": "largeorg", "id": "O_largeorg", "_projects": many}
 	for _, o := range f.owners {
 		for _, p := range o["_projects"].([]any) {
 			for _, it := range p.(map[string]any)["_items"].([]any) {
@@ -698,7 +700,7 @@ func newGHProjectEnv(t *testing.T, pairs ...string) *ghProjectEnv {
 	t.Helper()
 	oracle := requireGHOracle(t)
 	h := startGHGatewayHarness(t, time.Now().UTC().Truncate(time.Second), 7*24*time.Hour, 30*24*time.Hour)
-	fixture := newGHProjectFixture()
+	fixture := newGHProjectFixture(false)
 	h.upstream.state.mu.Lock()
 	h.upstream.state.projects = fixture
 	h.upstream.state.mu.Unlock()
@@ -770,8 +772,8 @@ func newGHProjectEnv(t *testing.T, pairs ...string) *ghProjectEnv {
 	return e
 }
 
-func (e *ghProjectEnv) reset() {
-	fresh := newGHProjectFixture()
+func (e *ghProjectEnv) reset(largeOrg bool) {
+	fresh := newGHProjectFixture(largeOrg)
 	e.fixture.mu.Lock()
 	e.fixture.owners, e.fixture.drafts, e.fixture.resources = fresh.owners, fresh.drafts, fresh.resources
 	e.fixture.emptyItems = false
@@ -797,7 +799,9 @@ type ghProjectCase struct {
 
 func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 	t.Helper()
-	e.reset()
+	// Only the large-owner listing cases need 1,001 extra projects on each side.
+	largeOrg := slices.Contains(tc.args, "largeorg")
+	e.reset(largeOrg)
 	e.fixture.mu.Lock()
 	if strings.HasPrefix(tc.name, "pages") {
 		boards := e.fixture.owners["acme"]["_projects"].([]any)
@@ -836,7 +840,7 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 		oCode, oOut, oErr = o.code, o.stdout, o.stderr
 	}
 	oWrites := e.fixture.writes.Load()
-	e.reset()
+	e.reset(largeOrg)
 	e.fixture.mu.Lock()
 	if strings.HasPrefix(tc.name, "pages") {
 		boards := e.fixture.owners["acme"]["_projects"].([]any)
@@ -891,6 +895,7 @@ func (e *ghProjectEnv) runCase(t *testing.T, tc ghProjectCase) {
 // TestGHProjectOracle compares gw gh project with gh 2.107.0 for every
 // routed command and output mode.
 func TestGHProjectOracle(t *testing.T) {
+	t.Parallel()
 	e := newGHProjectEnv(t,
 		"github:projects:read=Acme/99", "github:projects:write=Acme/1", "github:projects:read=Acme/2", "github:projects:read=Acme/3",
 		"github:projects:write=octo/5", "github:projects:read=octo/77", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
@@ -1120,6 +1125,7 @@ func TestGHIssueViewProjectItemsFiltered(t *testing.T) {
 // --add-project/--remove-project on issue and pr edit with gh 2.107.0:
 // output, and the projects each adds the item to or removes it from.
 func TestGHItemProjectFlagsOracle(t *testing.T) {
+	t.Parallel()
 	e := newGHProjectEnv(t,
 		"github:issues:write=Acme/widgets", "github:pull-requests:write=Acme/widgets",
 		"github:projects:write=Acme/1", "github:projects:write=Acme/3")
@@ -1154,7 +1160,7 @@ func TestGHItemProjectFlagsOracle(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setModes := func() {
-				e.reset()
+				e.reset(false)
 				st.mu.Lock()
 				st.issueMode, st.prMode = "populated", "populated"
 				if tc.name == "review_pr_create_project" || tc.name == "pr_create_unknown_project" {
@@ -1255,6 +1261,7 @@ func TestReviewProjectUnsupported(t *testing.T) {
 }
 
 func TestReviewEdges(t *testing.T) {
+	t.Parallel()
 	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:projects:write=Acme/99", "github:projects:write=octo/5", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
 	for _, row := range []string{
 		"many list --owner largeorg -L1 --format json", "many list --owner largeorg -L1", "missingowner list --owner Acme", "missingowner view 1 --owner Acme",
@@ -1286,6 +1293,7 @@ func TestReviewEdges(t *testing.T) {
 }
 
 func TestReviewMatrix(t *testing.T) {
+	t.Parallel()
 	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:projects:write=Acme/99", "github:projects:write=octo/5", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
 	for _, row := range []string{
 		"list --owner Acme", "ls --owner octo --closed -L1", "view 1 --owner Acme", "field-list 1 --owner Acme -L3", "item-list 1 --owner Acme -L2", "item-list 3 --owner Acme", "item-list 2 --owner Acme",
@@ -1324,9 +1332,9 @@ func TestGHProjectLimitRows(t *testing.T) {
 		{[]string{"project", "field-list", "1", "--owner", "Acme", "-L", "3", "--format", "json", "--jq", ".fields | length"}, "3\n"},
 		{[]string{"project", "list", "--owner", "Acme", "-L", "1", "--closed", "--format", "json", "--jq", ".projects | length"}, "1\n"},
 	} {
-		e.reset()
+		e.reset(false)
 		o := runCapturedSubprocess(t, e.dir, e.oracleEnv(), nil, e.oracle, tc.args...)
-		e.reset()
+		e.reset(false)
 		g := runCapturedSubprocess(t, e.dir, e.gwEnv(), nil, e.gw, append([]string{"gh"}, tc.args...)...)
 		if string(o.stdout) != tc.want || string(g.stdout) != tc.want {
 			t.Errorf("%v: gw=%q (%q) oracle=%q (%q), want %q", tc.args, g.stdout, g.stderr, o.stdout, o.stderr, tc.want)
@@ -1335,6 +1343,7 @@ func TestGHProjectLimitRows(t *testing.T) {
 }
 
 func TestReviewPages(t *testing.T) {
+	t.Parallel()
 	e := newGHProjectEnv(t, "github:projects:write=Acme/1", "github:projects:write=Acme/2", "github:projects:write=Acme/3", "github:issues:read=Acme/widgets", "github:pull-requests:read=Acme/widgets")
 	for _, row := range []string{
 		"list --owner Acme -L1", "list --owner Acme -L1 --format json", "list --owner Acme -L2 --format json",
