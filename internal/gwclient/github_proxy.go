@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -73,11 +73,11 @@ func (s *GatewaySession) StartGitHubProxy(ctx context.Context) (*ghproxy.Invocat
 func GitHubProxyEnvironment(p *ghproxy.Invocation, env []string) ([]string, error) {
 	out := unsetEnvVars(env, "https_proxy", "http_proxy", "all_proxy", "no_proxy", "NO_PROXY", "ALL_PROXY",
 		"GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-		"GIT_SSL_NO_VERIFY", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS", "GIT_PROXY_COMMAND")
+		"GIT_SSL_NO_VERIFY", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_PROXY_COMMAND")
 	for i := len(env) - 1; i >= 0; i-- {
 		if repo, ok := strings.CutPrefix(env[i], "GH_REPO="); ok {
-			if !githubCLIRepo(repo) {
-				out = unsetEnvVars(out, "GH_REPO")
+			if normalized, err := NormalizeGitHubRepository(repo); err == nil {
+				out = setEnvVar(out, "GH_REPO", normalized)
 			}
 			break
 		}
@@ -102,59 +102,44 @@ func GitHubProxyEnvironment(p *ghproxy.Invocation, env []string) ([]string, erro
 	})
 }
 
-func githubCLIRepo(repo string) bool {
-	if strings.Count(repo, "/") == 2 {
-		host, name, _ := strings.Cut(repo, "/")
-		if !strings.EqualFold(host, wire.GitHost) {
-			return false
+// NormalizeGitHubRepository accepts the GitHub.com forms used by native gh
+// for --repo and GH_REPO. URL syntax is a selector, not a transport choice.
+func NormalizeGitHubRepository(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	var repo string
+	if strings.HasPrefix(raw, "git@") && !strings.Contains(raw, "://") {
+		raw = "ssh://" + strings.Replace(raw, ":", "/", 1)
+	}
+	if scheme, _, ok := strings.Cut(raw, ":"); ok {
+		switch scheme {
+		case "http", "https", "git", "ssh", "git+ssh", "git+https":
+		default:
+			return "", errGitHubRepositorySelection
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !githubSelectionHost(u.Hostname()) {
+			return "", errGitHubRepositorySelection
+		}
+		repo = strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+	} else if strings.Count(raw, "/") == 2 {
+		host, name, _ := strings.Cut(raw, "/")
+		if !githubSelectionHost(host) {
+			return "", errGitHubRepositorySelection
 		}
 		repo = name
+	} else {
+		repo = raw
 	}
-	_, err := githubpolicy.ParseRepoTarget(repo)
-	return err == nil
+	if _, err := githubpolicy.ParseRepoTarget(repo); err != nil {
+		return "", errGitHubRepositorySelection
+	}
+	return repo, nil
 }
 
-// GitHubCLICommand classifies native gh built-ins before installing the
-// invocation's environment. Version and simple help invocations run locally.
-func GitHubCLICommand(args []string) (proxy bool, err error) {
-	for len(args) > 0 {
-		var repo string
-		switch {
-		case args[0] == "-R" || args[0] == "--repo":
-			if len(args) < 2 {
-				return false, fmt.Errorf("%w: -R needs a GitHub repository", ErrGitHubProxyCommand)
-			}
-			repo, args = args[1], args[2:]
-		case strings.HasPrefix(args[0], "--repo="):
-			repo, args = strings.TrimPrefix(args[0], "--repo="), args[1:]
-		case strings.HasPrefix(args[0], "-R"):
-			repo, args = strings.TrimPrefix(args[0], "-R"), args[1:]
-		default:
-			return classifyGitHubCLI(args)
-		}
-		if !githubCLIRepo(repo) {
-			return false, fmt.Errorf("%w: use -R [github.com/]owner/repo", ErrGitHubProxyCommand)
-		}
-	}
-	return false, nil
-}
+var errGitHubRepositorySelection = errors.New("expected a GitHub.com repository in OWNER/REPO or GitHub.com URL form")
 
-func classifyGitHubCLI(args []string) (bool, error) {
-	if args[0] == "help" || (len(args) == 1 && (args[0] == "--version" || args[0] == "version")) {
-		return false, nil
-	}
-	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			return false, nil
-		}
-		if strings.HasPrefix(arg, "-") {
-			break
-		}
-	}
-	switch args[0] {
-	case "api", "repo", "issue", "pr", "run", "release", "workflow", "label", "search", "project":
-		return true, nil
-	default:
-		return false, ErrGitHubProxyCommand
-	}
+func githubSelectionHost(host string) bool {
+	return strings.EqualFold(host, wire.GitHost) || strings.EqualFold(host, "www."+wire.GitHost)
 }

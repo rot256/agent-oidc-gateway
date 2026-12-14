@@ -13,7 +13,7 @@ import (
 
 // gw run opts into native GitHub proxying. gw gh and gw git retain their
 // existing scoped API and SSH workflows.
-func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
+func runGitHubNative(ctx context.Context, argv []string, opts cliOptions, config ...gwclient.GitConfigEntry) int {
 	paths, status := findNativeExecutablePaths(argv[0], opts.getenv)
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, status)
@@ -46,6 +46,12 @@ func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
 	env, err := gwclient.GitHubProxyEnvironment(proxy, parent)
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
+	}
+	if len(config) != 0 {
+		env, err = gwclient.AppendGitConfigEnv(env, config)
+		if err != nil {
+			return launchFailure(opts.stderr, "gw run", err)
+		}
 	}
 	for _, path := range paths {
 		cmd := exec.CommandContext(ctx, path, argv[1:]...)

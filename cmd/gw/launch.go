@@ -20,17 +20,25 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		return exitUsage
 	}
 	if argv[0] == "gh" {
-		proxy, err := gwclient.GitHubCLICommand(argv[1:])
+		args, proxy, err := planGitHubCLI(ctx, argv[1:], opts)
 		if err != nil {
 			fmt.Fprintln(opts.stderr, "gw run:", err)
 			return exitUsage
 		}
+		argv = append([]string{"gh"}, args...)
 		if proxy {
 			return runGitHubNative(ctx, argv, opts)
 		}
 	}
-	if argv[0] == "git" && routesGitHubGit(ctx, argv[1:], opts) {
-		return runGitHubNative(ctx, argv, opts)
+	if argv[0] == "git" {
+		plan, err := planGitHubGit(ctx, argv[1:], opts)
+		if err != nil {
+			fmt.Fprintln(opts.stderr, "gw run:", err)
+			return exitUsage
+		}
+		if plan != nil {
+			return runGitHubNative(ctx, append([]string{"git"}, plan.args...), opts, plan.config...)
+		}
 	}
 	var paths []string
 	var code int
