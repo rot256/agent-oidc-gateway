@@ -80,8 +80,11 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 	}, nil
 }
 
-func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
-	defer ch.Close()
+func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request, releaseSlot func()) {
+	defer func() {
+		releaseSlot()
+		_ = ch.Close()
+	}()
 
 	idleTimer := time.NewTimer(bc.srv.idleChannelTimeout)
 	defer idleTimer.Stop()

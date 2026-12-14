@@ -969,21 +969,28 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			s.releaseChannel(bc, bc.sessionID)
 			continue
 		}
+		var releaseOnce sync.Once
+		releaseSlot := func() {
+			releaseOnce.Do(func() { s.releaseChannel(bc, bc.sessionID) })
+		}
 		bc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer bc.wg.Done()
-			defer s.releaseChannel(bc, bc.sessionID)
+			defer releaseSlot()
 			if bc.mode == connModeSign {
-				bc.handleSignChannel(c, r)
+				bc.handleSignChannel(c, r, releaseSlot)
 				return
 			}
-			bc.handleSessionChannel(c, r)
+			bc.handleSessionChannel(c, r, releaseSlot)
 		}(ch, inReqs)
 	}
 }
 
-func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
-	defer ch.Close()
+func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request, releaseSlot func()) {
+	defer func() {
+		releaseSlot()
+		_ = ch.Close()
+	}()
 
 	idleTimer := time.NewTimer(bc.srv.idleChannelTimeout)
 	defer idleTimer.Stop()
@@ -1030,7 +1037,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			}
 			bc.watchGrant(authRes, "exec")
 
-			bc.proxyToUpstream(ch, req, inReqs, authRes.GrantID, "exec", payload.Command)
+			bc.proxyToUpstream(ch, req, inReqs, authRes.GrantID, "exec", payload.Command, releaseSlot)
 			return
 
 		default:
@@ -1291,7 +1298,7 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	return appendClientAttr(bc.client, fields)
 }
 
-func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string) {
+func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string, releaseSlot func()) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
 		fields := append(bc.channelAuditFields(grantID, mode, command), "stage", upstreamConnectStage(err).AuditValue())
@@ -1407,20 +1414,25 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs 
 
 	outWG.Wait()
 
-	// Forward EOF and exit status AFTER all stdout/stderr bytes have been copied.
+	// Forward EOF AFTER all stdout/stderr bytes have been copied.
 	_ = ch.CloseWrite()
 	exitMu.Lock()
 	reqType := exitReqType
 	payload := exitPayload
 	status := exitStatus
 	exitMu.Unlock()
+
+	// Close the upstream channel and record the audit entry before telling the
+	// client the channel has closed, and release the channel slot immediately
+	// before SSH_MSG_CHANNEL_CLOSE so a client opening the next channel upon
+	// completion never races against post-close logging or deferred cleanup.
+	_ = upCh.Close()
+	bc.srv.log.Info("ssh_bastion_channel", append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)...)
+
 	if reqType != "" {
 		_, _ = ch.SendRequest(reqType, false, payload)
 	}
-
+	releaseSlot()
 	_ = ch.Close()
-	_ = upCh.Close()
 	stdinWG.Wait()
-
-	bc.srv.log.Info("ssh_bastion_channel", append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)...)
 }
