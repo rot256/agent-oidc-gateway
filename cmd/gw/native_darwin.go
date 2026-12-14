@@ -19,18 +19,13 @@ func childSysProcAttr() *syscall.SysProcAttr {
 	return nil
 }
 
-func stopWithChild(pid int) {
-	var ws syscall.WaitStatus
-	for {
-		_, err := syscall.Wait4(pid, &ws, syscall.WUNTRACED, nil)
-		if err == syscall.EINTR {
-			continue
-		}
-		if err == nil && ws.Stopped() {
-			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
-		}
-		return
-	}
+func onChildTSTP(int) {}
+
+func waitSupervisedChild(child *os.Process) (syscall.WaitStatus, bool, error) {
+	ws, err := waitChildSingleOwner(child.Pid, syscall.Wait4, func() {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+	})
+	return ws, true, err
 }
 
 func dieBySignal(sig syscall.Signal) {

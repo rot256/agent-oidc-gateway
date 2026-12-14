@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -163,4 +164,103 @@ func TestSuperviseAWSRecheckAfterSurvivedSignal(t *testing.T) {
 			t.Fatalf("%v during the recheck: code=%d started=%t cancelled=%t", sig, code, started, cancelled)
 		}
 	}
+}
+
+// TestWaitChildSingleOwnerPreservesExitAndRelaysStop exercises the factored
+// Darwin single-owner wait loop on Linux with real child processes:
+//   - a child that ignores SIGTSTP and exits with status 17 must preserve 17
+//     (no second reaping wait can steal its exit status);
+//   - a child that stops on SIGTSTP must invoke onStop and, once resumed with
+//     SIGCONT, still deliver its final exit status 23.
+func TestWaitChildSingleOwnerPreservesExitAndRelaysStop(t *testing.T) {
+	t.Run("ignores_SIGTSTP_and_exits_17", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "exit17")
+		ready := filepath.Join(t.TempDir(), "ready")
+		body := "#!/bin/sh\ntrap '' TSTP\nprintf ok > \"$1\"\nsleep 0.1\nexit 17\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		child, err := os.StartProcess(script, []string{script, ready}, &os.ProcAttr{
+			Env:   os.Environ(),
+			Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer child.Release()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := child.Signal(syscall.SIGTSTP); err != nil {
+			t.Fatalf("signal SIGTSTP: %v", err)
+		}
+
+		var stopCount atomic.Int32
+		ws, err := waitChildSingleOwner(child.Pid, syscall.Wait4, func() {
+			stopCount.Add(1)
+		})
+		if err != nil {
+			t.Fatalf("waitChildSingleOwner: %v", err)
+		}
+		if !ws.Exited() || ws.ExitStatus() != 17 {
+			t.Fatalf("wait status = (exited=%v, code=%d), want (true, 17)", ws.Exited(), ws.ExitStatus())
+		}
+		if stopCount.Load() != 0 {
+			t.Fatalf("onStop called %d times for child that ignored SIGTSTP, want 0", stopCount.Load())
+		}
+	})
+
+	t.Run("stops_on_SIGTSTP_then_exits_23", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "stop_then_23")
+		ready := filepath.Join(dir, "ready")
+		resumed := filepath.Join(dir, "resumed")
+		body := "#!/bin/sh\nprintf ok > \"$1\"\nwhile [ ! -f \"$2\" ]; do sleep 0.02; done\nexit 23\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Put child in its own non-orphaned process group so the kernel
+		// delivers SIGTSTP even when the test runner has no controlling tty.
+		child, err := os.StartProcess(script, []string{script, ready, resumed}, &os.ProcAttr{
+			Env:   os.Environ(),
+			Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+			Sys:   &syscall.SysProcAttr{Setpgid: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer child.Release()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := child.Signal(syscall.SIGTSTP); err != nil {
+			t.Fatalf("signal SIGTSTP: %v", err)
+		}
+
+		var stopCount atomic.Int32
+		ws, err := waitChildSingleOwner(child.Pid, syscall.Wait4, func() {
+			stopCount.Add(1)
+			_ = os.WriteFile(resumed, []byte("go"), 0o600)
+			_ = child.Signal(syscall.SIGCONT)
+		})
+		if err != nil {
+			t.Fatalf("waitChildSingleOwner: %v", err)
+		}
+		if stopCount.Load() < 1 {
+			t.Fatalf("onStop called %d times, want >= 1", stopCount.Load())
+		}
+		if !ws.Exited() || ws.ExitStatus() != 23 {
+			t.Fatalf("wait status = (exited=%v, code=%d), want (true, 23)", ws.Exited(), ws.ExitStatus())
+		}
+	})
 }
