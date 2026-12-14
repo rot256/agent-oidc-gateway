@@ -43,7 +43,9 @@ binary with them before installing it. Earlier releases are not signed.
 The release workflow signs without a stored key: Sigstore's certificate
 authority (Fulcio) issues a short-lived certificate to the workflow's GitHub
 Actions identity, and the signature is recorded in Sigstore's public
-transparency log (Rekor).
+transparency log (Rekor). The release's git tag itself is an unsigned
+annotated tag, created when the release pull request is merged (see
+[Releasing](releasing.md)): verify the files, as below, not the tag.
 
 Download the checksums and the bundle next to the binary, then check it.
 `REPO_URL`, `REPO`, `TAG` and `ARCH` are set as above, and `FILE` is the
