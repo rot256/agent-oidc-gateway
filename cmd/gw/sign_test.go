@@ -2229,7 +2229,20 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	if err != nil {
 		t.Skipf("ssh-add unavailable: %v", err)
 	}
-	sockDir, err := os.MkdirTemp("", "gw-agent-*")
+	return startTestSSHAgent(t, agentBin, addBin, keyPEM)
+}
+
+func startTestSSHAgent(t *testing.T, agentBin, addBin, keyPEM string) string {
+	t.Helper()
+	// Keep the Unix domain socket path well below the ~104-byte sun_path limit
+	// even when TMPDIR points inside a long workspace path.
+	baseDir := ""
+	if len(os.TempDir()) > 60 {
+		if info, err := os.Stat("/tmp"); err == nil && info.IsDir() {
+			baseDir = "/tmp"
+		}
+	}
+	sockDir, err := os.MkdirTemp(baseDir, "gwa-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2242,8 +2255,12 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 	if err := agentCmd.Start(); err != nil {
 		t.Skipf("start ssh-agent: %v", err)
 	}
-	agentDone := make(chan error, 1)
-	go func() { agentDone <- agentCmd.Wait() }()
+	var waitErr error
+	agentDone := make(chan struct{})
+	go func() {
+		waitErr = agentCmd.Wait()
+		close(agentDone)
+	}()
 	t.Cleanup(func() {
 		if agentCmd.Process != nil {
 			_ = agentCmd.Process.Kill()
@@ -2257,8 +2274,8 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 			break
 		}
 		select {
-		case err := <-agentDone:
-			t.Skipf("ssh-agent exited early (%v): %s", err, agentErr.String())
+		case <-agentDone:
+			t.Skipf("ssh-agent exited early (%v): %s", waitErr, agentErr.String())
 		default:
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -2280,6 +2297,27 @@ func startTestSSHAgentWithKey(t *testing.T, keyPEM string) string {
 		t.Fatal(err)
 	}
 	return sock
+}
+
+func TestStartTestSSHAgentEarlyExitDoesNotHang(t *testing.T) {
+	dir := t.TempDir()
+	fakeAgent := filepath.Join(dir, "exit-immediately")
+	if err := os.WriteFile(fakeAgent, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t.Run("early_exit", func(t *testing.T) {
+			startTestSSHAgent(t, fakeAgent, "/bin/true", "")
+			t.Fatal("startTestSSHAgent should have skipped when the agent exited early")
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startTestSSHAgent hung during cleanup after early agent exit")
+	}
 }
 
 // TestGitOracleToolPATHIgnoresConflictingSSHKeygen verifies that oracleToolPATH
