@@ -132,7 +132,7 @@ func TestNativeGitHubProxy(t *testing.T) {
 			jsonReply(map[string]string{"echo": proxyFixtureToken})
 		case "/stream":
 			defer close(stopped)
-			_, _ = io.WriteString(w, strings.Repeat("x", 8192))
+			_, _ = io.WriteString(w, "ready\n")
 			_ = http.NewResponseController(w).Flush()
 			<-r.Context().Done()
 		case "/graphql":
@@ -182,8 +182,8 @@ func TestNativeGitHubProxy(t *testing.T) {
 	}))
 	t.Cleanup(fake.Close)
 
-	fixture := newProxyGateway(t, fake)
-	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root)
+	fixture := newProxyGateway(t, fake, false)
+	env := append(runTestEnv(home, fixture.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
 	run := func(dir string, args ...string) commandResult {
 		t.Helper()
 		got := runCommand(t, dir, env, gw, args...)
@@ -197,6 +197,43 @@ func TestNativeGitHubProxy(t *testing.T) {
 	}
 	if got := run(work, "run", "gh", "api", "repos/"+slug); got.code == 0 || !strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
 		t.Fatalf("missing grant was not refused: %+v", got)
+	}
+	if got := run(work, "run", "git", "clone", seed, "local-clone"); got.code != 0 {
+		t.Errorf("local clone with no GitHub grant: %s", got.err)
+	}
+	for _, command := range [][]string{{"--version"}, {"help", "pr"}, {"pr", "view", "--help"}} {
+		got := run(work, append([]string{"run", "gh"}, command...)...)
+		want := runCommand(t, work, env, gh, command...)
+		if got != want {
+			t.Errorf("local gh %v: got %+v, want %+v", command, got, want)
+		}
+	}
+	if got := run(work, "run", "gh", "extension", "list"); got.code != 2 || !strings.Contains(got.err, "supported") {
+		t.Errorf("unsupported gh command: %+v", got)
+	}
+	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
+	caps := run(work, "caps")
+	if caps.code != 0 || !strings.Contains(caps.out, "GitHub:Token") || !strings.Contains(caps.out, "Dangerous") || !strings.Contains(caps.out, warning) {
+		t.Errorf("capabilities text omits the GitHub token warning")
+	}
+	jsonCaps := run(work, "caps", "--json")
+	var catalog struct {
+		Permissions []struct {
+			Permission, Label, Description string
+			Dangerous                      bool
+		}
+	}
+	if jsonCaps.code != 0 || json.Unmarshal([]byte(jsonCaps.out), &catalog) != nil {
+		t.Errorf("capabilities JSON failed: %s", jsonCaps.err)
+	}
+	var marksToken bool
+	for _, p := range catalog.Permissions {
+		if p.Permission == githubpolicy.PermToken && p.Label == "GitHub:Token" && p.Dangerous && p.Description == warning {
+			marksToken = true
+		}
+	}
+	if !marksToken {
+		t.Error("capabilities JSON omits the GitHub token warning")
 	}
 	fixture.gateway.expect(t, fixture.plain, wire.CheckRoute, "", nil, http.StatusUnauthorized, nil)
 	fixture.gateway.expect(t, fixture.plain, wire.Route, "", nil, http.StatusUnauthorized, nil)
@@ -216,6 +253,20 @@ func TestNativeGitHubProxy(t *testing.T) {
 	t.Cleanup(func() { _ = opened.Close() })
 	fixture.owner = opened.HTTPClient
 	grant := fixture.grant(t, githubpolicy.PermToken, "")
+	for _, probe := range []struct {
+		args []string
+		repo string
+		want string
+	}{
+		{[]string{"-R", slug, "pr", "view", "42", "--json", "number"}, "", `{"number":42}`},
+		{[]string{"pr", "view", "42", "--json", "number"}, slug, `{"number":42}`},
+		{[]string{"api", "repos/{owner}/{repo}", "--jq", ".full_name"}, slug, slug},
+	} {
+		got := runCommand(t, work, append(env, "GH_REPO="+probe.repo), gw, append([]string{"run", "gh"}, probe.args...)...)
+		if got.code != 0 || strings.TrimSpace(got.out) != probe.want {
+			t.Errorf("repository selection for gh %v: %+v", probe.args, got)
+		}
+	}
 	must := func(dir string, args ...string) commandResult {
 		t.Helper()
 		got := run(dir, args...)
@@ -235,8 +286,16 @@ func TestNativeGitHubProxy(t *testing.T) {
 
 	checkout := filepath.Join(work, "checkout")
 	must(work, "run", "git", "clone", "https://github.com/"+slug+".git", checkout)
+	must(checkout, "run", "git", "fetch", "origin")
+	must(checkout, "run", "git", "fetch")
 	runGit(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "topic")
 	must(checkout, "run", "git", "push", "origin", "HEAD:refs/heads/topic")
+	bare := filepath.Join(gitRoot, slug+".git")
+	wantTip := runCommand(t, checkout, env, git, "rev-parse", "HEAD")
+	gotTip := runCommand(t, bare, env, git, "rev-parse", "refs/heads/topic")
+	if gotTip.code != 0 || wantTip.code != 0 || gotTip.out != wantTip.out {
+		t.Fatalf("fake origin did not store the pushed commit: %s", gotTip.err)
+	}
 	must(checkout, "run", "gh", "pr", "create", "-R", slug, "--base", "main", "--head", "topic", "--title", "Fixture", "--body", "Fixture")
 	must(checkout, "run", "gh", "pr", "merge", "42", "-R", slug, "--merge")
 	must(work, "run", "gh", "release", "download", "v1", "-R", slug, "--pattern", "sample.txt")
@@ -276,9 +335,12 @@ func TestNativeGitHubProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var sample [64]byte
+	var sample [6]byte
 	if _, err := io.ReadFull(resp.Body, sample[:]); err != nil {
 		t.Fatal(err)
+	}
+	if string(sample[:]) != "ready\n" {
+		t.Fatalf("unexpected first progress frame %q", sample)
 	}
 	fixture.revoke(t, grant)
 	if _, err := io.Copy(io.Discard, resp.Body); err == nil {
@@ -308,12 +370,25 @@ func TestNativeGitHubProxy(t *testing.T) {
 	if log := fixture.log.String(); strings.Contains(log, proxyFixtureToken) || strings.Contains(log, "fixture-query-marker") {
 		t.Fatal("GitHub token or query field reached the audit log")
 	}
-	if !strings.Contains(fixture.log.String(), `"outcome":"revoked"`) {
+	if !strings.Contains(fixture.log.String(), `"result":"revoked"`) {
 		t.Fatal("revocation was not recorded as a terminal outcome")
 	}
 	if strings.Count(fixture.log.String(), `"path":"/echo"`) != 1 {
 		t.Fatal("expected one terminal audit event for the echo request")
 	}
+	t.Run("explicit standing rule", func(t *testing.T) {
+		standing := newProxyGateway(t, fake, true)
+		home := t.TempDir()
+		work := t.TempDir()
+		env := append(runTestEnv(home, standing.gateway), "PATH="+native+":/usr/bin:/bin", "TMPDIR="+root, "HTTPS_PROXY=http://127.0.0.1:1")
+		if got := runCommand(t, work, append(env, "GW_CLIENT_TOKEN="+enrolled.Token), gw, "init", "--name", "native-standing"); got.code != 0 {
+			t.Fatalf("standing agent enrollment: %s", got.err)
+		}
+		got := runCommand(t, work, env, gw, "run", "gh", "api", "repos/"+slug, "--jq", ".full_name")
+		if got.code != 0 || strings.TrimSpace(got.out) != slug {
+			t.Fatalf("named standing grant failed: %+v", got)
+		}
+	})
 	t.Log("pinned gh read, create, merge and signed redirect download; native git clone and push; refusals and mid-stream revocation")
 }
 
@@ -336,10 +411,14 @@ func proxyFixtureClient(t *testing.T, proxyURL, caPath string) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
 }
 
-func newProxyGateway(t *testing.T, fake *httptest.Server) *bearerFixture {
+func newProxyGateway(t *testing.T, fake *httptest.Server, standing bool) *bearerFixture {
 	t.Helper()
 	log := &syncBuffer{}
 	logger := auditlog.New(log, 1000)
+	access := &config.AccessEntry{Principals: []string{"user:approver"}}
+	if standing {
+		access = &config.AccessEntry{None: true}
+	}
 	cfg := enrolled.Config(t, &config.Config{
 		Instance:  "github-proxy-e2e",
 		Lifetimes: config.LifetimesConfig{LifetimeBounds: config.LifetimeBounds{Idle: new(config.Lifetime(time.Hour))}},
@@ -349,7 +428,7 @@ func newProxyGateway(t *testing.T, fake *httptest.Server) *bearerFixture {
 		},
 		CredentialGroups: map[string][]string{"github-token": {githubpolicy.PermToken}},
 		Access: map[string]*config.AccessEntry{
-			"github-token":           {Principals: []string{"user:approver"}},
+			"github-token":           access,
 			config.BuiltinPermRevoke: {Principals: []string{"user:approver"}},
 		},
 	}, time.Now())

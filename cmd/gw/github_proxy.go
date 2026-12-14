@@ -14,9 +14,6 @@ import (
 // gw run opts into native GitHub proxying. gw gh and gw git retain their
 // existing scoped API and SSH workflows.
 func runGitHubNative(ctx context.Context, argv []string, opts cliOptions) int {
-	if err := gwclient.ValidateGitHubProxyCommand(argv[0], argv[1:]); err != nil {
-		return launchFailure(opts.stderr, "gw run", err)
-	}
 	paths, status := findNativeExecutablePaths(argv[0], opts.getenv)
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, status)

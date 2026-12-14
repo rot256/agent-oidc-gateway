@@ -213,12 +213,13 @@ type permissionRow struct {
 	EvidenceKind         string
 	CloudflareResource   string
 	HideVerifiedID       bool
-	UnsafeTipID          string
+	WarningTipID         string
 	Action               string
 	Target               string
 	EscapedTarget        string
 	Dangerous            bool
 	GitHubToken          bool
+	GitHubTokenWarning   string
 	DefaultBranch        credservice.DefaultBranchEvidence
 	DefaultBranchPattern bool
 	DefaultBranchName    string
@@ -398,7 +399,7 @@ func repoPermissionBadge(permission, fallback string) rightBadge {
 }
 
 var permissionActions = map[string]string{
-	githubpolicy.PermToken:             "GitHub:Token",
+	githubpolicy.PermToken:             githubpolicy.TokenLabel,
 	githubpolicy.PermContentsRead:      "GitHub Contents:Read",
 	githubpolicy.PermContentsWrite:     "GitHub Contents:Write",
 	githubpolicy.PermPullRequestsRead:  "GitHub PR:Read",
@@ -454,6 +455,9 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 		Dangerous:   pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous" || pair.Permission == githubpolicy.PermToken,
 		GitHubToken: pair.Permission == githubpolicy.PermToken,
 		Scoped:      scope != nil,
+	}
+	if row.GitHubToken {
+		row.GitHubTokenWarning = githubpolicy.TokenWarning
 	}
 	if row.Action == "" || pair.Target.Kind < grants.TargetNone || pair.Target.Kind >= grantval.TargetKindCount ||
 		(pair.Target.Kind == grants.TargetNone && !sshpolicy.IsSignPermission(pair.Permission) && pair.Permission != logpolicy.PermLogs && pair.Permission != githubpolicy.PermToken) ||
@@ -555,7 +559,9 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		}
 		row.HideVerifiedID = true
 		if row.Raw {
-			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
+			row.WarningTipID = fmt.Sprintf("unsafe-tip-%d", i)
+		} else if row.GitHubToken {
+			row.WarningTipID = fmt.Sprintf("github-token-tip-%d", i)
 		}
 		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh, pv.MaxLifetime)}
 		row.Extension = pv.Extension
@@ -1305,7 +1311,9 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				}
 				row.HideVerifiedID = true
 				if row.Raw {
-					row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+					row.WarningTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
+				} else if row.GitHubToken {
+					row.WarningTipID = fmt.Sprintf("github-token-tip-%d-%d", agentIdx, itemIdx)
 				}
 				row.Term = term
 				_, repoName := repoGroupKeyAndName(pv)

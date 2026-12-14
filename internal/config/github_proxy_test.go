@@ -39,3 +39,20 @@ func TestGitHubTokenRequiresAnExplicitRule(t *testing.T) {
 		t.Fatal("token grant implied or was implied by a repository grant")
 	}
 }
+
+func TestExplicitStandingGitHubToken(t *testing.T) {
+	terms := ApprovalPair{Pair: mustPair(t, githubpolicy.PermToken, ""), AgentName: "bot"}
+	c := standingTestConfig(t, githubpolicy.PermToken)
+	standing, _ := c.StandingRules()
+	if len(standing) != 1 || standing[0] != (RuleSummary{Permission: githubpolicy.PermToken}) {
+		t.Fatalf("standing catalog = %v", standing)
+	}
+	access, ok := c.StandingAccess(terms)
+	if !ok || access.Pair != terms.Pair || !c.StandingStillAllowed(access, terms) {
+		t.Fatalf("the advertised standing rule could not be used: %+v", access)
+	}
+	wildcard := standingTestConfig(t, "github:* */*")
+	if _, ok := wildcard.StandingAccess(terms); ok {
+		t.Fatal("repository wildcard granted blanket GitHub access")
+	}
+}

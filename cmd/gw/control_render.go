@@ -343,6 +343,12 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		if p.TargetFormat != "" {
 			line += " " + gwclient.SanitizeDisplayText(p.TargetFormat)
 		}
+		if p.Label != "" {
+			line += " — " + gwclient.SanitizeDisplayText(p.Label)
+		}
+		if p.Dangerous {
+			line += " (Dangerous)"
+		}
 		if p.Description != "" {
 			line += " - " + gwclient.SanitizeDisplayText(p.Description)
 		}

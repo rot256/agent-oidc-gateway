@@ -140,6 +140,10 @@ func connect(w http.ResponseWriter, r *http.Request, host string, leaf *tls.Cert
 		MaxHeaderBytes:    64 << 10,
 		BaseContext:       func(net.Listener) context.Context { return r.Context() },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.ProtoMajor != 1 || req.ProtoMinor != 1 {
+				wire.Reject(w, http.StatusHTTPVersionNotSupported, errcode.InvalidRequest, "GitHub proxy requests require HTTP/1.1.")
+				return
+			}
 			if req.URL.IsAbs() || !wire.MatchesHost(req.Host, host) || req.Method == http.MethodConnect {
 				wire.Reject(w, http.StatusForbidden, errcode.GithubProxyHost, "The request does not match the GitHub CONNECT host.")
 				return

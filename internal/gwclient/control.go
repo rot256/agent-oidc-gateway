@@ -253,6 +253,8 @@ type PermissionCapability struct {
 	Permission   string `json:"permission"`
 	Description  string `json:"description"`
 	TargetFormat string `json:"target_format"`
+	Label        string `json:"label,omitempty"`
+	Dangerous    bool   `json:"dangerous,omitempty"`
 }
 
 // RepoPolicyCapability describes configured GitHub repository constraints.
@@ -1003,6 +1005,8 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 				Permission:   SanitizeDisplayText(p.Permission),
 				Description:  SanitizeDisplayText(p.Description),
 				TargetFormat: SanitizeDisplayText(p.TargetFormat),
+				Label:        SanitizeDisplayText(p.Label),
+				Dangerous:    p.Dangerous,
 			}
 		}
 		caps.Permissions = perms

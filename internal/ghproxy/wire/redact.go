@@ -49,9 +49,9 @@ func (r Redactor) Copy(dst io.Writer, src io.Reader) error {
 	for {
 		n, readErr := src.Read(buf[keep:])
 		data := buf[:keep+n]
-		safe := max(0, len(data)-r.longest+1)
-		if readErr == io.EOF {
-			safe = len(data)
+		safe := len(data)
+		if readErr != io.EOF {
+			safe -= r.pendingSuffix(data)
 		}
 		for safe > 0 {
 			at, length := len(data), 0
@@ -81,4 +81,17 @@ func (r Redactor) Copy(dst io.Writer, src io.Reader) error {
 		}
 		keep = copy(buf, data)
 	}
+}
+
+func (r Redactor) pendingSuffix(data []byte) int {
+	longest := 0
+	for _, secret := range r.secrets {
+		for n := min(len(data), len(secret)-1); n > longest; n-- {
+			if bytes.HasSuffix(data, []byte(secret[:n])) {
+				longest = n
+				break
+			}
+		}
+	}
+	return longest
 }

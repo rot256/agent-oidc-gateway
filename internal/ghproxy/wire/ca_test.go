@@ -78,3 +78,24 @@ func TestRedactorDiscardsPartialTokenOnFailedRead(t *testing.T) {
 		t.Fatal("partial terminal token escaped on a failed response")
 	}
 }
+
+func TestRedactorPublishesACompleteSmallFrameBeforeAnotherRead(t *testing.T) {
+	var out bytes.Buffer
+	first := strings.NewReader("ready\n")
+	source := io.MultiReader(first, readFunc(func(buf []byte) (int, error) {
+		if out.String() != "ready\n" {
+			t.Errorf("the complete progress frame was buffered: %q", out.String())
+		}
+		return copy(buf, "done\n"), io.EOF
+	}))
+	if err := NewRedactor("fixture-secret").Copy(&out, source); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "ready\ndone\n" {
+		t.Fatalf("unexpected result %q", out.String())
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(buf []byte) (int, error) { return f(buf) }
