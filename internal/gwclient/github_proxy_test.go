@@ -42,3 +42,31 @@ func TestGitHubProxyEnvironmentPreservesGHSettings(t *testing.T) {
 		t.Error("the caller's environment was changed")
 	}
 }
+
+func TestGitHubProxyEnvironmentScopesGitConfig(t *testing.T) {
+	proxy := &ghproxy.Invocation{URL: "http://gw:fixture@127.0.0.1:1234", CAPath: "/invocation/root.pem"}
+	parent := []string{
+		"GIT_HTTP_PROXY_AUTHMETHOD=digest", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=cache",
+	}
+	for _, program := range []string{"git", "gh"} {
+		t.Run(program, func(t *testing.T) {
+			got, err := GitHubProxyEnvironment(proxy, program, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, expected := range map[string]string{
+				"GIT_HTTP_PROXY_AUTHMETHOD": "basic", "GIT_CONFIG_COUNT": "5",
+				"GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "cache",
+				"GIT_CONFIG_KEY_1": "http.https://github.com/.proxy", "GIT_CONFIG_VALUE_1": proxy.URL,
+				"GIT_CONFIG_KEY_2": "http.https://github.com/.proxyAuthMethod", "GIT_CONFIG_VALUE_2": "basic",
+				"GIT_CONFIG_KEY_3": "http.https://github.com/.sslCAInfo", "GIT_CONFIG_VALUE_3": proxy.CAPath,
+				"GIT_CONFIG_KEY_4": "credential.http://127.0.0.1:1234.helper", "GIT_CONFIG_VALUE_4": "",
+			} {
+				if value, ok := lookupEnvSlice(got, key); !ok || value != expected {
+					t.Errorf("unexpected Git proxy setting %s", key)
+				}
+			}
+		})
+	}
+}

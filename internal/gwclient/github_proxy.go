@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -57,6 +58,9 @@ func (s *GatewaySession) githubRelay() ghproxy.Relay {
 	// bound streaming calls independently of the control client's timeout.
 	client := *s.HTTPClient
 	client.Timeout = 0
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	origin := s.Endpoint.Origin.Canonical
 	return func(ctx context.Context, host string, inner *http.Request) (*http.Response, error) {
 		var body io.Reader
@@ -80,12 +84,24 @@ func (s *GatewaySession) githubRelay() ghproxy.Relay {
 // tools' HTTPS Git requests use URL-scoped config with proxy credentials
 // supplied only in the proxy URL.
 func GitHubProxyEnvironment(p *ghproxy.Invocation, program string, env []string) ([]string, error) {
+	proxyURL, err := url.Parse(p.URL)
+	if err != nil || proxyURL.Scheme != "http" || proxyURL.Host == "" {
+		return nil, errors.New("invalid loopback GitHub proxy URL")
+	}
 	out, err := AppendGitConfigEnv(env, []GitConfigEntry{
 		{Key: "http.https://github.com/.proxy", Value: p.URL},
+		{Key: "http.https://github.com/.proxyAuthMethod", Value: "basic"},
 		{Key: "http.https://github.com/.sslCAInfo", Value: p.CAPath},
+		// Avoid delivering the short-lived proxy password to Git's
+		// configured credential helpers, including persistent stores.
+		{Key: "credential.http://" + proxyURL.Host + ".helper", Value: ""},
 	})
-	if err != nil || program != "gh" {
-		return out, err
+	if err != nil {
+		return nil, err
+	}
+	out = setEnvVar(out, "GIT_HTTP_PROXY_AUTHMETHOD", "basic")
+	if program != "gh" {
+		return out, nil
 	}
 	// Override only routing, trust and gh's GitHub.com token. The caller
 	// owns the configuration and files used by native gh commands.
