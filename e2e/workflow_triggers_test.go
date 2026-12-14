@@ -9,13 +9,22 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type workflowStep struct {
+	Run string            `yaml:"run"`
+	Env map[string]string `yaml:"env"`
+}
+
 // workflowDoc is the part of a GitHub Actions workflow the trigger check
 // reads.
 type workflowDoc struct {
-	On   map[string]yaml.Node `yaml:"on"`
+	On          map[string]yaml.Node `yaml:"on"`
+	Concurrency struct {
+		Group string `yaml:"group"`
+	} `yaml:"concurrency"`
 	Jobs map[string]struct {
-		If    string    `yaml:"if"`
-		Needs yaml.Node `yaml:"needs"`
+		If    string         `yaml:"if"`
+		Needs yaml.Node      `yaml:"needs"`
+		Steps []workflowStep `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
@@ -82,6 +91,9 @@ func TestWorkflowTriggers(t *testing.T) {
 	}
 
 	ci := read("ci.yml")
+	if got, want := ci.Concurrency.Group, "ci-${{ github.event_name == 'push' && github.run_id || github.ref }}"; got != want {
+		t.Errorf("ci.yml concurrency group = %q, want a separate group for every push (%q)", got, want)
+	}
 	if got, want := triggers(ci), []string{"pull_request", "push", "workflow_dispatch"}; !slices.Equal(got, want) {
 		t.Errorf("ci.yml triggers %v, want %v", got, want)
 	}
@@ -118,7 +130,18 @@ func TestWorkflowTriggers(t *testing.T) {
 	if !slices.Equal(needs, checkJobs) {
 		t.Errorf("ci.yml release job needs %v, want every check job %v", needs, checkJobs)
 	}
+	if !slices.ContainsFunc(ci.Jobs["release"].Steps, func(step workflowStep) bool {
+		return step.Run == "./scripts/tag-release.sh" && step.Env["BEFORE_SHA"] == "${{ github.event.before }}"
+	}) {
+		t.Error("ci.yml release job must pass the push's starting commit to the tag script")
+	}
 	release := read("release.yml")
+	for _, job := range []string{"real-github", "oracle-latest"} {
+		j := release.Jobs[job]
+		if j.Needs.Value != "check-release" || j.If != "needs.check-release.outputs.published == 'false'" {
+			t.Errorf("release.yml job %s must skip already published releases", job)
+		}
+	}
 	if got, want := triggers(release), []string{"push", "workflow_dispatch"}; !slices.Equal(got, want) {
 		t.Errorf("release.yml triggers %v, want %v", got, want)
 	}

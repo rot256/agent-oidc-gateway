@@ -27,7 +27,7 @@ Merge as usual: once every check is green, fast-forward `main` to the pull
 request's head. CI then runs on `main`; after all its jobs pass for that
 commit, its `release` job ([scripts/tag-release.sh](../scripts/tag-release.sh)):
 
-1. finds the release-notes file whose version has no tag yet;
+1. finds the release-notes file added by this push to `main`;
 2. tags the commit with an annotated tag of that name, created by the
    workflow and not signed;
 3. starts `.github/workflows/release.yml` on the tag.
@@ -36,12 +36,18 @@ commit, its `release` job ([scripts/tag-release.sh](../scripts/tag-release.sh)):
 the tag, builds the release, signs its files with Sigstore (see
 [Verify a release download](deploy.md#verify-a-release-download)), checks the
 uploaded files, and publishes the release with the release-notes file as its
-notes. If any step fails, the release stays a draft.
+notes. A version such as `v0.4.0-rc.1` is published as a prerelease.
 
-Re-running the `release` job is safe: it keeps an existing tag, and does not
-start `release.yml` again while it runs for the tag or once the release
-exists. To retry after `release.yml` failed, delete the draft release, then
-re-run the job.
+## Retry a failed release
+
+- If CI failed before tagging or dispatching the release, rerun the original
+  push's failed CI jobs. A retry uses the same commit and checks that any
+  existing tag points to it.
+- If Release failed before creating a draft, fix the cause and rerun the failed
+  jobs in that Release run on the tag.
+- If Release left a draft, fix the cause and rerun its failed jobs on the tag.
+  Retried jobs replace their previous uploads. The workflow verifies the
+  uploaded assets before publishing the draft.
 
 Pushing a `v*` tag by hand also starts `release.yml`; the tagged commit must
 contain the tag's release-notes file.

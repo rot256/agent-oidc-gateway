@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
@@ -72,10 +71,17 @@ func Notes(fsys fs.FS, tag string) (string, error) {
 	if _, err := VersionOf(p); err != nil {
 		return "", err
 	}
-	raw, err := fs.ReadFile(fsys, p)
+	info, err := fs.Lstat(fsys, p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%s: %w", p, ErrMissing)
 	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s: %w", p, ErrName)
+	}
+	raw, err := fs.ReadFile(fsys, p)
 	if err != nil {
 		return "", err
 	}
@@ -109,52 +115,4 @@ func CheckAdded(fsys fs.FS, added, tags []string) (string, error) {
 		return "", err
 	}
 	return tag, nil
-}
-
-// Current returns the release that the release notes in fsys (a checkout of
-// main) call for: the highest version among them, and whether it is already
-// tagged. Every other release-notes file must be tagged already, and an
-// untagged version must be above the latest release tag. It returns "" when
-// Dir is absent or empty.
-func Current(fsys fs.FS, tags []string) (tag string, tagged bool, err error) {
-	entries, err := fs.ReadDir(fsys, Dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	var untagged []string
-	for _, e := range entries {
-		v, err := VersionOf(Dir + "/" + e.Name())
-		if err != nil {
-			return "", false, err
-		}
-		if !e.Type().IsRegular() {
-			return "", false, fmt.Errorf("%s: %w", File(v), ErrName)
-		}
-		if tag == "" || semver.Compare(v, tag) > 0 {
-			tag = v
-		}
-		if !slices.Contains(tags, v) {
-			untagged = append(untagged, File(v))
-		}
-	}
-	switch {
-	case tag == "":
-		return "", false, nil
-	case len(untagged) > 1:
-		return "", false, fmt.Errorf("%s have no tag: %w", strings.Join(untagged, ", "), ErrSeveral)
-	case len(untagged) == 1 && untagged[0] != File(tag):
-		return "", false, fmt.Errorf("%s has no tag but %s is newer: %w", untagged[0], tag, ErrNotHigher)
-	case len(untagged) == 0:
-		return tag, true, nil
-	}
-	if err := newVersion(tag, tags); err != nil {
-		return "", false, err
-	}
-	if _, err := Notes(fsys, tag); err != nil {
-		return "", false, err
-	}
-	return tag, false, nil
 }
