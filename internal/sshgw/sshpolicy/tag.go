@@ -2,8 +2,6 @@ package sshpolicy
 
 import (
 	"bytes"
-	"strings"
-	"unicode/utf8"
 )
 
 // ValidateTagStructure verifies that payload is within MaxSignPayloadBytes and
@@ -48,7 +46,7 @@ func parseTagHeaders(payload []byte) (objectType, taggerName, taggerEmail string
 	if !ok {
 		return "", "", "", ErrInvalidTag
 	}
-	if bytes.ContainsAny(headerBytes, "\x00\r") || !utf8.Valid(headerBytes) {
+	if bytes.ContainsAny(headerBytes, "\x00\r") {
 		return "", "", "", ErrInvalidTag
 	}
 	if len(message) != 0 && !bytes.HasSuffix(message, []byte("\n")) {
@@ -58,53 +56,52 @@ func parseTagHeaders(payload []byte) (objectType, taggerName, taggerEmail string
 		return "", "", "", ErrInvalidTag
 	}
 
-	headers := string(headerBytes)
-	next := func() string {
-		line, rest, _ := strings.Cut(headers, "\n")
+	headers := headerBytes
+	next := func() []byte {
+		line, rest, _ := bytes.Cut(headers, []byte("\n"))
 		headers = rest
 		return line
 	}
 
-	oid, ok := strings.CutPrefix(next(), "object ")
-	if !ok || (len(oid) != 40 && len(oid) != 64) || !validObjectID(oid, len(oid)) {
+	oid, ok := bytes.CutPrefix(next(), []byte("object "))
+	if !ok || (len(oid) != 40 && len(oid) != 64) || !validObjectID(string(oid), len(oid)) {
 		return "", "", "", ErrInvalidTag
 	}
 
-	objType, ok := strings.CutPrefix(next(), "type ")
-	if !ok || !validTagObjectType(objType) {
+	objType, ok := bytes.CutPrefix(next(), []byte("type "))
+	if !ok || !validTagObjectType(string(objType)) {
 		return "", "", "", ErrInvalidTag
 	}
 
-	tagName, ok := strings.CutPrefix(next(), "tag ")
+	tagName, ok := bytes.CutPrefix(next(), []byte("tag "))
 	if !ok || !validTagName(tagName) {
 		return "", "", "", ErrInvalidTag
 	}
 
-	tagger, ok := strings.CutPrefix(next(), "tagger ")
+	tagger, ok := bytes.CutPrefix(next(), []byte("tagger "))
 	if !ok {
 		return "", "", "", ErrInvalidTag
 	}
 
-	if headers != "" {
-		enc, ok := strings.CutPrefix(next(), "encoding ")
-		if !ok || !validTagEncoding(enc) || headers != "" {
+	if len(headers) != 0 {
+		enc, ok := bytes.CutPrefix(next(), []byte("encoding "))
+		if !ok || !validTagEncoding(enc) || len(headers) != 0 {
 			return "", "", "", ErrInvalidTag
 		}
 	}
 
-	taggerName, taggerEmail, err = parseCommitIdentity(tagger)
+	taggerName, taggerEmail, err = parseCommitIdentity(string(tagger))
 	if err != nil {
 		return "", "", "", ErrInvalidTag
 	}
-	return strings.Clone(objType), taggerName, taggerEmail, nil
+	return string(objType), taggerName, taggerEmail, nil
 }
 
-func validTagEncoding(enc string) bool {
-	if enc == "" || len(enc) > 64 {
+func validTagEncoding(enc []byte) bool {
+	if len(enc) == 0 || len(enc) > 64 {
 		return false
 	}
-	for i := range len(enc) {
-		c := enc[i]
+	for i, c := range enc {
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
 			continue
 		}
@@ -125,12 +122,16 @@ func validTagObjectType(s string) bool {
 	}
 }
 
-func validTagName(tag string) bool {
-	if tag == "" || tag[0] == '/' || tag[len(tag)-1] == '/' || tag[len(tag)-1] == '.' {
+// validTagName matches Git's check_refname_format("refs/tags/"+tag, 0) in
+// refs.c: tag names are arbitrary byte strings (non-UTF-8 bytes >= 0x80 are
+// allowed), excluding ASCII control characters/space/DEL, refspec metacharacters,
+// empty or leading-dot or .lock-suffixed path segments, "..", "@{", and a
+// trailing ".".
+func validTagName(tag []byte) bool {
+	if len(tag) == 0 || tag[0] == '/' || tag[len(tag)-1] == '/' || tag[len(tag)-1] == '.' {
 		return false
 	}
-	for i := range len(tag) {
-		c := tag[i]
+	for i, c := range tag {
 		if c <= 0x20 || c == 0x7f {
 			return false
 		}
@@ -151,8 +152,8 @@ func validTagName(tag string) bool {
 			}
 		}
 	}
-	for seg := range strings.SplitSeq(tag, "/") {
-		if strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+	for seg := range bytes.SplitSeq(tag, []byte("/")) {
+		if len(seg) == 0 || seg[0] == '.' || bytes.HasSuffix(seg, []byte(".lock")) {
 			return false
 		}
 	}
