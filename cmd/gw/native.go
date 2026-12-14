@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -39,14 +38,14 @@ func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, int)
 }
 
 func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
-	return findExecutablePathsWithOptions(tool, getenv, "", false)
+	return findExecutablePathsWithOptions(tool, getenv, false)
 }
 
 func findNativeExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
-	return findExecutablePathsWithOptions(tool, getenv, "", true)
+	return findExecutablePathsWithOptions(tool, getenv, true)
 }
 
-func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, cwd string, skipSelf bool) ([]string, int) {
+func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, skipSelf bool) ([]string, int) {
 	if getenv == nil {
 		getenv = commandGetenv
 	}
@@ -68,9 +67,6 @@ func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, cwd
 		candidate := "./" + tool
 		if dir != "" {
 			candidate = dir + "/" + tool
-		}
-		if cwd != "" && !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(cwd, candidate)
 		}
 		switch executableStatus(candidate) {
 		case exitOK:

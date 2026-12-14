@@ -324,41 +324,39 @@ func TestNativeGitHubProxy(t *testing.T) {
 			t.Errorf("local gh %v: got %+v, want %+v", command, got, want)
 		}
 	}
-	extensionDir := filepath.Join(home, ".local", "share", "gh", "extensions", "gh-fixture")
-	if err := os.MkdirAll(extensionDir, 0700); err != nil {
-		t.Fatal(err)
+	testNativeGitLookup(t, env, gw, gh)
+	nestedGitEnv := nestedGitExtensionEnv(t, env, work, gw)
+	repoURL := "https://github.com/" + slug + ".git"
+	markedEnv := append(append([]string(nil), env...), "GW_INTERNAL_NATIVE_GH_GIT=1")
+	if got := runCommand(t, collision, markedEnv, gw, "git", "remote", "get-url", "origin"); got.code != 0 ||
+		got.out != "ssh://git@gw.invalid/"+slug+".git\n" {
+		t.Errorf("the gh marker changed explicit gw git routing: %+v", got)
 	}
-	if err := os.WriteFile(filepath.Join(extensionDir, "gh-fixture"), []byte("#!/bin/sh\nset -e\ncommand -v git\ngit --version\nfixture-formatter\n"), 0700); err != nil {
-		t.Fatal(err)
+	if got := runCommand(t, work, markedEnv, gw, "run", "git", "ls-remote", repoURL); got.code == 0 ||
+		!strings.Contains(got.err, "gw add github:token") || calls.Load() != 0 {
+		t.Errorf("the gh marker changed explicit gw run git authorization: %+v", got)
 	}
-	t.Run("extension PATH", func(t *testing.T) {
-		caller := t.TempDir()
-		for dir, marker := range map[string]string{caller: "caller-formatter", native: "tools-formatter"} {
-			if err := os.WriteFile(filepath.Join(dir, "fixture-formatter"), []byte("#!/bin/sh\necho "+marker+"\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
+	beforeNested := calls.Load()
+	beforeNestedAudit := len(fixture.log.String())
+	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code == 0 ||
+		!strings.Contains(got.err, "403") || calls.Load() != beforeNested {
+		t.Errorf("outer proxy did not refuse nested Git without the grant: %+v", got)
+	}
+	var nestedRefusals int
+	for _, line := range strings.Split(fixture.log.String()[beforeNestedAudit:], "\n") {
+		var event struct {
+			Msg, Method, Host, Result string
+			Status                    int
 		}
-		pathEnv := append(env, "PATH="+caller+":"+native+":/usr/bin:/bin")
-		want := runCommand(t, work, append(pathEnv, "GH_TOKEN=offline-fixture"), gh, "fixture")
-		if want.code != 0 || !strings.HasSuffix(want.out, "caller-formatter\n") || !strings.HasPrefix(want.out, filepath.Join(native, "git")+"\n") {
-			t.Fatalf("native fixture selected the wrong tools: %+v", want)
+		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "github_proxy_request" &&
+			event.Method == http.MethodGet && event.Host == "github.com" &&
+			event.Status == http.StatusForbidden && event.Result == "refused" {
+			nestedRefusals++
 		}
-		if got := runCommand(t, work, pathEnv, gw, "run", "gh", "fixture"); got != want {
-			t.Errorf("wrapped gh changed executable lookup: got %+v, want %+v", got, want)
-		}
-		if err := os.Symlink(gw, filepath.Join(caller, "git")); err != nil {
-			t.Fatal(err)
-		}
-		got := runCommand(t, work, pathEnv, gw, "run", "gh", "fixture")
-		resolved, output, _ := strings.Cut(got.out, "\n")
-		_, expected, _ := strings.Cut(want.out, "\n")
-		if got.code != 0 || got.err != want.err || output != expected || filepath.Dir(resolved) == caller || filepath.Dir(resolved) == native {
-			t.Errorf("wrapping a Git symlink did not limit lookup changes to Git: %+v", got)
-		}
-		if _, err := os.Stat(resolved); !os.IsNotExist(err) {
-			t.Errorf("the invocation's Git shim survived teardown: %v", err)
-		}
-	})
+	}
+	if nestedRefusals != 1 {
+		t.Errorf("outer proxy recorded %d refusals for nested Git, want 1", nestedRefusals)
+	}
 	const warning = "Gives full access to everything the gateway’s GitHub token can reach, as that account."
 	caps := run(work, "caps")
 	if caps.code != 0 || !strings.Contains(caps.out, "GitHub:Token") || !strings.Contains(caps.out, "Dangerous") || !strings.Contains(caps.out, warning) {
@@ -401,6 +399,11 @@ func TestNativeGitHubProxy(t *testing.T) {
 	t.Cleanup(func() { _ = opened.Close() })
 	fixture.owner = opened.HTTPClient
 	grant := fixture.grant(t, githubpolicy.PermToken, "")
+	beforeNested = calls.Load()
+	if got := runCommand(t, work, nestedGitEnv, gw, "run", "gh", "fixture-remote", repoURL); got.code != 0 ||
+		!strings.Contains(got.out, "\tHEAD") || calls.Load() == beforeNested {
+		t.Errorf("nested Git did not use the outer HTTPS transport with a live grant: %+v", got)
+	}
 	p, err := opened.StartGitHubProxy(t.Context())
 	if err != nil {
 		t.Fatal(err)
