@@ -271,45 +271,106 @@ func openPrivateSubdir(parentFD int, name string) (int, error) {
 	return fd, nil
 }
 
+// removeEmptyCreatedDirHook is overridden only in tests to simulate cleanup
+// failures after an exclusive mkdir fails validation.
+var removeEmptyCreatedDirHook func(parentFD int, name string) error
+
 // createPrivateSubdirExclusive creates an immediate child directory of parentFD
 // with mode 0700 (returning syscall.EEXIST if it already exists), opens it
 // without following symlinks, normalizes its mode via fchmod on the open
 // descriptor (clearing any inherited setgid bit from a setgid parent), and
 // validates that it is a uid-owned 0700 directory.
-func createPrivateSubdirExclusive(parentFD int, name string) (int, syscall.Stat_t, error) {
+//
+// Creation is tracked separately from open/validation: if opening, fchmod, or
+// validation fails after mkdir succeeds (for example under umask 0400), it
+// removes the directory only if it is empty and its (dev, ino) identity is
+// confirmed; otherwise it preserves it and names the path in the error.
+func createPrivateSubdirExclusive(parentFD int, parentDir, name string) (int, syscall.Stat_t, error) {
 	if err := validateSingleName(name); err != nil {
 		return -1, syscall.Stat_t{}, err
 	}
 	if err := unix.Mkdirat(parentFD, name, dirModePrivate); err != nil {
 		return -1, syscall.Stat_t{}, err
 	}
+
+	euid := uint32(os.Geteuid())
+	fullName := name
+	if parentDir != "" {
+		fullName = filepath.Join(parentDir, name)
+	}
+	var createdSt unix.Stat_t
+	createdStatErr := unix.Fstatat(parentFD, name, &createdSt, unix.AT_SYMLINK_NOFOLLOW)
+	cleanupEmptyCreated := func() error {
+		if createdStatErr != nil || createdSt.Mode&syscall.S_IFMT != syscall.S_IFDIR || createdSt.Uid != euid {
+			return errors.New("could not confirm newly created directory identity")
+		}
+		var curSt unix.Stat_t
+		if err := unix.Fstatat(parentFD, name, &curSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if errors.Is(err, syscall.ENOENT) {
+				return nil
+			}
+			return err
+		}
+		if uint64(curSt.Dev) != uint64(createdSt.Dev) || uint64(curSt.Ino) != uint64(createdSt.Ino) ||
+			curSt.Mode&syscall.S_IFMT != syscall.S_IFDIR || curSt.Uid != euid {
+			return errors.New("directory identity changed before cleanup")
+		}
+		if removeEmptyCreatedDirHook != nil {
+			return removeEmptyCreatedDirHook(parentFD, name)
+		}
+		if err := unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return err
+		}
+		return nil
+	}
+
+	failAfterMkdir := func(openOrValErr error, isOpenPermErr bool) (int, syscall.Stat_t, error) {
+		if cleanErr := cleanupEmptyCreated(); cleanErr != nil {
+			return -1, syscall.Stat_t{}, safeWrap(
+				fmt.Sprintf("failed to initialize temporary directory %s and could not safely remove it (%s)", fullName, FormatClientError(cleanErr)),
+				openOrValErr,
+			)
+		}
+		if isOpenPermErr {
+			return -1, syscall.Stat_t{}, safeWrap(
+				fmt.Sprintf("newly created directory %s is not readable by owner (check umask; mode 0700 is required)", fullName),
+				openOrValErr,
+			)
+		}
+		return -1, syscall.Stat_t{}, openOrValErr
+	}
+
 	fd, err := unix.Openat(parentFD, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return -1, syscall.Stat_t{}, fmt.Errorf("open new subdir %s: %w", name, err)
+		isPerm := errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
+		return failAfterMkdir(fmt.Errorf("open new subdir %s: %w", fullName, err), isPerm)
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
 		_ = syscall.Close(fd)
-		return -1, syscall.Stat_t{}, fmt.Errorf("stat new subdir %s: %w", name, err)
+		return failAfterMkdir(fmt.Errorf("stat new subdir %s: %w", fullName, err), false)
 	}
-	euid := uint32(os.Geteuid())
+	if createdStatErr == nil && (uint64(st.Dev) != uint64(createdSt.Dev) || uint64(st.Ino) != uint64(createdSt.Ino)) {
+		_ = syscall.Close(fd)
+		return failAfterMkdir(rejectPath("%s changed identity during creation", fullName), false)
+	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Uid != euid {
 		_ = syscall.Close(fd)
-		return -1, syscall.Stat_t{}, validatePrivateDirStat(name, st, euid)
+		return failAfterMkdir(validatePrivateDirStat(fullName, st, euid), false)
 	}
 	if uint32(st.Mode)&modePermMask != dirModePrivate {
 		if err := unix.Fchmod(fd, dirModePrivate); err != nil {
 			_ = syscall.Close(fd)
-			return -1, syscall.Stat_t{}, fmt.Errorf("chmod new subdir %s: %w", name, err)
+			return failAfterMkdir(fmt.Errorf("chmod new subdir %s: %w", fullName, err), false)
 		}
 		if err := syscall.Fstat(fd, &st); err != nil {
 			_ = syscall.Close(fd)
-			return -1, syscall.Stat_t{}, fmt.Errorf("restat new subdir %s: %w", name, err)
+			return failAfterMkdir(fmt.Errorf("restat new subdir %s: %w", fullName, err), false)
 		}
 	}
-	if err := validatePrivateDirStat(name, st, euid); err != nil {
+	if err := validatePrivateDirStat(fullName, st, euid); err != nil {
 		_ = syscall.Close(fd)
-		return -1, syscall.Stat_t{}, err
+		return failAfterMkdir(err, false)
 	}
 	return fd, st, nil
 }
@@ -319,7 +380,7 @@ func createPrivateSubdirExclusive(parentFD int, name string) (int, syscall.Stat_
 // normalization via fchmod runs only when this call just created the directory;
 // pre-existing caller-owned directories remain subject to strict 0700 checks.
 func ensurePrivateSubdir(parentFD int, name string) (int, error) {
-	fd, _, err := createPrivateSubdirExclusive(parentFD, name)
+	fd, _, err := createPrivateSubdirExclusive(parentFD, "", name)
 	if err == nil {
 		return fd, nil
 	}

@@ -281,7 +281,31 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	}
 	defer syscall.Close(parentFD)
 
-	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD)
+	parentLock, err := acquireParentDirLock(ctx, parentFD, parentDir)
+	if err != nil {
+		return nil, err
+	}
+	parentUnlocked := false
+	unlockParent := func() {
+		if !parentUnlocked {
+			parentUnlocked = true
+			_ = parentLock.Unlock()
+		}
+	}
+	defer unlockParent()
+
+	// Recheck stateDir under the parent directory lock before staging so
+	// concurrent Init / ResolveForInit calls serialize cleanly.
+	existingFD, _, openErr := openDirNoFollow(stateDir, true)
+	if openErr == nil {
+		unlockParent()
+		return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
+	}
+	if !errors.Is(openErr, os.ErrNotExist) {
+		return nil, openErr
+	}
+
+	stageName, stageFD, stageSt, err := createPrivateStageDir(parentFD, parentDir)
 	if err != nil {
 		return nil, err
 	}
@@ -303,11 +327,15 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 		return nil, err
 	}
 
-	pubErr := renameNoReplaceAt(parentFD, stageName, parentFD, baseName)
+	mismatch, pubErr := publishStageDirAt(parentFD, parentDir, stateDir, stageName, stageSt)
 	if pubErr != nil {
+		if mismatch {
+			closeStage()
+			return nil, pubErr
+		}
 		cleanupStage()
 		if errors.Is(pubErr, syscall.EEXIST) || errors.Is(pubErr, syscall.ENOTEMPTY) {
-			// Another concurrent init published stateDir first; open and validate it.
+			unlockParent()
 			existingFD, _, openErr := openDirNoFollow(stateDir, true)
 			if openErr != nil {
 				return nil, openErr
@@ -320,6 +348,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, erro
 	if err := syscall.Fsync(parentFD); err != nil {
 		return nil, fmt.Errorf("fsync parent directory %s: %w", parentDir, err)
 	}
+	unlockParent()
 
 	newFD, _, err := openDirNoFollow(stateDir, true)
 	if err != nil {
