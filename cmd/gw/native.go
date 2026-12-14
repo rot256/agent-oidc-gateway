@@ -312,23 +312,54 @@ func superviseChild(paths []string, status int, argv, environ []string) (code in
 				}
 				_ = child.Signal(got)
 				if got == syscall.SIGTSTP {
-					go stopWithChild(child.Pid)
+					onChildTSTP(child.Pid)
 				}
 			case <-done:
 				return
 			}
 		}
 	}()
-	state, err := child.Wait()
+	ws, releaseChild, err := waitSupervisedChild(child)
 	close(done)
 	<-forwarded
+	if releaseChild {
+		_ = child.Release()
+	}
 	if err != nil {
 		return 1, 0, true
 	}
-	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+	if ws.Signaled() {
 		return 128 + int(ws.Signal()), ws.Signal(), true
 	}
-	return state.ExitCode(), 0, true
+	return ws.ExitStatus(), 0, true
+}
+
+// waitChildSingleOwner waits for pid as the sole owner of its wait status,
+// relaying WIFSTOPPED events to onStop and continuing until the child exits
+// or terminates by signal. Because no second waiter ever calls wait4 on pid,
+// a stop observer can never steal the child's exit status.
+func waitChildSingleOwner(
+	pid int,
+	wait4 func(int, *syscall.WaitStatus, int, *syscall.Rusage) (int, error),
+	onStop func(),
+) (syscall.WaitStatus, error) {
+	for {
+		var ws syscall.WaitStatus
+		_, err := wait4(pid, &ws, syscall.WUNTRACED, nil)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if ws.Stopped() {
+			if onStop != nil {
+				onStop()
+			}
+			continue
+		}
+		return ws, nil
+	}
 }
 
 func isInheritedIgnored(sig os.Signal) bool {

@@ -24,6 +24,19 @@ func childSysProcAttr() *syscall.SysProcAttr {
 // cldStopped is the siginfo code of a child stopped by a signal.
 const cldStopped = 5
 
+func onChildTSTP(pid int) {
+	go stopWithChild(pid)
+}
+
+func waitSupervisedChild(child *os.Process) (syscall.WaitStatus, bool, error) {
+	state, err := child.Wait()
+	if err != nil {
+		return 0, false, err
+	}
+	ws, _ := state.Sys().(syscall.WaitStatus)
+	return ws, false, nil
+}
+
 // stopWithChild stops gw once the child pid has stopped, as the exec'd
 // process would be stopped. If the child ends instead, or has been reaped,
 // gw keeps running.
