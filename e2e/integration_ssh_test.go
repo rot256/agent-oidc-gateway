@@ -784,7 +784,9 @@ signing:
   key: %q
 github:
   token: %q
+  api_base_url: %q
   ssh_key: %q
+  ssh_upstream_addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 # gateway-bootstrap
 idp:
@@ -811,7 +813,7 @@ clients:
 		f.agentOrigin, sshPort, knownHostsPath,
 		sshAddr, gwHost.privPEM, gwCA.privPEM,
 		signKey.privPEM,
-		ghToken, gwHost.privPEM,
+		ghToken, f.githubOrigin, gwHost.privPEM,
 		issuer,
 		config.HashClientToken(token)) + enrolled.YAML(ca)
 

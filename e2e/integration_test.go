@@ -47,18 +47,45 @@ type lifecycle struct {
 	pki                   *e2ePKI
 	uiOrigin, agentOrigin string
 	stsOrigin             string
+	githubOrigin          string
 	listeners             *gatewayListeners
 }
 
 func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
 	t.Helper()
 	l := &gatewayListeners{status: holdTCPListener(t), agent: holdTCPListener(t)}
-	return lifecycle{
-		pki:         pki,
-		uiOrigin:    fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
-		agentOrigin: "https://" + l.agent.Addr().String(),
-		listeners:   l,
+	githubOrigin := ""
+	if pki != nil {
+		githubOrigin = startLocalGitHubAPI(t, pki)
 	}
+	return lifecycle{
+		pki:          pki,
+		uiOrigin:     fmt.Sprintf("https://localhost:%d", l.status.Addr().(*net.TCPAddr).Port),
+		agentOrigin:  "https://" + l.agent.Addr().String(),
+		githubOrigin: githubOrigin,
+		listeners:    l,
+	}
+}
+
+// startLocalGitHubAPI starts a local TLS stub for GitHub API requests that
+// answers GET /rate_limit (the startup/reload token scope check) and fails
+// the test on any other request, keeping local e2e fixtures from contacting
+// api.github.com.
+func startLocalGitHubAPI(t *testing.T, pki *e2ePKI) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"resources":{}}`)
+			return
+		}
+		t.Errorf("unexpected GitHub API call in local fixture: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pki.leafCert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 // sshPort holds a listener for the gateway's ssh.addr (127.0.0.1) and
@@ -80,6 +107,10 @@ func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *c
 	if f.stsOrigin != "" {
 		stsLine = fmt.Sprintf("  sts_endpoint_url: %q\n", f.stsOrigin)
 	}
+	githubAPILine := ""
+	if f.githubOrigin != "" {
+		githubAPILine = fmt.Sprintf("  api_base_url: %q\n", f.githubOrigin)
+	}
 	if unlock != "" {
 		unlock = "# gateway-bootstrap\n" + unlock
 	}
@@ -93,7 +124,7 @@ agent: {https_origin: %q}
 lifetimes: {idle: 1h}
 github:
   token: ghp_enrollment_fixture
-  ssh_key: enrollment-fixture
+%s  ssh_key: enrollment-fixture
   identity: {name: Fixture Owner, email: owner@example.com}
 # gateway-bootstrap
 idp:
@@ -142,6 +173,7 @@ clients:
     token_hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
+		githubAPILine,
 		issuer, clientID, groupsScope, stsLine, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
