@@ -218,13 +218,14 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 			}()
 
 			gc.srv.gitHandler.HandleExec(gc.ctx, GitExecRequest{
-				SessionID:   gc.sessionID,
-				Client:      gc.client,
-				Command:     payload.Command,
-				GitProtocol: gitProtocol,
-				Channel:     ch,
-				Request:     req,
-				Transport:   gc.sconn,
+				SessionID:         gc.sessionID,
+				Client:            gc.client,
+				Command:           payload.Command,
+				GitProtocol:       gitProtocol,
+				Channel:           ch,
+				Request:           req,
+				Transport:         gc.sconn,
+				ConnectionWorkers: &gc.wg,
 			})
 			return
 

@@ -232,6 +232,24 @@ func TestGitRelayFailedWindowAdjustment(t *testing.T) {
 	}
 }
 
+func TestGitRelayStdinTeardown(t *testing.T) {
+	for _, mode := range []gridMode{gridFetch, gridPush} {
+		for _, end := range []relaygrid.End{relaygrid.Wait, relaygrid.FreezeAfterReply} {
+			t.Run(string(mode)+"/"+string(end), func(t *testing.T) {
+				c := relaygrid.Case{End: end, Sink: relaygrid.Fast, IgnoreStdin: true,
+					FirstChunk: []byte("hello\n"),
+					Events:     []relaygrid.Event{relaygrid.Stdout, relaygrid.Exit, relaygrid.EOF}}
+				if mode == gridPush {
+					c.Prefix = []byte("0000")
+					c.Input = gridPushInput(t, mode, "")
+				}
+				c.Input = append(c.Input, bytes.Repeat([]byte("X"), 3<<20)...)
+				relaygrid.Judge(t, c, runGitGridCase(t, mode, c, gridFault{}))
+			})
+		}
+	}
+}
+
 func TestGitRelayConfirmed255(t *testing.T) {
 	for _, mode := range []gridMode{gridFetch, gridEmptyPush, gridPush} {
 		t.Run(string(mode), func(t *testing.T) {

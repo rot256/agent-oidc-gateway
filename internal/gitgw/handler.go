@@ -668,13 +668,10 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 
 	replySSHRequest(req.Request, true)
 
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		_, _ = io.Copy(up.ch, req.Channel)
-		_ = up.ch.CloseWrite()
-	}()
+	stdin := sshgw.StartUpstreamInput(up.ch, req.Channel, nil, req.ConnectionWorkers)
+	// Stop forwarding, then close the dedicated upstream on return to
+	// release a write waiting for window. Agent reads end with its channel.
+	defer stdin.Stop()
 
 	completion := up.WaitExit(ctx, relayUpstreamOutput(up, req.Channel, req.Channel.Stderr()))
 
@@ -691,7 +688,6 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		"exit_status", int(completion.status),
 	)
 	h.finishRelay(ctx, req, parsed, auth.GrantID, completion)
-	stdinWG.Wait()
 }
 
 func (h *Handler) pushCommandLimit() int {
@@ -938,15 +934,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	// 3. Forward the exact command section (and push options) unchanged and
 	// stream the remaining pack bytes straight through to GitHub.
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		if _, werr := up.ch.Write(parsedPush.RawBytes); werr == nil {
-			_, _ = io.Copy(up.ch, req.Channel)
-		}
-		_ = up.ch.CloseWrite()
-	}()
+	stdin := sshgw.StartUpstreamInput(up.ch, req.Channel, parsedPush.RawBytes, req.ConnectionWorkers)
+	// Stop forwarding, then close the dedicated upstream on return to
+	// release a write waiting for window. Agent reads end with its channel.
+	defer stdin.Stop()
 
 	var (
 		statusParser *reportStatusParser
@@ -993,7 +984,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	completion = deliveredResult(completion, stdoutRelay, stderrRelay)
 	h.finishRelay(pushCtx, req, parsed, pushAuth.GrantID, completion)
-	stdinWG.Wait()
 }
 
 // deliveredResult waits for all writers before deciding what status the
