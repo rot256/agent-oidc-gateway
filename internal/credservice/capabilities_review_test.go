@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -1149,7 +1151,12 @@ func TestCapabilitiesReviewHeldGrantDiscovery(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			listed := slices.ContainsFunc(view.Capabilities, func(d CapabilityDescription) bool { return d.Name == "kit" })
+			listed, unverified := false, false
+			for _, d := range view.Capabilities {
+				if d.Name == "kit" {
+					listed, unverified = true, d.AvailabilityUnverified
+				}
+			}
 			r, e = ask("kit", selector, "15m")
 			if e != nil {
 				t.Fatal(e)
@@ -1162,8 +1169,405 @@ func TestCapabilitiesReviewHeldGrantDiscovery(t *testing.T) {
 			if e != nil || len(after.LiveGrants) != 2 {
 				t.Fatalf("after approve: err=%v live=%d", e, len(after.LiveGrants))
 			}
-			if !listed {
-				t.Errorf("targeted=%t: capability hidden in discovery despite held coverage allowing add", targeted)
+			if !listed || !unverified {
+				t.Errorf("targeted=%t: got listed=%t unverified=%t, want both true for held-dependent visibility", targeted, listed, unverified)
+			}
+		})
+	}
+}
+
+func reviewApprove(t *testing.T, m *Manager, r *RequestAccessResult, name string) {
+	t.Helper()
+	ctx := t.Context()
+	v, e := m.ApprovePageView(ctx, r.RequestID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = m.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, v.Terms), v.RequestNonce), r.RequestID, name, nil); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func reviewKitListing(t *testing.T, m *Manager, id Identity) (listed bool, unverified bool) {
+	t.Helper()
+	view, e := m.Capabilities(t.Context(), id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, d := range view.Capabilities {
+		if d.Name == "kit" {
+			return true, d.AvailabilityUnverified
+		}
+	}
+	return false, false
+}
+
+func reviewCheckDispositions(t *testing.T, r *RequestAccessResult, e error, want ...string) {
+	t.Helper()
+	if len(want) == 0 {
+		var b *batchError
+		if !errors.As(e, &b) || len(b.issues) == 0 {
+			t.Fatalf("expected refusal, got %v", e)
+		}
+		return
+	}
+	if e != nil {
+		t.Fatal(e)
+	}
+	var got []string
+	for _, o := range r.Outcomes {
+		got = append(got, string(o.Disposition))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("outcomes %v, want %v", got, want)
+	}
+}
+
+func reviewStrictExampleConfig(t *testing.T, acl string) *config.Config {
+	t.Helper()
+	raw := string(examplegateway.Filled(t, "../.."))
+	head, _, _ := strings.Cut(raw, "\ncapabilities:\n")
+	_, tail, _ := strings.Cut(raw, "\nlifetimes:\n")
+	raw = head + "\ncapabilities:\n" + acl + "\n  \"gateway:sessions\": [\"user:alice\"]\n  \"gateway:revoke\": [\"user:alice\"]\nlifetimes:\n" + tail
+	raw = strings.Replace(raw, "    staging:\n", "    staging:\n      scope_label_keys: [env]\n", 1)
+	pre, tmpl, ok := strings.Cut(raw, "    example-role:\n")
+	if !ok {
+		t.Fatal("example template missing")
+	}
+	raw = pre + "    first:\n" + strings.ReplaceAll(tmpl, "example-role", "first") + "\n    second:\n" + strings.ReplaceAll(tmpl, "example-role", "second")
+	raw = strings.Replace(raw, "https_origin: https://gateway.internal:8443", "https_origin: https://gateway.internal", 1)
+	cfg, e := config.ParseStrict([]byte(raw))
+	if e != nil {
+		t.Fatal(e)
+	}
+	return cfg
+}
+
+func TestCapabilitiesReviewHeldStateChanges(t *testing.T) {
+	const content = "github:contents:read"
+	const issue = "github:issues:read"
+	const app = "acme/app"
+	const lib = "acme/lib"
+	const pending = "sent_for_approval"
+	for _, shape := range []string{"fixed", "repo"} {
+		for _, mode := range []string{"expires", "revoked", "released", "other", "standing", "held", "short", "broader", "mixed"} {
+			t.Run(shape+"/"+mode, func(t *testing.T) {
+				cfg := multiClientCapConfig(t)
+				selector, slug := "", app
+				if shape == "repo" {
+					selector, slug = app, "{repo}"
+				}
+				pairs := []string{content + "=" + slug, issue + "=" + slug}
+				cfg.CredentialGroups = map[string][]string{"code": {content + " acme/*"}, "bugs": {issue + " acme/app"}}
+				cfg.Access = map[string]*config.AccessEntry{"code": {Principals: []string{"user:alice"}}, "bugs": {Principals: []string{"user:bob"}}}
+				if mode == "standing" {
+					cfg.Access["code"] = &config.AccessEntry{None: true}
+				}
+				if mode == "mixed" {
+					cfg.CredentialGroups["standing"] = []string{"github:actions:read acme/*"}
+					cfg.Access["standing"] = &config.AccessEntry{None: true}
+					pairs = append(pairs, "github:actions:read="+slug)
+				}
+				if mode == "broader" {
+					cfg.CredentialGroups["code"] = []string{content + " acme/*", "github:contents:write acme/*@agent/{agent}/*"}
+				}
+				cfg.Capabilities = map[string]config.CapabilityConfig{"kit": {Description: "Kit", Pairs: pairs}}
+				start := time.Now().UTC()
+				var offset atomic.Int64
+				m, e := NewUnlocked(cfg, nil, WithClock(func() time.Time { return start.Add(time.Duration(offset.Load())) }), WithGitHubRepoResolver(githubrepo.Resolve))
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer m.Close()
+				_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+				ctx := t.Context()
+				ask := func(p, target, life string) (*RequestAccessResult, error) {
+					if mode == "mixed" || mode == "standing" {
+						return m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target}}})
+					}
+					return m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, Lifetime: life, Refresh: new(false)}}})
+				}
+				listed, unverified := reviewKitListing(t, m, id)
+				if listed != (mode == "standing") || (listed && unverified) {
+					t.Fatalf("initial listing got listed=%t unverified=%t, want listed=%t unverified=false", listed, unverified, mode == "standing")
+				}
+				if mode == "standing" {
+					r, e := ask("kit", selector, "15m")
+					reviewCheckDispositions(t, r, e, "standing", pending)
+					return
+				}
+				p, repo := content, app
+				if mode == "other" {
+					repo = lib
+				}
+				if mode == "broader" {
+					p = "github:contents:write"
+					repo = app + "@agent/worker/*"
+				}
+				r, e := ask(p, repo, "1h")
+				if e != nil {
+					t.Fatal(e)
+				}
+				reviewApprove(t, m, r, "alice")
+				listed, unverified = reviewKitListing(t, m, id)
+				wantListed := mode != "other"
+				if listed != wantListed || (wantListed && !unverified) {
+					t.Fatalf("after first grant: got listed=%t unverified=%t, want listed=%t unverified=%t", listed, unverified, wantListed, wantListed)
+				}
+				switch mode {
+				case "expires":
+					offset.Store(int64(time.Hour))
+				case "revoked":
+					view, e := m.Capabilities(ctx, id)
+					if e != nil || len(view.LiveGrants) != 1 {
+						t.Fatal(e)
+					}
+					if e = m.RevokeGrant(ctx, r.SessionID, view.LiveGrants[0].ID, "alice", nil); e != nil {
+						t.Fatal(e)
+					}
+				case "released":
+					view, e := m.Capabilities(ctx, id)
+					if e != nil || len(view.LiveGrants) != 1 {
+						t.Fatal(e)
+					}
+					rr, e := m.core.release(ctx, id, releaseInput{GrantIDs: []string{view.LiveGrants[0].ID}})
+					if e != nil || len(rr.ReleasedGrantIDs) != 1 {
+						t.Fatal(e)
+					}
+				case "short":
+					offset.Store(int64(55 * time.Minute))
+				}
+				r, e = ask("kit", selector, "15m")
+				switch mode {
+				case "expires", "revoked", "released", "other":
+					reviewCheckDispositions(t, r, e)
+					if listed, _ := reviewKitListing(t, m, id); listed {
+						t.Fatal("stale or irrelevant coverage remained listed")
+					}
+				case "short":
+					reviewCheckDispositions(t, r, e)
+					listed, unverified := reviewKitListing(t, m, id)
+					if !listed || !unverified {
+						t.Fatalf("short remaining: got listed=%t unverified=%t, want both true", listed, unverified)
+					}
+					r, e = ask("kit", selector, "2m")
+					reviewCheckDispositions(t, r, e, "held", pending)
+				case "mixed":
+					reviewCheckDispositions(t, r, e, "held", pending, "standing")
+				default:
+					reviewCheckDispositions(t, r, e, "held", pending)
+				}
+			})
+		}
+	}
+}
+
+func TestCapabilitiesReviewHeldTermsAndAWSIP(t *testing.T) {
+	const a = "93.184.216.34"
+	const b = "93.184.216.35"
+	for _, mode := range []string{"exact", "other-ip", "larger-budget", "unlimited", "smaller-budget", "conflicting-ips", "common-ip", "second-choice"} {
+		t.Run(mode, func(t *testing.T) {
+			both := mode == "conflicting-ips" || mode == "common-ip" || mode == "second-choice"
+			rules := `  kit:
+    description: Kit
+    pairs: ["aws:assume=first", "aws:assume=second", "gateway:logs"]
+credential_groups:
+  cloud: ["aws:assume first", "aws:assume second"]
+  logs: ["gateway:logs"]
+access:
+  cloud: ["user:alice"]
+  logs: ["user:bob"]`
+			if !both {
+				rules = strings.ReplaceAll(rules, "aws:assume=second", "token:raw=deploy-key")
+				rules = strings.ReplaceAll(rules, "aws:assume second", "token:raw deploy-key")
+			}
+			cfg := reviewStrictExampleConfig(t, rules)
+			m, _ := reloadTestCore(t, cfg)
+			id := newTestIdentity(t, m)
+			ask := func(p, target, ip, life string, budget *int) (*RequestAccessResult, error) {
+				return m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, SourceIP: ip, MaxRedemptions: budget, Lifetime: life, Refresh: new(false)}}})
+			}
+			hold := func(p, target, ip string, budget *int) {
+				t.Helper()
+				r, e := ask(p, target, ip, "1h", budget)
+				if e != nil {
+					t.Fatal(e)
+				}
+				reviewApprove(t, m, r, "alice")
+			}
+			if listed, _ := reviewKitListing(t, m, id); listed {
+				t.Fatal("early listing without any held grant")
+			}
+			hold("aws:assume", "first", a, nil)
+			// Holding an overlapping member lists the capability as unverified.
+			if listed, unverified := reviewKitListing(t, m, id); !listed || !unverified {
+				t.Fatalf("after first held grant: got listed=%t unverified=%t, want both true", listed, unverified)
+			}
+			n := new(2)
+			if both {
+				n = nil
+				if mode != "common-ip" {
+					hold("aws:assume", "second", b, nil)
+				}
+				if mode != "conflicting-ips" {
+					hold("aws:assume", "second", a, nil)
+				}
+			} else {
+				hold("token:raw", "deploy-key", "", new(2))
+			}
+			listed, unverified := reviewKitListing(t, m, id)
+			if !listed || !unverified {
+				t.Fatalf("after held grants: got listed=%t unverified=%t, want both true", listed, unverified)
+			}
+			if mode == "conflicting-ips" {
+				for _, ip := range []string{a, b, "93.184.216.36", ""} {
+					r, e := ask("kit", "", ip, "15m", nil)
+					reviewCheckDispositions(t, r, e)
+				}
+				return
+			}
+			switch mode {
+			case "other-ip":
+				r, e := ask("kit", "", b, "15m", n)
+				reviewCheckDispositions(t, r, e)
+			case "larger-budget":
+				r, e := ask("kit", "", a, "15m", new(3))
+				reviewCheckDispositions(t, r, e)
+			case "unlimited":
+				r, e := ask("kit", "", a, "15m", nil)
+				reviewCheckDispositions(t, r, e)
+			case "smaller-budget":
+				n = new(1)
+			}
+			r, e := ask("kit", "", a, "15m", n)
+			reviewCheckDispositions(t, r, e, "held", "held", "sent_for_approval")
+			for _, o := range r.Outcomes {
+				ip, budget := "", 0
+				if o.Permission == "aws:assume" {
+					ip = a
+				}
+				if o.Permission == "token:raw" {
+					budget = 2
+				}
+				if o.SourceIP != ip || o.MaxRedemptions != budget {
+					t.Errorf("%s unexpected effective IP or budget: %q, %d", o.Permission, o.SourceIP, o.MaxRedemptions)
+				}
+			}
+		})
+	}
+}
+
+func TestCapabilitiesReviewHetznerScopeProjectionDiscovery(t *testing.T) {
+	const project = "staging"
+	const dev = project + "[env=dev]"
+	for _, provider := range []string{"hcloud", "hetzner:storage"} {
+		for _, mode := range []string{"narrow", "narrow-removed", "projected", "projected-removed"} {
+			t.Run(provider+"/"+mode, func(t *testing.T) {
+				cfg := reviewStrictExampleConfig(t, strings.ReplaceAll(`  kit:
+    description: Kit
+    pairs: ["hcloud:dangerous=staging", "gateway:logs"]
+credential_groups:
+  cloud: ["hcloud:dangerous staging*", "hcloud:write staging*"]
+  logs: ["gateway:logs"]
+access:
+  cloud: ["user:alice"]
+  logs: ["user:bob"]`, "hcloud:", provider+":"))
+				m, _ := reloadTestCore(t, cfg)
+				id := newTestIdentity(t, m)
+				ctx := t.Context()
+				target := project
+				if mode == "narrow" || mode == "narrow-removed" {
+					target = dev
+				}
+				r, e := m.RequestAccess(ctx, RequestAccessInput{
+					Identity: id, public: true, Lifetime: "1h", Refresh: new(false),
+					Pairs: []PairInput{
+						{Permission: provider + ":write", Target: dev},
+						{Permission: provider + ":dangerous", Target: target},
+					},
+				})
+				if e != nil {
+					t.Fatal(e)
+				}
+				reviewApprove(t, m, r, "alice")
+				removed := mode == "projected-removed" || mode == "narrow-removed"
+				if removed {
+					rel, e := m.core.release(ctx, id, releaseInput{Pairs: []releasePair{{Permission: provider + ":write", Target: dev}}})
+					if e != nil || len(rel.ReleasedGrantIDs) != 1 {
+						t.Fatal(e)
+					}
+				}
+				// Every case holds a dangerous grant overlapping kit's dangerous member,
+				// so discovery lists kit as unverified (never hiding valid narrow cases
+				// and never falsely marking removed-write cases as verified).
+				listed, unverified := reviewKitListing(t, m, id)
+				if !listed || !unverified {
+					t.Errorf("got listed=%t unverified=%t, want both true", listed, unverified)
+				}
+				r, e = m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Lifetime: "15m", Refresh: new(false), Pairs: []PairInput{{Permission: "kit"}}})
+				if removed {
+					reviewCheckDispositions(t, r, e)
+				} else {
+					reviewCheckDispositions(t, r, e, "held", "sent_for_approval")
+					reviewApprove(t, m, r, "bob")
+				}
+			})
+		}
+	}
+}
+
+func TestCapabilitiesReviewStandingAndHeldLifetimes(t *testing.T) {
+	for _, mode := range []string{"short", "default", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			rules := `  kit:
+    description: Kit
+    pairs: ["github:contents:read=acme/app", "github:issues:read=acme/app", "gateway:logs"]
+credential_groups:
+  code: ["github:contents:write acme/*@agent/{agent}/*"]
+  bugs: ["github:issues:read acme/*"]
+  logs: ["gateway:logs"]
+access:
+  code: none
+  bugs: ["user:alice"]
+  logs: ["user:bob"]`
+			if mode == "direct" {
+				rules = strings.Replace(rules, "github:contents:write acme/*@agent/{agent}/*", "github:contents:read acme/*", 1)
+			}
+			cfg := reviewStrictExampleConfig(t, rules)
+			start := time.Now()
+			m, _ := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return start }))
+			id := newTestIdentity(t, m)
+			life := "1h"
+			if mode == "default" {
+				life = ""
+			}
+			ask := func(p, target, lt string, refresh *bool) (*RequestAccessResult, error) {
+				return m.RequestAccess(t.Context(), RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, Lifetime: lt, Refresh: refresh}}})
+			}
+			r, e := ask("github:issues:read", "acme/app", life, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			reviewApprove(t, m, r, "alice")
+			// Visibility depends on the held issues grant, so discovery lists kit
+			// as unverified in all three modes while submission stays exact.
+			listed, unverified := reviewKitListing(t, m, id)
+			if !listed || !unverified {
+				t.Errorf("got listed=%t unverified=%t, want both true", listed, unverified)
+			}
+			r, e = ask("kit", "", "", nil)
+			if mode == "default" {
+				reviewCheckDispositions(t, r, e, "standing", "held", "sent_for_approval")
+			} else {
+				reviewCheckDispositions(t, r, e)
+				r, e = ask("kit", "", "15m", nil)
+				if mode == "direct" {
+					reviewCheckDispositions(t, r, e, "granted_now", "held", "sent_for_approval")
+				} else {
+					reviewCheckDispositions(t, r, e)
+					r, e = ask("kit", "", "", new(false))
+					reviewCheckDispositions(t, r, e)
+				}
 			}
 		})
 	}
