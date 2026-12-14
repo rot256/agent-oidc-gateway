@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -719,10 +720,21 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		return exitUsage
 	}
 
-	sess, err := openControlSession(ctx, opts)
+	var leftoverReported atomic.Bool
+	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
+		Cwd:              opts.cwd,
+		Mode:             gwclient.CallModeControl,
+		Getenv:           opts.getenv,
+		Now:              opts.nowFn,
+		Warnings:         opts.stderr,
+		Notices:          opts.stderr,
+		LeftoverReported: &leftoverReported,
+	})
 	if err != nil {
 		printControlAPIError(opts.stderr, "gw status", err, false)
-		if errors.Is(err, gwclient.ErrWorkspaceNotFound) || errors.Is(err, gwclient.ErrNotEnrolled) {
+		if (errors.Is(err, gwclient.ErrWorkspaceNotFound) || errors.Is(err, gwclient.ErrNotEnrolled)) &&
+			!errors.Is(err, gwclient.ErrWorkspaceRelocated) &&
+			leftoverReported.CompareAndSwap(false, true) {
 			gwclient.WarnLeftoverStageDirsForCwd(opts.stderr, opts.cwd, opts.getenv)
 		}
 		return exitError
