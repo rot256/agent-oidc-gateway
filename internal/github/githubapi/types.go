@@ -21,6 +21,7 @@ const (
 	CIRunView       = "ci-run-view"
 	CILog           = "ci-log"
 	CIRerun         = "ci-rerun"
+	RepoCreate      = "repo-create"
 	MaxRequestBytes = 256 << 10
 	MaxResultBytes  = 1 << 20
 )
@@ -91,6 +92,35 @@ type IssueCreateInput struct {
 	Title  string   `json:"title"`
 	Body   *string  `json:"body"`
 	Labels []string `json:"labels,omitempty"`
+}
+
+// RepoCreateInput creates one new repository (github:repos:create). Repo is
+// OWNER/NAME as the agent spelled it; GitHub keeps that spelling. Init
+// options (AddReadme, LicenseTemplate, GitignoreTemplate) and Template
+// exclude each other.
+type RepoCreateInput struct {
+	Repo               string `json:"repo"`
+	Visibility         string `json:"visibility"`
+	Description        string `json:"description,omitempty"`
+	Homepage           string `json:"homepage,omitempty"`
+	Team               string `json:"team,omitempty"`
+	Template           string `json:"template,omitempty"`
+	IncludeAllBranches bool   `json:"include_all_branches,omitzero"`
+	DisableIssues      bool   `json:"disable_issues,omitzero"`
+	DisableWiki        bool   `json:"disable_wiki,omitzero"`
+	AddReadme          bool   `json:"add_readme,omitzero"`
+	LicenseTemplate    string `json:"license_template,omitempty"`
+	GitignoreTemplate  string `json:"gitignore_template,omitempty"`
+	HashAlgorithm      string `json:"hash_algorithm,omitempty"`
+}
+
+// RepoCreateResult is the repository GitHub created, named as GitHub
+// reports it (canonical case).
+type RepoCreateResult struct {
+	ID      int64  `json:"id"`
+	Owner   string `json:"owner"`
+	Name    string `json:"name"`
+	HTMLURL string `json:"html_url"`
 }
 
 type IssueSetStateInput struct {

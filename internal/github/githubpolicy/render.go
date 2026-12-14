@@ -5,6 +5,7 @@ package githubpolicy
 var UILogFields = map[string][]string{
 	"github_graphql_error":          {"session", "grant", "tool"},
 	"github_repo_check_failed":      {"principal_id", "reason"},
+	"github_repo_created":           {"session", "grant"},
 	"github_repo_identity_mismatch": {"session"},
 	"github_tool_call":              {"session", "grant", "tool", "status", "code"},
 	"github_tool_denied":            {"session", "grant", "tool", "reason"},

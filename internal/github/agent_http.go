@@ -142,6 +142,11 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 					StepLogs:   i.StepLogs,
 				})
 			}),
+		api.Prefix + api.RepoCreate: agentOperation(githubpolicy.PermReposCreate, "Supply OWNER/NAME with a name GitHub keeps as given (letters, digits, '.', '-', '_'), a visibility of public, private or internal, and a template only without a README, license, .gitignore, team, hash algorithm or internal visibility.",
+			func(i api.RepoCreateInput) string { return i.Repo },
+			func(ctx context.Context, id credservice.Identity, i api.RepoCreateInput) (*api.RepoCreateResult, error) {
+				return s.RepoCreate(ctx, RepoCreateInput{Identity: id, RepoCreateInput: i})
+			}),
 		api.Prefix + api.CIRerun: agentOperation(githubpolicy.PermActionsWrite, "Supply a repository and a positive run ID.",
 			func(i api.CIRerunInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CIRerunInput) (*api.CIRerunResult, error) {
@@ -267,6 +272,14 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, errcode.MergeQueue, "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):
 		return problem(http.StatusConflict, errcode.MergeRefused, "GitHub refused to merge this pull request. Check its current state on GitHub.")
+	case errors.Is(err, errRepoExists):
+		return problem(http.StatusConflict, errcode.RepoExists, "A GitHub repository with this name already exists. The gateway only creates new repositories and changed nothing; choose another name.")
+	case errors.Is(err, errRepoOwnerUnsupported):
+		return problem(http.StatusUnprocessableEntity, errcode.RepoOwnerUnsupported, "The gateway's GitHub credential can create repositories only for its own account and for organizations, and this owner is another user account.")
+	case errors.Is(err, errOwnerNotFound):
+		return problem(http.StatusNotFound, errcode.NotFound, "The GitHub account that would own the repository was not found.")
+	case errors.Is(err, errInternalNeedsOrg):
+		return problem(http.StatusUnprocessableEntity, errcode.RepoInternalUnsupported, "Internal repositories can only be created within an organization.")
 	case errors.Is(err, errLabelNotFound):
 		return problem(http.StatusBadRequest, errcode.LabelNotFound, "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):
