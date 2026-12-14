@@ -2682,3 +2682,52 @@ func TestAgentSkillResignExampleExplicitlySigns(t *testing.T) {
 	}
 	t.Fatal("agent skill is missing a re-sign example")
 }
+
+func TestStatusLeftoverStageDiagnosticsOnceAndOnMissingWorkspace(t *testing.T) {
+	cg := startCLIRealGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), 30*24*time.Hour)
+	workDir := t.TempDir()
+	abandoned := filepath.Join(workDir, ".gw.init.deadbeef01234567")
+	if err := os.Mkdir(abandoned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abandoned, "format"), []byte("gw-state-v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abandoned, "lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(abandoned, "gens"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing workspace without bootstrap token: status fails and still
+	// reports the leftover stage once.
+	code, _, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "status")
+	if code != exitError {
+		t.Fatalf("gw status without token/workspace = %d, want %d (err=%q)", code, exitError, errOut)
+	}
+	if count := strings.Count(errOut, abandoned); count != 1 {
+		t.Fatalf("missing-workspace status leftover warnings = %d (%q), want 1", count, errOut)
+	}
+
+	// 2. First status with bootstrap token enrolls and reports the leftover stage once (not twice).
+	code, _, errOut = cg.execCLI(t, t.Context(), workDir, true, "", "status")
+	if code != exitOK {
+		t.Fatalf("enrolling gw status = %d, want %d (err=%q)", code, exitOK, errOut)
+	}
+	if count := strings.Count(errOut, abandoned); count != 1 {
+		t.Fatalf("enrolling status leftover warnings = %d (%q), want 1", count, errOut)
+	}
+
+	// 3. Subsequent status on enrolled workspace reports it once and keeps it intact.
+	code, _, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status")
+	if code != exitOK {
+		t.Fatalf("enrolled gw status = %d, want %d (err=%q)", code, exitOK, errOut)
+	}
+	if count := strings.Count(errOut, abandoned); count != 1 {
+		t.Fatalf("enrolled status leftover warnings = %d (%q), want 1", count, errOut)
+	}
+	if _, err := os.Stat(abandoned); err != nil {
+		t.Fatalf("abandoned stage directory was unexpectedly removed: %v", err)
+	}
+}
