@@ -86,8 +86,8 @@ func TestApprovalAndAgentsPageCapabilityRendering(t *testing.T) {
 		`<bdi>repo-full</bdi>`,
 		`<code class="target"><bdi>acme/widgets</bdi></code>`,
 		`<bdi>Push to any branch and manage pull requests.</bdi>`,
-		`Can reach the default branch.`,
-		`Can approve pull requests as the gateway&#39;s GitHub account.`,
+		`Pattern can match the default branch`,
+		`Can approve pull requests.`,
 	} {
 		if !strings.Contains(beforeDetails, want) {
 			t.Errorf("collapsed summary before <details> missing %q:\n%s", want, beforeDetails)
@@ -95,8 +95,8 @@ func TestApprovalAndAgentsPageCapabilityRendering(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<summary>Show permissions</summary>`,
-		`Pull Requests Write`,
-		`Sign Commits`,
+		`PR:Write`,
+		`Signing:Commit`,
 	} {
 		if !strings.Contains(afterDetails, want) {
 			t.Errorf("expanded capability details missing %q:\n%s", want, afterDetails)

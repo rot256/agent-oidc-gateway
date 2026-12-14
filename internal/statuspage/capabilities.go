@@ -1,34 +1,155 @@
 package statuspage
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-// capabilityNote is one line under a capability's name: a warning carried
-// by one of its pairs, kept visible while the pairs are collapsed.
-type capabilityNote struct {
-	Text  string
-	Class string
+const (
+	rawSecretWarningText = "When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them."
+	prApprovalWarning    = "Can approve pull requests."
+)
+
+// permissionWarning is one warning line generated once per pair and shared
+// between expanded permission rows and collapsed capability summaries.
+type permissionWarning struct {
+	Target      string
+	Prefix      string
+	Code        string
+	CodeBdi     bool
+	Bold        string
+	BoldClass   string
+	Suffix      string
+	Class       string
+	SkipWithTip bool
 }
 
 // capabilityGroupView is a set of pairs requested through one capability:
-// its name, target and description, the warnings of its pairs, and the
-// pairs themselves, collapsed by default.
+// its name, target and description, shared lifetime terms when distinct
+// from the page heading, the warnings of its pairs, and the pairs
+// themselves, collapsed by default.
 type capabilityGroupView struct {
 	Name        string
 	Target      string
 	Description string
+	// SharedTerm carries the group's full lifetime (label, pill class, and
+	// note) when a mixed request has no page-wide shared lifetime.
+	SharedTerm *grantTerm
 	// Term is when the group's access ends, on the Agents page.
 	Term string
 	// Partial marks a set whose pairs are not all live any more; Ended
 	// names the pairs that are not.
 	Partial  bool
 	Ended    []string
-	Warnings []capabilityNote
+	Warnings []permissionWarning
 	List     permissionListView
+}
+
+// pairWarnings produces the canonical warnings for one permission row. Both
+// the expanded row view and the collapsed capability summary render from
+// this single source so warnings cannot drift between views.
+func pairWarnings(row permissionRow) []permissionWarning {
+	var out []permissionWarning
+	switch {
+	case row.DefaultBranch.IsDefault():
+		if row.DefaultBranchPattern {
+			if row.DefaultBranchName != "" {
+				out = append(out, permissionWarning{
+					Target: row.Target, Prefix: "Pattern can match the default branch (", Code: row.DefaultBranchName, Suffix: ").", Class: "danger-text",
+				})
+			} else {
+				out = append(out, permissionWarning{
+					Target: row.Target, Suffix: "Pattern can match the default branch.", Class: "danger-text",
+				})
+			}
+		} else {
+			out = append(out, permissionWarning{
+				Target: row.Target, Suffix: "Default branch of this repository.", Class: "danger-text",
+			})
+		}
+	case row.DefaultBranch.IsUnchecked():
+		out = append(out, permissionWarning{
+			Target: row.Target, Suffix: "Default branch: couldn't check", Class: "warning-text",
+		})
+	}
+	if row.BranchOwner != "" {
+		out = append(out, permissionWarning{
+			Target: row.Target, Prefix: "Branch belongs to agent ", Code: row.BranchOwner, CodeBdi: true, Suffix: ".", Class: "danger-text",
+		})
+	}
+	if row.AllowDelete {
+		msg := "Allows deleting matching branches."
+		if row.IsTag {
+			msg = "Allows deleting matching tags."
+		}
+		out = append(out, permissionWarning{Target: row.Target, Suffix: msg, Class: "danger-text"})
+	}
+	if row.AllowUpdate {
+		out = append(out, permissionWarning{Target: row.Target, Suffix: "Allows overwriting existing tags.", Class: "danger-text"})
+	}
+	if row.CanApprovePR {
+		out = append(out, permissionWarning{Target: row.Target, Suffix: prApprovalWarning, Class: "warning-text"})
+	}
+	if row.Unverified {
+		msg := row.RepoProblem
+		if msg == "" {
+			kind := row.EvidenceKind
+			if kind == "" {
+				kind = "Target"
+			}
+			msg = kind + " identity could not be verified."
+		}
+		out = append(out, permissionWarning{Target: row.Target, Suffix: msg, Class: "danger-text"})
+	}
+	if row.ReportedIP != "" {
+		out = append(out, permissionWarning{
+			Target: row.Target,
+			Prefix: "Agent-reported IP ",
+			Code:   row.ReportedIP,
+			Suffix: " (unverified). Credentials are restricted to this address.",
+			Class:  "warning-text",
+		})
+	}
+	if row.Raw {
+		out = append(out, permissionWarning{
+			Target: row.Target, Suffix: rawSecretWarningText, Class: "danger-text", SkipWithTip: true,
+		})
+		rem := ""
+		if row.RemainingRedemptions != nil && !row.Extension {
+			rem = fmt.Sprintf(" (%d remaining)", *row.RemainingRedemptions)
+		}
+		if row.MaxRedemptions > 0 {
+			out = append(out, permissionWarning{
+				Target: row.Target,
+				Suffix: fmt.Sprintf("Redemption Limit %d%s", row.MaxRedemptions, rem),
+			})
+		} else {
+			out = append(out, permissionWarning{
+				Target:    row.Target,
+				Prefix:    "Redemption Limit ",
+				Bold:      "Unlimited",
+				BoldClass: "warning-text",
+				Suffix:    rem,
+			})
+		}
+	} else if row.RawDeliverable {
+		out = append(out, permissionWarning{
+			Target: row.Target,
+			Suffix: "This secret can also be shared through a separate raw grant. This permission only forwards requests.",
+			Class:  "warning-text",
+		})
+	}
+	if !row.Raw && row.Dangerous && !row.DefaultBranch.IsDefault() {
+		out = append(out, permissionWarning{
+			Target: row.Target,
+			Suffix: "Dangerous permission: " + row.Action + ".",
+			Class:  "danger-text",
+		})
+	}
+	return out
 }
 
 // splitCapabilityInputs separates the inputs requested through a
@@ -66,47 +187,16 @@ func buildCapabilityGroup(ref config.CapabilityRef, description string, inputs [
 	}, true
 }
 
-// capabilityWarnings returns, once each, the warnings the pairs of inputs
-// show on their own rows.
-func capabilityWarnings(inputs []permissionInput) []capabilityNote {
-	var out []capabilityNote
-	add := func(text, class string) {
-		note := capabilityNote{Text: text, Class: class}
-		if !slices.Contains(out, note) {
-			out = append(out, note)
-		}
-	}
+// capabilityWarnings collects every pair warning in inputs, preserving
+// distinct targets and deduplicating identical (target, warning) entries.
+func capabilityWarnings(inputs []permissionInput) []permissionWarning {
+	var out []permissionWarning
 	for _, in := range inputs {
-		row := in.Row
-		switch {
-		case row.DefaultBranch.IsDefault():
-			add("Can reach the default branch.", "danger-text")
-		case row.DefaultBranch.IsUnchecked():
-			add("Default branch: couldn't check", "warning-text")
-		}
-		if row.BranchOwner != "" {
-			add("Includes a branch that belongs to agent "+row.BranchOwner+".", "danger-text")
-		}
-		if row.AllowDelete {
-			if row.IsTag {
-				add("Allows deleting matching tags.", "danger-text")
-			} else {
-				add("Allows deleting matching branches.", "danger-text")
+		for _, w := range pairWarnings(in.Row) {
+			w.SkipWithTip = false
+			if !slices.Contains(out, w) {
+				out = append(out, w)
 			}
-		}
-		if row.AllowUpdate {
-			add("Allows overwriting existing tags.", "danger-text")
-		}
-		if row.CanApprovePR {
-			add("Can approve pull requests as the gateway's GitHub account.", "warning-text")
-		}
-		if row.Raw {
-			add("Shares a raw secret: the agent's process receives the secret value.", "danger-text")
-		} else if row.Dangerous && !row.DefaultBranch.IsDefault() {
-			add("Includes a dangerous permission: "+row.Action+".", "danger-text")
-		}
-		if row.Unverified {
-			add("A target could not be verified.", "danger-text")
 		}
 	}
 	return out
