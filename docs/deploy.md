@@ -81,8 +81,8 @@ The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`).
 `gw` carries its agent skill (`SKILL.md` and `references/`, the instructions an
 agent reads to use `gw`): `gw skill` prints it and `gw skill install <dir>`
 writes it as the directory `<dir>`. Install the skill where your agents read
-skills, for example `~/.claude/skills/gw`; installing or updating `gw` as below
-updates the skill with it.
+skills, for example in `~/.claude/skills/gw-github-ssh-cloud-access`. The
+following commands install or update `gw` and the skill together.
 
 Each release from v0.4.0 on ships `gw` as `gw_<tag>_linux_<arch>.tar.gz`, which
 holds the `gw` binary and the same skill in `skill/`. This installs or updates
@@ -90,7 +90,7 @@ both, after checking the download (with `REPO_URL`, `REPO`, `TAG` and `ARCH` set
 as for the server, and `SKILL_DIR` the skill directory):
 
 ```sh
-SKILL_DIR="$HOME/.claude/skills/gw"
+SKILL_DIR="$HOME/.claude/skills/gw-github-ssh-cloud-access"
 (
   set -eu
   tgz="gw_${TAG}_linux_${ARCH}.tar.gz"
@@ -131,7 +131,7 @@ From source, build `gw` and install its skill the same way:
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
 install -m 0755 gw /usr/local/bin/gw
-/usr/local/bin/gw skill install "$HOME/.claude/skills/gw"
+/usr/local/bin/gw skill install "$HOME/.claude/skills/gw-github-ssh-cloud-access"
 ```
 
 Check the installed build with `gw --version`.

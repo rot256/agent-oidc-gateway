@@ -11,7 +11,7 @@ import (
 // from inside the process's working directory.
 
 func TestSkillInstallCurrentEmptyDirectory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "gw")
+	dir := filepath.Join(t.TempDir(), installedSkillName)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestSkillInstallCurrentEmptyDirectory(t *testing.T) {
 }
 
 func TestSkillInstallCurrentEarlierInstall(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "gw")
+	dir := filepath.Join(t.TempDir(), installedSkillName)
 	if err := os.MkdirAll(filepath.Join(dir, "references"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -48,10 +48,10 @@ func TestSkillInstallCurrentEarlierInstall(t *testing.T) {
 func TestSkillInstallRelativeToWorkingDirectory(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
-	if code, _, errOut := runSkillCLI(t, "", "install", "skills/gw"); code != exitOK || errOut != "" {
+	if code, _, errOut := runSkillCLI(t, "", "install", filepath.Join("skills", installedSkillName)); code != exitOK || errOut != "" {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	assertSkillInstalled(t, filepath.Join(root, "skills", "gw"))
+	assertSkillInstalled(t, filepath.Join(root, "skills", installedSkillName))
 	assertNoTempDirs(t, filepath.Join(root, "skills"))
 }
 
@@ -59,7 +59,7 @@ func TestSkillInstallRelativeToWorkingDirectory(t *testing.T) {
 // stale file remains, in the target or in a leftover temporary directory.
 func TestSkillInstallReplacesReadOnlyOldCopy(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "skills", "gw")
+	dir := filepath.Join(root, "skills", installedSkillName)
 	refs := filepath.Join(dir, "references")
 	if err := os.MkdirAll(refs, 0o755); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestSkillInstallReplacesReadOnlyOldCopy(t *testing.T) {
 // says the new skill is installed and names the leftover directory.
 func TestSkillInstallReportsLeftoverOldCopy(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "gw")
+	dir := filepath.Join(root, installedSkillName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

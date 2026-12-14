@@ -1591,6 +1591,9 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Request access") {
 		t.Fatalf("gw docs requests: code=%d err=%q out=%q", code, errOut, out)
 	}
+	if !strings.Contains(out, "\nPlease approve <approval_url>\n") {
+		t.Fatalf("gw docs requests missing approval message template:\n%s", out)
+	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "no-such-topic")
 	if code != exitError || out != "" || !strings.Contains(errOut, "topic_not_found") {
 		t.Fatalf("gw docs unknown: code=%d out=%q err=%q", code, out, errOut)

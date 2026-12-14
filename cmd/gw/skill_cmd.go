@@ -26,11 +26,12 @@ func printSkillUsage(w io.Writer) {
 	fmt.Fprintln(w, "       gw skill install <dir>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Print the gw agent skill (SKILL.md) built into this gw, or install the whole")
-	fmt.Fprintln(w, "skill (SKILL.md and references/) as the directory <dir>, for example")
-	fmt.Fprintln(w, "~/.claude/skills/gw. An existing <dir> is replaced in one step, so no file")
-	fmt.Fprintln(w, "of an older version remains; it must be empty or an earlier install (it has")
-	fmt.Fprintln(w, "a SKILL.md). Missing parent directories are created. <dir> may be the")
-	fmt.Fprintln(w, "current directory (gw skill install .); cd into it again afterwards.")
+	fmt.Fprintln(w, "skill (SKILL.md and references/) into <dir>. For example, use")
+	fmt.Fprintln(w, "~/.claude/skills/gw-github-ssh-cloud-access.")
+	fmt.Fprintln(w, "An existing <dir> must be empty or contain SKILL.md. The new copy")
+	fmt.Fprintln(w, "replaces it in one step. Missing parent directories are created.")
+	fmt.Fprintln(w, "To install into the current directory, run gw skill install . and")
+	fmt.Fprintln(w, "then cd into the directory again.")
 }
 
 func runSkill(_ context.Context, args []string, opts cliOptions) int {

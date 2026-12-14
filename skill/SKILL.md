@@ -1,5 +1,5 @@
 ---
-name: gw
+name: gw-github-ssh-cloud-access
 description: "Credentials and remote access via `gw`: GitHub repos, PRs, issues and CI, git clone/push and commit signing, SSH and file transfer to configured build/deploy boxes, AWS, Cloudflare, Hetzner, and raw secrets. Always use `gw` and check `gw caps` instead of running raw `gh`, `git push`, `ssh`, `scp`, or assuming a box hostname is unreachable. Never ask for or handle raw tokens or keys."
 ---
 
@@ -10,17 +10,33 @@ Bastion's policy allows it whenever you use it, with no request and no grant
 (under the usual policy this includes, for example, reading repositories and
 pushing your own `agent/<name>/*` branches; see `standing:` in `gw caps` for
 your Bastion's full list). Access not covered by standing rules needs a grant.
-The loop:
+
+## Asking the human to approve
+
+Send one message per pending request as soon as `gw add` prints an
+`approval_url` (exit 10).
+
+```text
+Please approve <approval_url>
+```
+
+Replace `approval_url` with the full URL exactly as `gw` printed it. Keep the
+angle brackets so the human sees the full address as a Markdown autolink.
+Then run `gw wait` in the same turn. Do not retry the operation or work around
+the request while it is pending. If the human declines, report it and stop.
+Ask for the same access again only when there is new information.
+
+Give `gw wait` a command timeout of at least 60 seconds. You can do work
+covered by standing access, such as cloning a repository, or make local
+edits before or while waiting.
+
+## Workflow
 
 1. Check `gw caps` for a named capability that fits your task; otherwise work
    out every permission the task needs beyond standing access (`gw caps --full`
    lists every permission) and add them in one `gw add`.
-2. If it prints an `approval_url` (exit 10), show that link to the human
-   immediately, then run `gw wait` in the same turn—do not end your turn
-   waiting for a reply, because `gw wait` blocks until the human decides. Give
-   `gw wait` a generous command timeout (60s+, not 1s polling). You may do
-   standing-access work (such as `gw git clone` and local edits) before or
-   while waiting.
+2. If it prints an `approval_url` (exit 10), follow
+   [Asking the human to approve](#asking-the-human-to-approve).
 3. Do the work with `gw git`, `gw gh`, `gw ssh`, `gw aws`, `gw cf`, `gw hcloud` or `gw run`.
 4. Release what you hold with `gw rm --all`.
 

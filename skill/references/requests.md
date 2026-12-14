@@ -2,26 +2,21 @@
 
 ## Examples
 
-Ask for everything up front, show the link immediately, and wait in the same turn:
+Ask for everything up front and follow
+[Asking the human to approve](../SKILL.md#asking-the-human-to-approve)
+when `gw add` prints a link.
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@feat/*' sign:commit   # needs approval
 # status: pending, approval_url: https://..., expires_at: ...  (exit 10)
-# Show approval_url to the human immediately, then run gw wait in the same turn
-# (do not end your turn waiting for a reply; use a generous timeout, e.g. 60s+):
+# Send "Please approve <approval_url>" with the exact URL inside angle brackets.
 gw wait                                   # exit 0 approved, 11 declined, 12 expired
 ```
 
-If `gw wait` exits `11` (`declined`), report the decline and stop—do not
-re-request the same permission or try workarounds.
-
-Add a forgotten permission while the request is still pending (same link; an
-open approval page must be refreshed before approving):
-
-```sh
-gw add github:actions:write=OWNER/REPO   # needs approval
-gw wait
-```
+Send the approval message once and run `gw wait` in the same turn. Do not
+retry the operation or work around a pending request. If `gw wait` exits
+`11` (`declined`), report the decline and stop. Ask for the same access again
+only when there is new information.
 
 Raw-secret budgets, AWS source IP:
 
@@ -94,8 +89,8 @@ request).
 
 | Reason | Status | What happened and what to do |
 | --- | --- | --- |
-| `request_declined` | declined | The human declined. Ask them before adding the same pairs again. |
-| `request_expired` | expired | Nobody decided in time. `gw add` again and pass the new link. |
+| `request_declined` | declined | Report the decline and stop. Ask for the same access again only when there is new information. |
+| `request_expired` | expired | Nobody decided in time. If you still need access, use `gw add` and send the approval message for the new request. |
 | `cleared_by_identity` | canceled | You ran `gw clear`. |
 | `config_changed` | expired | a Bastion config reload left no approver for the pairs or changed what they refer to. Check `gw caps`, then `gw add` again. |
 | `internal_error` | expired | Bastion failed while approving. `gw add` again; tell the human if it repeats. |
@@ -158,8 +153,9 @@ pair with an allowed alternative, `alternative: run: gw add ...` (or the pair
 and `(standing access: no gw add needed)`).
 
 A missing grant names the exact pair (the error's `need` field) and ends with
-`run: gw add ...`: run it, pass the new link, `gw wait`, retry. The command
-carries the terms the pair needs: `--source-ip '<ip>'` for AWS, and
+`run: gw add ...`. Run it and follow the approval flow if it needs a human.
+Retry the operation once the grant is available. The command carries the
+terms the pair needs, including `--source-ip '<ip>'` for AWS and
 `--max-redemptions <n>` for a raw secret whose access rule sets a
 redemption cap (`<n>` is that cap). When policy would refuse that pair
 (`refused` in `need`), there is no `gw add` command: the message says

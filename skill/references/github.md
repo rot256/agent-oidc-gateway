@@ -20,7 +20,7 @@ usual policy):
 
 ```sh
 gw add github:pull-requests:write=OWNER/REPO   # needs approval
-gw wait                       # pass the approval_url to the human first
+gw wait                       # send the approval message first
 gw gh pr create -R OWNER/REPO --title "feat: add login" --body "Adds login."
 ```
 
@@ -28,7 +28,7 @@ Start a feature on a shared branch pattern (needs approval):
 
 ```sh
 gw add 'github:contents:write=OWNER/REPO@feat/*' github:pull-requests:write=OWNER/REPO   # needs approval
-gw wait                       # pass the approval_url to the human first
+gw wait                       # send the approval message first
 gw git clone https://github.com/OWNER/REPO.git && cd REPO
 gw git checkout -b feat/login
 gw git commit -am "feat: add login"
@@ -36,7 +36,9 @@ gw git push -u origin HEAD
 ```
 
 `gw add` exits 10 while a request is pending, so do not chain it with `&&`.
-Run `gw wait` only when it printed an `approval_url`.
+If it prints an `approval_url`, send the
+[approval message](../SKILL.md#asking-the-human-to-approve) before running
+`gw wait`.
 
 Read-only work (standing access under the usual policy, nothing to add):
 

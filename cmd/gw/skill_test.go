@@ -765,6 +765,17 @@ func TestSkillTerminalReasons(t *testing.T) {
 
 var markdownLink = regexp.MustCompile(`\]\(([^)#]+\.md)\)`)
 
+func TestSkillApprovalMessageTemplate(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const template = "```text\nPlease approve <approval_url>\n```"
+	if !strings.Contains(string(raw), template) {
+		t.Fatalf("SKILL.md must contain the approval message template %q", template)
+	}
+}
+
 func TestSkillLinks(t *testing.T) {
 	pages := loadSkill(t)
 	root := skillPageNamed(t, pages, "SKILL.md")

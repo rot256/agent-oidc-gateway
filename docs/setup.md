@@ -26,7 +26,7 @@ And the `gw` binary with its agent skill. `gw` builds and runs on Linux only
 GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
 install -m 0755 gw /usr/local/bin/gw
 gw --version
-gw skill install "$HOME/.claude/skills/gw"
+gw skill install "$HOME/.claude/skills/gw-github-ssh-cloud-access"
 ```
 
 `gw skill install <dir>` writes the skill (`SKILL.md` and `references/`) that
@@ -196,7 +196,9 @@ Signed pushes are not supported.
 
 **Walkthrough.** Use `gw git` (or the `git` symlink) for GitHub remotes.
 Replace `OWNER/REPO` with your repository; `branch_prefix` from `gw caps --full`
-already ends with `/`:
+already ends with `/`. If `gw add` prints an approval URL, send
+`Please approve <approval_url>` with the full URL inside the angle brackets,
+then run `gw wait`.
 
 ```sh
 PREFIX=$(gw caps --full | awk '/^branch_prefix: / { print $2; exit }')

@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const installedSkillName = "gw-github-ssh-cloud-access"
+
 func runSkillCLI(t *testing.T, cwd string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
@@ -123,6 +125,9 @@ func TestSkillPrintsSKILLMD(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := runSkillCLI(t, t.TempDir())
+	if !strings.HasPrefix(out, "---\nname: "+installedSkillName+"\n") {
+		t.Fatalf("gw skill output must name %q in the frontmatter", installedSkillName)
+	}
 	if code != exitOK || out != string(want) || errOut != "" {
 		t.Fatalf("gw skill: exit %d, stderr %q, stdout equal to SKILL.md: %v", code, errOut, out == string(want))
 	}
@@ -130,7 +135,7 @@ func TestSkillPrintsSKILLMD(t *testing.T) {
 
 func TestSkillInstallNewDirectory(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "skills", "gw") // parent does not exist yet
+	dir := filepath.Join(root, "skills", installedSkillName) // parent does not exist yet
 	if code, out, errOut := runSkillCLI(t, root, "install", dir); code != exitOK || out != "" || errOut != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
@@ -144,15 +149,15 @@ func TestSkillInstallNewDirectory(t *testing.T) {
 
 func TestSkillInstallRelativeDirectory(t *testing.T) {
 	root := t.TempDir()
-	if code, _, errOut := runSkillCLI(t, root, "install", "gw"); code != exitOK {
+	if code, _, errOut := runSkillCLI(t, root, "install", installedSkillName); code != exitOK {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	assertSkillInstalled(t, filepath.Join(root, "gw"))
+	assertSkillInstalled(t, filepath.Join(root, installedSkillName))
 }
 
 func TestSkillInstallReplacesEarlierInstall(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "gw")
+	dir := filepath.Join(root, installedSkillName)
 	if err := os.MkdirAll(filepath.Join(dir, "references", "old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -241,11 +246,11 @@ func TestSkillInstallUnwritableParent(t *testing.T) {
 	if os.WriteFile(filepath.Join(root, "probe"), nil, 0o644) == nil {
 		t.Skip("running with permission to write a read-only directory")
 	}
-	code, _, errOut := runSkillCLI(t, root, "install", filepath.Join(root, "gw"))
+	code, _, errOut := runSkillCLI(t, root, "install", filepath.Join(root, installedSkillName))
 	if code != exitError || !strings.HasPrefix(errOut, "gw skill install: ") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
-	if _, err := os.Lstat(filepath.Join(root, "gw")); err == nil {
+	if _, err := os.Lstat(filepath.Join(root, installedSkillName)); err == nil {
 		t.Error("install into an unwritable parent created the target")
 	}
 }
@@ -268,7 +273,7 @@ func TestSkillUsage(t *testing.T) {
 	for _, args := range [][]string{{"skill", "--help"}, {"help", "skill"}} {
 		var out, errOut bytes.Buffer
 		code := run(context.Background(), args, t.TempDir(), func(string) string { return "" }, &out, &errOut, time.Now)
-		if code != exitOK || !strings.HasPrefix(out.String(), "Usage: gw skill\n       gw skill install <dir>\n") || errOut.Len() != 0 {
+		if code != exitOK || !strings.HasPrefix(out.String(), "Usage: gw skill\n       gw skill install <dir>\n") || !strings.Contains(out.String(), "~/.claude/skills/"+installedSkillName) || errOut.Len() != 0 {
 			t.Errorf("gw %q: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
 		}
 	}

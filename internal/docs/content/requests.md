@@ -69,6 +69,21 @@ created. Adding pairs to it does not move that time. Once the pending request
 is decided (approved, declined, expired, or cleared), the next manual `gw add`
 starts a new pending request with a new link.
 
+## Asking the human to approve
+
+Send one message per pending request as soon as `gw add` prints an
+`approval_url` (exit 10).
+
+```text
+Please approve <approval_url>
+```
+
+Replace `approval_url` with the full URL exactly as `gw` printed it. Keep the
+angle brackets so the human sees the full address as a Markdown autolink.
+Then run `gw wait` in the same turn. Do not retry the operation or work around
+the request while it is pending. If the human declines, report it and stop.
+Ask for the same access again only when there is new information.
+
 Wait for the pending request with `gw wait`, cancel it without touching active
 grants with `gw clear`, check grants and requests with `gw status`, and release
 active grants with `gw rm`:

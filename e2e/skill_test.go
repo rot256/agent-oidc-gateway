@@ -15,6 +15,7 @@ import (
 // TestIntegrationGWSkill runs the real gw binary's skill command, without
 // enrollment, as an operator installing or updating the agent skill would.
 func TestIntegrationGWSkill(t *testing.T) {
+	const installedSkillName = "gw-github-ssh-cloud-access"
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
 	want := repoSkillFiles(t)
@@ -77,13 +78,13 @@ func TestIntegrationGWSkill(t *testing.T) {
 	})
 	t.Run("fresh relative directory", func(t *testing.T) {
 		base := t.TempDir()
-		if code, out, errOut := run(t, base, "skill", "install", "skills/gw"); code != 0 || out != "" || errOut != "" {
+		if code, out, errOut := run(t, base, "skill", "install", filepath.Join("skills", installedSkillName)); code != 0 || out != "" || errOut != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
-		installed(t, filepath.Join(base, "skills", "gw"))
+		installed(t, filepath.Join(base, "skills", installedSkillName))
 	})
 	t.Run("update an earlier install", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "gw")
+		dir := filepath.Join(t.TempDir(), installedSkillName)
 		oldCopy(t, dir)
 		if code, _, errOut := run(t, root, "skill", "install", dir); code != 0 || errOut != "" {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
@@ -91,7 +92,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		installed(t, dir)
 	})
 	t.Run("current empty directory", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "gw")
+		dir := filepath.Join(t.TempDir(), installedSkillName)
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +103,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		installed(t, dir)
 	})
 	t.Run("current earlier install", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "gw")
+		dir := filepath.Join(t.TempDir(), installedSkillName)
 		oldCopy(t, dir)
 		if code, _, errOut := run(t, dir, "skill", "install", "."); code != 0 || !strings.Contains(errOut, "your current directory was the old copy") {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
@@ -111,7 +112,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 	})
 	t.Run("read-only old copy", func(t *testing.T) {
 		base := t.TempDir()
-		dir := filepath.Join(base, "gw")
+		dir := filepath.Join(base, installedSkillName)
 		oldCopy(t, dir)
 		refs := filepath.Join(dir, "references")
 		if err := os.Chmod(refs, 0o555); err != nil {
@@ -156,7 +157,7 @@ func TestIntegrationGWSkill(t *testing.T) {
 		if os.WriteFile(filepath.Join(parent, "probe"), nil, 0o644) == nil {
 			t.Skip("running with permission to write a read-only directory")
 		}
-		code, _, errOut := run(t, root, "skill", "install", filepath.Join(parent, "gw"))
+		code, _, errOut := run(t, root, "skill", "install", filepath.Join(parent, installedSkillName))
 		if code != 1 || !strings.HasPrefix(errOut, "gw skill install: ") {
 			t.Fatalf("exit %d, stderr %q", code, errOut)
 		}
