@@ -148,7 +148,11 @@ type RemoteAPIError struct {
 	policyMessage string
 	// targetMessage is the gateway's explanation of an invalid_target
 	// refusal: why the named target does not fit the permission.
-	targetMessage        string
+	targetMessage string
+	// reasonMessage is the gateway's own description of an error whose
+	// code it sends for several causes (gatewayReasonCodes), shown
+	// instead of the code's fixed description.
+	reasonMessage        string
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
 }
@@ -202,6 +206,9 @@ func (e *RemoteAPIError) Error() string {
 		return fmt.Sprintf("gateway rejected gw %s. Upgrade gw.", buildinfo.Version)
 	}
 	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
+		if e.reasonMessage != "" {
+			return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, e.reasonMessage)
+		}
 		if e.policyMessage != "" {
 			return fmt.Sprintf("gateway error (%d %s): %s: %s", e.Status, e.Code, desc, e.policyMessage)
 		}
@@ -359,6 +366,17 @@ var remoteErrors = []remoteErrorInfo{
 	{http.StatusInternalServerError, "internal_error", "gateway could not complete the request", false},
 	{http.StatusInternalServerError, "invalid_raw_value", "the raw secret cannot be delivered as an environment value", false},
 }
+
+// gatewayReasonCodes are the codes the gateway sends for several causes,
+// each with its own message: upstream_unavailable for an unavailable GitHub,
+// a failed repository lookup, GitHub's log storage, AWS or a Cloudflare
+// lookup; upstream_forbidden for a refused request, a refused repository
+// lookup or a token without a scope; upstream_gone and result_too_large
+// for GitHub results and logs; tokenize_capacity for an identity's or the
+// gateway's limit. The fixed description cannot say which cause it was,
+// so gw shows the gateway's message (written by the gateway, never
+// GitHub's) and keeps the code.
+var gatewayReasonCodes = []string{"upstream_unavailable", "upstream_forbidden", "upstream_gone", "result_too_large", "tokenize_capacity"}
 
 // Gateway error codes gw handles where they occur rather than through
 // remoteErrors.
