@@ -429,6 +429,19 @@ func withGWDir(env []string, dir string) []string {
 	return append(slices.Clone(env), gwclient.EnvDir+"="+filepath.Join(dir, ".gw"))
 }
 
+// stateDirGetenv returns getenv with GW_DIR naming dir/.gw, for an
+// in-process gw init: it otherwise reuses any .gw above the test's
+// directory, a workspace of the caller's.
+func stateDirGetenv(dir string, getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
+	state := filepath.Join(dir, ".gw")
+	return func(k string) string {
+		if k == gwclient.EnvDir {
+			return state
+		}
+		return getenv(k)
+	}
+}
+
 func appendTestExecEnv(env []string) []string {
 	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
 		env = append(env, "GOCOVERDIR="+coverDir)

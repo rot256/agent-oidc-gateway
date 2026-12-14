@@ -458,7 +458,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	}
 	_, err := gwclient.Init(context.Background(), gwclient.InitOptions{
 		Cwd:    expiredWS,
-		Getenv: expiredInitEnv,
+		Getenv: stateDirGetenv(expiredWS, expiredInitEnv),
 		Now:    func() time.Time { return expiredNow },
 	})
 	if err != nil {

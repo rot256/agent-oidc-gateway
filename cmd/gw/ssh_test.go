@@ -918,13 +918,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  healthyDir,
 		Slug: "healthy",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(healthyDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      healthyGW.origin,
 				gwclient.EnvServerCert:  healthyGW.pinFile,
 				gwclient.EnvClientToken: healthyGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return now },
 	}); err != nil {
 		t.Fatalf("init healthy: %v", err)
@@ -941,13 +941,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  staleDir,
 		Slug: "stale",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(staleDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      staleGW.origin,
 				gwclient.EnvServerCert:  staleGW.pinFile,
 				gwclient.EnvClientToken: staleGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return staleTime },
 	}); err != nil {
 		t.Fatalf("init stale: %v", err)
@@ -964,13 +964,13 @@ func TestSSHOfflineOracle(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  expiredDir,
 		Slug: "expired",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(expiredDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      expiredGW.origin,
 				gwclient.EnvServerCert:  expiredGW.pinFile,
 				gwclient.EnvClientToken: expiredGW.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return expiredTime },
 	}); err != nil {
 		t.Fatalf("init expired: %v", err)
@@ -1072,13 +1072,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 	if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 		Cwd:  workDir,
 		Slug: "conformance",
-		Getenv: func(k string) string {
+		Getenv: stateDirGetenv(workDir, func(k string) string {
 			return map[string]string{
 				gwclient.EnvOrigin:      mg.origin,
 				gwclient.EnvServerCert:  mg.pinFile,
 				gwclient.EnvClientToken: mg.token,
 			}[k]
-		},
+		}),
 		Now: func() time.Time { return now },
 	}); err != nil {
 		t.Fatalf("gwclient.Init: %v", err)
@@ -1678,13 +1678,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 			Cwd:  v6Work,
 			Slug: "conformance-v6",
-			Getenv: func(k string) string {
+			Getenv: stateDirGetenv(v6Work, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      v6MG.origin,
 					gwclient.EnvServerCert:  v6MG.pinFile,
 					gwclient.EnvClientToken: v6MG.token,
 				}[k]
-			},
+			}),
 			Now: func() time.Time { return now },
 		}); err != nil {
 			t.Fatalf("init v6: %v", err)
@@ -1731,13 +1731,13 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 		if _, err := gwclient.Init(t.Context(), gwclient.InitOptions{
 			Cwd:  lhWork,
 			Slug: "conformance-localhost",
-			Getenv: func(k string) string {
+			Getenv: stateDirGetenv(lhWork, func(k string) string {
 				return map[string]string{
 					gwclient.EnvOrigin:      lhMG.origin,
 					gwclient.EnvServerCert:  lhMG.pinFile,
 					gwclient.EnvClientToken: lhMG.token,
 				}[k]
-			},
+			}),
 			Now: func() time.Time { return now },
 		}); err != nil {
 			t.Fatalf("init localhost: %v", err)

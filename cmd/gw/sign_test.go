@@ -985,7 +985,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	if _, err := gwclient.Init(context.Background(), gwclient.InitOptions{
 		Cwd:    expiredWSDir,
-		Getenv: expiredInitEnv,
+		Getenv: stateDirGetenv(expiredWSDir, expiredInitEnv),
 		Now:    func() time.Time { return expiredNow },
 	}); err != nil {
 		t.Fatalf("expired workspace Init: %v", err)
