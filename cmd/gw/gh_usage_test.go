@@ -69,6 +69,7 @@ func TestGHUsageErrorsWithoutNativeGHCredentials(t *testing.T) {
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "xdg"),
 		"GH_CONFIG_DIR=" + ghConfig,
 		ghTelemetryOff,
+		ghNoUpdateNotifier,
 		"HTTPS_PROXY=http://127.0.0.1:1",
 		"HTTP_PROXY=http://127.0.0.1:1",
 		"LC_ALL=C",
@@ -229,7 +230,15 @@ func TestGHJSONFieldListsMatchOracle(t *testing.T) {
 	ghOracle := requireGHOracle(t)
 	home := t.TempDir()
 	requireNoGHTelemetry(t, home)
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"), "LC_ALL=C", ghTelemetryOff}
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, "xdg"),
+		"GH_CONFIG_DIR=" + filepath.Join(home, "ghcfg"),
+		"LC_ALL=C",
+		ghTelemetryOff,
+		ghNoUpdateNotifier,
+	}
 	const listing = "Specify one or more comma-separated fields for `--json`:\n"
 	for _, cmd := range ghRoutedCommands() {
 		code, _, errOut := runSubprocess(t, home, env, nil, ghOracle, cmd[0], cmd[1], "--json")
