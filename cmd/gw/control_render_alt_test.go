@@ -131,6 +131,26 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 			wantPublicKey:  true,
 			wantGlobalConf: true,
 		},
+		{
+			name: "line_separator_u2028",
+			caps: gwclient.CapabilitiesResponse{
+				Name:             "dev",
+				CommitIdentity:   &gwclient.CommitIdentityCapability{Name: "Ada\u2028Lovelace", Email: "ada@example.com"},
+				SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
+			},
+			wantPublicKey:  true,
+			wantGlobalConf: true,
+		},
+		{
+			name: "paragraph_separator_u2029",
+			caps: gwclient.CapabilitiesResponse{
+				Name:             "dev",
+				CommitIdentity:   &gwclient.CommitIdentityCapability{Name: "Ada\u2029Lovelace", Email: "ada@example.com"},
+				SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
+			},
+			wantPublicKey:  true,
+			wantGlobalConf: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b bytes.Buffer
@@ -353,11 +373,28 @@ func TestCapabilitiesRenderRealFixtureCatalogPassesGWAdd(t *testing.T) {
 		"hcloud:write":               claimNeedsApproval,
 		"aws:assume":                 claimStanding,
 		"cloudflare:dns-edit":        claimNeedsApproval,
+		"cloudflare:workers":         claimNeedsApproval,
+	}
+	// Rows whose permissions are not covered by any access rule in
+	// examples/gateway.yaml must print clearly marked <...> placeholders
+	// rather than guessed or denied concrete targets.
+	wantPlaceholder := map[string]string{
+		"hcloud:dangerous":          "hcloud:dangerous=<project>",
+		"hcloud:dns":                "hcloud:dns=prod/<zone>",
+		"hetzner:storage:read":      "hetzner:storage:read=<project>",
+		"hetzner:storage:write":     "hetzner:storage:write=<project>",
+		"hetzner:storage:dangerous": "hetzner:storage:dangerous=<project>",
 	}
 
 	for i, line := range rendered {
 		row := caps.Permissions[i]
 		tok, _, _ := strings.Cut(line, " ")
+		if wantTok, isPlaceholder := wantPlaceholder[row.Permission]; isPlaceholder {
+			if tok != wantTok {
+				t.Fatalf("row %d (%s): leading token = %q, want placeholder %q (line: %q)", i, row.Permission, tok, wantTok, line)
+			}
+			continue
+		}
 		if tok == "" || strings.ContainsAny(tok, "<>") {
 			t.Fatalf("row %d (%s): leading token %q is not a configured example (line: %q)", i, row.Permission, tok, line)
 		}
@@ -385,7 +422,11 @@ func TestCapabilitiesRenderRealFixtureCatalogPassesGWAdd(t *testing.T) {
 		if outcome.code == "invalid_pairs" {
 			t.Fatalf("row %d (%s): gw add %q returned invalid_pairs: %s", i, row.Permission, tok, outcome.why)
 		}
-		if want, ok := wantAccepted[row.Permission]; ok && outcome.claim != want {
+		want, ok := wantAccepted[row.Permission]
+		if !ok {
+			t.Fatalf("row %d (%s): unexpected row not in wantAccepted or wantPlaceholder", i, row.Permission)
+		}
+		if outcome.claim != want {
 			t.Fatalf("row %d (%s): gw add %q got claim=%q (exit=%d code=%q why=%q), want %q",
 				i, row.Permission, tok, outcome.claim, outcome.exit, outcome.code, outcome.why, want)
 		}
@@ -398,13 +439,104 @@ func TestCapabilitiesRenderRealFixtureCatalogPassesGWAdd(t *testing.T) {
 		"  ssh:box1:agent=box1 (syntax: ssh:<box>:<account>=<box>)",
 		"  hcloud:read=staging ",
 		"  hcloud:write=prod ",
+		"  hcloud:dns=prod/<zone> ",
 		"  aws:assume=example-role ",
 		`  cloudflare:dns-edit=example.com (target: zone name (e.g. example.com) or "account", depending on the scope)`,
+		`  cloudflare:workers=account (target: zone name (e.g. example.com) or "account", depending on the scope)`,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("gw caps missing configured example %q:\n%s", want, out.String())
 		}
 	}
+}
+
+// Verify policy-driven example selection for non-standing DNS targets
+// (Cloudflare and Hetzner), wildcard Cloudflare zones, and standing raw
+// secrets when an alphabetically earlier denied raw secret exists.
+func TestCapabilitiesRenderDynamicRuleExamples(t *testing.T) {
+	baseYAML := string(examplegateway.Filled(t, filepath.Join("..", "..")))
+	cf := cffake.New(t, false)
+
+	renderAndSubmit := func(t *testing.T, yamlText, wantPerm, wantTok string) skillOutcome {
+		t.Helper()
+		gw := newSkillGateway(t, []byte(yamlText), cf)
+		res := gw.call(t, http.MethodGet, gwclient.RouteCapabilities, nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET capabilities: HTTP %d: %s", res.Code, res.Body)
+		}
+		var caps gwclient.CapabilitiesResponse
+		if err := json.Unmarshal(res.Body.Bytes(), &caps); err != nil {
+			t.Fatalf("decode capabilities: %v", err)
+		}
+		var out bytes.Buffer
+		printCapabilities(&out, caps)
+		var gotTok string
+		for _, line := range strings.Split(out.String(), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, wantPerm+"=") {
+				gotTok, _, _ = strings.Cut(trimmed, " ")
+				break
+			}
+		}
+		if gotTok != wantTok {
+			t.Fatalf("%s rendered token = %q, want %q\n%s", wantPerm, gotTok, wantTok, out.String())
+		}
+		if strings.ContainsAny(gotTok, "<>") {
+			return skillOutcome{}
+		}
+		cmd, msg, ok := parseAddArgs([]string{gotTok})
+		if !ok {
+			t.Fatalf("parseAddArgs(%q) failed: %s", gotTok, msg)
+		}
+		return gw.add(t, cmd)
+	}
+
+	t.Run("non-standing cloudflare DNS example.org", func(t *testing.T) {
+		modified := strings.Replace(baseYAML, `"cloudflare:dns-edit example.com"`, `"cloudflare:dns-edit example.org"`, 1)
+		if modified == baseYAML {
+			t.Fatal("failed to patch cloudflare:dns-edit rule in example YAML")
+		}
+		out := renderAndSubmit(t, modified, "cloudflare:dns-edit", "cloudflare:dns-edit=example.org")
+		if out.claim != claimNeedsApproval {
+			t.Fatalf("cloudflare:dns-edit=example.org got %+v, want needs approval", out)
+		}
+	})
+
+	t.Run("wildcard cloudflare zone prints placeholder", func(t *testing.T) {
+		modified := strings.Replace(baseYAML, `"cloudflare:dns-edit example.com"`, `"cloudflare:dns-edit *"`, 1)
+		if modified == baseYAML {
+			t.Fatal("failed to patch cloudflare:dns-edit wildcard rule in example YAML")
+		}
+		renderAndSubmit(t, modified, "cloudflare:dns-edit", "cloudflare:dns-edit=<zone>")
+	})
+
+	t.Run("non-standing hetzner DNS rule prod/example.org", func(t *testing.T) {
+		modified := strings.Replace(baseYAML,
+			"- \"hcloud:write prod\"",
+			"- \"hcloud:write prod\"\n    - \"hcloud:dns prod/example.org\"",
+			1)
+		if modified == baseYAML {
+			t.Fatal("failed to patch hcloud:dns rule in example YAML")
+		}
+		out := renderAndSubmit(t, modified, "hcloud:dns", "hcloud:dns=prod/example.org")
+		if out.claim != claimNeedsApproval {
+			t.Fatalf("hcloud:dns=prod/example.org got %+v, want needs approval", out)
+		}
+	})
+
+	t.Run("standing raw secret preferred over earlier denied aa-archive", func(t *testing.T) {
+		modified := strings.Replace(baseYAML,
+			"  deploy-key:\n",
+			"  aa-archive:\n    raw: true\n    value: archive-secret-value\n  deploy-key:\n",
+			1)
+		if modified == baseYAML {
+			t.Fatal("failed to add aa-archive raw secret in example YAML")
+		}
+		out := renderAndSubmit(t, modified, "token:raw", "token:raw=deploy-key")
+		if out.claim != claimStanding {
+			t.Fatalf("token:raw=deploy-key got %+v, want standing", out)
+		}
+	})
 }
 
 // When no resources are configured in caps, permissions fall back to clearly
@@ -440,13 +572,13 @@ func TestCapabilitiesRenderUnconfiguredFallbacksUsePlaceholders(t *testing.T) {
 		"  hcloud:read=<project> ",
 		"  hcloud:dns=<project>/<zone> ",
 		"  aws:assume=<template> ",
-		"  cloudflare:dns-edit=example.com ",
+		"  cloudflare:dns-edit=<zone|account> ",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("unconfigured caps missing %q:\n%s", want, got)
 		}
 	}
-	for _, bad := range []string{"secret-name", "box1:deploy", "readonly", "=prod"} {
+	for _, bad := range []string{"secret-name", "box1:deploy", "readonly", "=prod", "=example.com"} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("unconfigured caps leaked hard-coded name %q:\n%s", bad, got)
 		}

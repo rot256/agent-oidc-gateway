@@ -6,6 +6,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -182,6 +183,30 @@ func (c *memoryCore) awsAllowedTargetsLocked(p agentpki.SealedPrincipal, templat
 			continue
 		}
 		out = append(out, t.String())
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// cloudflareAllowedTargetsLocked returns, sorted, the targets that a policy
+// rule on any access path names for scope and policy allows the principal
+// (such as "account", a concrete zone name, or "*" for any zone). Callers hold
+// c.mu.
+func (c *memoryCore) cloudflareAllowedTargetsLocked(p agentpki.SealedPrincipal, scope string) []string {
+	perm := cloudflare.PermissionPrefix + scope
+	var out []string
+	for _, rule := range c.cfg.PolicyRules() {
+		if !cloudflare.IsPermission(rule.Permission) {
+			continue
+		}
+		cfRule, err := cloudflare.ParseRule(rule.Permission, rule.Target)
+		if err != nil || (cfRule.Scope != "*" && cfRule.Scope != scope) {
+			continue
+		}
+		if cfRule.Target != "*" && c.refusedLocked(p, perm, cfRule.Target) {
+			continue
+		}
+		out = append(out, cfRule.Target)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

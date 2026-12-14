@@ -306,8 +306,9 @@ type AgentCapability struct {
 
 // CloudflareScopeCapability describes one configured Cloudflare scope.
 type CloudflareScopeCapability struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
 }
 
 // CloudflareCapability describes Cloudflare proxy settings and scopes.
@@ -1031,8 +1032,9 @@ func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
 			cf.Scopes = make([]CloudflareScopeCapability, len(caps.Cloudflare.Scopes))
 			for i, sc := range caps.Cloudflare.Scopes {
 				cf.Scopes[i] = CloudflareScopeCapability{
-					Name:        SanitizeDisplayText(sc.Name),
-					Description: SanitizeDisplayText(sc.Description),
+					Name:           SanitizeDisplayText(sc.Name),
+					Description:    SanitizeDisplayText(sc.Description),
+					AllowedTargets: sanitizeStringSlice(sc.AllowedTargets),
 				}
 			}
 		}
