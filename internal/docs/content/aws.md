@@ -78,15 +78,22 @@ shared AWS credential files (`AWS_SHARED_CREDENTIALS_FILE`,
 the standard AWS shared config and credential chains. In an enrolled workspace
 with a supported path, it wires a read-only `AWS_CONFIG_FILE` whose default
 profile calls the installed `gw` binary and combines compatible live AWS
-grants, just like `gw aws`. With AWS selectors unset, AWS credential
-preparation does not contact the gateway until the tool requests credentials.
-For generic programs, `gw run` preserves your `HOME`; `gw aws` and `gw run aws`
-also use an isolated `HOME` so AWS CLI commands such as `sso logout` cannot
-touch caller caches. The installed `gw` path and the workspace path (or
-`GW_DIR`) used for AWS config may contain only ASCII letters, digits, spaces,
-and `. _ - + / @ , :`. In an unenrolled workspace, both `gw run` and `gw aws`
-set `AWS_CONFIG_FILE=/dev/null` so SDKs and local commands such as
-`aws --version` load cleanly and find no credentials. In an enrolled workspace
+grants, just like `gw aws`. Credential vending itself stays lazy until the tool
+requests credentials. When `GW_ORIGIN` and a bootstrap token are set and the
+workspace has no usable enrollment (none yet, or an expired certificate),
+`gw aws` and `gw run aws` enroll once before starting the AWS CLI, and `gw run`
+replaces an expired certificate in an existing workspace (failing if
+`GW_AWS_TARGET` is set, or warning and continuing otherwise); once enrolled,
+preparation with selectors unset contacts nothing until credentials are
+requested. For generic programs, `gw run` preserves your `HOME`; `gw aws` and
+`gw run aws` also use an isolated `HOME` so AWS CLI commands such as
+`sso logout` cannot touch caller caches. The installed `gw` path and the
+workspace path (or `GW_DIR`) used for AWS config may contain only ASCII letters,
+digits, spaces, and `. _ - + / @ , :`. Without a usable enrollment (for example
+when no bootstrap settings are set, when enrollment fails with selectors unset,
+or for a generic `gw run` outside any workspace), `gw run` and `gw aws` set
+`AWS_CONFIG_FILE=/dev/null` so SDKs and local commands such as `aws --version`
+load cleanly and find no credentials. In an enrolled workspace
 whose workspace or `gw` path contains unsupported characters, `gw run` still
 launches generic programs with `AWS_CONFIG_FILE=/dev/null` (no helper), while
 `gw aws` and `gw run aws` report the path error. To resolve raw secret

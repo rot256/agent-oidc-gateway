@@ -22,8 +22,15 @@ files (`AWS_SHARED_CREDENTIALS_FILE`, `AWS_CREDENTIAL_PROFILES_FILE`, and
 `AWS_EC2_METADATA_DISABLED=true`). In an enrolled workspace with a supported
 path, it wires a read-only `AWS_CONFIG_FILE` that fetches gateway credentials
 lazily on first AWS use, combining compatible live grants when no target is
-set. Unenrolled workspaces, or workspaces whose path (or `gw` path) contains
-characters outside the supported AWS path alphabet, get no AWS helper config:
+set. When `GW_ORIGIN` and a bootstrap token are set, `gw run aws` enrolls on
+first use even without a workspace (warning and continuing offline if
+enrollment fails while selectors and references are unset), whereas generic
+programs such as `gw run terraform plan` without selectors, references, or an
+existing workspace stay offline without enrolling; in an existing workspace
+with an expired certificate, `gw run` replaces the identity before writing
+`AWS_CONFIG_FILE` (costing no gateway request once enrolled, while credential
+vending remains lazy). When no workspace is enrolled, or when the workspace or
+`gw` path contains characters outside the supported AWS path alphabet,
 `AWS_CONFIG_FILE` is set to `/dev/null` so generic programs and SDKs load
 cleanly and find no credentials. If the gateway is unreachable or has no AWS
 grants, an AWS call likewise fails via the credential helper instead of falling
@@ -36,7 +43,8 @@ variable shown in the error.
 An explicit AWS or Hetzner selection requires a reachable gateway and a live
 matching grant before launch, even for version checks. With provider selectors
 and references unset, local commands such as `gw run aws --version` and
-`gw run hcloud version` work offline.
+`gw run hcloud version` still run offline (with a warning if initial enrollment
+or expired-certificate replacement fails).
 
 For generic programs, `gw run` preserves your `HOME` (so configs such as
 `~/.gitconfig` and `~/.terraformrc` remain reachable). Only `gw aws` and
