@@ -236,6 +236,8 @@ func pairUsage(permission string) string {
 		return "aws:assume TEMPLATE[@EXACT-RESOURCE-ARN]"
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (empty target)"
+	case permission == githubpolicy.PermToken:
+		return "github:token (empty target)"
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):

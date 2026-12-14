@@ -175,6 +175,7 @@ type Service struct {
 	cfgProvider            ConfigProvider
 	log                    *auditlog.Logger
 	baseURLOverride        string
+	proxyOrigins           map[string]string
 	baseHTTPClient         *http.Client
 	apiClient              *http.Client
 	logRedirectClient      *http.Client

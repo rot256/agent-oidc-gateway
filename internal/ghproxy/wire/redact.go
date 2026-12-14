@@ -50,7 +50,7 @@ func (r Redactor) Copy(dst io.Writer, src io.Reader) error {
 		n, readErr := src.Read(buf[keep:])
 		data := buf[:keep+n]
 		safe := max(0, len(data)-r.longest+1)
-		if readErr != nil {
+		if readErr == io.EOF {
 			safe = len(data)
 		}
 		for safe > 0 {

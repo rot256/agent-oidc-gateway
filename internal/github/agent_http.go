@@ -12,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
@@ -21,6 +22,8 @@ import (
 // supplied only by the agent listener, never deserialized from a request.
 func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 	return map[string]credservice.AgentOperation{
+		wire.Route:      s.serveProxy,
+		wire.CheckRoute: s.checkProxy,
 		api.Prefix + api.PRCreate: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a title, body, and valid head branch.",
 			func(i api.PRCreateInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRCreateInput) (*api.PRMutationResult, error) {

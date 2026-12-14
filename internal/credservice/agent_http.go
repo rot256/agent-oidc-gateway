@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -195,6 +196,11 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			} else {
 				status = m.serveControl(w, r, identity, route, fence)
 			}
+		}
+		// The GitHub relay records the terminal upstream outcome itself.
+		// Authentication and routing refusals still use the control audit.
+		if route == wire.Route && err == nil && r.URL.RawQuery == "" {
+			return
 		}
 		args := []any{"method", r.Method, "route", route, "principal_id", identity.ID(),
 			"status", status, "duration_ms", time.Since(start).Milliseconds()}

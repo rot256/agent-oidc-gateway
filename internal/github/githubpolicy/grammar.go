@@ -14,6 +14,7 @@ import (
 // GitHub repository permissions mirroring GitHub's own repository permission
 // categories, plus github:read as a shorthand for all four read permissions.
 const (
+	PermToken             = "github:token"
 	PermRead              = "github:read"
 	PermContentsRead      = "github:contents:read"
 	PermContentsWrite     = "github:contents:write"

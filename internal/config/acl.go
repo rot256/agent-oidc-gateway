@@ -463,8 +463,8 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs:
-		if target != "" {
+	case perm == logpolicy.PermLogs || perm == githubpolicy.PermToken:
+		if target != "" || len(opts) != 0 {
 			return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnexpectedTarget, Rule: raw, Permission: perm}
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
@@ -535,6 +535,9 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 
 	case r.Permission == sshpolicy.PermSignCommit:
 		return pair.Permission == sshpolicy.PermSignCommit
+
+	case r.Permission == githubpolicy.PermToken:
+		return pair.Permission == githubpolicy.PermToken && pair.Target.Kind == grants.TargetNone
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs

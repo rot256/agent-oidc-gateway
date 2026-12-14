@@ -36,6 +36,7 @@ const (
 // time by the writes the identity holds then. Reading the gateway log
 // always needs a grant.
 var standingClasses = map[string]StandingClass{
+	githubpolicy.PermToken:             StandingAllowed,
 	githubpolicy.PermRead:              StandingAllowed,
 	githubpolicy.PermContentsRead:      StandingAllowed,
 	githubpolicy.PermContentsWrite:     StandingAllowed,

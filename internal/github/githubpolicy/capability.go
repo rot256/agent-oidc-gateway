@@ -16,6 +16,7 @@ const Scope = "any repository the owner can reach (exact owner/name; trailing * 
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
+		{Permission: PermToken, Description: "Full access through the proxy as the configured GitHub account"},
 		{Permission: PermRead, Description: "Shorthand that expands to all four GitHub read permissions (contents, pull requests, issues, actions)", TargetFormat: "owner/name"},
 		{Permission: PermContentsRead, Description: "Clone, fetch, and view repository metadata and README", TargetFormat: "owner/name"},
 		{Permission: PermContentsWrite, Description: "Push branches or tags matching a pattern (bare owner/name covers any branch @*, never tags; trailing * allowed), merge into matching base branches, and modify workflow files over git; implies contents read; add 'delete' or tag 'update' explicitly", TargetFormat: "owner/name[@<branch-pattern>][ delete] or owner/name@tag:<tag-pattern>[ delete][ update]"},
