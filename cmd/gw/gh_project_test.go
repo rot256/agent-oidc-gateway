@@ -650,9 +650,9 @@ func ghProjectPTY(t *testing.T, dir string, env []string, bin string, args ...st
 	}
 	defer ptm.Close()
 	_ = unix.IoctlSetWinsize(int(pts.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80})
-	if termios, tErr := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS); tErr == nil {
+	if termios, tErr := unix.IoctlGetTermios(int(pts.Fd()), ioctlReadTermios); tErr == nil {
 		termios.Oflag &^= unix.ONLCR
-		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSETS, termios)
+		_ = unix.IoctlSetTermios(int(pts.Fd()), ioctlWriteTermios, termios)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

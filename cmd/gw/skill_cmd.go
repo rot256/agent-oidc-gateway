@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	gwskill "github.com/rot256/agent-oidc-gateway/skill"
-	"golang.org/x/sys/unix"
 )
 
 // Errors from gw skill install. The target directory is replaced only when
@@ -143,7 +142,7 @@ func (e *skillLeftoverError) Unwrap() error { return e.Err }
 
 // installSkill writes every file of src into a new temporary directory next
 // to dir, then moves it into place: a plain rename when dir is absent, or an
-// atomic exchange (renameat2 RENAME_EXCHANGE) with the existing dir, whose
+// atomic exchange with the existing dir, whose
 // old contents are then removed. Readers see either the old or the new
 // skill, never a mix. Every failure is returned: before the move, after
 // removing the staged copy; after an exchange whose old copy cannot be
@@ -183,7 +182,7 @@ func installSkill(src fs.FS, dir string) (err error) {
 		moved = true
 		return nil
 	}
-	if err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, unix.RENAME_EXCHANGE); err != nil {
+	if err := exchangeSkillDirs(tmp, dir); err != nil {
 		return &os.LinkError{Op: "exchange", Old: tmp, New: dir, Err: err}
 	}
 	moved = true // tmp now holds the old skill
