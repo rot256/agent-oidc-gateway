@@ -116,6 +116,37 @@ func TestRESTReadRegistration(t *testing.T) {
 	}
 }
 
+func TestRESTReleaseTagPath(t *testing.T) {
+	const root = "/repos/Acme/Widgets"
+	for _, tt := range []struct{ escaped, tag string }{
+		{"/releases/tags/v1", "v1"},
+		{"/releases/tags/v1.2.3+build.4", "v1.2.3+build.4"},
+		{"/releases/tags/sdk%2Fv1.2.3", "sdk/v1.2.3"},
+		{"/releases/tags/sdk%2Fpr%C3%A9%25", "sdk/pré%"},
+	} {
+		plan, err := PlanREST(http.MethodGet, root+tt.escaped, "")
+		if err != nil || plan.Operation != ReleaseView || plan.Grant.Permission != githubpolicy.PermContentsRead ||
+			plan.Grant.Target.String() != "acme/widgets" || !slices.Equal(plan.Suffix, []string{"releases", "tags", tt.tag}) {
+			t.Errorf("%s registered as %+v: %v", tt.escaped, plan, err)
+		}
+	}
+	for _, path := range []string{
+		root + "/releases/tags/sdk%2F..%2Fv1.2.3",
+		root + "/releases/tags/sdk%2F%252e%252e%2Fv1.2.3",
+		root + "/releases/tags/sdk%252Fv1.2.3",
+		root + "/releases/tags/sdk%2fv1.2.3",
+		root + "/releases/tags/sdk/v1.2.3",
+		root + "/releases%2Flatest",
+		root + "/actions/runs/43%2Fjobs",
+		root + "/%72eleases/tags/sdk%2Fv1.2.3",
+		"/repos/Acme%2FWidgets/release/releases/tags/sdk%2Fv1.2.3",
+	} {
+		if _, err := PlanREST(http.MethodGet, path, ""); err == nil {
+			t.Errorf("registered ambiguous REST path %q", path)
+		}
+	}
+}
+
 func TestRESTActionReadRegistration(t *testing.T) {
 	const root = "/repos/Acme/Widgets"
 	for _, tt := range []struct {

@@ -31,6 +31,7 @@ func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
 		{"/actions/runs/43/jobs", `{"total_count":1,"jobs":[{"id":17,"run_id":44}]}`, policy.ErrUpstreamResponse},
 		{"/releases/17", `{"id":18,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/tags/v1", `{"id":17,"tag_name":"v2","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
+		{"/releases/tags/sdk%2Fv1.2.3", `{"id":17,"tag_name":"sdk%2Fv1.2.3","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/latest", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z"}`, policy.ErrUpstreamResponse},
 	} {
 		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")

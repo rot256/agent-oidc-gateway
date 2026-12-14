@@ -3,6 +3,7 @@ package policy
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,8 +14,11 @@ import (
 
 const maxRESTPage = 10
 
+var pathEscapeSequence = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
 // REST binds a response projection to a validated repository-relative route.
-// The dispatcher prepends the repository's authorized numeric ID.
+// Suffix holds decoded path components. The dispatcher prepends the repository's
+// authorized numeric ID and escapes each component when building the request.
 type REST struct {
 	Read
 	Suffix []string
@@ -23,8 +27,8 @@ type REST struct {
 	page   int
 }
 
-func PlanREST(method, path, rawQuery string) (REST, error) {
-	rest, ok := strings.CutPrefix(path, "/repos/")
+func PlanREST(method, escapedPath, rawQuery string) (REST, error) {
+	rest, ok := strings.CutPrefix(escapedPath, "/repos/")
 	if method != http.MethodGet || !ok {
 		return REST{}, ErrUnmapped
 	}
@@ -44,7 +48,16 @@ func PlanREST(method, path, rawQuery string) (REST, error) {
 	case restPath(plan.Suffix, "releases", ":id"):
 		plan.Operation = ReleaseView
 		plan.ID, _ = strconv.ParseInt(plan.Suffix[1], 10, 64)
-	case restPath(plan.Suffix, "releases", "tags", ":tag"):
+	case len(plan.Suffix) == 3 && restPath(plan.Suffix[:2], "releases", "tags"):
+		// A release tag is the only route component that may be escaped.
+		// Reject an escape that would acquire meaning on a second decode.
+		escapedTag := plan.Suffix[2]
+		tag, err := url.PathUnescape(escapedTag)
+		if err != nil || len(tag) > 256 || githubpolicy.ValidateUTF8TagName(tag) != nil ||
+			url.PathEscape(tag) != escapedTag || pathEscapeSequence.MatchString(tag) {
+			return REST{}, ErrUnmapped
+		}
+		plan.Suffix[2] = tag
 		plan.Operation = ReleaseView
 	default:
 		permission = githubpolicy.PermActionsRead
@@ -95,10 +108,6 @@ func restPath(path []string, pattern ...string) bool {
 		case ":id":
 			id, err := strconv.ParseInt(path[i], 10, 64)
 			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != path[i] {
-				return false
-			}
-		case ":tag":
-			if len(path[i]) > 256 || githubpolicy.ValidateUTF8TagName(path[i]) != nil {
 				return false
 			}
 		default:

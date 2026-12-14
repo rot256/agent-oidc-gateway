@@ -86,7 +86,7 @@ func TestNativeGitHubReadPolicyParity(t *testing.T) {
 						}
 						read = plan.Read
 					} else {
-						rest, err := policy.PlanREST(r.Method, r.URL.Path, r.URL.RawQuery)
+						rest, err := policy.PlanREST(r.Method, r.URL.EscapedPath(), r.URL.RawQuery)
 						if err != nil {
 							return nil, err
 						}

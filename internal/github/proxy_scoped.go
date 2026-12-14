@@ -57,7 +57,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	token := strings.TrimSpace(cfg.Token.Reveal())
 	redactor := wire.NewRedactor(token)
 	audit.path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
-	if host != wire.APIHost || target.RawPath != "" || target.ForceQuery {
+	if host != wire.APIHost || target.ForceQuery {
 		return scopedPlanRefusal(w, policy.ErrUnmapped)
 	}
 
@@ -66,7 +66,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 	var rest policy.REST
 	var err error
 	if method == http.MethodPost && target.Path == "/graphql" {
-		if target.RawQuery != "" {
+		if target.RawPath != "" || target.RawQuery != "" {
 			return scopedPlanRefusal(w, policy.ErrUnmapped)
 		}
 		controller := http.NewResponseController(w)
@@ -93,7 +93,7 @@ func (s *Service) serveScopedProxy(w http.ResponseWriter, r *http.Request, ident
 		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			return scopedPlanRefusal(w, policy.ErrUnmapped)
 		}
-		rest, err = policy.PlanREST(method, target.Path, target.RawQuery)
+		rest, err = policy.PlanREST(method, target.EscapedPath(), target.RawQuery)
 		if err != nil {
 			return scopedPlanRefusal(w, err)
 		}

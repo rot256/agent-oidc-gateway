@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/policy"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -45,10 +47,18 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	}
 	const slug, parent, source = "Acme/widgets", "Other/upstream", "Other/source"
 	const repositoryNode = "R_widgets_fixture"
+	const slashTag = "sdk/v1.2.3"
+	const escapedSlashTag = "sdk%2Fv1.2.3"
+	const tagsRoute = "/releases/tags/"
+	slashRelease := map[string]any{
+		"id": 18, "tag_name": slashTag, "name": "SDK release", "body": "SDK release notes",
+		"created_at": "2026-01-02T03:04:05Z", "published_at": "2026-01-02T03:04:06Z",
+		"html_url": "https://github.com/acme/widgets/releases/tag/" + slashTag, "assets": []any{},
+	}
 	id, relatedID := githubrepo.ID(slug), githubrepo.ID(parent)
 	sourceID := githubrepo.ID(source)
 	pinned := fmt.Sprintf("/repositories/%d", id)
-	var calls atomic.Int32
+	var calls, slashReleaseCalls atomic.Int32
 	var wrongMetadata, wrongRoot, wrongFork, pauseRead atomic.Bool
 	var graphCalls atomic.Int32
 	readStarted, readStopped := make(chan struct{}), make(chan struct{})
@@ -87,6 +97,14 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				})
 			case pinned + "/releases/tags/draft":
 				w.WriteHeader(http.StatusNotFound)
+			case pinned + tagsRoute + slashTag:
+				if got := r.URL.EscapedPath(); got != pinned+tagsRoute+escapedSlashTag {
+					t.Errorf("pinned release path = %q", got)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				slashReleaseCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(slashRelease)
 			case pinned + "/actions/runs", pinned + "/actions/runs/43":
 				run := map[string]any{
 					"id": 43, "name": "build", "display_title": "Fixture run", "workflow_id": 45, "run_number": 2, "run_attempt": 1,
@@ -265,6 +283,39 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := run("release", "view", "-R", slug); got.code != 0 || !strings.Contains(got.out, "Fixture release") {
 		t.Fatalf("default scoped release view: %+v", got)
 	}
+	for _, tt := range []struct {
+		name  string
+		flags []string
+	}{
+		{name: "text"},
+		{name: "JSON", flags: []string{"--json", "tagName,name"}},
+	} {
+		t.Run("published slash tag "+tt.name, func(t *testing.T) {
+			args := append([]string{"release", "view", slashTag, "-R", slug}, tt.flags...)
+			native := invokeReadGH(t, gh, args, runCommand, func(_ context.Context, host string, r *http.Request) (*http.Response, error) {
+				response := httptest.NewRecorder()
+				response.Header().Set("Content-Type", "application/json")
+				switch {
+				case host == wire.APIHost && r.Method == http.MethodGet && r.URL.EscapedPath() == "/repos/"+slug+tagsRoute+escapedSlashTag:
+					_ = json.NewEncoder(response).Encode(slashRelease)
+				case host == wire.APIHost && r.Method == http.MethodPost && r.URL.Path == "/graphql":
+					_, _ = response.WriteString(`{"data":{"repository":{"release":{"databaseId":18,"isDraft":false}}}}`)
+				default:
+					return nil, fmt.Errorf("unexpected native release request %s %s", r.Method, r.URL.EscapedPath())
+				}
+				return response.Result(), nil
+			})
+			if native.code != 0 || !strings.Contains(native.out, slashTag) {
+				t.Fatalf("native slash-tag reference: %+v", native)
+			}
+			before := slashReleaseCalls.Load()
+			got := run(args...)
+			requireCommandResult(t, got, native)
+			if slashReleaseCalls.Load() != before+1 {
+				t.Fatal("expected one request with the escaped tag at the numeric repository URL")
+			}
+		})
+	}
 	fixture.grant(t, githubpolicy.PermActionsRead, slug)
 	if got := run("run", "list", "-R", slug, "--limit", "2"); got.code != 0 || !strings.Contains(got.out, "Second fixture run") ||
 		!strings.Contains(got.out, "Fixture workflow") || strings.Contains(got.out, "source-branch") {
@@ -339,6 +390,24 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Close() })
 	client := proxyFixtureClient(t, p.URL, p.CAPath)
+	for _, suffix := range []string{
+		tagsRoute + "sdk%2F..%2Fv1.2.3",
+		tagsRoute + "sdk%252Fv1.2.3",
+		tagsRoute + "sdk%2fv1.2.3",
+		tagsRoute + "sdk/v1.2.3",
+		"/releases%2Flatest",
+		"/actions/runs/43%2Fjobs",
+	} {
+		before := calls.Load()
+		resp, err := client.Get("https://api.github.com/repos/" + slug + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || calls.Load() != before {
+			t.Errorf("ambiguous request path %q returned HTTP %d and made %d provider calls", suffix, resp.StatusCode, calls.Load()-before)
+		}
+	}
 	pauseRead.Store(true)
 	reply := make(chan error, 1)
 	go func() {
