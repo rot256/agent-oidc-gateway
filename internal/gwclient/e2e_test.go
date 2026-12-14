@@ -712,33 +712,33 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Active same-origin identity: gw init refuses replacement.
-	if _, err := Init(context.Background(), InitOptions{
+	// 1. Active same-origin identity: gw init keeps it.
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil {
-		t.Fatal("expected Init to refuse replacing active same-origin identity")
+	}); err != nil || !res.Unchanged {
+		t.Fatalf("expected Init to keep the active same-origin identity: %+v, %v", res, err)
 	}
 	if gw.checkHits.Load() != 0 {
 		t.Fatalf("expected 0 /enroll/check calls for active identity, got %d", gw.checkHits.Load())
 	}
 
-	// 2. Same-key CA certificate renewal: existing leaf remains valid; Init refuses.
+	// 2. Same-key CA certificate renewal: existing leaf remains valid; Init keeps it.
 	gw.Advance(time.Hour)
 	renewedSameKeyCA, err := agentpki.RenewCACertSameKey(gw.ca, gw.Now(), 365*24*time.Hour)
 	if err != nil {
 		t.Fatalf("RenewCACertSameKey: %v", err)
 	}
 	gw.reload(renewedSameKeyCA, nil, 7*24*time.Hour, 30*24*time.Hour)
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "rot",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil {
-		t.Fatal("expected Init to refuse replacement after same-key CA renewal")
+	}); err != nil || !res.Unchanged {
+		t.Fatalf("expected Init to keep the identity after same-key CA renewal: %+v, %v", res, err)
 	}
 
 	// 3. Locked gateway: Init refuses replacement and preserves active generation.
@@ -1098,14 +1098,15 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 	gwDir := filepath.Join(workDir, ".gw")
 
 	// Two concurrent Init calls serialize under workspace lock: exactly one
-	// enrolls and the other sees the active enrollment and refuses cleanly.
+	// enrolls and the other sees the active enrollment and keeps it.
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
+	results := make([]InitResult, 2)
 	for i := range errs {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, errs[idx] = Init(context.Background(), InitOptions{
+			results[idx], errs[idx] = Init(context.Background(), InitOptions{
 				Cwd:    workDir,
 				Slug:   "race",
 				Getenv: gw.env(gwDir),
@@ -1114,17 +1115,18 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	succeeded := 0
-	activeErrs := 0
-	for _, err := range errs {
-		if err == nil {
-			succeeded++
-		} else if errors.Is(err, ErrActiveEnrollment) {
-			activeErrs++
+	enrolledNew, unchanged := 0, 0
+	for i, err := range errs {
+		switch {
+		case err != nil:
+		case results[i].Unchanged:
+			unchanged++
+		default:
+			enrolledNew++
 		}
 	}
-	if succeeded != 1 || activeErrs != 1 {
-		t.Fatalf("expected 1 concurrent Init success and 1 active-enrollment refusal, got succeeded=%d activeErrs=%d (errs=%v)", succeeded, activeErrs, errs)
+	if enrolledNew != 1 || unchanged != 1 {
+		t.Fatalf("expected 1 concurrent Init to enroll and 1 to find it enrolled, got enrolled=%d unchanged=%d (errs=%v)", enrolledNew, unchanged, errs)
 	}
 
 	// Advance +25h and run 4 concurrent OpenGatewaySession renewals: all succeed
@@ -1238,13 +1240,15 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 	}
 	_ = sess.Close()
 
-	// gw init against a different origin (gwB) replaces cleanly and retires gen A.
+	// gw init --replace against a different origin (gwB) replaces cleanly
+	// and retires gen A.
 	gwB.Advance(25 * time.Hour)
 	second, err := Init(context.Background(), InitOptions{
-		Cwd:    workDir,
-		Slug:   "age-b",
-		Getenv: gwB.env(gwDir),
-		Now:    gwB.Now,
+		Cwd:     workDir,
+		Slug:    "age-b",
+		Getenv:  gwB.env(gwDir),
+		Now:     gwB.Now,
+		Replace: true,
 	})
 	if err != nil {
 		t.Fatalf("Init on different origin gwB: %v", err)
@@ -1333,12 +1337,12 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 	_ = s2.Close()
 
 	// gw init MUST probe the gateway and REFUSE replacing this live identity.
-	if _, err := Init(context.Background(), InitOptions{
+	if res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "stale-advisory",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); !errors.Is(err, ErrActiveEnrollment) {
+	}); err != nil || !res.Unchanged {
 		t.Fatalf("expected Init to refuse replacing live identity despite stale advisory deadline, got %v", err)
 	}
 
@@ -1603,14 +1607,14 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 
 	// Duplicate gw init probes read-only GET /gw/v1/capabilities (never
 	// POST /gw/v1/renew), so it does not charge the hourly renewal throttle.
-	_, err = Init(context.Background(), InitOptions{
+	res, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "near-exp",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
-	if !errors.Is(err, ErrActiveEnrollment) {
-		t.Fatalf("expected active-enrollment refusal, got %v", err)
+	if err != nil || !res.Unchanged {
+		t.Fatalf("expected the active enrollment to be kept, got %+v, %v", res, err)
 	}
 	if gw.capsHits.Load() != 1 {
 		t.Fatalf("expected 1 GET /gw/v1/capabilities probe, got %d", gw.capsHits.Load())

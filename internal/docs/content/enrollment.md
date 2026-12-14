@@ -37,8 +37,13 @@ On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by
 `gw caps` and `gw status`). Renewal keeps the same name, key, and active grants.
 
-When an enrollment expires, is disabled, or points to a different origin or
-rotated client CA, run `gw init` again to enroll a new identity. `gw init`
+When an enrollment expires, is disabled, points to a rotated client CA, or
+was written by a `gw` version that this one cannot read, commands say so;
+run `gw init` again to enroll a new identity. `gw init`
+leaves a workspace already enrolled with this gateway as it is, and does not
+replace an enrollment with another gateway, or one in a workspace found in a
+parent directory rather than in `GW_DIR` or the current directory, unless run
+as `gw init --replace`. `gw init`
 removes superseded workspace keys and their generated configuration; running
 `gw aws` or `gw run` afterward generates fresh AWS configuration for the new
 identity (recreate any tool settings you saved inside a prior isolated AWS

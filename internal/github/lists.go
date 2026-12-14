@@ -191,7 +191,7 @@ func (r *viewReader) milestoneTitle(number int) (string, error) {
 		return "", err
 	}
 	if out.Repository == nil || !out.Repository.repoIdentity.matches(r.auth.RepoID, r.owner+"/"+r.repo) {
-		return "", credservice.ErrRepositoryIdentity
+		return "", repositoryChanged(r.owner + "/" + r.repo)
 	}
 	milestone := out.Repository.Milestone
 	if milestone == nil {
@@ -302,7 +302,7 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 		}
 		slug := r.owner + "/" + r.repo
 		if response.Repository == nil || !response.Repository.repoIdentity.matches(r.auth.RepoID, slug) {
-			return nil, 0, credservice.ErrRepositoryIdentity
+			return nil, 0, repositoryChanged(r.owner + "/" + r.repo)
 		}
 		if !pr {
 			if response.Repository.HasIssuesEnabled == nil {
@@ -324,11 +324,11 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 		totalCount = *list.Total
 		for _, row := range list.Nodes {
 			if row == nil {
-				return nil, 0, credservice.ErrRepositoryIdentity
+				return nil, 0, repositoryChanged(r.owner + "/" + r.repo)
 			}
 			validItem := validNumber(row.Number) && row.ID != ""
 			if !row.Repository.matches(r.auth.RepoID, slug) {
-				return nil, 0, credservice.ErrRepositoryIdentity
+				return nil, 0, repositoryChanged(r.owner + "/" + r.repo)
 			}
 			if !validItem {
 				return nil, 0, ErrUpstream

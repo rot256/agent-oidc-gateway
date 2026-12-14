@@ -63,7 +63,7 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 	}
 	up := response.Repository
 	if up == nil || !repoIDEquals(up.DatabaseID, auth.RepoID) || !strings.EqualFold(up.Name, inRepo) {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, repositoryChanged(owner + "/" + repo)
 	}
 	if up.Item == nil {
 		return nil, &APIError{StatusCode: http.StatusNotFound}

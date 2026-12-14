@@ -9,7 +9,7 @@
 gw caps                                   # hetzner_projects: <project> ...
 gw add hcloud:read=<project>              # staging: standing; prod: needs approval
 gw wait                                   # only if gw add printed approval_url
-gw hcloud server list
+GW_HCLOUD_PROJECT=<project> gw hcloud server list
 ```
 
 Whether read needs approval depends on the project: under the usual policy
@@ -26,7 +26,7 @@ Where a rule allows it, run `gw wait` if `gw add` printed an `approval_url`,
 then:
 
 ```sh
-gw hcloud storage-box list
+GW_HCLOUD_PROJECT=<project> gw hcloud storage-box list
 ```
 
 Write access. The usual policy allows `hcloud:write` only on `prod`, with
@@ -35,7 +35,7 @@ approval; `staging` is read-only there, so `gw add` refuses it:
 ```sh
 gw add hcloud:write=<project>             # prod: needs approval; staging: refused
 gw wait
-gw hcloud server create --name dev-1 --type <type> --image <image>
+GW_HCLOUD_PROJECT=<project> gw hcloud server create --name dev-1 --type <type> --image <image>
 ```
 
 Limit write to resources with a label. The label key must be listed in the
@@ -49,7 +49,7 @@ gw add 'hcloud:write=<project>[env=dev]'  # refused (invalid_pairs)
 Where the key is listed, once the pair is granted:
 
 ```sh
-gw hcloud server create --name dev-1 --type <type> --image <image> --label env=dev
+GW_HCLOUD_PROJECT=<project> gw hcloud server create --name dev-1 --type <type> --image <image> --label env=dev
 ```
 
 DNS for one zone or one record:
@@ -81,9 +81,10 @@ Quote targets with `[...]` in the shell.
 
 ## Reference
 
-- With exactly one project granted, `gw hcloud` picks it; otherwise set
-  `GW_HCLOUD_PROJECT=<project>`. `gw run` needs `GW_HCLOUD_PROJECT` unless the
-  program is `hcloud`.
+- With exactly one project accessible (counting both live grants and standing
+  access), `gw hcloud` picks it; otherwise set `GW_HCLOUD_PROJECT=<project>`
+  (including when a live grant competes with standing access on another
+  project). `gw run` needs `GW_HCLOUD_PROJECT` unless the program is `hcloud`.
 - `gw hcloud` uses an empty config and isolated home and clears `HCLOUD_*` and
   `HETZNER_*`; plain `hcloud` keeps your own contexts. Help and version run
   offline.

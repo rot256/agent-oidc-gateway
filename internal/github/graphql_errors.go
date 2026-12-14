@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -103,6 +104,20 @@ func isChecksRollupPath(path []string) bool {
 	_, err := strconv.Atoi(path[n-3])
 	return path[n-5] == checksAlias && path[n-4] == "nodes" && err == nil &&
 		path[n-2] == "commit" && path[n-1] == "statusCheckRollup"
+}
+
+// onlyForbiddenUnder reports whether every error is FORBIDDEN at prefix or
+// below it in the response.
+func (e *GraphQLError) onlyForbiddenUnder(prefix ...string) bool {
+	if len(e.Errors) == 0 {
+		return false
+	}
+	for _, entry := range e.Errors {
+		if entry.Type != "FORBIDDEN" || len(entry.Path) < len(prefix) || !slices.Equal(entry.Path[:len(prefix)], prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *GraphQLError) allOfType(t string) bool {

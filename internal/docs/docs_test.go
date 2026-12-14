@@ -188,3 +188,40 @@ func TestGitDroppedConnectionQualified(t *testing.T) {
 		}
 	}
 }
+
+func TestHetznerAndCloudflareSelectionDocsAccountForStandingAccess(t *testing.T) {
+	norm := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
+
+	hcloudTopic, ok := docs.Topic("hcloud")
+	if !ok {
+		t.Fatal(`Topic("hcloud") missing`)
+	}
+	cfTopic, ok := docs.Topic("cloudflare")
+	if !ok {
+		t.Fatal(`Topic("cloudflare") missing`)
+	}
+	hetznerSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "hetzner.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "cloudflare.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := norm(hcloudTopic); !strings.Contains(got, "live grant or standing access") ||
+		strings.Contains(got, "When exactly one project has a live grant, `gw hcloud` selects it") {
+		t.Errorf("docs topic hcloud omits standing access from automatic selection rule")
+	}
+	if got := string(hetznerSkill); !strings.Contains(got, "GW_HCLOUD_PROJECT=<project> gw hcloud server list") ||
+		!strings.Contains(got, "GW_HCLOUD_PROJECT=<project> gw hcloud server create") {
+		t.Errorf("hetzner.md skill examples must set GW_HCLOUD_PROJECT when staging standing access competes with prod")
+	}
+	if got := norm(cfTopic); !strings.Contains(got, "combines live grants and exact standing rules") ||
+		strings.Contains(got, "When exactly one Cloudflare grant is live, or one standing rule names a single scope and target and no grant is live") {
+		t.Errorf("docs topic cloudflare still omits competing standing access from single-grant selection rule")
+	}
+	if got := norm(cfSkill); !strings.Contains(got, "live Cloudflare grants and exact standing rules together name one") {
+		t.Errorf("cloudflare.md skill reference omits combined live+standing candidate rule")
+	}
+}

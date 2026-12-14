@@ -302,7 +302,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	for _, item := range []struct {
 		dir, name string
 	}{{workA, "alpha"}, {workB, "beta"}} {
-		out, errOut, code := runGW(item.dir, baseEnv(item.dir, gwclient.EnvClientToken+"="+bootstrapToken), []string{"init", "--name", item.name}, "")
+		out, errOut, code := runGW(item.dir, withGWDir(baseEnv(item.dir, gwclient.EnvClientToken+"="+bootstrapToken), item.dir), []string{"init", "--name", item.name}, "")
 		if code != 0 {
 			t.Fatalf("gw init (%s) failed: code=%d stdout=%q stderr=%q", item.name, code, out, errOut)
 		}

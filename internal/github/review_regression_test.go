@@ -87,8 +87,8 @@ func TestCIRerunRepositoryIdentityAndGrantActivity(t *testing.T) {
 	currentID = repoID
 	beforeStale := liveGrants()
 	w := reviewCall(t, h, peer, api.CIRerun, `{"repo":"acme/widgets","run_id":12}`)
-	if w.Code != http.StatusForbidden || post != 0 {
-		t.Fatalf("stale repo ID rerun returned %d (posts=%d) %s, want 403", w.Code, post, w.Body.String())
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "repository_identity_changed") || post != 0 {
+		t.Fatalf("stale repo ID rerun returned %d (posts=%d) %s, want 409 repository_identity_changed", w.Code, post, w.Body.String())
 	}
 	if afterStale := liveGrants(); afterStale[stale.grantIDs[0]].LastUsedAt != beforeStale[stale.grantIDs[0]].LastUsedAt {
 		t.Fatal("denied stale-repo rerun refreshed stale grant")
@@ -149,7 +149,7 @@ func TestCIRunsPinsEveryPageAndHandlesDeletedWorkflow(t *testing.T) {
 			svc, _ := newTestService(t, srv, nil, [2]string{"github:actions:read", "acme/widgets"})
 			out, err := svc.CIRuns(t.Context(), CIRunsInput{Repo: "acme/widgets", Branch: branch, PerPage: 2})
 			if replacement {
-				if out != nil || !errors.Is(err, credservice.ErrRepositoryIdentity) || workflowPages.Load() != 0 {
+				if out != nil || !errors.Is(err, &credservice.RepositoryError{Cause: credservice.RepositoryIdentityChanged}) || workflowPages.Load() != 0 {
 					t.Fatalf("expected a repository identity error, got %+v, %v", out, err)
 				}
 			} else if err != nil || len(out.Runs) != 1 || out.Runs[0].ID != 2 || out.Runs[0].WorkflowName != "Historical name" || workflowPages.Load() != 1 {
@@ -259,7 +259,7 @@ func TestAgentGitHubRepositoryLookupAndAudit(t *testing.T) {
 		code   string
 	}{
 		{nil, 7, http.StatusOK, ""},
-		{githubpolicy.ErrRepoNotFound, 7, http.StatusForbidden, "grant_missing"},
+		{githubpolicy.ErrRepoNotFound, 7, http.StatusNotFound, "repo_not_found"},
 		{errors.New("GitHub repository lookup returned HTTP 503"), 7, http.StatusBadGateway, "upstream_unavailable"},
 		{context.DeadlineExceeded, 7, http.StatusBadGateway, "upstream_unavailable"},
 	} {
@@ -393,7 +393,7 @@ func TestPRViewCheckPages(t *testing.T) {
 		{name: "populated and paginated", rollup: "populated"},
 		{name: "empty", rollup: "empty"},
 		{name: "null"},
-		{name: "replaced repo on second page", rollup: "populated", replaced: true, wantErr: credservice.ErrRepositoryIdentity},
+		{name: "replaced repo on second page", rollup: "populated", replaced: true, wantErr: &credservice.RepositoryError{Cause: credservice.RepositoryIdentityChanged}},
 		{name: "missing PR statistic", rollup: "missing count", wantErr: ErrUpstream},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

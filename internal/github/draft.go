@@ -61,7 +61,7 @@ func (s *Service) setPRDraft(ctx context.Context, auth *credservice.Authorizatio
 	changed := response.Change.PullRequest
 	if changed == nil || changed.ID != pr.NodeID || changed.Number != pr.Number ||
 		changed.BaseRepo == nil || !repoIDEquals(changed.BaseRepo.DatabaseID, auth.RepoID) {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, repositoryChanged(owner + "/" + repo)
 	}
 	if changed.IsDraft == nil || *changed.IsDraft != draft || changed.Title == "" || changed.URL == "" ||
 		changed.State != "OPEN" || ValidateSHA(changed.HeadRefOID) != nil {

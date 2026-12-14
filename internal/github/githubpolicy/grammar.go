@@ -79,9 +79,24 @@ func IsPermission(perm string) bool {
 }
 
 var (
-	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	// reOwner matches a user or organization login (alphanumerics and
+	// dashes), optionally followed by the "_<shortcode>" GitHub appends to
+	// Enterprise Managed User logins (3 to 8 alphanumerics).
+	reOwner = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9]{3,8})?$`)
 	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
+
+// maxOwnerLen is GitHub's limit on account names, an Enterprise Managed
+// User's underscore and shortcode included.
+const maxOwnerLen = 39
+
+// ValidOwner reports whether owner is a valid GitHub account name: a user
+// or organization login, or an Enterprise Managed User login
+// "<handle>_<shortcode>"
+// (https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication).
+func ValidOwner(owner string) bool {
+	return len(owner) <= maxOwnerLen && reOwner.MatchString(owner)
+}
 
 // TargetReason classifies why a GitHub grant target failed validation.
 type TargetReason string
@@ -178,7 +193,7 @@ func ParseRepoTarget(raw string) (grantval.Target, error) {
 	if !ok || strings.Contains(name, "/") {
 		return grantval.Target{}, &TargetError{Reason: TargetReasonFormat, Value: raw}
 	}
-	if !reOwner.MatchString(owner) {
+	if !ValidOwner(owner) {
 		return grantval.Target{}, &TargetError{Reason: TargetReasonInvalidOwner, Value: owner}
 	}
 	if !reRepo.MatchString(name) || name == "." || name == ".." || strings.HasSuffix(strings.ToLower(name), ".git") {

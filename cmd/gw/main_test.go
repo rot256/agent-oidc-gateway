@@ -186,18 +186,27 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		gwclient.EnvServerCert:  pinFile,
 		gwclient.EnvClientToken: token,
 	}
-	getenv := func(k string) string { return env[k] }
+	// gw init names its workspace's state directory: it otherwise reuses
+	// any .gw above the test's directory.
+	getenvIn := func(ws string) gwclient.GetenvFunc {
+		return func(k string) string {
+			if k == gwclient.EnvDir {
+				return filepath.Join(ws, ".gw")
+			}
+			return env[k]
+		}
+	}
 
 	var stdout, stderr bytes.Buffer
 	// Digit-suffixed --name is refused with usage error explaining why.
-	code := run(context.Background(), []string{"init", "--name", "demo-app-2"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
+	code := run(context.Background(), []string{"init", "--name", "demo-app-2"}, workDir, getenvIn(workDir), &stdout, &stderr, func() time.Time { return baseNow })
 	if code != exitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "-<digits>") {
 		t.Fatalf("gw init --name demo-app-2: code=%d stdout=%q stderr=%q, want exitUsage explaining -<digits>", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
+	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenvIn(workDir), &stdout, &stderr, func() time.Time { return baseNow })
 	if code != exitOK {
 		t.Fatalf("gw init exit=%d, want 0 (stderr=%q)", code, stderr.String())
 	}
@@ -227,7 +236,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	curNow = baseNow.Add(time.Second)
-	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir2, getenv, &stdout, &stderr, nowFn)
+	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir2, getenvIn(workDir2), &stdout, &stderr, nowFn)
 	if code != exitOK || !strings.Contains(stdout.String(), "name: demo-app-2\n") {
 		t.Fatalf("second gw init: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}

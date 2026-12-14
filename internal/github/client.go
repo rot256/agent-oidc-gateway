@@ -51,7 +51,8 @@ var (
 	// ErrPolicyDenied indicates a request violates gateway GitHub policy (wrong prefix,
 	// non-default base, unowned PR, or disallowed CI trigger).
 	ErrPolicyDenied = errors.New("policy denied")
-	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the GitHub API.
+	// ErrRedirectBlocked indicates an unexpected HTTP redirect from the
+	// GitHub API, which is not followed. A RedirectError carries its status.
 	ErrRedirectBlocked = errors.New("github: unexpected redirect")
 	// ErrUpstream indicates a transport or protocol error talking to GitHub.
 	ErrUpstream = errors.New("github: upstream error")
@@ -82,9 +83,8 @@ var (
 	// ErrNotConfigured indicates GitHub credentials are not available.
 	ErrNotConfigured = errors.New("github: not configured")
 
-	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	reSHA   = regexp.MustCompile(`^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$`)
+	reRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reSHA  = regexp.MustCompile(`^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$`)
 )
 
 // APIError represents a non-2xx HTTP status returned by GitHub's REST API.
@@ -96,6 +96,9 @@ type APIError struct {
 	// headers GitHub documents for rate limits (Retry-After, or
 	// X-RateLimit-Remaining of 0), never from the message.
 	RateLimited bool
+	// RetryAfter is how long GitHub asks the client to wait before
+	// retrying a rate-limited request (githubpolicy.RateLimitWait).
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -103,6 +106,25 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("github api error (status %d): %s", e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("github api error (status %d)", e.StatusCode)
+}
+
+// RedirectError is a GitHub REST answer redirecting the request, which
+// the gateway does not follow. It matches ErrRedirectBlocked.
+type RedirectError struct {
+	StatusCode int
+}
+
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("github: unexpected redirect (status %d)", e.StatusCode)
+}
+
+func (e *RedirectError) Is(target error) bool { return target == ErrRedirectBlocked }
+
+// Permanent reports whether GitHub says the resource moved for good (301
+// Moved Permanently or 308 Permanent Redirect), as for a renamed
+// repository or a transferred issue, rather than for this request only.
+func (e *RedirectError) Permanent() bool {
+	return e.StatusCode == http.StatusMovedPermanently || e.StatusCode == http.StatusPermanentRedirect
 }
 
 // Authorizer is the subset of credservice.Service needed for grant checks.
@@ -298,7 +320,7 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 	if err != nil || target.Kind != grants.TargetRepo {
 		return "", "", fmt.Errorf("%w: repository must be owner/repo", ErrInvalidInput)
 	}
-	if !reOwner.MatchString(target.Owner) || !reRepo.MatchString(target.Repo) ||
+	if !githubpolicy.ValidOwner(target.Owner) || !reRepo.MatchString(target.Repo) ||
 		target.Repo == "." || target.Repo == ".." {
 		return "", "", fmt.Errorf("%w: invalid repository", ErrInvalidInput)
 	}
@@ -415,17 +437,18 @@ func (s *Service) doJSONPage(
 	tool, owner, repo, method string, segments []string, query url.Values,
 	reqBody, respOut any, more *bool,
 ) (int, error) {
-	return s.doAPI(ctx, auth, tool, method, segments, query, reqBody, respOut, more, "application/vnd.github+json", maxAPIResponseBytes)
+	return s.doAPI(ctx, auth, tool, method, segments, query, reqBody, respOut, more, "application/vnd.github+json", maxAPIResponseBytes, nil)
 }
 
 type rawAPIResponse []byte
 
 // doAPI shares the same dispatch fence and redirect policy for JSON and
-// fixed raw media types. Raw responses use a smaller download bound.
+// fixed raw media types. Raw responses use a smaller download bound. When
+// header is not nil, a successful response's headers are stored there.
 func (s *Service) doAPI(
 	ctx context.Context, auth *credservice.AuthorizationResult,
 	tool, method string, segments []string, query url.Values,
-	reqBody, respOut any, more *bool, mediaType string, limit int64,
+	reqBody, respOut any, more *bool, mediaType string, limit int64, header *http.Header,
 ) (int, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
@@ -495,6 +518,10 @@ func (s *Service) doAPI(
 			"code", "upstream_error",
 		)
 		if errors.Is(err, ErrRedirectBlocked) {
+			// The client returns the redirect's response with the error.
+			if resp != nil {
+				return resp.StatusCode, &RedirectError{StatusCode: resp.StatusCode}
+			}
 			return 0, ErrRedirectBlocked
 		}
 		return 0, ErrUpstream
@@ -563,6 +590,9 @@ func (s *Service) doAPI(
 		"status", resp.StatusCode,
 	)
 
+	if header != nil {
+		*header = resp.Header.Clone()
+	}
 	if raw, ok := respOut.(*rawAPIResponse); ok {
 		*raw = rawBody
 	} else if respOut != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(rawBody)) > 0 {
@@ -583,27 +613,12 @@ func (s *Service) doAPI(
 	return resp.StatusCode, nil
 }
 
-// isRateLimitResponse reports whether a GitHub error response refused the
-// request for a rate limit. GitHub answers both primary and secondary rate
-// limits with 403 or 429; a primary limit sets X-RateLimit-Remaining to 0
-// and a secondary limit may send Retry-After
-// (https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api).
-func isRateLimitResponse(status int, header http.Header) bool {
-	switch status {
-	case http.StatusTooManyRequests:
-		return true
-	case http.StatusForbidden:
-		return strings.TrimSpace(header.Get("Retry-After")) != "" ||
-			strings.TrimSpace(header.Get("X-RateLimit-Remaining")) == "0"
-	}
-	return false
-}
-
 // newGitHubAPIError is the error for a GitHub REST error response whose
-// body (bounded) is body.
+// body (bounded) is body. A rate limit is read from the headers GitHub
+// documents for it (githubpolicy.RateLimitWait), never from the message.
 func newGitHubAPIError(resp *http.Response, body []byte) *APIError {
 	apiErr := parseGitHubAPIError(resp.StatusCode, body)
-	apiErr.RateLimited = isRateLimitResponse(resp.StatusCode, resp.Header)
+	apiErr.RetryAfter, apiErr.RateLimited = githubpolicy.RateLimitWait(resp.StatusCode, resp.Header, time.Now())
 	return apiErr
 }
 

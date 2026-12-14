@@ -2,7 +2,9 @@ package credservice
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -66,7 +68,7 @@ func newConfiguredAWSFixture(t *testing.T, before func(*http.Request, stsfake.Ca
 	sts := stsfake.NewServer(t, f.now, func(r *http.Request, call stsfake.Call) bool {
 		if call.Form.Get("Action") == "AssumeRole" {
 			name, source := call.Form.Get("RoleSessionName"), call.Form.Get("SourceIdentity")
-			if !strings.HasPrefix(name, "grant-gr_") || len(name) > 64 || !strings.HasPrefix(source, "gateway-gr_") {
+			if !strings.HasPrefix(name, "grant-gr_") || len(name) > 64 || !strings.HasPrefix(source, "gateway-gr_") || len(source) > 64 {
 				t.Errorf("AssumeRole does not satisfy the documented role trust: name=%q source=%q", name, source)
 				return false
 			}
@@ -164,7 +166,7 @@ func (f *awsFixture) assertChain(t *testing.T, vend int, grantID string, end tim
 	if parent.Form.Get("Action") != "AssumeRole" || !parent.SignedBy("fixture-issuer-key", "") ||
 		parent.Form.Get("RoleArn") != awsTestRoleARN || parent.Form.Get("ExternalId") != "external-fixture" ||
 		parent.Form.Get("DurationSeconds") != "900" || parent.Form.Get("Policy") != awsTestPolicy ||
-		parent.Form.Get("SourceIdentity") != "gateway-"+grantID || parent.Form.Get("RoleSessionName") != "grant-"+grantID[:58] {
+		parent.Form.Get("SourceIdentity") != "gateway-"+grantID[:min(len(grantID), 56)] || parent.Form.Get("RoleSessionName") != "grant-"+grantID[:min(len(grantID), 58)] {
 		t.Fatal("unexpected AssumeRole form or signer")
 	}
 	parentCreds, baseCreds := stsfake.VendCredentials(vend, "parent"), stsfake.VendCredentials(vend, "base")
@@ -341,10 +343,12 @@ func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
 		t.Fatal("combined vend did not issue one scoped credential")
 	}
 	source := calls[0].Form.Get("SourceIdentity")
-	id, ok := strings.CutPrefix(source, "gateway-")
-	if !ok || len(id) != len("gr_union-")+64 || !strings.HasPrefix(id, "gr_union-") ||
-		calls[0].Form.Get("RoleSessionName") != "grant-"+id[:58] {
-		t.Fatalf("unexpected union identity: %q, name=%q", source, calls[0].Form.Get("RoleSessionName"))
+	idPrefix, ok := strings.CutPrefix(source, "gateway-")
+	name := calls[0].Form.Get("RoleSessionName")
+	namePrefix, nameOK := strings.CutPrefix(name, "grant-")
+	if !ok || !nameOK || len(source) != 64 || len(name) != 64 ||
+		!strings.HasPrefix(idPrefix, "gr_union-") || !strings.HasPrefix(namePrefix, idPrefix) {
+		t.Fatalf("unexpected union identity: %q (len=%d), name=%q (len=%d)", source, len(source), name, len(name))
 	}
 	f.m.audit.wait()
 	assertAWSUnionAudit(t, log.String(), aws.AuditCredentialsIssued, source, short.GrantID, long.GrantID)
@@ -380,6 +384,12 @@ func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
 func assertAWSUnionAudit(t *testing.T, log, message, source string, memberIDs ...string) {
 	t.Helper()
 	slices.Sort(memberIDs)
+	hash := sha256.New()
+	for _, id := range memberIDs {
+		_, _ = hash.Write([]byte(id))
+	}
+	wantGrant := "gr_union-" + hex.EncodeToString(hash.Sum(nil))
+	wantSource := "gateway-" + wantGrant[:56]
 	count := 0
 	for line := range strings.SplitSeq(log, "\n") {
 		var event struct {
@@ -389,8 +399,8 @@ func assertAWSUnionAudit(t *testing.T, log, message, source string, memberIDs ..
 			Grants  []string `json:"grants"`
 		}
 		if json.Unmarshal([]byte(line), &event) == nil && event.Message == message {
-			if event.Source != source || "gateway-"+event.Grant != source || !slices.Equal(event.Grants, memberIDs) {
-				t.Fatalf("unexpected union audit event: %s", line)
+			if event.Grant != wantGrant || event.Source != source || wantSource != source || len(source) != 64 || !slices.Equal(event.Grants, memberIDs) {
+				t.Fatalf("unexpected union audit event: %s (want grant=%s source=%s)", line, wantGrant, wantSource)
 			}
 			count++
 		}
@@ -883,8 +893,9 @@ func TestAgentAWSVendWritesResponseBeforeIssuanceAudit(t *testing.T) {
 	defer unblock()
 	select {
 	case event := <-audit.entered:
-		if !strings.Contains(event, `"source_identity":"gateway-`+held.GrantID+`"`) {
-			t.Fatal("issuance audit did not contain the full SourceIdentity")
+		wantSource := "gateway-" + held.GrantID[:min(len(held.GrantID), 56)]
+		if !strings.Contains(event, `"source_identity":"`+wantSource+`"`) {
+			t.Fatalf("issuance audit did not contain SourceIdentity %q: %s", wantSource, event)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("vend did not reach its issuance audit")
@@ -901,4 +912,36 @@ func TestAgentAWSVendWritesResponseBeforeIssuanceAudit(t *testing.T) {
 		t.Fatal("handler did not return after audit sink unblocked")
 	}
 	controlProblem(t, f.vend(f.peer, awsFixed, ""), http.StatusForbidden)
+}
+
+func TestAgentAWSVendWithClockSkew(t *testing.T) {
+	var skew atomic.Int64
+	f := newAWSFixture(t, nil)
+	sts := stsfake.NewServer(t, func() time.Time {
+		return f.now().Add(time.Duration(skew.Load()))
+	}, func(_ *http.Request, _ stsfake.Call) bool { return true })
+	f.m.core.mu.Lock()
+	cfg := f.m.core.cfg.AWS
+	cfg.STSEndpointURL = sts.URL
+	f.m.core.awsVendor = aws.NewVendor(cfg, f.m.core.log, f.now)
+	f.m.core.mu.Unlock()
+
+	// Gateway clock 15 seconds behind AWS: a 10-minute grant still vends.
+	skew.Store(int64(15 * time.Second))
+	short := f.grant(t, f.peer, awsFixed, "", "10m")
+	creds := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
+	if creds.Expiration.After(*short.ExpiresAt) || !f.now().Add(15*time.Second).Before(creds.Expiration) {
+		t.Fatalf("unexpected expiration %s for 10m grant ending %s with +15s skew", creds.Expiration, short.ExpiresAt)
+	}
+
+	// Gateway clock 2 minutes behind AWS on a 1-minute grant: unmeetable skew
+	// returns 409 grant_expiring mentioning clock skew instead of 502.
+	skew.Store(int64(2 * time.Minute))
+	f.elapsed.Add(1)
+	second, _ := enrolled.Request(t, f.m.AgentHandler(), enrolled.Origin, enrolled.Token, "aws-skew")
+	f.grant(t, second, awsFixed, "", "1m")
+	p := controlProblem(t, f.vend(second, awsFixed, ""), http.StatusConflict)
+	if p.Code != errcode.GrantExpiring || !strings.Contains(p.Message, "clock") {
+		t.Fatalf("unmeetable skew response = %+v, want 409 grant_expiring naming clock skew", p)
+	}
 }

@@ -402,11 +402,15 @@ var ghRun100CreatedAt = time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
 type ghFixtureState struct {
 	mu sync.Mutex
 
-	prMode           string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub", "list_empty", "bot_reviewers"
-	issueMode        string // "populated", "empty", "closed", "scrub", "list_empty"
-	runsMode         string // "populated", "empty", "success", "in_progress", "job_in_progress", "workflow_fail", "watch_fail"
-	checksMode       string // "", "all_pass", "has_fail", "cancelled_only", "empty", "forbidden"
-	repoMode         string // "", "no_readme", "empty"
+	prMode     string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub", "list_empty", "bot_reviewers"
+	issueMode  string // "populated", "empty", "closed", "scrub", "list_empty"
+	runsMode   string // "populated", "empty", "success", "in_progress", "job_in_progress", "workflow_fail", "watch_fail"
+	checksMode string // "", "all_pass", "has_fail", "cancelled_only", "empty", "forbidden"
+	repoMode   string // "", "no_readme", "empty"
+	// projectsMode "forbidden" answers as GitHub does a credential that
+	// cannot read the projects: every project item is null, with a
+	// FORBIDDEN error at its path.
+	projectsMode     string
 	multiPage        bool
 	issueLinks       bool // issue #7 has a parent, sub-issues and blocking links across repositories
 	customBodyActive bool
@@ -641,6 +645,7 @@ func newGHFixtureState(t *testing.T, prHeadRef string) *ghFixtureState {
 		"missing_job":          buildRunLogArchive(t, run100Logs, none, "e2e"),
 		"unit_log_404":         buildRunLogArchive(t, run100Logs, none, "unit"),
 		"unit_log_500":         buildRunLogArchive(t, run100Logs, none, "unit"),
+		"unit_log_429":         buildRunLogArchive(t, run100Logs, none, "unit"),
 		"unit_log_storage_404": buildRunLogArchive(t, run100Logs, none, "unit"),
 		"invalid_utf8":         buildRunLogArchive(t, withUnitLog(invalidUTF8+"2024-02-01T00:01:12.0000000Z after\n"), all),
 		"invalid_utf8_long":    buildRunLogArchive(t, withUnitLog(invalidUTF8+strings.Repeat("2024-02-01T00:01:12.0000000Z after\n", 200)), all),
@@ -1686,6 +1691,11 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_storage_404":
 		redirectToLogStorage(w, r, "/missing-job-log")
 
+	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_429":
+		// GitHub's secondary rate limit, with the wait it asks for.
+		w.Header().Set("Retry-After", "42")
+		write(http.StatusTooManyRequests, map[string]any{"message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."})
+
 	case r.Method == http.MethodGet && strings.EqualFold(subPath, "/actions/jobs/202/logs") && logArchive == "unit_log_500":
 		write(http.StatusInternalServerError, map[string]any{"message": "Server Error"})
 
@@ -1716,6 +1726,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	issMode := st.issueMode
 	checksMode := st.checksMode
 	repoMode := st.repoMode
+	projectsMode := st.projectsMode
 	multiPage := st.multiPage
 	issueLinks := st.issueLinks
 	customBodyActive := st.customBodyActive
@@ -2558,7 +2569,42 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 
 	frags, sel := parseTestGQLSelection(q)
 	proj := projectTestGQL(rootData, sel, frags)
+	if projectsMode == "forbidden" {
+		if errs := forbidProjectItems(proj, nil); len(errs) > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": proj, "errors": errs})
+			return
+		}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": proj})
+}
+
+// forbidProjectItems nulls every project item node in a projected response
+// (under projectItems, or the gateway's projectPage alias) and returns the
+// FORBIDDEN errors GitHub sends for them, each at its response path.
+func forbidProjectItems(v any, path []any) []any {
+	var errs []any
+	switch node := v.(type) {
+	case map[string]any:
+		for key, child := range node {
+			conn, ok := child.(map[string]any)
+			if nodes, isList := conn["nodes"].([]any); ok && isList && (key == "projectItems" || key == "projectPage") {
+				for i := range nodes {
+					nodes[i] = nil
+					errs = append(errs, map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": append(append(slices.Clone(path), key, "nodes"), i),
+					})
+				}
+				continue
+			}
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), key))...)
+		}
+	case []any:
+		for i, child := range node {
+			errs = append(errs, forbidProjectItems(child, append(slices.Clone(path), i))...)
+		}
+	}
+	return errs
 }
 
 type ghGatewayHarness struct {
@@ -2735,6 +2781,9 @@ func (h *ghGatewayHarness) enrollWorkspace(t *testing.T, wsDir, slug string) gwc
 				gwclient.EnvServerCert:  h.pinFile,
 				gwclient.EnvClientToken: h.token,
 			}
+			// Name the state directory: gw init otherwise reuses any .gw
+			// above the test's directory.
+			env[gwclient.EnvDir] = filepath.Join(wsDir, ".gw")
 			if h.stateDir != "" {
 				env[gwclient.EnvDir] = h.stateDir
 			}
@@ -4557,6 +4606,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		rerunMode       string
 		checksMode      string
 		repoMode        string
+		projectsMode    string
 		logArchive      string
 		multiPage       bool
 		cleanTree       bool
@@ -4683,6 +4733,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_comments_empty", issueMode: "empty", args: []string{"issue", "view", "7", "-c"}, wantCode: 0, compareErrs: true},
 		{name: "issue_view_json_all_17_populated", issueMode: "populated", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
 		{name: "issue_view_json_all_17_empty", issueMode: "empty", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
+		// A credential that cannot read the projects: gh shows the item
+		// without its projects (cli/cli api.ProjectsV2IgnorableError).
+		{name: "issue_view_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
+		{name: "issue_view_json_projects_forbidden", issueMode: "populated", projectsMode: "forbidden", args: []string{"issue", "view", "7", "--json", "number,title,projectItems"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true},
+		{name: "pr_view_json_projects_forbidden", prMode: "populated", projectsMode: "forbidden", args: []string{"pr", "view", "42", "--json", "number,projectItems"}, wantCode: 0, compareErrs: true},
 
 		// Pull request mutations (`list_empty` so `gh pr create`'s preflight branch query sees no existing open PR).
 		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4870,6 +4926,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "run_view_log_job_log_storage_404", runsMode: "populated", logArchive: "unit_log_storage_404", args: []string{"run", "view", "100", "--log"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_failed_job_log_storage_404", runsMode: "populated", logArchive: "unit_log_storage_404", args: []string{"run", "view", "100", "--log-failed"}, wantCode: 1, compareErrs: true},
 		{name: "run_view_log_job_log_500", runsMode: "populated", logArchive: "unit_log_500", args: []string{"run", "view", "100", "--log"}, wantCode: 1},
+		// gh prints GitHub's message; gw gh the rate limit with GitHub's wait.
+		{name: "run_view_log_job_log_429", runsMode: "populated", logArchive: "unit_log_429", args: []string{"run", "view", "100", "--log"}, wantCode: 1,
+			oracleErrHas: "HTTP 429", gwErrHas: "(429 rate_limited): rate limit exceeded; retry later (retry after 42s)"},
 		// Job and step names as gh's API transport reads them.
 		{name: "run_view_log_control_names", runsMode: "populated", logArchive: "control_names", args: []string{"run", "view", "100", "--log"}, wantCode: 0, compareErrs: true},
 		{name: "run_view_log_job_control_names", runsMode: "populated", logArchive: "control_names", args: []string{"run", "view", "--job", "202", "--log"}, wantCode: 0, compareErrs: true},
@@ -4991,6 +5050,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				st.checksMode = tc.checksMode
 				st.rerunMode = tc.rerunMode
 				st.repoMode = tc.repoMode
+				st.projectsMode = tc.projectsMode
 				st.logArchive = tc.logArchive
 				// gh caches a run's log archive in ~/.cache/gh by run ID and
 				// start time; gw keeps no cache, so every case starts cold.
@@ -5663,6 +5723,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				// gh's flag error (see checkGHUsage); gh follows it with
 				// a blank line and usage.
 				ghFlagErr bool
+				// runsMode, when set, replaces "populated": "watch_forever"
+				// keeps run 105 in progress however long the case takes.
+				runsMode string
 			}{
 				{name: "run_list_branch_invalid_ref", args: []string{"run", "list", "--branch", "foo..bar"}},
 				{name: "pr_list_head_invalid_ref", args: []string{"pr", "list", "--head", "foo..bar"}},
@@ -5745,8 +5808,14 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "reject_run_view_attempt_invalid_then_valid", args: []string{"run", "view", "100", "--attempt", "bogus", "--attempt", "2"}, wantFail: true},
 				{name: "reject_run_view_attempt_negative_then_valid", args: []string{"run", "view", "100", "--attempt", "-1", "--attempt", "1"}, wantFail: true},
 				{name: "reject_run_watch_interval_invalid_then_valid", args: []string{"run", "watch", "100", "-i", "bogus", "-i", "1"}, wantFail: true},
-				{name: "reject_run_watch_interval_duration_overflow_active", args: []string{"run", "watch", "105", "-i=9223372037"}, wantFail: true},
-				{name: "reject_run_watch_interval_valid_then_duration_overflow_active", args: []string{"run", "watch", "105", "-i=1", "-i=9223372037"}, wantFail: true},
+				// gh 2.107.0 parses the interval only for a run still in
+				// progress (pkg/cmd/run/watch/watch.go: a completed run is
+				// reported first), so run 105 must stay in progress for both
+				// gh and gw gh: the default fixture completes it 350ms after
+				// the case starts, which a loaded machine can pass before
+				// either process asks.
+				{name: "reject_run_watch_interval_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=9223372037"}, wantFail: true},
+				{name: "reject_run_watch_interval_valid_then_duration_overflow_active", runsMode: "watch_forever", args: []string{"run", "watch", "105", "-i=1", "-i=9223372037"}, wantFail: true},
 				{name: "native_run_watch_interval_duration_overflow_completed", args: []string{"run", "watch", "100", "-i=9223372037"}},
 				{name: "reject_interspersed_short_bool_before_subcommand", args: []string{"pr", "-d", "list"}, wantFail: true},
 				{name: "reject_root_short_h_before_group", args: []string{"-h", "pr", "list"}, wantFail: true},
@@ -5758,6 +5827,9 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					st.prMode = "populated"
 					st.issueMode = "populated"
 					st.runsMode = "populated"
+					if tc.runsMode != "" {
+						st.runsMode = tc.runsMode
+					}
 					st.repoMode = "populated"
 					st.watchStart = time.Now()
 					st.mu.Unlock()

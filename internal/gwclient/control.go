@@ -51,6 +51,11 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
+	// A gateway restarting under a wait: gw keeps polling for this long
+	// in all before it reports the gateway unreachable.
+	defaultOutageInitBackoff = time.Second
+	defaultOutageMaxBackoff  = 5 * time.Second
+	defaultMaxOutageBudget   = 30 * time.Second
 )
 
 // RequestState represents the lifecycle state of a grant request.
@@ -578,6 +583,9 @@ type waitBackoffPolicy struct {
 	rateLimitInitBackoff time.Duration
 	rateLimitMaxBackoff  time.Duration
 	maxRateLimitBudget   time.Duration
+	outageInitBackoff    time.Duration
+	outageMaxBackoff     time.Duration
+	maxOutageBudget      time.Duration
 }
 
 func defaultWaitBackoffPolicy() waitBackoffPolicy {
@@ -591,6 +599,9 @@ func defaultWaitBackoffPolicy() waitBackoffPolicy {
 		rateLimitInitBackoff: defaultRateLimitInitBackoff,
 		rateLimitMaxBackoff:  defaultRateLimitMaxBackoff,
 		maxRateLimitBudget:   defaultMaxRateLimitBudget,
+		outageInitBackoff:    defaultOutageInitBackoff,
+		outageMaxBackoff:     defaultOutageMaxBackoff,
+		maxOutageBudget:      defaultMaxOutageBudget,
 	}
 }
 
@@ -630,12 +641,29 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 	rapidPendingPolls := 0
 	rapidBackoff := initRapid
 
+	// An outage (the gateway shutting down or unreachable) is retried
+	// until outageDeadline, measured from its first failure: polls and
+	// sleeps alike count against it.
+	outageBackoff := pol.outageInitBackoff
+	var outageDeadline time.Time
+	var outageErr error
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return RequestView{}, err
 		}
 		callStart := time.Now()
-		view, err := s.getStatusPath(ctx, baseRoute, id, generation, pollSeconds)
+		pollCtx, wait := ctx, pollSeconds
+		cancelPoll := func() {}
+		if !outageDeadline.IsZero() {
+			// While the gateway is out, ask without waiting and give up at
+			// the deadline; a healthy answer resumes long polls.
+			pollCtx, cancelPoll = context.WithDeadline(ctx, outageDeadline)
+			wait = 0
+		}
+		view, err := s.getStatusPath(pollCtx, baseRoute, id, generation, wait)
+		pollCutOff := !outageDeadline.IsZero() && errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancelPoll()
 		elapsed := time.Since(callStart)
 
 		if err == nil {
@@ -644,6 +672,8 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 			consecutiveRateLimits = 0
 			rateLimitBackoff = pol.rateLimitInitBackoff
 			rateLimitWaited = 0
+			outageBackoff = pol.outageInitBackoff
+			outageDeadline, outageErr = time.Time{}, nil
 
 			if view.Status != RequestStatePending {
 				return view, nil
@@ -668,9 +698,55 @@ func (s *GatewaySession) waitStatusWithPolicy(ctx context.Context, baseRoute, id
 		if ctx.Err() != nil {
 			return RequestView{}, ctx.Err()
 		}
+		// A poll cut off at the outage deadline ends the retries with the
+		// outage that started them: what it returned came from the
+		// cut-off (the deadline, or whatever was in flight), not from a
+		// gateway answering.
+		if pollCutOff {
+			return RequestView{}, outageErr
+		}
+
+		// A gateway that rejects the workspace's enrollment answered: it
+		// is not an outage, and retrying cannot help.
+		if errors.Is(err, ErrEnrollmentRejected) {
+			return RequestView{}, err
+		}
+
+		// The gateway stopping (shutting down, or its connection lost) may
+		// be a restart: keep polling for a while, so the wait reports
+		// what the restarted gateway says about the request.
+		var transportErr *TransportError
+		if errors.Is(err, ErrGatewayShuttingDown) || errors.As(err, &transportErr) {
+			if outageDeadline.IsZero() {
+				if outageBackoff <= 0 || pol.maxOutageBudget <= 0 {
+					return RequestView{}, err
+				}
+				// The outage starts at the failure, not when the poll
+				// began: a healthy long poll may have waited up to its
+				// full duration before the gateway went away.
+				outageDeadline = time.Now().Add(pol.maxOutageBudget)
+			}
+			outageErr = err
+			remaining := time.Until(outageDeadline)
+			if remaining <= 0 {
+				return RequestView{}, outageErr
+			}
+			if sErr := sleepContext(ctx, min(outageBackoff, remaining)); sErr != nil {
+				return RequestView{}, sErr
+			}
+			outageBackoff = min(outageBackoff*2, pol.outageMaxBackoff)
+			continue
+		}
+		outageBackoff, outageDeadline, outageErr = pol.outageInitBackoff, time.Time{}, nil
 
 		var apiErr *RemoteAPIError
 		if errors.As(err, &apiErr) {
+			// Pending requests live in the gateway's memory: one it no
+			// longer knows, while gw waits on it, was lost when the
+			// gateway restarted.
+			if baseRoute == RoutePendingRequests && apiErr.Status == http.StatusNotFound && apiErr.Code == "request_not_found" {
+				return RequestView{}, ErrPendingRequestLost
+			}
 			// An unrelated server config reload wakes active long-polls with
 			// 409 access_changed; back off briefly and re-poll under the new version.
 			if apiErr.Status == http.StatusConflict && apiErr.Code == "access_changed" && consecutiveConflicts < maxConsecutiveWaitConflicts {

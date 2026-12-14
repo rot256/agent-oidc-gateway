@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -47,6 +48,7 @@ type Lease struct {
 	gate        chan struct{}
 	cached      Credentials
 	policyEnd   time.Time
+	skew        skewBounds
 	retryAfter  time.Time
 	backoff     time.Duration
 	failedStage string
@@ -139,6 +141,10 @@ func (u *Unavailable) Unwrap() error { return u.cause }
 // issue new STS credentials, and there is no usable cached credential.
 var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
 
+// ErrClockSkew means clock skew between the gateway and AWS leaves too little
+// time before the authority deadline to issue usable STS credentials.
+var ErrClockSkew = fmt.Errorf("gateway clock skewed relative to AWS: %w", ErrGrantExpiring)
+
 type auditCallerKey struct{}
 
 type auditCaller struct {
@@ -180,11 +186,12 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 	deadline = deadline.UTC().Truncate(time.Second)
 	now := v.now()
 	// Never rely on shortening the returned date of a wider cached credential.
-	result, policyEnd := lease.cached, lease.policyEnd
+	result, policyEnd, skew := lease.cached, lease.policyEnd, lease.skew
 	if policyEnd.After(deadline) {
-		result, policyEnd = Credentials{}, time.Time{}
+		result, policyEnd, skew = Credentials{}, time.Time{}, skewBounds{}
 	}
-	valid := now.Before(result.Expiration)
+	effNow := effectiveNow(now, skew.max)
+	valid := effNow.Before(result.Expiration)
 	backingOff := now.Before(lease.retryAfter)
 	packedPolicyBackoff := backingOff && lease.failedStage == unionPolicySizeStage
 	if !valid && !packedPolicyBackoff && scopedDuration(now, deadline) < 1 {
@@ -192,20 +199,26 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 	}
 	// Don't refresh in the last few seconds of a fixed authority bound when
 	// a fresh credential would have no useful additional lifetime.
-	refresh := !valid || (result.Expiration.Sub(now) <= refreshBefore &&
-		deadline.Sub(result.Expiration) > scopeHeadroom+time.Second)
+	achievableEnd := deadline
+	if skew.min < 0 {
+		achievableEnd = deadline.Add(skew.min)
+	}
+	refresh := !valid || (result.Expiration.Sub(effNow) <= refreshBefore &&
+		achievableEnd.Sub(result.Expiration) > scopeHeadroom+time.Second)
 	var issued bool
 	var failedStage string
+	var issueErr error
 	if refresh && !backingOff {
-		fresh, stage := v.issue(ctx, lease, grantID, deadline)
-		failedStage = stage
-		if stage == "" {
-			result, policyEnd, issued = fresh, deadline, true
+		fresh, freshSkew, stage, err := v.issue(ctx, lease, grantID, deadline)
+		failedStage, issueErr = stage, err
+		if stage == "" && err == nil {
+			result, policyEnd, skew, issued = fresh, deadline, freshSkew, true
 		}
 	}
 
 	now = v.now()
-	valid = now.Before(result.Expiration)
+	effNow = effectiveNow(now, skew.max)
+	valid = effNow.Before(result.Expiration)
 	if valid {
 		// The authority check, freshness check and response decision are
 		// serialized in the caller's publication gate. No I/O follows here.
@@ -231,7 +244,7 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		return args
 	}
 	if issued && valid {
-		lease.cached, lease.policyEnd = result, policyEnd
+		lease.cached, lease.policyEnd, lease.skew = result, policyEnd, skew
 		lease.retryAfter, lease.backoff = time.Time{}, 0
 		lease.failedStage = ""
 		if v.log != nil {
@@ -239,6 +252,13 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 			audit = func() {
 				args := append(auditPrefix(), "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
 				v.log.Info(AuditCredentialsIssued, args...)
+			}
+		}
+	} else if issueErr != nil {
+		if v.log != nil && failedStage != "" {
+			audit = func() {
+				args := append(auditPrefix(), "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "stage", failedStage)
+				v.log.Warn(AuditCredentialsUnavailable, args...)
 			}
 		}
 	} else if failedStage != "" {
@@ -254,6 +274,9 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		}
 	}
 	if !valid {
+		if issueErr != nil {
+			return audit, issueErr
+		}
 		retry := max(0, lease.retryAfter.Sub(now))
 		unavailable := &Unavailable{RetryAfter: int((retry + time.Second - 1) / time.Second)}
 		if lease.failedStage == unionPolicySizeStage {
@@ -363,13 +386,68 @@ func (v *Vendor) stsClient(ctx context.Context) (*sts.Client, error) {
 	return v.client, nil
 }
 
-func sourceIdentity(grantID string) string { return "gateway-" + grantID }
+const (
+	sourceIdentityPrefix  = "gateway-"
+	maxSourceIdentityLen  = 64
+	roleSessionNamePrefix = "grant-"
+	maxRoleSessionNameLen = 64
+)
+
+func sourceIdentity(grantID string) string {
+	return sourceIdentityPrefix + grantID[:min(len(grantID), maxSourceIdentityLen-len(sourceIdentityPrefix))]
+}
+
+func roleSessionName(grantID string) string {
+	return roleSessionNamePrefix + grantID[:min(len(grantID), maxRoleSessionNameLen-len(roleSessionNamePrefix))]
+}
 
 func scopedDuration(now, bound time.Time) int {
 	return min(maxScopeSeconds, int((bound.Sub(now)-scopeHeadroom)/time.Second))
 }
 
-func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policyEnd time.Time) (Credentials, string) {
+// skewBounds holds the lower and upper bounds on (aws_clock - local_clock)
+// inferred from STS response timestamps and local send/receive intervals.
+type skewBounds struct {
+	min time.Duration
+	max time.Duration
+}
+
+// observeSkew bounds (aws_clock - local_clock) from an STS response whose
+// Expiration is STS's clock plus durationSec, truncated to whole seconds.
+// Because STS stamped Expiration at some instant t in [reqStart, reqEnd] with
+// awsStamp <= t + skew < awsStamp + 1s, true skew lies in
+// [awsStamp - reqEnd, (awsStamp + 1s) - reqStart).
+func observeSkew(reqStart, reqEnd, expiration time.Time, durationSec int) skewBounds {
+	if reqEnd.Before(reqStart) {
+		reqStart = reqEnd
+	}
+	awsStamp := expiration.UTC().Add(-time.Duration(durationSec) * time.Second)
+	return skewBounds{
+		min: awsStamp.Sub(reqEnd),
+		max: awsStamp.Add(time.Second).Sub(reqStart),
+	}
+}
+
+// narrowSkew intersects two skew intervals from the same issuance attempt.
+// If the intervals do not overlap (e.g. a local clock step between RPCs),
+// the fresher observation wins.
+func narrowSkew(prev, next skewBounds) skewBounds {
+	lo := max(prev.min, next.min)
+	hi := min(prev.max, next.max)
+	if lo <= hi {
+		return skewBounds{min: lo, max: hi}
+	}
+	return next
+}
+
+func effectiveNow(now time.Time, maxSkew time.Duration) time.Time {
+	if maxSkew > 0 {
+		return now.Add(maxSkew)
+	}
+	return now
+}
+
+func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policyEnd time.Time) (Credentials, skewBounds, string, error) {
 	// Keep the STS attempt deadline separate from request cancellation. An
 	// upstream timeout is an issuance failure while the caller remains live.
 	ctx, cancel := context.WithTimeout(ctx, v.attemptTimeout)
@@ -384,67 +462,102 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 		var ok bool
 		template, ok = v.cfg.Templates[target.Template]
 		if !ok {
-			return Credentials{}, "template"
+			return Credentials{}, skewBounds{}, "template", nil
 		}
 		ipLock, err := template.EffectiveSourceCIDRs(lease.SourceIP)
 		if err != nil {
-			return Credentials{}, "source_ip"
+			return Credentials{}, skewBounds{}, "source_ip", nil
 		}
 		scopePolicy = grantPolicy(template, target, policyEnd, ipLock)
 	}
 	if !fitsInlinePolicy(scopePolicy) {
-		return Credentials{}, "scope_policy_size"
+		return Credentials{}, skewBounds{}, "scope_policy_size", nil
 	}
 
 	client, err := v.stsClient(ctx)
 	if err != nil {
-		return Credentials{}, "load_config"
+		return Credentials{}, skewBounds{}, "load_config", nil
 	}
-	duration := min(template.durationLimit(), max(minDurationSeconds, int(policyEnd.Sub(v.now())/time.Second)))
-	name := "grant-" + grantID[:min(len(grantID), 58)]
+	assumeStart := v.now()
+	assumeDuration := min(template.durationLimit(), max(minDurationSeconds, int(policyEnd.Sub(assumeStart)/time.Second)))
+	name := roleSessionName(grantID)
 	input := &sts.AssumeRoleInput{
 		RoleArn: sdk.String(template.RoleARN), RoleSessionName: sdk.String(name),
 		SourceIdentity: sdk.String(sourceIdentity(grantID)), Policy: sdk.String(template.SessionPolicy),
-		DurationSeconds: sdk.Int32(int32(duration)),
+		DurationSeconds: sdk.Int32(int32(assumeDuration)),
 	}
 	if template.ExternalID != "" {
 		input.ExternalId = sdk.String(template.ExternalID)
 	}
 	parent, err := client.AssumeRole(ctx, input)
+	assumeEnd := v.now()
 	if err != nil || !validCredentials(parent.Credentials) {
-		return Credentials{}, lease.stsFailure(err, "assume_role")
+		return Credentials{}, skewBounds{}, lease.stsFailure(err, "assume_role"), nil
 	}
+
+	parentExp := parent.Credentials.Expiration.UTC()
+	skew := observeSkew(assumeStart, assumeEnd, parentExp, assumeDuration)
 
 	// The session policy alone cannot limit some same-account resource policies.
 	// Reapply the verbatim template as a scope-down layer before adding the
 	// grant's restrictions. Each GetScopedCredentials call accepts one policy.
 	base, err := scopeCredentials(ctx, client, parent.Credentials, template.SessionPolicy, nil)
 	if err != nil || !validCredentials(base.Credentials) {
-		return Credentials{}, lease.stsFailure(err, "scope_template")
+		return Credentials{}, skew, lease.stsFailure(err, "scope_template"), nil
 	}
 
-	// Account for latency between computing the duration and STS issuing
-	// the child. Discard any result that still exceeds the absolute bound.
-	bound := minTime(minTime(*parent.Credentials.Expiration, *base.Credentials.Expiration), policyEnd)
-	duration = scopedDuration(v.now(), bound)
+	// Size the child credential so its AWS expiration fits within parentExp,
+	// baseExp, and policyEnd, and its AWS validity never exceeds the remaining
+	// gateway grant (even when the gateway clock runs ahead of AWS). Prefer the
+	// conservative upper skew bound, falling back to the lower (provable) skew
+	// bound when tight so AssumeRole latency is not mistaken for clock skew.
+	baseExp := base.Credentials.Expiration.UTC()
+	bound := minTime(minTime(parentExp, baseExp), policyEnd)
+	localNow := v.now()
+	localDuration := scopedDuration(localNow, policyEnd)
+	awsUpper := localNow.Add(skew.max)
+	awsLower := localNow.Add(skew.min)
+	duration := min(scopedDuration(awsUpper, bound), localDuration)
 	if duration < 1 {
-		return Credentials{}, "credential_lifetime"
+		duration = min(scopedDuration(awsLower, bound), localDuration)
 	}
+	if duration < 1 {
+		if localDuration < 1 {
+			return Credentials{}, skew, "grant_expiring", ErrGrantExpiring
+		}
+		if scopedDuration(awsLower, policyEnd) < 1 {
+			return Credentials{}, skew, "clock_skew", ErrClockSkew
+		}
+		return Credentials{}, skew, "credential_lifetime", nil
+	}
+	scopeStart := localNow
 	child, err := scopeCredentials(ctx, client, base.Credentials,
 		scopePolicy, sdk.Int32(int32(duration)))
+	scopeEnd := v.now()
 	if err != nil || !validCredentials(child.Credentials) || ctx.Err() != nil {
-		return Credentials{}, lease.stsFailure(err, "scope_grant")
+		return Credentials{}, skew, lease.stsFailure(err, "scope_grant"), nil
 	}
 	expiration := child.Credentials.Expiration.UTC()
-	if expiration.After(bound) || !v.now().Before(expiration) {
-		return Credentials{}, "credential_lifetime"
+	skew = narrowSkew(skew, observeSkew(scopeStart, scopeEnd, expiration, duration))
+	localNow = scopeEnd
+	if expiration.After(bound) {
+		return Credentials{}, skew, "credential_lifetime", nil
+	}
+	if !localNow.Before(expiration) {
+		if skew.max < 0 {
+			return Credentials{}, skew, "clock_skew", ErrClockSkew
+		}
+		return Credentials{}, skew, "credential_lifetime", nil
+	}
+	if !localNow.Add(skew.max).Before(expiration) || expiration.Sub(localNow.Add(skew.min)) > policyEnd.Sub(localNow) {
+		return Credentials{}, skew, "credential_lifetime", nil
 	}
 	return Credentials{
 		AccessKeyID:     sdk.ToString(child.Credentials.AccessKeyId),
 		SecretAccessKey: secret.New(sdk.ToString(child.Credentials.SecretAccessKey)),
 		Token:           secret.New(sdk.ToString(child.Credentials.SessionToken)),
 		Expiration:      expiration,
-	}, ""
+	}, skew, "", nil
 }
 
 func (l *Lease) stsFailure(err error, stage string) string {

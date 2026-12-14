@@ -218,7 +218,14 @@ const policyRefusedAdvice = "; gateway policy does not allow it: ask the human"
 // message. Upstream failures (5xx) stay plain text, so Hetzner clients retry
 // them by status as they would retry Hetzner's own.
 func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservice.GrantNeed) {
+	for k, vals := range pErr.headers {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
 	switch {
+	case pErr.status == http.StatusTooManyRequests:
+		writeUpstreamErrorBody(w, http.StatusTooManyRequests, "rate_limit_exceeded", pErr.message)
 	case need != nil:
 		writeErrorBody(w, pErr.status, errcode.GrantMissing, pErr.message+"; "+need.AdviceText(), need)
 	case pErr.status >= http.StatusInternalServerError:
@@ -232,6 +239,48 @@ func writePolicyError(w http.ResponseWriter, pErr *policyError, need *credservic
 	default:
 		writeErrorBody(w, pErr.status, errcode.InvalidRequest, pErr.message, nil)
 	}
+}
+
+// writeUpstreamErrorBody writes a JSON error in Hetzner's shape using an
+// upstream Hetzner error code (such as rate_limit_exceeded) rather than a
+// gateway policy code.
+func writeUpstreamErrorBody(w http.ResponseWriter, status int, code, message string) {
+	raw, err := json.Marshal(struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}{
+		Error: struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: code, Message: message},
+	})
+	if err != nil {
+		panic(err) // fixed field types; cannot fail
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(raw, '\n'))
+}
+
+// captureRateLimitHeaders copies Hetzner's documented rate-limit headers from
+// an upstream 429 response.
+func captureRateLimitHeaders(src http.Header) http.Header {
+	var dst http.Header
+	for _, key := range []string{"RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "Retry-After"} {
+		if vals := src.Values(key); len(vals) > 0 {
+			if dst == nil {
+				dst = make(http.Header, 4)
+			}
+			for _, v := range vals {
+				dst.Add(key, v)
+			}
+		}
+	}
+	return dst
 }
 
 // writeErrorBody writes a JSON error in Hetzner's shape.
@@ -1303,6 +1352,12 @@ func (h *Handler) listResources(
 			}
 			return nil, errUpstreamFailed
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			hdrs := captureRateLimitHeaders(resp.Header)
+			_ = resp.Body.Close()
+			cancel()
+			return nil, &upstreamRateLimitError{headers: hdrs}
+		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
 			cancel()
@@ -1449,6 +1504,9 @@ func (h *Handler) fetchResource(
 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, errUpstreamNotFound
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &upstreamRateLimitError{headers: captureRateLimitHeaders(resp.Header)}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, errUpstreamFailed

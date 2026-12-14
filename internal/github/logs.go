@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -166,8 +167,13 @@ func (s *Service) failedJobs(ctx context.Context, auth *credservice.Authorizatio
 			return nil, false, ErrUpstream
 		}
 		for _, job := range payload.Jobs {
-			if job.ID <= 0 || job.RunID != runID || job.Name == "" || seen[job.ID] {
+			if job.ID <= 0 || job.RunID != runID || job.Name == "" {
 				return nil, false, ErrUpstream
+			}
+			// Offset paging repeats a job when the list shifts while the
+			// pages are read; each job is considered once.
+			if seen[job.ID] {
+				continue
 			}
 			seen[job.ID] = true
 			switch job.Conclusion {
@@ -624,7 +630,8 @@ func jobLogStop(jobID int64, err error) (*api.CILogStop, bool) {
 		return &api.CILogStop{Reason: api.CILogStopLogNotFound, JobID: jobID}, true
 	case errors.As(err, &apiErr), errors.Is(err, ErrUpstream), errors.Is(err, errLogStorage), errors.Is(err, errLogStorageMissing), errors.Is(err, errLogsExpired), errors.Is(err, ErrRedirectBlocked):
 		p := githubProblem(err, "", "", "")
-		return &api.CILogStop{Reason: api.CILogStopGatewayError, JobID: jobID, Status: p.Status, Code: p.Code.String()}, true
+		return &api.CILogStop{Reason: api.CILogStopGatewayError, JobID: jobID, Status: p.Status, Code: p.Code.String(),
+			RetryAfter: int((p.RetryAfter + time.Second - 1) / time.Second)}, true
 	default:
 		return nil, false
 	}

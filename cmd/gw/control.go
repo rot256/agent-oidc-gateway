@@ -281,8 +281,7 @@ func printAutoSourceIPError(w io.Writer, err error) {
 		printControlAPIError(w, "gw add", err, false)
 		return
 	}
-	fmt.Fprintf(w, "gw add: automatic source IP lookup failed: %s; pass --source-ip <ip>\n",
-		gwclient.SanitizeDisplayText(err.Error()))
+	fmt.Fprintf(w, "gw add: %s; pass --source-ip <ip>\n", gwclient.FormatClientError(err))
 }
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
@@ -520,7 +519,7 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	if len(page.Requests) == 0 {
-		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
+		fmt.Fprintln(opts.stderr, "gw wait: no pending request (pending requests do not survive a gateway restart); run \"gw add\" to request access")
 		return exitError
 	}
 	view := page.Requests[0]

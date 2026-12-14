@@ -227,6 +227,8 @@ type permissionRow struct {
 	IsTag                bool
 	CanApprovePR         bool
 	Unverified           bool
+	// RepoProblem says why a repository failed its decision-time check.
+	RepoProblem string
 	// Unavailable marks a grant the page cannot describe.
 	Unavailable          bool
 	RepoID               int64
@@ -277,6 +279,7 @@ type repoPermissionGroup struct {
 	RepoID             int64
 	ShowRepoID         bool
 	Unverified         bool
+	RepoProblem        string
 	RepoRights         []repoRightItem
 	DetailedRepoRights bool
 	WriteBranches      []repoSubtargetRow
@@ -484,6 +487,36 @@ func (h *Handler) approvalView(ctx context.Context, w http.ResponseWriter, r *ht
 	return nil, false
 }
 
+// repoProblemText says why a repository failed its decision-time check,
+// or nothing when the failure has no repository cause.
+func repoProblemText(err error) string {
+	cause, ok := credservice.RepositoryCauseOf(err)
+	if !ok {
+		return ""
+	}
+	switch cause {
+	case credservice.RepositoryNotFound:
+		return "GitHub does not show this repository to the gateway's GitHub credential any more. It was deleted, renamed, or made inaccessible."
+	case credservice.RepositoryLookupFailed:
+		return "The gateway could not check this repository with GitHub. Try again."
+	case credservice.RepositoryRateLimited:
+		msg := "GitHub is rate limiting the gateway's GitHub credential, so the gateway could not check this repository."
+		var limited *githubpolicy.RateLimitError
+		if errors.As(err, &limited) {
+			return msg + " Try again after " + limited.RetryAfter.String() + "."
+		}
+		return msg + " Try again later."
+	case credservice.RepositoryMoved:
+		return "GitHub reports that this repository was renamed or transferred. The agent must request it under its current name."
+	case credservice.RepositoryLookupRefused:
+		return "GitHub refused the gateway's lookup of this repository: the gateway's GitHub credential may lack access to it, or GitHub may be applying a secondary rate limit. Retrying immediately will not help."
+	case credservice.RepositoryIdentityChanged:
+		return "This name now leads to a different repository than the one requested. It was deleted and recreated, or another repository took its name."
+	default:
+		return "The gateway could not check this repository with GitHub."
+	}
+}
+
 func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalEvidenceError) (approveViewData, string) {
 	data := approveViewData{View: view, AllVerified: true}
 	identity := view.Identity
@@ -505,7 +538,10 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		}
 		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh, pv.MaxLifetime)}
 		row.Extension = pv.Extension
-		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
+		if failed != nil && failed.Matches(pv.Pair) {
+			row.Unverified = true
+			row.RepoProblem = repoProblemText(failed.Cause)
+		}
 		data.AllVerified = data.AllVerified && !row.Unverified
 		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
@@ -649,6 +685,9 @@ func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool)
 		}
 		group := repoEntries[idx].Repo
 		group.Unverified = group.Unverified || row.Unverified
+		if group.RepoProblem == "" {
+			group.RepoProblem = row.RepoProblem
+		}
 
 		badge := repoPermissionBadge(pv.Pair.Permission, row.Action)
 		switch pv.Pair.Target.Kind {

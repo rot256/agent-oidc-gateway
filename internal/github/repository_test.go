@@ -45,7 +45,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	}
 
 	repoID.Store(101)
-	if _, err := s.IssueView(liveCtx(), in); !errors.Is(err, credservice.ErrRepositoryIdentity) {
+	if _, err := s.IssueView(liveCtx(), in); !errors.Is(err, &credservice.RepositoryError{Cause: credservice.RepositoryIdentityChanged}) {
 		t.Fatalf("expected identity error for old grant, got %v", err)
 	}
 	if requests != 1 {

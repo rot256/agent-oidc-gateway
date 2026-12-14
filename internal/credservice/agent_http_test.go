@@ -316,7 +316,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"example/missing", http.StatusBadRequest, "invalid_repository"},
+		{"example/missing", http.StatusBadRequest, "repo_not_found"},
 		{"example/unavailable", http.StatusBadGateway, "upstream_unavailable"},
 	} {
 		r := send(fmt.Sprintf(`{"defaults":{"lifetime":"default"},"pairs":[{"permission":"github:read","target":"example/auto-repo"},

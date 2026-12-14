@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
 func TestArgv0DispatchUnit(t *testing.T) {
@@ -105,6 +106,8 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 		"PATH=" + pathWithLinksFirst,
 		"HOME=" + homeDir,
 		"LC_ALL=C",
+		// No workspace: the search stops at the test's directory.
+		gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, root),
 	}
 
 	t.Run("argv passthrough identical to gw <tool>", func(t *testing.T) {
@@ -170,6 +173,8 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			"PATH=" + chainDir + ":" + linkDir + ":" + realDir + ":/usr/bin:/bin",
 			"HOME=" + homeDir,
 			"LC_ALL=C",
+			// No workspace: the search stops at the test's directory.
+			gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, root),
 		}
 		code, out, errOut := runSubprocess(t, workDir, env, nil, filepath.Join(chainDir, "aws"), "sts", "get-caller-identity")
 		if code != 0 || !strings.HasPrefix(string(out), "REAL:aws:2\n") {
@@ -268,6 +273,8 @@ fi
 			"HOME=" + homeDir,
 			"LC_ALL=C",
 			"GIT_SSH_COMMAND=ssh -i /caller/custom",
+			// No workspace: the search stops at the test's directory.
+			gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, root),
 		}
 		code, out, errOut := runSubprocess(t, workDir, childEnv, nil, filepath.Join(linkDir, "git"), "parent-arg")
 		if code != 0 {
@@ -319,7 +326,7 @@ func TestArgv0GitSigningViaSymlink(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "argv0-sign")
+	code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "argv0-sign")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
@@ -541,6 +548,8 @@ func TestArgv0DistinctCopyLoopGuard(t *testing.T) {
 		"PATH=" + dirA + ":" + dirB,
 		"HOME=" + homeDir,
 		"LC_ALL=C",
+		// No workspace: the search stops at the test's directory.
+		gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, root),
 	}
 
 	for _, tc := range []struct {

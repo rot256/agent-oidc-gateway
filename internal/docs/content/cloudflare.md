@@ -32,11 +32,13 @@ access, for its bearer; `cf` itself contacts the gateway only for commands that 
 
 Standing access counts like a live grant: an approval-free
 `cloudflare:<scope>` rule (listed under `standing` in `gw caps`) needs no
-`gw add`. When exactly one Cloudflare grant is live, or one standing rule
-names a single scope and target and no grant is live, `CLOUDFLARE_API_TOKEN`
-is its gateway bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
-`GW_CLOUDFLARE_GRANT=<scope>@account` to choose among several, or a zone a
-standing rule for every zone (`*`) covers. Without a selectable grant (none
+`gw add`. `gw cf` combines live grants and exact standing rules (those naming
+a single scope and target) into one deduplicated candidate set. When that
+combined set has exactly one entry, `CLOUDFLARE_API_TOKEN` is its gateway
+bearer. Set `GW_CLOUDFLARE_GRANT=<scope>@<zone>` or
+`GW_CLOUDFLARE_GRANT=<scope>@account` when several distinct candidates exist
+(including a live grant alongside standing access for another scope or
+target), or to pick a zone covered by a standing rule for every zone (`*`). Without a selectable grant (none
 live and no standing access, several without `GW_CLOUDFLARE_GRANT`, or a
 selection that neither a live grant nor standing access covers), it is the
 placeholder

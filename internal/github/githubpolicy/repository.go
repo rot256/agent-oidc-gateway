@@ -17,8 +17,14 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-// ErrRepoNotFound marks a repository that does not match the requested name.
-var ErrRepoNotFound = errors.New("repository does not match the requested name")
+// ErrRepoNotFound marks a repository GitHub does not show under the
+// requested name: it does not exist, the credential cannot see it, or it
+// moved to another name.
+var ErrRepoNotFound = errors.New("repository not found under the requested name")
+
+// ErrRepoMoved marks a repository GitHub redirects to a new location: it
+// was renamed or transferred. It comes wrapped with ErrRepoNotFound.
+var ErrRepoMoved = errors.New("GitHub reports the repository was renamed or transferred")
 
 // ErrInvalidRepoResponse marks a malformed or invalid GitHub repository lookup response.
 var ErrInvalidRepoResponse = errors.New("invalid GitHub repository response")
@@ -30,6 +36,36 @@ var ErrRepoLookupUnconfigured = errors.New("GitHub repository lookup is not conf
 // ErrRepoLookupFailed marks a transport or upstream HTTP failure during GitHub
 // repository lookup.
 var ErrRepoLookupFailed = errors.New("GitHub repository lookup failed")
+
+// LookupFailure classifies a repository lookup failure for logs: a closed
+// kind and, for an unexpected HTTP status, the status. Nothing of the
+// requested name or of the response body is returned.
+func LookupFailure(err error) (kind string, status int) {
+	var statusErr *RepoLookupStatusError
+	var limited *RateLimitError
+	switch {
+	case err == nil:
+		return "none", 0
+	case errors.As(err, &limited):
+		return "rate_limited", 0
+	case errors.Is(err, ErrRepoMoved):
+		return "moved", 0
+	case errors.Is(err, ErrRepoNotFound):
+		return "not_found", 0
+	case errors.As(err, &statusErr):
+		return "status", statusErr.StatusCode
+	case errors.Is(err, ErrRepoLookupUnconfigured):
+		return "unconfigured", 0
+	case errors.Is(err, ErrInvalidRepoResponse):
+		return "invalid_response", 0
+	case errors.Is(err, ErrRepoLookupFailed):
+		return "transport", 0
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "interrupted", 0
+	default:
+		return "other", 0
+	}
+}
 
 // RepoLookupStatusError reports a non-200 HTTP status returned by GitHub during
 // repository identity resolution.
@@ -45,6 +81,17 @@ func (e *RepoLookupStatusError) Unwrap() error {
 	return ErrRepoLookupFailed
 }
 
+// ErrRepoLookupRefused marks a repository lookup GitHub refused with 403
+// for a reason other than a rate limit: the gateway's credential lacks
+// access, or GitHub applies a secondary limit it signals without headers.
+// Retrying at once does not help. A RepoLookupStatusError for status 403
+// matches it.
+var ErrRepoLookupRefused = errors.New("GitHub refused the repository lookup")
+
+func (e *RepoLookupStatusError) Is(target error) bool {
+	return target == ErrRepoLookupRefused && e.StatusCode == http.StatusForbidden
+}
+
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
 
@@ -55,12 +102,12 @@ type RepoIdentity struct {
 	DefaultBranch string
 }
 
-// RepoIdentityResolver resolves an exact, case-preserving owner/name to its
-// immutable ID and optional default branch name.
+// RepoIdentityResolver resolves an owner/name, matched case-insensitively as
+// GitHub does, to its immutable ID and optional default branch name.
 type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
 
 // NewRepoResolver uses the gateway's GitHub REST credentials and never follows
-// redirects. A moved or mis-cased repository is not the requested resource.
+// redirects. A moved repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 	resolve := NewRepoIdentityResolver(cfg, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
@@ -74,18 +121,20 @@ func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 func NewRepoIdentityResolver(cfg GitHubConfig, log *auditlog.Logger) RepoIdentityResolver {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsutil.OutboundClientConfig()
-	return newRepoIdentityResolver(cfg, transport, log)
+	return NewRepoIdentityResolverTransport(cfg, transport, log)
 }
 
 func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver {
-	resolve := newRepoIdentityResolver(cfg, transport, nil)
+	resolve := NewRepoIdentityResolverTransport(cfg, transport, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
 		id, err := resolve(ctx, slug)
 		return id.ID, err
 	}
 }
 
-func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log *auditlog.Logger) RepoIdentityResolver {
+// NewRepoIdentityResolverTransport is NewRepoIdentityResolver over the given
+// transport, such as one that trusts a test server.
+func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTripper, log *auditlog.Logger) RepoIdentityResolver {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   15 * time.Second,
@@ -123,9 +172,18 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		}
 		defer resp.Body.Close()
 		switch resp.StatusCode {
-		case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound,
-			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		case http.StatusNotFound, http.StatusGone:
 			return RepoIdentity{}, ErrRepoNotFound
+		case http.StatusMovedPermanently, http.StatusPermanentRedirect:
+			// GitHub permanently redirects a renamed or transferred
+			// repository to its new location
+			// (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#follow-redirects).
+			// The redirect is not followed: the new name is not the
+			// requested resource.
+			return RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepoNotFound, ErrRepoMoved)
+		}
+		if wait, limited := RateLimitWait(resp.StatusCode, resp.Header, time.Now()); limited {
+			return RepoIdentity{}, &RateLimitError{RetryAfter: wait}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return RepoIdentity{}, &RepoLookupStatusError{StatusCode: resp.StatusCode}
@@ -147,7 +205,10 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log 
 		if result.ID <= 0 {
 			return RepoIdentity{}, fmt.Errorf("%w: GitHub response lacks a repository ID", ErrInvalidRepoResponse)
 		}
-		if result.FullName != slug {
+		// GitHub matches owner and repository names case-insensitively and
+		// answers with its own spelling; grant targets are lowercased. The
+		// repository ID, not the spelling, is the identity bound to grants.
+		if !strings.EqualFold(result.FullName, slug) {
 			return RepoIdentity{}, ErrRepoNotFound
 		}
 		defaultBranch := result.DefaultBranch

@@ -557,15 +557,12 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 
 	go func() {
 		defer outWG.Done()
-		if _, err := io.Copy(stdout, ch); err != nil {
+		if err := copyOutput(stdout, ch, conn); err != nil {
 			if isBrokenPipeErr(err) {
 				// Match OpenSSH: inform remote peer via eow@openssh.com and drain
 				// remaining output so we still receive exit-status.
 				_, _ = ch.SendRequest("eow@openssh.com", false, nil)
 				_, _ = io.Copy(io.Discard, ch)
-				return
-			}
-			if transportEndedMidPacket(conn, err) {
 				return
 			}
 			stdoutErr = err
@@ -575,12 +572,9 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 
 	go func() {
 		defer outWG.Done()
-		if _, err := io.Copy(stderr, ch.Stderr()); err != nil {
+		if err := copyOutput(stderr, ch.Stderr(), conn); err != nil {
 			if isBrokenPipeErr(err) {
 				_, _ = io.Copy(io.Discard, ch.Stderr())
-				return
-			}
-			if transportEndedMidPacket(conn, err) {
 				return
 			}
 			stderrErr = err
@@ -666,6 +660,20 @@ func runSSHSession(ctx context.Context, conn *sshTransportConn, ch ssh.Channel, 
 		return code, fmt.Errorf("read from SSH connection: %w", readFailed)
 	}
 	return code, nil
+}
+
+// copyOutput copies a session's output stream to dst until it ends. When
+// the server closed the connection in the middle of a packet, every read
+// of output already received reports io.ErrUnexpectedEOF along with its
+// bytes (transportEndedMidPacket); the copy goes on, so all output that
+// arrived is delivered, and the stream's end is the transport's.
+func copyOutput(dst io.Writer, src io.Reader, conn *sshTransportConn) error {
+	for {
+		_, err := io.Copy(dst, src)
+		if err == nil || !transportEndedMidPacket(conn, err) {
+			return err
+		}
+	}
 }
 
 // transportEndedMidPacket reports whether reading output failed because

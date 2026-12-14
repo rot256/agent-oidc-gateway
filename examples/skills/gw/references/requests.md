@@ -103,19 +103,20 @@ request).
 
 | Command | Flags | Notes |
 | --- | --- | --- |
-| `gw init [--name <slug>]` | `--name` | Enroll this workspace once. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
+| `gw init [--name <slug>] [--replace]` | `--name`, `--replace` (replace an enrollment with another gateway, or one found in a parent directory; ask the human first) | Enroll this workspace once; a workspace already enrolled with this gateway is left as it is. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
 | `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
 | `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
 | `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
 | `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, grant idle timeout and maximum lifetime (`lifetimes`, `rule_lifetimes`), permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
-| `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `bearers`, `raw`, `tokenize`, `run`. |
+| `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `cloudflare`, `bearers`, `raw`, `tokenize`, `run`, `logs`. |
 | `gw tokenize` | `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
 | `gw git`, `gw gh` | native | See [GitHub and git](github.md). |
 | `gw ssh` | `-4`, `-6`, `-T`, `-p`, `-o SendEnv=GIT_PROTOCOL` | See [SSH](ssh.md). |
 | `gw aws` | native | See [AWS](aws.md). |
+| `gw cf` | native | See [Cloudflare](cloudflare.md). |
 | `gw hcloud` | native | See [Hetzner](hetzner.md). |
 | `gw --version`, `gw --help`, `gw help <command>` | | |
 
@@ -177,7 +178,7 @@ command rather than guess one. Examples:
 | --- | --- |
 | `invalid_pair` | Permission or target does not match the catalog. Fix the spelling from `gw caps`. |
 | `permission_denied` | Policy does not allow this pair (or signing is not configured). Use the printed `alternative` if there is one; otherwise ask the human. |
-| `invalid_repository` | GitHub repository not found. Use the exact `OWNER/REPO`. |
+| `repo_not_found` | GitHub does not show this repository to the gateway's GitHub credential: it does not exist (check `OWNER/REPO`), or it is private and the credential has no access (ask the human). |
 | `upstream_unavailable` | Gateway could not verify the target with GitHub or Cloudflare. Retry. |
 | `conflicting_repo` | Same repository spelled two ways. Use one exact spelling. |
 | `conflicting_pair` | Same pair with different terms, here or in the pending request. Match the terms or `gw clear`. |
@@ -198,7 +199,7 @@ command rather than guess one. Examples:
 | `grant_missing` | Run the printed `gw add` hint, then `gw wait`. If it says policy does not allow the pair, ask the human or use the named alternative. |
 | `permission_denied` | Policy refuses this. The text after the description says what to do instead (for example `gw gh pr comment` for a pull request, or the allowed PR bases); otherwise ask the human. Do not retry. |
 | `pending_request_gone` | The request `gw wait` was on was replaced or removed. Run `gw wait` again. |
-| `request_not_found` | Unknown request ID. Check `gw status`. |
+| `request_not_found` | Unknown request ID. Check `gw status`. Pending requests do not survive a gateway restart: when `gw wait` says the gateway no longer has the request, run `gw add` again. |
 | `grant_not_found` | No live grant with that ID. Check `gw status`. |
 | `invalid_pairs`, `too_many_pairs` | Fix the pairs; at most 128 per request. |
 | `locked` | Gateway is locked. Ask the operator to unlock it, then retry. |
@@ -208,8 +209,11 @@ command rather than guess one. Examples:
 | `cutoff_active` | Gateway clock is behind. Retry later. |
 | `quota_exceeded`, `lifetime_slug_quota_exceeded` | Too many enrollments. Reuse a slug with `gw init --name <slug>`. |
 | `issuer_mismatch`, `config_changed`, `access_changed`, `request_interrupted` | Changed mid-request. Retry. |
-| `repository_identity_changed` | A repository was deleted, recreated or transferred since it was granted or requested. `gw rm` its grants (or `gw clear`), then `gw add` again. |
-| `rate_limited`, `limit_reached` | Wait (honour `retry after`) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
+| `repository_identity_changed` | The repository name now leads to a different repository than the one granted (deleted and recreated, or another repository took the name). `gw rm` its grants, then `gw add` again. |
+| `pending_repository_identity_changed` | The repository name now leads to a different repository than the one the pending request named. `gw clear`, then `gw add` again. |
+| `repo_not_found` | `gw gh`: GitHub does not show this repository to the gateway's GitHub credential. Check `OWNER/REPO`; for a private repository, ask the human. (`gw git` prints GitHub's own `ERROR: Repository not found.`) |
+| `repository_moved` | GitHub redirects the repository: it was renamed or transferred. Find its current name (ask the human if needed) and `gw add` that name; grants for the old name do not carry over. |
+| `rate_limited`, `limit_reached` | Wait (honour `retry after`; for GitHub it is the wait GitHub asked for, until its quota resets or its secondary limit lifts) or release unused grants with `gw rm`. For standing access (`standing access limit reached`), wait for one of your running operations to end or a bearer to expire, then retry. |
 | `grant_expiring` | AWS grant ends too soon to mint credentials. Request a longer grant. |
 | `aws_target_required` | Several live AWS grants could serve the call. Pick one with `GW_AWS_TARGET=<template>` (and `GW_AWS_SOURCE_IP=<ip>`); the error lists the choices. |
 | `aws_policy_too_large` | The live AWS grants combined exceed the STS policy size. Pick one with `GW_AWS_TARGET`, or `gw rm` grants you no longer need. |
@@ -228,6 +232,7 @@ command rather than guess one. Examples:
 | `pr_closed` | The PR is closed. |
 | `pr_revision_changed` | PR changed while loading. Retry. |
 | `issues_disabled` | Issues are off for this repository. |
+| `issue_transferred` | The issue was moved to another repository. Find it there (ask the human if needed); acting on it needs a grant for that repository. |
 | `workflow_ambiguous` | Several workflows match `--workflow`. Use the ID or file name. |
 | `run_in_progress`, `job_in_progress` | Logs come when the run or job finishes. Use `gw gh run watch`. |
 | `upstream_gone` | GitHub no longer has the CI logs, e.g. they are past their retention period. Retrying will not help. |

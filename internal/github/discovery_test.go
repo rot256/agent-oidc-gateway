@@ -59,7 +59,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 		transport            func(*http.Request) (*http.Response, error)
 	}{
 		{
-			name: "repo replaced while listing", op: api.IssueList, body: `{"repo":"acme/widgets"}`, code: "grant_missing", status: 403,
+			name: "repo replaced while listing", op: api.IssueList, body: `{"repo":"acme/widgets"}`, code: "repository_identity_changed", status: 409,
 			transport: func(r *http.Request) (*http.Response, error) {
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
 					"databaseId": id + 1, "nameWithOwner": repo,
@@ -68,7 +68,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 		},
 		{
 			name: "search result from another repository", op: api.IssueList, body: `{"repo":"acme/widgets","search":"bug"}`,
-			code: "grant_missing", status: 403,
+			code: "repository_identity_changed", status: 409,
 			transport: func(r *http.Request) (*http.Response, error) {
 				node := map[string]any{"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": repo}, "title": "private sibling"}
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{
@@ -225,7 +225,7 @@ func TestPRListSkipsOutgoingAndReplacedRepositoryItems(t *testing.T) {
 		{name: "replaced same-slug repository rejected", items: []any{map[string]any{
 			"id": "replaced-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
 			"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "ACME/Widgets"}, "scope": localRepo,
-		}}, wantCode: http.StatusForbidden},
+		}}, wantCode: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {

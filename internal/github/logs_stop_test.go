@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
@@ -132,8 +133,8 @@ func TestStepLogStopsAtFailedJobLog(t *testing.T) {
 			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusGone, Code: errcode.UpstreamGone.String()}},
 		{"server error", &APIError{StatusCode: http.StatusInternalServerError},
 			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusBadGateway, Code: errcode.UpstreamUnavailable.String()}},
-		{"rate limited", &APIError{StatusCode: http.StatusForbidden, RateLimited: true},
-			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited.String()}},
+		{"rate limited", &APIError{StatusCode: http.StatusForbidden, RateLimited: true, RetryAfter: 42 * time.Second},
+			api.CILogStop{Reason: api.CILogStopGatewayError, JobID: 2, Status: http.StatusTooManyRequests, Code: errcode.RateLimited.String(), RetryAfter: 42}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, truncated, stop, err := extractStepLogExcerpt(archive, jobs, false, DefaultMaxExpandedLogBytes, DefaultMaxStepLogExcerptBytes,

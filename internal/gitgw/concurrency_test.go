@@ -307,7 +307,7 @@ func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pa
 		return nil, &credservice.MissingGrantError{Pair: pair}
 	}
 	if a.replacement.Load() {
-		return nil, credservice.ErrRepositoryIdentity
+		return nil, &credservice.RepositoryError{Repository: concOwner + "/" + concRepo, Cause: credservice.RepositoryIdentityChanged}
 	}
 	return &credservice.AuthorizationResult{
 		BranchPrefix: s.prefix,

@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/oracletools"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/tcptest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -443,7 +444,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "sign-ws")
+	code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "sign-ws")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
@@ -984,7 +985,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	}
 	if _, err := gwclient.Init(context.Background(), gwclient.InitOptions{
 		Cwd:    expiredWSDir,
-		Getenv: expiredInitEnv,
+		Getenv: stateDirGetenv(expiredWSDir, expiredInitEnv),
 		Now:    func() time.Time { return expiredNow },
 	}); err != nil {
 		t.Fatalf("expired workspace Init: %v", err)
@@ -1035,7 +1036,12 @@ func TestGitCommitSigningConformance(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tc.createGW {
-			ws, err := gwclient.ResolveForInit(context.Background(), dir, func(string) string { return "" })
+			ws, err := gwclient.ResolveForInit(context.Background(), dir, func(k string) string {
+				if k == gwclient.EnvDir {
+					return filepath.Join(dir, ".gw")
+				}
+				return ""
+			})
 			if err != nil {
 				t.Fatalf("ResolveForInit(%s): %v", tc.name, err)
 			}
@@ -1043,7 +1049,7 @@ func TestGitCommitSigningConformance(t *testing.T) {
 		}
 		plainRepo := filepath.Join(dir, "repo")
 		plainEnv := signBaseEnv(homeDir, fullPATH, "/dev/null",
-			"GW_CEILING_DIRECTORIES="+root,
+			"GW_CEILING_DIRECTORIES="+wsguard.Ceiling(t, dir),
 			"GW_ORIGIN="+sg.origin,
 			"GW_SERVER_CERT="+sg.pinFile,
 			"GIT_AUTHOR_NAME=Local Dev", "GIT_AUTHOR_EMAIL=local@example.com",
@@ -1586,7 +1592,7 @@ func TestGitCommitSigningPreservesUserSigningConfig(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "user-cfg"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "user-cfg"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
@@ -1963,7 +1969,7 @@ func TestGitSigningWorktreeSubmoduleAndIncludeIf(t *testing.T) {
 		"GW_ORIGIN="+sg.origin,
 		"GW_SERVER_CERT="+sg.pinFile,
 	)
-	if code, _, errOut := runSubprocess(t, wsDir, append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
+	if code, _, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(baseEnv), "GW_CLIENT_TOKEN="+sg.token), wsDir), nil, gwBin, "init", "--name", "wt-sign"); code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
 	sg.grantSign(t, wsDir, baseEnv, gwBin)
