@@ -2981,14 +2981,14 @@ func extractSkillShBlock(t *testing.T, markdown, needle string) string {
 }
 
 // TestAgentSkillVerifyTagExample executes the verify-tag shell recipe from
-// examples/skills/gw/references/signing.md verbatim against both a clean HOME
+// skill/references/signing.md verbatim against both a clean HOME
 // (no ~/.config/git) and a populated HOME with an existing allowed_signers file.
 func TestAgentSkillVerifyTagExample(t *testing.T) {
 	gitBin, _ := requireGitBinary(t)
 	sshKeygen := requireSSHKeygenBinary(t)
 	toolPATH := oracleToolPATH(t, gitBin, sshKeygen)
 
-	rawSkill, err := os.ReadFile(filepath.Join("..", "..", "examples", "skills", "gw", "references", "signing.md"))
+	rawSkill, err := os.ReadFile(filepath.Join(skillDir, "references", "signing.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
