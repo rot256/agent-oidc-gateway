@@ -19,6 +19,10 @@ on:
         required: true
       GW_E2E_GITHUB_TOKEN:
         required: true
+      GW_E2E_GITHUB_PAT:
+        required: true
+      GW_E2E_GITHUB_PAT_NOPROJECT:
+        required: true
 
 # A newer push to the same pull request cancels its older run, queued or
 # running. Dispatches and releases get a group of their own run and are
@@ -74,6 +78,8 @@ jobs:
           GW_E2E_GITHUB_SSH_KEY: ${{ secrets.GW_E2E_GITHUB_SSH_KEY }}
           GW_E2E_SIGNING_KEY: ${{ secrets.GW_E2E_SIGNING_KEY }}
           GW_E2E_GITHUB_TOKEN: ${{ secrets.GW_E2E_GITHUB_TOKEN }}
+          GW_E2E_GITHUB_PAT: ${{ secrets.GW_E2E_GITHUB_PAT }}
+          GW_E2E_GITHUB_PAT_NOPROJECT: ${{ secrets.GW_E2E_GITHUB_PAT_NOPROJECT }}
         run: |
           set -euo pipefail
           events="$(mktemp)"
