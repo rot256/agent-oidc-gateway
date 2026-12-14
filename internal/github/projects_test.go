@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,7 +114,7 @@ func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(body, &req)
 	op := ""
-	for _, name := range []string{"GatewayProjectOwner", "GatewayProjectList", "GatewayProjectResource", "GatewayProjectItemDelete",
+	for _, name := range []string{"GatewayProjectOwner", "GatewayProjectList", "GatewayProjectNumbers", "GatewayProjectResource", "GatewayProjectItemDelete",
 		"GatewayProjectItem", "GatewayProjectNode", "GatewayProjectDraftEdit", "GatewayProjectEdit", "GatewayProject"} {
 		if strings.Contains(req.Query, name+"(") {
 			op = name
@@ -186,7 +187,29 @@ func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"data": map[string]any{"owner": map[string]any{"projectV2": p}}})
 	case "GatewayProjectList":
 		nodes := []any{fakeProject("acme", 1, "Organization"), fakeProject("acme", 2, "Organization"), fakeProject("acme", 3, "Organization")}
+		if first, _ := req.Variables["first"].(float64); int(first) < len(nodes) {
+			write(map[string]any{"data": map[string]any{"owner": map[string]any{"login": "acme", "projectsV2": graphPage(3, "c1", nodes[:int(first)]...)}}})
+			return
+		}
 		write(map[string]any{"data": map[string]any{"owner": map[string]any{"login": "acme", "projectsV2": graphPage(3, "", nodes...)}}})
+	case "GatewayProjectNumbers":
+		// Projects 1 to 3 of acme exist.
+		owner := map[string]any{"login": "acme"}
+		var errs []any
+		for _, m := range regexp.MustCompile(`(p[0-9]+): projectV2\(number: ([0-9]+)\)`).FindAllStringSubmatch(req.Query, -1) {
+			n, _ := strconv.Atoi(m[2])
+			if n >= 1 && n <= 3 {
+				owner[m[1]] = fakeProject("acme", n, "Organization")
+			} else {
+				owner[m[1]] = nil
+				errs = append(errs, notFound("owner", m[1]))
+			}
+		}
+		resp := map[string]any{"data": map[string]any{"owner": owner}}
+		if len(errs) > 0 {
+			resp["errors"] = errs
+		}
+		write(resp)
 	case "GatewayProjectResource":
 		u, _ := req.Variables["url"].(string)
 		typ, repo, number := "Issue", "acme/widgets", 7
@@ -195,11 +218,19 @@ func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			typ, number = "PullRequest", 9
 		case strings.HasSuffix(u, "/acme/secret/issues/3"):
 			repo, number = "acme/secret", 3
+		case strings.HasSuffix(u, "/issues/999"):
+			// GitHub resolves no resource.
+			write(map[string]any{"data": map[string]any{"resource": nil}})
+			return
 		}
 		write(map[string]any{"data": map[string]any{"resource": map[string]any{"__typename": typ, "id": "C_" + itoa(number), "number": number,
 			"repository":   map[string]any{"nameWithOwner": repo},
 			"projectItems": map[string]any{"nodes": []any{map[string]any{"id": "I_readable", "project": map[string]any{"id": "PVT_acme1"}}}}}}})
 	case "GatewayProjectItem":
+		if input, _ := req.Variables["input"].(map[string]any); input["itemId"] == "PVTI_999" {
+			write(map[string]any{"data": map[string]any{"result": nil}, "errors": []any{notFound("result")}})
+			return
+		}
 		item := fakeItems()[0]
 		if strings.Contains(req.Query, "archiveProjectV2Item") {
 			item = fakeItems()[1]
@@ -211,7 +242,7 @@ func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case strings.HasPrefix(id, "PVT_"):
 			write(map[string]any{"data": map[string]any{"node": map[string]any{"__typename": "ProjectV2", "id": id, "number": 1,
 				"owner": map[string]any{"__typename": "Organization", "login": "acme"}}}})
-		case strings.HasPrefix(id, "DI_"):
+		case strings.HasPrefix(id, "DI_") && id != "DI_999":
 			write(map[string]any{"data": map[string]any{"node": map[string]any{"__typename": "DraftIssue", "id": id, "title": "Draft", "body": "draft body",
 				"projectV2Items": map[string]any{"nodes": []any{map[string]any{"project": map[string]any{"id": "PVT_acme2", "number": 2,
 					"owner": map[string]any{"__typename": "Organization", "login": "acme"}}}}}}}})
@@ -223,6 +254,10 @@ func (f *fakeProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"data": map[string]any{"updateProjectV2DraftIssue": map[string]any{"draftIssue": map[string]any{
 			"id": input["draftIssueId"], "title": input["title"], "body": input["body"]}}}})
 	case "GatewayProjectItemDelete":
+		if input, _ := req.Variables["input"].(map[string]any); input["itemId"] == "PVTI_999" {
+			write(map[string]any{"data": map[string]any{"deleteProjectV2Item": nil}, "errors": []any{notFound("deleteProjectV2Item")}})
+			return
+		}
 		write(map[string]any{"data": map[string]any{"deleteProjectV2Item": map[string]any{"deletedItemId": "I_readable"}}})
 	case "GatewayProjectEdit":
 		write(map[string]any{"data": map[string]any{"updateProjectV2": map[string]any{"projectV2": fakeProject("acme", 1, "Organization")}}})
@@ -378,6 +413,66 @@ func TestProjectNumberNotFound(t *testing.T) {
 	}
 }
 
+// TestProjectNotFoundOutcomes: an issue URL, an item ID, a draft issue ID
+// or a project ID GitHub does not resolve is a typed not-found, which gw gh
+// words as gh does; a permission refusal stays one.
+func TestProjectNotFoundOutcomes(t *testing.T) {
+	svc, _, svcID := newProjectService(t,
+		[2]string{githubpolicy.PermProjectsWrite, "acme/1"},
+		[2]string{githubpolicy.PermIssuesRead, "acme/widgets"})
+	ctx := t.Context()
+	title := "X"
+	text := "x"
+	cases := []struct {
+		name string
+		run  func() error
+		want error
+		code errcode.Code
+	}{
+		{"item-add url", func() error {
+			_, err := svc.ProjectItemAdd(ctx, svcID, api.ProjectItemAddInput{Owner: "acme", Number: 1, URL: "https://github.com/acme/widgets/issues/999"})
+			return err
+		}, errProjectResourceMissing, errcode.ProjectResourceNotFound},
+		{"item-find url", func() error {
+			_, err := svc.ProjectItemFind(ctx, svcID, api.ProjectItemFindInput{Owner: "acme", Number: 1, URL: "https://github.com/acme/widgets/issues/999"})
+			return err
+		}, errProjectResourceMissing, errcode.ProjectResourceNotFound},
+		{"archive id", func() error {
+			_, err := svc.ProjectItemArchive(ctx, svcID, api.ProjectItemInput{Owner: "acme", Number: 1, ItemID: "PVTI_999"})
+			return err
+		}, errProjectItemMissing, errcode.ProjectItemNotFound},
+		{"delete id", func() error {
+			_, err := svc.ProjectItemDelete(ctx, svcID, api.ProjectItemInput{Owner: "acme", Number: 1, ItemID: "PVTI_999"})
+			return err
+		}, errProjectItemMissing, errcode.ProjectItemNotFound},
+		{"draft id", func() error {
+			_, err := svc.ProjectDraftEdit(ctx, svcID, api.ProjectDraftEditInput{DraftID: "DI_999", Title: &title})
+			return err
+		}, errProjectDraftMissing, errcode.ProjectDraftNotFound},
+		{"project id", func() error {
+			_, err := svc.ProjectItemEdit(ctx, svcID, api.ProjectItemEditInput{ProjectID: "X_999", ItemID: "PVTI_1", FieldID: "F_notes", Text: &text})
+			return err
+		}, errProjectIDMissing, errcode.ProjectIDNotFound},
+	}
+	for _, tc := range cases {
+		err := tc.run()
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+			continue
+		}
+		if p := githubProblem(err, "", "", ""); p.Status != http.StatusNotFound || p.Code != tc.code {
+			t.Errorf("%s: problem = %+v", tc.name, p)
+		}
+	}
+	// Without read of the repository the URL names, the refusal is a
+	// missing grant, not a not-found.
+	_, err := svc.ProjectItemAdd(ctx, svcID, api.ProjectItemAddInput{Owner: "acme", Number: 1, URL: "https://github.com/acme/secret/issues/999"})
+	var missing *credservice.MissingGrantError
+	if !errors.As(err, &missing) {
+		t.Errorf("item-add without repository read = %v", err)
+	}
+}
+
 // TestProjectReadNeedsProjectGrant refuses a project read without
 // github:projects:read on it, naming the pair, before any GitHub call. A
 // repository grant of the same name does not cover it.
@@ -396,7 +491,7 @@ func TestProjectReadNeedsProjectGrant(t *testing.T) {
 }
 
 // TestProjectOwnerType resolves user- and organization-owned projects as gh
-// does and answers 404 for a login that is neither.
+// does and answers the typed project_owner_unknown for a login that is neither.
 func TestProjectOwnerType(t *testing.T) {
 	svc, _, svcID := newProjectService(t,
 		[2]string{githubpolicy.PermProjectsRead, "acme/1"},
@@ -411,8 +506,11 @@ func TestProjectOwnerType(t *testing.T) {
 		t.Fatalf("user project = %+v, %v", user, err)
 	}
 	_, err = svc.ProjectView(t.Context(), svcID, api.ProjectViewInput{Owner: "ghost", Number: 1})
-	if !isGitHubNotFound(err) {
-		t.Fatalf("unknown owner = %v, want 404", err)
+	if !errors.Is(err, errProjectOwnerMissing) {
+		t.Fatalf("unknown owner = %v, want errProjectOwnerMissing", err)
+	}
+	if p := githubProblem(err, "", "", ""); p.Status != http.StatusNotFound || p.Code != errcode.ProjectOwnerUnknown {
+		t.Fatalf("unknown owner problem = %+v", p)
 	}
 }
 

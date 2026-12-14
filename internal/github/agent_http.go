@@ -332,6 +332,16 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 			code = errcode.UserProjectNotFound
 		}
 		return problem(http.StatusNotFound, code, "GitHub has no project with this number for the owner, or none the gateway's GitHub credential can see.")
+	case errors.Is(err, errProjectOwnerMissing):
+		return problem(http.StatusNotFound, errcode.ProjectOwnerUnknown, "The project owner is neither a GitHub user nor an organization the gateway's GitHub credential can see.")
+	case errors.Is(err, errProjectResourceMissing):
+		return problem(http.StatusNotFound, errcode.ProjectResourceNotFound, "The URL names no issue or pull request the gateway's GitHub credential can see.")
+	case errors.Is(err, errProjectItemMissing):
+		return problem(http.StatusNotFound, errcode.ProjectItemNotFound, "The item ID names no item GitHub can resolve.")
+	case errors.Is(err, errProjectDraftMissing):
+		return problem(http.StatusNotFound, errcode.ProjectDraftNotFound, "The draft issue ID names no draft issue GitHub can resolve.")
+	case errors.Is(err, errProjectIDMissing):
+		return problem(http.StatusNotFound, errcode.ProjectIDNotFound, "The project ID names no project GitHub can resolve.")
 	case errors.Is(err, errProjectsNoneReadable):
 		return problem(http.StatusForbidden, errcode.PermissionDenied, "gw gh project list shows only projects you may read, and you may read none of this owner's projects. Ask the human for the project number and add github:projects:read=OWNER/NUMBER.")
 	case errors.Is(err, errProjectNoCoverage):

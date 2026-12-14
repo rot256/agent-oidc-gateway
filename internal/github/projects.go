@@ -3,12 +3,14 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -47,6 +49,15 @@ var (
 	// errProjectOwnerUnknown: GitHub resolved the login to both a user and
 	// an organization, or to neither type gh knows.
 	errProjectOwnerUnknown = errors.New("github: unknown project owner type")
+	// The not-found outcomes gh words in its own way: a login that is
+	// neither a user nor an organization, an issue or pull request URL that
+	// does not resolve to one, and node IDs (an item, a draft issue, a
+	// project) that do not resolve.
+	errProjectOwnerMissing    = errors.New("github: project owner not found")
+	errProjectResourceMissing = errors.New("github: issue or pull request not found")
+	errProjectItemMissing     = errors.New("github: project item not found")
+	errProjectDraftMissing    = errors.New("github: draft issue not found")
+	errProjectIDMissing       = errors.New("github: project ID not found")
 )
 
 const (
@@ -495,7 +506,7 @@ func projectOwnerType(notFound *GraphQLError, user, org *gqlProjectOwner) (strin
 	userMissing, orgMissing := missing("user") || user == nil, missing("organization") || org == nil
 	switch {
 	case userMissing && orgMissing:
-		return "", &APIError{StatusCode: http.StatusNotFound}
+		return "", errProjectOwnerMissing
 	case orgMissing:
 		return projectOwnerUser, nil
 	case userMissing:
@@ -868,74 +879,14 @@ func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity
 	if err != nil {
 		return nil, err
 	}
-	readable := func(number int) (bool, error) {
-		return projectReadableByCaps(caps, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, in.Owner, number)), nil
+	var out *api.ProjectListResult
+	if projectOwnerFullyReadable(caps, in.Owner) {
+		out, err = projectListAll(lookup, ownerType, in)
+	} else {
+		out, err = projectListNumbers(lookup, ownerType, in, projectReadableNumbers(caps, in.Owner))
 	}
-	out := &api.ProjectListResult{Projects: []api.Project{}}
-	upstream := 0
-	cursor := ""
-	for page := 0; ; page++ {
-		if page >= maxCollectionPages {
-			return nil, errResultLimit
-		}
-		vars := map[string]any{"login": in.Owner, "first": collectionPageSize}
-		decl, after := "", ""
-		if cursor != "" {
-			decl, after = ", $after: String!", ", after: $after"
-			vars["after"] = cursor
-		}
-		query := `query GatewayProjectList($login: String!, $first: Int!` + decl + `) { owner: ` + projectOwnerField(ownerType) +
-			`(login: $login) { login projectsV2(first: $first` + after + `) { totalCount pageInfo { hasNextPage endCursor } nodes { ` +
-			projectBaseSelection + ` } } } }`
-		var resp struct {
-			Owner *struct {
-				Login    string                       `json:"login"`
-				Projects *graphConnection[gqlProject] `json:"projectsV2"`
-			} `json:"owner"`
-		}
-		notFound, err := lookup(query, vars, &resp)
-		if err != nil {
-			return nil, err
-		}
-		if notFound != nil || resp.Owner == nil {
-			return nil, &APIError{StatusCode: http.StatusNotFound}
-		}
-		if !strings.EqualFold(resp.Owner.Login, in.Owner) {
-			return nil, ErrUpstream
-		}
-		out.OwnerLogin = resp.Owner.Login
-		next, end, err := connectionPage(resp.Owner.Projects)
-		if err != nil {
-			return nil, err
-		}
-		for _, raw := range resp.Owner.Projects.Nodes {
-			if raw == nil {
-				return nil, ErrUpstream
-			}
-			upstream++
-			ok, err := readable(raw.Number)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
-			p, err := raw.project(in.Owner, raw.Number)
-			if err != nil {
-				return nil, err
-			}
-			out.TotalCount++
-			if len(out.Projects) < in.Limit {
-				out.Projects = append(out.Projects, p)
-			}
-		}
-		if !next {
-			break
-		}
-		cursor = end
-	}
-	if upstream > 0 && out.TotalCount == 0 {
-		return nil, errProjectsNoneReadable
+	if err != nil {
+		return nil, err
 	}
 	if err := countResultBytes(out); err != nil {
 		return nil, err
@@ -945,6 +896,210 @@ func (s *Service) ProjectList(ctx context.Context, identity credservice.Identity
 
 // projectReadableByCaps reports whether a live grant or a standing rule of
 // caps covers pair, as Authorize would grant it, without using either.
+type projectLookup func(query string, vars map[string]any, out any) (*GraphQLError, error)
+
+type projectListPage struct {
+	Owner *struct {
+		Login    string                       `json:"login"`
+		Projects *graphConnection[gqlProject] `json:"projectsV2"`
+	} `json:"owner"`
+}
+
+// projectListPageOf reads one page of first projects of in.Owner after
+// cursor, with selection for each project.
+func projectListPageOf(lookup projectLookup, ownerType string, in api.ProjectListInput, cursor string, first int, selection string) (*projectListPage, bool, string, error) {
+	vars := map[string]any{"login": in.Owner, "first": first}
+	decl, after := "", ""
+	if cursor != "" {
+		decl, after = ", $after: String!", ", after: $after"
+		vars["after"] = cursor
+	}
+	query := `query GatewayProjectList($login: String!, $first: Int!` + decl + `) { owner: ` + projectOwnerField(ownerType) +
+		`(login: $login) { login projectsV2(first: $first` + after + `) { totalCount pageInfo { hasNextPage endCursor } nodes { ` +
+		selection + ` } } } }`
+	var resp projectListPage
+	notFound, err := lookup(query, vars, &resp)
+	if err != nil {
+		return nil, false, "", err
+	}
+	if notFound != nil || resp.Owner == nil {
+		return nil, false, "", &APIError{StatusCode: http.StatusNotFound}
+	}
+	if !strings.EqualFold(resp.Owner.Login, in.Owner) {
+		return nil, false, "", ErrUpstream
+	}
+	next, end, err := connectionPage(resp.Owner.Projects)
+	if err != nil {
+		return nil, false, "", err
+	}
+	for _, raw := range resp.Owner.Projects.Nodes {
+		if raw == nil {
+			return nil, false, "", ErrUpstream
+		}
+	}
+	return &resp, next, end, nil
+}
+
+// projectListAll lists an owner whose every project the identity may read
+// as cli/cli v2.107.0 pkg/cmd/project/shared/queries Client.Projects does:
+// pages of at most 100 until the limit, with the owner's count of projects.
+func projectListAll(lookup projectLookup, ownerType string, in api.ProjectListInput) (*api.ProjectListResult, error) {
+	out := &api.ProjectListResult{Projects: []api.Project{}}
+	cursor := ""
+	first := min(in.Limit, collectionPageSize)
+	for {
+		page, next, end, err := projectListPageOf(lookup, ownerType, in, cursor, first, projectBaseSelection)
+		if err != nil {
+			return nil, err
+		}
+		out.OwnerLogin = page.Owner.Login
+		out.TotalCount = *page.Owner.Projects.Total
+		for _, raw := range page.Owner.Projects.Nodes {
+			p, err := raw.project(in.Owner, raw.Number)
+			if err != nil {
+				return nil, err
+			}
+			out.Projects = append(out.Projects, p)
+		}
+		if !next || len(out.Projects) >= in.Limit {
+			break
+		}
+		if len(out.Projects)+collectionPageSize > in.Limit {
+			first = in.Limit - len(out.Projects)
+		}
+		cursor = end
+	}
+	if len(out.Projects) > in.Limit {
+		return nil, ErrUpstream
+	}
+	return out, nil
+}
+
+// projectLookupBatch is the number of projects read by number in one query.
+const projectLookupBatch = 50
+
+// maxProjectScanPages bounds the pages of project numbers (100 each) read
+// to order an owner's readable projects as GitHub lists them.
+const maxProjectScanPages = 1000
+
+// projectListNumbers lists the projects of an owner the identity may read
+// only by number. Each is read by number, so the count is exact however
+// many projects the owner has; the owner's projects are then read, numbers
+// only, in GitHub's order until the listed ones are placed.
+func projectListNumbers(lookup projectLookup, ownerType string, in api.ProjectListInput, numbers []int) (*api.ProjectListResult, error) {
+	out := &api.ProjectListResult{Projects: []api.Project{}}
+	found := map[int]api.Project{}
+	for start := 0; start < len(numbers); start += projectLookupBatch {
+		batch := numbers[start:min(start+projectLookupBatch, len(numbers))]
+		var sel strings.Builder
+		for i, n := range batch {
+			fmt.Fprintf(&sel, " p%d: projectV2(number: %d) { %s }", i, n, projectBaseSelection)
+		}
+		query := `query GatewayProjectNumbers($login: String!) { owner: ` + projectOwnerField(ownerType) +
+			`(login: $login) { login` + sel.String() + ` } }`
+		var resp struct {
+			Owner map[string]json.RawMessage `json:"owner"`
+		}
+		if _, err := lookup(query, map[string]any{"login": in.Owner}, &resp); err != nil {
+			return nil, err
+		}
+		if resp.Owner == nil {
+			return nil, &APIError{StatusCode: http.StatusNotFound}
+		}
+		for i, n := range batch {
+			raw, ok := resp.Owner[fmt.Sprintf("p%d", i)]
+			if !ok || string(raw) == "null" {
+				continue
+			}
+			var gp gqlProject
+			if err := json.Unmarshal(raw, &gp); err != nil {
+				return nil, ErrUpstream
+			}
+			p, err := gp.project(in.Owner, n)
+			if err != nil {
+				return nil, err
+			}
+			found[n] = p
+		}
+	}
+	out.TotalCount = len(found)
+	want := min(in.Limit, len(found))
+	cursor := ""
+	for page := 0; ; page++ {
+		if page >= maxProjectScanPages {
+			return nil, errResultLimit
+		}
+		resp, next, end, err := projectListPageOf(lookup, ownerType, in, cursor, collectionPageSize, "number")
+		if err != nil {
+			return nil, err
+		}
+		out.OwnerLogin = resp.Owner.Login
+		if *resp.Owner.Projects.Total > 0 && len(found) == 0 && out.TotalCount == 0 {
+			return nil, errProjectsNoneReadable
+		}
+		for _, raw := range resp.Owner.Projects.Nodes {
+			if p, ok := found[raw.Number]; ok && len(out.Projects) < want {
+				out.Projects = append(out.Projects, p)
+				delete(found, raw.Number)
+			}
+		}
+		if !next || len(out.Projects) >= want {
+			break
+		}
+		cursor = end
+	}
+	return out, nil
+}
+
+// projectOwnerFullyReadable reports whether a standing rule lets the
+// identity read every project of owner.
+func projectOwnerFullyReadable(caps *credservice.CapabilitiesResult, owner string) bool {
+	login := strings.ToLower(owner)
+	for _, r := range caps.Standing {
+		if !githubpolicy.IsProjectPermission(r.Permission) || !githubpolicy.ProjectRuleCoversAllOfOwner(r.Target, login) {
+			continue
+		}
+		_, rule, err := githubpolicy.ParseRule(r.Permission, r.Target, nil)
+		if err != nil {
+			continue
+		}
+		if _, ok := rule.StandingPair(r.Permission, caps.Name, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, login, 1)); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// projectReadableNumbers is the sorted project numbers of owner that the
+// identity's grants and single-project standing rules let it read.
+func projectReadableNumbers(caps *credservice.CapabilitiesResult, owner string) []int {
+	login := strings.ToLower(owner)
+	seen := map[int]bool{}
+	for _, g := range caps.LiveGrants {
+		for _, p := range g.Pairs {
+			if githubpolicy.IsProjectPermission(p.Permission) && p.Target.Kind == grants.TargetProject && p.Target.Owner == login {
+				seen[p.Target.ProjectNumber] = true
+			}
+		}
+	}
+	for _, r := range caps.Standing {
+		if !githubpolicy.IsProjectPermission(r.Permission) {
+			continue
+		}
+		if n, ok := githubpolicy.ProjectRuleNumber(r.Target, login); ok {
+			seen[n] = true
+		}
+	}
+	var out []int
+	for n := range seen {
+		if projectReadableByCaps(caps, githubpolicy.ProjectPair(githubpolicy.PermProjectsRead, login, n)) {
+			out = append(out, n)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
 func projectReadableByCaps(caps *credservice.CapabilitiesResult, pair grants.Pair) bool {
 	for _, g := range caps.LiveGrants {
 		for _, held := range g.Pairs {
@@ -1143,12 +1298,16 @@ func (s *Service) resolveItem(ctx context.Context, identity credservice.Identity
 		Resource *gqlResource `json:"resource"`
 	}
 	guarded := context.WithValue(ctx, companionAuthKey{}, projectAuth)
-	if err := s.graphQL(guarded, repoAuth, tool, u.Owner, u.Repo, query, map[string]any{"url": u.String()}, &resp); err != nil {
+	notFound, err := s.graphQLNotFound(guarded, repoAuth, tool, query, map[string]any{"url": u.String()}, &resp)
+	if err != nil {
 		return nil, nil, err
+	}
+	if notFound != nil {
+		return nil, nil, errProjectResourceMissing
 	}
 	res := resp.Resource
 	if res == nil || (res.TypeName != "Issue" && res.TypeName != "PullRequest") {
-		return nil, nil, &APIError{StatusCode: http.StatusNotFound}
+		return nil, nil, errProjectResourceMissing
 	}
 	if res.ID == "" || res.Number != u.Number || res.Repository == nil ||
 		!strings.EqualFold(res.Repository.NameWithOwner, u.Owner+"/"+u.Repo) {
@@ -1201,7 +1360,9 @@ func (s *Service) ProjectItemFind(ctx context.Context, identity credservice.Iden
 	return out, nil
 }
 
-func (s *Service) projectItemMutation(ctx context.Context, auth *credservice.AuthorizationResult, identity credservice.Identity, tool, mutation, field string, input map[string]any) (*api.ProjectV2ItemResult, error) {
+// projectItemMutation runs mutation, answering missing when GitHub
+// resolves no node it names (nil: a plain not-found).
+func (s *Service) projectItemMutation(ctx context.Context, auth *credservice.AuthorizationResult, identity credservice.Identity, tool, mutation, field string, input map[string]any, missing error) (*api.ProjectV2ItemResult, error) {
 	query := `mutation GatewayProjectItem($input: ` + mutationInputType(mutation) + `!) { result: ` + mutation +
 		`(input: $input) { item: ` + field + ` { ` + projectItemSelection + ` } } }`
 	var resp struct {
@@ -1209,8 +1370,15 @@ func (s *Service) projectItemMutation(ctx context.Context, auth *credservice.Aut
 			Item *gqlProjectItem `json:"item"`
 		} `json:"result"`
 	}
-	if err := s.graphQL(ctx, auth, tool, "", "", query, map[string]any{"input": input}, &resp); err != nil {
+	notFound, err := s.graphQLNotFound(ctx, auth, tool, query, map[string]any{"input": input}, &resp)
+	if err != nil {
 		return nil, err
+	}
+	if notFound != nil {
+		if missing != nil {
+			return nil, missing
+		}
+		return nil, &APIError{StatusCode: http.StatusNotFound}
 	}
 	if resp.Result == nil || resp.Result.Item == nil {
 		return nil, ErrUpstream
@@ -1245,7 +1413,7 @@ func (s *Service) ProjectItemAdd(ctx context.Context, identity credservice.Ident
 	}
 	guarded := context.WithValue(ctx, companionAuthKey{}, repoAuth)
 	return s.projectItemMutation(guarded, auth, identity, tool, "addProjectV2ItemById", "item",
-		map[string]any{"projectId": p.ID, "contentId": res.ID})
+		map[string]any{"projectId": p.ID, "contentId": res.ID}, nil)
 }
 
 // ProjectItemCreate creates a draft issue on a project
@@ -1262,7 +1430,7 @@ func (s *Service) ProjectItemCreate(ctx context.Context, identity credservice.Id
 		return nil, err
 	}
 	return s.projectItemMutation(ctx, auth, identity, tool, "addProjectV2DraftIssue", "projectItem",
-		map[string]any{"projectId": p.ID, "title": in.Title, "body": in.Body})
+		map[string]any{"projectId": p.ID, "title": in.Title, "body": in.Body}, nil)
 }
 
 // validProjectText accepts text gh sends as given: valid UTF-8, bounded by
@@ -1291,7 +1459,7 @@ func (s *Service) ProjectItemArchive(ctx context.Context, identity credservice.I
 		mutation = "unarchiveProjectV2Item"
 	}
 	return s.projectItemMutation(ctx, auth, identity, tool, mutation, "item",
-		map[string]any{"projectId": p.ID, "itemId": in.ItemID})
+		map[string]any{"projectId": p.ID, "itemId": in.ItemID}, errProjectItemMissing)
 }
 
 // ProjectItemDelete deletes an item from a project (github:projects:write).
@@ -1313,8 +1481,12 @@ func (s *Service) ProjectItemDelete(ctx context.Context, identity credservice.Id
 			DeletedItemID string `json:"deletedItemId"`
 		} `json:"deleteProjectV2Item"`
 	}
-	if err := s.graphQL(ctx, auth, tool, "", "", query, map[string]any{"input": map[string]any{"projectId": p.ID, "itemId": in.ItemID}}, &resp); err != nil {
+	notFound, err := s.graphQLNotFound(ctx, auth, tool, query, map[string]any{"input": map[string]any{"projectId": p.ID, "itemId": in.ItemID}}, &resp)
+	if err != nil {
 		return nil, err
+	}
+	if notFound != nil {
+		return nil, errProjectItemMissing
 	}
 	if resp.Result == nil || resp.Result.DeletedItemID == "" {
 		return nil, ErrUpstream
@@ -1363,7 +1535,10 @@ func (s *Service) authorizeProjectNode(ctx context.Context, identity credservice
 	}
 	n := resp.Node
 	if notFound != nil || n == nil {
-		return nil, nil, &APIError{StatusCode: http.StatusNotFound}
+		if draft {
+			return nil, nil, errProjectDraftMissing
+		}
+		return nil, nil, errProjectIDMissing
 	}
 	var proj *gqlNodeProject
 	switch {
@@ -1488,10 +1663,10 @@ func (s *Service) ProjectItemEdit(ctx context.Context, identity credservice.Iden
 	}
 	input := map[string]any{"projectId": node.ProjectID, "itemId": in.ItemID, "fieldId": in.FieldID}
 	if in.Clear {
-		return s.projectItemMutation(ctx, auth, identity, tool, "clearProjectV2ItemFieldValue", "projectV2Item", input)
+		return s.projectItemMutation(ctx, auth, identity, tool, "clearProjectV2ItemFieldValue", "projectV2Item", input, nil)
 	}
 	input["value"] = value
-	return s.projectItemMutation(ctx, auth, identity, tool, "updateProjectV2ItemFieldValue", "projectV2Item", input)
+	return s.projectItemMutation(ctx, auth, identity, tool, "updateProjectV2ItemFieldValue", "projectV2Item", input, nil)
 }
 
 // ProjectDraftEdit updates a draft issue's title or body, keeping what is
