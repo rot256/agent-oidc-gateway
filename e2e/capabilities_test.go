@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,12 @@ func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {
 	plain = strings.Replace(plain,
 		"credential_groups:\n",
 		`capabilities:
+  dev-copy:
+    description: Same members as repo-dev.
+    pairs:
+      - "github:contents:write={repo}@agent/{agent}/*"
+      - "github:pull-requests:write={repo}"
+      - "github:actions:write={repo}"
   github-read:
     description: Read repository code, pull requests, issues and CI runs.
     pairs:
@@ -80,6 +87,7 @@ credential_groups:
     - "github:actions:read acme/*"
   repo-dev-acme:
     - "repo-dev acme/*"
+    - "dev-copy acme/*"
 `,
 		1,
 	)
@@ -239,6 +247,79 @@ credential_groups:
 		if !strings.Contains(string(agentsRaw), want) {
 			t.Fatalf("agents page missing %q:\n%s", want, string(agentsRaw))
 		}
+	}
+
+	readIDs := func() []string {
+		c := runGW(t3Work, nil, "caps", "--full", "--json")
+		var v struct {
+			Live []struct {
+				ID string `json:"grant_id"`
+			} `json:"live_grants"`
+		}
+		if c.code != 0 || json.Unmarshal([]byte(c.out), &v) != nil {
+			t.Fatalf("caps full failed: %+v", c)
+		}
+		var out []string
+		for _, g := range v.Live {
+			if g.ID == "" {
+				t.Fatal("empty grant id")
+			}
+			out = append(out, g.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	plainCaps := runGW(t3Work, nil, "caps", "--json")
+	if plainCaps.code != 0 {
+		t.Fatal(plainCaps.err)
+	}
+	if strings.Contains(plainCaps.out, "availability_unverified") {
+		t.Errorf("plain JSON includes availability_unverified:\n%s", plainCaps.out)
+	}
+	before := readIDs()
+	if len(before) != 3 {
+		t.Fatalf("expected 3 repo-dev grants, got %d", len(before))
+	}
+	description := "<bdi>repo-dev</bdi>"
+	for _, name := range []string{"dev-copy", "repo-dev"} {
+		rm := runGW(t3Work, nil, "rm", name+"="+githubRepo)
+		if rm.code != 0 {
+			t.Fatal(rm.err)
+		}
+		after := readIDs()
+		ids, _, ok := strings.Cut(rm.out, "remaining_grants:")
+		head, rest, _ := strings.Cut(ids, "\n")
+		printed := strings.Fields(rest)
+		slices.Sort(printed)
+		var delta []string
+		for _, id := range before {
+			if !slices.Contains(after, id) {
+				delta = append(delta, id)
+			}
+		}
+		if !ok || head != fmt.Sprintf("released_grants: %d", len(delta)) || !slices.Equal(printed, delta) {
+			t.Fatalf("wrong printed IDs for rm %s:\n%s", name, rm.out)
+		}
+		page, e := ui.Get(f.uiOrigin + "/")
+		if e != nil {
+			t.Fatal(e)
+		}
+		body, e := io.ReadAll(page.Body)
+		_ = page.Body.Close()
+		if page.StatusCode != http.StatusOK || e != nil {
+			t.Fatalf("GET /: status=%d err=%v", page.StatusCode, e)
+		}
+		present := strings.Contains(string(body), description)
+		if present != (len(after) > 0) {
+			t.Errorf("rm %s: Agents page shows repo-dev=%t, live=%d", name, present, len(after))
+		}
+		if name == "dev-copy" && !slices.Equal(before, after) {
+			t.Errorf("unrequested alias dev-copy removed repo-dev grants: before=%v after=%v", before, after)
+		}
+		if name == "repo-dev" && len(after) != 0 {
+			t.Errorf("repo-dev still active after rm: %v", after)
+		}
+		before = after
 	}
 
 	// 4. other client refused and removed github:read shorthand refused.
