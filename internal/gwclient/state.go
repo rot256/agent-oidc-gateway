@@ -1073,23 +1073,53 @@ func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
 	return syscall.Close(gensFD)
 }
 
+func (w *Workspace) hasValidLockFile() (bool, error) {
+	fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) {
+			return false, nil
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return false, rejectPath("%s must not be a symlink", lockFilename)
+		}
+		return false, fmt.Errorf("open workspace lock: %w", err)
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	if err := validatePrivateFileStat(lockFilename, st, uint32(os.Geteuid())); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (w *Workspace) ensureLockFile() error {
 	fd, err := unix.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
 	if err == nil {
+		if _, normErr := normalizeAndValidateNewFileFD(fd, lockFilename, fileModePrivate); normErr != nil {
+			_ = syscall.Close(fd)
+			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
+			return normErr
+		}
 		syncErr := syscall.Fsync(fd)
 		closeErr := syscall.Close(fd)
 		if syncErr != nil {
+			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
 			return syncErr
 		}
 		if closeErr != nil {
+			_ = unix.Unlinkat(w.dirFD, lockFilename, 0)
 			return closeErr
 		}
-		return syscall.Fsync(w.dirFD)
+		return fsyncDirFunc(w.dirFD)
 	}
 	if !errors.Is(err, syscall.EEXIST) {
 		return fmt.Errorf("create workspace lock: %w", err)
 	}
 	// Verify existing lock file with O_NONBLOCK so a FIFO cannot hang.
+	// Pre-existing files are never chmodded.
 	fd, err = unix.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("open workspace lock: %w", err)
@@ -1429,93 +1459,158 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	} else if !errors.Is(err, syscall.ENOENT) {
 		return nil, fmt.Errorf("stat current generation: %w", err)
 	}
-	return w.stageAndPublishGenerationCheckedLocked(genID, keyPEM, rec, expect)
+	loaded, _, _, err := w.stageAndPublishGenerationCheckedLocked(genID, keyPEM, rec, expect, nil)
+	return loaded, err
 }
 
+// removeUnpublishedGenHook is overridden only in tests to simulate cleanup
+// failures of an unpublished generation directory.
+var removeUnpublishedGenHook func(gensFD int, genID string) error
+
+// stageAndPublishGenerationCheckedLocked writes a new generation directory,
+// fsyncs it, and publishes `current` (via synced private temp + renameNoReplaceAt
+// for the first pointer, or compare-then-swap + atomic Renameat for replacement).
+//
+// Once `current` has been renamed into place (published == true), this function
+// NEVER deletes the generation directory even if the trailing directory fsync
+// fails; instead it returns (loaded, true, "", syncErr) so the caller preserves
+// the published identity and reports uncertain durability.
+//
+// If any step before `current` becomes visible fails, cleanup removes ONLY the
+// unpublished entries created by this call (verified by name and dev:ino) and
+// returns retainedPath != "" (plus a warning if warnings != nil) if cleanup fails.
 func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 	genID string,
 	keyPEM []byte,
 	rec GenerationRecord,
 	expect currentPointerExpectation,
-) (*LoadedGeneration, error) {
+	warnings io.Writer,
+) (loaded *LoadedGeneration, published bool, retainedPath string, err error) {
 	if err := validateGenerationID(genID); err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 	rec.Version = recordSchemaVersion
 	rec.Generation = genID
 	rec.WorkspacePath = w.Path
-	loaded, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
+	loaded, err = validateLoadedGeneration(w.Path, genID, privKey, rec)
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 
-	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return nil, err
+	gensPath := filepath.Join(w.Path, gensDirName)
+	var (
+		gensFD      int
+		gensSt      syscall.Stat_t
+		createdGens bool
+	)
+	gensFD, gensSt, err = createPrivateSubdirExclusive(w.dirFD, w.Path, gensDirName)
+	if err == nil {
+		createdGens = true
+	} else if errors.Is(err, syscall.EEXIST) {
+		gensFD, err = openPrivateSubdir(w.dirFD, gensDirName)
+		if err != nil {
+			return nil, false, "", err
+		}
+	} else {
+		return nil, false, "", fmt.Errorf("create gens directory: %w", err)
 	}
 	defer syscall.Close(gensFD)
 
-	genFD, genSt, err := createPrivateSubdirExclusive(gensFD, "", genID)
+	genPath := filepath.Join(gensPath, genID)
+	genFD, genSt, err := createPrivateSubdirExclusive(gensFD, gensPath, genID)
 	if err != nil {
-		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
+		if createdGens {
+			_ = removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt)
+		}
+		return nil, false, "", fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
 	var genFiles []trackedEntry
-	cleanupGen := func() {
-		allowed := make(map[string]bool, len(genFiles))
-		for _, f := range genFiles {
-			allowed[f.name] = true
-		}
-		if verifyDirHasOnlyAllowedNames(genFD, allowed) == nil {
+	cleanupGen := func() string {
+		var cleanErr error
+		if removeUnpublishedGenHook != nil {
+			cleanErr = removeUnpublishedGenHook(gensFD, genID)
+		} else {
+			allowed := make(map[string]bool, len(genFiles))
 			for _, f := range genFiles {
-				_ = unlinkTrackedFileAt(genFD, f)
+				allowed[f.name] = true
+				if verifyErr := verifyTrackedFileAt(genFD, f); verifyErr != nil && cleanErr == nil {
+					cleanErr = verifyErr
+				}
 			}
-			_ = removeTrackedEmptyDirAt(gensFD, genID, genSt)
+			if cleanErr == nil {
+				cleanErr = verifyDirHasOnlyAllowedNames(genFD, allowed)
+			}
+			if cleanErr == nil {
+				for _, f := range genFiles {
+					if uerr := unlinkTrackedFileAt(genFD, f); uerr != nil && cleanErr == nil {
+						cleanErr = uerr
+					}
+				}
+			}
+			if cleanErr == nil {
+				cleanErr = removeTrackedEmptyDirAt(gensFD, genID, genSt)
+			}
+			if cleanErr == nil && createdGens {
+				_ = removeTrackedEmptyDirAt(w.dirFD, gensDirName, gensSt)
+			}
 		}
+		if cleanErr != nil {
+			if warnings != nil {
+				fmt.Fprintf(warnings, "gw: warning: could not remove unpublished generation directory %s (%s)\n",
+					SanitizeDisplayText(genPath), FormatClientError(cleanErr))
+			}
+			return genPath
+		}
+		return ""
 	}
 	defer syscall.Close(genFD)
 
-	keySt, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
-	if err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("write generation key: %w", err)
+	keySt, keyCreated, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
+	if keyCreated {
+		genFiles = append(genFiles, newTrackedEntry(keyFilename, keySt))
 	}
-	genFiles = append(genFiles, newTrackedEntry(keyFilename, keySt))
+	if err != nil {
+		return nil, false, cleanupGen(), fmt.Errorf("write generation key: %w", err)
+	}
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("marshal generation record: %w", err)
+		return nil, false, cleanupGen(), fmt.Errorf("marshal generation record: %w", err)
 	}
 	recJSON = append(recJSON, '\n')
-	recSt, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	recSt, recCreated, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	if recCreated {
+		genFiles = append(genFiles, newTrackedEntry(recordFilename, recSt))
+	}
 	if err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("write generation record: %w", err)
+		return nil, false, cleanupGen(), fmt.Errorf("write generation record: %w", err)
 	}
-	genFiles = append(genFiles, newTrackedEntry(recordFilename, recSt))
 
-	if err := syscall.Fsync(genFD); err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("fsync generation directory: %w", err)
+	if err := fsyncDirFunc(genFD); err != nil {
+		return nil, false, cleanupGen(), fmt.Errorf("fsync generation directory: %w", err)
 	}
-	if err := syscall.Fsync(gensFD); err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("fsync gens directory: %w", err)
+	if err := fsyncDirFunc(gensFD); err != nil {
+		return nil, false, cleanupGen(), fmt.Errorf("fsync gens directory: %w", err)
 	}
 
 	if !expect.replace {
-		if err := writeFileExclusiveAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
-			cleanupGen()
-			if errors.Is(err, syscall.EEXIST) {
-				return nil, safeWrap("workspace current pointer already exists unexpectedly; leaving it intact", ErrPathRejected)
+		_, pub, pubErr := writeFileNoReplaceAtomicSplitSyncAt(w.dirFD, currentFilename, []byte(genID+"\n"))
+		if pubErr != nil {
+			if pub {
+				// Pointer is already visible: NEVER delete its target generation.
+				return loaded, true, "", pubErr
 			}
-			return nil, fmt.Errorf("publish current generation: %w", err)
+			ret := cleanupGen()
+			if errors.Is(pubErr, syscall.EEXIST) {
+				return nil, false, ret, safeWrap("workspace current pointer already exists unexpectedly; leaving it intact", ErrPathRejected)
+			}
+			return nil, false, ret, fmt.Errorf("publish current generation: %w", pubErr)
 		}
-		return loaded, nil
+		return loaded, true, "", nil
 	}
 
 	// Compare-then-swap: verify current still refers to the exact expected file
@@ -1523,29 +1618,32 @@ func (w *Workspace) stageAndPublishGenerationCheckedLocked(
 	var curSt unix.Stat_t
 	if err := unix.Fstatat(w.dirFD, currentFilename, &curSt, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
 		uint64(curSt.Dev) != uint64(expect.expectedSt.Dev) || uint64(curSt.Ino) != uint64(expect.expectedSt.Ino) {
-		cleanupGen()
-		return nil, safeWrap("workspace current pointer was moved or replaced during enrollment; leaving it intact", ErrPathRejected)
+		return nil, false, cleanupGen(), safeWrap("workspace current pointer was moved or replaced during enrollment; leaving it intact", ErrPathRejected)
 	}
 	curID, err := w.CurrentGenerationID()
 	if err != nil || curID != expect.expectedID {
-		cleanupGen()
-		return nil, safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
+		return nil, false, cleanupGen(), safeWrap("workspace current generation changed during enrollment; leaving it intact", ErrPathRejected)
 	}
-	if err := writeFileAtomicAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
-		cleanupGen()
-		return nil, fmt.Errorf("publish current generation: %w", err)
+	_, pub, pubErr := writeFileAtomicSplitSyncAtMode(w.dirFD, currentFilename, []byte(genID+"\n"), fileModePrivate)
+	if pubErr != nil {
+		if pub {
+			// Replacement pointer is already visible: NEVER delete its target generation.
+			return loaded, true, "", pubErr
+		}
+		return nil, false, cleanupGen(), fmt.Errorf("publish current generation: %w", pubErr)
 	}
 
-	return loaded, nil
+	return loaded, true, "", nil
 }
 
 // stageGenerationTracked writes the generation directory, key.pem, record.json,
 // and no-replace `current` pointer inside a brand-new stagedTree, recording
-// every created entry by (name, dev, ino) so failed-commit cleanup removes
-// only unchanged entries created by this call.
+// every created entry by (name, dev, ino) — even if a trailing directory fsync
+// fails — so failed-commit cleanup removes only unchanged entries created by
+// this call.
 func stageGenerationTracked(
 	st *stagedTree,
-	stateDir, genID string,
+	stageDir, stateDir, genID string,
 	keyPEM []byte,
 	rec GenerationRecord,
 ) (*LoadedGeneration, error) {
@@ -1564,7 +1662,7 @@ func stageGenerationTracked(
 		return nil, err
 	}
 
-	genFD, genSt, err := createPrivateSubdirExclusive(st.gensFD, "", genID)
+	genFD, genSt, err := createPrivateSubdirExclusive(st.gensFD, filepath.Join(stageDir, gensDirName), genID)
 	if err != nil {
 		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
 	}
@@ -1573,36 +1671,84 @@ func stageGenerationTracked(
 	st.genSt = genSt
 	st.hasGen = true
 
-	keySt, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
+	keySt, keyCreated, err := writeFileExclusiveStatAt(genFD, keyFilename, keyPEM)
+	if keyCreated {
+		st.genFiles = append(st.genFiles, newTrackedEntry(keyFilename, keySt))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("write generation key: %w", err)
 	}
-	st.genFiles = append(st.genFiles, newTrackedEntry(keyFilename, keySt))
 
 	recJSON, err := strictjson.Marshal(rec, jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, fmt.Errorf("marshal generation record: %w", err)
 	}
 	recJSON = append(recJSON, '\n')
-	recSt, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	recSt, recCreated, err := writeFileExclusiveStatAt(genFD, recordFilename, recJSON)
+	if recCreated {
+		st.genFiles = append(st.genFiles, newTrackedEntry(recordFilename, recSt))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("write generation record: %w", err)
 	}
-	st.genFiles = append(st.genFiles, newTrackedEntry(recordFilename, recSt))
 
-	if err := syscall.Fsync(genFD); err != nil {
+	if err := fsyncDirFunc(genFD); err != nil {
 		return nil, fmt.Errorf("fsync generation directory: %w", err)
 	}
-	if err := syscall.Fsync(st.gensFD); err != nil {
+	if err := fsyncDirFunc(st.gensFD); err != nil {
 		return nil, fmt.Errorf("fsync gens directory: %w", err)
 	}
 
-	curSt, err := writeFileExclusiveStatAt(st.stageFD, currentFilename, []byte(genID+"\n"))
+	curSt, curCreated, err := writeFileNoReplaceAtomicSplitSyncAt(st.stageFD, currentFilename, []byte(genID+"\n"))
+	if curCreated {
+		st.rootFiles = append(st.rootFiles, newTrackedEntry(currentFilename, curSt))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("publish current generation: %w", err)
 	}
-	st.rootFiles = append(st.rootFiles, newTrackedEntry(currentFilename, curSt))
 	return loaded, nil
+}
+
+// checkPrunableGenerationsLocked inspects retired generations read-only without
+// deleting or modifying anything. It mirrors pruneGenerationsLocked's safety
+// checks so Init can refuse unprunable leftover generations before contacting
+// the gateway without mutating the filesystem before acceptance.
+func (w *Workspace) checkPrunableGenerationsLocked() error {
+	current, err := w.CurrentGenerationID()
+	if err != nil && !errors.Is(err, ErrNotEnrolled) {
+		return err
+	}
+	gensPath := filepath.Join(w.Path, gensDirName)
+	gensFD, err := openPruneDirAt(w.dirFD, gensDirName)
+	if err != nil {
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("open %q for cleanup: %w", gensPath, err)
+	}
+	defer syscall.Close(gensFD)
+	var gensStat syscall.Stat_t
+	if err := syscall.Fstat(gensFD, &gensStat); err != nil {
+		return fmt.Errorf("stat %q: %w", gensPath, err)
+	}
+	if err := validatePrivateDirStat(gensPath, gensStat, uint32(os.Geteuid())); err != nil {
+		return err
+	}
+
+	names, err := listDirNamesAt(gensFD)
+	if err != nil {
+		return fmt.Errorf("list %q: %w", gensPath, err)
+	}
+	var checkErr error
+	for _, name := range names {
+		if name == current || validateGenerationID(name) != nil {
+			continue
+		}
+		if err := checkGenerationEntryPrunableAt(gensFD, name, uint64(gensStat.Dev), true); err != nil && !errors.Is(err, os.ErrNotExist) {
+			checkErr = errors.Join(checkErr, fmt.Errorf("remove %q: %w", filepath.Join(gensPath, name), err))
+		}
+	}
+	return checkErr
 }
 
 // pruneGenerationsLocked removes retired generations and abandoned enrollment
