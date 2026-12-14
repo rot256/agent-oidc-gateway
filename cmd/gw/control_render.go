@@ -317,8 +317,12 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	fmt.Fprintf(w, "permissions: %d\n", len(caps.Permissions))
 	for _, p := range caps.Permissions {
 		line := gwclient.SanitizeDisplayText(p.Permission)
-		if p.TargetFormat != "" {
-			line += " " + gwclient.SanitizeDisplayText(p.TargetFormat)
+		if tf := gwclient.SanitizeDisplayText(p.TargetFormat); tf != "" {
+			if tf == `"" (empty)` {
+				line += " (no target)"
+			} else {
+				line += "=" + tf
+			}
 		}
 		if p.Description != "" {
 			line += " - " + gwclient.SanitizeDisplayText(p.Description)

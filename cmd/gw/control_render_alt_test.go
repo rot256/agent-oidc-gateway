@@ -37,6 +37,11 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 		Client:           "test-agent",
 		Agent:            &gwclient.AgentCapability{SSHHost: "gw.example", SSHPort: 2222},
 		SigningPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest",
+		Permissions: []gwclient.PermissionCapability{
+			{Permission: "github:read", TargetFormat: "owner/name", Description: "Read repo"},
+			{Permission: "ssh:<box>:<account>", TargetFormat: "<box>", Description: "Run a command"},
+			{Permission: "sign:commit", TargetFormat: `"" (empty)`, Description: "Sign git commits"},
+		},
 		Boxes: []gwclient.BoxCapability{{
 			Name:     "build1",
 			Accounts: []string{"deploy", "ops"},
@@ -46,6 +51,9 @@ func TestCapabilitiesRenderBoxDestinationAndSigningOneshot(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		`git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=gw:gateway commit -S -m "..."`,
+		"  github:read=owner/name - Read repo\n",
+		"  ssh:<box>:<account>=<box> - Run a command\n",
+		"  sign:commit (no target) - Sign git commits\n",
 		"build1 accounts=deploy,ops ssh=build1+deploy@gw.example,build1+ops@gw.example host=127.0.0.1:2200",
 	} {
 		if !strings.Contains(got, want) {
