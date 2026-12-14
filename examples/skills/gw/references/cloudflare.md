@@ -10,7 +10,7 @@ standing access (`cloudflare:<scope>` under `standing` in `gw caps`) no
 ## Examples
 
 ```sh
-gw caps                                   # cloudflare: ... then one line per scope
+gw caps --full                            # cloudflare: ... then one line per scope
 gw add cloudflare:dns-edit=example.com    # needs approval
 gw wait
 gw cf zones list
@@ -48,7 +48,7 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
 
 | Item | Value |
 | --- | --- |
-| Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps` |
+| Permission | `cloudflare:<scope>`, one per scope listed under `cloudflare:` in `gw caps --full` |
 | Target | A zone name (`example.com`) for zone scopes, or `account` for account scopes. No wildcards. |
 | `gw cf` | Picks the sole candidate when live Cloudflare grants and exact standing rules together name one `<scope>@<target>`, or `GW_CLOUDFLARE_GRANT=<scope>@<zone>` / `<scope>@account` (a live grant or standing access must cover it). Sets `CLOUDFLARE_API_TOKEN` (the grant's bearer, or the placeholder `gw-no-cloudflare-grant` without one), `CLOUDFLARE_API_BASE_URL` (gateway URL) and `NODE_EXTRA_CA_CERTS` (when `GW_CA_FILE` is a file: your own `NODE_EXTRA_CA_CERTS` certificates plus the gateway CA), removes `CLOUDFLARE_API_HEADERS`; everything else is passed to `cf` unchanged. |
 | Reference | `gwref:cloudflare/<scope>@<zone>` or `gwref:cloudflare/<scope>@account` in an environment variable for `gw run` |
@@ -60,8 +60,8 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   `GW_CLOUDFLARE_GRANT`, or a selection neither covers): `cf` gets the
   placeholder token
   `gw-no-cloudflare-grant`, and API commands fail with
-  `[10000] No Cloudflare grant for this request. Run "gw caps" ...`. Run
-  `gw caps`, then `gw add cloudflare:<scope>=<zone>` (or `=account`), or set
+  `[10000] No Cloudflare grant for this request. Run "gw caps --full" ...`. Run
+  `gw caps --full`, then `gw add cloudflare:<scope>=<zone>` (or `=account`), or set
   `GW_CLOUDFLARE_GRANT=<scope>@<zone>` (also when `gw add` prints `standing`:
   a rule for every zone covers it).
 - Not enrolled, `GW_CA_FILE` unset, no Cloudflare on the gateway, or the
@@ -72,7 +72,7 @@ CF_API_TOKEN=gwref:cloudflare/dns-edit@example.com gw run sh -c \
   or a scope that does not fit the target; the reason is printed).
 - Account commands need the account ID; if `cf` cannot look it up, set
   `CLOUDFLARE_ACCOUNT_ID`. Without a grant, that lookup prints only
-  `A request to the Cloudflare API (/accounts) failed.`; check `gw caps`.
+  `A request to the Cloudflare API (/accounts) failed.`; check `gw caps --full`.
 - These reach other hosts and do not go through the gateway: `cf docs search`,
   `cf auth login`, `cf containers push`, `cf access`. Do not log in with
   `cf auth login`; use a grant. `cf` also contacts sparrow.cloudflare.com

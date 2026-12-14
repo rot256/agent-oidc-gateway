@@ -8,13 +8,13 @@ invalidate copies.
 
 ## Request and run with `gw`
 
-Check `gw caps` (or `GET /gw/v1/capabilities`) for secrets marked `raw=true`
+Check `gw caps --full` (or `GET /gw/v1/capabilities`) for secrets marked `raw=true`
 (`raw: true` in JSON), request `token:raw=<secret>` with an optional redemption
 budget, and pass `gwref:raw/<secret>` (or `gwref:raw/<secret>#<grant_id>`) to
 `gw run`:
 
 ```sh
-gw caps
+gw caps --full
 gw add token:raw=deploy-key --max-redemptions 2
 gw wait
 DEPLOY_KEY=gwref:raw/deploy-key gw run ./deploy
@@ -23,7 +23,7 @@ DEPLOY_KEY=gwref:raw/deploy-key gw run ./deploy
 Omit `--max-redemptions` to request unlimited redemptions, or specify an integer
 from 1 to 2147483647. The gateway does not shrink a request to fit a policy cap.
 An existing grant counts as `held` only if that single grant still meets all
-requested terms, including remaining redemptions. Check `gw caps` or `gw status`
+requested terms, including remaining redemptions. Check `gw caps --full` or `gw status --full`
 for `grant_id`, `max_redemptions`, and `remaining_redemptions` (unlimited grants
 omit the two budget fields).
 

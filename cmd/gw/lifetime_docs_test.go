@@ -50,7 +50,7 @@ func TestLifetimeDocsDescribeRuleLifetimes(t *testing.T) {
 			name: "skill requests reference",
 			text: file(skillDir + "/references/requests.md"),
 			want: []string{
-				"within the pair's maximum lifetime, shown by gw caps,",
+				"within the pair's maximum lifetime, shown by gw caps --full,",
 				"`--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies)",
 				"an idle timeout reaching the maximum makes the grant fixed",
 			},

@@ -112,7 +112,7 @@ You normally pass no lifetime: the operator configures how long grants last.
 A grant has an idle timeout (it ends after that long without use; each use
 restarts it), a maximum lifetime (it ends that long after approval at the
 latest, however it is used), or both; with only a maximum it is fixed to it.
-`gw caps` shows the gateway-wide `lifetimes: idle=... max=...` (`fixed max=...`
+`gw caps --full` shows the gateway-wide `lifetimes: idle=... max=...` (`fixed max=...`
 without an idle timeout) and, under `rule_lifetimes`, the rules that set
 their own. A rule's values replace the gateway-wide ones for the pairs it
 covers; when several rules cover a pair, the smallest maximum applies with

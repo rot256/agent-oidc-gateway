@@ -54,8 +54,8 @@ mTLS handshake and receive HTTP 503 `locked` on control and renewal routes
 routes without a certificate return 401, and `/gw/v1/enroll`,
 `/gw/v1/enroll/check`, and proxy routes return 503 `locked` even without a
 certificate). The permission
-catalog in `gw caps` describes what can be requested; check enabled services
-(`gw --help` or `gw caps`) to see which provider integrations are configured on
+catalog in `gw caps --full` describes what can be requested; check enabled services
+(`gw --help` or `gw caps --full`) to see which provider integrations are configured on
 this gateway.
 
 Use `gw --version` to check your installed version. Capabilities reports

@@ -6,7 +6,7 @@
 ## Examples
 
 ```sh
-gw caps                                   # hetzner_projects: <project> ...
+gw caps --full                            # hetzner_projects: <project> ...
 gw add hcloud:read=<project>              # staging: standing; prod: needs approval
 gw wait                                   # only if gw add printed approval_url
 GW_HCLOUD_PROJECT=<project> gw hcloud server list
@@ -14,7 +14,7 @@ GW_HCLOUD_PROJECT=<project> gw hcloud server list
 
 Whether read needs approval depends on the project: under the usual policy
 reading `staging` is standing access (no `gw add` needed) and `prod` needs
-approval; `gw caps` lists each project's `standing` pairs. Storage Box and DNS
+approval; `gw caps --full` lists each project's `standing` pairs. Storage Box and DNS
 permissions are granted only where a config rule allows them; otherwise
 `gw add` refuses them with `permission_denied`, as the usual policy does:
 
@@ -39,7 +39,7 @@ GW_HCLOUD_PROJECT=<project> gw hcloud server create --name dev-1 --type <type> -
 ```
 
 Limit write to resources with a label. The label key must be listed in the
-project's `scope_label_keys` in `gw caps`; otherwise the pair is refused. The
+project's `scope_label_keys` in `gw caps --full`; otherwise the pair is refused. The
 usual policy lists none:
 
 ```sh

@@ -37,7 +37,7 @@ var (
 	ErrAWSGrant = errors.New("no matching AWS grant")
 	// errAWSNoGrant is a missing AWS grant with no target selected, when
 	// the templates policy allows are unknown: there is no one pair to name.
-	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps lists")
+	errAWSNoGrant = safeSentinel(ErrAWSGrant, "; add aws:assume for a template gw caps --full lists")
 	// ErrAWSSourceIP reports that the gateway does not allow AWS credentials
 	// for the reported public source IP.
 	ErrAWSSourceIP = errors.New("the gateway does not allow AWS credentials for this public source IP; ask the gateway owner")
@@ -88,7 +88,7 @@ func awsNoGrant(templates []AWSTemplateCapability, standing []RuleSummary) error
 	case len(allowed) == 0:
 		return safeSentinel(ErrAWSGrant, "; gateway policy allows aws:assume only with a resource restriction: "+strings.Join(restricted, ", "))
 	}
-	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (gw caps shows their terms)"
+	msg := "; add aws:assume for one of the templates " + EscapeDisplayName(strings.Join(allowed, ", ")) + " (gw caps --full shows their terms)"
 	if len(restricted) > 0 {
 		msg += ", or with a resource restriction: " + strings.Join(restricted, ", ")
 	}
@@ -424,7 +424,7 @@ func awsTargetConflict(remote *RemoteAPIError) error {
 		return safeError(fmt.Sprintf("%s Set %s to select a grant", message, EnvAWSTarget))
 	}
 	if remote.awsOmittedCandidates > 0 {
-		return safeError(fmt.Sprintf("%s Set %s to one of %s. Run gw caps to see all live grants (%d more choices)",
+		return safeError(fmt.Sprintf("%s Set %s to one of %s. Run gw caps --full to see all live grants (%d more choices)",
 			message, EnvAWSTarget, strings.Join(options, ", "), remote.awsOmittedCandidates))
 	}
 	return safeError(fmt.Sprintf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", ")))

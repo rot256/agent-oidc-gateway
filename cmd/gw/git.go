@@ -48,7 +48,7 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Add \"git config --global commit.gpgSign true\" to sign every commit.")
 	fmt.Fprintln(w, "Without that setup, gw git signs like plain git (or not at all), and")
 	fmt.Fprintln(w, "your own ssh key, gpg.ssh.program, openpgp, and x509 setups work")
-	fmt.Fprintln(w, "unchanged with zero gateway calls. Run \"gw caps\" for the setup line")
+	fmt.Fprintln(w, "unchanged with zero gateway calls. Run \"gw caps --full\" for the setup line")
 	fmt.Fprintln(w, "and signing_public_key. A real file named gw:gateway in cwd is shadowed")
 	fmt.Fprintln(w, "by the sentinel (use ./gw:gateway). Tag signing and signed pushes are")
 	fmt.Fprintln(w, "not supported.")

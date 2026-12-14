@@ -246,7 +246,7 @@ func writeAWSConflict(w http.ResponseWriter, code errcode.Code, message string, 
 	}
 	message += " Set GW_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
 	if omitted > 0 {
-		message += fmt.Sprintf(" Run gw caps to see all live grants (%d more choices).", omitted)
+		message += fmt.Sprintf(" Run gw caps --full to see all live grants (%d more choices).", omitted)
 	}
 	return writeControlProblem(w, http.StatusConflict, apiProblem{Code: code, Candidates: candidates, OmittedCandidates: omitted, Message: message})
 }

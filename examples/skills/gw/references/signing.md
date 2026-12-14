@@ -11,7 +11,7 @@ policy):
 ```sh
 gw add sign:commit   # needs approval
 gw wait
-gw caps | grep -E '^(commit_identity|git_signing_config):'
+gw caps --full | grep -E '^(commit_identity|git_signing_config):'
 cd REPO
 gw git config gpg.format ssh
 gw git config user.signingKey gw:gateway
@@ -44,8 +44,8 @@ Use `--global` instead of the repo-local `config` to opt in everywhere.
 | --- | --- |
 | Permission | `sign:commit` (no target) |
 | Opt-in | `gpg.format ssh` and `user.signingKey gw:gateway` in your own git config; `commit.gpgSign true` to sign by default |
-| Identity | Author and committer must both equal `commit_identity` from `gw caps` |
-| Public key | `signing_public_key` in `gw caps` (for GitHub or `gpg.ssh.allowedSignersFile`) |
+| Identity | Author and committer must both equal `commit_identity` from `gw caps --full` |
+| Public key | `signing_public_key` in `gw caps --full` (for GitHub or `gpg.ssh.allowedSignersFile`) |
 | Signs | Commits only. Tag signing fails: use `git tag --no-sign` or `tag.gpgSign=false`. Signed pushes are not supported. |
 
 - `gw git` only adds routing for the run (`url.*.insteadOf` for GitHub,

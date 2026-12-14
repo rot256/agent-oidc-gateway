@@ -7,12 +7,12 @@ the program starts; nothing is written to disk.
 ## Examples
 
 Raw secret value in a program's environment (`token:raw`, only for secrets
-`gw caps` marks `raw=true`). With standing access (`token:raw` under
+`gw caps --full` marks `raw=true`). With standing access (`token:raw` under
 `standing` in `gw caps`) just use the reference; a budget the operator set
 makes `gw add` grant it at once; otherwise it needs approval:
 
 ```sh
-gw caps                                     # secrets: <raw-secret> raw=true ...
+gw caps --full                              # secrets: <raw-secret> raw=true ...
 gw add token:raw=<raw-secret>               # standing
 API_KEY=gwref:raw/<raw-secret> gw run ./deploy.sh
 gw add token:raw=<secret> --max-redemptions 1   # refused (invalid_pairs)
@@ -66,7 +66,7 @@ Shell syntax needs an explicit shell: `gw run sh -c '...'`.
 
 | Permission | Target | Covers |
 | --- | --- | --- |
-| `token:raw` | `<secret>` (marked `raw=true` in `gw caps`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
+| `token:raw` | `<secret>` (marked `raw=true` in `gw caps --full`) | Receive the value via `gwref:raw/`. `--max-redemptions <n>` sets a budget; omit for unlimited. |
 | `token:use` | `<secret>@https://<host>[:<port>]` or `https://<host>[:<port>]` | Use the secret through the gateway's forwarding proxy for that destination. |
 
 ## `gw tokenize`
@@ -94,7 +94,7 @@ destination's own response.
 | 400 | `only WebSocket upgrades are supported`, `upgrade request must not have a body` | Only plain WebSocket upgrades are relayed. |
 | 401 | `TLS peer required` | Connect over TLS with `<NAME>_GW_CA_FILE` or `GW_CA_FILE`. |
 | 401 | `invalid token` | The bearer expired or its grant ended. Start the program again with `gw run`. |
-| 403 | Cloudflare API error `[10000] No Cloudflare grant for this request ...` | On the Cloudflare API route, instead of `invalid token` or a missing bearer: no live Cloudflare bearer. Follow the message (`gw caps`, `gw add cloudflare:...`). |
+| 403 | Cloudflare API error `[10000] No Cloudflare grant for this request ...` | On the Cloudflare API route, instead of `invalid token` or a missing bearer: no live Cloudflare bearer. Follow the message (`gw caps --full`, `gw add cloudflare:...`). |
 | 401, 403 | `token placement rejected` | Send the bearer once, in the secret's configured header, and nowhere else. |
 | 403 | `destination mismatch` | The bearer is for another destination. Use the URL from the same reference. |
 | 403 | `access denied` | No live grant, or it ended mid-request. `gw add` the `token:use` (or `cloudflare:`) pair. |

@@ -7,7 +7,7 @@ sends its API requests to the gateway with a gateway bearer, and the gateway
 forwards them with the minted token.
 
 ```sh
-gw caps                                 # cloudflare: ... then one line per scope
+gw caps --full                          # cloudflare: ... then one line per scope
 gw add cloudflare:dns=example.com
 gw wait
 gw cf zones list
@@ -47,7 +47,7 @@ and any unknown or expired bearer, with a Cloudflare API error (code 10000,
 status 403) that `cf` prints:
 
 ```text
-[10000] No Cloudflare grant for this request. Run "gw caps" to see the
+[10000] No Cloudflare grant for this request. Run "gw caps --full" to see the
 Cloudflare scopes, then "gw add cloudflare:<scope>=<zone>" or
 "gw add cloudflare:<scope>=account". With several Cloudflare grants, or when
 "gw add" prints "standing" for the zone, set GW_CLOUDFLARE_GRANT=<scope>@<zone>.
