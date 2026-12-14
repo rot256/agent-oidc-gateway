@@ -436,7 +436,7 @@ access:
 	// Visibility: hermes sees github-read, raw-bundle, repo-dev; t3 sees github-read, repo-dev; other sees none.
 	capNames := func(client string) []string {
 		var names []string
-		for _, c := range cfg.VisibleCapabilitiesFor(client, "") {
+		for _, c := range cfg.VisibleCapabilitiesFor(client, "", true) {
 			names = append(names, c.Name)
 		}
 		return names

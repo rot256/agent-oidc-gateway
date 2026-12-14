@@ -206,10 +206,12 @@ type pairWithSpec struct {
 	agentName    string
 	client       string
 	// capability names the capability the pair was requested through, along
-	// with the description and expanded membership at issuance.
+	// with the description, expanded membership, and definition identity at
+	// issuance.
 	capability            config.CapabilityRef
 	capabilityDescription string
 	capabilityPairs       []grants.Pair
+	capabilityDefID       string
 	awsSourceIP           string
 	awsSourceIPs          []string
 	cloudflareResource    string
@@ -243,11 +245,13 @@ type grantState struct {
 	agentName    string
 	client       string
 	// capability names the capability the grant was requested through;
-	// capabilityDescription and capabilityPairs preserve the definition at
-	// issuance so later reloads cannot misrepresent live grants.
+	// capabilityDescription, capabilityPairs, and capabilityDefID preserve
+	// the definition at issuance so later reloads cannot misrepresent or
+	// merge incompatible live grants.
 	capability            config.CapabilityRef
 	capabilityDescription string
 	capabilityPairs       []grants.Pair
+	capabilityDefID       string
 	id                    string
 	sessionID             string
 	approvedBy            string
@@ -1524,7 +1528,7 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		res.Cloudflare = c.cf.Capability()
 	}
 	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
-	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name())
+	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name(), c.signingPubKey != "")
 
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	s := c.active[identity.ID()]
@@ -1873,21 +1877,23 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 
 func grantToView(g *grantState) GrantView {
 	return GrantView{
-		ID:             g.id,
-		ApprovedBy:     g.approvedBy,
-		Pairs:          append([]grants.Pair(nil), g.pairs...),
-		Lifetime:       g.lifetime,
-		ApprovedAt:     g.approvedAt,
-		LastUsedAt:     g.lastUsedAt.at(),
-		AccessDuration: g.accessDuration,
-		MaxLifetime:    g.maxLifetime,
-		Deadline:       g.hardDeadline(),
-		ExpiresAt:      g.expiry(),
-		Refreshable:    g.refreshable,
-		AutoApproved:   g.autoApproved,
-		SourceIP:       g.awsSourceIP(),
-		Scope:          slices.Clone(g.hetznerScope),
-		Capability:     g.capability,
+		ID:                    g.id,
+		ApprovedBy:            g.approvedBy,
+		Pairs:                 append([]grants.Pair(nil), g.pairs...),
+		Lifetime:              g.lifetime,
+		ApprovedAt:            g.approvedAt,
+		LastUsedAt:            g.lastUsedAt.at(),
+		AccessDuration:        g.accessDuration,
+		MaxLifetime:           g.maxLifetime,
+		Deadline:              g.hardDeadline(),
+		ExpiresAt:             g.expiry(),
+		Refreshable:           g.refreshable,
+		AutoApproved:          g.autoApproved,
+		SourceIP:              g.awsSourceIP(),
+		Scope:                 slices.Clone(g.hetznerScope),
+		Capability:            g.capability,
+		CapabilityDescription: g.capabilityDescription,
+		CapabilityDefID:       g.capabilityDefID,
 	}
 }
 

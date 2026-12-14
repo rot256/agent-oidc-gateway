@@ -3,12 +3,14 @@ package credservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
@@ -45,10 +47,11 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
-// releaseSelectors parses the selectors of in. A pair naming a capability
-// that applies to client selects every pair the capability expands to for
-// agent.
-func releaseSelectors(in releaseInput, cfg *config.Config, catalog *grants.Catalog, client, agent string) ([]pairSelector, error) {
+// releaseSelectorsLocked parses the selectors of in. A pair naming a
+// capability resolves against both live issued capability records on s
+// (so removed or redefined capabilities still release their issued
+// grants) and the current capability definition for client.
+func (c *memoryCore) releaseSelectorsLocked(in releaseInput, s *sessionState, client, agent string, now time.Time) ([]pairSelector, error) {
 	n := 0
 	if in.All {
 		n++
@@ -73,19 +76,75 @@ func releaseSelectors(in releaseInput, cfg *config.Config, catalog *grants.Catal
 	}
 	bad := &batchError{}
 	var selectors []pairSelector
+	addSel := func(sel pairSelector) {
+		if !slices.Contains(selectors, sel) {
+			selectors = append(selectors, sel)
+		}
+	}
 	for i, raw := range in.Pairs {
-		if capability, ok := cfg.CapabilityFor(raw.Permission, client); ok {
-			target, err := capability.ParseTarget(raw.Target)
-			if err != nil {
-				bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
-				continue
+		var issuedByName []*grantState
+		if s != nil {
+			for _, gid := range s.grantOrder {
+				g := s.grants[gid]
+				if g == nil || g.isStanding() || g.revoked || !c.isGrantLiveLocked(g, now) {
+					continue
+				}
+				if g.capability.Name == raw.Permission {
+					issuedByName = append(issuedByName, g)
+				}
 			}
+		}
+		cfgCap, hasCfgCap := c.cfg.CapabilityFor(raw.Permission, client)
+		if len(issuedByName) > 0 || hasCfgCap {
 			if raw.SourceIP != "" {
 				bad.add(i, raw.Permission, errcode.InvalidSourceIP, "A capability takes no source_ip selector.", "Omit source_ip.")
 				continue
 			}
-			for _, pair := range expandedPairs(cfg, capability, target, agent) {
-				selectors = append(selectors, pairSelector{pair: pair})
+			canonTarget := raw.Target
+			if raw.Target != "" {
+				if t, err := githubpolicy.ParseRepoTarget(raw.Target); err == nil {
+					canonTarget = t.String()
+				}
+			}
+			var matchedIssued []*grantState
+			for _, g := range issuedByName {
+				if g.capability.Target == canonTarget {
+					matchedIssued = append(matchedIssued, g)
+				}
+			}
+			// If the agent omitted the target but holds live grants under this
+			// capability name for one or more targets, refuse with the live
+			// grant IDs and targets so the agent can choose explicitly.
+			if len(matchedIssued) == 0 && len(issuedByName) > 0 && raw.Target == "" {
+				var ids, targets []string
+				for _, g := range issuedByName {
+					ids = append(ids, g.id)
+					if g.capability.Target != "" && !slices.Contains(targets, raw.Permission+"="+g.capability.Target) {
+						targets = append(targets, raw.Permission+"="+g.capability.Target)
+					}
+				}
+				msg := fmt.Sprintf("Multiple targets or grants match capability %q (grant IDs: %s).", raw.Permission, strings.Join(ids, ", "))
+				suggestion := fmt.Sprintf("Specify %s or release by ID with \"gw rm --grant <grant_id>\".", strings.Join(targets, " / "))
+				bad.add(i, raw.Permission, errcode.InvalidPair, msg, suggestion)
+				continue
+			}
+			for _, g := range matchedIssued {
+				for _, pair := range g.pairs {
+					addSel(pairSelector{pair: pair})
+				}
+			}
+			if hasCfgCap {
+				target, err := cfgCap.ParseTarget(raw.Target)
+				if err != nil {
+					if len(matchedIssued) == 0 {
+						bad.add(i, raw.Permission, errcode.InvalidPair, "The target does not match the capability.", "Use the capability and target from gw caps.")
+						continue
+					}
+				} else {
+					for _, pair := range expandedPairs(c.cfg, cfgCap, target, agent) {
+						addSel(pairSelector{pair: pair})
+					}
+				}
 			}
 			continue
 		}
@@ -95,7 +154,7 @@ func releaseSelectors(in releaseInput, cfg *config.Config, catalog *grants.Catal
 			continue
 		}
 		if pair.Target.Kind == grants.TargetDestination && pair.Target.Secret == "" {
-			pair, err = grants.ParsePair(raw.Permission, raw.Target, catalog)
+			pair, err = grants.ParsePair(raw.Permission, raw.Target, c.catalog)
 			if err != nil {
 				bad.add(i, raw.Permission, errcode.UnresolvedDestination, "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
 				continue
@@ -110,7 +169,7 @@ func releaseSelectors(in releaseInput, cfg *config.Config, catalog *grants.Catal
 			}
 			ip = addr.String()
 		}
-		selectors = append(selectors, pairSelector{pair: pair, sourceIP: ip})
+		addSel(pairSelector{pair: pair, sourceIP: ip})
 	}
 	if len(bad.issues) > 0 {
 		return nil, bad
@@ -128,15 +187,15 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	if err := ctx.Err(); err != nil {
 		return releaseResult{}, err
 	}
-	selectors, err := releaseSelectors(in, c.cfg, c.catalog, identity.Client(), identity.principal().Name())
+	owner := identity.ID()
+	s := c.active[owner]
+	selectors, err := c.releaseSelectorsLocked(in, s, identity.Client(), identity.principal().Name(), now)
 	if err != nil {
 		return releaseResult{}, err
 	}
-	owner := identity.ID()
 	res := releaseResult{
 		ReleasedGrantIDs: []string{}, Remaining: []RequestPairResult{},
 	}
-	s := c.active[owner]
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		if len(in.GrantIDs) != 0 {
 			return releaseResult{}, ErrGrantNotFound

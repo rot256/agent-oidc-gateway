@@ -2,6 +2,9 @@ package credservice
 
 import (
 	"errors"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,5 +291,457 @@ func TestCapabilitiesReviewReloadRetainedAddedRemoved(t *testing.T) {
 	}
 	if len(group.Pairs) != 2 {
 		t.Fatalf("reloaded group pairs = %+v, want both issued live grants represented", group.Pairs)
+	}
+}
+
+func TestCapabilitiesReviewDecisionMatrix(t *testing.T) {
+	const c = "github:contents:read"
+	const i = "github:issues:read"
+	const k = "github:actions:read"
+	const s = "standing"
+	const p = "sent_for_approval"
+	const a = "granted_now"
+	const target = "acme/app"
+	both := []string{c, i}
+	named := []string{"work acme/*"}
+	manual := []string{c + " acme/*", i + " */app"}
+	longA, longB := strings.Repeat("a", 34), strings.Repeat("b", 34)
+	for _, x := range []struct {
+		name, client, repo                           string
+		perms, hermesFree, alice, bob, limited, want []string
+	}{
+		{"named-hermes", "hermes", target, both, named, nil, nil, nil, []string{a, a}},
+		{"named-t3", "t3", target, both, named, named, nil, nil, []string{p, p}},
+		{"named-other", "other", target, both, named, nil, nil, nil, nil},
+		{"limited", "t3", target, both, nil, named, nil, []string{"hermes"}, nil},
+		{"manual", "hermes", target, both, nil, manual, nil, nil, []string{p, p}},
+		{"standing", "hermes", target, both, manual, nil, nil, nil, []string{s, s}},
+		{"mixed", "hermes", target, both, manual[:1], manual[1:], nil, nil, []string{s, p}},
+		{"mixed-t3", "t3", target, both, manual[:1], manual[1:], nil, nil, nil},
+		{"split-manual", "hermes", target, both, nil, manual[:1], manual[1:], nil, nil},
+		{"missing-member", "hermes", target, both, manual[:1], nil, nil, nil, nil},
+		{"overlap", "hermes", target, both, manual[:1], named, nil, nil, []string{s, p}},
+		{"disjoint", "hermes", target, both, nil, []string{c + " acme/*", i + " widgets/*"}, nil, nil, nil},
+		{"prefix-suffix", "hermes", "acme/team-prod", both, nil, []string{c + " acme/team*", i + " acme/*prod"}, nil, nil, []string{p, p}},
+		{"managed", "hermes", "team_abc/app", both, nil, []string{c + " team_*/*", i + " */app"}, nil, nil, []string{p, p}},
+		{"git-suffix", "hermes", "acme/abc.gita", both, nil, []string{c + " acme/abc*", i + " acme/*.git*"}, nil, nil, []string{p, p}},
+		{"long", "hermes", "acme/" + longB + longA, both, nil, []string{c + " acme/*" + longA, i + " acme/" + longB + "*"}, nil, nil, []string{p, p}},
+		{"three", "hermes", "acme/team-api-prod", []string{c, i, k}, nil, []string{c + " acme/*api*", i + " acme/team-*", k + " acme/*-prod"}, nil, nil, []string{p, p, p}},
+		{"write-implies-read", "hermes", target, both, []string{"github:contents:write acme/*@agent/{agent}/*"}, manual[1:], nil, nil, []string{s, p}},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			cfg := multiClientCapConfig(t)
+			pairs := []string{}
+			for _, perm := range x.perms {
+				pairs = append(pairs, perm+"={repo}")
+			}
+			cfg.Capabilities = map[string]config.CapabilityConfig{"work": {Description: "Work", Pairs: pairs, Clients: x.limited}}
+			cfg.CredentialGroups = map[string][]string{}
+			cfg.Access = map[string]*config.AccessEntry{config.BuiltinPermSessions: {Principals: []string{"user:alice"}}}
+			for j, g := range [][]string{x.hermesFree, x.alice, x.bob} {
+				if len(g) == 0 {
+					continue
+				}
+				name := []string{"free", "review", "extra"}[j]
+				cfg.CredentialGroups[name] = g
+				cfg.Access[name] = []*config.AccessEntry{{None: true, Clients: []string{"hermes"}}, {Principals: []string{"user:alice"}}, {Principals: []string{"user:bob"}}}[j]
+			}
+			m, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			_, id := enrollClientIdentity(t, m, map[string]string{"hermes": hermesToken, "t3": t3Token, "other": otherToken}[x.client], "worker")
+			ctx := t.Context()
+			caps, err := m.Capabilities(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := slices.ContainsFunc(caps.Capabilities, func(d CapabilityDescription) bool { return d.Name == "work" })
+			r, err := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "work", Target: x.repo}}})
+			if listed != (err == nil) {
+				t.Errorf("listed=%v add err=%v target=%s", listed, err, x.repo)
+			}
+			if (err == nil) != (x.want != nil) {
+				var be *batchError
+				if errors.As(err, &be) {
+					t.Log(be.issues)
+				}
+				t.Fatalf("request err=%v want %v", err, x.want)
+			}
+			live := func(final bool) {
+				cc, e := m.Capabilities(ctx, id)
+				if e != nil {
+					t.Fatal(e)
+				}
+				expected := map[string]bool{}
+				for j, mode := range x.want {
+					if mode == a || mode == p && final {
+						expected[x.perms[j]] = mode == a
+					}
+				}
+				for _, g := range cc.LiveGrants {
+					if len(g.Pairs) != 1 {
+						t.Fatal(g.Pairs)
+					}
+					pair := g.Pairs[0]
+					auto, ok := expected[pair.Permission]
+					if !ok || auto != g.AutoApproved || pair.Target.String() != x.repo {
+						t.Errorf("unexpected grant %v auto=%v", pair, g.AutoApproved)
+					}
+					delete(expected, pair.Permission)
+				}
+				if len(expected) != 0 {
+					t.Errorf("missing grants %v", expected)
+				}
+			}
+			live(false)
+			if err != nil {
+				return
+			}
+			if len(r.Outcomes) != len(x.want) {
+				t.Fatal(r.Outcomes)
+			}
+			for j, o := range r.Outcomes {
+				if o.Permission != x.perms[j] || o.Target != x.repo || o.Disposition != x.want[j] {
+					t.Errorf("got %s %s %s want %s %s %s", o.Permission, o.Target, o.Disposition, x.perms[j], x.repo, x.want[j])
+				}
+			}
+			if slices.Contains(x.want, p) {
+				if r.Status != RequestPending {
+					t.Fatal(r.Status)
+				}
+				v, e := m.ApprovePageView(ctx, r.RequestID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, e = m.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, v.Terms), v.RequestNonce), r.RequestID, "alice", nil)
+				if e != nil {
+					t.Fatal(e)
+				}
+			} else if r.Status != RequestApproved {
+				t.Error(r.Status)
+			}
+			live(true)
+		})
+	}
+}
+
+func TestCapabilitiesReviewMixedMembersMatrix(t *testing.T) {
+	for _, x := range []struct {
+		name                          string
+		defaults, override, immediate bool
+	}{
+		{"per-input", false, false, false}, {"defaults", true, false, false}, {"override", true, true, false}, {"auto", true, false, true},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			cfg := rawConfig()
+			cfg.AWS.Templates = map[string]aws.Template{}
+			for _, n := range []string{"agent", "fixed", "second"} {
+				cfg.AWS.Templates[n] = aws.Template{RoleARN: "arn:aws:iam::123456789012:role/" + n, SessionPolicy: "{}", SourceIPFromAgent: new(n != "fixed")}
+			}
+			cfg.Capabilities = map[string]config.CapabilityConfig{"deploy": {Description: "Deploy", Pairs: []string{"gateway:logs", "aws:assume=fixed", "token:raw=deploy", "aws:assume=agent", "token:raw=backup", "aws:assume=second"}}}
+			cfg.CredentialGroups = map[string][]string{"tools": {"deploy"}}
+			entry := &config.AccessEntry{Lifetimes: config.LifetimeBounds{Max: new(config.Lifetime(time.Hour))}}
+			if x.immediate {
+				entry.None = true
+			} else {
+				entry.Principals = []string{"user:alice"}
+			}
+			cfg.Access = map[string]*config.AccessEntry{"tools": entry}
+			m, _ := reloadTestCore(t, cfg)
+			ctx := t.Context()
+			id := newTestIdentity(t, m)
+			ip, budget := "93.184.216.34", 2
+			req := RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "deploy"}}}
+			if x.defaults {
+				req.SourceIP = ip
+				req.MaxRedemptions = new(budget)
+			}
+			if x.override {
+				ip, budget = "93.184.216.35", 3
+			}
+			if x.override || !x.defaults {
+				req.Pairs[0].SourceIP = ip
+				req.Pairs[0].MaxRedemptions = new(budget)
+			}
+			req.Lifetime = "2h"
+			_, err := m.RequestAccess(ctx, req)
+			var bad *batchError
+			if !errors.As(err, &bad) || len(bad.issues) != 6 {
+				t.Fatalf("expected six lifetime issues, got %v / %+v", err, bad)
+			}
+			for _, issue := range bad.issues {
+				alt := issue.Alternative
+				if alt == nil || !alt.Capability || alt.Permission != "deploy" || alt.SourceIP != ip || alt.MaxRedemptions != budget {
+					t.Errorf("retry %+v %+v", issue, alt)
+				}
+			}
+			req.Lifetime = ""
+			r, err := m.RequestAccess(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(o []RequestPairResult) {
+				if len(o) != 6 {
+					t.Fatalf("outcomes=%d", len(o))
+				}
+				for _, v := range o {
+					wantIP, wantN := "", 0
+					if v.Permission == "aws:assume" && v.Target != "fixed" {
+						wantIP = ip
+					}
+					if v.Permission == "token:raw" {
+						wantN = budget
+					}
+					if v.SourceIP != wantIP || v.MaxRedemptions != wantN {
+						t.Errorf("%s %s ip=%q n=%d want %q %d", v.Permission, v.Target, v.SourceIP, v.MaxRedemptions, wantIP, wantN)
+					}
+				}
+			}
+			check(r.Outcomes)
+			if !x.immediate {
+				v, e := m.ApprovePageView(ctx, r.RequestID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, e = m.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, v.Terms), v.RequestNonce), r.RequestID, "alice", nil)
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			caps, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			check(caps.LiveGrantTerms)
+		})
+	}
+}
+
+func TestCapabilitiesReviewPublicSigningUnconfigured(t *testing.T) {
+	cfg := multiClientCapConfig(t)
+	cfg.Capabilities = map[string]config.CapabilityConfig{"publish": {Description: "Publish", Pairs: []string{"sign:commit", "gateway:logs"}}}
+	cfg.CredentialGroups = map[string][]string{"tools": {"publish"}}
+	cfg.Access = map[string]*config.AccessEntry{"tools": {Principals: []string{"user:alice"}}}
+	m, e := NewUnlocked(cfg, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	caps, e := m.Capabilities(t.Context(), id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := control(m, t.Context(), peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"publish"}]}`)
+	if len(caps.Capabilities) != 0 && r.Code != 200 {
+		t.Errorf("listed=%v signingConfigured=%v response=%d %s", caps.Capabilities, caps.SigningPublicKey != "", r.Code, r.Body.String())
+	}
+}
+
+func TestCapabilitiesReviewReloadGenerationsAndRelease(t *testing.T) {
+	for _, mode := range []string{"remove", "replace", "two-generations"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := multiClientCapConfig(t)
+			cfg.Capabilities = map[string]config.CapabilityConfig{"kit": {Description: "Logs", Pairs: []string{"gateway:logs"}}}
+			cfg.CredentialGroups = map[string][]string{"tools": {"gateway:logs", "github:issues:read acme/*"}}
+			cfg.Access = map[string]*config.AccessEntry{"tools": {None: true}}
+			m, e := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer m.Close()
+			peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			ctx := t.Context()
+			ask := func() {
+				t.Helper()
+				r, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "kit", Lifetime: "1h"}}})
+				if e != nil || len(r.Outcomes) != 1 {
+					t.Fatal(r, e)
+				}
+			}
+			ask()
+			next := *cfg
+			next.Capabilities = nil
+			if mode != "remove" {
+				next.Capabilities = map[string]config.CapabilityConfig{"kit": {Description: "Issues", Pairs: []string{"github:issues:read=acme/app"}}}
+			}
+			if e = m.applyConfig(m.core, &next, nil); e != nil {
+				t.Fatal(e)
+			}
+			id = admitTestPeer(t, m, peer)
+			want := map[string]string{"gateway:logs": "Logs"}
+			if mode == "two-generations" {
+				ask()
+				want["github:issues:read"] = "Issues"
+			}
+			caps, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if len(caps.LiveGrants) != len(want) {
+				t.Fatal(caps.LiveGrants)
+			}
+			for _, g := range caps.CapabilityAccess {
+				if g.Standing {
+					continue
+				}
+				for _, p := range g.Pairs {
+					if !p.Live || p.GrantID == "" || g.ExpiresAt == nil || g.Description != want[p.Permission] {
+						t.Errorf("expected %s under %q, got %+v", p.Permission, want[p.Permission], g)
+					}
+					delete(want, p.Permission)
+				}
+			}
+			if len(want) != 0 {
+				t.Error("unrepresented", want)
+			}
+			rel, err := m.core.release(ctx, id, releaseInput{Pairs: []releasePair{{Permission: "kit"}}})
+			after, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if err != nil || len(after.LiveGrants) != 0 {
+				t.Errorf("release by displayed name err=%v released=%d live=%d", err, len(rel.ReleasedGrantIDs), len(after.LiveGrants))
+			}
+		})
+	}
+}
+
+func TestCapabilitiesReviewPendingDescriptionSurvivesReload(t *testing.T) {
+	cfg := multiClientCapConfig(t)
+	cfg.Capabilities = map[string]config.CapabilityConfig{"kit": {Description: "Logs", Pairs: []string{"gateway:logs"}}}
+	cfg.CredentialGroups = map[string][]string{"tools": {"gateway:logs", "github:issues:read acme/*"}}
+	cfg.Access = map[string]*config.AccessEntry{"tools": {Principals: []string{"user:alice"}}}
+	m, e := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Close()
+	_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	ctx := t.Context()
+	r, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "kit"}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	before, e := m.ApprovePageView(ctx, r.RequestID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next := *cfg
+	next.Capabilities = map[string]config.CapabilityConfig{"kit": {Description: "Issues", Pairs: []string{"github:issues:read=acme/app"}}}
+	if e = m.applyConfig(m.core, &next, nil); e != nil {
+		t.Fatal(e)
+	}
+	after, e := m.ApprovePageView(ctx, r.RequestID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if after.State == RequestPending && (len(after.Capabilities) != 1 || after.Capabilities[0].Description != "Logs") {
+		t.Errorf("before=%v after=%v pending pair=%s", before.Capabilities, after.Capabilities, after.PairViews[0].Pair.Permission)
+	}
+}
+
+func TestCapabilitiesReviewAmbiguousReleaseListsGrantIDs(t *testing.T) {
+	cfg := multiClientCapConfig(t)
+	cfg.Capabilities = map[string]config.CapabilityConfig{
+		"work": {Description: "Read issues", Pairs: []string{"github:issues:read={repo}"}},
+	}
+	cfg.CredentialGroups = map[string][]string{"tools": {"github:issues:read acme/*"}}
+	cfg.Access = map[string]*config.AccessEntry{"tools": {None: true}}
+	m, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+	ctx := t.Context()
+
+	r1, err := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "work", Target: "acme/app", Lifetime: "1h"}}})
+	if err != nil || len(r1.Outcomes) != 1 {
+		t.Fatalf("first add = %+v, %v", r1, err)
+	}
+	r2, err := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: "work", Target: "acme/lib", Lifetime: "1h"}}})
+	if err != nil || len(r2.Outcomes) != 1 {
+		t.Fatalf("second add = %+v, %v", r2, err)
+	}
+
+	// Targetless release of a capability with live targeted grants must fail with
+	// guidance naming each live grant ID and target, leaving both grants live.
+	_, err = m.core.release(ctx, id, releaseInput{Pairs: []releasePair{{Permission: "work"}}})
+	var bad *batchError
+	if !errors.As(err, &bad) || len(bad.issues) != 1 {
+		t.Fatalf("ambiguous targetless release err = %v, want batchError", err)
+	}
+	combined := bad.issues[0].Message + " " + bad.issues[0].Suggestion
+	for _, want := range []string{r1.Outcomes[0].GrantID, r2.Outcomes[0].GrantID, "work=acme/app", "work=acme/lib", "--grant"} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("ambiguous release issue missing %q: message=%q suggestion=%q", want, bad.issues[0].Message, bad.issues[0].Suggestion)
+		}
+	}
+	caps, err := m.Capabilities(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.LiveGrants) != 2 {
+		t.Fatalf("ambiguous release modified grants: %+v", caps.LiveGrants)
+	}
+}
+
+func TestCapabilitiesReviewDynamicAgentCatalogDiscoveryAndRequest(t *testing.T) {
+	cfg := multiClientCapConfig(t)
+	cfg.AWS.Templates = map[string]aws.Template{
+		"example-role": {
+			RoleARN:           "arn:aws:iam::123456789012:role/example-role",
+			SessionPolicy:     "{}",
+			SourceIPFromAgent: new(true),
+		},
+	}
+	cfg.Capabilities = map[string]config.CapabilityConfig{
+		"agent-aws": {Description: "Per-agent AWS role", Pairs: []string{"aws:assume={agent}-role"}},
+	}
+	cfg.CredentialGroups = map[string][]string{"aws-group": {"aws:assume example-role"}}
+	cfg.Access = map[string]*config.AccessEntry{"aws-group": {Principals: []string{"user:alice"}}}
+
+	m, err := NewUnlocked(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	_, exID := enrollClientIdentity(t, m, hermesToken, "example")
+	_, otherID := enrollClientIdentity(t, m, hermesToken, "other")
+	ctx := t.Context()
+
+	exCaps, err := m.Capabilities(ctx, exID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exCaps.Capabilities) != 1 || exCaps.Capabilities[0].Name != "agent-aws" {
+		t.Fatalf("example agent capabilities = %+v, want [agent-aws]", exCaps.Capabilities)
+	}
+	otherCaps, err := m.Capabilities(ctx, otherID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherCaps.Capabilities) != 0 {
+		t.Fatalf("other agent capabilities = %+v, want empty", otherCaps.Capabilities)
+	}
+
+	req, err := m.RequestAccess(ctx, RequestAccessInput{
+		Identity: exID,
+		public:   true,
+		Pairs:    []PairInput{{Permission: "agent-aws", SourceIP: "93.184.216.34"}},
+	})
+	if err != nil || req.Status != RequestPending || len(req.Pairs) != 1 || req.Pairs[0].Target.String() != "example-role" {
+		t.Fatalf("example agent request = %+v, %v", req, err)
+	}
+	if _, err := m.RequestAccess(ctx, RequestAccessInput{
+		Identity: otherID,
+		public:   true,
+		Pairs:    []PairInput{{Permission: "agent-aws", SourceIP: "93.184.216.34"}},
+	}); err == nil {
+		t.Fatal("other agent request unexpectedly succeeded")
 	}
 }

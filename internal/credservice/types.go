@@ -380,8 +380,11 @@ type ApprovePairView struct {
 	BranchOwner          string
 	AllowDelete          bool
 	AllowUpdate          bool
-	// Capability names the capability the pair was requested through.
-	Capability config.CapabilityRef
+	// Capability names the capability the pair was requested through, along
+	// with the description and definition identity recorded at request time.
+	Capability            config.CapabilityRef
+	CapabilityDescription string
+	CapabilityDefID       string
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -615,6 +618,9 @@ type GrantView struct {
 	SourceIP     string        `json:"source_ip,omitempty"`
 	Scope        []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
 	OwnedByActor bool          `json:"-"` // Set only on status snapshots for a verified actor.
-	// Capability names the capability the grant was requested through.
-	Capability config.CapabilityRef `json:"-"`
+	// Capability names the capability the grant was requested through,
+	// along with its recorded description and definition identity.
+	Capability            config.CapabilityRef
+	CapabilityDescription string
+	CapabilityDefID       string `json:"-"`
 }

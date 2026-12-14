@@ -299,6 +299,7 @@ type capabilityMeta struct {
 	ref              config.CapabilityRef
 	description      string
 	pairs            []grants.Pair
+	defID            string
 	hasAWS           bool
 	hasAgentSourceIP bool
 	hasRaw           bool
@@ -333,6 +334,13 @@ func (o *capabilityOrigin) capabilityPairs() []grants.Pair {
 	return slices.Clone(o.meta.pairs)
 }
 
+func (o *capabilityOrigin) capabilityDefID() string {
+	if o == nil || o.meta == nil {
+		return ""
+	}
+	return o.meta.defID
+}
+
 // expandedInput is one pair of a request: as given, or expanded from the
 // capability the input at index names.
 type expandedInput struct {
@@ -346,10 +354,10 @@ type expandedInput struct {
 // capability for client has stays as given: it is refused as an unknown
 // permission, as for a name no capability has. It returns the pairs and
 // how many there are.
-func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.Catalog, client, agentName string, bad *batchError) ([]expandedInput, int) {
+func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.Catalog, client, agentName string, signingConfigured bool, bad *batchError) ([]expandedInput, int) {
 	expanded := make([]expandedInput, 0, len(inputs))
 	for i, input := range inputs {
-		capability, ok := cfg.CapabilityForRequest(input.Permission, client, agentName, input.Target)
+		capability, ok := cfg.CapabilityForRequest(input.Permission, client, agentName, input.Target, signingConfigured)
 		if !ok {
 			expanded = append(expanded, expandedInput{index: i, input: input})
 			continue
@@ -401,6 +409,7 @@ func expandCapabilities(inputs []PairInput, cfg *config.Config, catalog *grants.
 			cp.Permission, cp.Target = p.Permission, p.Target
 			members = append(members, member{cp: cp, p: p})
 		}
+		meta.defID = capabilityDefinitionID(meta.description, meta.pairs)
 		for _, m := range members {
 			expanded = append(expanded, expandedInput{
 				index: i,
@@ -421,7 +430,8 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	branchPrefix := req.Identity.principal().BranchPrefix()
 
 	client := req.Identity.Client()
-	expanded, total := expandCapabilities(req.Pairs, cfg, catalog, client, agentName, bad)
+	effectiveSigning := !req.public || signingConfigured
+	expanded, total := expandCapabilities(req.Pairs, cfg, catalog, client, agentName, effectiveSigning, bad)
 	if total > maxPairsPerRequest {
 		bad.add(0, "", errcode.InvalidPair, "The request expands to more than 128 pairs.", "Request fewer capabilities or pairs at once.")
 		return nil, bad
@@ -441,10 +451,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			}
 			continue
 		}
-		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
-			add(pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
-			continue
-		}
 		item := requestPair{
 			pairWithSpec: pairWithSpec{
 				pair:                  pair,
@@ -454,6 +460,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 				capability:            from.capabilityRef(),
 				capabilityDescription: from.capabilityDescription(),
 				capabilityPairs:       from.capabilityPairs(),
+				capabilityDefID:       from.capabilityDefID(),
 			},
 			index: i,
 			from:  from,
@@ -474,8 +481,13 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			add(pair.Permission, errcode.InvalidMaxRedemptions, "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
 			continue
 		}
-		_, standing := cfg.StandingAccess(item.approvalPair())
-		if !standing && !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
+		policyStatus := cfg.CheckPairPolicy(item.approvalPair(), effectiveSigning)
+		if policyStatus == config.PairPolicySigningUnconfigured {
+			add(pair.Permission, errcode.PermissionDenied, "Commit signing is not configured.", "Ask the human to configure commit signing, or commit without signing.")
+			continue
+		}
+		standing := policyStatus == config.PairPolicyStanding
+		if policyStatus == config.PairPolicyDenied {
 			if advice := advisePair(cfg, item.approvalPair()); advice.HasAlternative() {
 				if issue := add(pair.Permission, errcode.PermissionDenied, "Gateway policy does not allow this pair.", "Ask the human for it, or request the alternative instead."); issue != nil {
 					issue.Alternative = NeedFor(pair, advice).Alternative
@@ -1250,6 +1262,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			capability:            item.capability,
 			capabilityDescription: item.capabilityDescription,
 			capabilityPairs:       slices.Clone(item.capabilityPairs),
+			capabilityDefID:       item.capabilityDefID,
 			sessionID:             s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur, maxLifetime: item.spec.maxDur,
