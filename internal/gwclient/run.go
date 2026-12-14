@@ -19,6 +19,11 @@ import (
 
 var ErrRunUsage = errors.New("invalid launch environment")
 
+// afterPrepareRunWireAWSHook is a package-internal test hook invoked right
+// after PrepareRun's initial AWS wiring and before opening the gateway
+// session, allowing deterministic tests of generation-change interleavings.
+var afterPrepareRunWireAWSHook func()
+
 type runReference struct {
 	name     string
 	original string
@@ -127,19 +132,20 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
-		if program == "aws" {
-			if _, err := enrollBeforeExecOrWarn(ctx, opts, true); err != nil {
+	missingOrUnenrolled := errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)
+	if missingOrUnenrolled && noRefs && !explicitAWS && !explicitHCloud {
+		if program == "aws" || (errors.Is(err, ErrNotEnrolled) && program != "hcloud") {
+			if _, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws"); err != nil {
 				return nil, err
 			}
 			ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 		}
-		if errors.Is(err, ErrWorkspaceNotFound) {
+		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 			ws = nil
 			err = nil
 			wantHCloudBearer = false
 		}
-	} else if errors.Is(err, ErrWorkspaceNotFound) {
+	} else if missingOrUnenrolled {
 		// The command needs the gateway: enroll first when a token is set.
 		if ws, err = discoverOrEnroll(ctx, opts); err != nil {
 			return nil, err
@@ -190,15 +196,15 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		// identity (or enroll an empty workspace, unless hcloud is staying
 		// native) before writing aws-config; on failure warn and continue.
 		if ws != nil && !(program == "hcloud" && notEnrolled) {
-			enrolled, err := enrollBeforeExecOrWarn(ctx, opts, false)
+			attempted, err := enrollBeforeExecOrWarn(ctx, opts, program == "aws")
 			if err != nil {
 				return nil, err
 			}
-			if enrolled {
+			if attempted || ws.isRemovedDir() {
 				_ = ws.Close()
 				ws = nil
 				ws, err = DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-				if errors.Is(err, ErrWorkspaceNotFound) {
+				if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
 					ws = nil
 				} else if err != nil {
 					return nil, err
@@ -216,6 +222,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	wiredGen, err := wireAWS(ws)
 	if err != nil {
 		return nil, err
+	}
+	if afterPrepareRunWireAWSHook != nil {
+		afterPrepareRunWireAWSHook()
 	}
 	wiredPath := ""
 	if ws != nil {

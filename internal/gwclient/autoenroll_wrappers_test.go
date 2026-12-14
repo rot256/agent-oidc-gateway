@@ -2,10 +2,14 @@ package gwclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -647,5 +651,796 @@ func TestCloudflareEnrollsWhenItNeedsTheGateway(t *testing.T) {
 	_, err = PrepareCloudflare(t.Context(), SessionOptions{Cwd: cfWork, Getenv: gw.wrapperEnv(true, ca), Now: gw.Now, Notices: &notices})
 	if errors.Is(err, ErrCertificateExpired) || errors.Is(err, ErrCloudflareOffline) || !strings.HasPrefix(notices.String(), "gw: the gateway no longer accepts ") {
 		t.Fatalf("PrepareCloudflare over an expired identity = %v, notices %q", err, notices.String())
+	}
+}
+
+// countOpenFDsForPath counts open file descriptors in this process pointing at
+// targetPath (used to deterministically verify a waiter opened .gw/lock).
+func countOpenFDsForPath(targetPath string) int {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, e := range entries {
+		link, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
+		if err == nil && link == targetPath {
+			count++
+		}
+	}
+	return count
+}
+
+func waitForOpenFDCount(t *testing.T, targetPath string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if countOpenFDsForPath(targetPath) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d open fds on %s (got %d)", want, targetPath, countOpenFDsForPath(targetPath))
+}
+
+func TestFailedInitCleanupPreservesSwappedDirAndCallerFiles(t *testing.T) {
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	waitEntered := func(t *testing.T, entered <-chan struct{}, errCh <-chan error) {
+		t.Helper()
+		select {
+		case <-entered:
+		case err := <-errCh:
+			t.Fatalf("Init returned before reaching /gw/v1/enroll: %v", err)
+		}
+	}
+
+	t.Run("dir_renamed_and_replaced", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		sibling := filepath.Join(root, "sibling")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
+				Now:    gw.Now,
+			})
+			errCh <- err
+		}()
+		waitEntered(t, entered, errCh)
+		if err := os.Rename(gwDir, sibling); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(gwDir, 0o700); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("Init with bad token succeeded")
+		}
+		if _, err := os.Stat(gwDir); err != nil {
+			t.Fatalf("caller replacement directory at %s was deleted: %v", gwDir, err)
+		}
+		entries, err := os.ReadDir(sibling)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", sibling, err)
+		}
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{formatFilename, gensDirName, lockFilename}) {
+			t.Fatalf("renamed sibling lost contents: got %v, want [format gens lock]", names)
+		}
+	})
+
+	t.Run("format_renamed_and_replaced", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
+				Now:    gw.Now,
+			})
+			errCh <- err
+		}()
+		waitEntered(t, entered, errCh)
+		if err := os.Rename(filepath.Join(gwDir, formatFilename), filepath.Join(gwDir, "old-format")); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte("mine"), 0o600); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("Init with bad token succeeded")
+		}
+		data, err := os.ReadFile(filepath.Join(gwDir, formatFilename))
+		if err != nil || string(data) != "mine" {
+			t.Fatalf("caller format file was deleted or changed: %q, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(gwDir, "old-format")); err != nil {
+			t.Fatalf("old-format missing: %v", err)
+		}
+	})
+
+	t.Run("format_overwritten_in_place", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
+				Now:    gw.Now,
+			})
+			errCh <- err
+		}()
+		waitEntered(t, entered, errCh)
+		if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte("mine"), 0o600); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("Init with bad token succeeded")
+		}
+		data, err := os.ReadFile(filepath.Join(gwDir, formatFilename))
+		if err != nil || string(data) != "mine" {
+			t.Fatalf("caller in-place format file was deleted or changed: %q, %v", data, err)
+		}
+	})
+
+	t.Run("extra_caller_file_added", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+			if hit == 1 {
+				close(entered)
+				<-release
+			}
+		})
+		root := t.TempDir()
+		gwDir := filepath.Join(root, "state")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := Init(t.Context(), InitOptions{
+				Cwd:    root,
+				Getenv: gw.wrapperEnv(false, map[string]string{EnvDir: gwDir, EnvClientToken: badToken}),
+				Now:    gw.Now,
+			})
+			errCh <- err
+		}()
+		waitEntered(t, entered, errCh)
+		if err := os.WriteFile(filepath.Join(gwDir, "keep"), []byte("keep"), 0o600); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-errCh; err == nil {
+			t.Fatal("Init with bad token succeeded")
+		}
+		entries, err := os.ReadDir(gwDir)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", gwDir, err)
+		}
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{formatFilename, gensDirName, "keep", lockFilename}) {
+			t.Fatalf("cleanup partially stripped directory with caller file: got %v", names)
+		}
+	})
+}
+
+func TestConcurrentInitRecoversWhenCreatorFailsAndRemovesStateDir(t *testing.T) {
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+		if hit == 1 {
+			close(entered)
+			<-release
+		}
+	})
+
+	work := t.TempDir()
+	lockPath := filepath.Join(work, ".gw", lockFilename)
+
+	errA := make(chan error, 1)
+	go func() {
+		_, err := Init(t.Context(), InitOptions{
+			Cwd:    work,
+			Getenv: gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken}),
+			Now:    gw.Now,
+		})
+		errA <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-errA:
+		t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
+	}
+
+	// Process B waits on the same .gw/lock with a valid bootstrap token.
+	type initOut struct {
+		res InitResult
+		err error
+	}
+	resB := make(chan initOut, 1)
+	go func() {
+		res, err := Init(t.Context(), InitOptions{
+			Cwd:    work,
+			Getenv: gw.wrapperEnv(true, nil),
+			Now:    gw.Now,
+		})
+		resB <- initOut{res, err}
+	}()
+	waitForOpenFDCount(t, lockPath, 2)
+
+	// Process C also waits on .gw/lock, then cancels its context.
+	ctxC, cancelC := context.WithCancel(t.Context())
+	errC := make(chan error, 1)
+	go func() {
+		_, err := Init(ctxC, InitOptions{
+			Cwd:    work,
+			Getenv: gw.wrapperEnv(true, nil),
+			Now:    gw.Now,
+		})
+		errC <- err
+	}()
+	waitForOpenFDCount(t, lockPath, 3)
+	cancelC()
+	if err := <-errC; !errors.Is(err, context.Canceled) {
+		close(release)
+		t.Fatalf("canceled waiter = %v, want context.Canceled", err)
+	}
+
+	// Release A to receive 401 and remove the initial .gw; B must retry and succeed.
+	close(release)
+	if err := <-errA; err == nil {
+		t.Fatal("creator A with bad token succeeded")
+	}
+	gotB := <-resB
+	if gotB.err != nil || gotB.res.Outcome != InitEnrolled || gotB.res.Name == "" {
+		t.Fatalf("valid waiter B failed after creator A removed .gw: res=%+v err=%v", gotB.res, gotB.err)
+	}
+	if gw.enrollHits.Load() != 2 {
+		t.Fatalf("enroll POSTs = %d, want 2 (one rejected from A, one accepted from B)", gw.enrollHits.Load())
+	}
+	if gen := currentGen(t, work, gw); gen != gotB.res.Generation {
+		t.Fatalf("current generation = %q, want %q", gen, gotB.res.Generation)
+	}
+}
+
+func TestConcurrentFailedEnrollmentStillRunsOfflineRunCommands(t *testing.T) {
+	badToken := "gwc_" + strings.Repeat("b", 42) + "A"
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name string
+		path string
+		argv []string
+	}{
+		{"aws_version", "/usr/bin/aws", []string{"aws", "--version"}},
+		{"terraform_plan", "/usr/bin/terraform", []string{"terraform", "plan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			gw := startTestGatewayWithEnrollHook(t, baseNow, func(hit int64) {
+				if hit == 1 {
+					close(entered)
+					<-release
+				}
+			})
+			_, awsConfig, _ := prepareRunHelpers(t, gw)
+			work := t.TempDir()
+			lockPath := filepath.Join(work, ".gw", lockFilename)
+			badEnv := gw.wrapperEnv(false, map[string]string{EnvClientToken: badToken})
+
+			errA := make(chan error, 1)
+			go func() {
+				_, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: badEnv, Now: gw.Now})
+				errA <- err
+			}()
+			select {
+			case <-entered:
+			case err := <-errA:
+				t.Fatalf("creator A returned before reaching /gw/v1/enroll: %v", err)
+			}
+
+			type runOut struct {
+				env     []string
+				notices string
+				err     error
+			}
+			resB := make(chan runOut, 1)
+			go func() {
+				var notices bytes.Buffer
+				env, err := PrepareRun(t.Context(), SessionOptions{
+					Cwd: work, Getenv: badEnv, Now: gw.Now, Notices: &notices,
+				}, tc.path, tc.argv, []string{"PATH=/usr/bin:/bin"})
+				resB <- runOut{env, notices.String(), err}
+			}()
+			waitForOpenFDCount(t, lockPath, 2)
+			close(release)
+
+			if err := <-errA; err == nil {
+				t.Fatal("creator A with bad token succeeded")
+			}
+			gotB := <-resB
+			if gotB.err != nil {
+				t.Fatalf("PrepareRun %s failed under concurrent enrollment failure: %v (notices=%q)", tc.name, gotB.err, gotB.notices)
+			}
+			if !strings.HasPrefix(gotB.notices, "gw: warning: could not enroll with the gateway (") {
+				t.Fatalf("PrepareRun %s notices = %q, want warning", tc.name, gotB.notices)
+			}
+			if cfg := awsConfig(gotB.env); cfg != "/dev/null" {
+				t.Fatalf("PrepareRun %s AWS_CONFIG_FILE = %q, want /dev/null", tc.name, cfg)
+			}
+			if gw.enrollHits.Load() != 2 {
+				t.Fatalf("enroll POSTs = %d, want 2", gw.enrollHits.Load())
+			}
+			if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed concurrent enrollment left .gw behind: %v", err)
+			}
+		})
+	}
+}
+
+func TestAutoEnrollAcceptsPreCreatedAndRecoverablePartialDirs(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	makePartial := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, gensDirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".tmp.format.0123456789abcdef"), []byte(formatMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Pre-created empty 0700 GW_DIR and recoverable partial GW_DIR enroll on first use.
+	for _, kind := range []string{"empty_gw_dir", "partial_gw_dir"} {
+		for _, caller := range []string{"aws", "run_aws", "git", "session"} {
+			t.Run(kind+"_"+caller, func(t *testing.T) {
+				gw := startTestGateway(t, baseNow)
+				_, awsConfig, _ := prepareRunHelpers(t, gw)
+				root := t.TempDir()
+				gwDir := filepath.Join(root, "state")
+				if kind == "empty_gw_dir" {
+					if err := os.Mkdir(gwDir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					makePartial(t, gwDir)
+				}
+				env := gw.env(gwDir)
+				var notices bytes.Buffer
+				switch caller {
+				case "aws":
+					w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
+					if err != nil || w.configPath == "/dev/null" {
+						t.Fatalf("PrepareAWSExec: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
+					}
+				case "run_aws":
+					outEnv, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices},
+						"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+					if err != nil || awsConfig(outEnv) == "/dev/null" {
+						t.Fatalf("PrepareRun aws: err=%v cfg=%q notices=%q", err, awsConfig(outEnv), notices.String())
+					}
+				case "git":
+					if _, err := PrepareGitExec(t.Context(), []string{"status"}, GitExecOptions{
+						Cwd: root, Getenv: env, Environ: []string{"PATH=/usr/bin:/bin"}, Now: gw.Now, GitBin: "/usr/bin/git", Notices: &notices,
+					}); err != nil {
+						t.Fatalf("PrepareGitExec: %v", err)
+					}
+				case "session":
+					s, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now, Notices: &notices})
+					if err != nil {
+						t.Fatalf("OpenGatewaySession: %v", err)
+					}
+					_ = s.Close()
+				}
+				if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+					t.Fatalf("%s/%s notices = %q, want enrollment notice", kind, caller, notices.String())
+				}
+				if gw.enrollHits.Load() != 1 {
+					t.Fatalf("%s/%s enrollHits = %d, want 1", kind, caller, gw.enrollHits.Load())
+				}
+			})
+		}
+	}
+
+	// 2. GW_DIR unset: own empty/partial .gw and inherited empty/lock-only parent .gw
+	// (with an enrolled grandparent that must NOT be adopted).
+	for _, kind := range []string{"own_empty", "own_partial", "parent_empty", "parent_lock_only"} {
+		t.Run(kind, func(t *testing.T) {
+			gw := startTestGateway(t, baseNow)
+			gp := t.TempDir()
+			gpRes, err := Init(t.Context(), InitOptions{Cwd: gp, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw.Advance(time.Second)
+
+			parent := filepath.Join(gp, "parent")
+			sub := filepath.Join(parent, "sub")
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var targetDir string
+			switch kind {
+			case "own_empty":
+				targetDir = filepath.Join(sub, ".gw")
+				if err := os.Mkdir(targetDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "own_partial":
+				targetDir = filepath.Join(sub, ".gw")
+				makePartial(t, targetDir)
+			case "parent_empty":
+				targetDir = filepath.Join(parent, ".gw")
+				if err := os.Mkdir(targetDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "parent_lock_only":
+				targetDir = filepath.Join(parent, ".gw")
+				if err := os.Mkdir(targetDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(targetDir, lockFilename), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var notices bytes.Buffer
+			w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
+			if err != nil || w.configPath == "/dev/null" {
+				t.Fatalf("PrepareAWSExec (%s): err=%v cfg=%q notices=%q", kind, err, w.configPath, notices.String())
+			}
+			if !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+				t.Fatalf("PrepareAWSExec (%s) notices = %q, want enrollment notice", kind, notices.String())
+			}
+			if gen := currentGen(t, sub, gw); gen == gpRes.Generation {
+				t.Fatalf("%s unexpectedly adopted grandparent generation %s", kind, gpRes.Generation)
+			}
+			if strings.HasPrefix(kind, "parent_") {
+				entries, err := os.ReadDir(targetDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "parent_empty" && len(entries) != 0 {
+					t.Fatalf("parent_empty mutated parent .gw: %d entries", len(entries))
+				}
+				if kind == "parent_lock_only" && (len(entries) != 1 || entries[0].Name() != lockFilename) {
+					t.Fatalf("parent_lock_only mutated parent .gw: %d entries", len(entries))
+				}
+			}
+		})
+	}
+
+	// 3. Control: an unrelated file in GW_DIR or parent .gw must still fail closed.
+	t.Run("unrelated_file_fails_closed", func(t *testing.T) {
+		gw := startTestGateway(t, baseNow)
+		root := t.TempDir()
+		badDir := filepath.Join(root, "bad-state")
+		if err := os.Mkdir(badDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(badDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := gw.env(badDir)
+		if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("PrepareAWSExec on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+		}
+		if _, err := PrepareRun(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now},
+			"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"}); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("PrepareRun aws on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+		}
+		if _, err := OpenGatewaySession(t.Context(), SessionOptions{Cwd: root, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("OpenGatewaySession on unrecognized GW_DIR = %v, want ErrPathRejected", err)
+		}
+		if gw.requestHits.Load() != 0 {
+			t.Fatalf("unrecognized GW_DIR made %d gateway requests", gw.requestHits.Load())
+		}
+		if data, err := os.ReadFile(filepath.Join(badDir, "keep.txt")); err != nil || string(data) != "keep" {
+			t.Fatalf("keep.txt altered: %q %v", data, err)
+		}
+	})
+}
+
+func TestCeilingAtWorkingDirDoesNotEnrollOrLoseIdentity(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	_, awsConfig, _ := prepareRunHelpers(t, gw)
+	work := t.TempDir()
+	env := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work})
+
+	// Explicit Init refuses locally without allocating a name or creating .gw.
+	if _, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: env, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("Init at ceiling dir = %v, want ErrPathRejected", err)
+	}
+	if gw.requestHits.Load() != 0 || gw.enrollHits.Load() != 0 {
+		t.Fatalf("Init at ceiling made %d requests (%d enrolls)", gw.requestHits.Load(), gw.enrollHits.Load())
+	}
+	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init at ceiling created .gw: %v", err)
+	}
+
+	// Targetless aws --version and gw run aws --version warn and stay offline
+	// with zero gateway requests and never announce an enrollment.
+	var notices bytes.Buffer
+	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices})
+	if err != nil || w.configPath != "/dev/null" {
+		t.Fatalf("PrepareAWSExec at ceiling: err=%v cfg=%q", err, w.configPath)
+	}
+	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+		t.Fatalf("PrepareAWSExec at ceiling notices = %q, want warning without enrollment", notices.String())
+	}
+
+	notices.Reset()
+	outEnv, err := PrepareRun(t.Context(), SessionOptions{Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices},
+		"/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+	if err != nil || awsConfig(outEnv) != "/dev/null" {
+		t.Fatalf("PrepareRun aws at ceiling: err=%v cfg=%q", err, awsConfig(outEnv))
+	}
+	if strings.Contains(notices.String(), "gw: enrolled") || !strings.HasPrefix(notices.String(), "gw: warning: could not enroll with the gateway (") {
+		t.Fatalf("PrepareRun aws at ceiling notices = %q, want warning without enrollment", notices.String())
+	}
+
+	// Targeted AWS fails closed with zero gateway requests.
+	targetEnv := gw.wrapperEnv(true, map[string]string{EnvCeilingDirs: work, EnvAWSTarget: "qa"})
+	if _, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: work, Getenv: targetEnv, Now: gw.Now}); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("PrepareAWSExec with target at ceiling = %v, want ErrPathRejected", err)
+	}
+	if gw.requestHits.Load() != 0 || gw.enrollHits.Load() != 0 {
+		t.Fatalf("ceiling runs made %d requests (%d enrolls), want 0", gw.requestHits.Load(), gw.enrollHits.Load())
+	}
+	if _, err := os.Lstat(filepath.Join(work, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ceiling runs created .gw: %v", err)
+	}
+}
+
+func TestInitBelowFormatOnlyParentDotGWPassesOverReadOnly(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+
+	// A 0700 parent/.gw with only a valid format marker (no lock, no current,
+	// no gens) is provably empty: pass over it read-only and enroll in sub/.gw.
+	parent := t.TempDir()
+	parentGW := filepath.Join(parent, ".gw")
+	if err := os.Mkdir(parentGW, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentGW, formatFilename), []byte(formatMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(parent, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Init(t.Context(), InitOptions{Cwd: sub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil || res.Outcome != InitEnrolled || res.WorkspacePath != filepath.Join(sub, ".gw") {
+		t.Fatalf("Init below format-only parent .gw = %+v, %v", res, err)
+	}
+	entries, err := os.ReadDir(parentGW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != formatFilename {
+		t.Fatalf("Init modified format-only parent .gw: %d entries", len(entries))
+	}
+
+	// First-use PrepareAWSExec below the same format-only parent also enrolls in a sibling sub2/.gw.
+	sub2 := filepath.Join(parent, "sub2")
+	if err := os.Mkdir(sub2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(time.Second)
+	var notices bytes.Buffer
+	w, err := PrepareAWSExec(t.Context(), SessionOptions{Cwd: sub2, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now, Notices: &notices})
+	if err != nil || w.configPath == "/dev/null" || !strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+		t.Fatalf("PrepareAWSExec below format-only parent: err=%v cfg=%q notices=%q", err, w.configPath, notices.String())
+	}
+
+	// Damaged parent/.gw with format + current (no lock) may hold an identity:
+	// must refuse without contacting the gateway or creating sub/.gw.
+	damagedParent := t.TempDir()
+	damagedGW := filepath.Join(damagedParent, ".gw")
+	if err := os.Mkdir(damagedGW, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(damagedGW, formatFilename), []byte(formatMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(damagedGW, currentFilename), []byte("gen1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	damagedSub := filepath.Join(damagedParent, "sub")
+	if err := os.Mkdir(damagedSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hits := gw.requestHits.Load()
+	if _, err := Init(t.Context(), InitOptions{Cwd: damagedSub, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now}); err == nil {
+		t.Fatal("Init below damaged parent .gw (format + current, no lock) unexpectedly succeeded")
+	}
+	if gw.requestHits.Load() != hits {
+		t.Fatalf("Init below damaged parent .gw made %d requests", gw.requestHits.Load()-hits)
+	}
+	if _, err := os.Lstat(filepath.Join(damagedSub, ".gw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Init below damaged parent .gw created sub/.gw: %v", err)
+	}
+}
+
+func TestConcurrentFirstUsePreExecMakesOnlyOneGatewayRequest(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, withGWDir := range []bool{false, true} {
+		name := "dot_gw"
+		if withGWDir {
+			name = "gw_dir"
+		}
+		t.Run(name, func(t *testing.T) {
+			gw := startTestGateway(t, baseNow)
+			_, awsConfig, _ := prepareRunHelpers(t, gw)
+			work := t.TempDir()
+			env := gw.wrapperEnv(true, nil)
+			if withGWDir {
+				env = gw.env(filepath.Join(t.TempDir(), "state"))
+			}
+
+			const n = 10
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var noticeCount atomic.Int32
+			cfgs := make([]string, n)
+			errs := make([]error, n)
+
+			for i := range n {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					<-start
+					var notices bytes.Buffer
+					if idx%2 == 0 {
+						w, err := PrepareAWSExec(t.Context(), SessionOptions{
+							Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices,
+						})
+						cfgs[idx] = w.configPath
+						errs[idx] = err
+					} else {
+						outEnv, err := PrepareRun(t.Context(), SessionOptions{
+							Cwd: work, Getenv: env, Now: gw.Now, Notices: &notices,
+						}, "/usr/bin/aws", []string{"aws", "--version"}, []string{"PATH=/usr/bin:/bin"})
+						cfgs[idx] = awsConfig(outEnv)
+						errs[idx] = err
+					}
+					if strings.HasPrefix(notices.String(), "gw: enrolled with the gateway as ") {
+						noticeCount.Add(1)
+					} else if notices.Len() != 0 {
+						t.Errorf("caller %d unexpected notice: %q", idx, notices.String())
+					}
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+
+			for i, err := range errs {
+				if err != nil {
+					t.Fatalf("caller %d failed: %v", i, err)
+				}
+				if cfgs[i] == "" || cfgs[i] == "/dev/null" || cfgs[i] != cfgs[0] {
+					t.Fatalf("caller %d config = %q, want shared %q", i, cfgs[i], cfgs[0])
+				}
+			}
+			if noticeCount.Load() != 1 {
+				t.Fatalf("enrollment notices = %d, want 1", noticeCount.Load())
+			}
+			if gw.enrollHits.Load() != 1 {
+				t.Fatalf("enroll POSTs = %d, want 1", gw.enrollHits.Load())
+			}
+			if gw.capsHits.Load() != 0 {
+				t.Fatalf("capabilities probes = %d, want 0", gw.capsHits.Load())
+			}
+			if gw.requestHits.Load() != 1 {
+				t.Fatalf("total gateway requests = %d, want 1", gw.requestHits.Load())
+			}
+
+			// Explicit Init still runs the authoritative gateway capabilities check.
+			if res, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: env, Now: gw.Now}); err != nil || res.Outcome != InitKept {
+				t.Fatalf("explicit Init after concurrent first use: res=%+v err=%v", res, err)
+			}
+			if gw.capsHits.Load() != 1 {
+				t.Fatalf("explicit Init capsHits = %d, want 1", gw.capsHits.Load())
+			}
+		})
+	}
+}
+
+func TestPrepareRunRewiresAWSWhenGenerationChangesAfterInitialWiring(t *testing.T) {
+	gw := startTestGateway(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	_, awsConfig, setQA := prepareRunHelpers(t, gw)
+	work := t.TempDir()
+	first, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setQA()
+
+	var secondGen string
+	afterPrepareRunWireAWSHook = func() {
+		afterPrepareRunWireAWSHook = nil
+		gw.Advance(8 * 24 * time.Hour)
+		setQA()
+		replaced, err := Init(t.Context(), InitOptions{Cwd: work, Getenv: gw.wrapperEnv(true, nil), Now: gw.Now})
+		if err != nil {
+			t.Errorf("interleaved Init: %v", err)
+			return
+		}
+		secondGen = replaced.Generation
+	}
+	t.Cleanup(func() { afterPrepareRunWireAWSHook = nil })
+
+	extra := map[string]string{EnvAWSTarget: "qa", EnvAWSSourceIP: "8.8.8.8"}
+	env, err := PrepareRun(t.Context(), SessionOptions{
+		Cwd: work, Getenv: gw.wrapperEnv(true, extra), Now: gw.Now,
+	}, "/usr/bin/env", []string{"env"}, []string{"PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatalf("PrepareRun: %v", err)
+	}
+	if secondGen == "" || secondGen == first.Generation {
+		t.Fatalf("interleaved replacement did not produce a new generation: first=%q second=%q", first.Generation, secondGen)
+	}
+	cfg := awsConfig(env)
+	if !strings.Contains(cfg, secondGen) {
+		t.Fatalf("AWS_CONFIG_FILE = %q, want rewired generation %s (first was %s)", cfg, secondGen, first.Generation)
+	}
+	if _, err := os.Stat(cfg); err != nil {
+		t.Fatalf("rewired AWS_CONFIG_FILE %s does not exist: %v", cfg, err)
 	}
 }
