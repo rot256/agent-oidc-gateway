@@ -454,6 +454,8 @@ func (c *memoryCore) serveDeleteAllTokenize(w http.ResponseWriter, r *http.Reque
 }
 
 // storedGrantViewsLocked returns the live grants on stored secrets, by id.
+// Callers prune every session first (pruneAllLocked), so sessions past
+// their deadline are gone.
 func (c *memoryCore) storedGrantViewsLocked(now time.Time) map[string][]StoredGrantView {
 	out := make(map[string][]StoredGrantView)
 	for _, s := range c.sessionsByID {
@@ -515,9 +517,9 @@ func (c *memoryCore) serveListTokenize(w http.ResponseWriter, r *http.Request, i
 		c.mu.Unlock()
 		return writeOperationError(w, err)
 	}
-	if s := c.active[identity.ID()]; s != nil {
-		c.pruneSessionLocked(s, now)
-	}
+	// Grants of every session are listed, so every session must be
+	// pruned: one past its deadline holds no live grant.
+	c.pruneAllLocked(now)
 	holders := c.storedGrantViewsLocked(now)
 	out := storedListOutput{Secrets: []StoredSecretView{}}
 	for id, sec := range c.stored {

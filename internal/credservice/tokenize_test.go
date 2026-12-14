@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/errcode"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -1045,6 +1048,34 @@ func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
 	})
 }
 
+// gw tokenize --list never shows the grants of a session past its
+// deadline as live, even before that session's expiry timer has run.
+func TestTokenizeListSkipsEndedSessions(t *testing.T) {
+	m, c := reloadTestCore(t, enrolled.Config(t, storedConfig(), time.Now()))
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
+	id, _ := storeSecret(t, m, pA, "list-liveness", "")
+	approveRequest(t, m, rawRequest(t, m, pB, fmt.Sprintf(`{"permission":"token:redeem","target":"gwref:stored/%s"}`, id), http.StatusOK).PendingID)
+
+	// A's session has reached its deadline; its timer has not fired yet.
+	c.mu.Lock()
+	c.active[ownerA.ID()].deadline = c.now().UTC().Add(-time.Second)
+	c.mu.Unlock()
+
+	list := listStored(t, m, pB)
+	if len(list) != 1 {
+		t.Fatalf("B's list = %+v", list)
+	}
+	for _, g := range list[0].Grants {
+		if g.Agent != ownerB.principal().Name() {
+			t.Fatalf("B's list shows a grant of an ended session: %+v", g)
+		}
+	}
+	if len(list[0].Grants) != 1 {
+		t.Fatalf("B's list = %+v, want only B's grant", list[0].Grants)
+	}
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -1067,12 +1098,27 @@ func (b *lockedBuffer) String() string {
 // a reference that names nothing is refused, and nothing is ever standing
 // access, since only a request can name the reference.
 func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
-	cfg := rawConfig()
-	cfg.CredentialGroups["stored"] = []string{"token:redeem", "token:delete"}
-	cfg.Access["stored"] = &config.AccessEntry{None: true}
-	m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
-	pA, _ := enrollTestPeer(t, m)
-	pB, _ := enrollTestPeer(t, m)
+	// The operator's YAML, validated as the gateway loads it.
+	const manual = `  stored-secrets: ["user:alice"]` + "\n"
+	raw := string(examplegateway.Filled(t, filepath.Join("..", "..")))
+	if !strings.Contains(raw, manual) {
+		t.Fatal("examples/gateway.yaml lacks the stored-secrets access entry")
+	}
+	cfg, err := config.ParseStrict([]byte(strings.Replace(raw, manual, "  stored-secrets: none\n", 1)))
+	if err != nil {
+		t.Fatalf("an approval-free stored secret rule is refused: %v", err)
+	}
+	cfg.Agent.HTTPSOrigin = enrolled.Origin
+	cfg.Cloudflare = nil // no upstream in this test
+	log := auditlog.New(io.Discard, 200)
+	m, err := newTestManager(t, enrolled.Config(t, cfg, time.Now()), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	c := m.core
+	pA, ownerA := enrollTestPeer(t, m)
+	pB, ownerB := enrollTestPeer(t, m)
 	id, _ := storeSecret(t, m, pA, storedCanary, "")
 
 	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), pB, http.MethodGet, routeCapabilities, ""), http.StatusOK)
@@ -1097,6 +1143,23 @@ func TestStoredApprovalFreeRuleGrantsInstantly(t *testing.T) {
 	}
 	if redeemStored(t, m, pB, id) != storedCanary {
 		t.Fatal("the instant grant did not redeem")
+	}
+	// The share is audited like an approved one, with policy:none as the
+	// actor and the client attached (the agent's own log ring).
+	var shared int
+	for _, e := range log.Tail() {
+		attrs := map[string]string{}
+		for _, a := range e.Attrs {
+			attrs[a.Key] = a.Value
+		}
+		if e.Message == "stored_secret_auto_shared" && attrs["ref"] == id && attrs["owner"] == ownerA.ID() &&
+			attrs["principal_id"] == ownerB.ID() && attrs["permission"] == secretpolicy.PermTokenRedeem &&
+			attrs["actor"] == "policy:none" && attrs["grant"] == sub.Pairs[0].GrantID && attrs["client"] == enrolled.Client {
+			shared++
+		}
+	}
+	if shared != 1 {
+		t.Fatalf("%d stored_secret_auto_shared entries, want 1: %+v", shared, log.Tail())
 	}
 	// It is a grant: gw rm ends it.
 	rel := controlResult[releaseResult](t, control(m, t.Context(), pB, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)

@@ -1160,6 +1160,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		{http.MethodPost, "/gw/v1/release", `{}`},
 		{http.MethodPost, "/gw/v1/raw/redeem", `{}`},
 		{http.MethodPost, "/gw/v1/tokenize", `{}`},
+		{http.MethodGet, "/gw/v1/tokenize", ""},
 		{http.MethodDelete, "/gw/v1/tokenize", ""},
 		{http.MethodDelete, "/gw/v1/tokenize/ref_00000000000000000000000000000000", ""},
 		{http.MethodPost, "/gw/v1/bearers", `{}`},
