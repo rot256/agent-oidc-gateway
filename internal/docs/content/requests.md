@@ -1,7 +1,10 @@
 # Request access
 
-Start with `gw caps` to inspect this gateway's permission catalog, its
-`standing` and `instant` rules, and your current `live_grants`.
+Start with `gw caps` to inspect the named capabilities configured for your
+client, your live grants, and your `standing` rules. Run `gw caps --full` to
+see the full permission catalog, configured resources, `instant` rules, and the
+individual pairs each capability and grant expands to. Prefer a configured
+capability from `gw caps` when one fits the task.
 
 Standing access needs no request: a pair covered by a `standing` rule is
 checked against the gateway's policy each time you use it, and the audit log
@@ -14,12 +17,14 @@ matching an `instant` rule is granted at once by `gw add`.
 
 ```sh
 gw caps
+gw caps --full
 ```
 
-Add one or more `permission[=target]` pairs with `gw add`:
+Add one or more `capability[=target]` names (from `gw caps`) or
+`permission[=target]` pairs with `gw add`:
 
 ```sh
-gw add github:read=OWNER/REPO
+gw add github-read=OWNER/REPO
 gw add github:pull-requests:write=OWNER/REPO sign:commit
 gw add 'github:contents:write=OWNER/REPO@tag:v* update'
 gw add aws:assume=readonly
@@ -72,14 +77,18 @@ active grants with `gw rm`:
 gw wait
 gw clear
 gw status
-gw rm github:read=OWNER/REPO
+gw status --full
+gw rm github-read=OWNER/REPO
 gw rm --grant <grant_id>
 gw rm --all
 ```
 
-`github:read=OWNER/REPO` is a shorthand that expands to all four GitHub read
-permissions (`github:contents:read`, `github:pull-requests:read`,
-`github:issues:read`, and `github:actions:read`). For `github:contents:write`,
+Named capabilities expand on the gateway into ordinary pairs (`{repo}` is
+filled from the target and `{agent}` from your allocated name), and every
+expanded pair is checked against normal policy rules. If any pair is refused,
+the whole request is refused with details naming the capability and each
+refused pair. `gw rm <capability>[=<target>]` releases every pair the
+capability expands to. For `github:contents:write`,
 targets specify a branch pattern (`OWNER/REPO@BRANCH`, with an optional trailing
 `*`), bare `OWNER/REPO` (covering any branch `OWNER/REPO@*`, never tags), or a
 tag pattern (`OWNER/REPO@tag:PATTERN`), optionally followed by
@@ -165,7 +174,7 @@ a single configured secret.
 `POST /gw/v1/requests` accepts a JSON batch:
 
 ```json
-{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}]}
+{"pairs":[{"permission":"github:contents:read","target":"OWNER/REPO"}]}
 ```
 
 Each pair and the optional batch-wide `defaults` object may set `lifetime`,
@@ -211,7 +220,7 @@ active grants and returns `{"canceled_request_ids":[...]}`.
 
 `POST /gw/v1/release` accepts exactly one selector form:
 
-- `{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}]}` (with optional `"source_ip"` on AWS pairs)
+- `{"pairs":[{"permission":"github:contents:read","target":"OWNER/REPO"}]}` (or a configured capability name; with optional `"source_ip"` on AWS pairs)
 - `{"grant_ids":["gr_…"]}`
 - `{"all":true}`
 

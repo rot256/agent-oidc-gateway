@@ -126,7 +126,6 @@ projects.
 
 | Permission | Target | Covers |
 | --- | --- | --- |
-| `github:read` | `OWNER/REPO` | Shorthand for the four reads below. |
 | `github:contents:read` | `OWNER/REPO` | Clone, fetch, `gh repo view`. |
 | `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Push matching branches or tags; merge into a matching base branch. Bare `OWNER/REPO` means every branch (`@*`), never tags. Pattern: exact name or one trailing `*`. `delete` allows deleting matching refs, `update` moving existing tags. Also lets pushes change `.github/workflows/`. |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff`. |
@@ -138,7 +137,8 @@ projects.
 | `github:projects:read` | `OWNER/NUMBER` | A GitHub project (user or organization): `project view`, `field-list`, `item-list`; `project list` shows only these projects. |
 | `github:projects:write` | `OWNER/NUMBER` | `project item-add`, `item-create`, `item-edit`, `item-archive`, `item-delete`, `edit`, `close`, and `--project` on `issue`/`pr create` and `edit`. Implies read. |
 
-Under the usual policy `github:read` and `github:contents:write` on
+Under the usual policy the four GitHub read permissions (also defined as the
+`github-read` capability) and `github:contents:write` on
 `OWNER/REPO@agent/<name>/*` are standing access: used without `gw add`. Check
 `standing` in `gw caps`. Quote targets containing `*` or a space.
 

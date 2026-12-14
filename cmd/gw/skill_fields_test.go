@@ -31,6 +31,8 @@ func TestSkillRefusalFields(t *testing.T) {
 			"usage":       "`usage:`",
 			"suggestion":  "`suggestion:`",
 			"alternative": "`alternative: run: gw add ...`",
+			"capability":  "`capability:`",
+			"pair":        "`pair:`",
 		}},
 		{reflect.TypeFor[credservice.GrantNeed](), all.String(), map[string]string{
 			"permission":      "run: gw add",

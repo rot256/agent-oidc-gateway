@@ -4,7 +4,7 @@ Use `gw gh` to run pull request, issue, repository, and workflow commands
 through the gateway without exposing a GitHub token in the workspace:
 
 ```sh
-gw add github:read=OWNER/REPO
+gw add github:pull-requests:read=OWNER/REPO github:actions:read=OWNER/REPO
 gw wait
 gw gh pr list -R OWNER/REPO
 gw gh pr view 42 -R OWNER/REPO
@@ -36,10 +36,9 @@ GitHub permissions mirror GitHub's repository permission categories:
 | `github:projects:read` | `OWNER/NUMBER` | GitHub Projects (v2) of a user or organization: `project view`, `project field-list`, `project item-list`; `project list` shows only the projects this covers |
 | `github:projects:write` | `OWNER/NUMBER` | `project item-add`, `item-create`, `item-edit`, `item-archive`, `item-delete`, `project edit`, `project close`, and `--project`/`--add-project`/`--remove-project` on `issue create`, `issue edit`, `pr create` and `pr edit`; implies `github:projects:read` |
 
-`github:read=OWNER/REPO` is a shorthand that expands to all four read permissions
-(`github:contents:read`, `github:pull-requests:read`, `github:issues:read`, and
-`github:actions:read`). Each write permission also implies its corresponding
-read permission on the same repository.
+Each write permission implies its corresponding read permission on the same
+repository. Check `gw caps` for operator-defined capabilities (such as
+`github-read=OWNER/REPO`) that group several GitHub permissions under one name.
 
 A project belongs to a user or an organization, not to a repository, so the
 project permissions name the owner's login and the project number

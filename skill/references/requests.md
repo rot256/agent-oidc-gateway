@@ -29,8 +29,10 @@ gw add aws:assume=<template> --source-ip <ip>   # standing
 Inspect, cancel, release:
 
 ```sh
-gw caps                       # your name, permission catalog, standing and instant rules, live grants
-gw status                     # live grants and recent requests
+gw caps                       # capabilities for your client, live grants, standing access
+gw caps --full                # full permission catalog, resources, expanded pairs
+gw status                     # live grants (grouped by capability) and recent requests
+gw status --full              # live grants with individual pairs and recent requests
 gw status <request_id>        # one request; exit 0/10/11/12/1 like gw wait
 gw clear                      # cancel the pending request; grants stay
 gw rm github:contents:read=OWNER/REPO
@@ -107,12 +109,12 @@ request).
 | Command | Flags | Notes |
 | --- | --- | --- |
 | `gw init [--name <slug>] [--replace]` | `--name`, `--replace` (replace an enrollment with another gateway, or one found in a parent directory; ask the human first) | Enroll this workspace once; a workspace already enrolled with this gateway is left as it is. Needs `GW_ORIGIN`, `GW_SERVER_CERT`, `GW_CLIENT_TOKEN` or `GW_CLIENT_TOKEN_FILE`. Slug: lowercase letters, digits, single hyphens, max 40, not ending in `-<digits>`. |
-| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Quote targets containing `*`, `[`, spaces. |
+| `gw add <permission>[=<target>]...` | `--lifetime <default\|never\|duration>` (rarely needed; e.g. `30m`, `2h`, within the pair's maximum lifetime, shown by gw caps, at most 365d), `--refresh[=<bool>]` (rarely needed; defaults on only where an idle timeout applies), `--source-ip <ip\|auto>` (AWS), `--max-redemptions <n>` (`token:raw`, 1 to 2147483647), `--json <file\|->` (exact JSON batch instead of pairs and flags) | Each argument splits at the first `=`. Also accepts `<capability>[=<target>]` from `gw caps`, which expands to ordinary pairs checked together. Quote targets containing `*`, `[`, spaces. |
 | `gw wait` | | Waits for the newest request to be decided. |
 | `gw clear` | | Cancels the pending request; prints `canceled: <id>` or `no pending request`. |
-| `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Never touches the pending request. |
-| `gw status [<request_id>]` | | Without an ID: live grants and recent requests. |
-| `gw caps` | `--json` | Name, `branch_prefix`, `commit_identity`, grant idle timeout and maximum lifetime (`lifetimes`, `rule_lifetimes`), permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with their `standing` pairs), Cloudflare scopes, `standing` and `instant` rules, live grants. |
+| `gw rm <permission>[=<target>]...` | `--grant <grant_id>` (repeatable), `--all`, `--source-ip <ip>` (with pairs, AWS only) | Exactly one selector form. Also accepts `<capability>[=<target>]` to release every pair it expands to. Never touches the pending request. |
+| `gw status [<request_id>]` | `--full` | Without an ID: live grants (grouped by capability; `--full` lists individual pairs) and recent requests. |
+| `gw caps` | `--full`, `--json` | Without `--full`: user-defined capabilities for your client, grouped live grants and standing access. With `--full`: also `branch_prefix`, `commit_identity`, grant lifetimes (`lifetimes`, `rule_lifetimes`), full permission catalog, configured boxes, secrets, AWS templates, Hetzner projects (with `standing` pairs), Cloudflare scopes, `instant` rules, and every expanded pair. |
 | `gw docs [<topic>]` | | Long-form docs: `overview`, `enrollment`, `requests`, `github`, `git`, `ssh`, `aws`, `hcloud`, `cloudflare`, `bearers`, `raw`, `tokenize`, `run`, `logs`. |
 | `gw tokenize` | `--description <text>`, `--list`, `--delete`, `--all` | See [secrets](secrets.md). |
 | `gw run PROG [ARGS...]` | | See [secrets](secrets.md). |
@@ -146,10 +148,10 @@ Wrapped tools (`gw git`, `gw gh`, `gw run ...`) otherwise exit with the tool's o
 ## Refusal codes
 
 Gateway errors print as `gateway error (<status> <code>): <text>`; rejected
-pairs print as `pair[<index>] (<code>): <text>`, then `suggestion:`,
-`usage:` and, for a refused pair with an allowed alternative,
-`alternative: run: gw add ...` (or the pair and
-`(standing access: no gw add needed)`).
+pairs print as `pair[<index>] (<code>): <text>`, then `capability:` and `pair:`
+(when the input named a capability), `suggestion:`, `usage:` and, for a refused
+pair with an allowed alternative, `alternative: run: gw add ...` (or the pair
+and `(standing access: no gw add needed)`).
 
 A missing grant names the exact pair (the error's `need` field) and ends with
 `run: gw add ...`: run it, pass the new link, `gw wait`, retry. The command
