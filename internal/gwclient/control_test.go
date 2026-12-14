@@ -1446,19 +1446,25 @@ func TestGetLogsAllowsLongTransfer(t *testing.T) {
 // the session's control client gives up on the same response.
 func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	gw := startTestGateway(t, time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	const delay = 3 * time.Second
+	const (
+		delay = 3 * time.Second
+		first = "{\"msg\":\"a\"}\n"
+		last  = "{\"msg\":\"b\"}\n"
+		want  = first + last
+	)
 	origHandler := gw.server.Handler
 	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == RouteLogs {
 			w.Header().Set("Content-Type", "application/x-ndjson")
-			_, _ = io.WriteString(w, "{\"msg\":\"a\"}\n")
+			w.Header().Set("Content-Length", strconv.Itoa(len(want)))
+			_, _ = io.WriteString(w, first)
 			_ = http.NewResponseController(w).Flush()
 			select {
 			case <-time.After(delay):
 			case <-r.Context().Done():
 				return
 			}
-			_, _ = io.WriteString(w, "{\"msg\":\"b\"}\n")
+			_, _ = io.WriteString(w, last)
 			return
 		}
 		origHandler.ServeHTTP(w, r)
@@ -1481,15 +1487,23 @@ func TestGetLogsOutlastsControlTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp, err := sess.HTTPClient.Do(req); err == nil {
-		_, err = io.ReadAll(resp.Body)
+	started := time.Now()
+	if resp, err := sess.HTTPClient.Do(req); err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("control logs request after %v: no response, read 0/%d bytes: %v", time.Since(started), len(want), err)
+		}
+	} else {
+		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err == nil {
-			t.Fatalf("the control client read a body that took %v, past its %v timeout; the test cannot tell the clients apart", delay, defaultControlTimeout)
+		if resp.StatusCode != http.StatusOK || resp.ContentLength != int64(len(want)) ||
+			len(body) == len(want) || !bytes.HasPrefix([]byte(want), body) ||
+			!(errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+			t.Errorf("control logs response after %v (timeout %v): status %d, Content-Length %d, read %d/%d bytes %q, error %v; want an interrupted HTTP 200 response", time.Since(started), defaultControlTimeout, resp.StatusCode, resp.ContentLength, len(body), len(want), body, readErr)
 		}
 	}
+	started = time.Now()
 	got, err := sess.GetLogs(context.Background())
-	if err != nil || string(got.Lines) != "{\"msg\":\"a\"}\n{\"msg\":\"b\"}\n" {
-		t.Fatalf("GetLogs of a body slower than the control timeout = %+v, %v", got, err)
+	if err != nil || string(got.Lines) != want {
+		t.Fatalf("GetLogs after %v: read %d/%d bytes %q, error %v; want both records", time.Since(started), len(got.Lines), len(want), got.Lines, err)
 	}
 }
