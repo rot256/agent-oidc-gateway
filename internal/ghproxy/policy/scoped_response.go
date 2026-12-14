@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -58,7 +59,7 @@ func (s *ScopedRead) Project(raw []byte, expectedID int64, authorize RelatedAuth
 		return nil, ErrRepositoryChanged
 	}
 	projector := responseProjector{authorize: authorize}
-	visible, err := projector.projectObject(s.root, repo, binding)
+	visible, err := projector.projectObject(s.root, repo, binding, "Repository")
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +85,12 @@ func readBinding(obj map[string]any) (repositoryBinding, bool) {
 
 type responseProjector struct{ authorize RelatedAuthorizer }
 
-func (p responseProjector) projectObject(shape responseObject, obj map[string]any, repo repositoryBinding) (map[string]any, error) {
+func (p responseProjector) projectObject(shape responseObject, obj map[string]any, repo repositoryBinding, runtimeType string) (map[string]any, error) {
 	out := make(map[string]any, len(shape))
 	for key, field := range shape {
+		if !slices.Contains(field.parents, runtimeType) {
+			continue
+		}
 		value, present := obj[key]
 		if field.suppressed {
 			// These fields were explicitly skipped upstream. A nullable
@@ -96,6 +100,9 @@ func (p responseProjector) projectObject(shape responseObject, obj map[string]an
 		}
 		if !present {
 			continue
+		}
+		if field.name == "__typename" && value != runtimeType {
+			return nil, ErrUpstreamResponse
 		}
 		if key == teamNameAlias {
 			if obj["__typename"] != "Team" {
@@ -180,7 +187,14 @@ func (p responseProjector) projectValue(field *responseField, typ *ast.Type, val
 				return nil, ErrNotFound
 			}
 		}
-		return p.projectObject(field.nested, obj, repo)
+		runtimeType := typ.Name()
+		if len(field.runtimeTypes) != 0 {
+			runtimeType, _ = obj[typeField].(string)
+			if !slices.Contains(field.runtimeTypes, runtimeType) {
+				return nil, ErrUpstreamResponse
+			}
+		}
+		return p.projectObject(field.nested, obj, repo, runtimeType)
 	}
 	if !validScalar(typ.NamedType, value) {
 		return nil, ErrUpstreamResponse

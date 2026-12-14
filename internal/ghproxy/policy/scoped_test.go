@@ -48,7 +48,7 @@ func TestScopedProjectionPinsRootAndFiltersRelatedIssues(t *testing.T) {
 
 func TestScopedProjectionAuthorizesForkAndHeadRepository(t *testing.T) {
 	fork := scopedQuery(t, `{repository(owner:"acme",name:"widgets"){name parent{id name owner{login}}}}`)
-	const data = `{"data":{"repository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"Acme/Widgets","name":"widgets","parent":{"gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork","name":"fork","id":"NODE","owner":{"login":"acme"}}}}}`
+	const data = `{"data":{"repository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"Acme/Widgets","name":"widgets","parent":{"gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork","name":"fork","id":"NODE","owner":{"login":"acme","gwProxyType":"User"}}}}}`
 	allow := func(pair grantval.Pair, id int64) (bool, error) {
 		return pair.Permission == githubpolicy.PermContentsRead && pair.Target.String() == "acme/fork" && id == 456, nil
 	}
@@ -65,7 +65,7 @@ func TestScopedProjectionAuthorizesForkAndHeadRepository(t *testing.T) {
 	if !strings.Contains(pr.Request.Query, headRepoField+": headRepository") {
 		t.Fatal("head owner lacks repository evidence")
 	}
-	const heads = `{"data":{"repository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets","pullRequest":{"number":42,"gwProxyItemRepository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets"},"gwProxyHeadRepository":{"gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork"},"headRepositoryOwner":{"login":"acme"},"headRepository":{"name":"fork","gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork"}}}}}`
+	const heads = `{"data":{"repository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets","pullRequest":{"number":42,"gwProxyItemRepository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets"},"gwProxyHeadRepository":{"gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork"},"headRepositoryOwner":{"login":"acme","gwProxyType":"User"},"headRepository":{"name":"fork","gwProxyRepositoryID":456,"gwProxyRepositoryName":"acme/fork"}}}}}`
 	body, err := pr.Project([]byte(heads), 123, nil)
 	if err != nil || !strings.Contains(string(body), `"headRepository":null,"headRepositoryOwner":null`) {
 		t.Fatalf("ungranted head disclosed: %s, %v", body, err)
@@ -169,6 +169,54 @@ func TestScopedGraphQLBoundsConnectionPageSizes(t *testing.T) {
 	} {
 		if _, err := PlanGraphQL(Request{Query: tt.query, Variables: tt.vars}); !errors.Is(err, tt.want) {
 			t.Errorf("%s returned %v, want %v", tt.query, err, tt.want)
+		}
+	}
+}
+
+func TestScopedGraphQLRefusesTypeWidening(t *testing.T) {
+	const root = `repository(owner:"acme",name:"widgets")`
+	for _, tt := range []struct{ selection, fragments string }{
+		{`issue(number:1){author{... on Node{... on Issue{title body}}}}`, ""},
+		{`issue(number:1){... on Node{... on PullRequest{body headRefName}}}`, ""},
+		{`issue(number:1){...Resource}`, `fragment Resource on IssueOrPullRequest{... on PullRequest{title}}`},
+		{`pullRequest(number:1){...Resource}`, `fragment Resource on IssueOrPullRequest{... on Issue{title}}`},
+		{`pullRequest(number:1){reviewRequests(first:1){nodes{requestedReviewer{... on Node{... on Issue{title}}}}}}`, ""},
+		{`issue(number:1){author{... on Node{... on Repository{nameWithOwner}}}}`, ""},
+		{`owner{... on Node{... on Issue{title}}}`, ""},
+	} {
+		request := Request{Query: "{" + root + "{" + tt.selection + "}}" + tt.fragments}
+		if _, err := PlanGraphQL(request); !errors.Is(err, ErrUnmapped) {
+			t.Errorf("registered widening type condition in %s: %v", request.Query, err)
+		}
+		if _, err := (&GraphQL{Request: request}).Scoped(); !errors.Is(err, ErrUnmapped) {
+			t.Errorf("annotated widening type condition in %s: %v", request.Query, err)
+		}
+	}
+}
+
+func TestScopedGraphQLChecksAbstractResponseType(t *testing.T) {
+	plan := scopedQuery(t, `{repository(owner:"acme",name:"widgets"){issue(number:1){author{login ...ActorName}}}} fragment ActorName on User{name}`)
+	if !strings.Contains(plan.Request.Query, typeField+": __typename") {
+		t.Fatal("provider query has no abstract type evidence")
+	}
+	const prefix = `{"data":{"repository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets","issue":{"gwProxyItemRepository":{"gwProxyRepositoryID":123,"gwProxyRepositoryName":"acme/widgets"},"author":{"login":"octo","name":"user name"`
+	for _, tt := range []struct {
+		extra string
+		want  string
+		err   error
+	}{
+		{`,"gwProxyType":"User"`, `"author":{"login":"octo","name":"user name"}`, nil},
+		{`,"gwProxyType":"Bot"`, `"author":{"login":"octo"}`, nil},
+		{`,"gwProxyType":"Issue"`, "", ErrUpstreamResponse},
+		{`,"gwProxyType":"PullRequest"`, "", ErrUpstreamResponse},
+		{`,"gwProxyType":"Repository"`, "", ErrUpstreamResponse},
+		{`,"gwProxyType":"Actor"`, "", ErrUpstreamResponse},
+		{"", "", ErrUpstreamResponse},
+	} {
+		body, err := plan.Project([]byte(prefix+tt.extra+"}}}}}"), 123, nil)
+		if !errors.Is(err, tt.err) || (tt.err != nil && len(body) != 0) ||
+			(tt.err == nil && (!strings.Contains(string(body), tt.want) || strings.Contains(string(body), reservedPrefix))) {
+			t.Errorf("abstract object %q returned %s, %v", tt.extra, body, err)
 		}
 	}
 }

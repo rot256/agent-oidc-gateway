@@ -170,7 +170,7 @@ func PlanGraphQL(request Request) (*GraphQL, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	if err := plan.register(repo.SelectionSet, vars); err != nil {
+	if err := plan.register(schema, repo.SelectionSet, vars); err != nil {
 		return nil, err
 	}
 	plan.Grant.Target = target
@@ -212,7 +212,7 @@ func withinGraphLimits(doc *ast.QueryDocument, root ast.SelectionSet) bool {
 	return check(root, 1)
 }
 
-func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
+func (p *GraphQL) register(schema *ast.Schema, fields ast.SelectionSet, vars map[string]any) error {
 	var operation Operation
 	var issueSetting bool
 	for _, sel := range fields {
@@ -274,7 +274,7 @@ func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
 	case RepositoryView, ReleaseView:
 		p.Grant.Permission = githubpolicy.PermContentsRead
 	}
-	return p.walk(fields, vars, map[string]bool{}, true)
+	return p.walk(schema, fields, []string{"Repository"}, vars, true)
 }
 
 func positiveGraphInt(value any, max int64) bool {

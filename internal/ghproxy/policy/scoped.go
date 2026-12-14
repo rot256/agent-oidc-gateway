@@ -20,6 +20,7 @@ const (
 	repoNameField  = reservedPrefix + "RepositoryName"
 	headRepoField  = reservedPrefix + "HeadRepository"
 	itemRepoField  = reservedPrefix + "ItemRepository"
+	typeField      = reservedPrefix + "Type"
 	rootNodeVar    = reservedPrefix + "RepositoryNode"
 )
 
@@ -42,6 +43,8 @@ type responseField struct {
 	name, parent string
 	typ          *ast.Type
 	nested       responseObject
+	parents      []string
+	runtimeTypes []string
 	boundToRepo  bool
 	linkedNodes  bool
 	suppressed   bool
@@ -67,8 +70,8 @@ func (p *GraphQL) Scoped() (*ScopedRead, error) {
 		return nil, ErrInvalid
 	}
 	projection := responseObject{}
-	planner := scopedPlanner{fragments: map[string]bool{}}
-	if err := planner.annotate(root.SelectionSet, projection); err != nil {
+	planner := scopedPlanner{schema: schema, fragments: map[string]bool{}}
+	if err := planner.annotate(root.SelectionSet, projection, []string{"Repository"}); err != nil {
 		return nil, err
 	}
 	root.Name = "node"
@@ -139,9 +142,12 @@ func collectValueVariables(value *ast.Value, used map[string]bool) {
 	}
 }
 
-type scopedPlanner struct{ fragments map[string]bool }
+type scopedPlanner struct {
+	schema    *ast.Schema
+	fragments map[string]bool
+}
 
-func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject) error {
+func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject, parents []string) error {
 	for _, selection := range set {
 		switch s := selection.(type) {
 		case *ast.Field:
@@ -151,13 +157,14 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 			}
 			// Store the original fields before appending policy-only selections.
 			children := s.SelectionSet
-			f := &responseField{name: s.Name, parent: parent, typ: s.Definition.Type}
+			f := &responseField{name: s.Name, parent: parent, typ: s.Definition.Type, parents: parents}
 			scope := relatedFields[fieldKey{parent, s.Name}]
 			if projection[s.Alias] != nil {
 				// These registered commands emit one field per response key,
 				// except for same-name scalar fields on disjoint actors.
 				prev := projection[s.Alias]
 				if prev.name == f.name && prev.typ.Name() == f.typ.Name() && len(children) == 0 && scope == "" && len(prev.nested) == 0 && !prev.suppressed {
+					prev.parents = append(slices.Clip(prev.parents), parents...)
 					continue
 				}
 				return ErrUnmapped
@@ -182,8 +189,17 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 				s.SelectionSet = append(s.SelectionSet, evidenceEdge(itemRepoField, "repository"))
 			}
 			if len(children) != 0 {
+				typeName := f.typ.Name()
+				types := scopedObjectTypes(p.schema, typeName)
+				if len(types) == 0 {
+					return ErrUnmapped
+				}
+				if p.schema.Types[typeName].IsAbstractType() {
+					f.runtimeTypes = types
+					s.SelectionSet = append(s.SelectionSet, &ast.Field{Alias: typeField, Name: "__typename"})
+				}
 				f.nested = responseObject{}
-				if err := p.annotate(children, f.nested); err != nil {
+				if err := p.annotate(children, f.nested, types); err != nil {
 					return err
 				}
 				if scope == LinkedIssues && s.Name != "parent" && s.Name != "repository" {
@@ -205,7 +221,11 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 			if len(s.Directives) != 0 {
 				return ErrUnmapped
 			}
-			if err := p.annotate(s.SelectionSet, projection); err != nil {
+			types := narrowObjectTypes(p.schema, parents, s.TypeCondition)
+			if len(types) == 0 {
+				return ErrUnmapped
+			}
+			if err := p.annotate(s.SelectionSet, projection, types); err != nil {
 				return err
 			}
 		case *ast.FragmentSpread:
@@ -213,7 +233,11 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 				return ErrUnmapped
 			}
 			p.fragments[s.Name] = true
-			if err := p.annotate(s.Definition.SelectionSet, projection); err != nil {
+			types := narrowObjectTypes(p.schema, parents, s.Definition.TypeCondition)
+			if len(types) == 0 {
+				return ErrUnmapped
+			}
+			if err := p.annotate(s.Definition.SelectionSet, projection, types); err != nil {
 				return err
 			}
 		}

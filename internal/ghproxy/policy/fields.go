@@ -78,7 +78,7 @@ var relatedFields = map[fieldKey]RelatedScope{
 	{"Commit", "statusCheckRollup"}:        StatusChecks,
 }
 
-func (p *GraphQL) walk(set ast.SelectionSet, vars map[string]any, visited map[string]bool, rootRepository bool) error {
+func (p *GraphQL) walk(schema *ast.Schema, set ast.SelectionSet, parents []string, vars map[string]any, rootRepository bool) error {
 	for _, sel := range set {
 		switch s := sel.(type) {
 		case *ast.Field:
@@ -99,21 +99,71 @@ func (p *GraphQL) walk(set ast.SelectionSet, vars map[string]any, visited map[st
 			if scope := relatedFields[fieldKey{typ, s.Name}]; scope != "" && !slices.Contains(p.Related, scope) {
 				p.Related = append(p.Related, scope)
 			}
-			if err := p.walk(s.SelectionSet, vars, visited, false); err != nil {
-				return err
-			}
-		case *ast.FragmentSpread:
-			if !visited[s.Name] {
-				visited[s.Name] = true
-				if err := p.walk(s.Definition.SelectionSet, vars, visited, rootRepository); err != nil {
+			if len(s.SelectionSet) != 0 {
+				types := scopedObjectTypes(schema, s.Definition.Type.Name())
+				if len(types) == 0 {
+					return ErrUnmapped
+				}
+				if err := p.walk(schema, s.SelectionSet, types, vars, false); err != nil {
 					return err
 				}
 			}
+		case *ast.FragmentSpread:
+			types := narrowObjectTypes(schema, parents, s.Definition.TypeCondition)
+			if len(types) == 0 {
+				return ErrUnmapped
+			}
+			if err := p.walk(schema, s.Definition.SelectionSet, types, vars, rootRepository); err != nil {
+				return err
+			}
 		case *ast.InlineFragment:
-			if err := p.walk(s.SelectionSet, vars, visited, rootRepository); err != nil {
+			types := narrowObjectTypes(schema, parents, s.TypeCondition)
+			if len(types) == 0 {
+				return ErrUnmapped
+			}
+			if err := p.walk(schema, s.SelectionSet, types, vars, rootRepository); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// scopedObjectTypes admits abstract fields only if all their concrete types
+// have a scope that follows from the enclosing field. Repository-bearing
+// objects need their explicit repository evidence and cannot arrive via an
+// abstract field.
+func scopedObjectTypes(schema *ast.Schema, name string) []string {
+	def := schema.Types[name]
+	if def == nil {
+		return nil
+	}
+	if def.Kind == ast.Object {
+		return []string{name}
+	}
+	var types []string
+	for _, concrete := range schema.GetPossibleTypes(def) {
+		switch concrete.Name {
+		case "Issue", "PullRequest", "Repository":
+			return nil
+		}
+		if concrete.Kind != ast.Object {
+			return nil
+		}
+		types = append(types, concrete.Name)
+	}
+	return types
+}
+
+func narrowObjectTypes(schema *ast.Schema, parents []string, condition string) []string {
+	if condition == "" {
+		return parents
+	}
+	types := scopedObjectTypes(schema, condition)
+	for _, name := range types {
+		if !slices.Contains(parents, name) {
+			return nil
+		}
+	}
+	return types
 }
