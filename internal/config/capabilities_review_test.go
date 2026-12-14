@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -518,4 +519,181 @@ func TestCapabilitiesReviewTemplateCatalogValidation(t *testing.T) {
 			t.Fatalf("same-case fixed repo spellings unexpectedly failed: %v", err)
 		}
 	})
+}
+
+func TestCapabilitiesReviewGlobMasksFullRange(t *testing.T) {
+	for pos := 128; pos <= 202; pos++ {
+		p := strings.Repeat("*a", 101)[:pos-1]
+		minLen := strings.Count(p, "a")
+		w := strings.Repeat("a", minLen)
+		for _, q := range [][]string{{p}, {p, "a*", "*a", w}, {w, "*a", p, "a*"}} {
+			got, st := intersectGlobs(q, segmentRepo)
+			if st != globMatched || got != w || !reviewSegmentMatchesAll(got, q, segmentRepo) {
+				t.Fatalf("pos=%d got %q %d", pos, got, st)
+			}
+		}
+		if _, st := intersectGlobs([]string{p, w[1:]}, segmentRepo); st != globEmpty {
+			t.Fatalf("pos=%d negative control got status %d, want globEmpty", pos, st)
+		}
+	}
+}
+
+func TestCapabilitiesReviewGroupOrderingAvailability(t *testing.T) {
+	allPerms := []string{
+		"github:contents:read", "github:issues:read", "github:actions:read",
+		"github:pull-requests:read", "github:issues:write", "github:actions:write",
+	}
+	buildCfg := func(t *testing.T, groups map[string][]string, perms []string) *Config {
+		t.Helper()
+		var pairs []string
+		for _, p := range perms {
+			pairs = append(pairs, p+"={repo}")
+		}
+		cfg := &Config{
+			Capabilities:     map[string]CapabilityConfig{"work": {Description: "Work", Pairs: pairs}},
+			CredentialGroups: groups,
+			Access:           map[string]*AccessEntry{},
+		}
+		for g := range groups {
+			u := "alice"
+			if g == "bob" {
+				u = "bob"
+			}
+			cfg.Access[g] = &AccessEntry{Principals: []string{"user:" + u}}
+		}
+		if err := cfg.validateACL(); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	for _, named := range []bool{false, true} {
+		for _, extra := range []string{"aa-common", "zz-common"} {
+			t.Run(fmt.Sprintf("%t-%s", named, extra), func(t *testing.T) {
+				groups := map[string][]string{}
+				for i, perm := range allPerms {
+					g := "alice"
+					if i == 0 {
+						g = "bob"
+					}
+					for _, p := range []string{"acme/*", "acme/a*", "acme/*b", "acme/*c*"} {
+						groups[g] = append(groups[g], perm+" "+p)
+					}
+					groups[extra] = append(groups[extra], perm+" team/app")
+				}
+				if named {
+					groups[extra] = []string{"work team/app"}
+				}
+				c := buildCfg(t, groups, allPerms)
+				cap, _ := c.CapabilityFor("work", "")
+				if !c.capabilityRequestableForTarget(cap, "", "worker", "team/app", true, c.Catalog()) ||
+					c.capabilityRequestableForTarget(cap, "", "worker", "acme/acb", true, c.Catalog()) {
+					t.Fatal("fixture")
+				}
+				v := c.VisibleCapabilitiesDetailedFor("", "worker", true)
+				if len(v) != 1 {
+					t.Fatal("hidden")
+				}
+				if v[0].AvailabilityUnverified != (!named && extra == "zz-common") {
+					t.Errorf("unverified=%t, want %t", v[0].AvailabilityUnverified, !named && extra == "zz-common")
+				}
+			})
+		}
+	}
+}
+
+func TestCapabilitiesReviewStrictTemplatesAndCaseConflicts(t *testing.T) {
+	raw := string(loadFilledExampleGatewayYAML(t))
+	makeConfig := func(pairs string) (*Config, error) {
+		s := strings.Replace(raw, "\ncapabilities:\n", "\ncapabilities:\n  custom:\n    description: My set\n    pairs: ["+pairs+"]\n", 1)
+		s = strings.Replace(s, "\ncredential_groups:\n", "\ncredential_groups:\n  my-set: [custom]\n", 1)
+		s = strings.Replace(s, "\naccess:\n", "\naccess:\n  my-set: [\"user:alice\"]\n", 1)
+		return ParseStrict([]byte(s))
+	}
+	for _, p := range []string{
+		"token:use=search-api@https://{agent}.example.com",
+		"token:use=https://{agent}.example.com",
+		"token:use={agent}-api@https://{agent}.example.com",
+		"hcloud:dns=staging/{agent}.example.com/{agent}",
+		"hcloud:dns={agent}/example.com/{agent}",
+	} {
+		c, e := makeConfig(fmt.Sprintf("%q", p))
+		if e != nil {
+			t.Errorf("%s: %v", p, e)
+			continue
+		}
+		cap, ok := c.CapabilityFor("custom", "claude")
+		if !ok {
+			t.Fatal("fixture")
+		}
+		for _, name := range []string{"search", "staging", "other"} {
+			want := name == "search"
+			if strings.HasPrefix(p, "hcloud:") {
+				want = strings.Contains(p, "=staging/") || name == "staging"
+			}
+			got := c.CapabilityAvailabilityFor(cap, "claude", name, true)
+			if (got == CapabilityAvailable) != want {
+				t.Errorf("%s name=%s got=%d want=%t", p, name, got, want)
+			}
+		}
+	}
+	for _, p := range []string{
+		"hcloud:dns=absent/{agent}.example.com/{agent}",
+		"token:use=absent@https://{agent}.example.com",
+	} {
+		if _, e := makeConfig(fmt.Sprintf("%q", p)); e == nil {
+			t.Errorf("accepted absent resource %s", p)
+		}
+	}
+	for _, pair := range []string{"github:contents:write=Acme/App@agent/{agent}/*", "github:contents:read=Acme/App"} {
+		for _, slug := range []string{"Acme/App", "acme/App", "Acme/app", "acme/app"} {
+			_, err := makeConfig(fmt.Sprintf("%q, %q", pair, "github:issues:read="+slug))
+			if (err == nil) != (slug == "Acme/App") || err != nil && !strings.Contains(err.Error(), "invalid pair in capabilities configuration") {
+				t.Errorf("%s %s: %v", pair, slug, err)
+			}
+		}
+	}
+}
+
+func TestCapabilitiesReviewLimitThenMatch(t *testing.T) {
+	allPerms := []string{
+		"github:contents:read", "github:issues:read", "github:actions:read", "github:pull-requests:read",
+		"github:issues:write", "github:actions:write", "github:pull-requests:write",
+	}
+	pats := []string{"*app*dev*", "*ops*eu*", "*web*qa*", "*api*prod*", "*team*db*", "*svc*go*", "*data*ci*"}
+	groups := map[string][]string{}
+	for i, p := range pats {
+		groups["acme"] = append(groups["acme"], allPerms[i]+" acme/"+p)
+		groups["team"] = append(groups["team"], allPerms[i]+" team/app")
+	}
+	for _, onlyHard := range []bool{true, false} {
+		t.Run(fmt.Sprintf("onlyHard=%t", onlyHard), func(t *testing.T) {
+			g := map[string][]string{"acme": groups["acme"]}
+			if !onlyHard {
+				g["team"] = groups["team"]
+			}
+			var pairs []string
+			for _, p := range allPerms {
+				pairs = append(pairs, p+"={repo}")
+			}
+			cfg := &Config{
+				Capabilities:     map[string]CapabilityConfig{"work": {Description: "Work", Pairs: pairs}},
+				CredentialGroups: g,
+				Access:           map[string]*AccessEntry{},
+			}
+			for name := range g {
+				cfg.Access[name] = &AccessEntry{Principals: []string{"user:alice"}}
+			}
+			if err := cfg.validateACL(); err != nil {
+				t.Fatal(err)
+			}
+			v := cfg.VisibleCapabilitiesDetailedFor("", "worker", true)
+			if len(v) != 1 {
+				t.Fatal("hidden")
+			}
+			// Once a real witness is found, availability is verified and the flag is cleared.
+			if v[0].AvailabilityUnverified != onlyHard {
+				t.Errorf("onlyHard=%t unverified=%t, want %t", onlyHard, v[0].AvailabilityUnverified, onlyHard)
+			}
+		})
+	}
 }

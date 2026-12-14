@@ -1540,13 +1540,20 @@ func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*Capa
 		res.Cloudflare = c.cf.Capability()
 	}
 	res.Permissions = PermissionCapabilities(len(c.cfg.AWS.Templates) != 0, res.Cloudflare)
-	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name(), c.signingPubKey != "")
-
 	res.BranchPrefix = identity.principal().BranchPrefix().String()
 	s := c.active[identity.ID()]
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
 	}
+	var heldPairs []grants.Pair
+	if s != nil {
+		for _, gid := range s.grantOrder {
+			if g, ok := s.grants[gid]; ok && !g.isStanding() && !g.revoked && c.isGrantLiveLocked(g, now) {
+				heldPairs = append(heldPairs, g.pairs...)
+			}
+		}
+	}
+	res.Capabilities = describeCapabilities(c.cfg, p.Client(), p.Name(), c.signingPubKey != "", heldPairs)
 	res.CapabilityAccess = c.capabilityAccessLocked(p, s, now, true)
 	if res.CapabilityAccess == nil {
 		res.CapabilityAccess = []CapabilityAccess{}

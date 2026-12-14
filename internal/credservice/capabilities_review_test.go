@@ -921,3 +921,250 @@ func TestCapabilitiesReviewPolicyConsistency(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilitiesReviewReleaseIssuanceBoundary(t *testing.T) {
+	for _, tc := range []string{
+		"alias-only", "direct-only", "borrowed", "redefined",
+		"same-target", "other-target", "removed", "shared-fixed",
+		"omitted", "mixed-shape", "two-names", "two-names-removed",
+	} {
+		t.Run(tc, func(t *testing.T) {
+			cfg := multiClientCapConfig(t)
+			ctx := t.Context()
+			const app = "acme/app"
+			const lib = "acme/lib"
+			const code = "github:contents:read={repo}"
+			const issues = "github:issues:read={repo}"
+			const log = "gateway:logs"
+			kit := config.CapabilityConfig{Description: "Kit original", Pairs: []string{code}}
+			if tc == "borrowed" {
+				kit.Pairs = append(kit.Pairs, issues)
+			}
+			if tc == "shared-fixed" {
+				kit.Pairs = append(kit.Pairs, log)
+			}
+			alias := config.CapabilityConfig{Description: "Other set", Pairs: []string{code}}
+			cfg.Capabilities = map[string]config.CapabilityConfig{"kit": kit, "other": alias}
+			cfg.CredentialGroups = map[string][]string{"tools": {"github:contents:read acme/*", "github:issues:read acme/*", log}}
+			cfg.Access = map[string]*config.AccessEntry{"tools": {None: true}}
+			m, e := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer m.Close()
+			peer, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			ask := func(name, target, life string) {
+				t.Helper()
+				_, e := m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: name, Target: target, Lifetime: life}}})
+				if e != nil {
+					t.Fatalf("ask %s=%s: %v", name, target, e)
+				}
+			}
+			reload := func(nextPair string) {
+				next := *cfg
+				next.Capabilities = map[string]config.CapabilityConfig{"other": alias}
+				if nextPair != "" {
+					next.Capabilities["kit"] = config.CapabilityConfig{Description: "Kit new", Pairs: []string{nextPair}}
+				}
+				if e := m.applyConfig(m.core, &next, nil); e != nil {
+					t.Fatal(e)
+				}
+				id = admitTestPeer(t, m, peer)
+			}
+			selector := "Acme/App"
+			switch tc {
+			case "two-names", "two-names-removed":
+				ask("other", app, "15m")
+				ask("kit", app, "1h")
+				if tc == "two-names-removed" {
+					reload("")
+				}
+			case "alias-only":
+				ask("other", app, "1h")
+			case "direct-only":
+				ask("github:contents:read", app, "1h")
+			case "borrowed":
+				ask("other", app, "1h")
+				ask("kit", app, "15m")
+			case "redefined":
+				ask("kit", app, "1h")
+				reload(issues)
+				ask("github:issues:read", app, "1h")
+			case "same-target":
+				ask("kit", app, "1h")
+				reload(issues)
+				ask("kit", app, "1h")
+			case "other-target", "removed", "omitted":
+				ask("kit", app, "1h")
+				ask("kit", lib, "1h")
+				if tc == "removed" {
+					reload("")
+				}
+				if tc == "omitted" {
+					selector = ""
+				}
+			case "shared-fixed":
+				ask("kit", lib, "1h")
+				ask("kit", app, "15m")
+			case "mixed-shape":
+				ask("kit", app, "1h")
+				reload(log)
+				ask("kit", "", "1h")
+				selector = ""
+			}
+			before, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var want, keep []string
+			for _, g := range before.LiveGrants {
+				if g.Capability.Name == "kit" && (g.Capability.Target == app && selector != "" || selector == "" && (tc != "mixed-shape" || g.Capability.Target == "")) {
+					want = append(want, g.ID)
+				} else {
+					keep = append(keep, g.ID)
+				}
+			}
+			if (tc == "borrowed" || tc == "two-names" || tc == "two-names-removed") && (len(want) != 1 || len(keep) != 1) {
+				t.Fatalf("fixture %v %v", want, keep)
+			}
+			if tc == "same-target" {
+				var defs []string
+				for _, a := range before.CapabilityAccess {
+					if !a.Standing {
+						defs = append(defs, a.DefID)
+					}
+				}
+				if len(defs) != 2 || defs[0] == "" || defs[0] == defs[1] {
+					t.Fatalf("definition identities %v", defs)
+				}
+			}
+			rel, e := m.core.release(ctx, id, releaseInput{Pairs: []releasePair{{Permission: "kit", Target: selector}}})
+			if e != nil {
+				t.Fatal(e)
+			}
+			after, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			snap, e := m.StatusSnapshot(ctx)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var live, status, groups, delta []string
+			for _, g := range after.LiveGrants {
+				live = append(live, g.ID)
+			}
+			for _, s := range snap.Sessions {
+				for _, g := range s.Grants {
+					status = append(status, g.ID)
+				}
+				for _, a := range s.Capabilities {
+					groups = append(groups, a.GrantIDs...)
+				}
+			}
+			for _, g := range before.LiveGrants {
+				if !slices.Contains(live, g.ID) {
+					delta = append(delta, g.ID)
+				}
+			}
+			slices.Sort(status)
+			slices.Sort(live)
+			slices.Sort(delta)
+			slices.Sort(groups)
+			slices.Sort(want)
+			slices.Sort(keep)
+			slices.Sort(rel.ReleasedGrantIDs)
+			if !slices.Equal(delta, rel.ReleasedGrantIDs) || !slices.Equal(live, status) {
+				t.Errorf("response or snapshot diverges: delta=%v released=%v live=%v status=%v", delta, rel.ReleasedGrantIDs, live, status)
+			}
+			if !slices.Equal(delta, want) || !slices.Equal(live, keep) {
+				t.Errorf("release crossed issuance boundary: want released=%v got=%v, want keep=%v got=%v", want, delta, keep, live)
+			}
+			if tc != "redefined" && tc != "direct-only" && !slices.Equal(groups, live) {
+				t.Errorf("snapshot groups %v differ from live %v", groups, live)
+			}
+		})
+	}
+}
+
+func TestCapabilitiesReviewHeldGrantDiscovery(t *testing.T) {
+	for _, targeted := range []bool{false, true} {
+		name := "fixed"
+		if targeted {
+			name = "targeted"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := multiClientCapConfig(t)
+			ctx := t.Context()
+			selector, slug := "", "acme/app"
+			if targeted {
+				selector, slug = "acme/app", "{repo}"
+			}
+			cfg.Capabilities = map[string]config.CapabilityConfig{
+				"kit": {Description: "Work", Pairs: []string{"github:contents:read=" + slug, "github:issues:read=" + slug}},
+			}
+			cfg.CredentialGroups = map[string][]string{
+				"code": {"github:contents:read acme/*"},
+				"bugs": {"github:issues:read acme/*"},
+			}
+			cfg.Access = map[string]*config.AccessEntry{
+				"code": {Principals: []string{"user:alice"}},
+				"bugs": {Principals: []string{"user:bob"}},
+			}
+			m, e := NewUnlocked(cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer m.Close()
+			_, id := enrollClientIdentity(t, m, hermesToken, "worker")
+			ask := func(p, target, life string) (*RequestAccessResult, error) {
+				return m.RequestAccess(ctx, RequestAccessInput{Identity: id, public: true, Pairs: []PairInput{{Permission: p, Target: target, Lifetime: life}}})
+			}
+			approve := func(r *RequestAccessResult, approver string) {
+				t.Helper()
+				v, e := m.ApprovePageView(ctx, r.RequestID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = m.ApproveRequest(WithRequestNonce(WithApprovalTerms(ctx, v.Terms), v.RequestNonce), r.RequestID, approver, nil); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if _, e = ask("kit", selector, "15m"); e == nil {
+				t.Fatal("unexpected success without held grant")
+			}
+			beforeCaps, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if slices.ContainsFunc(beforeCaps.Capabilities, func(d CapabilityDescription) bool { return d.Name == "kit" }) {
+				t.Fatal("kit unexpectedly listed before held grant")
+			}
+			r, e := ask("github:contents:read", "acme/app", "1h")
+			if e != nil {
+				t.Fatal(e)
+			}
+			approve(r, "alice")
+			view, e := m.Capabilities(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			listed := slices.ContainsFunc(view.Capabilities, func(d CapabilityDescription) bool { return d.Name == "kit" })
+			r, e = ask("kit", selector, "15m")
+			if e != nil {
+				t.Fatal(e)
+			}
+			if r.Status != RequestPending {
+				t.Fatalf("unexpected result %+v", r)
+			}
+			approve(r, "bob")
+			after, e := m.Capabilities(ctx, id)
+			if e != nil || len(after.LiveGrants) != 2 {
+				t.Fatalf("after approve: err=%v live=%d", e, len(after.LiveGrants))
+			}
+			if !listed {
+				t.Errorf("targeted=%t: capability hidden in discovery despite held coverage allowing add", targeted)
+			}
+		})
+	}
+}
