@@ -127,18 +127,15 @@ func isChecksRollupPath(path []string) bool {
 		path[n-2] == "commit" && path[n-1] == "statusCheckRollup"
 }
 
-// onlyForbiddenUnder reports whether every error is FORBIDDEN at prefix or
+// hasForbiddenUnder reports whether any error is FORBIDDEN at prefix or
 // below it in the response.
-func (e *GraphQLError) onlyForbiddenUnder(prefix ...string) bool {
-	if len(e.Errors) == 0 {
-		return false
-	}
+func (e *GraphQLError) hasForbiddenUnder(prefix ...string) bool {
 	for _, entry := range e.Errors {
-		if entry.Type != "FORBIDDEN" || len(entry.Path) < len(prefix) || !slices.Equal(entry.Path[:len(prefix)], prefix) {
-			return false
+		if entry.Type == "FORBIDDEN" && len(entry.Path) >= len(prefix) && slices.Equal(entry.Path[:len(prefix)], prefix) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // scopeSelections are the parts of the gateway's queries GitHub serves a

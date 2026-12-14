@@ -1926,7 +1926,11 @@ func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR b
 		Repo:            repo,
 		Number:          num,
 		IncludeComments: includeComments,
-		IncludeChecks:   isPR && slices.Contains(jsonFields, "statusCheckRollup"),
+		// gh selects statusCheckRollup in defaultFields for pr view (text
+		// and -c) as well as --json statusCheckRollup (cli/cli v2.107.0
+		// pkg/cmd/pr/view/view.go); GitHub refuses it to tokens without
+		// Checks read access.
+		IncludeChecks: isPR && (len(jsonFields) == 0 || slices.Contains(jsonFields, "statusCheckRollup")),
 		// gh reads review requests for the text view and when --json
 		// names them (cli/cli v2.107.0 pkg/cmd/pr/view/view.go
 		// defaultFields); GitHub refuses their team reviewers to a classic
