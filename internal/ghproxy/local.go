@@ -33,6 +33,7 @@ type Invocation struct {
 	Dir    string
 
 	server       *http.Server
+	dirLock      *os.File
 	ctx          context.Context
 	cancel       context.CancelFunc
 	once         sync.Once
@@ -54,18 +55,23 @@ func Start(ctx context.Context, until time.Time, relay Relay) (*Invocation, erro
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(tempRoot, "gw-github-proxy-")
+	reapStaleProxyDirs(tempRoot)
+	dir, err := os.MkdirTemp(tempRoot, lockedTempPrefix)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(ctx, until)
-	p := &Invocation{Token: rand.Text(), Dir: dir, CAPath: filepath.Join(dir, "root.pem"), ctx: ctx, cancel: cancel}
+	p := &Invocation{Token: rand.Text(), Dir: dir, CAPath: filepath.Join(dir, rootPEM), ctx: ctx, cancel: cancel}
 	success := false
 	defer func() {
 		if !success {
 			_ = p.Close()
 		}
 	}()
+	p.dirLock, err = lockProxyDir(dir)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.WriteFile(p.CAPath, pem, 0600); err != nil {
 		return nil, err
 	}
@@ -129,6 +135,9 @@ func (p *Invocation) Close() error {
 			_ = p.server.Close()
 		}
 		p.err = os.RemoveAll(p.Dir)
+		if p.dirLock != nil {
+			_ = p.dirLock.Close()
+		}
 	})
 	return p.err
 }

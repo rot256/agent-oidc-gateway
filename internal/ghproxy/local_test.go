@@ -12,12 +12,121 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
 )
+
+func TestInvocationReapsStaleTrust(t *testing.T) {
+	start := func() *Invocation {
+		t.Helper()
+		p, err := Start(t.Context(), time.Now().Add(time.Hour), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		return p
+	}
+	if os.Getenv("GW_TEST_PROXY_STALE_CHILD") == "1" {
+		p := start()
+		fmt.Println(p.Dir)
+		<-p.Context().Done()
+		return
+	}
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInvocationReapsStaleTrust$")
+	cmd.Env = append(os.Environ(), "GW_TEST_PROXY_STALE_CHILD=1")
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(output).ReadString('\n')
+		ready <- strings.TrimSpace(line)
+	}()
+	var stale string
+	select {
+	case stale = <-ready:
+	case <-time.After(10 * time.Second):
+	}
+	killErr := cmd.Process.Kill()
+	_ = cmd.Wait()
+	if killErr != nil || filepath.Dir(stale) != tmp || !strings.HasPrefix(filepath.Base(stale), "gw-github-proxy-") {
+		t.Fatalf("proxy child did not publish an invocation before SIGKILL: %v", killErr)
+	}
+	if _, err := os.Stat(filepath.Join(stale, "root.pem")); err != nil {
+		t.Fatal(err)
+	}
+
+	makeDir := func(name string) string {
+		t.Helper()
+		dir := filepath.Join(tmp, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extra := makeDir(lockedTempPrefix + "101")
+	write(filepath.Join(extra, "root.pem"), nil)
+	write(filepath.Join(extra, "keep"), nil)
+	unrelated := makeDir("other-invocation")
+	write(filepath.Join(unrelated, "root.pem"), nil)
+	caLink := makeDir(lockedTempPrefix + "102")
+	if err := os.Symlink(filepath.Join(unrelated, "root.pem"), filepath.Join(caLink, "root.pem")); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(tmp, lockedTempPrefix+"103")
+	if err := os.Symlink(unrelated, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	empty := makeDir(lockedTempPrefix + "104")
+	legacy := makeDir("gw-github-proxy-123")
+	now := time.Now()
+	expired, _, err := wire.Certificates(now.Add(-2*time.Hour), now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(legacy, "root.pem"), expired)
+	legacyLive := makeDir("gw-github-proxy-456")
+	unexpired, _, err := wire.Certificates(now, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(legacyLive, "root.pem"), unexpired)
+	live := start()
+	_ = start()
+	for _, path := range []string{stale, legacy} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale trust directory remained: %v", err)
+		}
+	}
+	for _, path := range []string{live.CAPath, filepath.Join(legacyLive, "root.pem"),
+		filepath.Join(extra, "keep"), filepath.Join(extra, "root.pem"), filepath.Join(caLink, "root.pem"),
+		dirLink, empty, filepath.Join(unrelated, "root.pem")} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("removed %s: %v", filepath.Base(path), err)
+		}
+	}
+}
 
 func TestInvocationConnectBoundaries(t *testing.T) {
 	p, err := Start(t.Context(), time.Now().Add(time.Hour), func(context.Context, string, *http.Request) (*http.Response, error) {
