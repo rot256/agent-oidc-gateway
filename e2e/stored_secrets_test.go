@@ -146,7 +146,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 		t.Fatalf("beta gw add: %+v", add)
 	}
 	page := getPage(strings.TrimPrefix(extractCLIField(t, add.out, "approval_url: "), f.uiOrigin))
-	for _, want := range []string{"Redeem Stored Secret", ref, "Stored by agent <code><bdi>alpha</bdi></code>", description} {
+	for _, want := range []string{"Secret:Redeem", ref, "Stored by agent <code><bdi>alpha</bdi></code>", description} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("approval page lacks %q", want)
 		}
