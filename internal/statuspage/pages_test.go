@@ -2167,5 +2167,5 @@ func TestReviewAgentsProjects(t *testing.T) {
 	}
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{ID: "auth-1", PrincipalID: "pid-1", Identity: id, AuthorityExpires: base.Add(12 * time.Hour), Grants: gs}}}}
 	page := renderTestUI(t, svc, nil)(http.MethodGet, "/", nil)
-	expectPage(t, page, http.StatusOK, []string{"GitHub Project Read", "GitHub Project Write", "acme/1", "acme/2", "Revoke GitHub Project Read acme/1", "Revoke GitHub Project Write acme/2"}, nil)
+	expectPage(t, page, http.StatusOK, []string{"GitHub Projects:Read", "GitHub Projects:Write", "acme/1", "acme/2", "Revoke GitHub Projects:Read acme/1", "Revoke GitHub Projects:Write acme/2"}, nil)
 }

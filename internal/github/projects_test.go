@@ -514,6 +514,29 @@ func TestProjectOwnerType(t *testing.T) {
 	}
 }
 
+func TestProjectGraphQLRateLimitPreservesWait(t *testing.T) {
+	svc, _, id := newProjectService(t, [2]string{githubpolicy.PermProjectsRead, "acme/1"})
+	svc.apiClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return withHeaders(jsonResponse(r, http.StatusOK, map[string]any{
+			"errors": []any{map[string]any{"type": "RATE_LIMITED"}},
+		}), "Retry-After", "42"), nil
+	})
+	t.Run("view", func(t *testing.T) {
+		_, err := svc.ProjectView(t.Context(), id, api.ProjectViewInput{Owner: "acme", Number: 1})
+		p := githubProblem(err, "", "", "")
+		if p.Status != http.StatusTooManyRequests || p.Code != errcode.RateLimited || p.RetryAfter != 42*time.Second {
+			t.Fatalf("ProjectView problem = %+v (err %v)", p, err)
+		}
+	})
+	t.Run("list", func(t *testing.T) {
+		_, err := svc.ProjectList(t.Context(), id, api.ProjectListInput{Owner: "acme", Limit: 30})
+		p := githubProblem(err, "", "", "")
+		if p.Status != http.StatusTooManyRequests || p.Code != errcode.RateLimited || p.RetryAfter != 42*time.Second {
+			t.Fatalf("ProjectList problem = %+v (err %v)", p, err)
+		}
+	})
+}
+
 // TestProjectListFiltersToReadable lists only the owner's projects the
 // identity may read, counting only those; with no coverage at all it does
 // not call GitHub; with coverage but none of the listed readable it
@@ -716,9 +739,10 @@ func TestIssueProjectItemsKeepReadableProjects(t *testing.T) {
 // fakeItemProjects answers the gateway's --project queries and the REST
 // issue and pull request routes they run with, for acme/widgets.
 type fakeItemProjects struct {
-	mu        sync.Mutex
-	calls     []string
-	mutations []map[string]any
+	mu               sync.Mutex
+	calls            []string
+	mutations        []map[string]any
+	replacedForQuery string
 }
 
 func (f *fakeItemProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -753,10 +777,14 @@ func (f *fakeItemProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"owner": map[string]any{"__typename": "Organization", "login": "acme"}}
 	}
 	page := map[string]any{"hasNextPage": false}
+	repoID := 1001
+	if f.replacedForQuery != "" && strings.Contains(req.Query, f.replacedForQuery+"(") {
+		repoID++
+	}
 	switch {
 	case strings.Contains(req.Query, "GatewayItemProjectsLinked"):
 		f.calls = append(f.calls, "candidates")
-		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": 1001,
+		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": repoID,
 			"list": map[string]any{"pageInfo": page, "nodes": []any{project("PVT_acme1", "Roadmap", 1)}}}}})
 	case strings.Contains(req.Query, "GatewayItemProjectsOwned"):
 		// The organization's open projects span two pages: 100 others,
@@ -776,7 +804,7 @@ func (f *fakeItemProjects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(req.Query, "GatewayItemProjectItems"):
 		f.calls = append(f.calls, "items")
 		n := int(req.Variables["number"].(float64))
-		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": 1001, "item": map[string]any{
+		write(map[string]any{"data": map[string]any{"repository": map[string]any{"databaseId": repoID, "item": map[string]any{
 			"id": "C_" + strconv.Itoa(n), "number": n, "projectItems": map[string]any{"pageInfo": page,
 				"nodes": []any{map[string]any{"id": "PVTI_on1", "project": map[string]any{"id": "PVT_acme1"}}}}}}}})
 	case strings.Contains(req.Query, "GatewayItemProjectAdd"):
@@ -798,6 +826,27 @@ func newItemProjectService(t *testing.T, pairs ...[2]string) (*Service, *fakeIte
 	t.Cleanup(srv.Close)
 	svc, _, identity := newProjectService(t, pairs...)
 	return NewService(svc.auth, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client())), fake, identity
+}
+
+func TestItemProjectEditsRejectChangedRepository(t *testing.T) {
+	for _, query := range []string{"GatewayItemProjectsLinked", "GatewayItemProjectItems"} {
+		t.Run(query, func(t *testing.T) {
+			svc, fake, id := newItemProjectService(t,
+				[2]string{githubpolicy.PermIssuesWrite, "acme/widgets"}, [2]string{githubpolicy.PermProjectsWrite, "acme/1"})
+			fake.mu.Lock()
+			fake.replacedForQuery = query
+			fake.mu.Unlock()
+
+			_, err := svc.IssueEdit(t.Context(), id, api.IssueEditInput{Repo: "acme/widgets", Number: 7, AddProjects: []string{"Roadmap"}})
+			var repoErr *credservice.RepositoryError
+			if !errors.As(err, &repoErr) || repoErr.Cause != credservice.RepositoryIdentityChanged || repoErr.Repository != "acme/widgets" {
+				t.Fatalf("IssueEdit = %v, want the typed repository change for acme/widgets", err)
+			}
+			if len(fake.mutations) != 0 {
+				t.Fatalf("changed repository produced mutations: %v", fake.mutations)
+			}
+		})
+	}
 }
 
 // TestIssueCreateProjectsResolveFirst: --project titles are resolved and
