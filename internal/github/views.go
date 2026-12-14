@@ -122,8 +122,9 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 	envelope := struct {
 		Data   any `json:"data"`
 		Errors []struct {
-			Type string            `json:"type"`
-			Path []json.RawMessage `json:"path"`
+			Type      string            `json:"type"`
+			Path      []json.RawMessage `json:"path"`
+			Locations []GraphQLLocation `json:"locations"`
 		} `json:"errors"`
 	}{Data: out}
 	payload := struct {
@@ -138,7 +139,7 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 		names := queryNames(query)
 		gqlErr := &GraphQLError{Errors: make([]GraphQLErrorEntry, 0, len(envelope.Errors))}
 		for _, e := range envelope.Errors {
-			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names)})
+			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Locations: e.Locations})
 		}
 		if gqlErr.allOfType("NOT_FOUND") {
 			return gqlErr, nil
@@ -218,15 +219,22 @@ func (r *viewReader) graph(query string, vars map[string]any, out any) error {
 	return r.service.graphQL(r.ctx, r.auth, r.tool, r.owner, r.repo, query, vars, out)
 }
 
-func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
-	vars := map[string]any{"owner": r.owner, "repo": r.repo, "number": r.number}
+// viewQueryText is the query viewGraph sends for fields.
+func (r *viewReader) viewQueryText(fields, cursor string) string {
 	decl := ""
 	if cursor != "" {
 		decl = ", $cursor: String!"
+	}
+	return `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
+		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
+}
+
+func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
+	vars := map[string]any{"owner": r.owner, "repo": r.repo, "number": r.number}
+	if cursor != "" {
 		vars["cursor"] = cursor
 	}
-	query := `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
-		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
+	query := r.viewQueryText(fields, cursor)
 	var response struct {
 		Repository *graphRepo[T] `json:"repository"`
 	}
@@ -417,12 +425,17 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item, number: in.Number}
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
-	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && gqlErr.onlyForbiddenUnder("repository", "item", "projectPage") {
-		// GitHub refuses project items to a credential without access to
-		// the projects (a fine-grained token or GitHub App without the
-		// Projects permission). gh leaves them out of a view and shows
-		// the rest (cli/cli v2.107.0 api.ProjectsV2IgnorableError); the
-		// view is read again without them.
+	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && (gqlErr.onlyForbiddenUnder("repository", "item", "projectPage") ||
+		projectScopeRefused(gqlErr, r.viewQueryText(fields, ""), projects)) {
+		// GitHub refuses project items to a credential that may not read
+		// the projects. A fine-grained token or GitHub App without the
+		// Projects permission gets FORBIDDEN errors under them with the
+		// rest of the data; a classic token without the read:project
+		// scope gets the whole query refused, with INSUFFICIENT_SCOPES
+		// pointing into them. gh reads project items with a query of
+		// their own, ignores both refusals and shows the rest (cli/cli
+		// v2.107.0 api.ProjectsV2IgnorableError); the view is read again
+		// without them.
 		readProjects = false
 		out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
 	}
@@ -466,6 +479,14 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		return nil, credservice.ErrAccessDenied
 	}
 	return out, nil
+}
+
+// projectScopeRefused reports whether GitHub refused query only for a scope
+// the project selection in it needs: every error is INSUFFICIENT_SCOPES and
+// points into that selection.
+func projectScopeRefused(gqlErr *GraphQLError, query, projects string) bool {
+	start := strings.Index(query, projects)
+	return start >= 0 && gqlErr.onlyScopesWithin(query, start, start+len(projects))
 }
 
 func (out *viewQuery) issueResult() *api.IssueViewResult {

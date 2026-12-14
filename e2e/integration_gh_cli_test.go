@@ -136,6 +136,48 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 		}
 	})
 
+	// A classic token without the read:project scope, like the production
+	// gateway's: GitHub refuses every query selecting project items. gw gh
+	// shows views and checks and merges as gh does, without the projects,
+	// never as an unavailable upstream.
+	t.Run("classic token without read:project", func(t *testing.T) {
+		reads := [][]string{
+			{"pr", "view", "42", "-R", githubRepo},
+			{"pr", "view", "42", "-R", githubRepo, "-c"},
+			{"pr", "view", "42", "-R", githubRepo, "--json", "number,title,headRefOid,projectItems"},
+			{"pr", "checks", "42", "-R", githubRepo},
+			{"issue", "view", "7", "-R", githubRepo},
+			{"issue", "view", "7", "-R", githubRepo, "--json", "number,title,projectItems"},
+		}
+		var want []commandResult
+		for _, args := range reads {
+			want = append(want, runGW(t, nil, append([]string{"gh"}, args...)...))
+		}
+		gh.noProjectScope.Store(true)
+		defer gh.noProjectScope.Store(false)
+		// The answers are those with the scope, without the projects (the
+		// gh oracle tests compare them with gh's byte for byte).
+		for i, args := range reads {
+			got := runGW(t, nil, append([]string{"gh"}, args...)...)
+			withoutProjects := regexp.MustCompile(`(?m)^projects:\t.*$`).ReplaceAllString(want[i].out, "projects:\t")
+			withoutProjects = regexp.MustCompile(`"projectItems":\[[^\]]*\]`).ReplaceAllString(withoutProjects, `"projectItems":[]`)
+			if got.code == nativeGHStubExit || strings.Contains(got.err, "(502 ") || got.code != want[i].code || got.err != want[i].err ||
+				got.out != withoutProjects {
+				t.Errorf("gw gh %v without read:project: %+v, want what it shows with the scope, without projects:\n%s", args, got, withoutProjects)
+			}
+		}
+		written := gh.writes.Load()
+		if res := runGW(t, nil, "gh", "pr", "merge", "42", "-R", githubRepo, "--squash"); res.code != 0 || res.out != "" || gh.writes.Load() != written+1 {
+			t.Errorf("pr merge without read:project: %+v, %d writes, want one merge", res, gh.writes.Load()-written)
+		}
+		// gh selects project items in a list query itself and fails; so
+		// does gw gh, with the typed refusal.
+		if res := runGW(t, nil, "gh", "pr", "list", "-R", githubRepo, "--json", "number,projectItems"); res.code != 1 || res.out != "" ||
+			!strings.Contains(res.err, "(403 upstream_forbidden)") {
+			t.Errorf("pr list --json projectItems without read:project: %+v, want the typed refusal", res)
+		}
+	})
+
 	// GitHub's answers in situations the default fixture never produces,
 	// as GitHub documents them: a rate-limited repository lookup (the first
 	// request of every operation), a GraphQL rate limit answered with HTTP

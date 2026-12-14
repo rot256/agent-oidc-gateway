@@ -359,6 +359,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadGateway, errcode.ChecksForbidden, "GitHub does not let the gateway's credential read checks. The credential needs Checks and Commit statuses read access.")
 	case errors.Is(err, errUpstreamForbidden):
 		return upstreamForbiddenProblem()
+	case errors.Is(err, errInsufficientScopes):
+		return problem(http.StatusForbidden, errcode.UpstreamForbidden, "GitHub refused the query: the gateway's GitHub token lacks an OAuth scope that this read needs. Retrying will not help.")
 	case errors.Is(err, errLogsExpired):
 		return problem(http.StatusGone, errcode.UpstreamGone, "GitHub no longer has these logs: they are past their retention period.")
 	case errors.Is(err, errLogStorageMissing):
