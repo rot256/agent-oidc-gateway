@@ -1,0 +1,260 @@
+package github
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/errcode"
+	"github.com/rot256/agent-oidc-gateway/internal/ghproxy/wire"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/logtext"
+)
+
+// WithProxyOrigins supplies trusted fake origin URLs for transport tests.
+func WithProxyOrigins(origins map[string]string) Option {
+	return func(s *Service) { s.proxyOrigins = origins }
+}
+
+func (s *Service) proxyAuthorization(ctx context.Context, identity credservice.Identity) (*credservice.AuthorizationResult, error) {
+	return s.auth.Authorize(ctx, identity, grants.Pair{Permission: githubpolicy.PermToken})
+}
+
+func (s *Service) checkProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity) int {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "The GitHub proxy check takes no body.")
+	}
+	if _, err := s.proxyAuthorization(credservice.WithoutGrantActivity(r.Context()), identity); err != nil {
+		return proxyGrantRefusal(w, err)
+	}
+	if gwcompat.Check(r.Context()) != nil {
+		return gwcompat.Reject(w)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return http.StatusNoContent
+}
+
+func proxyRefusal(w http.ResponseWriter, status int, code errcode.Code, message string) int {
+	wire.Reject(w, status, code, message)
+	return status
+}
+
+func proxyGrantRefusal(w http.ResponseWriter, err error) int {
+	if errors.Is(err, credservice.ErrLocked) {
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.Locked, "The gateway is locked.")
+	}
+	return proxyRefusal(w, http.StatusForbidden, errcode.GrantMissing, "Missing GitHub token grant. Run gw add github:token.")
+}
+
+func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, identity credservice.Identity) (status int) {
+	var (
+		host, method, path string
+		sessionID, grantID string
+		outcome            = "refused"
+	)
+	requestID := rand.Text()
+	w.Header().Set("X-Request-Id", requestID)
+	defer func() {
+		s.logInfo(identity.Client(), "github_proxy_request", "request", requestID,
+			"principal_id", identity.ID(), "session", sessionID, "grant", grantID,
+			"method", auditlog.HTTPMethod(method), "host", host, "path", path,
+			"status", status, "outcome", outcome)
+	}()
+
+	for _, key := range []string{wire.HostHeader, wire.MethodHeader, wire.TargetHeader} {
+		if len(r.Header.Values(key)) != 1 {
+			return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Expected one GitHub proxy request target.")
+		}
+	}
+	host = r.Header.Get(wire.HostHeader)
+	if !wire.AllowedHost(host) {
+		host = "other"
+		return proxyRefusal(w, http.StatusForbidden, errcode.GithubProxyHost, wire.ErrHost.Error())
+	}
+	method = r.Header.Get(wire.MethodHeader)
+	target, err := url.ParseRequestURI(r.Header.Get(wire.TargetHeader))
+	if err != nil || target.IsAbs() || target.Host != "" || !strings.HasPrefix(target.Path, "/") ||
+		method == "" || method == http.MethodConnect || method == "PRI" {
+		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
+	}
+	auth, err := s.proxyAuthorization(r.Context(), identity)
+	if err != nil {
+		return proxyGrantRefusal(w, err)
+	}
+	sessionID, grantID = auth.SessionID, auth.GrantID
+	if gwcompat.Check(r.Context()) != nil {
+		return gwcompat.Reject(w)
+	}
+	cfg, apiBase, err := s.githubConfig()
+	if err != nil {
+		return proxyRefusal(w, http.StatusServiceUnavailable, errcode.GithubNotConfigured, "GitHub is not configured.")
+	}
+	token := strings.TrimSpace(cfg.Token.Reveal())
+	redactor := wire.NewRedactor(token)
+	path = logtext.EscapeHashed(redactor.String(target.EscapedPath()), 512)
+	ctx, cancel := auth.BindContext(r.Context())
+	defer cancel()
+
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Time{})
+	_ = controller.SetWriteDeadline(time.Time{})
+	if r.ProtoMajor == 1 && r.ContentLength != 0 {
+		if err := controller.EnableFullDuplex(); err != nil {
+			return proxyRefusal(w, http.StatusInternalServerError, errcode.InternalError, "The gateway could not open the request stream.")
+		}
+	}
+	base := "https://" + host
+	if host == wire.APIHost {
+		base = apiBase
+	}
+	if override := s.proxyOrigins[host]; override != "" {
+		base = override
+	}
+	var body io.Reader
+	if r.ContentLength != 0 {
+		body = r.Body
+	}
+	out, err := http.NewRequestWithContext(ctx, method, base+target.RequestURI(), body)
+	if err != nil {
+		return proxyRefusal(w, http.StatusBadRequest, errcode.InvalidRequest, "Invalid GitHub proxy request.")
+	}
+	out.ContentLength = r.ContentLength
+	wire.CopyHeaders(out.Header, r.Header)
+	// The response token fence must see the actual representation. Ask
+	// GitHub for identity coding and refuse unexpected transfer encodings.
+	out.Header.Set("Accept-Encoding", "identity")
+	if host == wire.GitHost {
+		out.SetBasicAuth("x-access-token", token)
+	} else {
+		out.Header.Set("Authorization", "Bearer "+token)
+	}
+	if isAuthEnded(auth) || ctx.Err() != nil {
+		outcome = "revoked"
+		return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+	}
+	resp, err := s.proxyRoundTrip(out)
+	if err != nil {
+		if isAuthEnded(auth) {
+			outcome = "revoked"
+			return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+		}
+		outcome = "upstream_error"
+		return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub proxy request failed.")
+	}
+	defer resp.Body.Close()
+	if encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		outcome = "upstream_encoding"
+		return proxyRefusal(w, http.StatusBadGateway, errcode.UpstreamError, "GitHub returned an unsupported content encoding.")
+	}
+	if ctx.Err() != nil {
+		outcome = "revoked"
+		return proxyGrantRefusal(w, credservice.ErrAccessDenied)
+	}
+
+	stop := context.AfterFunc(ctx, func() {
+		now := time.Now()
+		_ = controller.SetReadDeadline(now)
+		_ = controller.SetWriteDeadline(now)
+	})
+	defer stop()
+
+	headers := make(http.Header)
+	wire.CopyHeaders(headers, resp.Header)
+	for name, values := range headers {
+		if redactor.String(name) != name {
+			continue
+		}
+		for _, value := range values {
+			w.Header().Add(name, redactor.String(value))
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	status = resp.StatusCode
+	w.WriteHeader(status)
+	if controller.Flush() != nil || redactor.Copy(wire.FlushWriter{Context: ctx, ResponseWriter: w, ResponseController: controller}, resp.Body) != nil || ctx.Err() != nil || controller.Flush() != nil {
+		outcome = "interrupted"
+		if isAuthEnded(auth) {
+			outcome = "revoked"
+		}
+		// Incomplete transfers must not end as successful HTTP messages.
+		panic(http.ErrAbortHandler)
+	}
+	outcome = "complete"
+	return status
+}
+
+func (s *Service) proxyRoundTrip(request *http.Request) (*http.Response, error) {
+	inStorage := false
+	for range 10 {
+		resp, err := s.apiClient.Transport.RoundTrip(request)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			_ = resp.Body.Close()
+			return nil, ErrUpstream
+		}
+		location := resp.Header.Get("Location")
+		if resp.StatusCode < 300 || resp.StatusCode >= 400 || location == "" {
+			return resp, nil
+		}
+		next, err := request.URL.Parse(location)
+		if err != nil || next.Scheme != "https" || next.User != nil ||
+			(next.Port() != "" && next.Port() != "443") {
+			_ = resp.Body.Close()
+			return nil, ErrRedirectBlocked
+		}
+		if wire.AllowedHost(next.Hostname()) && !inStorage {
+			// The child makes a fresh authenticated proxy request.
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		if (request.Method != http.MethodGet && request.Method != http.MethodHead) ||
+			!isGitHubStorage(next.Hostname()) {
+			return nil, ErrRedirectBlocked
+		}
+		nextRequest, err := http.NewRequestWithContext(request.Context(), request.Method, next.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if override := s.proxyOrigins[next.Hostname()]; override != "" {
+			nextRequest.URL, err = url.Parse(override + next.RequestURI())
+			if err != nil {
+				return nil, err
+			}
+		}
+		nextRequest.Header.Set("Accept-Encoding", "identity")
+		if value := request.Header.Get("Range"); value != "" {
+			nextRequest.Header.Set("Range", value)
+		}
+		// Signed storage receives no GitHub credentials or caller headers.
+		inStorage = true
+		request = nextRequest
+	}
+	return nil, ErrRedirectBlocked
+}
+
+func isGitHubStorage(host string) bool {
+	switch host {
+	case "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+		"github-releases.githubusercontent.com", "codeload.github.com", "pipelines.actions.githubusercontent.com":
+		return true
+	default:
+		// Actions publishes artifacts on GitHub-managed Azure Blob
+		// endpoints. These are followed only after a trusted GitHub
+		// response and without credentials.
+		if label, ok := strings.CutSuffix(host, ".blob.core.windows.net"); ok {
+			return label != "" && !strings.Contains(label, ".")
+		}
+		return false
+	}
+}

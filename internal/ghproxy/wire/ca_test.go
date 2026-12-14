@@ -67,3 +67,14 @@ func TestRedactorSplitCredential(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactorDiscardsPartialTokenOnFailedRead(t *testing.T) {
+	var out bytes.Buffer
+	r := io.MultiReader(strings.NewReader(strings.Repeat("x", 64)+"fixture-se"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := NewRedactor("fixture-secret").Copy(&out, r); err != io.ErrUnexpectedEOF {
+		t.Fatalf("copy returned %v", err)
+	}
+	if strings.Contains(out.String(), "fixture-se") {
+		t.Fatal("partial terminal token escaped on a failed response")
+	}
+}

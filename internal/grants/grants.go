@@ -71,7 +71,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
+	case githubpolicy.PermToken, sshpolicy.PermSignCommit, sshpolicy.PermSignTag, secretpolicy.PermTokenUse, secretpolicy.PermTokenRaw,
 		secretpolicy.PermTokenRedeem, secretpolicy.PermTokenDelete, logpolicy.PermLogs:
 		return nil
 	}
@@ -116,6 +116,13 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 
 	if sshpolicy.IsSignPermission(permission) {
 		return sshpolicy.ParseSignPair(permission, rawTarget)
+	}
+
+	if permission == githubpolicy.PermToken {
+		if rawTarget != "" {
+			return Pair{}, fmt.Errorf("%s takes no target", permission)
+		}
+		return Pair{Permission: permission}, nil
 	}
 
 	if permission == logpolicy.PermLogs {

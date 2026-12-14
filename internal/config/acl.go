@@ -561,12 +561,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == logpolicy.PermLogs, secretpolicy.IsStoredPermission(perm):
+	case perm == logpolicy.PermLogs, perm == githubpolicy.PermToken, secretpolicy.IsStoredPermission(perm):
 		// Stored secrets are named by random references nobody can know
 		// in advance, so a token:redeem or token:delete rule covers every
 		// stored secret: it says who may approve sharing one, or with
 		// "none" that gw add grants it at once.
-		if target != "" {
+		if target != "" || len(opts) != 0 {
 			return CredentialRule{}, &CredentialRuleError{Reason: CredentialRuleUnexpectedTarget, Rule: raw, Permission: perm}
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
@@ -637,6 +637,9 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 
 	case sshpolicy.IsSignPermission(r.Permission):
 		return pair.Permission == r.Permission
+
+	case r.Permission == githubpolicy.PermToken:
+		return pair.Permission == githubpolicy.PermToken && pair.Target.Kind == grants.TargetNone
 
 	case r.Permission == logpolicy.PermLogs:
 		return pair.Permission == logpolicy.PermLogs

@@ -186,7 +186,7 @@ func serve(w http.ResponseWriter, req *http.Request, host string, relay Relay) {
 	if controller.Flush() != nil {
 		return
 	}
-	if _, err := io.Copy(wire.FlushWriter{ResponseWriter: w, ResponseController: controller}, resp.Body); err != nil {
+	if _, err := io.Copy(wire.FlushWriter{Context: req.Context(), ResponseWriter: w, ResponseController: controller}, resp.Body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }

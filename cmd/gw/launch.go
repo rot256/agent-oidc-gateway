@@ -19,6 +19,9 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		fmt.Fprintln(opts.stderr, runUsage)
 		return exitUsage
 	}
+	if argv[0] == "gh" || (argv[0] == "git" && gwclient.ValidateGitHubProxyCommand("git", argv[1:]) == nil) {
+		return runGitHubNative(ctx, argv, opts)
+	}
 	var paths []string
 	var code int
 	if !strings.ContainsRune(argv[0], '/') && (argv[0] == "aws" || argv[0] == "hcloud") {

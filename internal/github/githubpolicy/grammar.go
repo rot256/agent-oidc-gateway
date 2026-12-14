@@ -14,6 +14,7 @@ import (
 // GitHub repository permissions mirroring GitHub's own repository permission
 // categories.
 const (
+	PermToken             = "github:token"
 	PermContentsRead      = "github:contents:read"
 	PermContentsWrite     = "github:contents:write"
 	PermPullRequestsRead  = "github:pull-requests:read"

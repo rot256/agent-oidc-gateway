@@ -12,6 +12,7 @@ import (
 // this test fail until it is classified in grants and listed here.
 func TestStandingCatalogDecided(t *testing.T) {
 	want := map[string]grants.StandingClass{
+		"github:token":               grants.StandingAllowed,
 		"github:contents:read":       grants.StandingAllowed,
 		"github:contents:write":      grants.StandingAllowed,
 		"github:pull-requests:read":  grants.StandingAllowed,

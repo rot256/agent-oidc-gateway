@@ -126,6 +126,7 @@ permissions.
 
 | Permission | Target | Covers |
 | --- | --- | --- |
+| `github:token` | None | Full access through the proxy as the configured GitHub account. |
 | `github:contents:read` | `OWNER/REPO` | Clone, fetch, `gh repo view`. |
 | `github:contents:write` | `OWNER/REPO[@<branch-pattern>][ delete]` or `OWNER/REPO@tag:<tag-pattern>[ delete][ update]` | Push matching branches or tags; merge into a matching base branch. Bare `OWNER/REPO` means every branch (`@*`), never tags. Pattern: exact name or one trailing `*`. `delete` allows deleting matching refs, `update` moving existing tags. Also lets pushes change `.github/workflows/`. |
 | `github:pull-requests:read` | `OWNER/REPO` | `pr list`, `pr view`, `pr checks`, `pr diff`. |
@@ -232,3 +233,16 @@ enrolled, 2 when canceled (interrupted, or stdin closed while it reads a body). 
 `run: gw add ...` to fix it. A policy refusal prints
 `gateway error (403 permission_denied): request denied by gateway policy: <what to do>`,
 for example `#7 is a pull request, not an issue. Use gw gh pr comment 7 (needs github:pull-requests:write=OWNER/REPO).`
+
+
+## Native GitHub tools
+
+With an approved `github:token` grant, use `gw run gh` for native GitHub CLI
+commands and `gw run git` for HTTPS clone, fetch, ls-remote and push. The grant
+gives full access to everything the configured GitHub token can reach.
+`gw add github:token` requests it. Use the existing `gw gh` and `gw git`
+commands for repository-scoped API and SSH access.
+
+`github_proxy_host` means the HTTPS target is outside the proxy's GitHub host
+list. `github_proxy_operation` means there is no scoped policy for the requested
+operation.

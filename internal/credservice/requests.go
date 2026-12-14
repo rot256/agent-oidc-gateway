@@ -253,6 +253,8 @@ func pairUsage(permission string) string {
 		return "sign:commit (empty target)"
 	case permission == sshpolicy.PermSignTag:
 		return "sign:tag (empty target)"
+	case permission == githubpolicy.PermToken:
+		return "github:token (empty target)"
 	case permission == logpolicy.PermLogs:
 		return "gateway:logs (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):
