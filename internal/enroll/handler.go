@@ -361,7 +361,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !namestore.IsValidUnixNano(now) {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "Bastion clock is not valid for enrollment"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "the Bastion clock is not valid for enrollment"}
 			return
 		}
 		nb, na, enrollmentExpiresAt, err := agentpki.ComputeLeafValidity(now, now.UnixNano(), s.state.certLifetime, s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
@@ -468,13 +468,13 @@ func mapReserveError(err error) *APIError {
 	case errors.Is(err, namestore.ErrClientRemoved):
 		return &APIError{Status: http.StatusForbidden, Code: errcode.ClientDisabled, Message: "client is disabled"}
 	case errors.Is(err, namestore.ErrCutoffActive):
-		return &APIError{Status: http.StatusForbidden, Code: errcode.CutoffActive, Message: "Bastion clock has not passed client cutoff"}
+		return &APIError{Status: http.StatusForbidden, Code: errcode.CutoffActive, Message: "the Bastion clock has not passed the client cutoff"}
 	case errors.Is(err, namestore.ErrClockNotAdvanced), errors.Is(err, namestore.ErrClockOutOfRange):
-		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "Bastion clock is not valid for enrollment"}
+		return &APIError{Status: http.StatusServiceUnavailable, Code: errcode.ClockNotAdvanced, Message: "the Bastion clock is not valid for enrollment"}
 	case errors.Is(err, namestore.ErrClientEnrollmentCap):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask Bastion owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the Bastion owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrSnapshotTooLarge):
-		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask Bastion owner to advance a client cutoff"}
+		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the Bastion owner to advance a client cutoff"}
 	case errors.Is(err, namestore.ErrNamesExhausted):
 		return &APIError{Status: http.StatusConflict, Code: errcode.QuotaExceeded, Message: "Bastion has no agent names left to hand out"}
 	default:

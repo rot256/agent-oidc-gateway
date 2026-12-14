@@ -205,7 +205,7 @@ func writeAWSError(w http.ResponseWriter, need *GrantNeed, members []*grantState
 			Need: []GrantNeed{*need},
 		})
 	case errors.Is(err, aws.ErrClockSkew):
-		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials because Bastion clock is skewed relative to AWS. Check Bastion clock or request a longer grant.", nil)
+		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials because the Bastion clock is skewed relative to AWS. Check the Bastion clock or request a longer grant.", nil)
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, errcode.GrantExpiring, "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
 	case errors.Is(err, aws.ErrUnionTemplate), errors.Is(err, aws.ErrUnionSourceIP):
