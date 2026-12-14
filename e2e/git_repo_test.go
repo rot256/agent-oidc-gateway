@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -288,6 +291,40 @@ func TestIntegrationGWGitImmediateCloseFails(t *testing.T) {
 	}
 	if logs := g.gwLogs(); !strings.Contains(logs, `"exit_status":255`) {
 		t.Fatalf("gateway log lacks the fetch's exit status 255:\n%s", logs)
+	}
+}
+
+// TestIntegrationUpstreamCloseAtOnceNeverAnswers checks the fixture behind
+// TestIntegrationGWGitImmediateCloseFails: in closeAtOnce mode the upstream
+// never answers a keepalive sent after the exit status and EOF, as a server
+// that has already closed cannot. An answer would be valid confirmation
+// under rule 93 and made the clone test flaky.
+func TestIntegrationUpstreamCloseAtOnceNeverAnswers(t *testing.T) {
+	g := startIntegrationUpstreamGit(t, "acme", "widgets")
+	g.closeAtOnce.Store(true)
+	for i := range 100 {
+		cl, err := ssh.Dial("tcp", g.addr, &ssh.ClientConfig{User: "git", Auth: []ssh.AuthMethod{ssh.PublicKeys(g.owner.signer)}, HostKeyCallback: ssh.FixedHostKey(g.host.signer.PublicKey())})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, reqs, err := cl.OpenChannel("session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{"git-upload-pack 'acme/widgets.git'"})); !ok || err != nil {
+			t.Fatalf("exec: %v, %v", ok, err)
+		}
+		_, _ = io.WriteString(ch, "0000")
+		_ = ch.CloseWrite()
+		_, _ = io.Copy(io.Discard, ch)
+		_, _ = io.Copy(io.Discard, ch.Stderr())
+		if req := <-reqs; req == nil || req.Type != "exit-status" {
+			t.Fatalf("session %d ended with %v, want an exit status", i, req)
+		}
+		if _, _, err := cl.SendRequest("keepalive@openssh.com", true, nil); err == nil {
+			t.Fatalf("session %d: the closeAtOnce upstream answered a keepalive after its exit status and EOF", i)
+		}
+		_ = cl.Close()
 	}
 }
 
