@@ -2187,18 +2187,24 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		map[string]any{"id": "PI_2", "project": map[string]any{"id": "PVT_acme2", "title": "Backlog", "number": 2, "owner": map[string]any{"__typename": "Organization", "login": "Acme"}}, "status": nil},
 	)
 	if projectsMode == "page2_forbidden" {
+		// Use the harness's standing project-read rule for largeorg so
+		// only pagination, and not authorization, differs between list and view.
+		projectItem := func(number int, title string) map[string]any {
+			return map[string]any{
+				"id": fmt.Sprintf("PI_%03d", number),
+				"project": map[string]any{
+					"id": fmt.Sprintf("P_%03d", number), "title": title, "number": number,
+					"owner": map[string]any{"__typename": "Organization", "login": "largeorg"},
+				},
+				"status": nil,
+			}
+		}
 		if cursor == "proj-p2" {
-			projectsConn = page(101, "",
-				map[string]any{"id": "PI_101", "project": map[string]any{"id": "P_101", "title": "Secret"}, "status": nil},
-			)
+			projectsConn = page(101, "", projectItem(101, "Secret"))
 		} else {
 			nodes := make([]any, 0, 100)
 			for i := 1; i <= 100; i++ {
-				nodes = append(nodes, map[string]any{
-					"id":      fmt.Sprintf("PI_%03d", i),
-					"project": map[string]any{"id": fmt.Sprintf("P_%03d", i), "title": fmt.Sprintf("Project %d", i)},
-					"status":  nil,
-				})
+				nodes = append(nodes, projectItem(i, fmt.Sprintf("Project %d", i)))
 			}
 			projectsConn = page(101, "proj-p2", nodes...)
 		}
