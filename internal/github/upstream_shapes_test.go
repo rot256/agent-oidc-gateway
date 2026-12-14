@@ -317,11 +317,13 @@ func TestViewWithForbiddenProjectItems(t *testing.T) {
 func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	for _, tc := range []struct {
-		name         string
-		extraErr     map[string]any
-		secondStatus int
-		wantStatus   int
-		wantCode     string
+		name           string
+		extraErr       map[string]any
+		headers        []string
+		secondStatus   int
+		wantStatus     int
+		wantCode       string
+		wantRetryAfter string
 	}{
 		{
 			name: "projects and checks forbidden",
@@ -363,6 +365,27 @@ func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 			wantStatus:   http.StatusBadGateway,
 			wantCode:     "upstream_unavailable",
 		},
+		{
+			name: "projects forbidden and not found",
+			extraErr: map[string]any{
+				"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest",
+				"path": []any{"repository", "item"},
+			},
+			secondStatus: http.StatusOK,
+			wantStatus:   http.StatusNotFound,
+			wantCode:     "not_found",
+		},
+		{
+			name: "projects forbidden and rate limited",
+			extraErr: map[string]any{
+				"type": "RATE_LIMITED", "message": "API rate limit already exceeded",
+			},
+			headers:        []string{"Retry-After", "42"},
+			secondStatus:   http.StatusOK,
+			wantStatus:     http.StatusTooManyRequests,
+			wantCode:       "rate_limited",
+			wantRetryAfter: "42",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var queries atomic.Int32
@@ -388,10 +411,13 @@ func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 					},
 					tc.extraErr,
 				}
-				return jsonResponse(r, http.StatusOK, out), nil
+				return withHeaders(jsonResponse(r, http.StatusOK, out), tc.headers...), nil
 			}, api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"})
 			if got.status != tc.wantStatus || got.code != tc.wantCode {
 				t.Fatalf("HTTP %d %s (%s), want HTTP %d %s", got.status, got.code, got.body, tc.wantStatus, tc.wantCode)
+			}
+			if tc.wantRetryAfter != "" && got.retryAfter != tc.wantRetryAfter {
+				t.Fatalf("Retry-After = %q, want %q", got.retryAfter, tc.wantRetryAfter)
 			}
 			if queries.Load() != 1 {
 				t.Fatalf("%d GraphQL queries, want 1 (classify remaining first-response errors directly)", queries.Load())
@@ -418,8 +444,10 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 		name, operation, body string
 		pair                  [2]string
 		page2Err              func(query string) []any
+		page2Headers          []string
 		wantStatus            int
 		wantCode              string
+		wantRetryAfter        string
 	}{
 		{
 			name:      "issue view page 2 forbidden",
@@ -477,6 +505,45 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 			wantStatus: http.StatusBadGateway,
 			wantCode:   "upstream_unavailable",
 		},
+		{
+			name:      "pr view page 2 forbidden plus not found",
+			operation: api.PRView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:pull-requests:read", "acme/widgets"},
+			page2Err: func(string) []any {
+				return []any{
+					map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": []any{"repository", "item", "page", "nodes", 0},
+					},
+					map[string]any{
+						"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest",
+						"path": []any{"repository", "item"},
+					},
+				}
+			},
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found",
+		},
+		{
+			name:      "pr view page 2 forbidden plus rate limited",
+			operation: api.PRView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:pull-requests:read", "acme/widgets"},
+			page2Err: func(string) []any {
+				return []any{
+					map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": []any{"repository", "item", "page", "nodes", 0},
+					},
+					map[string]any{
+						"type": "RATE_LIMITED", "message": "API rate limit already exceeded",
+					},
+				}
+			},
+			page2Headers:   []string{"Retry-After", "42"},
+			wantStatus:     http.StatusTooManyRequests,
+			wantCode:       "rate_limited",
+			wantRetryAfter: "42",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var queries atomic.Int32
@@ -492,7 +559,7 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 				if req.Variables.Cursor != "p2" {
 					t.Fatalf("unexpected cursor %q", req.Variables.Cursor)
 				}
-				return jsonResponse(r, http.StatusOK, map[string]any{
+				return withHeaders(jsonResponse(r, http.StatusOK, map[string]any{
 					"data": map[string]any{
 						"repository": map[string]any{
 							"databaseId":    repoID,
@@ -504,7 +571,7 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 						},
 					},
 					"errors": tc.page2Err(req.Query),
-				}), nil
+				}), tc.page2Headers...), nil
 			}, tc.operation, tc.body, tc.pair)
 			if got.status != tc.wantStatus {
 				t.Fatalf("HTTP %d %s (%s), want HTTP %d", got.status, got.code, got.body, tc.wantStatus)
@@ -515,6 +582,9 @@ func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
 			if tc.wantStatus != http.StatusOK {
 				if got.code != tc.wantCode {
 					t.Fatalf("code = %q, want %q (%s)", got.code, tc.wantCode, got.body)
+				}
+				if tc.wantRetryAfter != "" && got.retryAfter != tc.wantRetryAfter {
+					t.Fatalf("Retry-After = %q, want %q", got.retryAfter, tc.wantRetryAfter)
 				}
 				return
 			}

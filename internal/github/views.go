@@ -137,19 +137,19 @@ func (s *Service) graphQLWith(client, session, grant, tool, query string, vars m
 	}
 	if len(envelope.Errors) > 0 {
 		names := queryNames(query)
-		gqlErr := &GraphQLError{Errors: make([]GraphQLErrorEntry, 0, len(envelope.Errors))}
+		wait, _ := githubpolicy.RateLimitWait(http.StatusTooManyRequests, header, time.Now())
+		gqlErr := &GraphQLError{
+			Errors:        make([]GraphQLErrorEntry, 0, len(envelope.Errors)),
+			rateLimitWait: wait,
+		}
 		for _, e := range envelope.Errors {
 			gqlErr.Errors = append(gqlErr.Errors, GraphQLErrorEntry{Type: graphQLErrorType(e.Type), Path: graphQLErrorPath(e.Path, names), Scope: errorScope(query, e.Locations)})
 		}
 		if gqlErr.allOfType("NOT_FOUND") {
 			return gqlErr, nil
 		}
-		// GitHub answers an exhausted GraphQL primary rate limit with HTTP
-		// 200, a RATE_LIMITED error and x-ratelimit-remaining 0
-		// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#exceeding-the-rate-limit).
-		if gqlErr.allOfType("RATE_LIMITED") {
-			wait, _ := githubpolicy.RateLimitWait(http.StatusTooManyRequests, header, time.Now())
-			return nil, &APIError{StatusCode: http.StatusTooManyRequests, RateLimited: true, RetryAfter: wait}
+		if classified := gqlErr.classify(); classified != gqlErr {
+			return nil, classified
 		}
 		types, paths, omitted := gqlErr.logValues()
 		s.logWarn(client, "github_graphql_error",
@@ -486,7 +486,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 				readProjects = false
 				out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
 			} else {
-				err = &GraphQLError{Errors: remaining}
+				err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
 			}
 		}
 	}
@@ -527,7 +527,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 					out.ProjectItems = []api.ProjectItem{}
 					err = nil
 				} else {
-					err = &GraphQLError{Errors: remaining}
+					err = (&GraphQLError{Errors: remaining, rateLimitWait: gqlErr.rateLimitWait}).classify()
 				}
 			}
 		}
