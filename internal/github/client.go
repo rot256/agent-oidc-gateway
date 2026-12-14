@@ -186,10 +186,12 @@ type Service struct {
 	maxStepLogExcerptBytes int
 	logSlots               chan struct{}
 
-	scopeMu     sync.Mutex
-	scopeCancel context.CancelFunc
-	scopeClosed bool
-	scopeWG     sync.WaitGroup
+	scopeMu      sync.Mutex
+	scopeClosed  bool
+	scopeRunning bool
+	scopePending bool
+	scopeCancel  context.CancelFunc
+	scopeDone    chan struct{}
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.

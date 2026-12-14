@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,6 +240,12 @@ func TestStartTokenScopeCheckCancelsOldAndAttributesNewGeneration(t *testing.T) 
 	case <-time.After(5 * time.Second):
 		t.Fatal("superseded token scope check was not canceled")
 	}
+
+	// Release the canceled old request so the single worker drops its response
+	// and immediately runs the coalesced replacement check.
+	close(releaseOld)
+	<-oldFinished
+
 	select {
 	case <-newFinished:
 	case <-time.After(5 * time.Second):
@@ -248,9 +256,6 @@ func TestStartTokenScopeCheckCancelsOldAndAttributesNewGeneration(t *testing.T) 
 			t.Fatalf("new token scope check did not log:\n%s", logs.String())
 		}
 	}
-
-	close(releaseOld)
-	<-oldFinished
 	time.Sleep(30 * time.Millisecond)
 
 	out := logs.String()
@@ -359,13 +364,15 @@ func TestStartTokenScopeCheckReloadDoesNotWaitOnSlowWriter(t *testing.T) {
 		t.Fatal("StartTokenScopeCheck blocked waiting on slow log writer")
 	}
 
+	// Release the blocked writer so the single worker exits the canceled old
+	// check and runs the coalesced generation-2 check.
+	close(writer.unblockWrite)
+
 	select {
 	case <-newReqDone:
 	case <-time.After(5 * time.Second):
-		t.Fatal("new scope check did not complete HTTP request while old writer was blocked")
+		t.Fatal("new scope check did not run after slow writer unblocked")
 	}
-
-	close(writer.unblockWrite)
 
 	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(writer.String(), `"scopes":"admin:org,project,repo,workflow"`); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -606,13 +613,21 @@ func TestStopTokenScopeChecksBoundedWaitOnSlowWriter(t *testing.T) {
 
 	stopDone := make(chan struct{})
 	go func() {
-		svc.stopTokenScopeChecks(100 * time.Millisecond)
+		svc.stopTokenScopeChecks(context.Background(), 100*time.Millisecond)
 		close(stopDone)
 	}()
 	select {
 	case <-stopDone:
 	case <-time.After(1 * time.Second):
 		t.Fatal("stopTokenScopeChecks did not honor its wait bound on a blocked log writer")
+	}
+
+	// Subsequent Stop calls must be instant no-ops and never wait again.
+	secondStart := time.Now()
+	svc.StopTokenScopeChecks()
+	svc.StopTokenScopeChecksContext(context.Background())
+	if elapsed := time.Since(secondStart); elapsed > 50*time.Millisecond {
+		t.Fatalf("repeated StopTokenScopeChecks waited %v, want instant no-op", elapsed)
 	}
 
 	close(writer.unblockWrite)
@@ -624,5 +639,163 @@ func TestStopTokenScopeChecksBoundedWaitOnSlowWriter(t *testing.T) {
 	}
 	if strings.Contains(out, `"scope":"read:project"`) || strings.Contains(out, `"scopes":"repo,workflow"`) {
 		t.Fatalf("canceled check continued logging after writer unblocked:\n%s", out)
+	}
+}
+
+// StopTokenScopeChecksContext honors a tighter caller context deadline instead
+// of waiting out the full 2s stop timeout.
+func TestStopTokenScopeChecksContextHonorsDeadline(t *testing.T) {
+	auth := newRotatableTokenAuth("ghp_stop_ctx_deadline")
+	writer := &blockingScopeLogWriter{
+		blockMatch:   `"scope":"read:org"`,
+		writeBlocked: make(chan struct{}),
+		unblockWrite: make(chan struct{}),
+	}
+
+	svc := NewService(auth, auditlog.New(writer, 50), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-writer.unblockWrite:
+		default:
+			close(writer.unblockWrite)
+		}
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-writer.writeBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scope check never reached blocked log writer")
+	}
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	svc.StopTokenScopeChecksContext(ctx)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("StopTokenScopeChecksContext took %v with a 150ms context, want <= 500ms", elapsed)
+	}
+}
+
+// Rapid reloads while the log sink is stalled must coalesce onto a single
+// background worker: at most one check is ever blocked on the sink, superseded
+// intermediate generations are skipped completely, and once the sink resumes
+// only the latest generation runs and logs with its exact config_generation.
+func TestStartTokenScopeCheckCoalesces128StartsOnSlowWriter(t *testing.T) {
+	auth := newRotatableTokenAuth("ghp_coalesce_1")
+	writer := &blockingScopeLogWriter{
+		blockMatch:   `"scope":"read:org"`,
+		writeBlocked: make(chan struct{}),
+		unblockWrite: make(chan struct{}),
+	}
+	var totalReqs atomic.Int32
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+
+	svc := NewService(auth, auditlog.New(writer, 200), WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			totalReqs.Add(1)
+
+			resp := jsonResponse(r, http.StatusOK, map[string]any{"resources": map[string]any{}})
+			if r.Header.Get("Authorization") == "Bearer ghp_coalesce_128" {
+				resp.Header.Set("X-OAuth-Scopes", "admin:org, project, repo, workflow")
+			} else {
+				resp.Header.Set("X-OAuth-Scopes", "repo, workflow")
+			}
+			return resp, nil
+		}),
+	}))
+	defer func() {
+		select {
+		case <-writer.unblockWrite:
+		default:
+			close(writer.unblockWrite)
+		}
+		svc.StopTokenScopeChecks()
+	}()
+
+	svc.StartTokenScopeCheck()
+	select {
+	case <-writer.writeBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial scope check never reached blocked log writer")
+	}
+
+	// Trigger 127 more starts while the single check is stalled in the writer.
+	for i := 2; i <= 128; i++ {
+		auth.setToken(fmt.Sprintf("ghp_coalesce_%d", i))
+		done := make(chan struct{})
+		go func() {
+			svc.StartTokenScopeCheck()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("StartTokenScopeCheck #%d blocked waiting on slow log writer", i)
+		}
+	}
+
+	// While gen 1 is still blocked in the writer, no extra background checks
+	// may have started HTTP requests or piled up on the writer.
+	time.Sleep(30 * time.Millisecond)
+	if got := totalReqs.Load(); got != 1 {
+		t.Fatalf("total HTTP requests while writer stalled = %d, want 1 (at most 1 background check)", got)
+	}
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("max concurrent background checks = %d, want 1", got)
+	}
+
+	// Unblock the writer: gen 1 exits before its remaining lines, intermediate
+	// generations 2..127 are skipped, and gen 128 runs once and logs cleanly.
+	close(writer.unblockWrite)
+
+	wantLatest := `"credential":"github_token","config_generation":128,"classic":true,"scopes":"admin:org,project,repo,workflow"`
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(writer.String(), wantLatest); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("latest generation 128 did not log:\n%s", writer.String())
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	if got := totalReqs.Load(); got != 2 {
+		t.Fatalf("total HTTP requests after release = %d, want 2 (gen 1 + coalesced gen 128)", got)
+	}
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("max concurrent background checks = %d, want 1", got)
+	}
+
+	out := writer.String()
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			Credential       string `json:"credential"`
+			ConfigGeneration uint64 `json:"config_generation"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("unmarshal %q: %v", line, err)
+		}
+		if rec.Credential != githubTokenCredentialName {
+			t.Fatalf("unexpected credential %q: %s", rec.Credential, line)
+		}
+		if rec.ConfigGeneration != 1 && rec.ConfigGeneration != 128 {
+			t.Fatalf("superseded intermediate generation %d was not skipped: %s", rec.ConfigGeneration, line)
+		}
 	}
 }
