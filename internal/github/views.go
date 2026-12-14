@@ -406,23 +406,28 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item, number: in.Number}
 	out, err := viewGraph[viewQuery](r, fields, "")
 	readProjects := true
-	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) && (gqlErr.hasForbiddenUnder("repository", "item", "projectPage") ||
-		gqlErr.missesScope("read:project")) {
-		// GitHub refuses project items to a credential that may not read
-		// the projects. A fine-grained token or GitHub App without the
-		// Projects permission gets FORBIDDEN errors under them with the
-		// rest of the data; a classic token without the read:project
-		// scope gets the whole query refused, with INSUFFICIENT_SCOPES
-		// pointing into them. gh reads project items with a query of
-		// their own, ignores both refusals and shows the rest (cli/cli
-		// v2.107.0 api.ProjectsV2IgnorableError); the view is read again
-		// without them. When GitHub also refuses another field in the
-		// same response (such as statusCheckRollup on a fine-grained
-		// token without Checks read, or another missing scope), retrying
-		// without project items isolates the remaining error so it keeps
-		// its typed classification (checks_forbidden, read:org, etc.).
-		readProjects = false
-		out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+	if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
+		if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "projectPage"); ignored {
+			// GitHub refuses project items to a credential that may not read
+			// the projects. A fine-grained token or GitHub App without the
+			// Projects permission gets FORBIDDEN errors under them with the
+			// rest of the data; a classic token without the read:project
+			// scope gets the whole query refused, with INSUFFICIENT_SCOPES
+			// pointing into them. gh reads project items with a query of
+			// their own, ignores both refusals and shows the rest (cli/cli
+			// v2.107.0 api.ProjectsV2IgnorableError). When only ignorable
+			// project errors were returned, read the view again without
+			// project items; when other errors were also returned (such as
+			// statusCheckRollup FORBIDDEN or a missing read:org scope),
+			// classify the remaining first-response errors directly so a
+			// second query cannot replace them with a different outcome.
+			if len(remaining) == 0 {
+				readProjects = false
+				out, err = viewGraph[viewQuery](r, strings.Replace(fields, projects, "", 1), "")
+			} else {
+				err = &GraphQLError{Errors: remaining}
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -568,6 +573,19 @@ func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool)
 			}
 			return p.ID
 		})
+		if gqlErr := (*GraphQLError)(nil); errors.As(err, &gqlErr) {
+			if remaining, ignored := gqlErr.withoutIgnorableProjectErrors("repository", "item", "page"); ignored {
+				// Apply the same ignorable-project rule on subsequent project
+				// pages, discarding any partial project items from earlier
+				// pages so the view matches gh (empty projectItems).
+				if len(remaining) == 0 {
+					out.ProjectItems = []api.ProjectItem{}
+					err = nil
+				} else {
+					err = &GraphQLError{Errors: remaining}
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}

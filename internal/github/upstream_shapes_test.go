@@ -310,17 +310,18 @@ func TestViewWithForbiddenProjectItems(t *testing.T) {
 
 // A fine-grained token without either Projects or Checks read gets both
 // projectPage and checks.nodes.0.commit.statusCheckRollup refused as
-// FORBIDDEN in one response. Retrying without project items isolates the
-// remaining error: a combined project+checks refusal still reports
-// checks_forbidden, and a combined project+unrelated refusal keeps the
-// unrelated error.
+// FORBIDDEN in one response. Dropping the ignorable project errors and
+// classifying the remaining errors directly avoids a second query whose
+// response could differ (e.g. a clean 200 or transient 503) while keeping
+// the typed classification (checks_forbidden, upstream_forbidden, etc.).
 func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 	repoID := githubrepo.ID("acme/widgets")
 	for _, tc := range []struct {
-		name       string
-		extraErr   map[string]any
-		wantStatus int
-		wantCode   string
+		name         string
+		extraErr     map[string]any
+		secondStatus int
+		wantStatus   int
+		wantCode     string
 	}{
 		{
 			name: "projects and checks forbidden",
@@ -328,8 +329,19 @@ func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
 				"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
 			},
-			wantStatus: http.StatusBadGateway,
-			wantCode:   "checks_forbidden",
+			secondStatus: http.StatusOK,
+			wantStatus:   http.StatusBadGateway,
+			wantCode:     "checks_forbidden",
+		},
+		{
+			name: "projects and checks forbidden when retry would 503",
+			extraErr: map[string]any{
+				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+				"path": []any{"repository", "item", "checks", "nodes", 0, "commit", "statusCheckRollup"},
+			},
+			secondStatus: http.StatusServiceUnavailable,
+			wantStatus:   http.StatusBadGateway,
+			wantCode:     "checks_forbidden",
 		},
 		{
 			name: "projects and unrelated field forbidden",
@@ -337,14 +349,130 @@ func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 				"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
 				"path": []any{"repository", "item", "reviewPage"},
 			},
-			wantStatus: http.StatusForbidden,
-			wantCode:   "upstream_forbidden",
+			secondStatus: http.StatusOK,
+			wantStatus:   http.StatusForbidden,
+			wantCode:     "upstream_forbidden",
 		},
 		{
 			name: "projects forbidden and internal error",
 			extraErr: map[string]any{
 				"type": "INTERNAL", "message": "Something went wrong",
 				"path": []any{"repository", "item", "title"},
+			},
+			secondStatus: http.StatusOK,
+			wantStatus:   http.StatusBadGateway,
+			wantCode:     "upstream_unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries atomic.Int32
+			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
+				n := queries.Add(1)
+				req := testGraphRequest(r)
+				if n > 1 {
+					// If the service retried, return a deliberately different
+					// result (clean 200 or HTTP 503) so a retry cannot hide
+					// behind a matching second response.
+					if tc.secondStatus != http.StatusOK {
+						return jsonResponse(r, tc.secondStatus, map[string]any{"message": "unavailable"}), nil
+					}
+					return jsonResponse(r, http.StatusOK, graphViewResponse(req, repoID)), nil
+				}
+				out := graphViewResponse(req, repoID)
+				item := out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any)
+				item["projectPage"] = graphPage(1, "", nil)
+				out["errors"] = []any{
+					map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": []any{"repository", "item", "projectPage", "nodes", 0},
+					},
+					tc.extraErr,
+				}
+				return jsonResponse(r, http.StatusOK, out), nil
+			}, api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"})
+			if got.status != tc.wantStatus || got.code != tc.wantCode {
+				t.Fatalf("HTTP %d %s (%s), want HTTP %d %s", got.status, got.code, got.body, tc.wantStatus, tc.wantCode)
+			}
+			if queries.Load() != 1 {
+				t.Fatalf("%d GraphQL queries, want 1 (classify remaining first-response errors directly)", queries.Load())
+			}
+		})
+	}
+}
+
+// When page 1 of projectItems succeeds and page 2 returns an ignorable
+// project refusal (FORBIDDEN under repository.item.page, or
+// INSUFFICIENT_SCOPES for read:project), the view discards partial project
+// data and returns empty projectItems, matching gh. A non-project error on
+// page 2 still fails the view.
+func TestViewWithForbiddenProjectItemsOnSecondPage(t *testing.T) {
+	repoID := githubrepo.ID("acme/widgets")
+	projectItem := func(id, title string) map[string]any {
+		return map[string]any{
+			"id":      id,
+			"project": map[string]any{"id": "PVT_" + id, "title": title},
+			"status":  map[string]any{"name": "In Progress"},
+		}
+	}
+	for _, tc := range []struct {
+		name, operation, body string
+		pair                  [2]string
+		page2Err              func(query string) []any
+		wantStatus            int
+		wantCode              string
+	}{
+		{
+			name:      "issue view page 2 forbidden",
+			operation: api.IssueView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:issues:read", "acme/widgets"},
+			page2Err: func(string) []any {
+				return []any{map[string]any{
+					"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+					"path": []any{"repository", "item", "page", "nodes", 0},
+				}}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:      "pr view page 2 forbidden",
+			operation: api.PRView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:pull-requests:read", "acme/widgets"},
+			page2Err: func(string) []any {
+				return []any{map[string]any{
+					"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+					"path": []any{"repository", "item", "page", "nodes", 0},
+				}}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:      "pr view page 2 read:project insufficient scopes",
+			operation: api.PRView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:pull-requests:read", "acme/widgets"},
+			page2Err: func(query string) []any {
+				answer, ok := githubscopes.ProjectRefusal(query)
+				if !ok {
+					t.Fatalf("expected projectItems in page 2 query: %s", query)
+				}
+				return answer["errors"].([]any)
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:      "pr view page 2 forbidden plus internal error still fails",
+			operation: api.PRView, body: `{"repo":"acme/widgets","number":7}`,
+			pair: [2]string{"github:pull-requests:read", "acme/widgets"},
+			page2Err: func(string) []any {
+				return []any{
+					map[string]any{
+						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+						"path": []any{"repository", "item", "page", "nodes", 0},
+					},
+					map[string]any{
+						"type": "INTERNAL", "message": "Something went wrong",
+						"path": []any{"repository", "item", "id"},
+					},
+				}
 			},
 			wantStatus: http.StatusBadGateway,
 			wantCode:   "upstream_unavailable",
@@ -355,25 +483,47 @@ func TestViewWithForbiddenProjectsAndOtherErrors(t *testing.T) {
 			got := callAgent(t, func(r *http.Request) (*http.Response, error) {
 				queries.Add(1)
 				req := testGraphRequest(r)
-				out := graphViewResponse(req, repoID)
-				item := out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any)
-				var errs []any
-				if strings.Contains(req.Query, "projectItems") {
-					item["projectPage"] = graphPage(1, "", nil)
-					errs = append(errs, map[string]any{
-						"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-						"path": []any{"repository", "item", "projectPage", "nodes", 0},
-					})
+				if req.Variables.Cursor == "" {
+					out := graphViewResponse(req, repoID)
+					item := out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any)
+					item["projectPage"] = graphPage(2, "p2", projectItem("PVTI_1", "Visible Project"))
+					return jsonResponse(r, http.StatusOK, out), nil
 				}
-				errs = append(errs, tc.extraErr)
-				out["errors"] = errs
-				return jsonResponse(r, http.StatusOK, out), nil
-			}, api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"})
-			if got.status != tc.wantStatus || got.code != tc.wantCode {
-				t.Fatalf("HTTP %d %s (%s), want HTTP %d %s", got.status, got.code, got.body, tc.wantStatus, tc.wantCode)
+				if req.Variables.Cursor != "p2" {
+					t.Fatalf("unexpected cursor %q", req.Variables.Cursor)
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{
+					"data": map[string]any{
+						"repository": map[string]any{
+							"databaseId":    repoID,
+							"nameWithOwner": "acme/widgets",
+							"item": map[string]any{
+								"id":   "item-id",
+								"page": graphPage(2, "", nil),
+							},
+						},
+					},
+					"errors": tc.page2Err(req.Query),
+				}), nil
+			}, tc.operation, tc.body, tc.pair)
+			if got.status != tc.wantStatus {
+				t.Fatalf("HTTP %d %s (%s), want HTTP %d", got.status, got.code, got.body, tc.wantStatus)
 			}
 			if queries.Load() != 2 {
-				t.Fatalf("%d GraphQL queries, want initial view plus retry without project items", queries.Load())
+				t.Fatalf("%d GraphQL queries, want 2 (initial view + page 2)", queries.Load())
+			}
+			if tc.wantStatus != http.StatusOK {
+				if got.code != tc.wantCode {
+					t.Fatalf("code = %q, want %q (%s)", got.code, tc.wantCode, got.body)
+				}
+				return
+			}
+			var out struct {
+				Title        string            `json:"title"`
+				ProjectItems []json.RawMessage `json:"projectItems"`
+			}
+			if json.Unmarshal([]byte(got.body), &out) != nil || out.Title != "title" || out.ProjectItems == nil || len(out.ProjectItems) != 0 {
+				t.Fatalf("HTTP %d %s, want title with partial project items discarded (empty projectItems)", got.status, got.body)
 			}
 		})
 	}
@@ -476,8 +626,8 @@ func TestViewWithoutOrgScope(t *testing.T) {
 		wantStatus            int
 		wantQueries           int32
 	}{
-		{"pr view", api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 2},
-		{"pr view with checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 2},
+		{"pr view", api.PRView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 1},
+		{"pr view with checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusForbidden, 1},
 		{"pr view without review requests", api.PRView, `{"repo":"acme/widgets","number":7,"omit_review_requests":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusOK, 2},
 		{"pr checks", api.PRView, `{"repo":"acme/widgets","number":7,"include_checks":true,"omit_review_requests":true}`, [2]string{"github:pull-requests:read", "acme/widgets"}, http.StatusOK, 2},
 		{"issue view", api.IssueView, `{"repo":"acme/widgets","number":7}`, [2]string{"github:issues:read", "acme/widgets"}, http.StatusOK, 2},
