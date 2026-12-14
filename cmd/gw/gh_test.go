@@ -6548,7 +6548,7 @@ func TestGHPRCreateHelpDocumentsBaseBranchPolicy(t *testing.T) {
 		for _, want := range []string{
 			"default: repository default branch",
 			"Without --base, the repository's default branch is used.",
-			"allowed_bases",
+			"allowed-bases",
 			"github:contents:write",
 		} {
 			if !strings.Contains(helpText, want) {

@@ -10,23 +10,23 @@ import (
 
 const (
 	// DefaultUISessionIdle is the owner UI sign-in idle timeout when
-	// status_page.session.idle is unset.
+	// status-page.session.idle is unset.
 	DefaultUISessionIdle = 24 * time.Hour
 	// DefaultUISessionMax is the owner UI sign-in maximum lifetime when
-	// status_page.session.max is unset.
+	// status-page.session.max is unset.
 	DefaultUISessionMax = 30 * 24 * time.Hour
 
-	uiSessionPath = "status_page.session"
+	uiSessionPath = "status-page.session"
 )
 
 // UISessionConfig is the owner UI sign-in session lifetime
-// (status_page.session), with the same keys as grant lifetimes: idle, the
+// (status-page.session), with the same keys as grant lifetimes: idle, the
 // idle timeout each authenticated use restarts, and max, the absolute
 // ceiling from sign-in. Unset keys take DefaultUISessionIdle and
 // DefaultUISessionMax.
 type UISessionConfig LifetimeBounds
 
-// UnmarshalYAML decodes status_page.session: only idle and max, each once,
+// UnmarshalYAML decodes status-page.session: only idle and max, each once,
 // each a positive lifetime, and an idle that does not exceed the max
 // (counting the default max when only idle is set).
 func (s *UISessionConfig) UnmarshalYAML(value *yaml.Node) error {

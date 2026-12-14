@@ -90,7 +90,7 @@ Quote targets with `[...]` in the shell.
   offline.
 - `GW_CA_FILE` must be set (Bastion CA PEM path, or `system`).
 - The bearer is reused across runs and is valid for Bastion's
-  `derived_ttl` (default 2 hours) from the last run, or until the grant ends;
+  `derived-ttl` (default 2 hours) from the last run, or until the grant ends;
   API calls do not extend it, re-running does. It only works from the same
   egress IP.
 - Locked, fenced or shutting-down gateways answer 503 with a JSON `locked`,

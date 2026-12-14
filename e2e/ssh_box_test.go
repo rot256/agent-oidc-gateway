@@ -165,55 +165,55 @@ instance: ssh-box-e2e
 # bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
 # bastion-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
-  https_origin: %q
-  ssh_host: 127.0.0.1
-  ssh_port: %d
-  known_hosts_path: %q
+  https-origin: %q
+  ssh-host: 127.0.0.1
+  ssh-port: %d
+  known-hosts-path: %q
 lifetimes: {idle: 1h}
 github:
   token: ghp_ssh_box_fixture
-  api_base_url: %[23]q
-  ssh_key: %[21]q
-  ssh_upstream_addr: "127.0.0.1:1"
+  api-base-url: %[23]q
+  ssh-key: %[21]q
+  ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 ssh:
   addr: %[11]q
-  host_key: %[12]q
-  ca_key: %[13]q
+  host-key: %[12]q
+  ca-key: %[13]q
 boxes:
   box:
     host: %[14]q
-    host_key: %[15]q
+    host-key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
       other: {key: %[17]q}
       stranger: {key: %[22]q}
   spare:
     host: %[14]q
-    host_key: %[15]q
+    host-key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
   moved:
     host: %[14]q
-    host_key: %[18]q
+    host-key: %[18]q
     accounts:
       %[16]q: {key: %[17]q}
   down:
     host: 127.0.0.1:1
-    host_key: %[15]q
+    host-key: %[15]q
     accounts:
       %[16]q: {key: %[17]q}
 # bastion-bootstrap
 idp:
   issuer: %[19]q
-  client_id: gateway-enrollment
-  groups_claim: groups
-  groups_scope: groups
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: gateway-enrollment
+  groups-claim: groups
+  groups-scope: groups
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   boxes:
     - "ssh:box:%[16]s:exec"
     - "ssh:box:other:exec"
@@ -227,7 +227,7 @@ access:
   boxes: ["idp:ops"]
 clients:
   test-agent:
-    token_hash: %[20]q
+    token-hash: %[20]q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
 		f.agentOrigin, sshPort, knownHosts,

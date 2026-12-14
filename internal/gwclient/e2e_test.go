@@ -1211,7 +1211,7 @@ func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
 		Warnings: &warnBuf,
 	})
 	if err != nil {
-		t.Fatalf("OpenGatewaySession after lowered max_identity_age: %v", err)
+		t.Fatalf("OpenGatewaySession after lowered max-identity-age: %v", err)
 	}
 	if sess.Renewed {
 		t.Fatal("expected no-op renewal when lowered ceiling <= current NotAfter")
@@ -1318,13 +1318,13 @@ func TestE2ERaisedMaxAgeRestoresRenewalWithoutStaleDeadline(t *testing.T) {
 		Warnings: &warnBuf,
 	})
 	if err != nil {
-		t.Fatalf("OpenGatewaySession after restored max_identity_age: %v", err)
+		t.Fatalf("OpenGatewaySession after restored max-identity-age: %v", err)
 	}
 	if !s2.Renewed {
 		t.Fatal("expected leaf renewal once Bastion restored 30d max_identity_age")
 	}
 	if warnBuf.Len() != 0 {
-		t.Fatalf("unexpected warning after restored 30d max_identity_age: %q", warnBuf.String())
+		t.Fatalf("unexpected warning after restored 30d max-identity-age: %q", warnBuf.String())
 	}
 	resp, err := s2.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
 	if err != nil {

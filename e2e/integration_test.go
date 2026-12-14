@@ -101,15 +101,15 @@ func (f lifecycle) sshPort(t *testing.T) int {
 func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {
 	extra := ""
 	if cutoff != "" {
-		extra = fmt.Sprintf("    identities_not_before: %q\n", cutoff)
+		extra = fmt.Sprintf("    identities-not-before: %q\n", cutoff)
 	}
 	stsLine := ""
 	if f.stsOrigin != "" {
-		stsLine = fmt.Sprintf("  sts_endpoint_url: %q\n", f.stsOrigin)
+		stsLine = fmt.Sprintf("  sts-endpoint-url: %q\n", f.stsOrigin)
 	}
 	githubAPILine := ""
 	if f.githubOrigin != "" {
-		githubAPILine = fmt.Sprintf("  api_base_url: %q\n", f.githubOrigin)
+		githubAPILine = fmt.Sprintf("  api-base-url: %q\n", f.githubOrigin)
 	}
 	if unlock != "" {
 		unlock = "# bastion-bootstrap\n" + unlock
@@ -119,36 +119,36 @@ instance: enroll-e2e
 # bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
 # bastion-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
-agent: {https_origin: %q}
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
+agent: {https-origin: %q}
 lifetimes: {idle: 1h}
 github:
   token: ghp_enrollment_fixture
-%s  ssh_key: enrollment-fixture
+%s  ssh-key: enrollment-fixture
   identity: {name: Fixture Owner, email: owner@example.com}
 # bastion-bootstrap
 idp:
   issuer: %q
-  client_id: %q
-  groups_claim: groups
-  groups_scope: %q
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: %q
+  groups-claim: groups
+  groups-scope: %q
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
   review-access: ["token:use review@https://review.example.com"]
   fixture-aws: ["aws:assume fixture"]
   fixture-raw: ["token:raw raw-fixture"]
 aws:
   region: us-east-1
-%s  access_key_id: integration-sts-key
-  secret_access_key: integration-sts-secret
+%s  access-key-id: integration-sts-key
+  secret-access-key: integration-sts-secret
   templates:
     fixture:
-      role_arn: arn:aws:iam::123456789012:role/fixture
-      source_ips: ["93.184.216.0/24", "2606:2800:220::/48"]
-      source_ip_from_agent: false
-      session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
+      role-arn: arn:aws:iam::123456789012:role/fixture
+      source-ips: ["93.184.216.0/24", "2606:2800:220::/48"]
+      source-ip-from-agent: false
+      session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
 secrets:
   raw-fixture:
     raw: true
@@ -167,10 +167,10 @@ access:
   fixture-access: none
   fixture-aws: none
   review-access: [%q]
-  fixture-raw: {approvers: [%q], max_redemptions: 1}
+  fixture-raw: {approvers: [%q], max-redemptions: 1}
 clients:
   test-agent:
-    token_hash: %q
+    token-hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
 		githubAPILine,

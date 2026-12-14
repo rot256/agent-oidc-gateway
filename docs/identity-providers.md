@@ -19,7 +19,7 @@ An approval is an allowed, logged-in person pressing Approve; Bastion holds gran
 
 | Feature | Needed for | If missing |
 |---|---|---|
-| A groups claim (name configurable via `idp.groups_claim`) | approvers given as groups | name approvers by user instead |
+| A groups claim (name configurable via `idp.groups-claim`) | approvers given as groups | name approvers by user instead |
 
 ## Not used
 

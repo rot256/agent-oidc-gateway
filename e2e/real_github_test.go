@@ -284,10 +284,10 @@ func renderRealGitHubGatewayConfig(p realGitHubGatewayParams) string {
 	}
 	var extraGitHubLines strings.Builder
 	if p.apiBaseURL != "" {
-		fmt.Fprintf(&extraGitHubLines, "  api_base_url: %q\n", p.apiBaseURL)
+		fmt.Fprintf(&extraGitHubLines, "  api-base-url: %q\n", p.apiBaseURL)
 	}
 	if p.sshUpstreamAddr != "" {
-		fmt.Fprintf(&extraGitHubLines, "  ssh_upstream_addr: %q\n", p.sshUpstreamAddr)
+		fmt.Fprintf(&extraGitHubLines, "  ssh-upstream-addr: %q\n", p.sshUpstreamAddr)
 	}
 	rules := []string{
 		fmt.Sprintf("github:contents:read %s", p.repoSlug),
@@ -319,33 +319,33 @@ instance: real-github-e2e
 # bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
 # bastion-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
-  https_origin: %q
-  ssh_host: 127.0.0.1
-  ssh_port: %d
-  known_hosts_path: %q
+  https-origin: %q
+  ssh-host: 127.0.0.1
+  ssh-port: %d
+  known-hosts-path: %q
 lifetimes: {idle: 15m}
 ssh:
   addr: %q
-  host_key: %q
-  ca_key: %q
+  host-key: %q
+  ca-key: %q
 signing:
   key: %q
 github:
   token: %q
-%s  ssh_key: %q
-  host_keys:
+%s  ssh-key: %q
+  host-keys:
 %s  identity: {name: %q, email: %q}
 # bastion-bootstrap
 idp:
   issuer: %q
-  client_id: gateway-enrollment
-  groups_claim: groups
-  groups_scope: groups
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: gateway-enrollment
+  groups-claim: groups
+  groups-scope: groups
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   canary:
 %saccess:
   "gateway:sessions": ["idp:ops"]
@@ -353,7 +353,7 @@ credential_groups:
   canary: none
 clients:
   canary-agent:
-    token_hash: %q
+    token-hash: %q
 `,
 		strings.TrimPrefix(p.lifecycle.agentOrigin, "https://"), p.lifecycle.pki.leafCertFn, p.lifecycle.pki.leafKeyFn,
 		strings.TrimPrefix(p.lifecycle.uiOrigin, "https://"), p.lifecycle.pki.leafCertFn, p.lifecycle.pki.leafKeyFn, p.lifecycle.uiOrigin,

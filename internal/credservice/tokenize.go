@@ -198,7 +198,7 @@ func (c *memoryCore) clearAllStoredLocked() {
 }
 
 // ensureGrantSlotLocked returns the identity's live slot, starting one or
-// moving an SSH-only slot into max_sessions, for grants about to be added.
+// moving an SSH-only slot into max-sessions, for grants about to be added.
 func (c *memoryCore) ensureGrantSlotLocked(identity Identity, now time.Time) (*sessionState, error) {
 	s := c.active[identity.ID()]
 	if s != nil && !c.pruneSessionLocked(s, now) {

@@ -286,12 +286,12 @@ func (c *memoryCore) checkSlotCapacityLocked(client string, purpose slotPurpose,
 	switch purpose {
 	case slotForSSHOnly:
 		// Zero-grant SSH-only slots have their own bounded pool so they never
-		// consume max_sessions capacity reserved for grants and pending requests.
+		// consume max-sessions capacity reserved for grants and pending requests.
 		if sshOnly >= limit {
 			return ErrActiveIdentityLimit
 		}
 	case slotForPending:
-		// Reserve at least half of max_sessions (when limit >= 2) exclusively
+		// Reserve at least half of max-sessions (when limit >= 2) exclusively
 		// for identities with approved grants.
 		if counted >= limit || pendingOnly >= pendingSlotCap(limit) {
 			return ErrActiveIdentityLimit

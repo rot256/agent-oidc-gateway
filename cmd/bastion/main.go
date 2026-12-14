@@ -306,14 +306,14 @@ func main() {
 		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
 		minKeyGroups   = flag.Int("min-key-groups", 0, "optional minimum required SOPS key groups (0 = no extra minimum)")
 		minThreshold   = flag.Int("min-shamir-threshold", 0, "optional minimum required SOPS shamir_threshold (0 = no extra minimum)")
-		statusAddrFlag = flag.String("status-addr", "", "optional override for status_page.addr while locked")
-		statusCertFlag = flag.String("status-cert", "", "optional override for status_page.cert while locked")
-		statusKeyFlag  = flag.String("status-key", "", "optional override for status_page.key while locked")
-		uiClientIDFlag = flag.String("ui-client-id", "", "optional override for OIDC login client_id")
+		statusAddrFlag = flag.String("status-addr", "", "optional override for status-page.addr while locked")
+		statusCertFlag = flag.String("status-cert", "", "optional override for status-page.cert while locked")
+		statusKeyFlag  = flag.String("status-key", "", "optional override for status-page.key while locked")
+		uiClientIDFlag = flag.String("ui-client-id", "", "optional override for OIDC login client ID")
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
-		statusFD       = flag.Int("status-page-fd", -1, "optional inherited TCP listener fd for status_page.addr")
+		statusFD       = flag.Int("status-page-fd", -1, "optional inherited TCP listener fd for status-page.addr")
 		agentFD        = flag.Int("listen-fd", -1, "optional inherited TCP listener fd for listen.addr")
 		sshFD          = flag.Int("ssh-fd", -1, "optional inherited TCP listener fd for ssh.addr")
 		ageKeyFiles    stringSliceFlag
@@ -472,7 +472,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	statusBS, err := bootstrapOpts.parse(opts.rawYAML)
 	if err != nil {
-		return nil, cfgval.Check("bootstrap status_page validation failed", err)
+		return nil, cfgval.Check("bootstrap status-page validation failed", err)
 	}
 
 	var providers []config.IdentityProvider
@@ -501,7 +501,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(func(raw []byte, cfg *config.Config, locked bool) error {
 		candidate, err := bootstrapOpts.parse(raw)
 		if err != nil {
-			return cfgval.Diagnostic(err, "raw bootstrap status_page validation failed")
+			return cfgval.Diagnostic(err, "raw bootstrap status-page validation failed")
 		}
 		candidate, err = completeBootstrap(candidate, cfg, locked)
 		if err != nil {
@@ -509,7 +509,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 		if locked {
 			if _, err := config.ParseBootstrapClientCACert(raw); err != nil {
-				return cfgval.Diagnostic(err, "bootstrap agent_identity.ca_cert validation failed")
+				return cfgval.Diagnostic(err, "bootstrap agent-identity.ca-cert validation failed")
 			}
 		}
 		// The UI session lifetime applies on reload (see OnReload below).
@@ -579,7 +579,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if maxStatusConns <= 0 {
 		maxStatusConns = defaultMaxStatusConnections
 	}
-	statusRaw, err := bindTCP("status_page", opts.inherited.status, statusBS.Addr)
+	statusRaw, err := bindTCP("status-page", opts.inherited.status, statusBS.Addr)
 	if err != nil {
 		_ = svc.Close()
 		return nil, inheritedListenerCheck("listen status page failed", fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err))
@@ -652,7 +652,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if strings.TrimSpace(statusBS.BaseURL) == "" {
 		effectiveBaseURL = (&url.URL{Scheme: "https", Host: statusLn.Addr().String()}).String()
 	}
-	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", effectiveBaseURL); err != nil {
+	if err := cfgval.ValidateHTTPSOrigin("status-page.base-url", effectiveBaseURL); err != nil {
 		_ = agentLn.Close()
 		_ = statusLn.Close()
 		_ = svc.Close()
@@ -827,7 +827,7 @@ type bootstrapOptions struct {
 func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, error) {
 	statusBS, err := config.ParseBootstrapStatusPage(raw)
 	if err != nil && (errors.Is(err, config.ErrYAMLReference) || errors.Is(err, config.ErrNonScalarYAMLKey) || opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
-		return config.BootstrapStatusPage{}, fmt.Errorf("bootstrap status_page config: %w", err)
+		return config.BootstrapStatusPage{}, fmt.Errorf("bootstrap status-page config: %w", err)
 	}
 	if opts.statusAddr != "" {
 		statusBS.Addr = opts.statusAddr

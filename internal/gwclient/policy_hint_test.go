@@ -57,7 +57,7 @@ func requireHintAccepted(t *testing.T, sess *GatewaySession, msg string) {
 // accepts. Before, one refused bit stood for both read permissions, so the
 // DNS-only and write-only projects got "ask the human" and the Cloud-only
 // project got a hetzner:storage:read command policy refuses. A label rule
-// is named only with a label key in the project's scope_label_keys: before,
+// is named only with a label key in the project's scope-label-keys: before,
 // the nolabel and otherkey projects got gw add commands for env=dev that
 // Bastion refuses as invalid pairs.
 func TestHCloudHintFollowsPolicyPerPermission(t *testing.T) {

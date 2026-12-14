@@ -63,7 +63,7 @@ Cloud and Storage endpoints when a project grant is available.
 
 Use `gw run` to pass a bearer directly to the program. `gw` does not cache
 bearers on disk; on each launch Bastion reuses the caller's live bearer
-(restarting its `derived_ttl` validity) or mints one if none is live.
+(restarting its `derived-ttl` validity) or mints one if none is live.
 
 ## Forwarding references
 

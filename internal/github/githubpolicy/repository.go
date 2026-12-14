@@ -152,7 +152,7 @@ func NewRepoIdentityResolverTransport(cfg GitHubConfig, transport http.RoundTrip
 		if target.Kind != grantval.TargetRepo {
 			return RepoIdentity{}, &TargetError{Reason: TargetReasonInvalid, Value: slug}
 		}
-		if token == "" || cfgval.ValidateHTTPSOrigin("github.api_base_url", baseURL) != nil {
+		if token == "" || cfgval.ValidateHTTPSOrigin("github.api-base-url", baseURL) != nil {
 			return RepoIdentity{}, ErrRepoLookupUnconfigured
 		}
 		owner, repo, _ := strings.Cut(slug, "/")

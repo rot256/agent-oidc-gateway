@@ -86,7 +86,7 @@ func TestLockedShutdownReleasesListeners(t *testing.T) {
 					}
 					plain = []byte(strings.Replace(string(plain), "  key: "+path, fmt.Sprintf("  key: %q", string(key)), 1))
 				}
-				plain = append(plain, []byte(fmt.Sprintf("\nssh:\n  addr: %s\n  host_key: %q\n  ca_key: %q\n", addr, host, ca))...)
+				plain = append(plain, []byte(fmt.Sprintf("\nssh:\n  addr: %s\n  host-key: %q\n  ca-key: %q\n", addr, host, ca))...)
 				if _, err := config.ParseStrict(plain); err != nil {
 					t.Fatal(err)
 				}
@@ -126,7 +126,7 @@ func TestShutdownDuringSSHBindReleasesListener(t *testing.T) {
 		// A valid pinned GitHub host key, so unlock can start the SSH
 		// listener with its git handler.
 		plain = []byte(strings.Replace(string(plain), `"ssh-ed25519 AAAA"`, fmt.Sprintf("%q", gitHostKey), 1))
-		return append(plain, []byte(fmt.Sprintf("\nssh:\n  addr: 127.0.0.1:0\n  host_key: %q\n  ca_key: %q\n", host, ca))...)
+		return append(plain, []byte(fmt.Sprintf("\nssh:\n  addr: 127.0.0.1:0\n  host-key: %q\n  ca-key: %q\n", host, ca))...)
 	})
 	gw, err := startGateway(gatewayOptions{rawYAML: enc, allowedTypes: []string{"age"}, allowedRecipients: []string{testSymRecipient}, oidcHTTPClient: idp.Client(), githubHTTPClient: stubGitHubHTTPClient(t), log: auditlog.New(io.Discard, 50)})
 	if err != nil {

@@ -253,7 +253,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 		t.Fatalf("release %s: code=%d got=%q want=%q", enrollproto.EnrollmentExpiresHeader, relRec.Code, relRec.Header().Get(enrollproto.EnrollmentExpiresHeader), enrollment.EnrollmentExpiresAt)
 	}
 	rawDoc := control(m, ctx, peer, http.MethodGet, routeDocs+"raw", "").Body.String()
-	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential_groups:") ||
+	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential-groups:") ||
 		!strings.Contains(rawDoc, "/gw/v1/capabilities") || !strings.Contains(rawDoc, "/gw/v1/raw/redeem") {
 		t.Fatal("raw topic did not describe the agent-side flow")
 	}
@@ -896,7 +896,7 @@ func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testin
 		t.Fatalf("GET unlocked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
-	// Locked startup MUST fail clearly when agent_identity.ca_cert is still encrypted.
+	// Locked startup MUST fail clearly when agent-identity.ca-cert is still encrypted.
 	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # bastion-bootstrap\n"), nil)
 	encryptedCACertYAML := fx.encryptYAML(t, noComment)
 	if _, err := NewManager(encryptedCACertYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve)); !errors.Is(err, config.ErrBootstrapCACertEncrypted) {

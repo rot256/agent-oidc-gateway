@@ -120,7 +120,7 @@ While Bastion is locked, every `gw` command that contacts it fails with
 Use the exact GitHub owner and repository spelling. `gw add` accepts
 `--source-ip <ip|auto>` (AWS source IP binding; defaults to `auto` via
 `checkip.amazonaws.com` for bound templates, which is the default unless an
-operator sets `source_ip_from_agent: false`), `--max-redemptions <n>` (for
+operator sets `source-ip-from-agent: false`), `--max-redemptions <n>` (for
 [raw grants](/gw/v1/docs/raw)), and the lifetime options below. For per-pair
 options in one batch, pass `--json <file|->`.
 

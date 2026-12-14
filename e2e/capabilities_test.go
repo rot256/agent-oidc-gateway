@@ -55,7 +55,7 @@ func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", ca, hermesTok, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
 	plain = strings.Replace(plain,
-		"credential_groups:\n",
+		"credential-groups:\n",
 		`capabilities:
   dev-copy:
     description: Same members as repo-dev.
@@ -76,7 +76,7 @@ func TestIntegrationCapabilitiesAndPerClientPolicy(t *testing.T) {
       - "github:contents:write={repo}@agent/{agent}/*"
       - "github:pull-requests:write={repo}"
       - "github:actions:write={repo}"
-credential_groups:
+credential-groups:
   reads-acme:
     - "github:contents:read acme/*"
     - "github:pull-requests:read acme/*"
@@ -103,8 +103,8 @@ credential_groups:
 		1,
 	)
 	plain = strings.Replace(plain,
-		fmt.Sprintf("clients:\n  test-agent:\n    token_hash: %q\n", config.HashClientToken(hermesTok)),
-		fmt.Sprintf("clients:\n  hermes:\n    token_hash: %q\n  t3:\n    token_hash: %q\n  other:\n    token_hash: %q\n",
+		fmt.Sprintf("clients:\n  test-agent:\n    token-hash: %q\n", config.HashClientToken(hermesTok)),
+		fmt.Sprintf("clients:\n  hermes:\n    token-hash: %q\n  t3:\n    token-hash: %q\n  other:\n    token-hash: %q\n",
 			config.HashClientToken(hermesTok), config.HashClientToken(t3Tok), config.HashClientToken(otherTok)),
 		1,
 	)

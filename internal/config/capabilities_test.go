@@ -341,11 +341,11 @@ func TestPerClientAccessYAMLAndPolicyEvaluation(t *testing.T) {
 	rawYAML := `
 clients:
   hermes:
-    token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
   t3:
-    token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+    token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
   other:
-    token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000003"
+    token-hash: "sha256:0000000000000000000000000000000000000000000000000000000000000003"
 capabilities:
   repo-dev:
     description: Work on a repo.
@@ -364,7 +364,7 @@ capabilities:
     description: Redeem deploy key.
     pairs:
       - "token:raw=deploy"
-credential_groups:
+credential-groups:
   repo-dev-acme:
     - "repo-dev acme/*"
   reads:
@@ -387,7 +387,7 @@ access:
   raw-group:
     clients: [hermes]
     approvers: none
-    max_redemptions: 2
+    max-redemptions: 2
 `
 	var cfg Config
 	if err := yaml.Unmarshal([]byte(rawYAML), &cfg); err != nil {

@@ -11,14 +11,14 @@ import (
 
 const statusPageKeyLine = "  key: /etc/bastion/certs/ui.example.internal.key\n"
 
-// TestUISessionConfig checks status_page.session parsing and validation in
+// TestUISessionConfig checks status-page.session parsing and validation in
 // the decrypted config and in the locked bootstrap, which must agree.
 func TestUISessionConfig(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 	if !strings.Contains(base, statusPageKeyLine) {
-		t.Fatal("sample config lacks the status_page.key line")
+		t.Fatal("sample config lacks the status-page.key line")
 	}
 	withSession := func(block string) string {
 		return strings.Replace(base, statusPageKeyLine, statusPageKeyLine+block, 1)
@@ -47,7 +47,7 @@ func TestUISessionConfig(t *testing.T) {
 		{name: "idle above max", raw: withSession("  session: {idle: 2d, max: 1d}\n"), reason: LifetimesIdleExceedsMax},
 		{name: "idle above the default max", raw: withSession("  session: {idle: 31d}\n"), reason: LifetimesIdleExceedsMax},
 		{name: "unknown key", raw: withSession("  session: {idle: 1h, lifetime: 2h}\n"), reason: LifetimesUnknownField, field: "lifetime"},
-		{name: "derived_ttl is unknown", raw: withSession("  session: {derived_ttl: 1h}\n"), reason: LifetimesUnknownField, field: "derived_ttl"},
+		{name: "derived-ttl is unknown", raw: withSession("  session: {derived-ttl: 1h}\n"), reason: LifetimesUnknownField, field: "derived-ttl"},
 		{name: "zero idle", raw: withSession("  session: {idle: 0s}\n"), reason: LifetimesInvalidValue, field: "idle"},
 		{name: "negative max", raw: withSession("  session: {max: -1h}\n"), reason: LifetimesInvalidValue, field: "max"},
 		{name: "max beyond 365d", raw: withSession("  session: {max: 366d}\n"), reason: LifetimesInvalidValue, field: "max"},
@@ -70,8 +70,8 @@ func TestUISessionConfig(t *testing.T) {
 			case tc.reason != "":
 				for name, e := range map[string]error{"ParseStrict": err, "ParseBootstrapStatusPage": bsErr} {
 					var le *LifetimesError
-					if !errors.As(e, &le) || le.Reason != tc.reason || le.Path != "status_page.session" || le.Field != tc.field || !errors.Is(e, ErrInvalidLifetimes) {
-						t.Fatalf("%s err = %v (%+v), want %s on field %q at status_page.session", name, e, le, tc.reason, tc.field)
+					if !errors.As(e, &le) || le.Reason != tc.reason || le.Path != "status-page.session" || le.Field != tc.field || !errors.Is(e, ErrInvalidLifetimes) {
+						t.Fatalf("%s err = %v (%+v), want %s on field %q at status-page.session", name, e, le, tc.reason, tc.field)
 					}
 					if diag := cfgval.Diagnostic(e, "fallback").Error(); diag == "fallback" {
 						t.Fatalf("%s error %v has no public diagnostic", name, e)
@@ -93,8 +93,8 @@ func TestUISessionConfig(t *testing.T) {
 }
 
 // TestBootstrapUISessionEncrypted checks that locked startup refuses a
-// SOPS-encrypted status_page.session value it cannot read, like every other
-// status_page field.
+// SOPS-encrypted status-page.session value it cannot read, like every other
+// status-page field.
 func TestBootstrapUISessionEncrypted(t *testing.T) {
 	const enc = "ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]"
 	ghKey, _ := testSSHPrivateKeyPEM(t)

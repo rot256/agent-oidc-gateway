@@ -605,7 +605,7 @@ func TestCapabilitiesReviewStrictTemplatesAndCaseConflicts(t *testing.T) {
 	raw := string(loadFilledExampleGatewayYAML(t))
 	makeConfig := func(pairs string) (*Config, error) {
 		s := strings.Replace(raw, "\ncapabilities:\n", "\ncapabilities:\n  custom:\n    description: My set\n    pairs: ["+pairs+"]\n", 1)
-		s = strings.Replace(s, "\ncredential_groups:\n", "\ncredential_groups:\n  my-set: [custom]\n", 1)
+		s = strings.Replace(s, "\ncredential-groups:\n", "\ncredential-groups:\n  my-set: [custom]\n", 1)
 		s = strings.Replace(s, "\naccess:\n", "\naccess:\n  my-set: [\"user:alice\"]\n", 1)
 		return ParseStrict([]byte(s))
 	}

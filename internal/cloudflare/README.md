@@ -30,7 +30,7 @@ one resource, either `com.cloudflare.api.account.zone.<zone id>` or
 Cloudflare to echo this condition and schedules deletion if it differs.
 
 Token validity starts at the current second and ends at the earlier of the
-grant deadline and `now + cloudflare.token_lifetime` (default `10m`, allowed
+grant deadline and `now + cloudflare.token-lifetime` (default `10m`, allowed
 `2m` to `12h`), rounded down to whole seconds. The manager reuses tokens for
 the same grant, scope and target, extending a live token on demand once at most
 half its lifetime remains (keeping the live token and retrying on later
@@ -46,19 +46,19 @@ and discard upstream error text.
 ```yaml
 instance: main          # part of every token name
 cloudflare:
-  account_id: 0123456789abcdef0123456789abcdef
-  api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
-  egress_ips: [192.0.2.10, 2001:db8::/64]
-  token_lifetime: 10m # optional (default 10m, allowed 2m..12h)
+  account-id: 0123456789abcdef0123456789abcdef
+  api-token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
+  egress-ips: [192.0.2.10, 2001:db8::/64]
+  token-lifetime: 10m # optional (default 10m, allowed 2m..12h)
   scopes:
     dns-edit:
-      permission_groups: ["DNS Write", "Zone Read"]
+      permission-groups: ["DNS Write", "Zone Read"]
       description: Read the zone and edit its DNS records.
     workers:
-      permission_groups: ["Workers Scripts Write"]
+      permission-groups: ["Workers Scripts Write"]
       description: Deploy and edit Workers scripts in the account.
 
-credential_groups:
+credential-groups:
   cf-dns: ["cloudflare:dns-edit example.com"]
   cf-workers: ["cloudflare:workers account"]
 access:
@@ -66,7 +66,7 @@ access:
   cf-workers: ["user:alice"]
 ```
 
-- `permission_groups` take IDs (32 hex characters) or names (matched
+- `permission-groups` take IDs (32 hex characters) or names (matched
   case-insensitively; an ambiguous name must be given as an ID). To list the
   groups:
 
@@ -102,7 +102,7 @@ access:
   API, and the names returned by the permission-groups API. If a new
   administrative group appears whose name matches neither, it is not caught:
   review scopes against the permission-groups list when adding them.
-- `egress_ips` must cover every address Bastion's outbound traffic to
+- `egress-ips` must cover every address Bastion's outbound traffic to
   `api.cloudflare.com` can come from. These are ranges, not hosts: any other
   workload behind the same NAT or inside the same CIDR also satisfies the
   condition. `0.0.0.0/0` and `::/0` are accepted but switch IP pinning off; the
@@ -110,7 +110,7 @@ access:
 
 ### Access rules
 
-`cloudflare:<scope> <target>` rules in `credential_groups` match exactly:
+`cloudflare:<scope> <target>` rules in `credential-groups` match exactly:
 
 - Zone names are compared case-insensitively (a trailing dot is ignored).
   `example.com` does not cover `sub.example.com` or the account.
@@ -136,8 +136,8 @@ Bastion's IPs.
 3. **Client IP Address Filtering:** Bastion's egress IPs.
 4. Give it a name that does not have the form `gateway-<instance>-gr_<hex>`
    (for example `bastion-minter`).
-5. Put the value in `cloudflare.api_token` and the account ID in
-   `cloudflare.account_id`.
+5. Put the value in `cloudflare.api-token` and the account ID in
+   `cloudflare.account-id`.
 
 ## Verifying the token policy
 

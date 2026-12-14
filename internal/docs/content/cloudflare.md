@@ -82,12 +82,12 @@ for `cf tunnels` and `cf access`). None of these requests carries the bearer.
 `gw cf` sets `CF_SEND_TELEMETRY=false` unless you set
 `CF_SEND_TELEMETRY` yourself; cf has no setting for the update check.
 
-A bearer is valid for Bastion's `derived_ttl` (default two hours) from
+A bearer is valid for Bastion's `derived-ttl` (default two hours) from
 when gw last issued or reused it, or less if the grant, enrollment or client
 certificate ends first; API calls made with it do not extend it. Each
 `gw cf` run reuses the live bearer, which restarts that period, or mints a
 new one. The upstream Cloudflare API token minted by Bastion is capped
-separately by `cloudflare.token_lifetime` (default `10m`) and extended or
+separately by `cloudflare.token-lifetime` (default `10m`) and extended or
 replaced transparently while the grant is live; shorter lifetimes make more
 Cloudflare API calls but leave a smaller window for an orphaned token.
 

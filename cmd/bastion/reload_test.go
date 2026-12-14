@@ -55,7 +55,7 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 	var options gatewayOptions
 	raw, caPEM := makeGatewayFixture(t, "https://idp.example.com", f.groups, 0, nil, func(plain []byte) []byte {
 		f.plaintext = strings.NewReplacer(
-			"\nclients:", "\nclients:\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client____________________________A"),
+			"\nclients:", "\nclients:\n  removed-client:\n    token-hash: "+config.HashClientToken("gwc_removed_client____________________________A"),
 			"\naccess:", "\n  api: [\"token:use api\"]\n  pending: [\"token:use pending\"]\naccess:\n  api: none\n  pending: [\"user:approver-1\"]",
 		).Replace(string(plain)) + `secrets:
   api:
@@ -147,7 +147,7 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	blob := agekey.ArmorWithPassphrase(t, id.String(), pass)
 	var plain string
 	raw, _ := makeGatewayFixture(t, "https://idp.example.com", groups, 0, nil, func(input []byte) []byte {
-		plain = string(input) + "# bastion-bootstrap\nage_identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
+		plain = string(input) + "# bastion-bootstrap\nage-identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
 		return []byte(plain)
 	})
 	dir := t.TempDir()
@@ -176,15 +176,15 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token.Reveal() == "rotated-test-value" })
-	// Reloading an interactive-unlock config that accidentally encrypted agent_identity.ca_cert must fail.
-	noCAMarker := strings.Replace(next, "  # bastion-bootstrap\n  ca_cert:", "  ca_cert:", 1)
+	// Reloading an interactive-unlock config that accidentally encrypted agent-identity.ca-cert must fail.
+	noCAMarker := strings.Replace(next, "  # bastion-bootstrap\n  ca-cert:", "  ca-cert:", 1)
 	if noCAMarker == next {
-		t.Fatal("fixture missing # bastion-bootstrap above ca_cert")
+		t.Fatal("fixture missing # bastion-bootstrap above ca-cert")
 	}
 	encryptedCA := encryptGatewayFixture(t, []byte(noCAMarker), groups, 0, nil)
-	expectReloadError(t, gw, encryptedCA, "agent_identity.ca_cert must be unencrypted")
+	expectReloadError(t, gw, encryptedCA, "agent-identity.ca-cert must be unencrypted")
 	changed := strings.Replace(next, strings.Split(blob, "\n")[1], "cmVwbGFjZWQtYXJtb3I=", 1) // still valid base64 armor
-	expectReloadError(t, gw, encryptGatewayFixture(t, []byte(changed), groups, 0, nil), "age_identity change requires restart")
+	expectReloadError(t, gw, encryptGatewayFixture(t, []byte(changed), groups, 0, nil), "age-identity change requires restart")
 }
 
 func expectReloadError(t *testing.T, gw *runningGateway, raw []byte, diagnostic string) {
@@ -201,20 +201,20 @@ func expectReloadError(t *testing.T, gw *runningGateway, raw []byte, diagnostic 
 
 func TestReloadChecksBootstrapAndReportsSafeDiagnostics(t *testing.T) {
 	f := startReloadFixture(t, false)
-	noStatusMarker := strings.Replace(f.plaintext, "# bastion-bootstrap\nstatus_page:", "status_page:", 1)
+	noStatusMarker := strings.Replace(f.plaintext, "# bastion-bootstrap\nstatus-page:", "status-page:", 1)
 	if noStatusMarker == f.plaintext {
-		t.Fatal("fixture missing # bastion-bootstrap above status_page")
+		t.Fatal("fixture missing # bastion-bootstrap above status-page")
 	}
 	raw := encryptGatewayFixture(t, []byte(noStatusMarker), f.groups, 0, nil)
-	expectReloadError(t, f.gateway, raw, "status_page.addr must be unencrypted")
-	misplacedAI := strings.Replace(f.plaintext, "\nagent_identity:\n", "\n# bastion-bootstrap\nagent_identity:\n", 1)
+	expectReloadError(t, f.gateway, raw, "status-page.addr must be unencrypted")
+	misplacedAI := strings.Replace(f.plaintext, "\nagent-identity:\n", "\n# bastion-bootstrap\nagent-identity:\n", 1)
 	if misplacedAI == f.plaintext {
-		t.Fatal("fixture missing agent_identity section")
+		t.Fatal("fixture missing agent-identity section")
 	}
-	// A cleartext agent_identity (ca_key included) is the operator's choice.
+	// A cleartext agent-identity (ca-key included) is the operator's choice.
 	cleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), f.groups, 0, nil)
 	if err := f.gateway.svc.Reload(cleartextCAKey); err != nil {
-		t.Fatalf("reload with a cleartext agent_identity: %v", err)
+		t.Fatalf("reload with a cleartext agent-identity: %v", err)
 	}
 	if err := f.gateway.svc.Reload(f.encrypted(t, f.plaintext)); err != nil {
 		t.Fatalf("reload back to the fixture: %v", err)
@@ -234,8 +234,8 @@ func TestReloadRejectsRestartOnlyFields(t *testing.T) {
 	for _, tc := range []struct{ field, old, next string }{
 		{"unlock principals", "unlock:\n  - \"user:approver-1\"", "unlock:\n  - \"user:other\""},
 		{"listen address", "listen:\n  addr: 127.0.0.1:0", "listen:\n  addr: 127.0.0.1:1234"},
-		{"status_page", "status_page:\n  addr: 127.0.0.1:0", "status_page:\n  addr: 127.0.0.1:1234"},
-		{"idp", "client_id: gateway-gw1", "client_id: other-gateway"},
+		{"status-page", "status-page:\n  addr: 127.0.0.1:0", "status-page:\n  addr: 127.0.0.1:1234"},
+		{"idp", "client-id: gateway-gw1", "client-id: other-gateway"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			changed := strings.Replace(f.plaintext, tc.old, tc.next, 1)
@@ -296,7 +296,7 @@ func TestReloadUnchangedConfigAfterNamespaceWriteFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			changed := strings.Replace(f.plaintext, "  removed-client:\n", "  removed-client:\n    identities_not_before: 2026-01-01T00:00:00Z\n", 1)
+			changed := strings.Replace(f.plaintext, "  removed-client:\n", "  removed-client:\n    identities-not-before: 2026-01-01T00:00:00Z\n", 1)
 			if err := svc.Reload(f.encrypted(t, changed)); !errors.Is(err, tc.want) {
 				t.Fatalf("reload with cutoff = %v, want %v", err, tc.want)
 			}
@@ -478,11 +478,11 @@ func TestReloadRejectsFileProviderFailureLikeStartup(t *testing.T) {
 func TestReloadReportsDistinctAWSFailuresWithoutValues(t *testing.T) {
 	f := startReloadFixture(t, false)
 	for _, tc := range []struct{ field, yaml string }{
-		{"aws.access_key_id and aws.secret_access_key", "  access_key_id: confidential-fixture\n"},
-		{"aws.templates.*.session_policy", `  templates:
+		{"aws.access-key-id and aws.secret-access-key", "  access-key-id: confidential-fixture\n"},
+		{"aws.templates.*.session-policy", `  templates:
     read:
-      role_arn: arn:aws:iam::123456789012:role/fixture
-      session_policy: confidential-fixture
+      role-arn: arn:aws:iam::123456789012:role/fixture
+      session-policy: confidential-fixture
 `},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
@@ -754,7 +754,7 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 
 	restricted := strings.ReplaceAll(rotated, "\n  api: none\n", "\n")
 	restricted = strings.ReplaceAll(restricted, "\n  pending: [\"user:approver-1\"]\n", "\n")
-	restricted = strings.Replace(restricted, "\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client____________________________A"), "", 1)
+	restricted = strings.Replace(restricted, "\n  removed-client:\n    token-hash: "+config.HashClientToken("gwc_removed_client____________________________A"), "", 1)
 	if err := svc.Reload(f.encrypted(t, restricted)); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +809,7 @@ func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
 	next := strings.NewReplacer(
 		"\n  pending: none\n", "\n",
 		"idle: 12h", "idle: 10m",
-		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {allowed_bases: [main]}}",
+		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {allowed-bases: [main]}}",
 	).Replace(f.plaintext)
 	if err := svc.Reload(f.encrypted(t, next)); err != nil {
 		t.Fatal(err)
@@ -917,7 +917,7 @@ func TestReloadDoesNotReviveExpiredAuthority(t *testing.T) {
 	if !live {
 		t.Fatal("fixture authority was not live")
 	}
-	short := strings.Replace(f.plaintext, "\n  name_state_dir:", "\n  max_identity_age: 2s\n  name_state_dir:", 1)
+	short := strings.Replace(f.plaintext, "\n  name-state-dir:", "\n  max-identity-age: 2s\n  name-state-dir:", 1)
 	if err := svc.Reload(f.encrypted(t, short)); err != nil {
 		t.Fatal(err)
 	}

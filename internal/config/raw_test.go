@@ -22,8 +22,8 @@ func TestRawSecretConfig(t *testing.T) {
 		{"invalid flag", "    raw: 'private-test-canary'\n", false},
 		{"duplicate flag", "    raw: true\n    raw: false\n", false},
 		{"inject without forwarding", "    raw: true\n    inject: {}\n", false},
-		{"upstream CA without forwarding", "    raw: true\n    upstream_ca: invalid\n", false},
-		{"destination CAs without forwarding", "    raw: true\n    destination_cas: {}\n", false},
+		{"upstream CA without forwarding", "    raw: true\n    upstream-ca: invalid\n", false},
+		{"destination CAs without forwarding", "    raw: true\n    destination-cas: {}\n", false},
 		{"upgrade without forwarding", "    raw: true\n    upgrade: false\n", false},
 		{"forwarding without injection", "    raw: true\n    destinations: [https://api.example.com]\n", false},
 	} {
@@ -56,19 +56,19 @@ func TestRawACLExactRulesAndRequiredCaps(t *testing.T) {
 		valid              bool
 	}{
 		{"auto without cap", "token:raw key", "none", true},
-		{"auto with cap", "token:raw key", "{approvers: none, max_redemptions: 1}", true},
-		{"human with cap", "token:raw key", "{approvers: [user:ops], max_redemptions: 2147483647}", true},
+		{"auto with cap", "token:raw key", "{approvers: none, max-redemptions: 1}", true},
+		{"human with cap", "token:raw key", "{approvers: [user:ops], max-redemptions: 2147483647}", true},
 		{"human without cap", "token:raw key", "[user:ops]", true},
-		{"cap is zero", "token:raw key", "{approvers: none, max_redemptions: 0}", false},
-		{"cap is negative", "token:raw key", "{approvers: none, max_redemptions: -1}", false},
-		{"cap is not an integer", "token:raw key", "{approvers: none, max_redemptions: 2.0}", false},
-		{"cap is null", "token:raw key", "{approvers: none, max_redemptions: null}", false},
-		{"cap overflows", "token:raw key", "{approvers: none, max_redemptions: 2147483648}", false},
-		{"cap without raw permission", "token:use key", "{approvers: none, max_redemptions: 1}", false},
-		{"duplicate approvers", "token:raw key", "{approvers: none, approvers: [user:ops], max_redemptions: 1}", false},
-		{"duplicate cap", "token:raw key", "{approvers: none, max_redemptions: 1, max_redemptions: 2}", false},
-		{"missing approvers", "token:raw key", "{max_redemptions: 1}", false},
-		{"unknown access field", "token:raw key", "{approvers: none, max_redemptions: 1, typo: true}", false},
+		{"cap is zero", "token:raw key", "{approvers: none, max-redemptions: 0}", false},
+		{"cap is negative", "token:raw key", "{approvers: none, max-redemptions: -1}", false},
+		{"cap is not an integer", "token:raw key", "{approvers: none, max-redemptions: 2.0}", false},
+		{"cap is null", "token:raw key", "{approvers: none, max-redemptions: null}", false},
+		{"cap overflows", "token:raw key", "{approvers: none, max-redemptions: 2147483648}", false},
+		{"cap without raw permission", "token:use key", "{approvers: none, max-redemptions: 1}", false},
+		{"duplicate approvers", "token:raw key", "{approvers: none, approvers: [user:ops], max-redemptions: 1}", false},
+		{"duplicate cap", "token:raw key", "{approvers: none, max-redemptions: 1, max-redemptions: 2}", false},
+		{"missing approvers", "token:raw key", "{max-redemptions: 1}", false},
+		{"unknown access field", "token:raw key", "{approvers: none, max-redemptions: 1, typo: true}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var entry AccessEntry

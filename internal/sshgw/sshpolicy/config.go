@@ -21,8 +21,8 @@ import (
 // private key PEM, both decrypted from the SOPS-encrypted config.
 type SSHConfig struct {
 	Addr    string        `yaml:"addr"`
-	HostKey secret.String `yaml:"host_key"`
-	CAKey   secret.String `yaml:"ca_key"`
+	HostKey secret.String `yaml:"host-key"`
+	CAKey   secret.String `yaml:"ca-key"`
 }
 
 // SigningConfig holds the SSH commit-signing private key (§7).
@@ -34,7 +34,7 @@ type SigningConfig struct {
 type BoxConfig struct {
 	Host        string                      `yaml:"host"`
 	Port        int                         `yaml:"port,omitempty"`
-	HostKey     string                      `yaml:"host_key"`
+	HostKey     string                      `yaml:"host-key"`
 	Description string                      `yaml:"description,omitempty"`
 	Accounts    map[string]BoxAccountConfig `yaml:"accounts"`
 }
@@ -62,20 +62,20 @@ func ValidateSSH(s SSHConfig) error {
 			return err
 		}
 		if strings.TrimSpace(s.HostKey.Reveal()) == "" {
-			return errors.New("config: ssh.host_key is required when ssh is configured")
+			return errors.New("config: ssh.host-key is required when ssh is configured")
 		}
 		hostSigner, err := ssh.ParsePrivateKey([]byte(s.HostKey.Reveal()))
 		if err != nil {
-			return errors.New("config: ssh.host_key is not a valid SSH private key")
+			return errors.New("config: ssh.host-key is not a valid SSH private key")
 		}
 		if hostSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
-			return fmt.Errorf("config: ssh.host_key must be an Ed25519 key (got %s)", hostSigner.PublicKey().Type())
+			return fmt.Errorf("config: ssh.host-key must be an Ed25519 key (got %s)", hostSigner.PublicKey().Type())
 		}
 		if strings.TrimSpace(s.CAKey.Reveal()) == "" {
-			return errors.New("config: ssh.ca_key is required when ssh is configured")
+			return errors.New("config: ssh.ca-key is required when ssh is configured")
 		}
 		if _, err := ssh.ParsePrivateKey([]byte(s.CAKey.Reveal())); err != nil {
-			return errors.New("config: ssh.ca_key is not a valid SSH private key")
+			return errors.New("config: ssh.ca-key is not a valid SSH private key")
 		}
 	}
 	return nil
@@ -114,7 +114,7 @@ func ValidateBoxes(boxes map[string]BoxConfig) error {
 			return err
 		}
 		if strings.TrimSpace(box.HostKey) == "" {
-			return fmt.Errorf("config: boxes.%s.host_key is required", boxName)
+			return fmt.Errorf("config: boxes.%s.host-key is required", boxName)
 		}
 		if len(box.Accounts) == 0 {
 			return fmt.Errorf("config: boxes.%s.accounts must not be empty", boxName)

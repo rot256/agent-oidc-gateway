@@ -377,42 +377,42 @@ instance: ssh-git-e2e
 # bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
 # bastion-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
-  https_origin: %q
-  ssh_host: 127.0.0.1
-  ssh_port: %d
-  known_hosts_path: %q
+  https-origin: %q
+  ssh-host: 127.0.0.1
+  ssh-port: %d
+  known-hosts-path: %q
 lifetimes: {idle: 1h}
 ssh:
   addr: %q
-  host_key: %q
-  ca_key: %q
+  host-key: %q
+  ca-key: %q
 signing:
   key: %q
 github:
   token: %q
-  api_base_url: %q
-  ssh_key: %q
-  ssh_upstream_addr: %q
-  host_keys: [%q]
+  api-base-url: %q
+  ssh-key: %q
+  ssh-upstream-addr: %q
+  host-keys: [%q]
   identity: {name: Fixture Owner, email: owner@example.com}
 boxes:
   box:
     host: %q
-    host_key: %q
+    host-key: %q
     accounts:
       %s:
         key: %q
 # bastion-bootstrap
 idp:
   issuer: %q
-  client_id: gateway-enrollment
-  groups_claim: groups
-  groups_scope: groups
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: gateway-enrollment
+  groups-claim: groups
+  groups-scope: groups
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   ssh-all:
     - "github:contents:read %s"
     - "github:contents:write %s@agent/{agent}/*"
@@ -430,7 +430,7 @@ access:
 unlock: ["idp:ops"]
 clients:
   test-agent:
-    token_hash: %q
+    token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
 		f.agentOrigin, sshPort, knownHostsPath,
@@ -769,34 +769,34 @@ instance: lazy-sign-e2e
 # bastion-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
 # bastion-bootstrap
-status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
+status-page: {addr: %q, cert: %q, key: %q, base-url: %q}
 agent:
-  https_origin: %q
-  ssh_host: 127.0.0.1
-  ssh_port: %d
-  known_hosts_path: %q
+  https-origin: %q
+  ssh-host: 127.0.0.1
+  ssh-port: %d
+  known-hosts-path: %q
 lifetimes: {idle: 1h}
 ssh:
   addr: %q
-  host_key: %q
-  ca_key: %q
+  host-key: %q
+  ca-key: %q
 signing:
   key: %q
 github:
   token: %q
-  api_base_url: %q
-  ssh_key: %q
-  ssh_upstream_addr: "127.0.0.1:1"
+  api-base-url: %q
+  ssh-key: %q
+  ssh-upstream-addr: "127.0.0.1:1"
   identity: {name: Fixture Owner, email: owner@example.com}
 # bastion-bootstrap
 idp:
   issuer: %q
-  client_id: gateway-enrollment
-  groups_claim: groups
-  groups_scope: groups
-  username_claim: preferred_username
-  username_claim_unique: true
-credential_groups:
+  client-id: gateway-enrollment
+  groups-claim: groups
+  groups-scope: groups
+  username-claim: preferred_username
+  username-claim-unique: true
+credential-groups:
   sign-only:
     - "sign:commit"
   sign-tag-only:
@@ -810,7 +810,7 @@ access:
 unlock: ["idp:ops"]
 clients:
   test-agent:
-    token_hash: %q
+    token-hash: %q
 `, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin,
 		f.agentOrigin, sshPort, knownHostsPath,

@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	ErrRestartRequired     = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
+	ErrRestartRequired     = errors.New("enroll: agent-identity name-state-dir and namespace-id changes require restart")
 	ErrLocked              = errors.New("enrollment is locked")
 	ErrConfigRetired       = errors.New("enroll: activation retired while reload was in flight")
 	ErrAlreadyUnlocked     = errors.New("enroll: Bastion is already unlocked")
@@ -454,14 +454,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 		return err
 	}
 	if len(clientsCopy) > 0 && rc.AgentIdentity == nil {
-		return errors.New("enroll: agent_identity is required when clients is nonempty")
+		return errors.New("enroll: agent-identity is required when clients is nonempty")
 	}
 
 	var advertised string
 	if strings.TrimSpace(rc.AdvertisedOrigin) != "" {
 		co, err := tlsutil.CanonicalizeOrigin(rc.AdvertisedOrigin)
 		if err != nil {
-			return fmt.Errorf("enroll: invalid agent.https_origin: %w", err)
+			return fmt.Errorf("enroll: invalid agent.https-origin: %w", err)
 		}
 		advertised = co.Canonical
 	}
@@ -490,10 +490,10 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	}
 
 	if recoveryCP != nil && rc.AgentIdentity == nil {
-		return errors.New("enroll: recovery checkpoint requires agent_identity configuration")
+		return errors.New("enroll: recovery checkpoint requires agent-identity configuration")
 	}
 	if recoveryCP != nil && recoveryCP.NamespaceID != nsID {
-		return fmt.Errorf("%w: config namespace_id %q != checkpoint %q", namestore.ErrNamespaceMismatch, nsID, recoveryCP.NamespaceID)
+		return fmt.Errorf("%w: config namespace-id %q != checkpoint %q", namestore.ErrNamespaceMismatch, nsID, recoveryCP.NamespaceID)
 	}
 
 	if s.beforeCommitHook != nil {

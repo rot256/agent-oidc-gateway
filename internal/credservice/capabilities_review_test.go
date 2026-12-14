@@ -13,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/examplegateway"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -1257,17 +1258,17 @@ func reviewStrictExampleConfig(t *testing.T, acl string) *config.Config {
 	head, _, _ := strings.Cut(raw, "\ncapabilities:\n")
 	_, tail, _ := strings.Cut(raw, "\nlifetimes:\n")
 	raw = head + "\ncapabilities:\n" + acl + "\n  \"gateway:sessions\": [\"user:alice\"]\n  \"gateway:revoke\": [\"user:alice\"]\nlifetimes:\n" + tail
-	raw = strings.Replace(raw, "    staging:\n", "    staging:\n      scope_label_keys: [env]\n", 1)
+	raw = strings.Replace(raw, "    staging:\n", "    staging:\n      scope-label-keys: [env]\n", 1)
 	pre, tmpl, ok := strings.Cut(raw, "    example-role:\n")
 	if !ok {
 		t.Fatal("example template missing")
 	}
 	raw = pre + "    first:\n" + strings.ReplaceAll(tmpl, "example-role", "first") + "\n    second:\n" + strings.ReplaceAll(tmpl, "example-role", "second")
-	raw = strings.Replace(raw, "https_origin: https://gateway.internal:8443", "https_origin: https://gateway.internal", 1)
 	cfg, e := config.ParseStrict([]byte(raw))
 	if e != nil {
 		t.Fatal(e)
 	}
+	cfg.Agent.HTTPSOrigin = enrolled.Origin
 	return cfg
 }
 
@@ -1399,7 +1400,7 @@ func TestCapabilitiesReviewHeldTermsAndAWSIP(t *testing.T) {
 			rules := `  kit:
     description: Kit
     pairs: ["aws:assume=first", "aws:assume=second", "gateway:logs"]
-credential_groups:
+credential-groups:
   cloud: ["aws:assume first", "aws:assume second"]
   logs: ["gateway:logs"]
 access:
@@ -1494,7 +1495,7 @@ func TestCapabilitiesReviewHetznerScopeProjectionDiscovery(t *testing.T) {
 				cfg := reviewStrictExampleConfig(t, strings.ReplaceAll(`  kit:
     description: Kit
     pairs: ["hcloud:dangerous=staging", "gateway:logs"]
-credential_groups:
+credential-groups:
   cloud: ["hcloud:dangerous staging*", "hcloud:write staging*"]
   logs: ["gateway:logs"]
 access:
@@ -1550,7 +1551,7 @@ func TestCapabilitiesReviewStandingAndHeldLifetimes(t *testing.T) {
 			rules := `  kit:
     description: Kit
     pairs: ["github:contents:read=acme/app", "github:issues:read=acme/app", "gateway:logs"]
-credential_groups:
+credential-groups:
   code: ["github:contents:write acme/*@agent/{agent}/*"]
   bugs: ["github:issues:read acme/*"]
   logs: ["gateway:logs"]

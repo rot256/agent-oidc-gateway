@@ -19,7 +19,7 @@ func storedTestConfig(t *testing.T, groups, access, extra string) string {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 	for _, r := range [][2]string{
-		{"credential_groups:\n", "credential_groups:\n" + groups},
+		{"credential-groups:\n", "credential-groups:\n" + groups},
 		{"access:\n", "access:\n" + access},
 		{"lifetimes:\n  idle: 12h\n", "lifetimes:\n  idle: 12h\n" + extra},
 	} {
@@ -124,7 +124,7 @@ func TestStoredCreatorLifetime(t *testing.T) {
 	if !errors.As(err, &le) || le.Reason != LifetimesIdleExceedsMax || le.Path != "tokenize.lifetimes" {
 		t.Fatalf("idle above max: err = %v", err)
 	}
-	for _, bad := range []string{"tokenize:\n  lifetimes: {derived_ttl: 1h}\n", "tokenize:\n  description: x\n"} {
+	for _, bad := range []string{"tokenize:\n  lifetimes: {derived-ttl: 1h}\n", "tokenize:\n  description: x\n"} {
 		if _, err := ParseStrict([]byte(storedTestConfig(t, "", "", bad))); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}

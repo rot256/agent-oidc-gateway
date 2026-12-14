@@ -124,7 +124,7 @@ type HandlerOption func(*Handler)
 // trusting the incoming Host header. It panics if rawURL is not a valid HTTPS origin.
 func WithBaseURL(rawURL string) HandlerOption {
 	trimmed := strings.TrimSpace(rawURL)
-	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", trimmed); err != nil {
+	if err := cfgval.ValidateHTTPSOrigin("status-page.base-url", trimmed); err != nil {
 		panic("statuspage: " + err.Error())
 	}
 	u, err := url.Parse(strings.TrimRight(trimmed, "/"))
@@ -138,7 +138,7 @@ func WithBaseURL(rawURL string) HandlerOption {
 	}
 }
 
-// WithSessionLifetime sets the sign-in session lifetime (status_page.session)
+// WithSessionLifetime sets the sign-in session lifetime (status-page.session)
 // in place of the defaults. It panics if either duration is not positive.
 func WithSessionLifetime(lt config.UISessionLifetime) HandlerOption {
 	checkSessionLifetime(lt)

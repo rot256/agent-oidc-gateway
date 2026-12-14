@@ -104,7 +104,7 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 	}{
 		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
 		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = secret.New("changed") }},
-		{"github.ssh_upstream_addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
+		{"github.ssh-upstream-addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
 	} {
 		next := *cfg
 		tc.edit(&next)
@@ -229,7 +229,7 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 }
 
 // An approval-free AWS rule is standing access even when its template takes
-// the agent's source IP and sets no source_ips: the operator decided.
+// the agent's source IP and sets no source-ips: the operator decided.
 func TestAWSApprovalFreeWithoutCeilingIsStanding(t *testing.T) {
 	cfg := testConfig()
 	cfg.CredentialGroups = map[string][]string{"aws-auto": {"aws:assume agent-only"}}
@@ -745,7 +745,7 @@ func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
 	next := *core.cfg
 	next.GitHub.APIBaseURL = urlB
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatalf("applyConfig changing only github.api_base_url: %v", err)
+		t.Fatalf("applyConfig changing only github.api-base-url: %v", err)
 	}
 
 	core.mu.RLock()

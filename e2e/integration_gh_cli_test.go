@@ -48,7 +48,7 @@ func TestIntegrationGWGHCLI(t *testing.T) {
 
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
+	plain = strings.Replace(plain, "credential-groups:\n", "credential-groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\"]\n", 1)
 	// Standing access: the CLI path, not approvals, is under test here.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: none\n", 1)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {

@@ -22,7 +22,7 @@ type PairAdvice struct {
 	Refused bool
 	// MaxRedemptions is the redemption budget to request a raw secret
 	// with: zero (no budget) unless only access entries that configure
-	// max_redemptions would grant it, then one of their caps.
+	// max-redemptions would grant it, then one of their caps.
 	MaxRedemptions int
 	// Alternative is an allowed pair that serves the same purpose when the
 	// pair is refused, such as a branch under the agent's own prefix or the
@@ -112,7 +112,7 @@ func (c *memoryCore) adviseLocked(p agentpki.SealedPrincipal, pair grants.Pair) 
 // rawBudget returns the redemption budget a request for the raw secret in
 // terms needs under cfg, preferring the path that approves it at once:
 // zero when a path takes a request without a budget, otherwise the
-// max_redemptions of the access entry on that path that would grant it
+// max-redemptions of the access entry on that path that would grant it
 // (the largest when several would). ok is false when policy refuses every
 // budget.
 func rawBudget(cfg *config.Config, terms config.ApprovalPair) (budget int, ok bool) {

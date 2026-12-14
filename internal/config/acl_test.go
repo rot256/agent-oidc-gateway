@@ -156,7 +156,7 @@ func TestACLValidationErrors(t *testing.T) {
 			wantErr: `invalid ssh permission mode`,
 		},
 		{
-			name:    "forbidden OIDC scope in credential_groups",
+			name:    "forbidden OIDC scope in credential-groups",
 			replace: `  all-github: ["github:* acme/*"]`,
 			with:    `  all-github: ["openid"]`,
 			wantErr: `forbidden OIDC scope`,
@@ -185,13 +185,13 @@ func TestACLValidationErrors(t *testing.T) {
 
 func TestParseBootstrapStatusPage(t *testing.T) {
 	raw := []byte(`instance: gw1
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/s.crt
   key: /tmp/s.key
 idp:
   issuer: https://idp.example.com
-  client_id: gw-ui
+  client-id: gw-ui
 unlock:
   - "user:alice"
   - "idp:gateway-ops"
@@ -206,24 +206,24 @@ unlock:
 	if len(bs.UnlockPrincipals) != 2 || bs.UnlockPrincipals[0] != "user:alice" || bs.UnlockPrincipals[1] != "idp:gateway-ops" {
 		t.Fatalf("unexpected UnlockPrincipals: %+v", bs.UnlockPrincipals)
 	}
-	if minimal, err := ParseBootstrapStatusPage([]byte("instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/s.crt\n  key: /tmp/s.key\n")); err != nil || minimal.UIClientID != "bastion-gw1-ui" {
+	if minimal, err := ParseBootstrapStatusPage([]byte("instance: gw1\nstatus-page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/s.crt\n  key: /tmp/s.key\n")); err != nil || minimal.UIClientID != "bastion-gw1-ui" {
 		t.Fatalf("minimal bootstrap = %+v, %v", minimal, err)
 	}
-	statusOnly := []byte("\nstatus_page:\n  addr: 100.64.0.10:8444\n  cert: /etc/bastion/certs/ui.example.internal.crt\n  key: /etc/bastion/certs/ui.example.internal.key\n")
+	statusOnly := []byte("\nstatus-page:\n  addr: 100.64.0.10:8444\n  cert: /etc/bastion/certs/ui.example.internal.crt\n  key: /etc/bastion/certs/ui.example.internal.key\n")
 	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/bastion/certs/ui.example.internal.crt" || only.Key.Reveal() != "/etc/bastion/certs/ui.example.internal.key" {
-		t.Fatalf("status_page-only bootstrap = %+v, %v", only, err)
+		t.Fatalf("status-page-only bootstrap = %+v, %v", only, err)
 	}
-	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base_url: https://ui.example.internal:8444/\n")...)
+	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base-url: https://ui.example.internal:8444/\n")...)
 	if bsHTTPS, err := ParseBootstrapStatusPage(withHTTPSBase); err != nil || bsHTTPS.EffectiveBaseURL() != "https://ui.example.internal:8444" {
-		t.Fatalf("https status_page.base_url bootstrap = %+v, %v", bsHTTPS, err)
+		t.Fatalf("https status-page.base-url bootstrap = %+v, %v", bsHTTPS, err)
 	}
 
 	for name, bad := range map[string]string{
-		"encrypted status_page.key":      strings.Replace(string(statusOnly), "/etc/bastion/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
-		"encrypted status_page.base_url": string(statusOnly) + "  base_url: ENC[AES256_GCM,data:abc]\n",
-		"http status_page.base_url":      string(statusOnly) + "  base_url: http://ui.example.internal\n",
-		"path in status_page.base_url":   string(statusOnly) + "  base_url: https://ui.example.internal/ui\n",
-		"query in status_page.base_url":  string(statusOnly) + "  base_url: https://ui.example.internal?x=1\n",
+		"encrypted status-page.key":      strings.Replace(string(statusOnly), "/etc/bastion/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
+		"encrypted status-page.base-url": string(statusOnly) + "  base-url: ENC[AES256_GCM,data:abc]\n",
+		"http status-page.base-url":      string(statusOnly) + "  base-url: http://ui.example.internal\n",
+		"path in status-page.base-url":   string(statusOnly) + "  base-url: https://ui.example.internal/ui\n",
+		"query in status-page.base-url":  string(statusOnly) + "  base-url: https://ui.example.internal?x=1\n",
 		"bare unlock principal":          strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1),
 		"encrypted unlock entry":         strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1),
 	} {
@@ -242,8 +242,8 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		return "    " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n    ")
 	}
 
-	valid := "agent_identity:\n  name_state_dir: ENC[AES256_GCM,data:abc]\n  namespace_id: ENC[AES256_GCM,data:def]\n  # bastion-bootstrap\n  ca_cert: |\n" +
-		indent(string(ca.CertPEM)) + "\n  ca_key: ENC[AES256_GCM,data:secret]\n"
+	valid := "agent-identity:\n  name-state-dir: ENC[AES256_GCM,data:abc]\n  namespace-id: ENC[AES256_GCM,data:def]\n  # bastion-bootstrap\n  ca-cert: |\n" +
+		indent(string(ca.CertPEM)) + "\n  ca-key: ENC[AES256_GCM,data:secret]\n"
 	cert, err := ParseBootstrapClientCACert([]byte(valid))
 	if err != nil {
 		t.Fatalf("ParseBootstrapClientCACert valid: %v", err)
@@ -253,8 +253,8 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 	}
 
 	for name, raw := range map[string]string{
-		"omitted agent_identity": "instance: gw1\n",
-		"null agent_identity":    "instance: gw1\nagent_identity: null\n",
+		"omitted agent-identity": "instance: gw1\n",
+		"null agent-identity":    "instance: gw1\nagent-identity: null\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := ParseBootstrapClientCACert([]byte(raw))
@@ -272,47 +272,47 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		forbidSub string
 	}{
 		{
-			name:    "missing ca_cert",
-			raw:     "agent_identity:\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			name:    "missing ca-cert",
+			raw:     "agent-identity:\n  ca-key: ENC[AES256_GCM,data:secret]\n",
 			wantErr: ErrBootstrapCACertMissing,
 			wantSub: "# bastion-bootstrap",
 		},
 		{
-			name:    "empty ca_cert",
-			raw:     "agent_identity:\n  ca_cert: \"\"\n",
+			name:    "empty ca-cert",
+			raw:     "agent-identity:\n  ca-cert: \"\"\n",
 			wantErr: ErrBootstrapCACertMissing,
 		},
 		{
-			name:    "null ca_cert",
-			raw:     "agent_identity:\n  ca_cert: null\n",
+			name:    "null ca-cert",
+			raw:     "agent-identity:\n  ca-cert: null\n",
 			wantErr: ErrBootstrapCACertMissing,
 		},
 		{
-			name:    "encrypted ca_cert",
-			raw:     "agent_identity:\n  ca_cert: ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			name:    "encrypted ca-cert",
+			raw:     "agent-identity:\n  ca-cert: ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]\n  ca-key: ENC[AES256_GCM,data:secret]\n",
 			wantErr: ErrBootstrapCACertEncrypted,
 			wantSub: "# bastion-bootstrap",
 		},
 		{
-			name:    "encrypted agent_identity scalar",
-			raw:     "agent_identity: ENC[AES256_GCM,data:xyz]\n",
+			name:    "encrypted agent-identity scalar",
+			raw:     "agent-identity: ENC[AES256_GCM,data:xyz]\n",
 			wantErr: ErrBootstrapCACertEncrypted,
 			wantSub: "# bastion-bootstrap",
 		},
 		{
-			name:      "private key pasted into ca_cert",
-			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.KeyPEM)) + "\n",
+			name:      "private key pasted into ca-cert",
+			raw:       "agent-identity:\n  ca-cert: |\n" + indent(string(ca.KeyPEM)) + "\n",
 			wantErr:   ErrBootstrapCACertInvalid,
 			forbidSub: "BEGIN PRIVATE KEY",
 		},
 		{
-			name:    "non-PEM ca_cert",
-			raw:     "agent_identity:\n  ca_cert: not-a-pem\n",
+			name:    "non-PEM ca-cert",
+			raw:     "agent-identity:\n  ca-cert: not-a-pem\n",
 			wantErr: ErrBootstrapCACertInvalid,
 		},
 		{
-			name:    "non-mapping agent_identity",
-			raw:     "agent_identity:\n  - list-entry\n",
+			name:    "non-mapping agent-identity",
+			raw:     "agent-identity:\n  - list-entry\n",
 			wantErr: ErrBootstrapCACertInvalid,
 		},
 	}

@@ -63,14 +63,14 @@ func SilenceSOPSLogging() {
 
 var (
 	// ErrBootstrapCACertMissing is returned when locked startup cannot find
-	// a cleartext agent_identity.ca_cert value.
-	ErrBootstrapCACertMissing = errors.New("bootstrap yaml: agent_identity.ca_cert is missing")
-	// ErrBootstrapCACertEncrypted is returned when agent_identity.ca_cert is
+	// a cleartext agent-identity.ca-cert value.
+	ErrBootstrapCACertMissing = errors.New("bootstrap yaml: agent-identity.ca-cert is missing")
+	// ErrBootstrapCACertEncrypted is returned when agent-identity.ca-cert is
 	// still SOPS-encrypted during locked startup.
-	ErrBootstrapCACertEncrypted = errors.New("bootstrap yaml: agent_identity.ca_cert is encrypted")
-	// ErrBootstrapCACertInvalid is returned when cleartext agent_identity.ca_cert
+	ErrBootstrapCACertEncrypted = errors.New("bootstrap yaml: agent-identity.ca-cert is encrypted")
+	// ErrBootstrapCACertInvalid is returned when cleartext agent-identity.ca-cert
 	// is not a valid ML-DSA-65 client CA certificate.
-	ErrBootstrapCACertInvalid = errors.New("bootstrap yaml: agent_identity.ca_cert is invalid")
+	ErrBootstrapCACertInvalid = errors.New("bootstrap yaml: agent-identity.ca-cert is invalid")
 )
 
 // sopsEnvMu serializes in-process environment sanitization around sops/v3/decrypt.
@@ -581,13 +581,13 @@ type BootstrapStatusPage struct {
 	UsernameClaimUnique bool
 	UnlockPrincipals    []string
 	// Session is the effective owner UI sign-in session lifetime from
-	// cleartext status_page.session, defaults when unset.
+	// cleartext status-page.session, defaults when unset.
 	Session UISessionLifetime
 }
 
 // EffectiveBaseURL returns the canonical https:// origin used for owner approve,
 // Origin checks, and OIDC callback URLs, defaulting to https://<addr> when
-// base_url is omitted.
+// base-url is omitted.
 func (b BootstrapStatusPage) EffectiveBaseURL() string {
 	if s := strings.TrimSpace(b.BaseURL); s != "" {
 		return strings.TrimRight(s, "/")
@@ -603,9 +603,9 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	spNode := findMappingValue(root, "status_page")
+	spNode := findMappingValue(root, "status-page")
 	if spNode == nil || spNode.Kind != yaml.MappingNode {
-		err := errors.New("bootstrap yaml: missing status_page mapping")
+		err := errors.New("bootstrap yaml: missing status-page mapping")
 		return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 	}
 	getPlainFrom := func(mapping *yaml.Node, prefix, key string, required bool) (string, error) {
@@ -666,31 +666,31 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		}
 	}
 
-	addr, err := getPlainFrom(spNode, "status_page.", "addr", true)
+	addr, err := getPlainFrom(spNode, "status-page.", "addr", true)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	if err := cfgval.ValidateHostPort("status_page.addr", addr); err != nil {
-		return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: status_page.addr must be host:port", err)
+	if err := cfgval.ValidateHostPort("status-page.addr", addr); err != nil {
+		return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: status-page.addr must be host:port", err)
 	}
-	certPath, err := getPlainFrom(spNode, "status_page.", "cert", true)
+	certPath, err := getPlainFrom(spNode, "status-page.", "cert", true)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	keyPath, err := getPlainFrom(spNode, "status_page.", "key", true)
+	keyPath, err := getPlainFrom(spNode, "status-page.", "key", true)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	baseURL, err := getPlainFrom(spNode, "status_page.", "base_url", false)
+	baseURL, err := getPlainFrom(spNode, "status-page.", "base-url", false)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
 	if baseURL != "" {
-		if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", baseURL); err != nil {
-			return BootstrapStatusPage{}, cfgval.Check("invalid status_page.base_url configuration", err)
+		if err := cfgval.ValidateHTTPSOrigin("status-page.base-url", baseURL); err != nil {
+			return BootstrapStatusPage{}, cfgval.Check("invalid status-page.base-url configuration", err)
 		}
 	}
-	uiClientID, err := getPlainFrom(spNode, "status_page.", "ui_client_id", false)
+	uiClientID, err := getPlainFrom(spNode, "status-page.", "ui-client-id", false)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
@@ -702,14 +702,14 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	var usernameClaimUnique bool
 	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
 		issuer, _ = getPlainFrom(idpNode, "idp.", "issuer", false)
-		idpClientID, _ = getPlainFrom(idpNode, "idp.", "client_id", false)
-		// idp.client_secret is never read from cleartext bootstrap YAML; when
+		idpClientID, _ = getPlainFrom(idpNode, "idp.", "client-id", false)
+		// idp.client-secret is never read from cleartext bootstrap YAML; when
 		// configured for unattended startup it stays encrypted and is populated
 		// after SOPS decryption.
-		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups_claim", false)
-		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups_scope", false)
-		usernameClaim, _ = getPlainFrom(idpNode, "idp.", "username_claim", false)
-		if uNode := findMappingValue(idpNode, "username_claim_unique"); uNode != nil && uNode.Kind == yaml.ScalarNode {
+		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups-claim", false)
+		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups-scope", false)
+		usernameClaim, _ = getPlainFrom(idpNode, "idp.", "username-claim", false)
+		if uNode := findMappingValue(idpNode, "username-claim-unique"); uNode != nil && uNode.Kind == yaml.ScalarNode {
 			usernameClaimUnique = strings.EqualFold(strings.TrimSpace(uNode.Value), "true")
 		}
 	}
@@ -761,10 +761,10 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 }
 
 // ErrBootstrapSessionEncrypted reports a SOPS-encrypted value under
-// status_page.session: locked startup must read the session lifetime.
-var ErrBootstrapSessionEncrypted = errors.New("bootstrap yaml: status_page.session must be unencrypted")
+// status-page.session: locked startup must read the session lifetime.
+var ErrBootstrapSessionEncrypted = errors.New("bootstrap yaml: status-page.session must be unencrypted")
 
-// parseBootstrapUISession decodes the cleartext status_page.session node
+// parseBootstrapUISession decodes the cleartext status-page.session node
 // (nil or null when unset) with the same rules as the decrypted config.
 func parseBootstrapUISession(node *yaml.Node) (UISessionLifetime, error) {
 	var s UISessionConfig
@@ -788,12 +788,12 @@ func parseBootstrapUISession(node *yaml.Node) (UISessionLifetime, error) {
 }
 
 // ParseBootstrapClientCACert extracts and strictly validates the cleartext
-// agent_identity.ca_cert ML-DSA-65 client CA certificate from a SOPS-encrypted
-// YAML file without decrypting it. When agent_identity is omitted or null, it
+// agent-identity.ca-cert ML-DSA-65 client CA certificate from a SOPS-encrypted
+// YAML file without decrypting it. When agent-identity is omitted or null, it
 // returns (nil, nil) so gateways without agent identity can start locked with
-// an empty client CA pool. When agent_identity is present, locked startup
-// requires ca_cert in cleartext so the agent listener can complete mTLS
-// handshakes and answer HTTP 503 locked while ca_key and encrypted state remain
+// an empty client CA pool. When agent-identity is present, locked startup
+// requires ca-cert in cleartext so the agent listener can complete mTLS
+// handshakes and answer HTTP 503 locked while ca-key and encrypted state remain
 // sealed.
 func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error) {
 	root, err := decodeSingleMappingYAML(encryptedYAML, "bootstrap yaml")
@@ -802,17 +802,17 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	}
 
 	const (
-		missingMsg   = `bootstrap yaml: agent_identity.ca_cert is required in cleartext for locked startup (place "# bastion-bootstrap" directly above ca_cert under agent_identity and re-encrypt with SOPS)`
-		encryptedMsg = `bootstrap yaml: agent_identity.ca_cert must be unencrypted for locked startup (place "# bastion-bootstrap" directly above ca_cert under agent_identity and re-encrypt with SOPS)`
+		missingMsg   = `bootstrap yaml: agent-identity.ca-cert is required in cleartext for locked startup (place "# bastion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
+		encryptedMsg = `bootstrap yaml: agent-identity.ca-cert must be unencrypted for locked startup (place "# bastion-bootstrap" directly above ca-cert under agent-identity and re-encrypt with SOPS)`
 	)
 
-	aiNode := findMappingValue(root, "agent_identity")
+	aiNode := findMappingValue(root, "agent-identity")
 	if aiNode != nil && aiNode.Tag != "!!null" {
 		if aiNode.Kind == yaml.ScalarNode && isSOPSEncryptedScalar(aiNode) {
 			return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
 		}
 		if aiNode.Kind != yaml.MappingNode {
-			const msg = "bootstrap yaml: agent_identity must be a mapping"
+			const msg = "bootstrap yaml: agent-identity must be a mapping"
 			return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
 		}
 	}
@@ -820,12 +820,12 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 		return nil, nil
 	}
 
-	certNode := findMappingValue(aiNode, "ca_cert")
+	certNode := findMappingValue(aiNode, "ca-cert")
 	if certNode == nil || certNode.Tag == "!!null" {
 		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
 	}
 	if certNode.Kind != yaml.ScalarNode {
-		const msg = "bootstrap yaml: agent_identity.ca_cert must be a PEM string"
+		const msg = "bootstrap yaml: agent-identity.ca-cert must be a PEM string"
 		return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
 	}
 	rawPEM := strings.TrimSpace(certNode.Value)
@@ -838,7 +838,7 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 
 	cert, err := agentpki.ParseAndValidateCACert([]byte(rawPEM))
 	if err != nil {
-		return nil, cfgval.Check("bootstrap yaml: agent_identity.ca_cert is invalid", fmt.Errorf("%w: %w", ErrBootstrapCACertInvalid, err))
+		return nil, cfgval.Check("bootstrap yaml: agent-identity.ca-cert is invalid", fmt.Errorf("%w: %w", ErrBootstrapCACertInvalid, err))
 	}
 	return cert, nil
 }

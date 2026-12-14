@@ -622,7 +622,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	f.githubOrigin = origin
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", enrolled.Namespace(t, time.Now()), enrolled.Token, "")
 	plain = strings.Replace(plain, "  token: ghp_enrollment_fixture", fmt.Sprintf("  token: %q", githubToken), 1)
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:write acme/1\"]\n", 1)
+	plain = strings.Replace(plain, "credential-groups:\n", "credential-groups:\n  fixture-github: [\"github:* acme/widgets\", \"github:contents:write acme/widgets@main\", \"github:projects:write acme/1\"]\n", 1)
 	// Approved grants, not standing access: the test covers refusals before
 	// each grant exists.
 	plain = strings.Replace(plain, "access:\n", "access:\n  fixture-github: [\"idp:ops\"]\n", 1)

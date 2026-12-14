@@ -1559,7 +1559,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 		_ = who.Body.Close()
 	}
 
-	// 4. Restart Service on the same name_state_dir under 30d max_identity_age: alpha MUST STILL authenticate!
+	// 4. Restart Service on the same name_state_dir under 30d max-identity-age: alpha MUST STILL authenticate!
 	if err := h.svc.Close(); err != nil {
 		t.Fatal(err)
 	}

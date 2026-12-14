@@ -88,7 +88,7 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 	sampleHash := HashClientToken("gwc_sample_config_test_token_0123456789")
-	baseNoClients := strings.Replace(base, "clients:\n  claude:\n    token_hash: \""+sampleHash+"\"\n", "", 1)
+	baseNoClients := strings.Replace(base, "clients:\n  claude:\n    token-hash: \""+sampleHash+"\"\n", "", 1)
 
 	// Missing or empty clients is accepted at startup (bootstrap requests receive 401).
 	cfgEmpty, err := ParseStrict([]byte(baseNoClients))
@@ -100,7 +100,7 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	}
 
 	goodHash := HashClientToken("gwc_test_token_value_1234567890_______________A")
-	withValid := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"" + goodHash + "\"\n"
+	withValid := baseNoClients + "\nclients:\n  claude:\n    token-hash: \"" + goodHash + "\"\n"
 	cfg, err := ParseStrict([]byte(withValid))
 	if err != nil {
 		t.Fatalf("ParseStrict with valid clients: %v", err)
@@ -112,20 +112,20 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	if limit := cfg.Clients["claude"].SessionLimit(); limit != DefaultMaxClientSessions {
 		t.Fatalf("default session limit = %d", limit)
 	}
-	withLimit, err := ParseStrict([]byte(withValid + "    max_sessions: 3\n"))
+	withLimit, err := ParseStrict([]byte(withValid + "    max-sessions: 3\n"))
 	if err != nil || withLimit.Clients["claude"].SessionLimit() != 3 {
 		t.Fatalf("validate client cap: %v", err)
 	}
-	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(errCauseText(err), "max_sessions must not be negative") {
+	if _, err := ParseStrict([]byte(withValid + "    max-sessions: -1\n")); err == nil || !strings.Contains(errCauseText(err), "max-sessions must not be negative") {
 		t.Fatalf("accepted negative client cap: %v", err)
 	}
 
-	withUnknownPrefix := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha512:" + strings.Repeat("a", 64) + "\"\n"
+	withUnknownPrefix := baseNoClients + "\nclients:\n  claude:\n    token-hash: \"sha512:" + strings.Repeat("a", 64) + "\"\n"
 	if _, err := ParseStrict([]byte(withUnknownPrefix)); err == nil || !strings.Contains(errCauseText(err), "sha256:") {
 		t.Fatalf("expected unknown prefix error, got %v", err)
 	}
 
-	withMalformed := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha256:NOTHEX\"\n"
+	withMalformed := baseNoClients + "\nclients:\n  claude:\n    token-hash: \"sha256:NOTHEX\"\n"
 	if _, err := ParseStrict([]byte(withMalformed)); err == nil || !strings.Contains(errCauseText(err), "64 lowercase hex") {
 		t.Fatalf("expected malformed digest error, got %v", err)
 	}

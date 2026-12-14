@@ -21,37 +21,37 @@ import (
 const (
 	// DefaultTokenLifetime is the default cap on a minted Cloudflare token's lifetime.
 	DefaultTokenLifetime = 10 * time.Minute
-	// MinTokenLifetime is the shortest configurable cloudflare.token_lifetime.
+	// MinTokenLifetime is the shortest configurable cloudflare.token-lifetime.
 	// At 2m, the half-lifetime extension threshold (1m) covers the full
 	// 2*apiTimeout (60s) budget of an extend plus fallback mint while bounding
 	// steady-state extensions to at most one per minute per active token.
 	MinTokenLifetime = 2 * time.Minute
-	// MaxTokenLifetime is the longest configurable cloudflare.token_lifetime.
+	// MaxTokenLifetime is the longest configurable cloudflare.token-lifetime.
 	MaxTokenLifetime = 12 * time.Hour
 )
 
-// ErrInvalidTokenLifetime reports a cloudflare.token_lifetime that is malformed
+// ErrInvalidTokenLifetime reports a cloudflare.token-lifetime that is malformed
 // or outside [MinTokenLifetime, MaxTokenLifetime].
-var ErrInvalidTokenLifetime = errors.New("cloudflare.token_lifetime must be a duration between 2m and 12h")
+var ErrInvalidTokenLifetime = errors.New("cloudflare.token-lifetime must be a duration between 2m and 12h")
 
 // Config is the `cloudflare:` section of Bastion config.
 type Config struct {
 	// AccountID is the Cloudflare account that owns the minted tokens.
-	AccountID string `yaml:"account_id"`
+	AccountID string `yaml:"account-id"`
 	// APIToken is the minting token. It needs "Account API Tokens Write" and
 	// is effectively account admin.
-	APIToken secret.String `yaml:"api_token"`
+	APIToken secret.String `yaml:"api-token"`
 	// EgressIPs lists Bastion's egress IPs or CIDR ranges. Every minted
 	// token is limited to them.
-	EgressIPs []string `yaml:"egress_ips"`
+	EgressIPs []string `yaml:"egress-ips"`
 	// TokenLifetime caps how long each minted token stays valid before it must
 	// be extended or replaced (default 10m, allowed 2m..12h).
-	TokenLifetime *cfgval.Duration `yaml:"token_lifetime,omitempty"`
+	TokenLifetime *cfgval.Duration `yaml:"token-lifetime,omitempty"`
 	// Scopes maps a scope name to the permission groups a minted token gets.
 	Scopes map[string]Scope `yaml:"scopes"`
 }
 
-// EffectiveTokenLifetime returns token_lifetime or DefaultTokenLifetime (10m).
+// EffectiveTokenLifetime returns token-lifetime or DefaultTokenLifetime (10m).
 func (c *Config) EffectiveTokenLifetime() time.Duration {
 	if c == nil || c.TokenLifetime == nil {
 		return DefaultTokenLifetime
@@ -83,7 +83,7 @@ func CredentialSummaries(cfg *Config, loadedAt time.Time) []cfgval.CredentialSum
 type Scope struct {
 	// PermissionGroups are permission group IDs (32 hex characters) or names.
 	// Names are resolved once through the permission-groups API.
-	PermissionGroups []string `yaml:"permission_groups"`
+	PermissionGroups []string `yaml:"permission-groups"`
 	// Description is shown to agents in capabilities and docs.
 	Description string `yaml:"description,omitempty"`
 }
@@ -139,18 +139,18 @@ func AnyAddress(prefix string) bool {
 func (c *Config) Validate() error {
 	c.AccountID = strings.TrimSpace(c.AccountID)
 	if !reHexID.MatchString(c.AccountID) {
-		return errors.New("cloudflare.account_id must be the 32-character hex account ID")
+		return errors.New("cloudflare.account-id must be the 32-character hex account ID")
 	}
 	if strings.TrimSpace(c.APIToken.Reveal()) == "" {
-		return errors.New("cloudflare.api_token is required")
+		return errors.New("cloudflare.api-token is required")
 	}
 	if len(c.EgressIPs) == 0 {
-		return errors.New("cloudflare.egress_ips is required: minted tokens are limited to these addresses")
+		return errors.New("cloudflare.egress-ips is required: minted tokens are limited to these addresses")
 	}
 	for i, raw := range c.EgressIPs {
 		p, err := parsePrefix(raw)
 		if err != nil {
-			return fmt.Errorf("cloudflare.egress_ips: %w", err)
+			return fmt.Errorf("cloudflare.egress-ips: %w", err)
 		}
 		c.EgressIPs[i] = p.String()
 	}
@@ -168,11 +168,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("cloudflare.scopes: invalid scope name %q", name)
 		}
 		if len(s.PermissionGroups) == 0 {
-			return fmt.Errorf("cloudflare.scopes.%s.permission_groups must not be empty", name)
+			return fmt.Errorf("cloudflare.scopes.%s.permission-groups must not be empty", name)
 		}
 		for _, g := range s.PermissionGroups {
 			if strings.TrimSpace(g) == "" {
-				return fmt.Errorf("cloudflare.scopes.%s.permission_groups has an empty entry", name)
+				return fmt.Errorf("cloudflare.scopes.%s.permission-groups has an empty entry", name)
 			}
 			if ForbiddenGroup(g) {
 				return fmt.Errorf("cloudflare.scopes.%s: permission group %q is forbidden in scopes (token, member, role, user, billing or account administration)", name, g)

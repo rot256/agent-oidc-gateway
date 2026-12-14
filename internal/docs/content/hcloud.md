@@ -26,7 +26,7 @@ CLI reports that it needs a token.
 
 `gw` does not cache bearers on disk. On each run, it asks Bastion to
 reuse the live project bearer for the same identity and egress IP
-(restarting its `derived_ttl` validity) and mints one only if none is live. Use `gw run` to pass
+(restarting its `derived-ttl` validity) and mints one only if none is live. Use `gw run` to pass
 that value directly to a program.
 
 Explicit `--endpoint`, `--hetzner-endpoint` and `--config` flags keep their
@@ -46,12 +46,12 @@ Leave the Terraform hcloud provider's `token`, `endpoint` and
 `gw run`. Provider v1.71.0 can try the public Storage endpoint when
 `endpoint_hetzner` is set and `endpoint` is empty.
 
-A bearer is valid for Bastion's `derived_ttl` (default two hours) from
+A bearer is valid for Bastion's `derived-ttl` (default two hours) from
 when gw last issued or reused it—or less if the enrollment, client
 certificate, or backing grants end first. API calls made with it, including
 a running operation, do not extend it.
 Re-running `gw run` or `gw hcloud` reuses the live bearer and slides its
-expiry forward to `now + derived_ttl` (within those caps), or mints a fresh
+expiry forward to `now + derived-ttl` (within those caps), or mints a fresh
 one if it has expired. A bearer remains usable from its issuing egress IP
 until expiry or loss of access.
 

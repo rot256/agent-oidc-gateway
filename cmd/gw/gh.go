@@ -514,7 +514,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "NOTES")
 		fmt.Fprintln(w, "  Without --base, the repository's default branch is used. Any base branch is")
-		fmt.Fprintln(w, "  allowed unless the repository's allowed_bases is configured, in which case")
+		fmt.Fprintln(w, "  allowed unless the repository's allowed-bases is configured, in which case")
 		fmt.Fprintln(w, "  the base must be listed there. Merging also requires github:contents:write")
 		fmt.Fprintln(w, "  on the base branch.")
 	case "pr list":

@@ -33,7 +33,7 @@ func ValidateUnixNanoTime(t time.Time) error {
 }
 
 // UTCTimestamp is a nanosecond-precision UTC timestamp parsed strictly from
-// RFC3339 / RFC3339Nano YAML scalars (e.g. clients.<name>.identities_not_before).
+// RFC3339 / RFC3339Nano YAML scalars (e.g. clients.<name>.identities-not-before).
 type UTCTimestamp struct {
 	t time.Time
 }
@@ -100,9 +100,9 @@ func (u *UTCTimestamp) UnmarshalYAML(value *yaml.Node) error {
 
 // ClientConfig configures one authenticated agent client.
 type ClientConfig struct {
-	TokenHash           string        `yaml:"token_hash"`
-	MaxSessions         int           `yaml:"max_sessions,omitempty"`
-	IdentitiesNotBefore *UTCTimestamp `yaml:"identities_not_before,omitempty"`
+	TokenHash           string        `yaml:"token-hash"`
+	MaxSessions         int           `yaml:"max-sessions,omitempty"`
+	IdentitiesNotBefore *UTCTimestamp `yaml:"identities-not-before,omitempty"`
 	digest              [32]byte
 	parsed              bool
 }
@@ -129,23 +129,23 @@ func ClientSummaries(clients map[string]ClientConfig) []ClientSummary {
 func ParseClientTokenHash(raw string) ([32]byte, error) {
 	var zero [32]byte
 	if !strings.HasPrefix(raw, ClientTokenHashPrefix) {
-		return zero, fmt.Errorf("token_hash must start with %q", ClientTokenHashPrefix)
+		return zero, fmt.Errorf("token-hash must start with %q", ClientTokenHashPrefix)
 	}
 	hexPart := strings.TrimPrefix(raw, ClientTokenHashPrefix)
 	if len(hexPart) != 64 {
-		return zero, fmt.Errorf("token_hash sha256 digest must be 64 lowercase hex characters (got %d)", len(hexPart))
+		return zero, fmt.Errorf("token-hash sha256 digest must be 64 lowercase hex characters (got %d)", len(hexPart))
 	}
 	for i := 0; i < len(hexPart); i++ {
 		c := hexPart[i]
 		isDigit := c >= '0' && c <= '9'
 		isLowerHex := c >= 'a' && c <= 'f'
 		if !isDigit && !isLowerHex {
-			return zero, errors.New("token_hash sha256 digest must contain only lowercase hex characters")
+			return zero, errors.New("token-hash sha256 digest must contain only lowercase hex characters")
 		}
 	}
 	decoded, err := hex.DecodeString(hexPart)
 	if err != nil || len(decoded) != 32 {
-		return zero, errors.New("token_hash sha256 digest is malformed")
+		return zero, errors.New("token-hash sha256 digest is malformed")
 	}
 	var out [32]byte
 	copy(out[:], decoded)
@@ -182,11 +182,11 @@ func (c *Config) validateClients() error {
 			return fmt.Errorf("config: clients: invalid client name %q", name)
 		}
 		if client.MaxSessions < 0 {
-			return fmt.Errorf("config: clients.%s.max_sessions must not be negative", name)
+			return fmt.Errorf("config: clients.%s.max-sessions must not be negative", name)
 		}
 		if client.IdentitiesNotBefore != nil {
 			if err := ValidateUnixNanoTime(client.IdentitiesNotBefore.Time()); err != nil {
-				return fmt.Errorf("config: clients.%s.identities_not_before: %w", name, err)
+				return fmt.Errorf("config: clients.%s.identities-not-before: %w", name, err)
 			}
 		}
 		digest, err := ParseClientTokenHash(client.TokenHash)
@@ -194,7 +194,7 @@ func (c *Config) validateClients() error {
 			return fmt.Errorf("config: clients.%s: %w", name, err)
 		}
 		if existing, dup := seenDigests[digest]; dup {
-			return fmt.Errorf("config: clients %q and %q must not share the same token_hash", existing, name)
+			return fmt.Errorf("config: clients %q and %q must not share the same token-hash", existing, name)
 		}
 		seenDigests[digest] = name
 		client.digest = digest

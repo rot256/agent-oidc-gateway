@@ -1655,17 +1655,17 @@ listen:
   addr: 127.0.0.1:8443
   cert: /tmp/cert.pem
   key: test-tls-key
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/status.crt
   key: /tmp/status.key
 idp:
   issuer: https://idp.example
-  client_id: gateway-gw1
+  client-id: gateway-gw1
 clients:
   agent-one:
-    token_hash: "` + config.HashClientToken(clientTok) + `"
-credential_groups:
+    token-hash: "` + config.HashClientToken(clientTok) + `"
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1", "user:viewer-only"]
@@ -1675,9 +1675,9 @@ lifetimes:
   idle: 1h
 github:
   token: ghp_test_token_value
-  ssh_key: |
+  ssh-key: |
     ` + sshKeyIndent + `
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
@@ -1804,7 +1804,7 @@ signing:
 	}
 	t.Cleanup(func() { _ = os.Rename(nameStateDir+".offline", nameStateDir) })
 
-	cutoffYAML := strings.Replace(string(plainYAML), "  agent-one:\n", "  agent-one:\n    identities_not_before: 2030-01-01T00:00:00Z\n", 1)
+	cutoffYAML := strings.Replace(string(plainYAML), "  agent-one:\n", "  agent-one:\n    identities-not-before: 2030-01-01T00:00:00Z\n", 1)
 	if err := svc.Reload(encryptTestSOPSYAML(t, []byte(cutoffYAML), fileKey.Recipient().String())); err == nil {
 		t.Fatal("expected Reload failure when NameStateDir is offline")
 	}
@@ -2216,7 +2216,7 @@ func TestUILogDistinctClientsDoNotShareRing(t *testing.T) {
 
 	// Exercise both grant-end paths on boroughs_east while its 1h token:use grant
 	// keeps the authority open:
-	// (a) single-use token:raw grant (max_redemptions: 1) spent via /gw/v1/raw/redeem,
+	// (a) single-use token:raw grant (max-redemptions: 1) spent via /gw/v1/raw/redeem,
 	// (b) short-lived grant expiring on its timer (memoryCore.expireGrantContext).
 	oneRedemption := 1
 	eastRawRes, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{

@@ -41,7 +41,7 @@ workspace client certificate and JSON `audience` set to one of:
 
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
-audience, extending its expiry up to `now + derived_ttl` (any extension is
+audience, extending its expiry up to `now + derived-ttl` (any extension is
 capped by the enrollment and presenting client certificate deadlines, plus the
 grant deadline for grant-bound bearers or the latest live grant deadline for
 project-wide Hetzner bearers; an already-later expiry is kept), minting a new
@@ -64,14 +64,14 @@ consuming HTTP client to trust Bastion service TLS CA:
 - Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Uploads and responses stream concurrently on HTTP/1.x and HTTP/2. If the response finishes first, the unfinished upload stops. On HTTP/1.x, a response sent before the upload ends closes the connection after the response. With `Expect: 100-continue` on HTTP/1.x, Go cannot send early final headers while reading the upload, so the proxy stops the upload before sending the response. If the origin sends early headers but still needs the rest of the upload, omit `Expect` or use HTTP/2. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
 
-`derived_ttl` (default and maximum 2 hours) is how long a bearer stays valid
+`derived-ttl` (default and maximum 2 hours) is how long a bearer stays valid
 after gw issues or reuses it; it is separate from grant lifetimes, and API
 calls made with the bearer do not extend it. A bearer initially expires at
 the earliest of
-`now + derived_ttl`, the issuing client certificate's expiry, the enrollment
+`now + derived-ttl`, the issuing client certificate's expiry, the enrollment
 deadline, and its backing grant deadline (the bound grant, or the latest live
 grant for the project on a project-wide Hetzner bearer).
-Each `"reuse": true` call extends that expiry forward up to `now + derived_ttl`,
+Each `"reuse": true` call extends that expiry forward up to `now + derived-ttl`,
 with any extension capped by the presenting client certificate's expiry, the
 enrollment deadline, and that backing grant deadline; reuse never
 shortens a bearer, so an already-later expiry is kept (proxy use does not extend

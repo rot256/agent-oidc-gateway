@@ -1463,7 +1463,7 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		t.Fatalf("explicit --source-ip override: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
 	}
 
-	// 4. Unbound template (source_ip_from_agent: false) does not trigger auto lookup.
+	// 4. Unbound template (source-ip-from-agent: false) does not trigger auto lookup.
 	autoCalls.Store(0)
 	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
 		"add", "--lifetime", "default", "aws:assume=unbound-role",
@@ -2041,7 +2041,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 
 func TestCLIControlEnrollmentWarningFromHeader(t *testing.T) {
 	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	// 3-day max_identity_age: after 1h, enrollment has 2d23h left (within the <=3d
+	// 3-day max-identity-age: after 1h, enrollment has 2d23h left (within the <=3d
 	// warning threshold), while the leaf is only 1h old with >24h remaining so
 	// NeedsRenewal is false and no /renew request is made.
 	cg := startCLIRealGateway(t, baseNow, 3*24*time.Hour)

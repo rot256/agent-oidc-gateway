@@ -31,8 +31,8 @@ type SecretConfig struct {
 	Value          secret.String     `yaml:"value"`
 	Description    string            `yaml:"description,omitempty"`
 	Destinations   []string          `yaml:"destinations"`
-	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
-	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
+	DestinationCAs map[string]string `yaml:"destination-cas,omitempty"`
+	UpstreamCA     string            `yaml:"upstream-ca,omitempty"`
 	Inject         InjectConfig      `yaml:"inject"`
 	Upgrade        bool              `yaml:"upgrade,omitempty"`
 	Raw            bool              `yaml:"raw,omitempty"`
@@ -122,7 +122,7 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 	if s.Raw && len(s.Destinations) == 0 {
 		for i := 0; i < len(value.Content); i += 2 {
 			switch value.Content[i].Value {
-			case "inject", "upstream_ca", "destination_cas", "upgrade":
+			case "inject", "upstream-ca", "destination-cas", "upgrade":
 				return errors.New("secret forwarding settings require destinations")
 			}
 		}
@@ -143,7 +143,7 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 }
 
 // CAForDestination returns the pinned CA PEM for canonicalOrigin if one is
-// configured on this secret (per-destination CA takes precedence over upstream_ca).
+// configured on this secret (per-destination CA takes precedence over upstream-ca).
 func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
 	if ca, ok := s.DestinationCAs[canonicalOrigin]; ok && strings.TrimSpace(ca) != "" {
 		return ca
@@ -214,7 +214,7 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 			for origin, caPEM := range sec.DestinationCAs {
 				canon, err := CanonicalHTTPSOrigin(origin)
 				if err != nil {
-					return fmt.Errorf("config: secrets.%s.destination_cas: %w", secName, err)
+					return fmt.Errorf("config: secrets.%s.destination-cas: %w", secName, err)
 				}
 				if _, listed := destSet[canon]; !listed {
 					return fmt.Errorf("config: secrets.%s has CA for unlisted destination %q", secName, canon)
@@ -231,7 +231,7 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 		}
 		if strings.TrimSpace(sec.UpstreamCA) != "" {
 			if err := cfgval.ValidateCAPEM(sec.UpstreamCA); err != nil {
-				return fmt.Errorf("config: secrets.%s.upstream_ca: %w", secName, err)
+				return fmt.Errorf("config: secrets.%s.upstream-ca: %w", secName, err)
 			}
 		}
 

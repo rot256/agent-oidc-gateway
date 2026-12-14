@@ -74,7 +74,7 @@ func runInitCA(args []string, stdout, stderr io.Writer) error {
 	validity := fs.Duration("validity", agentpki.DefaultCAValidity, "client CA validity duration")
 	certOut := fs.String("cert-out", "", "path to write client CA certificate PEM (0600, no overwrite)")
 	keyOut := fs.String("key-out", "", "path to write client CA PKCS#8 private key PEM (0600, no overwrite)")
-	stdoutSOPS := fs.Bool("stdout-sops", false, "emit YAML ca_cert/ca_key snippet to non-TTY stdout for piping into SOPS")
+	stdoutSOPS := fs.Bool("stdout-sops", false, "emit YAML ca-cert/ca-key snippet to non-TTY stdout for piping into SOPS")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -121,11 +121,11 @@ func runInitCA(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "# not_before: %s\n", ca.Cert.NotBefore.UTC().Format(time.RFC3339))
 	fmt.Fprintf(stdout, "# not_after: %s\n", ca.Cert.NotAfter.UTC().Format(time.RFC3339))
 	fmt.Fprintln(stdout, "# bastion-bootstrap")
-	fmt.Fprintln(stdout, "ca_cert: |")
+	fmt.Fprintln(stdout, "ca-cert: |")
 	for line := range strings.SplitSeq(strings.TrimRight(string(ca.CertPEM), "\n"), "\n") {
 		fmt.Fprintf(stdout, "  %s\n", line)
 	}
-	fmt.Fprintln(stdout, "ca_key: |")
+	fmt.Fprintln(stdout, "ca-key: |")
 	for line := range strings.SplitSeq(strings.TrimRight(string(ca.KeyPEM), "\n"), "\n") {
 		fmt.Fprintf(stdout, "  %s\n", line)
 	}

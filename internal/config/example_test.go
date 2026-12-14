@@ -65,12 +65,12 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 	for name, box := range cfg.Boxes {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(box.HostKey)); err != nil {
-			t.Errorf("boxes.%s.host_key is not a valid SSH public key: %v", name, err)
+			t.Errorf("boxes.%s.host-key is not a valid SSH public key: %v", name, err)
 		}
 	}
 	for i, hk := range cfg.GitHub.HostKeys {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(hk)); err != nil {
-			t.Errorf("github.host_keys[%d] is not a valid SSH public key: %v", i, err)
+			t.Errorf("github.host-keys[%d] is not a valid SSH public key: %v", i, err)
 		}
 	}
 	if len(cfg.Secrets) < 3 {
@@ -290,7 +290,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("bootstrap listen fields incomplete: %+v", bs)
 	}
 	if bs.Addr == "" || bs.Cert == "" || bs.Key.IsEmpty() || bs.BaseURL == "" || bs.UIClientID == "" {
-		t.Errorf("bootstrap status_page fields incomplete: %+v", bs)
+		t.Errorf("bootstrap status-page fields incomplete: %+v", bs)
 	}
 	if bs.Issuer == "" || bs.GroupsClaim == "" || bs.GroupsScope == "" || bs.UsernameClaim == "" || !bs.UsernameClaimUnique {
 		t.Errorf("bootstrap idp fields incomplete: %+v", bs)
@@ -332,9 +332,9 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 			t.Errorf("encrypted example unexpectedly contains plaintext %q", secret)
 		}
 	}
-	// Only agent_identity.ca_cert (1 certificate) may appear in plaintext; upstream CAs stay encrypted.
+	// Only agent-identity.ca-cert (1 certificate) may appear in plaintext; upstream CAs stay encrypted.
 	if got := strings.Count(encText, "BEGIN CERTIFICATE"); got != 1 {
-		t.Errorf("encrypted example has %d plaintext certificates, want exactly 1 (agent_identity.ca_cert)", got)
+		t.Errorf("encrypted example has %d plaintext certificates, want exactly 1 (agent-identity.ca-cert)", got)
 	}
 
 	opts := LoadOptions{
@@ -355,12 +355,12 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 
-	// Placing # bastion-bootstrap above agent_identity: makes SOPS leave
-	// ca_key, name_state_dir, and namespace_id in cleartext. That is the
+	// Placing # bastion-bootstrap above agent-identity: makes SOPS leave
+	// ca-key, name-state-dir, and namespace-id in cleartext. That is the
 	// operator's choice: every load/reload and bootstrap path accepts it.
-	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# bastion-bootstrap\nagent_identity:\n", 1)
+	misplaced := strings.Replace(string(filled), "agent-identity:\n", "# bastion-bootstrap\nagent-identity:\n", 1)
 	if misplaced == string(filled) {
-		t.Fatal("failed to inject misplaced # bastion-bootstrap above agent_identity")
+		t.Fatal("failed to inject misplaced # bastion-bootstrap above agent-identity")
 	}
 	misplacedBranches, err := store.LoadPlainFile([]byte(misplaced))
 	if err != nil {
@@ -399,12 +399,12 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("EmitEncryptedFile misplaced: %v", err)
 	}
 	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
-		t.Fatal("expected SOPS with # bastion-bootstrap above agent_identity to leave ca_key in cleartext")
+		t.Fatal("expected SOPS with # bastion-bootstrap above agent-identity to leave ca-key in cleartext")
 	}
 	checkLoads := func(caller string, err error) {
 		t.Helper()
 		if err != nil {
-			t.Fatalf("%s(cleartext agent_identity) = %v, want it to load", caller, err)
+			t.Fatalf("%s(cleartext agent-identity) = %v, want it to load", caller, err)
 		}
 	}
 	_, err = ParseBootstrapClientCACert(misplacedEnc)

@@ -114,9 +114,9 @@ func (e *AccessEntryError) Error() string {
 	case AccessEntryInvalidApprovers:
 		return `access approvers must be "none" or a list of principals`
 	case AccessEntryDuplicateMaxRedemptions:
-		return "duplicate access max_redemptions"
+		return "duplicate access max-redemptions"
 	case AccessEntryInvalidMaxRedemptions:
-		return "access max_redemptions must be a positive integer up to 2147483647"
+		return "access max-redemptions must be a positive integer up to 2147483647"
 	case AccessEntryUnknownField:
 		return fmt.Sprintf("unknown access entry field %q", e.Field)
 	case AccessEntryMissingApprovers:
@@ -172,7 +172,7 @@ func (e *PrincipalError) Error() string {
 
 func (e *PrincipalError) Unwrap() error { return ErrInvalidPrincipal }
 
-// CredentialRuleReason classifies why a credential_groups rule failed parsing.
+// CredentialRuleReason classifies why a credential-groups rule failed parsing.
 type CredentialRuleReason string
 
 const (
@@ -187,7 +187,7 @@ const (
 // ErrInvalidCredentialRule is unwrapped by *CredentialRuleError and *RuleWhitespaceError.
 var ErrInvalidCredentialRule = errors.New("invalid credential group rule")
 
-// CredentialRuleError describes a typed credential_groups rule parsing failure.
+// CredentialRuleError describes a typed credential-groups rule parsing failure.
 type CredentialRuleError struct {
 	Reason     CredentialRuleReason
 	Rule       string
@@ -213,7 +213,7 @@ func (e *CredentialRuleError) Error() string {
 
 func (e *CredentialRuleError) Unwrap() error { return ErrInvalidCredentialRule }
 
-// ACLReason classifies why `credential_groups` or `access` config validation failed.
+// ACLReason classifies why `credential-groups` or `access` config validation failed.
 type ACLReason string
 
 const (
@@ -243,17 +243,17 @@ type ACLError struct {
 func (e *ACLError) Error() string {
 	switch e.Reason {
 	case ACLInvalidGroupName:
-		return fmt.Sprintf("config: invalid credential_groups name %q", e.Group)
+		return fmt.Sprintf("config: invalid credential-groups name %q: use lowercase letters and digits in hyphen-separated words", e.Group)
 	case ACLRedefinesBuiltin:
-		return fmt.Sprintf("config: credential_groups cannot redefine built-in permission %q", e.Group)
+		return fmt.Sprintf("config: credential-groups cannot redefine built-in permission %q", e.Group)
 	case ACLEmptyGroup:
-		return fmt.Sprintf("config: credential_groups.%s must not be empty", e.Group)
+		return fmt.Sprintf("config: credential-groups.%s must not be empty", e.Group)
 	case ACLNullAccessEntry:
 		return fmt.Sprintf("config: access.%s must not be null", e.Group)
 	case ACLUnknownGroup:
 		return fmt.Sprintf("config: access references unknown credential group %q", e.Group)
 	case ACLInvalidMaxRedemptions:
-		return fmt.Sprintf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", e.Group)
+		return fmt.Sprintf("config: access.%s.max-redemptions requires an exact raw rule and no built-in permission", e.Group)
 	case ACLAutoBuiltinDisallowed:
 		return fmt.Sprintf("config: access.%s cannot be \"none\" for built-in Bastion permissions", e.Group)
 	case ACLEmptyPrincipals:
@@ -292,7 +292,7 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 				}
 				entry.None, entry.Principals = approvers.None, approvers.Principals
 				haveApprovers = true
-			case "max_redemptions":
+			case "max-redemptions":
 				if entry.MaxRedemptions != nil {
 					return &AccessEntryError{Reason: AccessEntryDuplicateMaxRedemptions}
 				}
@@ -444,7 +444,7 @@ func MatchesPrincipals(principals []string, username string, groups []string) bo
 	return false
 }
 
-// CredentialRule is a parsed pattern from `credential_groups:` (§5.7).
+// CredentialRule is a parsed pattern from `credential-groups:` (§5.7).
 type CredentialRule struct {
 	Raw        string
 	Permission string
@@ -492,7 +492,7 @@ func checkRuleTokenWhitespace(raw, token, where string) error {
 }
 
 // ParseCredentialRule strictly parses and validates one entry in a
-// `credential_groups:` list (§5.7). Tokens are separated by ASCII spaces
+// `credential-groups:` list (§5.7). Tokens are separated by ASCII spaces
 // (U+0020) only; any other whitespace in a permission name, non-ref target, or
 // option fails with *RuleWhitespaceError.
 func ParseCredentialRule(raw string) (CredentialRule, error) {
@@ -721,12 +721,11 @@ func (c *Config) validateACL() error {
 	groupHasBuiltin := make(map[string]bool, len(c.CredentialGroups))
 	groupHasRaw := make(map[string]bool, len(c.CredentialGroups))
 	for name, rawRules := range c.CredentialGroups {
-		trimmed := strings.TrimSpace(name)
-		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
-			return &ACLError{Reason: ACLInvalidGroupName, Group: name}
+		if name == BuiltinPermSessions || name == BuiltinPermRevoke {
+			return &ACLError{Reason: ACLRedefinesBuiltin, Group: name}
 		}
-		if trimmed == BuiltinPermSessions || trimmed == BuiltinPermRevoke {
-			return &ACLError{Reason: ACLRedefinesBuiltin, Group: trimmed}
+		if !reKebabName.MatchString(name) {
+			return &ACLError{Reason: ACLInvalidGroupName, Group: name}
 		}
 		if len(rawRules) == 0 {
 			return &ACLError{Reason: ACLEmptyGroup, Group: name}
@@ -735,7 +734,7 @@ func (c *Config) validateACL() error {
 		for _, raw := range rawRules {
 			rule, err := c.parseGroupRule(raw)
 			if err != nil {
-				return fmt.Errorf("config: credential_groups.%s: %w", name, err)
+				return fmt.Errorf("config: credential-groups.%s: %w", name, err)
 			}
 			if rule.Permission == BuiltinPermSessions || rule.Permission == BuiltinPermRevoke {
 				groupHasBuiltin[name] = true
@@ -968,7 +967,7 @@ func (c *Config) PolicyRules(client string) []CredentialRule {
 }
 
 // RawRedemptionCaps returns, descending and without duplicates, the
-// max_redemptions configured on the access mappings whose rules cover the
+// max-redemptions configured on the access mappings whose rules cover the
 // raw pair in terms, the approval-free mappings when approvalFree is set
 // and the mappings with approvers otherwise, so a missing raw secret can be
 // named with a budget a configured rule on that path admits.
@@ -1041,7 +1040,7 @@ func (c *Config) isStanding(entry *AccessEntry, r CredentialRule) bool {
 }
 
 // rawBudgeted reports whether r is a raw secret rule whose mapping sets a
-// redemption budget (max_redemptions).
+// redemption budget (max-redemptions).
 func rawBudgeted(entry *AccessEntry, r CredentialRule) bool {
 	return r.Permission == secretpolicy.PermTokenRaw && entry != nil && entry.MaxRedemptions != nil
 }

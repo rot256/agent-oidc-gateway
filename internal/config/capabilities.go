@@ -43,7 +43,7 @@ const (
 	sampleAgentB = "agent-b"
 )
 
-var reCapabilityName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var reKebabName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // CapabilityConfig is one entry under the top-level `capabilities:` map: a
 // named set of pairs an agent can request together.
@@ -218,7 +218,7 @@ func (e *CapabilityError) Unwrap() []error {
 // ValidCapabilityName reports whether name is a valid capability name:
 // lowercase letters and digits in hyphen-separated words, no colon.
 func ValidCapabilityName(name string) bool {
-	return len(name) <= MaxCapabilityNameLength && reCapabilityName.MatchString(name)
+	return len(name) <= MaxCapabilityNameLength && reKebabName.MatchString(name)
 }
 
 // isBuiltinName reports whether name is taken by a built-in permission:

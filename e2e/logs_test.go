@@ -64,7 +64,7 @@ func testGWLogs(t *testing.T, gwBin, gatewayBin, access string) {
 		rule = access
 	}
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", acl, "", ca, enrolled.Token, "")
-	plain = strings.Replace(plain, "credential_groups:\n", "credential_groups:\n  gateway-logs: [\"gateway:logs\"]\n", 1)
+	plain = strings.Replace(plain, "credential-groups:\n", "credential-groups:\n  gateway-logs: [\"gateway:logs\"]\n", 1)
 	plain = strings.Replace(plain, "access:\n", "access:\n  gateway-logs: "+rule+"\n", 1)
 	if _, err := config.ParseStrict([]byte(plain)); err != nil {
 		t.Fatal(err)

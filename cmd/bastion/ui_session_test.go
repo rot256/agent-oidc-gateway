@@ -14,7 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 )
 
-const fixtureBaseURLLine = "  base_url: https://status.internal\n"
+const fixtureBaseURLLine = "  base-url: https://status.internal\n"
 
 func withUISession(block string) func([]byte) []byte {
 	return func(plain []byte) []byte {
@@ -25,14 +25,14 @@ func withUISession(block string) func([]byte) []byte {
 func maxAge(d time.Duration) int { return int(d / time.Second) }
 
 // TestReloadAppliesUISessionLifetime checks that a reload changing
-// status_page.session is accepted without a restart and applies at once:
+// status-page.session is accepted without a restart and applies at once:
 // a session older than the new maximum ends, and new sign-ins get it.
 func TestReloadAppliesUISessionLifetime(t *testing.T) {
 	f := startReloadFixture(t, false, func(_ *gatewayOptions, plain *string) {
 		*plain = string(withUISession("  session:\n    idle: 12h\n    max: 2d\n")([]byte(*plain)))
 	})
 	if !strings.Contains(f.plaintext, "    max: 2d\n") {
-		t.Fatal("fixture lacks status_page.session")
+		t.Fatal("fixture lacks status-page.session")
 	}
 	client := newStatusHTTPClient(t, f.caPEM)
 	defer client.CloseIdleConnections()
@@ -57,7 +57,7 @@ func TestReloadAppliesUISessionLifetime(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	shorter := strings.Replace(f.plaintext, "    idle: 12h\n    max: 2d\n", "    idle: 1s\n    max: 1s\n", 1)
 	if err := f.gateway.svc.Reload(f.encrypted(t, shorter)); err != nil {
-		t.Fatalf("reload changing status_page.session: %v", err)
+		t.Fatalf("reload changing status-page.session: %v", err)
 	}
 	if resp := get(); resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
 		t.Fatalf("GET / with a session older than the reloaded max = %d %q, want a redirect to /login", resp.StatusCode, resp.Header.Get("Location"))
@@ -66,13 +66,13 @@ func TestReloadAppliesUISessionLifetime(t *testing.T) {
 		t.Fatalf("session cookie MaxAge after reload = %d, want 1", ck.MaxAge)
 	}
 
-	// The listener fields of status_page still need a restart.
-	moved := strings.Replace(shorter, fixtureBaseURLLine, "  base_url: https://other.internal\n", 1)
-	expectReloadError(t, f.gateway, f.encrypted(t, moved), "status_page configuration change requires restart")
+	// The listener fields of status-page still need a restart.
+	moved := strings.Replace(shorter, fixtureBaseURLLine, "  base-url: https://other.internal\n", 1)
+	expectReloadError(t, f.gateway, f.encrypted(t, moved), "status-page configuration change requires restart")
 }
 
 // TestLockedStartupUsesUISessionLifetime checks that a locked Bastion instance reads
-// status_page.session from the cleartext bootstrap: sign-in while locked
+// status-page.session from the cleartext bootstrap: sign-in while locked
 // gets the configured maximum, and so does sign-in after unlock.
 func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 	const passphrase = "gateway-unlock-passphrase"
@@ -88,7 +88,7 @@ func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
-		t.Fatalf("locked startup with status_page.session: %v", err)
+		t.Fatalf("locked startup with status-page.session: %v", err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -119,8 +119,8 @@ func TestLockedStartupUsesUISessionLifetime(t *testing.T) {
 // the decrypted config, and a locked startup is refused.
 func TestStatusOverridesWithUnreadableBootstrap(t *testing.T) {
 	opts := bootstrapOptions{statusAddr: "127.0.0.1:8444", statusCert: "status.crt", statusKey: "status.key", unlockPrincipals: []string{"user:alice"}}
-	// No status_page.addr: the bootstrap parse fails and is tolerated.
-	bs, err := opts.parse([]byte("listen: {addr: '127.0.0.1:8443', cert: listen.crt, key: listen.key}\nstatus_page: {session: {max: 3d}}\n"))
+	// No status-page.addr: the bootstrap parse fails and is tolerated.
+	bs, err := opts.parse([]byte("listen: {addr: '127.0.0.1:8443', cert: listen.crt, key: listen.key}\nstatus-page: {session: {max: 3d}}\n"))
 	if err != nil {
 		t.Fatalf("parse with all status overrides: %v", err)
 	}

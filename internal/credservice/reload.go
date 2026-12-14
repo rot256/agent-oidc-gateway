@@ -288,15 +288,15 @@ func checkRestartFields(old, next *config.Config) error {
 	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
 	case !reflect.DeepEqual(statusPageListener(old.StatusPage), statusPageListener(next.StatusPage)):
-		return errors.New("status_page configuration change requires restart")
+		return errors.New("status-page configuration change requires restart")
 	case !reflect.DeepEqual(old.IDP, next.IDP):
 		return errors.New("idp configuration change requires restart")
 	case !reflect.DeepEqual(old.SSH, next.SSH):
 		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
-		return errors.New("age_identity change requires restart")
+		return errors.New("age-identity change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
-		return errors.New("github.ssh_upstream_addr change requires restart")
+		return errors.New("github.ssh-upstream-addr change requires restart")
 	case old.SSH.Addr != "" && (strings.TrimSpace(old.GitHub.SSHKey.Reveal()) != "") != (strings.TrimSpace(next.GitHub.SSHKey.Reveal()) != ""):
 		return errors.New("enabling or disabling Git SSH requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
@@ -306,7 +306,7 @@ func checkRestartFields(old, next *config.Config) error {
 }
 
 // statusPageListener is s without the UI sign-in session lifetime, which the
-// owner UI applies on reload; every other status_page field needs a restart.
+// owner UI applies on reload; every other status-page field needs a restart.
 func statusPageListener(s config.StatusPageConfig) config.StatusPageConfig {
 	s.Session = config.UISessionConfig{}
 	return s

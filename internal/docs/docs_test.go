@@ -39,7 +39,7 @@ func TestTopicsGWFirstAndNoRemovedCommands(t *testing.T) {
 		"gw release",
 		"mcp",
 		"```yaml",
-		"credential_groups:",
+		"credential-groups:",
 	}
 
 	for _, name := range topics {

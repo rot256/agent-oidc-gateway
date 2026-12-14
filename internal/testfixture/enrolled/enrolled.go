@@ -58,13 +58,13 @@ func YAML(cfg *config.AgentIdentityConfig) string {
 	indent := func(value string) string {
 		return "    " + strings.ReplaceAll(strings.TrimSuffix(value, "\n"), "\n", "\n    ")
 	}
-	yaml := fmt.Sprintf("\nagent_identity:\n  name_state_dir: %q\n  namespace_id: %q\n  # bastion-bootstrap\n  ca_cert: |\n%s\n  ca_key: |\n%s\n",
+	yaml := fmt.Sprintf("\nagent-identity:\n  name-state-dir: %q\n  namespace-id: %q\n  # bastion-bootstrap\n  ca-cert: |\n%s\n  ca-key: |\n%s\n",
 		cfg.NameStateDir, cfg.NamespaceID, indent(cfg.CACert), indent(cfg.CAKey))
 	if cfg.MaxIdentityAge != 0 {
-		yaml += fmt.Sprintf("  max_identity_age: %s\n", cfg.MaxIdentityAge.Std())
+		yaml += fmt.Sprintf("  max-identity-age: %s\n", cfg.MaxIdentityAge.Std())
 	}
 	if cfg.EnrollRateLimit != 0 {
-		yaml += fmt.Sprintf("  enroll_rate_limit: %d\n", cfg.EnrollRateLimit)
+		yaml += fmt.Sprintf("  enroll-rate-limit: %d\n", cfg.EnrollRateLimit)
 	}
 	return yaml
 }

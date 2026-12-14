@@ -49,7 +49,7 @@ func TestIntegrationStoredSecrets(t *testing.T) {
 	const acl = "idp:ops"
 	plain := f.yaml(issuer, "gateway-enrollment", "groups", acl, "", ca, enrolled.Token, "")
 	for _, r := range [][2]string{
-		{"credential_groups:\n", "credential_groups:\n  stored: [\"token:redeem\", \"token:delete\"]\n"},
+		{"credential-groups:\n", "credential-groups:\n  stored: [\"token:redeem\", \"token:delete\"]\n"},
 		{"access:\n", "access:\n  stored: [\"" + acl + "\"]\n"},
 	} {
 		if !strings.Contains(plain, r[0]) {

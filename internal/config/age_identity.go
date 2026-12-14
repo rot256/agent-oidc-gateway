@@ -17,13 +17,14 @@ import (
 // match a recipient listed in the SOPS metadata and the configured allowlist.
 var ErrEmbeddedIdentityRecipient = errors.New("armored identity does not match an allowed SOPS age recipient")
 
-const ageIdentityField = "age_identity"
+const ageIdentityField = "age-identity"
 const maxIdentityWorkFactor = 18
 
 func readEncryptedAgeIdentity(raw []byte) (string, error) {
-	root, err := decodeSingleMappingYAML(raw, "age_identity")
+	root, err := decodeSingleMappingYAML(raw, "age-identity")
 	if err != nil {
-		if errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
+		var styleErr *YAMLKeyStyleError
+		if errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) || errors.As(err, &styleErr) {
 			return "", err
 		}
 		return "", errors.New("invalid encrypted configuration YAML")
@@ -32,16 +33,16 @@ func readEncryptedAgeIdentity(raw []byte) (string, error) {
 	if n == nil {
 		return "", nil
 	}
-	// The unlock page decrypts age_identity with the passphrase while the
+	// The unlock page decrypts age-identity with the passphrase while the
 	// config is still locked, so it must be readable then and be an armored
 	// age file; anything else cannot be used for unlock.
 	if !isArmoredAgeFile(n) {
-		return "", errors.New("age_identity must contain an unencrypted armored age file")
+		return "", errors.New("age-identity must contain an unencrypted armored age file")
 	}
 	return strings.TrimSpace(n.Value), nil
 }
 
-// addEncryptedIdentityProvider adds the optional bootstrap age_identity provider.
+// addEncryptedIdentityProvider adds the optional bootstrap age-identity provider.
 // Call this after establishing the SOPS recipient policy.
 func addEncryptedIdentityProvider(raw []byte, opts *LoadOptions) error {
 	blob, err := readEncryptedAgeIdentity(raw)
@@ -51,7 +52,7 @@ func addEncryptedIdentityProvider(raw []byte, opts *LoadOptions) error {
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	tree, err := store.LoadEncryptedFile(raw)
 	if err != nil {
-		return errors.New("cannot inspect SOPS recipients for age_identity")
+		return errors.New("cannot inspect SOPS recipients for age-identity")
 	}
 	var recipients []string
 	for _, group := range tree.Metadata.KeyGroups {

@@ -19,7 +19,7 @@ ConfigurationDirectoryMode=0755
 StateDirectory=bastion
 StateDirectoryMode=0700
 UMask=0077
-# Unlock in the owner UI using the passphrase for age_identity.
+# Unlock in the owner UI using the passphrase for age-identity.
 ExecStart=/usr/local/bin/bastion \
   -config /etc/bastion/bastion.sops.yaml \
   -allowed-recipients age1REPLACE_ME_BASTION_AGE_PUBLIC_KEY

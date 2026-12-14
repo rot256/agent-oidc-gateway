@@ -60,7 +60,7 @@ func TestInheritedListenerHoldsConfiguredAddress(t *testing.T) {
 		t.Fatalf("another listener bound %s while Bastion's socket was held", addr)
 	}
 
-	ln, err := bindTCP("status_page", inherited.status, addr)
+	ln, err := bindTCP("status-page", inherited.status, addr)
 	if err != nil {
 		t.Fatalf("bindTCP with the inherited listener: %v", err)
 	}

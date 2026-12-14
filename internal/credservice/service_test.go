@@ -185,19 +185,19 @@ listen:
   addr: 127.0.0.1:8443
   cert: /tmp/cert.pem
   key: test-tls-key
-status_page:
+status-page:
   addr: 127.0.0.1:8444
   cert: /tmp/status.crt
   key: /tmp/status.key
 idp:
   issuer: https://idp.example.com
-  client_id: gateway-gw1
+  client-id: gateway-gw1
 clients:
   claude:
-    token_hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789________A") + `"
+    token-hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789________A") + `"
 unlock:
   - "user:approver-1"
-credential_groups:
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1"]
@@ -207,9 +207,9 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test
-  ssh_key: |
+  ssh-key: |
     ` + sshKeyIndent + `
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |

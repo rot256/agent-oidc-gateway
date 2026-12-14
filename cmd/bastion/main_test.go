@@ -227,24 +227,24 @@ listen:
   cert: %s
   key: %s
 # bastion-bootstrap
-status_page:
+status-page:
   addr: 127.0.0.1:0
   cert: %s
   key: %s
-  base_url: https://status.internal
+  base-url: https://status.internal
 idp:
   # bastion-bootstrap
   issuer: %s
   # bastion-bootstrap
-  client_id: gateway-gw1
-  client_secret: test-client-secret
+  client-id: gateway-gw1
+  client-secret: test-client-secret
 clients:
   test-agent:
-    token_hash: %s
+    token-hash: %s
 # bastion-bootstrap
 unlock:
   - "user:approver-1"
-credential_groups:
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1"]
@@ -254,9 +254,9 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test
-  ssh_key: |
+  ssh-key: |
     %s
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
@@ -527,26 +527,26 @@ listen:
   cert: %s
   key: |
     %s
-status_page:
+status-page:
   # bastion-bootstrap
   addr: 127.0.0.1:0
   # bastion-bootstrap
   cert: %s
   key: %s
   # bastion-bootstrap
-  base_url: https://status.internal
+  base-url: https://status.internal
 idp:
   # bastion-bootstrap
   issuer: %s
   # bastion-bootstrap
-  client_id: gateway-gw1
-  client_secret: test-client-secret
+  client-id: gateway-gw1
+  client-secret: test-client-secret
 clients:
   test-agent:
-    token_hash: %s
+    token-hash: %s
 unlock:
   - "user:approver-1"
-credential_groups:
+credential-groups:
   all-github: ["github:* *"]
 access:
   "gateway:sessions": ["user:approver-1"]
@@ -556,9 +556,9 @@ lifetimes:
   idle: 12h
 github:
   token: ghp_test
-  ssh_key: |
+  ssh-key: |
     %s
-  host_keys: ["ssh-ed25519 AAAA"]
+  host-keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
 signing:
   key: |
@@ -604,7 +604,7 @@ signing:
 		t.Fatal(err)
 	}
 
-	// Start with encrypted inline listen.key and status_page.key override.
+	// Start with encrypted inline listen.key and status-page.key override.
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:            encYAML,
 		allowedTypes:       []string{"age"},
@@ -720,10 +720,10 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
 
 	httpBaseEdit := func(b []byte) []byte {
-		return bytes.ReplaceAll(b, []byte("base_url: https://status.internal"), []byte("base_url: http://status.internal"))
+		return bytes.ReplaceAll(b, []byte("base-url: https://status.internal"), []byte("base-url: http://status.internal"))
 	}
 
-	// 1. Locked startup must reject an http:// status_page.base_url during bootstrap.
+	// 1. Locked startup must reject an http:// status-page.base-url during bootstrap.
 	lockedHTTPYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"}, httpBaseEdit)
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           lockedHTTPYAML,
@@ -732,14 +732,14 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 		oidcHTTPClient:    idpSrv.Client(),
 		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 20),
-	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
+	}); err == nil || !strings.Contains(err.Error(), "status-page.base-url") || !strings.Contains(err.Error(), "https://") {
 		if gw != nil {
 			gw.shutdown(context.Background())
 		}
-		t.Fatalf("locked startup with http status_page.base_url: err = %v, want https:// validation error", err)
+		t.Fatalf("locked startup with http status-page.base-url: err = %v, want https:// validation error", err)
 	}
 
-	// 2. Unlocked startup must also reject an http:// status_page.base_url.
+	// 2. Unlocked startup must also reject an http:// status-page.base-url.
 	ageID := agekey.NewX25519(t)
 	keyPath := filepath.Join(t.TempDir(), "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
@@ -754,14 +754,14 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 		oidcHTTPClient:    idpSrv.Client(),
 		githubHTTPClient:  stubGitHubHTTPClient(t),
 		log:               auditlog.New(&bytes.Buffer{}, 20),
-	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
+	}); err == nil || !strings.Contains(err.Error(), "status-page.base-url") || !strings.Contains(err.Error(), "https://") {
 		if gw != nil {
 			gw.shutdown(context.Background())
 		}
-		t.Fatalf("unlocked startup with http status_page.base_url: err = %v, want https:// validation error", err)
+		t.Fatalf("unlocked startup with http status-page.base-url: err = %v, want https:// validation error", err)
 	}
 
-	// 3. Locked startup with https:// status_page.base_url and with omitted base_url
+	// 3. Locked startup with https:// status-page.base-url and with omitted base-url
 	// both produce an https:// OIDC login callback URL.
 	for _, tc := range []struct {
 		name     string
@@ -769,13 +769,13 @@ func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testi
 		wantHost string // empty means bound gw.statusAddr
 	}{
 		{
-			name:     "configured https base_url",
+			name:     "configured https base-url",
 			wantHost: "status.internal",
 		},
 		{
-			name: "omitted base_url defaults to https bound listener",
+			name: "omitted base-url defaults to https bound listener",
 			edit: func(b []byte) []byte {
-				return bytes.ReplaceAll(b, []byte("  base_url: https://status.internal\n"), nil)
+				return bytes.ReplaceAll(b, []byte("  base-url: https://status.internal\n"), nil)
 			},
 		},
 	} {
@@ -1002,12 +1002,12 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		return plain
 	})
 
-	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is
-	// encrypted or missing. A cleartext agent_identity (ca_key included) is
+	// 1. Locked startup MUST fail clearly when agent-identity.ca-cert is
+	// encrypted or missing. A cleartext agent-identity (ca-key included) is
 	// the operator's choice: Bastion does not force encryption.
-	misplacedAI := strings.Replace(string(plainCopy), "\nagent_identity:\n", "\n# bastion-bootstrap\nagent_identity:\n", 1)
+	misplacedAI := strings.Replace(string(plainCopy), "\nagent-identity:\n", "\n# bastion-bootstrap\nagent-identity:\n", 1)
 	if misplacedAI == string(plainCopy) {
-		t.Fatal("fixture missing agent_identity section")
+		t.Fatal("fixture missing agent-identity section")
 	}
 	encWithCleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), [][]string{{testSymRecipient}}, 0, symPass)
 	gwCleartext, err := startGateway(gatewayOptions{
@@ -1019,13 +1019,13 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
-		t.Fatalf("locked startup with a cleartext agent_identity: %v", err)
+		t.Fatalf("locked startup with a cleartext agent-identity: %v", err)
 	}
 	_ = gwCleartext.shutdown(context.Background())
 
-	withoutCAMarker := strings.Replace(string(plainCopy), "  # bastion-bootstrap\n  ca_cert:", "  ca_cert:", 1)
+	withoutCAMarker := strings.Replace(string(plainCopy), "  # bastion-bootstrap\n  ca-cert:", "  ca-cert:", 1)
 	if withoutCAMarker == string(plainCopy) {
-		t.Fatal("fixture missing # bastion-bootstrap above ca_cert")
+		t.Fatal("fixture missing # bastion-bootstrap above ca-cert")
 	}
 	encWithEncryptedCA := encryptGatewayFixture(t, []byte(withoutCAMarker), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
@@ -1037,12 +1037,12 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
-		t.Fatal("locked startup succeeded with encrypted agent_identity.ca_cert")
+		t.Fatal("locked startup succeeded with encrypted agent-identity.ca-cert")
 	} else if !errors.Is(err, config.ErrBootstrapCACertEncrypted) || !strings.Contains(err.Error(), "# bastion-bootstrap") {
-		t.Fatalf("locked startup with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted with # bastion-bootstrap guidance", err)
+		t.Fatalf("locked startup with encrypted ca-cert = %v, want ErrBootstrapCACertEncrypted with # bastion-bootstrap guidance", err)
 	}
 
-	withoutCACert := string(plainCopy[:bytes.Index(plainCopy, []byte("\nagent_identity:"))]) + "\nagent_identity:\n  name_state_dir: /tmp/unused\n  namespace_id: ns_0123456789abcdef0123456789abcdef\n"
+	withoutCACert := string(plainCopy[:bytes.Index(plainCopy, []byte("\nagent-identity:"))]) + "\nagent-identity:\n  name-state-dir: /tmp/unused\n  namespace-id: ns_0123456789abcdef0123456789abcdef\n"
 	encMissingCA := encryptGatewayFixture(t, []byte(withoutCACert), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           encMissingCA,
@@ -1053,12 +1053,12 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
-		t.Fatal("locked startup succeeded without agent_identity.ca_cert")
+		t.Fatal("locked startup succeeded without agent-identity.ca-cert")
 	} else if !errors.Is(err, config.ErrBootstrapCACertMissing) || !strings.Contains(err.Error(), "# bastion-bootstrap") {
-		t.Fatalf("locked startup without ca_cert = %v, want ErrBootstrapCACertMissing with # bastion-bootstrap guidance", err)
+		t.Fatalf("locked startup without ca-cert = %v, want ErrBootstrapCACertMissing with # bastion-bootstrap guidance", err)
 	}
 
-	// 2. Start locked with cleartext agent_identity.ca_cert.
+	// 2. Start locked with cleartext agent-identity.ca-cert.
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
@@ -1321,7 +1321,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nsDir, namestore.FencedFilename), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withCutoff := strings.Replace(string(plainCopy), "  test-agent:\n", "  test-agent:\n    identities_not_before: "+now.Add(time.Hour).Format(time.RFC3339)+"\n", 1)
+	withCutoff := strings.Replace(string(plainCopy), "  test-agent:\n", "  test-agent:\n    identities-not-before: "+now.Add(time.Hour).Format(time.RFC3339)+"\n", 1)
 	if err := gw.svc.Reload(encryptGatewayFixture(t, []byte(withCutoff), [][]string{{testSymRecipient}}, 0, symPass)); !errors.Is(err, namestore.ErrFenced) {
 		t.Fatalf("expected fenced reload to fail with ErrFenced, got: %v", err)
 	}
@@ -1366,10 +1366,10 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 
 	encYAML, srvCAPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, symPass, func(plain []byte) []byte {
 		s := string(plain)
-		if idx := strings.Index(s, "\nagent_identity:"); idx >= 0 {
+		if idx := strings.Index(s, "\nagent-identity:"); idx >= 0 {
 			s = s[:idx] + "\n"
 		}
-		// Clients require agent_identity on unlock; remove clients so the config
+		// Clients require agent-identity on unlock; remove clients so the config
 		// models a Bastion instance with no agent identity configured.
 		start := strings.Index(s, "\nclients:\n")
 		end := strings.Index(s, "\n# bastion-bootstrap\nunlock:\n")
@@ -1389,7 +1389,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		log:               auditlog.New(&bytes.Buffer{}, 100),
 	})
 	if err != nil {
-		t.Fatalf("locked startup without agent_identity failed: %v", err)
+		t.Fatalf("locked startup without agent-identity failed: %v", err)
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1454,10 +1454,10 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 	}
 
 	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(pass)}); err != nil {
-		t.Fatalf("Unlock without agent_identity: %v", err)
+		t.Fatalf("Unlock without agent-identity: %v", err)
 	}
 	if gw.svc.IsLocked() || gw.svc.Config().AgentIdentity != nil {
-		t.Fatalf("unexpected post-unlock state: locked=%v agent_identity=%v", gw.svc.IsLocked(), gw.svc.Config().AgentIdentity)
+		t.Fatalf("unexpected post-unlock state: locked=%v agent-identity=%v", gw.svc.IsLocked(), gw.svc.Config().AgentIdentity)
 	}
 }
 
@@ -1474,8 +1474,8 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	var plainBase string
 	encInitial, srvCAPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, symPass, func(plain []byte) []byte {
 		s := strings.Replace(string(plain),
-			"clients:\n  test-agent:\n    token_hash: "+config.HashClientToken(testBootstrapToken),
-			fmt.Sprintf("clients:\n  active-client:\n    token_hash: %s\n  disabled-client:\n    token_hash: %s\n  cutoff-client:\n    token_hash: %s",
+			"clients:\n  test-agent:\n    token-hash: "+config.HashClientToken(testBootstrapToken),
+			fmt.Sprintf("clients:\n  active-client:\n    token-hash: %s\n  disabled-client:\n    token-hash: %s\n  cutoff-client:\n    token-hash: %s",
 				config.HashClientToken(activeTok),
 				config.HashClientToken(disabledTok),
 				config.HashClientToken(cutoffTok)),
@@ -1559,15 +1559,15 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 	}
 
 	// Phase 2: Build updated config where disabled-client is removed and
-	// cutoff-client has identities_not_before at its enrollment timestamp,
+	// cutoff-client has identities-not-before at its enrollment timestamp,
 	// then start gw2 locked against the same namespace.
 	updatedPlain := strings.Replace(plainBase,
-		fmt.Sprintf("  disabled-client:\n    token_hash: %s\n", config.HashClientToken(disabledTok)),
+		fmt.Sprintf("  disabled-client:\n    token-hash: %s\n", config.HashClientToken(disabledTok)),
 		"",
 		1)
 	updatedPlain = strings.Replace(updatedPlain,
-		fmt.Sprintf("  cutoff-client:\n    token_hash: %s\n", config.HashClientToken(cutoffTok)),
-		fmt.Sprintf("  cutoff-client:\n    token_hash: %s\n    identities_not_before: %q\n", config.HashClientToken(cutoffTok), cutoffEnrolledAt),
+		fmt.Sprintf("  cutoff-client:\n    token-hash: %s\n", config.HashClientToken(cutoffTok)),
+		fmt.Sprintf("  cutoff-client:\n    token-hash: %s\n    identities-not-before: %q\n", config.HashClientToken(cutoffTok), cutoffEnrolledAt),
 		1)
 	encUpdated := encryptGatewayFixture(t, []byte(updatedPlain), [][]string{{testSymRecipient}}, 0, symPass)
 

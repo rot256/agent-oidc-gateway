@@ -303,7 +303,7 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 		manyRegions = append(manyRegions, "region-long-"+strconv.Itoa(i))
 	}
 	if err := base(Template{AllowedRegions: manyRegions}).Validate(); !errors.Is(err, ErrInlinePolicySize) ||
-		!strings.Contains(err.Error(), "example-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+		!strings.Contains(err.Error(), "example-role") || !strings.Contains(err.Error(), "source-ip-from-agent: false") {
 		t.Fatalf("default bound oversized grant policy err = %v, want ErrInlinePolicySize naming template and fix", err)
 	}
 
@@ -375,12 +375,12 @@ func TestAgentSourceIPValidation(t *testing.T) {
 			t.Fatalf("unlocked empty: %q, %v", got, err)
 		}
 		if _, err := unlocked.ValidateAgentSourceIP("93.184.216.34"); !errors.Is(err, ErrSourceIPUnexpected) {
-			t.Fatalf("unlocked accepted agent source_ip: err = %v, want ErrSourceIPUnexpected", err)
+			t.Fatalf("unlocked accepted agent source-ip: err = %v, want ErrSourceIPUnexpected", err)
 		}
 
 		staticOnly := Template{SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)}
 		if _, err := staticOnly.ValidateAgentSourceIP("93.184.216.34"); !errors.Is(err, ErrSourceIPUnexpected) {
-			t.Fatalf("static-only template accepted agent source_ip: err = %v, want ErrSourceIPUnexpected", err)
+			t.Fatalf("static-only template accepted agent source-ip: err = %v, want ErrSourceIPUnexpected", err)
 		}
 		cidrs, err := staticOnly.EffectiveSourceCIDRs("")
 		if err != nil || strings.Join(cidrs, ",") != "93.184.216.0/24" {

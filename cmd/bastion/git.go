@@ -19,7 +19,7 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 		return nil, nil
 	}
 	if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {
-		return nil, fmt.Errorf("git SSH requires github.ssh_upstream_addr when github.api_base_url is not %s", githubpolicy.DefaultGitHubAPIBaseURL)
+		return nil, fmt.Errorf("git SSH requires github.ssh-upstream-addr when github.api-base-url is not %s", githubpolicy.DefaultGitHubAPIBaseURL)
 	}
 	gitHandler, err := gitgw.New(gitgw.Config{
 		SSHKeyPEM:    cfg.GitHub.SSHKey.Reveal(),
@@ -55,7 +55,7 @@ func validateGitReload(cfg *config.Config) error {
 		return nil
 	}
 	if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {
-		return errors.New("git SSH requires github.ssh_upstream_addr for a custom GitHub API origin")
+		return errors.New("git SSH requires github.ssh-upstream-addr for a custom GitHub API origin")
 	}
 	if err := gitgw.ValidateUpstream(cfg.GitHub); err != nil {
 		return errors.New("invalid Git SSH key or pinned host keys")

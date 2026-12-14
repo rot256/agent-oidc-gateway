@@ -60,7 +60,7 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	}}
 	gw := &runningGateway{}
 	h, err := gw.newGitHandler(cfg, nil)
-	if err == nil || !strings.Contains(err.Error(), "github.ssh_upstream_addr") || h != nil {
+	if err == nil || !strings.Contains(err.Error(), "github.ssh-upstream-addr") || h != nil {
 		t.Fatalf("expected custom API to be refused before git setup, got %v", err)
 	}
 }
@@ -191,12 +191,12 @@ func TestGitSSHKeyRotationReload(t *testing.T) {
 	sshAddr := reserveLoopbackAddr(t)
 	sshBlock := fmt.Sprintf(`ssh:
   addr: %q
-  host_key: %q
-  ca_key: %q
+  host-key: %q
+  ca-key: %q
 boxes:
   box:
     host: "127.0.0.1:22"
-    host_key: %q
+    host-key: %q
     accounts:
       ops:
         key: %q
@@ -211,8 +211,8 @@ boxes:
 		return plain[:start] + section + plain[end:]
 	}
 
-	gh1 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh_key: %q\n  host_keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey1, gitHostPub)
-	gh2 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh_key: %q\n  host_keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey2, gitHostPub)
+	gh1 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh-key: %q\n  host-keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey1, gitHostPub)
+	gh2 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh-key: %q\n  host-keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey2, gitHostPub)
 
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
 		*plain = replaceGitHubSection(*plain, gh1) + sshBlock
