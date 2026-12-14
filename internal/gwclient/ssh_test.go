@@ -712,6 +712,9 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 }
 
 func TestResolveSSHEndpoint(t *testing.T) {
+	// Ensure ambient GW_KNOWN_HOSTS_FILE cannot mask missing-known-hosts errors.
+	t.Setenv(gwclient.EnvKnownHostsFile, "/ambient/known_hosts")
+
 	caps := gwclient.CapabilitiesResponse{
 		Agent: &gwclient.AgentCapability{
 			SSHHost:        "ssh.gw.example.com",
@@ -745,7 +748,7 @@ func TestResolveSSHEndpoint(t *testing.T) {
 		t.Fatal("port mismatch accepted")
 	}
 	noKH := gwclient.CapabilitiesResponse{Agent: &gwclient.AgentCapability{SSHHost: "ssh.gw.example.com", SSHPort: 2222}}
-	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, nil); err == nil {
+	if _, err := gwclient.ResolveSSHEndpoint(noKH, "ssh.gw.example.com", 0, func(string) string { return "" }); err == nil {
 		t.Fatal("missing known_hosts accepted")
 	}
 	if _, err := gwclient.ResolveSSHEndpoint(gwclient.CapabilitiesResponse{}, "", 0, nil); err == nil {

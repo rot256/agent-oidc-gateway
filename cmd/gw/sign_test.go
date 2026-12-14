@@ -2281,6 +2281,10 @@ func startTestSSHAgent(t *testing.T, agentBin, addBin, keyPEM string) string {
 		}
 	}
 	if _, err := os.Stat(sock); err != nil {
+		if agentCmd.Process != nil {
+			_ = agentCmd.Process.Kill()
+		}
+		<-agentDone
 		t.Skipf("ssh-agent socket not created: %v (%s)", err, agentErr.String())
 	}
 
@@ -2317,6 +2321,28 @@ func TestStartTestSSHAgentEarlyExitDoesNotHang(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("startTestSSHAgent hung during cleanup after early agent exit")
+	}
+}
+
+func TestStartTestSSHAgentTimeoutNoRace(t *testing.T) {
+	dir := t.TempDir()
+	fakeAgent := filepath.Join(dir, "slow-noisy-agent")
+	script := "#!/bin/sh\necho 'agent still starting' >&2\nexec sleep 10\n"
+	if err := os.WriteFile(fakeAgent, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t.Run("timeout_without_socket", func(t *testing.T) {
+			startTestSSHAgent(t, fakeAgent, "/bin/true", "")
+			t.Fatal("startTestSSHAgent should have skipped when the socket was never created")
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("startTestSSHAgent hung after socket creation timeout")
 	}
 }
 
