@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -661,7 +662,22 @@ func TestIntegrationBearers(t *testing.T) {
 
 	t.Run("forwarding outlasts control deadlines", func(t *testing.T) {
 		f := newBearerFixture(t, time.Hour, func(s *http.Server) {
-			s.ReadTimeout, s.WriteTimeout = 200*time.Millisecond, 200*time.Millisecond
+			// Simulate the short control budget on the data requests only.
+			// Enrollment must be free to commit its durable state under the
+			// server's normal timeout before the forwarding checks begin.
+			next := s.Handler
+			s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/fwd/") || strings.HasPrefix(r.URL.Path, "/hcloud/") {
+					deadline := time.Now().Add(200 * time.Millisecond)
+					rc := http.NewResponseController(w)
+					if err := errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline)); err != nil {
+						t.Errorf("set forwarding deadlines: %v", err)
+						http.Error(w, "could not set test deadlines", http.StatusInternalServerError)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
 		})
 		f.grant(t, "token:use", "fixture@"+f.upstream.URL)
 		b := f.issue(t, "token/fixture@"+f.upstream.URL, "")
