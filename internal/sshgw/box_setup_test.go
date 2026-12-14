@@ -3,6 +3,7 @@ package sshgw
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"strings"
@@ -34,7 +35,7 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 					FirstChunk: []byte("second\n"), Events: frozen.Events}
 				var logBuf sshtest.SyncBuffer
 				var server sync.WaitGroup
-				var dials atomic.Int32
+				var dials, secondExecs atomic.Int32
 				ctx, cancel := context.WithCancel(t.Context())
 				srv := &Server{
 					svc: gridBoxCredentials{creds: &sshpolicy.BoxCredentials{
@@ -47,8 +48,10 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 						cli, box := sshtest.NewMemPipes("box.test:22")
 						server.Go(func() {
 							switch {
-							case fault == "retry-exhausted" || fault == "exec-reply" && n == 1:
-								playBoxWithMissingExecReply(box, keys.Server, n == 1)
+							case fault == "exec-reply":
+								playBoxWithMissingExecReply(box, keys.Server, n == 1, &secondExecs)
+							case fault == "retry-exhausted" && n > 1:
+								playBoxWithMissingChannelReply(box, keys.Server)
 							case n > 1:
 								relaygrid.Play(healthy, box, keys.Server, &relaygrid.Observed{})
 							default:
@@ -69,7 +72,7 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 					server.Wait()
 				}()
 
-				run := func(command string, stdin []byte, want time.Duration, failed bool) {
+				run := func(command string, stdin []byte, want time.Duration, wantError string) string {
 					t.Helper()
 					var out, errOut sshtest.SyncBuffer
 					agent := &gridAgentChannel{stdout: &out, stderr: &errOut, stdin: bytes.NewReader(stdin)}
@@ -93,9 +96,9 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 						t.Fatalf("%s exec hung on a stalled box (dials=%d)", command, dials.Load())
 					}
 					status, problems := agent.status()
-					if failed {
-						if status != 255 || out.String() != "" || !strings.HasPrefix(errOut.String(), "gateway: could not run the command on box web (log ") {
-							t.Errorf("retry exhaustion exit=%d, stdout=%q, stderr=%q", status, out.String(), errOut.String())
+					if wantError != "" {
+						if status != 255 || out.String() != "" || !strings.HasPrefix(errOut.String(), wantError) || len(problems) != 0 {
+							t.Errorf("%s exit=%d, stdout=%q, stderr=%q, problems=%v", command, status, out.String(), errOut.String(), problems)
 						}
 					} else if status != 0 || out.String() != command+"\n" || errOut.String() != "" || len(problems) != 0 {
 						t.Errorf("%s exit=%d, stdout=%q, stderr=%q, problems=%v", command, status, out.String(), errOut.String(), problems)
@@ -103,18 +106,30 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 					if elapsed := time.Since(start); elapsed != want {
 						t.Errorf("%s exec took %v, want %v", command, elapsed, want)
 					}
+					return errOut.String()
 				}
 
-				if fault == "stdin" {
-					run("first", make([]byte, 3<<20), 15*time.Second, false)
-					run("second", nil, 0, false)
-				} else {
-					run("first", nil, 0, false)
-					if fault == "retry-exhausted" {
-						run("second", nil, 2*dialTimeout, true)
-					} else {
-						run("second", nil, dialTimeout, false)
+				switch fault {
+				case "stdin":
+					run("first", make([]byte, 3<<20), 15*time.Second, "")
+					run("second", nil, 0, "")
+				case "channel-open":
+					run("first", nil, 0, "")
+					run("second", nil, dialTimeout, "")
+				case "retry-exhausted":
+					run("first", nil, 0, "")
+					run("second", nil, 2*dialTimeout, "gateway: could not run the command on box web (log ")
+				case "exec-reply":
+					run("first", nil, 0, "")
+					diagnostic := run("second", nil, dialTimeout, "gateway: relay lost contact with the box; the command may or may not have run (log ")
+					if got := secondExecs.Load(); got != 1 {
+						t.Errorf("box received %d exec requests for the second command, want 1", got)
 					}
+					if got := dials.Load(); got != 1 {
+						t.Errorf("exec reply timeout triggered %d dials, want only the initial dial", got)
+					}
+					checkUnknownBoxExecAudit(t, logBuf.String(), diagnostic)
+					run("third", nil, 0, "")
 				}
 				if got := dials.Load(); got != 2 {
 					t.Errorf("dialed the box %d times, want 2", got)
@@ -124,7 +139,27 @@ func TestBoxExecRedialsStalledConnection(t *testing.T) {
 	}
 }
 
-func playBoxWithMissingExecReply(conn net.Conn, cfg *ssh.ServerConfig, replyFirst bool) {
+func checkUnknownBoxExecAudit(t *testing.T, logs, diagnostic string) {
+	t.Helper()
+	found := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != "ssh_upstream_failed" {
+			continue
+		}
+		found++
+		id, _ := entry["log_id"].(string)
+		if entry["result"] != "unknown" || entry["stage"] != "exec_reply" || entry["exit_status"] != float64(255) ||
+			id == "" || !strings.HasSuffix(diagnostic, "(log "+id+")\n") {
+			t.Errorf("expected an unknown exec outcome with its diagnostic log id, got %s", line)
+		}
+	}
+	if found != 1 {
+		t.Errorf("got %d upstream failure audits, want 1", found)
+	}
+}
+
+func playBoxWithMissingChannelReply(conn net.Conn, cfg *ssh.ServerConfig) {
 	defer conn.Close()
 	box, chans, reqs, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {
@@ -132,22 +167,38 @@ func playBoxWithMissingExecReply(conn net.Conn, cfg *ssh.ServerConfig, replyFirs
 	}
 	defer box.Close()
 	go ssh.DiscardRequests(reqs)
-	for first := replyFirst; ; first = false {
-		nc, ok := <-chans
-		if !ok {
-			return
-		}
+	for range chans {
+		// Hold open the transport without acknowledging the session request.
+	}
+}
+
+func playBoxWithMissingExecReply(conn net.Conn, cfg *ssh.ServerConfig, dropReply bool, secondExecs *atomic.Int32) {
+	defer conn.Close()
+	box, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+	if err != nil {
+		return
+	}
+	defer box.Close()
+	go ssh.DiscardRequests(reqs)
+	for nc := range chans {
 		ch, requests, err := nc.Accept()
 		if err != nil {
 			return
 		}
 		go func() {
 			for r := range requests {
-				if r.Type != "exec" || !first {
+				var exec struct{ Command string }
+				if r.Type != "exec" || ssh.Unmarshal(r.Payload, &exec) != nil {
 					continue
 				}
+				if exec.Command == "second" {
+					secondExecs.Add(1)
+					if dropReply {
+						continue
+					}
+				}
 				_ = r.Reply(true, nil)
-				_, _ = io.WriteString(ch, "first\n")
+				_, _ = io.WriteString(ch, exec.Command+"\n")
 				_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
 				_ = ch.CloseWrite()
 				_ = ch.Close()
