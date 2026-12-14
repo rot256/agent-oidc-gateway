@@ -2781,6 +2781,9 @@ func (h *ghGatewayHarness) enrollWorkspace(t *testing.T, wsDir, slug string) gwc
 				gwclient.EnvServerCert:  h.pinFile,
 				gwclient.EnvClientToken: h.token,
 			}
+			// Name the state directory: gw init otherwise reuses any .gw
+			// above the test's directory.
+			env[gwclient.EnvDir] = filepath.Join(wsDir, ".gw")
 			if h.stateDir != "" {
 				env[gwclient.EnvDir] = h.stateDir
 			}

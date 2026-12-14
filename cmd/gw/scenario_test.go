@@ -580,7 +580,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	)
 
 	// 1. gw init
-	code, initOut, errOut := runSubprocess(t, wsDir, append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), nil, gwBin, "init", "--name", "scenario")
+	code, initOut, errOut := runSubprocess(t, wsDir, withGWDir(append(slices.Clone(env), "GW_CLIENT_TOKEN="+token), wsDir), nil, gwBin, "init", "--name", "scenario")
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}

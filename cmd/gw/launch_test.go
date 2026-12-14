@@ -16,6 +16,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
 func recordRunChild() {
@@ -56,7 +59,8 @@ func TestRunProcess(t *testing.T) {
 		}
 	}
 	baseEnv := awsFixtureEnv(root, ":/usr/bin:/bin")
-	baseEnv = append(baseEnv, "GW_ORIGIN=invalid", "GW_SERVER_CERT=/no-pin")
+	// No workspace: the search stops at the test's directory.
+	baseEnv = append(baseEnv, "GW_ORIGIN=invalid", "GW_SERVER_CERT=/no-pin", gwclient.EnvCeilingDirs+"="+wsguard.Ceiling(t, root))
 	recorderEnv := append(slices.Clone(baseEnv), "GW_TEST_RUN_EXEC=1", "GORACE=atexit_sleep_ms=0", "RUN_LITERAL=literal gwref:token/unused")
 	hostile := []string{"GW_CLIENT_TOKEN=hidden", "GW_CLIENT_TOKEN_FILE=hidden", "GATEWAY_MCP_TOKEN=hidden"}
 	input := "binary\x00input\xff\n"

@@ -706,9 +706,9 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 	env := map[string]string{
 		gwclient.EnvOrigin:     cg.origin,
 		gwclient.EnvServerCert: cg.pinFile,
-		// The workspace search stops just above the test's working
-		// directory: it never reaches a workspace of the caller's.
-		gwclient.EnvCeilingDirs: filepath.Dir(workDir),
+		// The state directory is named: gw never searches above the
+		// test's working directory for a workspace of the caller's.
+		gwclient.EnvDir: filepath.Join(workDir, ".gw"),
 	}
 	if withBootstrapToken {
 		env[gwclient.EnvClientToken] = cg.token
@@ -1203,11 +1203,11 @@ func TestCLISubprocessPromptSignalExit(t *testing.T) {
 		t.Fatalf("gw init: code=%d err=%q", code, errOut)
 	}
 
-	// Discover the workspace the fixture enrolled, never the caller's
-	// GW_DIR or a workspace above the test's directory.
+	// Open the workspace the fixture enrolled, by name: never the
+	// caller's GW_DIR or a workspace above the test's directory.
 	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, func(k string) string {
-		if k == gwclient.EnvCeilingDirs {
-			return filepath.Dir(workDir)
+		if k == gwclient.EnvDir {
+			return filepath.Join(workDir, ".gw")
 		}
 		return ""
 	})

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
 func TestHCloudNativeEntry(t *testing.T) {
@@ -33,6 +34,8 @@ func TestHCloudNativeEntry(t *testing.T) {
 	}
 	env := appendTestExecEnv([]string{
 		"PATH=relative bin", "GW_TEST_HCLOUD_EXEC=1",
+		// No workspace: the search stops at the test's directory.
+		gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, root),
 		"HOME=" + root, "XDG_CONFIG_HOME=" + root,
 		"GW_CLIENT_TOKEN=ambient", "GW_CLIENT_TOKEN_FILE=ambient", "GATEWAY_MCP_TOKEN=ambient",
 		"HCLOUD_CONFIG=ambient.toml", "HCLOUD_CONTEXT=ambient", "HCLOUD_TOKEN=ambient", "HCLOUD_ENDPOINT=ambient",

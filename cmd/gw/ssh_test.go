@@ -866,6 +866,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 					gwclient.EnvOrigin:      mg.origin,
 					gwclient.EnvServerCert:  mg.pinFile,
 					gwclient.EnvClientToken: mg.token,
+					gwclient.EnvDir:         filepath.Join(wsDir, ".gw"),
 				}[k]
 			},
 			Now: func() time.Time { return enrolledAt },
@@ -2197,7 +2198,7 @@ func TestGWSSHBinaryEndToEndWithGateway(t *testing.T) {
 		gwclient.EnvServerCert + "=" + pinFile,
 		gwclient.EnvClientToken + "=" + token,
 	}
-	code, out, errOut := runSubprocess(t, workDir, initEnv, nil, gwBin, "init", "--name", "ssh-e2e")
+	code, out, errOut := runSubprocess(t, workDir, withGWDir(initEnv, workDir), nil, gwBin, "init", "--name", "ssh-e2e")
 	if code != 0 {
 		t.Fatalf("gw init failed: code=%d out=%q err=%q", code, out, errOut)
 	}
