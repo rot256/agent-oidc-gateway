@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -292,15 +296,13 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 	}
 	if caps.SigningPublicKey != "" {
 		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
-		fmt.Fprintf(w, "git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
-		if !caps.SignCommitRefused && caps.CommitIdentity != nil {
-			name := gwclient.SanitizeDisplayText(caps.CommitIdentity.Name)
-			email := gwclient.SanitizeDisplayText(caps.CommitIdentity.Email)
-			if name != "" && email != "" {
+		if !caps.SignCommitRefused && caps.CommitIdentity != nil && gitident.Valid(caps.CommitIdentity.Name, caps.CommitIdentity.Email) == nil {
+			fmt.Fprintf(w, "git_signing_config: git config --global gpg.format ssh && git config --global user.signingKey %s\n", gwclient.GitSigningKeySentinel)
+			if isSafeShellIdentity(caps.CommitIdentity.Name) && isSafeShellIdentity(caps.CommitIdentity.Email) {
 				fmt.Fprintf(w, "git_signing_oneshot: gw git -c gpg.format=ssh -c user.signingKey=%s -c user.name=%s -c user.email=%s commit -S -m \"...\"\n",
 					gwclient.GitSigningKeySentinel,
-					shellSingleQuote(name),
-					shellSingleQuote(email),
+					shellSingleQuote(caps.CommitIdentity.Name),
+					shellSingleQuote(caps.CommitIdentity.Email),
 				)
 			}
 		}
@@ -326,7 +328,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 
 	fmt.Fprintf(w, "permissions: %d\n", len(caps.Permissions))
 	for _, p := range caps.Permissions {
-		fmt.Fprintf(w, "  %s\n", formatPermissionCapability(p))
+		fmt.Fprintf(w, "  %s\n", formatPermissionCapability(p, caps))
 	}
 
 	if len(caps.RepoPolicies) > 0 {
@@ -504,15 +506,35 @@ func shellSingleQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
+// isSafeShellIdentity reports whether s is valid UTF-8 free of control,
+// bidirectional format, variation selector, and default-ignorable runes, so it
+// can be emitted verbatim inside single quotes without terminal injection or
+// display-escaping corruption (preserving backslashes and U+00A0).
+func isSafeShellIdentity(s string) bool {
+	if s == "" || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) ||
+			unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Variation_Selector, r) ||
+			unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // formatPermissionCapability renders one row under `permissions:` with a
-// concrete, copy-pasteable `permission` or `permission=target` example first
-// (usable directly with `gw add`), keeping the target grammar and description
+// copyable `permission` or `permission=target` example built from caps's
+// configured resources (falling back to clearly marked `<...>` placeholders
+// only when nothing is configured), keeping the target grammar and description
 // separate.
-func formatPermissionCapability(p gwclient.PermissionCapability) string {
+func formatPermissionCapability(p gwclient.PermissionCapability, caps gwclient.CapabilitiesResponse) string {
 	perm := gwclient.SanitizeDisplayText(p.Permission)
 	tf := gwclient.SanitizeDisplayText(p.TargetFormat)
 
-	example, note := permissionCapabilityExample(perm, tf)
+	example, note := permissionCapabilityExample(perm, tf, caps)
 	line := example
 	if note != "" {
 		line += " (" + note + ")"
@@ -523,7 +545,7 @@ func formatPermissionCapability(p gwclient.PermissionCapability) string {
 	return line
 }
 
-func permissionCapabilityExample(perm, tf string) (example, note string) {
+func permissionCapabilityExample(perm, tf string, caps gwclient.CapabilitiesResponse) (example, note string) {
 	if tf == `"" (empty)` {
 		return perm, "no target"
 	}
@@ -535,25 +557,63 @@ func permissionCapabilityExample(perm, tf string) (example, note string) {
 	}
 	switch {
 	case perm == "github:contents:write":
-		return perm + "=owner/name@main", targetNote()
-	case strings.HasPrefix(perm, "github:"):
-		if tf == "" || strings.ContainsAny(tf, " \t") {
-			return perm + "=owner/name", targetNote()
+		repo := firstConfiguredGitHubRepo(caps)
+		branch := "<branch>"
+		if bp := gwclient.SanitizeDisplayText(caps.BranchPrefix); bp != "" && !strings.ContainsAny(bp, " \t") {
+			branch = bp + "*"
 		}
-		return perm + "=" + tf, ""
+		return perm + "=" + repo + "@" + branch, targetNote()
+	case strings.HasPrefix(perm, "github:"):
+		repo := firstConfiguredGitHubRepo(caps)
+		return perm + "=" + repo, targetNote()
 	case perm == "token:use":
-		return perm + "=https://api.example.com", targetNote()
+		for _, s := range caps.Secrets {
+			if s.Name != "" && len(s.Destinations) > 0 && s.Destinations[0] != "" {
+				return perm + "=" + gwclient.SanitizeDisplayText(s.Name) + "@" + gwclient.SanitizeDisplayText(s.Destinations[0]), targetNote()
+			}
+		}
+		return perm + "=<secret>@https://<host>", targetNote()
 	case perm == "token:raw":
-		return perm + "=secret-name", targetNote()
+		for _, s := range caps.Secrets {
+			if s.Raw && s.Name != "" {
+				return perm + "=" + gwclient.SanitizeDisplayText(s.Name), targetNote()
+			}
+		}
+		return perm + "=<secret>", targetNote()
 	case perm == "ssh:<box>:<account>":
-		return "ssh:box1:deploy=box1", "syntax: ssh:<box>:<account>=<box>"
+		for _, b := range caps.Boxes {
+			if b.Name != "" && len(b.Accounts) > 0 && b.Accounts[0] != "" {
+				box := gwclient.SanitizeDisplayText(b.Name)
+				acct := gwclient.SanitizeDisplayText(b.Accounts[0])
+				return "ssh:" + box + ":" + acct + "=" + box, "syntax: ssh:<box>:<account>=<box>"
+			}
+		}
+		return "ssh:<box>:<account>=<box>", ""
 	case perm == "hcloud:dns":
-		return perm + "=prod/example.com", targetNote()
+		if pair := firstConfiguredHetznerPair(perm, caps); pair != "" {
+			return pair, targetNote()
+		}
+		if proj := firstConfiguredHetznerProject(perm, caps); proj != "" {
+			return perm + "=" + proj + "/example.com", targetNote()
+		}
+		return perm + "=<project>/<zone>", targetNote()
 	case strings.HasPrefix(perm, "hcloud:"), strings.HasPrefix(perm, "hetzner:storage:"):
-		return perm + "=prod", targetNote()
+		if pair := firstConfiguredHetznerPair(perm, caps); pair != "" {
+			return pair, targetNote()
+		}
+		if proj := firstConfiguredHetznerProject(perm, caps); proj != "" {
+			return perm + "=" + proj, targetNote()
+		}
+		return perm + "=<project>", targetNote()
 	case perm == "aws:assume":
-		return perm + "=readonly", targetNote()
+		if target := firstConfiguredAWSTarget(caps); target != "" {
+			return perm + "=" + target, targetNote()
+		}
+		return perm + "=<template>", targetNote()
 	case strings.HasPrefix(perm, "cloudflare:"):
+		if target := firstRuleTarget(perm, caps); target != "" {
+			return perm + "=" + target, targetNote()
+		}
 		return perm + "=example.com", targetNote()
 	case tf == "":
 		return perm, ""
@@ -562,4 +622,90 @@ func permissionCapabilityExample(perm, tf string) (example, note string) {
 	default:
 		return perm + "=" + tf, ""
 	}
+}
+
+func firstConfiguredGitHubRepo(caps gwclient.CapabilitiesResponse) string {
+	for _, rp := range caps.RepoPolicies {
+		repo := gwclient.SanitizeDisplayText(rp.Repo)
+		if repo != "" && strings.Contains(repo, "/") && !strings.ContainsAny(repo, "* \t") {
+			return repo
+		}
+	}
+	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
+		for _, r := range rules {
+			if !strings.HasPrefix(r.Permission, "github:") {
+				continue
+			}
+			repo, _, _ := strings.Cut(gwclient.SanitizeDisplayText(r.Target), "@")
+			if repo != "" && strings.Contains(repo, "/") && !strings.ContainsAny(repo, "* \t") {
+				return repo
+			}
+		}
+	}
+	return "<owner>/<repo>"
+}
+
+func firstConfiguredHetznerPair(perm string, caps gwclient.CapabilitiesResponse) string {
+	prefix := perm + "="
+	for _, hp := range caps.HetznerProjects {
+		for _, entry := range hp.Standing {
+			if strings.HasPrefix(entry, prefix) && !strings.ContainsAny(entry, "*<> \t") {
+				return gwclient.SanitizeDisplayText(entry)
+			}
+		}
+	}
+	for _, hp := range caps.HetznerProjects {
+		for _, entry := range hp.AllowedGrants {
+			if strings.HasPrefix(entry, prefix) && !strings.ContainsAny(entry, "*<> \t") {
+				return gwclient.SanitizeDisplayText(entry)
+			}
+		}
+	}
+	return ""
+}
+
+func firstConfiguredHetznerProject(perm string, caps gwclient.CapabilitiesResponse) string {
+	for _, hp := range caps.HetznerProjects {
+		if hp.Name != "" && !slices.Contains(hp.RefusedPermissions, perm) {
+			return gwclient.SanitizeDisplayText(hp.Name)
+		}
+	}
+	for _, hp := range caps.HetznerProjects {
+		if hp.Name != "" {
+			return gwclient.SanitizeDisplayText(hp.Name)
+		}
+	}
+	return ""
+}
+
+func firstConfiguredAWSTarget(caps gwclient.CapabilitiesResponse) string {
+	for _, t := range caps.AWSTemplates {
+		if !t.Refused && t.Name != "" {
+			return gwclient.SanitizeDisplayText(t.Name)
+		}
+	}
+	for _, t := range caps.AWSTemplates {
+		for _, target := range t.AllowedTargets {
+			if target != "" && !strings.ContainsAny(target, "* \t") {
+				return gwclient.SanitizeDisplayText(target)
+			}
+		}
+	}
+	for _, t := range caps.AWSTemplates {
+		if t.Name != "" {
+			return gwclient.SanitizeDisplayText(t.Name)
+		}
+	}
+	return ""
+}
+
+func firstRuleTarget(perm string, caps gwclient.CapabilitiesResponse) string {
+	for _, rules := range [][]gwclient.RuleSummary{caps.Standing, caps.Instant} {
+		for _, r := range rules {
+			if r.Permission == perm && r.Target != "" && !strings.ContainsAny(r.Target, "* \t") {
+				return gwclient.SanitizeDisplayText(r.Target)
+			}
+		}
+	}
+	return ""
 }
