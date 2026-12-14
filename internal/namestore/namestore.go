@@ -302,7 +302,11 @@ type Option func(*Store)
 // WithNamePicker replaces the source of candidate slugs (agentname.Random by
 // default). Reserve validates every candidate as a slug.
 func WithNamePicker(pick func() (string, error)) Option {
-	return func(s *Store) { s.pickName = pick }
+	return func(s *Store) {
+		if pick != nil {
+			s.pickName = pick
+		}
+	}
 }
 
 // Store owns the process-lifetime lock and allocator mutex for one namespace.
