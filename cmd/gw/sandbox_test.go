@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/wsguard"
 )
 
 const (
@@ -170,6 +171,9 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 			"HOME=" + hiddenMount,
 			gwclient.EnvOrigin + "=" + cg.origin,
 			gwclient.EnvServerCert + "=" + cg.pinFile,
+			// The search runs through the hidden parent and stops just
+			// above the test's root, never at a .gw above it.
+			gwclient.EnvCeilingDirs + "=" + wsguard.Ceiling(t, hiddenMount),
 		}, extraEnv...)
 		code, out, errOut, err := runBoundedExec(t, bwrapRunTimeout, bwrapBin, bwrapArgs, appendTestExecEnv(env))
 		if err != nil {
