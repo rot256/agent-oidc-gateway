@@ -167,7 +167,7 @@ func (w *Workspace) checkCABundleCapacityLocked(size int64) error {
 			// A temporary bundle can only be live while its writer holds
 			// the workspace lock, so any we find here are abandoned.
 			if isCABundleTempFilename(bundle) {
-				if err := syscall.Unlinkat(cfgFD, bundle); err != nil {
+				if err := unix.Unlinkat(cfgFD, bundle, 0); err != nil {
 					return fmt.Errorf("remove temporary CA bundle %s: %w", bundle, err)
 				}
 				removed = true

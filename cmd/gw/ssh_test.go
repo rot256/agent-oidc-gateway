@@ -30,11 +30,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
-	"golang.org/x/sys/unix"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -1915,29 +1913,6 @@ func TestSSHConformanceAgainstOpenSSH(t *testing.T) {
 			t.Fatalf("mixed-fd PTY mismatch: gw=(%d,%q,%q,pty=%v) oracle=(%d,%q,%q,pty=%v)", gCode, gOut, gErr, gPTY, oCode, oOut, oErr, oPTY)
 		}
 	})
-}
-
-func openTestPTY() (master, slave *os.File, err error) {
-	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	var unlock int32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), unix.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
-		_ = ptmx.Close()
-		return nil, nil, errno
-	}
-	var ptn uint32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), unix.TIOCGPTN, uintptr(unsafe.Pointer(&ptn))); errno != 0 {
-		_ = ptmx.Close()
-		return nil, nil, errno
-	}
-	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", ptn), os.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		_ = ptmx.Close()
-		return nil, nil, err
-	}
-	return ptmx, pts, nil
 }
 
 // TestGWSSHBinaryEndToEndWithGateway runs the compiled gw CLI against the real
