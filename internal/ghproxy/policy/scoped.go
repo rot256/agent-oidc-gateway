@@ -19,7 +19,7 @@ const (
 	repoIDField    = reservedPrefix + "RepositoryID"
 	repoNameField  = reservedPrefix + "RepositoryName"
 	headRepoField  = reservedPrefix + "HeadRepository"
-	issueRepoField = reservedPrefix + "IssueRepository"
+	itemRepoField  = reservedPrefix + "ItemRepository"
 	rootNodeVar    = reservedPrefix + "RepositoryNode"
 )
 
@@ -42,6 +42,7 @@ type responseField struct {
 	name, parent string
 	typ          *ast.Type
 	nested       responseObject
+	boundToRepo  bool
 	linkedNodes  bool
 	suppressed   bool
 }
@@ -174,8 +175,11 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 				continue
 			case scope == ForkParent || (scope == HeadRepository && s.Name == "headRepository") || (scope == LinkedIssues && s.Name == "repository"):
 				s.SelectionSet = append(s.SelectionSet, repositoryEvidence()...)
-			case scope == LinkedIssues && s.Name == "parent":
-				s.SelectionSet = append(s.SelectionSet, evidenceEdge(issueRepoField, "repository"))
+			}
+			switch f.typ.Name() {
+			case "Issue", "PullRequest":
+				f.boundToRepo = true
+				s.SelectionSet = append(s.SelectionSet, evidenceEdge(itemRepoField, "repository"))
 			}
 			if len(children) != 0 {
 				f.nested = responseObject{}
@@ -189,7 +193,6 @@ func (p scopedPlanner) annotate(set ast.SelectionSet, projection responseObject)
 							return ErrUnmapped
 						}
 						if nodes.Name == "nodes" {
-							nodes.SelectionSet = append(nodes.SelectionSet, evidenceEdge(issueRepoField, "repository"))
 							f.nested[nodes.Alias].linkedNodes = true
 						}
 					}

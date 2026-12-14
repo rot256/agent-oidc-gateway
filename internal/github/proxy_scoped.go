@@ -333,7 +333,7 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 	case policy.RunList, policy.RunView, policy.RunJobs, policy.RunArtifacts, policy.WorkflowView, policy.WorkflowList:
 		return projectScopedActions(body, read, id, authorize)
 	case policy.ReleaseView:
-		return projectScopedRelease(body, read)
+		return projectScopedRelease(body, read, id)
 	}
 	if read.Operation == policy.RepositoryREADME {
 		var readme struct {
@@ -370,4 +370,16 @@ func projectScopedREST(body []byte, read policy.REST, id int64, redactor wire.Re
 		return nil, policy.ErrRepositoryChanged
 	}
 	return json.Marshal(metadata)
+}
+
+// matchesScopedResourceURL checks a provider's canonical API URL without
+// following it. GitHub may use either a named or a numeric repository path.
+func matchesScopedResourceURL(raw, slug string, id int64, suffix string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, wire.APIHost) ||
+		u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	root, ok := strings.CutSuffix(u.EscapedPath(), suffix)
+	return ok && (strings.EqualFold(root, "/repos/"+slug) || root == fmt.Sprintf("/repositories/%d", id))
 }

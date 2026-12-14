@@ -176,10 +176,14 @@ func (p *REST) setQuery(raw string) error {
 }
 
 // NextQuery rebuilds the next-page query from an admitted request, retaining
-// all of its filters. A provider URL or query is never copied downstream.
+// all of its filters. At the page cap it returns an empty query so the
+// current page can be delivered without a next link.
 func (p REST) NextQuery() (string, error) {
-	if !p.paged() || p.page >= maxRESTPage {
+	if !p.paged() {
 		return "", ErrUpstreamResponse
+	}
+	if p.page >= maxRESTPage {
+		return "", nil
 	}
 	values := make(url.Values, len(p.Query)+1)
 	for key, entries := range p.Query {

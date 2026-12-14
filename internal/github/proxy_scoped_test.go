@@ -29,7 +29,14 @@ func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
 		{"/actions/runs/43", `{"id":43,"repository":{"id":12,"full_name":"acme/widgets"}}`, policy.ErrRepositoryChanged},
 		{"/actions/runs/43", `{"id":44,"repository":{"id":11,"full_name":"acme/widgets"}}`, policy.ErrUpstreamResponse},
 		{"/actions/runs/43/jobs", `{"total_count":1,"jobs":[{"id":17,"run_id":44}]}`, policy.ErrUpstreamResponse},
+		{"/actions/runs/43/jobs", `{"total_count":1,"jobs":[{"id":17,"run_id":43,"run_url":"https://api.github.com/repos/acme/other/actions/runs/43"}]}`, policy.ErrRepositoryChanged},
+		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"url":"https://api.github.com/repos/acme/widgets/actions/artifacts/17","workflow_run":{"id":43,"repository_id":12}}]}`, policy.ErrRepositoryChanged},
+		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"url":"https://api.github.com/repositories/12/actions/artifacts/17","workflow_run":{"id":43,"repository_id":11}}]}`, policy.ErrRepositoryChanged},
+		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"archive_download_url":"https://api.github.com/repos/acme/other/actions/artifacts/17/zip"}]}`, policy.ErrRepositoryChanged},
+		{"/actions/workflows/45", `{"id":45,"name":"fixture","url":"https://api.github.com/repositories/12/actions/workflows/45"}`, policy.ErrRepositoryChanged},
+		{"/actions/workflows", `{"total_count":1,"workflows":[{"id":45,"name":"fixture","url":"https://api.github.com/repos/acme/other/actions/workflows/45"}]}`, policy.ErrRepositoryChanged},
 		{"/releases/17", `{"id":18,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
+		{"/releases/17", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repos/acme/other/releases/17"}`, policy.ErrRepositoryChanged},
 		{"/releases/tags/v1", `{"id":17,"tag_name":"v2","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/tags/sdk%2Fv1.2.3", `{"id":17,"tag_name":"sdk%2Fv1.2.3","created_at":"2026-01-02T03:04:05Z","draft":true}`, policy.ErrUpstreamResponse},
 		{"/releases/latest", `{"id":17,"tag_name":"v1","created_at":"2026-01-02T03:04:05Z"}`, policy.ErrUpstreamResponse},
@@ -40,6 +47,34 @@ func TestScopedRESTRejectsMismatchedResponseIdentity(t *testing.T) {
 		}
 		if data, err := projectScopedREST([]byte(tt.body), plan, 11, wire.NewRedactor(""), nil); !errors.Is(err, tt.want) || data != nil {
 			t.Errorf("%s resulted in %s, %v, want %v", tt.path, data, err, tt.want)
+		}
+	}
+}
+
+func TestScopedRESTProjectsMatchingRepositoryEvidence(t *testing.T) {
+	const root = "/repos/acme/widgets"
+	for _, tt := range []struct{ path, body string }{
+		{"/actions/runs/43/jobs", `{"total_count":1,"jobs":[{"id":17,"name":"fixture","run_id":43,"run_url":"https://api.github.com/repositories/11/actions/runs/43"}]}`},
+		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"name":"fixture","workflow_run":{"id":43,"repository_id":11}}]}`},
+		{"/actions/runs/43/artifacts", `{"total_count":1,"artifacts":[{"id":17,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/artifacts/17"}]}`},
+		{"/actions/workflows/45", `{"id":45,"name":"fixture","url":"https://api.github.com/repos/Acme/Widgets/actions/workflows/45"}`},
+		{"/releases/17", `{"id":17,"tag_name":"v1","name":"fixture","created_at":"2026-01-02T03:04:05Z","draft":true,"url":"https://api.github.com/repositories/11/releases/17"}`},
+	} {
+		plan, err := policy.PlanREST(http.MethodGet, root+tt.path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := projectScopedREST([]byte(tt.body), plan, 11, wire.NewRedactor(""), nil)
+		if err != nil || !strings.Contains(string(data), `"name":"fixture"`) {
+			t.Errorf("%s returned %s, %v", tt.path, data, err)
+		}
+		for _, evidence := range []string{`"url":`, `"run_url":`, `"workflow_run":`, `"repository_id":`} {
+			if strings.Contains(string(data), evidence) {
+				t.Errorf("%s returned provider evidence %s", tt.path, data)
+			}
+		}
+		if strings.HasSuffix(tt.path, "/artifacts") && strings.Contains(string(data), `"id":`) {
+			t.Errorf("%s returned an artifact ID outside the metadata projection", tt.path)
 		}
 	}
 }

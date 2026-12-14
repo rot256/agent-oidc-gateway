@@ -64,6 +64,24 @@ type scopedJob struct {
 	CompletedAt *string         `json:"completed_at"`
 	Steps       []scopedJobStep `json:"steps"`
 	HTMLURL     string          `json:"html_url"`
+	RunURL      string          `json:"run_url,omitempty"`
+}
+
+type scopedWorkflow struct {
+	workflow
+	APIURL string `json:"url,omitempty"`
+}
+
+type scopedArtifact struct {
+	ID          int64  `json:"id,omitzero"`
+	Name        string `json:"name"`
+	Size        uint64 `json:"size_in_bytes"`
+	Expired     bool   `json:"expired"`
+	APIURL      string `json:"url,omitempty"`
+	WorkflowRun *struct {
+		ID           int64 `json:"id"`
+		RepositoryID int64 `json:"repository_id"`
+	} `json:"workflow_run,omitempty"`
 }
 
 func projectScopedActions(body []byte, plan policy.REST, id int64, authorize policy.RelatedAuthorizer) ([]byte, error) {
@@ -105,45 +123,82 @@ func projectScopedActions(body []byte, plan policy.REST, id int64, authorize pol
 			if job.ID <= 0 || job.RunID != plan.ID {
 				return nil, policy.ErrUpstreamResponse
 			}
+			if !matchesScopedResourceURL(job.RunURL, slug, id, fmt.Sprintf("/actions/runs/%d", job.RunID)) {
+				return nil, policy.ErrRepositoryChanged
+			}
+			job.RunURL = ""
 			job.HTMLURL = fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", wire.GitHost, slug, job.RunID, job.ID)
 		}
 		return strictjson.Marshal(result)
 	case policy.WorkflowView:
-		var result workflow
-		if strictjson.Unmarshal(body, &result) != nil || result.ID != plan.ID || result.Name == "" {
+		var result scopedWorkflow
+		if strictjson.Unmarshal(body, &result) != nil || result.ID != plan.ID {
 			return nil, policy.ErrUpstreamResponse
+		}
+		if err := result.project(slug, id); err != nil {
+			return nil, err
 		}
 		return strictjson.Marshal(result)
 	case policy.WorkflowList:
 		var result struct {
-			TotalCount int        `json:"total_count"`
-			Workflows  []workflow `json:"workflows"`
+			TotalCount int              `json:"total_count"`
+			Workflows  []scopedWorkflow `json:"workflows"`
 		}
 		if strictjson.Unmarshal(body, &result) != nil || result.Workflows == nil || result.TotalCount < len(result.Workflows) || len(result.Workflows) > 100 {
 			return nil, policy.ErrUpstreamResponse
 		}
-		for _, wf := range result.Workflows {
-			if wf.ID <= 0 || wf.Name == "" {
-				return nil, policy.ErrUpstreamResponse
+		for i := range result.Workflows {
+			if err := result.Workflows[i].project(slug, id); err != nil {
+				return nil, err
 			}
 		}
 		return strictjson.Marshal(result)
 	case policy.RunArtifacts:
 		var result struct {
-			TotalCount int `json:"total_count"`
-			Artifacts  []struct {
-				Name    string `json:"name"`
-				Size    uint64 `json:"size_in_bytes"`
-				Expired bool   `json:"expired"`
-			} `json:"artifacts"`
+			TotalCount int              `json:"total_count"`
+			Artifacts  []scopedArtifact `json:"artifacts"`
 		}
 		if strictjson.Unmarshal(body, &result) != nil || result.Artifacts == nil || result.TotalCount < len(result.Artifacts) || len(result.Artifacts) > 100 {
 			return nil, policy.ErrUpstreamResponse
+		}
+		for i := range result.Artifacts {
+			if err := result.Artifacts[i].project(slug, id, plan.ID); err != nil {
+				return nil, err
+			}
 		}
 		return strictjson.Marshal(result)
 	default:
 		return nil, policy.ErrUnmapped
 	}
+}
+
+func (w *scopedWorkflow) project(slug string, repoID int64) error {
+	if w.ID <= 0 || w.Name == "" {
+		return policy.ErrUpstreamResponse
+	}
+	if !matchesScopedResourceURL(w.APIURL, slug, repoID, fmt.Sprintf("/actions/workflows/%d", w.ID)) {
+		return policy.ErrRepositoryChanged
+	}
+	w.APIURL = ""
+	return nil
+}
+
+func (a *scopedArtifact) project(slug string, repoID, runID int64) error {
+	if a.ID <= 0 {
+		return policy.ErrUpstreamResponse
+	}
+	if a.WorkflowRun != nil && (a.WorkflowRun.ID != runID || a.WorkflowRun.RepositoryID != repoID) {
+		return policy.ErrRepositoryChanged
+	}
+	if a.APIURL == "" {
+		if a.WorkflowRun == nil {
+			return policy.ErrRepositoryChanged
+		}
+	} else if !matchesScopedResourceURL(a.APIURL, slug, repoID, fmt.Sprintf("/actions/artifacts/%d", a.ID)) {
+		return policy.ErrRepositoryChanged
+	}
+	a.ID, a.APIURL, a.WorkflowRun = 0, "", nil
+	return nil
 }
 
 func (r *scopedRun) project(slug string, id int64, authorize policy.RelatedAuthorizer) error {

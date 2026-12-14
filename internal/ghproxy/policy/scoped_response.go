@@ -129,15 +129,15 @@ func (p responseProjector) projectField(field *responseField, value any, obj map
 		if err != nil || !allowed {
 			return nil, err
 		}
-		return p.projectValue(field.typ, field.nested, value, binding)
+		return p.projectValue(field, field.typ, value, binding)
 	case LinkedIssues:
 		switch field.name {
 		case "parent":
-			binding, allowed, err := p.related(object(value)[issueRepoField], githubpolicy.PermIssuesRead, repo)
+			binding, allowed, err := p.related(object(value)[itemRepoField], githubpolicy.PermIssuesRead, repo)
 			if err != nil || !allowed {
 				return nil, err
 			}
-			return p.projectValue(field.typ, field.nested, value, binding)
+			return p.projectValue(field, field.typ, value, binding)
 		case "repository":
 			binding, ok := readBinding(object(value))
 			if !ok || binding != repo {
@@ -147,10 +147,10 @@ func (p responseProjector) projectField(field *responseField, value any, obj map
 			return p.projectLinkedConnection(field.nested, value, repo)
 		}
 	}
-	return p.projectValue(field.typ, field.nested, value, repo)
+	return p.projectValue(field, field.typ, value, repo)
 }
 
-func (p responseProjector) projectValue(typ *ast.Type, shape responseObject, value any, repo repositoryBinding) (any, error) {
+func (p responseProjector) projectValue(field *responseField, typ *ast.Type, value any, repo repositoryBinding) (any, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -161,7 +161,7 @@ func (p responseProjector) projectValue(typ *ast.Type, shape responseObject, val
 		}
 		items := make([]any, len(list))
 		for i, item := range list {
-			out, err := p.projectValue(typ.Elem, shape, item, repo)
+			out, err := p.projectValue(field, typ.Elem, item, repo)
 			if err != nil {
 				return nil, err
 			}
@@ -169,12 +169,18 @@ func (p responseProjector) projectValue(typ *ast.Type, shape responseObject, val
 		}
 		return items, nil
 	}
-	if shape != nil {
+	if field.nested != nil {
 		obj, ok := value.(map[string]any)
 		if !ok {
 			return nil, ErrUpstreamResponse
 		}
-		return p.projectObject(shape, obj, repo)
+		if field.boundToRepo {
+			binding, ok := readBinding(object(obj[itemRepoField]))
+			if !ok || binding != repo {
+				return nil, ErrNotFound
+			}
+		}
+		return p.projectObject(field.nested, obj, repo)
 	}
 	if !validScalar(typ.NamedType, value) {
 		return nil, ErrUpstreamResponse
@@ -238,14 +244,14 @@ func (p responseProjector) projectLinkedConnection(shape responseObject, value a
 		}
 		filtered := make([]any, 0, len(nodes))
 		for _, node := range nodes {
-			binding, allowed, err := p.related(object(node)[issueRepoField], githubpolicy.PermIssuesRead, current)
+			binding, allowed, err := p.related(object(node)[itemRepoField], githubpolicy.PermIssuesRead, current)
 			if err != nil {
 				return nil, err
 			}
 			if !allowed {
 				continue
 			}
-			view, err := p.projectValue(field.typ.Elem, field.nested, node, binding)
+			view, err := p.projectValue(field, field.typ.Elem, node, binding)
 			if err != nil {
 				return nil, err
 			}

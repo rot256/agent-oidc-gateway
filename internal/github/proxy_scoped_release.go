@@ -1,6 +1,7 @@
 package github
 
 import (
+	"fmt"
 	"net/url"
 	"time"
 
@@ -23,7 +24,7 @@ type scopedReleaseAsset struct {
 	UpdatedAt     *time.Time `json:"updated_at"`
 }
 
-func projectScopedRelease(body []byte, plan policy.REST) ([]byte, error) {
+func projectScopedRelease(body []byte, plan policy.REST, repoID int64) ([]byte, error) {
 	var release struct {
 		ID         int64                `json:"id"`
 		NodeID     string               `json:"node_id"`
@@ -37,6 +38,7 @@ func projectScopedRelease(body []byte, plan policy.REST) ([]byte, error) {
 		CreatedAt  *time.Time           `json:"created_at"`
 		Published  *time.Time           `json:"published_at"`
 		HTMLURL    string               `json:"html_url"`
+		APIURL     string               `json:"url,omitempty"`
 		Assets     []scopedReleaseAsset `json:"assets"`
 		Author     struct {
 			NodeID string `json:"node_id"`
@@ -50,9 +52,14 @@ func projectScopedRelease(body []byte, plan policy.REST) ([]byte, error) {
 		githubpolicy.ValidateUTF8TagName(release.Tag) != nil {
 		return nil, policy.ErrUpstreamResponse
 	}
+	slug := plan.Grant.Target.String()
+	if !matchesScopedResourceURL(release.APIURL, slug, repoID, fmt.Sprintf("/releases/%d", release.ID)) {
+		return nil, policy.ErrRepositoryChanged
+	}
+	release.APIURL = ""
 	// Only the canonical page URL is synthesized. Signed URLs and upload
 	// and download endpoints have separate transfer policy.
-	link := url.URL{Scheme: "https", Host: wire.GitHost, Path: "/" + plan.Grant.Target.String() + "/releases/tag/" + release.Tag}
+	link := url.URL{Scheme: "https", Host: wire.GitHost, Path: "/" + slug + "/releases/tag/" + release.Tag}
 	release.HTMLURL = link.String()
 	return strictjson.Marshal(release)
 }

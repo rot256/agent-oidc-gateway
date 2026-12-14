@@ -46,6 +46,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	const slug, parent, source = "Acme/widgets", "Other/upstream", "Other/source"
+	const repoAPI = "https://api.github.com/repos/" + slug
 	const repositoryNode = "R_widgets_fixture"
 	const slashTag = "sdk/v1.2.3"
 	const escapedSlashTag = "sdk%2Fv1.2.3"
@@ -53,13 +54,13 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	slashRelease := map[string]any{
 		"id": 18, "tag_name": slashTag, "name": "SDK release", "body": "SDK release notes",
 		"created_at": "2026-01-02T03:04:05Z", "published_at": "2026-01-02T03:04:06Z",
-		"html_url": "https://github.com/acme/widgets/releases/tag/" + slashTag, "assets": []any{},
+		"url": repoAPI + "/releases/18", "html_url": "https://github.com/acme/widgets/releases/tag/" + slashTag, "assets": []any{},
 	}
 	id, relatedID := githubrepo.ID(slug), githubrepo.ID(parent)
 	sourceID := githubrepo.ID(source)
 	pinned := fmt.Sprintf("/repositories/%d", id)
 	var calls, slashReleaseCalls atomic.Int32
-	var wrongMetadata, wrongRoot, wrongFork, pauseRead atomic.Bool
+	var wrongMetadata, wrongRoot, wrongFork, transferredIssue, pauseRead atomic.Bool
 	var graphCalls atomic.Int32
 	readStarted, readStopped := make(chan struct{}), make(chan struct{})
 	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +93,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id": 17, "tag_name": tag, "name": name, "body": "Release notes", "created_at": "2026-01-02T03:04:05Z",
-					"draft": draft, "published_at": published,
+					"draft": draft, "published_at": published, "url": repoAPI + "/releases/17",
 					"upload_url": "https://uploads.github.com/sensitive-url", "assets": []map[string]any{{"name": "example.zip", "size": 20}},
 				})
 			case pinned + "/releases/tags/draft":
@@ -126,6 +127,9 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 					w.Header().Set("Link", `<https://uploads.github.com/untrusted?marker=private>; rel="next"`)
 				case "2":
 					run["id"], run["display_title"] = 44, "Second fixture run"
+				case "10":
+					w.Header().Set("Link", "<"+repoAPI+"/actions/runs?page=11>"+`; rel="next"`)
+					run["id"], run["display_title"] = 45, "Fixture run on final page"
 				default:
 					t.Error("unexpected workflow run page")
 				}
@@ -134,19 +138,25 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []any{run}})
 			case pinned + "/actions/workflows/45":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": 45, "name": "Fixture workflow", "state": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": 45, "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
+				})
 			case pinned + "/actions/workflows":
+				if r.URL.Query().Get("page") == "10" {
+					w.Header().Set("Link", "<"+repoAPI+"/actions/workflows?page=11>"+`; rel="next"`)
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflows": []map[string]any{{
-					"id": 45, "name": "Fixture workflow", "state": "active",
+					"id": 45, "name": "Fixture workflow", "state": "active", "url": repoAPI + "/actions/workflows/45",
 				}}})
 			case pinned + "/actions/runs/43/jobs":
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []map[string]any{{
-					"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success",
+					"id": 46, "run_id": 43, "name": "Fixture job", "status": "completed", "conclusion": "success", "run_url": repoAPI + "/actions/runs/43",
 					"steps": []map[string]any{{"name": "Fixture step", "number": 1}},
 				}}})
 			case pinned + "/actions/runs/43/artifacts":
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []map[string]any{{
-					"name": "Fixture artifact", "size_in_bytes": 64, "archive_download_url": "https://uploads.github.com/sensitive-url",
+					"id": 47, "name": "Fixture artifact", "size_in_bytes": 64, "archive_download_url": "https://uploads.github.com/sensitive-url",
+					"url": repoAPI + "/actions/artifacts/47", "workflow_run": map[string]any{"id": 43, "repository_id": id},
 				}}})
 			default:
 				t.Errorf("unexpected pinned REST route %s", r.URL.Path)
@@ -184,6 +194,15 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 		repo := data["repository"].(map[string]any)
 		data["node"] = repo
 		repo["fullDatabaseId"] = id
+		itemRepo := map[string]any{"fullDatabaseId": id, "nameWithOwner": slug}
+		issue := repo["issue"].(map[string]any)
+		issue["repository"] = itemRepo
+		repo["pullRequest"].(map[string]any)["repository"] = itemRepo
+		if transferredIssue.Load() {
+			issue["repository"] = map[string]any{"fullDatabaseId": id + 1, "nameWithOwner": "Acme/other"}
+			issue["title"], issue["body"], issue["url"] = "moved fixture title", "moved fixture body", "https://github.com/Acme/other/issues/3"
+			issue["comments"] = map[string]any{"nodes": []any{map[string]any{"id": "C1", "body": "moved fixture comment"}}}
+		}
 		if request.Variables["tagName"] == "draft" {
 			repo["release"] = map[string]any{"databaseId": 17, "isDraft": true}
 		} else {
@@ -223,7 +242,7 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	run := func(args ...string) commandResult {
 		t.Helper()
 		got := runCommand(t, work, env, gw, append([]string{"run", "gh"}, args...)...)
-		if strings.Contains(got.out+got.err, proxyFixtureToken) || strings.Contains(got.out+got.err, "gwProxyRepository") {
+		if strings.Contains(got.out+got.err, proxyFixtureToken) || strings.Contains(got.out+got.err, "gwProxy") {
 			t.Fatal("a scoped GitHub response exposed the credential or identity evidence")
 		}
 		return got
@@ -238,6 +257,15 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	if got := run("issue", "list", "-R", slug); got.code != 0 || !strings.Contains(got.out, "Second fixture issue") {
 		t.Fatalf("scoped issue pagination: %+v", got)
 	}
+	transferredIssue.Store(true)
+	for _, flags := range [][]string{nil, {"--comments"}, {"--json", "title,body,url"}} {
+		got := run(append([]string{"issue", "view", "7", "-R", slug}, flags...)...)
+		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "requested scoped resource") ||
+			strings.Contains(got.err, "moved fixture") || strings.Contains(got.err, "Acme/other") {
+			t.Errorf("transferred issue with flags %v: %+v", flags, got)
+		}
+	}
+	transferredIssue.Store(false)
 	if got := run("pr", "view", "42", "-R", slug); got.code == 0 || !strings.Contains(got.err, "gw add github:pull-requests:read=acme/widgets") {
 		t.Fatalf("PR access was implied by Issues read: %+v", got)
 	}
@@ -390,6 +418,22 @@ func TestNativeGitHubScopedReads(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Close() })
 	client := proxyFixtureClient(t, p.URL, p.CAPath)
+	for _, tt := range []struct{ path, key, title string }{
+		{"/actions/runs?page=10&per_page=2", "workflow_runs", "Fixture run on final page"},
+		{"/actions/workflows?page=10", "workflows", "Fixture workflow"},
+	} {
+		resp, err := client.Get(repoAPI + tt.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]json.RawMessage
+		err = json.NewDecoder(resp.Body).Decode(&data)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Link") != "" ||
+			!strings.Contains(string(data[tt.key]), tt.title) {
+			t.Errorf("final page %s returned HTTP %d, Link %q and data %s: %v", tt.path, resp.StatusCode, resp.Header.Get("Link"), data[tt.key], err)
+		}
+	}
 	for _, suffix := range []string{
 		tagsRoute + "sdk%2F..%2Fv1.2.3",
 		tagsRoute + "sdk%252Fv1.2.3",

@@ -78,7 +78,7 @@ var relatedFields = map[fieldKey]RelatedScope{
 	{"Commit", "statusCheckRollup"}:        StatusChecks,
 }
 
-func (p *GraphQL) walk(set ast.SelectionSet, visited map[string]bool, rootRepository bool) error {
+func (p *GraphQL) walk(set ast.SelectionSet, vars map[string]any, visited map[string]bool, rootRepository bool) error {
 	for _, sel := range set {
 		switch s := sel.(type) {
 		case *ast.Field:
@@ -90,21 +90,27 @@ func (p *GraphQL) walk(set ast.SelectionSet, visited map[string]bool, rootReposi
 			if s.Name != "__typename" && !slices.Contains(strings.Fields(fields), s.Name) {
 				return ErrUnmapped
 			}
+			args := s.ArgumentMap(vars)
+			for _, name := range []string{"first", "last"} {
+				if size, ok := args[name]; ok && !positiveGraphInt(size, maxGraphPageSize) {
+					return ErrInvalid
+				}
+			}
 			if scope := relatedFields[fieldKey{typ, s.Name}]; scope != "" && !slices.Contains(p.Related, scope) {
 				p.Related = append(p.Related, scope)
 			}
-			if err := p.walk(s.SelectionSet, visited, false); err != nil {
+			if err := p.walk(s.SelectionSet, vars, visited, false); err != nil {
 				return err
 			}
 		case *ast.FragmentSpread:
 			if !visited[s.Name] {
 				visited[s.Name] = true
-				if err := p.walk(s.Definition.SelectionSet, visited, rootRepository); err != nil {
+				if err := p.walk(s.Definition.SelectionSet, vars, visited, rootRepository); err != nil {
 					return err
 				}
 			}
 		case *ast.InlineFragment:
-			if err := p.walk(s.SelectionSet, visited, rootRepository); err != nil {
+			if err := p.walk(s.SelectionSet, vars, visited, rootRepository); err != nil {
 				return err
 			}
 		}

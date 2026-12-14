@@ -100,6 +100,8 @@ type GraphQL struct {
 	restoreTeamName bool
 }
 
+const maxGraphPageSize = 100
+
 func PlanGraphQL(request Request) (*GraphQL, error) {
 	schema, err := loadSchema()
 	if err != nil {
@@ -230,7 +232,7 @@ func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
 			}
 		case "issues", "pullRequests":
 			args := f.ArgumentMap(vars)
-			if !positiveGraphInt(args["first"], 100) {
+			if !positiveGraphInt(args["first"], maxGraphPageSize) {
 				return ErrInvalid
 			}
 			item = IssueList
@@ -272,7 +274,7 @@ func (p *GraphQL) register(fields ast.SelectionSet, vars map[string]any) error {
 	case RepositoryView, ReleaseView:
 		p.Grant.Permission = githubpolicy.PermContentsRead
 	}
-	return p.walk(fields, map[string]bool{}, true)
+	return p.walk(fields, vars, map[string]bool{}, true)
 }
 
 func positiveGraphInt(value any, max int64) bool {
